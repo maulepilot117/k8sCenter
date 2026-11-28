@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
 import ResourceTable, {
@@ -5,14 +6,19 @@ import ResourceTable, {
   type Row,
 } from "@/components/ui/ResourceTable.tsx";
 import { StatusDot } from "@/components/ui/StatusDot.tsx";
+import {
+  RUBRIK_COMPLIANCE,
+  type RubrikBackupRow,
+} from "@/components/velero/BackupsResourceTable.tsx";
 import { outcomeTone, phaseTone } from "@/components/velero/velero-utils.ts";
 import { age } from "@/lib/format.ts";
 import type { Schedule } from "@/lib/velero-types.ts";
 
 const SCHEDULES_COLUMNS: Column[] = [
   { key: "name", label: "Name", width: "2fr" },
+  { key: "provider", label: "Provider", width: "90px" },
   { key: "status", label: "Status", width: "120px" },
-  { key: "schedule", label: "Cron", width: "120px" },
+  { key: "schedule", label: "Schedule", width: "160px" },
   { key: "newestRun", label: "Newest Run", width: "150px" },
   { key: "lastBackup", label: "Last Backup", width: "100px", align: "right" },
   { key: "nextRun", label: "Next Run", width: "100px", align: "right" },
@@ -28,16 +34,39 @@ function newestBackupLabel(s: Schedule): string | undefined {
   return s.lastBackupPhase ? `Newest backup: ${s.lastBackupPhase}` : undefined;
 }
 
+/**
+ * How often an SLA domain takes a snapshot, from its most frequent schedule
+ * in nanoseconds. Undefined when RSC did not say (0) or the domains were not
+ * read.
+ */
+export function slaFrequencyText(ns: number | undefined): string | undefined {
+  if (!ns || ns <= 0) return undefined;
+  const minutes = Math.round(ns / 60e9);
+  if (minutes < 60) return `every ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `every ${hours} h`;
+  return `every ${Math.round(hours / 24)} days`;
+}
+
 export function SchedulesResourceTable({
   schedules,
   deleting,
   onDelete,
+  rubrik = [],
+  slaFrequency = {},
+  onOpenRubrik,
 }: {
   schedules: Schedule[];
   deleting: string | null;
   onDelete: (ns: string, name: string) => void;
+  /** Rubrik objects, each with the SLA domain that schedules it. */
+  rubrik?: RubrikBackupRow[];
+  /** SLA domain id to its snapshot frequency in nanoseconds. */
+  slaFrequency?: Record<string, number>;
+  /** Opens the Rubrik detail of a namespace (Change SLA, snapshots). */
+  onOpenRubrik?: (namespace: string) => void;
 }) {
-  if (schedules.length === 0) {
+  if (schedules.length === 0 && rubrik.length === 0) {
     return (
       <div
         style={{
@@ -81,6 +110,7 @@ export function SchedulesResourceTable({
           tone={phaseTone(s.paused ? "Paused" : s.phase)}
         />
       ),
+      provider: <Muted>Velero</Muted>,
       schedule: (
         <span
           style={{
@@ -152,7 +182,84 @@ export function SchedulesResourceTable({
     },
   }));
 
+  for (const r of rubrik) {
+    const badge = RUBRIK_COMPLIANCE[r.compliance] ?? RUBRIK_COMPLIANCE.unknown;
+    const frequency = slaFrequencyText(slaFrequency[r.slaId]);
+    const inherited = r.assignment === "Derived";
+    const panel = r.panelNamespace;
+    rows.push({
+      id: `rubrik/${r.id}`,
+      cells: {
+        name: (
+          <div>
+            <div
+              style={{
+                fontSize: "13px",
+                fontWeight: 500,
+                color: "var(--text-primary)",
+                fontFamily: "var(--font-mono, monospace)",
+              }}
+            >
+              {r.name}
+            </div>
+            <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+              {r.kind}
+              {r.relic ? " · no longer seen by RSC" : ""}
+            </div>
+          </div>
+        ),
+        provider: <Muted>Rubrik</Muted>,
+        status: <StatusBadge label={badge.label} tone={badge.tone} />,
+        schedule: (
+          <div>
+            <Muted>SLA {r.sla}</Muted>
+            {(frequency || inherited) && (
+              <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                {[frequency, inherited ? "inherited" : undefined]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
+            )}
+          </div>
+        ),
+        newestRun: <Muted>—</Muted>,
+        lastBackup: (
+          <Muted>{r.newestSnapshot ? age(r.newestSnapshot) : "Never"}</Muted>
+        ),
+        nextRun: <Muted>—</Muted>,
+        actions:
+          panel && onOpenRubrik ? (
+            <div onClick={(e) => e.stopPropagation()}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Rubrik details of ${r.name}`}
+                onClick={() => onOpenRubrik(panel)}
+              >
+                Details
+              </Button>
+            </div>
+          ) : null,
+      },
+    });
+  }
+
   return (
     <ResourceTable columns={SCHEDULES_COLUMNS} rows={rows} chevron={false} />
+  );
+}
+
+function Muted({ children }: { children: ReactNode }) {
+  return (
+    <span
+      style={{
+        fontSize: "13px",
+        color: "var(--text-muted)",
+        fontVariantNumeric: "tabular-nums",
+      }}
+    >
+      {children}
+    </span>
   );
 }

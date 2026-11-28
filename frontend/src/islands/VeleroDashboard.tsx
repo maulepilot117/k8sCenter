@@ -28,6 +28,7 @@ import {
 } from "@/lib/backup-assurance-types.ts";
 import { age } from "@/lib/format.ts";
 import type { RubrikInput } from "@/lib/protection-overview.ts";
+import type { RubrikSlaDomainList } from "@/lib/rubrik-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import type {
   Backup,
@@ -107,6 +108,28 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
     setRubrikPanel(null);
     reloadRubrik({ quiet: true });
   }, [reloadRubrik]);
+  /** SLA domain id to snapshot frequency, for the Schedules tab. */
+  const [slaFrequency, setSlaFrequency] = useState<Record<string, number>>({});
+
+  // The Schedules tab says how often each SLA domain runs. A failed or
+  // refused read only leaves the frequency out.
+  useEffect(() => {
+    if (initialTab !== "schedules" || rubrik.kind !== "loaded") return;
+    let current = true;
+    apiGet<RubrikSlaDomainList>(SLA_DOMAINS_URL)
+      .then((res) => {
+        if (!current) return;
+        const out: Record<string, number> = {};
+        for (const d of res.data.slaDomains ?? []) out[d.id] = d.frequency;
+        setSlaFrequency(out);
+      })
+      .catch(() => {
+        if (current) setSlaFrequency({});
+      });
+    return () => {
+      current = false;
+    };
+  }, [initialTab, rubrik]);
 
   async function fetchData() {
     try {
@@ -215,8 +238,15 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
       r.name.toLowerCase().includes(search.toLowerCase()) ||
       r.sla.toLowerCase().includes(search.toLowerCase()),
   );
-  /** Velero's backups can be listed: installed, read, and not denied. */
-  const veleroListed = !error && !!status?.detected && !denied.backups;
+  /** A Velero list can be shown: Velero installed, read, and not denied. */
+  const veleroListed = (list: ListName) =>
+    !error && !!status?.detected && !denied[list];
+  /** Tabs that list Rubrik objects with Velero's items. */
+  const withRubrik = initialTab === "backups" || initialTab === "schedules";
+  const rubrikCount =
+    !loading && rubrikRows.length > 0
+      ? ` · ${rubrikRows.length} Rubrik object${rubrikRows.length !== 1 ? "s" : ""}`
+      : "";
 
   // ---------------------------------------------------------------------------
   // Page header labels
@@ -236,13 +266,9 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
         : `${n} ${noun}${n !== 1 ? "s" : ""}`;
   const subtitles: Record<Tab, string> = {
     overview: "Velero backup and restore management",
-    backups:
-      countOf("backups", backups.length, "backup") +
-      (!loading && rubrikRows.length > 0
-        ? ` · ${rubrikRows.length} Rubrik object${rubrikRows.length !== 1 ? "s" : ""}`
-        : ""),
+    backups: countOf("backups", backups.length, "backup") + rubrikCount,
     restores: countOf("restores", restores.length, "restore"),
-    schedules: countOf("schedules", schedules.length, "schedule"),
+    schedules: countOf("schedules", schedules.length, "schedule") + rubrikCount,
   };
   const createLabels: Partial<Record<Tab, string>> = {
     backups: "New Backup",
@@ -429,40 +455,29 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
             <DeniedListsNote names={[initialTab]} />
           )}
 
-          {initialTab !== "overview" &&
-            initialTab !== "backups" &&
-            !denied[initialTab] && (
-              <>
-                {/* Search bar */}
-                <div style={{ maxWidth: "320px" }}>
-                  <SearchBar
-                    value={search}
-                    onInput={setSearch}
-                    placeholder="Search…"
-                  />
-                </div>
+          {initialTab === "restores" && !denied.restores && (
+            <>
+              {/* Search bar */}
+              <div style={{ maxWidth: "320px" }}>
+                <SearchBar
+                  value={search}
+                  onInput={setSearch}
+                  placeholder="Search…"
+                />
+              </div>
 
-                {initialTab === "restores" && (
-                  <RestoresResourceTable restores={filteredRestores} />
-                )}
-                {initialTab === "schedules" && (
-                  <SchedulesResourceTable
-                    schedules={filteredSchedules}
-                    deleting={deleting}
-                    onDelete={handleDeleteSchedule}
-                  />
-                )}
-              </>
-            )}
+              <RestoresResourceTable restores={filteredRestores} />
+            </>
+          )}
         </>
       )}
 
-      {/* ── Backups: Velero and Rubrik, one row each ───────────────── */}
+      {/* ── Backups and Schedules: Velero and Rubrik, one row each ── */}
       {/* Rubrik rows show whether or not Velero is installed or readable. */}
-      {!loading && initialTab === "backups" && (
+      {!loading && withRubrik && (
         <>
           <RubrikNote list={rubrik} />
-          {(veleroListed || rubrikRows.length > 0) && (
+          {(veleroListed(initialTab) || rubrikRows.length > 0) && (
             <>
               <div style={{ maxWidth: "320px" }}>
                 <SearchBar
@@ -471,13 +486,24 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
                   placeholder="Search…"
                 />
               </div>
-              <BackupsResourceTable
-                backups={veleroListed ? filteredBackups : []}
-                deleting={deleting}
-                onDelete={handleDeleteBackup}
-                rubrik={filteredRubrik}
-                onOpenRubrik={setRubrikPanel}
-              />
+              {initialTab === "backups" ? (
+                <BackupsResourceTable
+                  backups={veleroListed("backups") ? filteredBackups : []}
+                  deleting={deleting}
+                  onDelete={handleDeleteBackup}
+                  rubrik={filteredRubrik}
+                  onOpenRubrik={setRubrikPanel}
+                />
+              ) : (
+                <SchedulesResourceTable
+                  schedules={veleroListed("schedules") ? filteredSchedules : []}
+                  deleting={deleting}
+                  onDelete={handleDeleteSchedule}
+                  rubrik={filteredRubrik}
+                  slaFrequency={slaFrequency}
+                  onOpenRubrik={setRubrikPanel}
+                />
+              )}
             </>
           )}
         </>
@@ -590,6 +616,9 @@ function DeniedListsNote({
 // ---------------------------------------------------------------------------
 
 const ASSURANCE_STATUS_URL = "/v1/velero/assurance/status";
+// Full literal: e2e/tests/api-routes.spec.ts checks every quoted "/v1/..."
+// path is mounted.
+const SLA_DOMAINS_URL = "/v1/rubrik/sla-domains";
 
 /**
  * One summary strip on the overview. Self-contained: it owns its own fetch so
