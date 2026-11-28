@@ -353,6 +353,7 @@ func TestAdminEndpointsRefuseNonAdmins(t *testing.T) {
 		"GET /rubrik/namespaces":                             true,
 		"GET /rubrik/namespaces/{namespace}":                 true,
 		"GET /rubrik/sla-domains":                            true,
+		"GET /rubrik/operations":                             true,
 		"GET /rubrik/operations/{id}":                        true,
 		"POST /rubrik/namespaces/{namespace}/snapshots":      true,
 		"PUT /rubrik/namespaces/{namespace}/sla":             true,

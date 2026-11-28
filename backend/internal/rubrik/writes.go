@@ -42,6 +42,8 @@ type OperationStore interface {
 	BlockingOperations(ctx context.Context, op store.RubrikOperation) ([]store.RubrikOperation, error)
 	// OpenOperations backs the reads' in-flight flags (U6).
 	OpenOperations(ctx context.Context, clusterID string) ([]store.RubrikOperation, error)
+	// RecentOperations backs GET /rubrik/operations (the Restores page).
+	RecentOperations(ctx context.Context, clusterID, kind string, limit int) ([]store.RubrikOperation, bool, error)
 }
 
 // RSCWriter is the part of Operations the writes use: the mutations and the
@@ -777,6 +779,58 @@ func (h *Handler) HandleOperation(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteData(w, out)
 }
 
+// OperationList answers GET /rubrik/operations. Truncated means the store
+// held more operations of the kind than one listing reads, so older ones
+// are not shown.
+type OperationList struct {
+	Operations []OperationView `json:"operations"`
+	Truncated  bool            `json:"truncated,omitempty"`
+}
+
+// HandleOperations answers GET /rubrik/operations?kind=restore: the selected
+// cluster's newest operations of one kind (snapshot, sla_assign or restore)
+// that the user may see, newest first, as recorded. An open one is followed
+// with GET /operations/{id}, which refreshes it from RSC; this listing makes
+// no RSC call. Each operation passes the read rule of GET /operations/{id}.
+func (h *Handler) HandleOperations(w http.ResponseWriter, r *http.Request) {
+	rr, ok := h.startRead(w, r)
+	if !ok {
+		return
+	}
+	user, ok := httputil.RequireUser(w, r)
+	if !ok {
+		return
+	}
+	if h.ops == nil {
+		httputil.WriteErrorWithReason(w, http.StatusServiceUnavailable, msgStoreUnavailable, "store_unavailable", nil)
+		return
+	}
+	ctx := r.Context()
+	ops, truncated, err := h.ops.RecentOperations(ctx, rr.clusterID, r.URL.Query().Get("kind"), store.MaxRecentRubrikOperations)
+	switch {
+	case errors.Is(err, store.ErrRubrikOperationKind):
+		httputil.WriteError(w, http.StatusBadRequest, "kind must be snapshot, sla_assign or restore", "")
+		return
+	case err != nil:
+		h.logger.Error("rubrik operations: listing failed", "error", err)
+		httputil.WriteErrorWithReason(w, http.StatusServiceUnavailable, msgStoreUnavailable, "store_unavailable", nil)
+		return
+	}
+	out := OperationList{Operations: []OperationView{}, Truncated: truncated}
+	for _, op := range ops {
+		visible, err := operationVisibleTo(ctx, rr.viewer, user, op)
+		if err != nil {
+			h.logger.Error("rubrik operations: access check failed", "error", err)
+			httputil.WriteErrorWithReason(w, http.StatusServiceUnavailable, msgAccessCheck, "access_check_failed", nil)
+			return
+		}
+		if visible {
+			out.Operations = append(out.Operations, operationView(op))
+		}
+	}
+	httputil.WriteData(w, out)
+}
+
 // operationVisible applies the operation read rule (KTD7, R6, R10).
 func (h *Handler) operationVisible(ctx context.Context, user *auth.User, op store.RubrikOperation) (bool, error) {
 	v, err := h.access.Viewer(user, op.ClusterID)
@@ -786,6 +840,13 @@ func (h *Handler) operationVisible(ctx context.Context, user *auth.User, op stor
 	if err != nil {
 		return false, err
 	}
+	return operationVisibleTo(ctx, v, user, op)
+}
+
+// operationVisibleTo is the read rule for a viewer of the operation's
+// cluster: an admin sees every operation; anyone else only their own, in a
+// namespace they can still read that is not newer than the operation.
+func operationVisibleTo(ctx context.Context, v *Viewer, user *auth.User, op store.RubrikOperation) (bool, error) {
 	if v.Admin() {
 		return true, nil
 	}
