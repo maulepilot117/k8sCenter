@@ -806,3 +806,61 @@ func TestRubrikOpenOperations(t *testing.T) {
 			len(got), err, maxOpenOperations, first)
 	}
 }
+
+// An unknown kind is refused before any SQL.
+func TestRubrikRecentOperationsKind(t *testing.T) {
+	s := &RubrikStore{}
+	for _, kind := range []string{"", "delete", "Restore"} {
+		if _, _, err := s.RecentOperations(t.Context(), "c1", kind, 10); !errors.Is(err, ErrRubrikOperationKind) {
+			t.Errorf("RecentOperations(kind %q) error = %v, want ErrRubrikOperationKind", kind, err)
+		}
+	}
+}
+
+func TestRubrikRecentOperations(t *testing.T) {
+	s := NewRubrikStore(testDB(t), rubrikTestKey)
+	ctx := t.Context()
+	cluster := testOwnerID(t)
+
+	oldest := seedRubrikOp(t, s, cluster, RubrikOpRestore, "team-a", uuid.NewString(), RubrikOpSucceeded, `{}`)
+	middle := seedRubrikOp(t, s, cluster, RubrikOpRestore, "team-b", uuid.NewString(), RubrikOpFailed, `{}`)
+	newest := seedRubrikOp(t, s, cluster, RubrikOpRestore, "team-a", uuid.NewString(), RubrikOpRunning, `{}`)
+	// Another kind, and the same kind on another cluster, are not listed.
+	seedRubrikOp(t, s, cluster, RubrikOpSnapshot, "team-a", uuid.NewString(), RubrikOpSucceeded, `{}`)
+	seedRubrikOp(t, s, testOwnerID(t), RubrikOpRestore, "team-a", uuid.NewString(), RubrikOpSucceeded, `{}`)
+	for id, hoursAgo := range map[string]int{oldest: 3, middle: 2, newest: 1} {
+		if _, err := s.pool.Exec(ctx, `UPDATE rubrik_operations SET created_at = now() - make_interval(hours => $2::int) WHERE id = $1::uuid`,
+			id, hoursAgo); err != nil {
+			t.Fatalf("dating %s: %v", id, err)
+		}
+	}
+	ids := func(ops []RubrikOperation) []string {
+		out := make([]string, 0, len(ops))
+		for _, o := range ops {
+			out = append(out, o.ID)
+		}
+		return out
+	}
+
+	got, truncated, err := s.RecentOperations(ctx, cluster, RubrikOpRestore, 10)
+	if err != nil {
+		t.Fatalf("recent operations: %v", err)
+	}
+	if want := []string{newest, middle, oldest}; !slices.Equal(ids(got), want) || truncated {
+		t.Errorf("recent restores = %v (truncated %v), want %v newest first, not truncated", ids(got), truncated, want)
+	}
+
+	got, truncated, err = s.RecentOperations(ctx, cluster, RubrikOpRestore, 2)
+	if err != nil {
+		t.Fatalf("recent operations, limit 2: %v", err)
+	}
+	if want := []string{newest, middle}; !slices.Equal(ids(got), want) || !truncated {
+		t.Errorf("limit 2 = %v (truncated %v), want %v, truncated", ids(got), truncated, want)
+	}
+
+	// No limit, or one past the bound, reads at most the bound.
+	got, _, err = s.RecentOperations(ctx, cluster, RubrikOpRestore, 0)
+	if err != nil || len(got) != 3 {
+		t.Errorf("limit 0 = %d rows, %v; want all 3", len(got), err)
+	}
+}
