@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import BarRow from "@/components/charts/BarRow.tsx";
 import Donut from "@/components/charts/Donut.tsx";
+import {
+  type RestoreSource,
+  RestoreSourceDialog,
+} from "@/components/rubrik/RestoreSourceDialog.tsx";
 import { RubrikNamespacePanel } from "@/components/rubrik/RubrikNamespacePanel.tsx";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
@@ -106,6 +110,8 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
   const rubrikState = useSignalValue(rubrikStatus);
   /** The namespace whose Rubrik detail (snapshots) is open. */
   const [rubrikPanel, setRubrikPanel] = useState<string | null>(null);
+  /** New restore is asking where to restore from. */
+  const [restoreSourceOpen, setRestoreSourceOpen] = useState(false);
   // A write from the panel can change an object's snapshot or SLA: read the
   // rows again when it closes, keeping them on screen meanwhile.
   const closeRubrikPanel = useCallback(() => {
@@ -301,6 +307,13 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
+  /** Namespaces the server says the user may restore a Rubrik snapshot for. */
+  const rubrikRestorable =
+    rubrik.kind === "loaded" && !rubrik.list.noAccess
+      ? rubrik.list.namespaces
+          .filter((r) => r.canRestore)
+          .map((r) => r.namespace)
+      : [];
   /** Whether the tab has Rubrik rows to show with Velero's. */
   const rubrikHasRows =
     initialTab === "restores" ? restoreCount > 0 : rubrikRows.length > 0;
@@ -394,7 +407,9 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
               onClick={() => {
                 if (initialTab === "backups") setBackupWizardOpen(true);
                 else if (initialTab === "restores") {
-                  setRestoreWizardOpen(true);
+                  // With a Rubrik namespace to restore, ask which provider.
+                  if (rubrikRestorable.length > 0) setRestoreSourceOpen(true);
+                  else setRestoreWizardOpen(true);
                 } else if (initialTab === "schedules") {
                   setScheduleWizardOpen(true);
                 }
@@ -576,6 +591,19 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
             rubrikState.kind === "enabled" && rubrikState.status.writesEnabled
           }
           onClose={closeRubrikPanel}
+        />
+      )}
+
+      {restoreSourceOpen && (
+        <RestoreSourceDialog
+          veleroAvailable={veleroListed("backups")}
+          rubrikNamespaces={rubrikRestorable}
+          onClose={() => setRestoreSourceOpen(false)}
+          onChoose={(source: RestoreSource) => {
+            setRestoreSourceOpen(false);
+            if (source.provider === "velero") setRestoreWizardOpen(true);
+            else setRubrikPanel(source.namespace);
+          }}
         />
       )}
 

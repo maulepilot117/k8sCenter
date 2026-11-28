@@ -909,3 +909,103 @@ test("the Rubrik restores are read only on the Restores tab", async () => {
   await settle();
   expect(calls.some((c) => c.url.includes("/rubrik/operations"))).toBe(false);
 });
+
+// ---------------------------------------------------------------------------
+// New restore: Velero backup or Rubrik snapshot
+
+/** A Rubrik list where team-a's object may be restored. */
+function restorableList() {
+  const list: RubrikNamespaceList = rubrikListOf([
+    rubrikObject({ canRestore: true }),
+  ]);
+  list.namespaces[0].canRestore = true;
+  return list;
+}
+
+async function openNewRestore() {
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: /New Restore/ }));
+  });
+  await settle();
+}
+
+test("with a Rubrik namespace to restore, New Restore asks where to restore from", async () => {
+  api.backups = [backup("a")];
+  const list = restorableList();
+  api.rubrik = {
+    status: rubrikStatusOf("mapped", { writesEnabled: true }),
+    list,
+    detail: {
+      namespace: list.namespaces[0],
+      objects: [{ ...list.objects[0], snapshots: [], jobs: [] }],
+      freshness: { fetchedAt: new Date().toISOString(), stale: false },
+    },
+  };
+  render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  await openNewRestore();
+  const dialog = body().getByRole("dialog", { name: "New restore" });
+  expect(document.body.textContent).not.toContain("Create Restore");
+  // Velero is installed, so it is the default.
+  expect(
+    (dialog.querySelector('input[value="velero"]') as HTMLInputElement).checked,
+  ).toBe(true);
+  await act(async () => {
+    fireEvent.click(dialog.querySelector('input[value="rubrik"]') as Element);
+  });
+  expect((dialog.querySelector("select") as HTMLSelectElement).value).toBe(
+    "shop",
+  );
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Continue" }));
+  });
+  await settle();
+  expect(body().queryByRole("dialog", { name: "New restore" })).toBeNull();
+  body().getByRole("dialog", { name: "Rubrik details for shop" });
+});
+
+test("choosing a Velero backup opens the Velero restore wizard", async () => {
+  api.backups = [backup("a")];
+  api.rubrik = {
+    status: rubrikStatusOf("mapped", { writesEnabled: true }),
+    list: restorableList(),
+  };
+  render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  await openNewRestore();
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Continue" }));
+  });
+  expect(document.body.textContent).toContain("Create Restore");
+});
+
+test("without Velero the Rubrik snapshot is the only choice", async () => {
+  api.detected = false;
+  api.rubrik = {
+    status: rubrikStatusOf("mapped", { writesEnabled: true }),
+    list: restorableList(),
+  };
+  render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  await openNewRestore();
+  const dialog = body().getByRole("dialog", { name: "New restore" });
+  const velero = dialog.querySelector(
+    'input[value="velero"]',
+  ) as HTMLInputElement;
+  expect(velero.disabled).toBe(true);
+  expect(
+    (dialog.querySelector('input[value="rubrik"]') as HTMLInputElement).checked,
+  ).toBe(true);
+  expect(dialog.textContent).toContain("Velero is not installed here");
+});
+
+test("without a Rubrik namespace to restore, New Restore opens the Velero wizard", async () => {
+  api.backups = [backup("a")];
+  // Rubrik is readable, but the server allows no restore here.
+  api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
+  render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  await openNewRestore();
+  expect(body().queryByRole("dialog", { name: "New restore" })).toBeNull();
+  expect(document.body.textContent).toContain("Create Restore");
+});

@@ -171,7 +171,8 @@ function useSlaDomains(wanted: boolean) {
 // ---------------------------------------------------------------------------
 // Modal shell
 
-function Modal({
+/** The Rubrik pages' modal: Escape and the scrim close it, focus returns. */
+export function Modal({
   title,
   onClose,
   children,
