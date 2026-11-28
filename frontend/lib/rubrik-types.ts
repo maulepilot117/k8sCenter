@@ -200,6 +200,16 @@ export interface RubrikSlaDomain {
   frequency: number;
 }
 
+/**
+ * GET /v1/rubrik/operations?kind=…: the cluster's newest operations of one
+ * kind that the user may see, newest first, as recorded. `truncated` means
+ * older ones exist that one listing does not read.
+ */
+export interface RubrikOperationList {
+  operations: RubrikOperation[];
+  truncated?: boolean;
+}
+
 /** GET /v1/rubrik/sla-domains. */
 export interface RubrikSlaDomainList {
   noAccess: boolean;

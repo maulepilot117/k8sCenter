@@ -99,6 +99,7 @@ interface Api {
     listFail?: { status: number; reason: string };
     detail?: RubrikNamespaceDetail;
     slaDomains?: unknown;
+    restores?: unknown;
   };
 }
 let api: Api = {};
@@ -149,6 +150,9 @@ beforeEach(() => {
         return r.listFail
           ? fail(r.listFail.status, r.listFail.reason)
           : json(r.list);
+      }
+      if (url.endsWith("/rubrik/operations?kind=restore")) {
+        return r.restores ? json(r.restores) : fail(500);
       }
       if (url.endsWith("/rubrik/sla-domains")) {
         return r.slaDomains ? json(r.slaDomains) : fail(500);
@@ -819,11 +823,89 @@ test("the SLA domains are read only on the Schedules tab", async () => {
   expect(calls.some((c) => c.url.endsWith("/rubrik/sla-domains"))).toBe(false);
 });
 
-test("the Restores tab stays Velero only", async () => {
+test("the Restores tab lists Rubrik restores, not Rubrik objects", async () => {
+  api.restores = [restore("r1", "nightly-1")];
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list: rubrikListOf(),
+    restores: {
+      operations: [
+        {
+          id: "op-1",
+          kind: "restore",
+          clusterId: "local",
+          namespace: "shop",
+          objectId: "obj-shop",
+          state: "failed",
+          message: "quota exceeded",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("1 restore · 1 Rubrik restore");
+  expect(text).toContain("r1");
+  expect(text).toContain("quota exceeded");
+  expect(text).not.toContain("SLA Gold");
+  const providers = body()
+    .getAllByRole("row")
+    .slice(1)
+    .map(
+      (r: HTMLElement) => r.querySelectorAll('[role="cell"]')[1]?.textContent,
+    );
+  expect(providers).toEqual(["Velero", "Rubrik"]);
+});
+
+test("Rubrik restores show on a cluster without Velero", async () => {
+  api.detected = false;
+  api.restores = [restore("ghost", "b")];
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    // The restored object is no longer in the list: its restore still shows.
+    list: rubrikListOf([]),
+    restores: {
+      operations: [
+        {
+          id: "op-1",
+          kind: "restore",
+          clusterId: "local",
+          namespace: "shop",
+          objectId: "obj-shop",
+          state: "running",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+      truncated: true,
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("Velero Not Detected");
+  expect(text).toContain("Running");
+  expect(text).not.toContain("ghost");
+  expect(text).toContain("Showing the most recent Rubrik restores");
+});
+
+test("a failed Rubrik restore listing says so and keeps the Velero restores", async () => {
   api.restores = [restore("r1", "nightly-1")];
   api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
   const view = render(<VeleroDashboard initialTab="restores" />);
   await settle();
+  expect(view.container.textContent).toContain(
+    "The Rubrik restores could not be loaded.",
+  );
   expect(view.container.textContent).toContain("r1");
-  expect(view.container.textContent).not.toContain("SLA Gold");
+});
+
+test("the Rubrik restores are read only on the Restores tab", async () => {
+  api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  expect(calls.some((c) => c.url.includes("/rubrik/operations"))).toBe(false);
 });

@@ -28,7 +28,11 @@ import {
 } from "@/lib/backup-assurance-types.ts";
 import { age } from "@/lib/format.ts";
 import type { RubrikInput } from "@/lib/protection-overview.ts";
-import type { RubrikSlaDomainList } from "@/lib/rubrik-types.ts";
+import type {
+  RubrikOperation,
+  RubrikOperationList,
+  RubrikSlaDomainList,
+} from "@/lib/rubrik-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import type {
   Backup,
@@ -108,6 +112,40 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
     setRubrikPanel(null);
     reloadRubrik({ quiet: true });
   }, [reloadRubrik]);
+  /**
+   * Rubrik restores for the Restores tab. `failed` means the listing could
+   * not be read; `truncated` that older restores exist than it holds.
+   */
+  const [rubrikRestores, setRubrikRestores] = useState<{
+    ops: RubrikOperation[];
+    failed?: boolean;
+    truncated?: boolean;
+  }>({ ops: [] });
+
+  // The Restores tab lists Rubrik restores once Rubrik is readable here;
+  // each Rubrik read (a Refresh, a cluster switch) reads them again.
+  useEffect(() => {
+    if (initialTab !== "restores" || rubrik.kind !== "loaded") {
+      setRubrikRestores({ ops: [] });
+      return;
+    }
+    let current = true;
+    apiGet<RubrikOperationList>(RUBRIK_RESTORES_URL)
+      .then((res) => {
+        if (!current) return;
+        setRubrikRestores({
+          ops: res.data.operations ?? [],
+          truncated: !!res.data.truncated,
+        });
+      })
+      .catch(() => {
+        if (current) setRubrikRestores({ ops: [], failed: true });
+      });
+    return () => {
+      current = false;
+    };
+  }, [initialTab, rubrik]);
+
   /** SLA domain id to snapshot frequency, for the Schedules tab. */
   const [slaFrequency, setSlaFrequency] = useState<Record<string, number>>({});
 
@@ -232,6 +270,9 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
     (s) => !search || s.name.toLowerCase().includes(search.toLowerCase()),
   );
   const rubrikRows = rubrikBackupRows(rubrik);
+  /** RSC object id to its name, for the Rubrik restore rows. */
+  const rubrikObjectNames: Record<string, string> = {};
+  for (const r of rubrikRows) rubrikObjectNames[r.id] = r.name;
   const filteredRubrik = rubrikRows.filter(
     (r) =>
       !search ||
@@ -241,12 +282,28 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
   /** A Velero list can be shown: Velero installed, read, and not denied. */
   const veleroListed = (list: ListName) =>
     !error && !!status?.detected && !denied[list];
-  /** Tabs that list Rubrik objects with Velero's items. */
-  const withRubrik = initialTab === "backups" || initialTab === "schedules";
+  /** Tabs that list Rubrik's items with Velero's. */
+  const withRubrik = initialTab !== "overview";
   const rubrikCount =
     !loading && rubrikRows.length > 0
       ? ` · ${rubrikRows.length} Rubrik object${rubrikRows.length !== 1 ? "s" : ""}`
       : "";
+  const restoreCount = rubrikRestores.ops.length;
+  const rubrikRestoreCount =
+    !loading && restoreCount > 0
+      ? ` · ${restoreCount} Rubrik restore${restoreCount !== 1 ? "s" : ""}`
+      : "";
+  const filteredRubrikRestores = rubrikRestores.ops.filter(
+    (op) =>
+      !search ||
+      op.namespace.toLowerCase().includes(search.toLowerCase()) ||
+      (rubrikObjectNames[op.objectId] ?? "")
+        .toLowerCase()
+        .includes(search.toLowerCase()),
+  );
+  /** Whether the tab has Rubrik rows to show with Velero's. */
+  const rubrikHasRows =
+    initialTab === "restores" ? restoreCount > 0 : rubrikRows.length > 0;
 
   // ---------------------------------------------------------------------------
   // Page header labels
@@ -267,7 +324,8 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
   const subtitles: Record<Tab, string> = {
     overview: "Velero backup and restore management",
     backups: countOf("backups", backups.length, "backup") + rubrikCount,
-    restores: countOf("restores", restores.length, "restore"),
+    restores:
+      countOf("restores", restores.length, "restore") + rubrikRestoreCount,
     schedules: countOf("schedules", schedules.length, "schedule") + rubrikCount,
   };
   const createLabels: Partial<Record<Tab, string>> = {
@@ -454,21 +512,6 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
           {initialTab !== "overview" && denied[initialTab] && (
             <DeniedListsNote names={[initialTab]} />
           )}
-
-          {initialTab === "restores" && !denied.restores && (
-            <>
-              {/* Search bar */}
-              <div style={{ maxWidth: "320px" }}>
-                <SearchBar
-                  value={search}
-                  onInput={setSearch}
-                  placeholder="Search…"
-                />
-              </div>
-
-              <RestoresResourceTable restores={filteredRestores} />
-            </>
-          )}
         </>
       )}
 
@@ -477,7 +520,18 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
       {!loading && withRubrik && (
         <>
           <RubrikNote list={rubrik} />
-          {(veleroListed(initialTab) || rubrikRows.length > 0) && (
+          {initialTab === "restores" && rubrikRestores.failed && (
+            <Alert variant="warning">
+              The Rubrik restores could not be loaded.
+            </Alert>
+          )}
+          {initialTab === "restores" && rubrikRestores.truncated && (
+            <Alert variant="info">
+              Showing the most recent Rubrik restores; older ones are not
+              listed.
+            </Alert>
+          )}
+          {(veleroListed(initialTab) || rubrikHasRows) && (
             <>
               <div style={{ maxWidth: "320px" }}>
                 <SearchBar
@@ -486,7 +540,13 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
                   placeholder="Search…"
                 />
               </div>
-              {initialTab === "backups" ? (
+              {initialTab === "restores" ? (
+                <RestoresResourceTable
+                  restores={veleroListed("restores") ? filteredRestores : []}
+                  rubrik={filteredRubrikRestores}
+                  objectNames={rubrikObjectNames}
+                />
+              ) : initialTab === "backups" ? (
                 <BackupsResourceTable
                   backups={veleroListed("backups") ? filteredBackups : []}
                   deleting={deleting}
@@ -619,6 +679,7 @@ const ASSURANCE_STATUS_URL = "/v1/velero/assurance/status";
 // Full literal: e2e/tests/api-routes.spec.ts checks every quoted "/v1/..."
 // path is mounted.
 const SLA_DOMAINS_URL = "/v1/rubrik/sla-domains";
+const RUBRIK_RESTORES_URL = "/v1/rubrik/operations?kind=restore";
 
 /**
  * One summary strip on the overview. Self-contained: it owns its own fetch so
