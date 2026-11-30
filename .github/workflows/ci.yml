@@ -16,12 +16,28 @@ name: CI
 # stack buys far less than this workflow does.
 on:
   pull_request:
+  # Only to seed the Go race-build cache on `main` (warm-backend-cache); every
+  # other job is pull_request-only. A PR can restore a cache saved on its own
+  # ref or on `main`, never one saved by another PR. The cache is keyed on
+  # go.sum and the Go version, so these paths are the pushes that change the
+  # key. The weekly run re-seeds it after GitHub evicts an unused cache (7
+  # days) or ubuntu-latest moves to a new image.
+  push:
+    branches: [main]
+    paths:
+      - 'backend/go.mod'
+      - 'backend/go.sum'
+      - '.github/workflows/ci.yml'
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
 
 # A new push to a PR supersedes the run in flight: cancel it instead of letting
-# both finish and holding runners for a result nobody will read.
+# both finish and holding runners for a result nobody will read. Runs on main
+# are never cancelled, so a cache seed always finishes.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Deny by default — each job declares minimum permissions
 permissions: {}
@@ -29,6 +45,9 @@ permissions: {}
 jobs:
   changes:
     name: Detect Changes
+    # Every PR job hangs off this one through `needs`, so gating it keeps them
+    # all off the push/schedule runs, which exist only for warm-backend-cache.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -88,13 +107,51 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        id: setup-go
         with:
           # P2-11 (2026-05-22 audit): pin an exact patch so stdlib
           # security fixes land deterministically — a floating prefix
           # would lag the patch on CI runners cached from an earlier
           # release. Keep in step with go.mod and backend/Dockerfile.
           go-version: "1.27.4"
-          cache-dependency-path: backend/go.sum
+          # Off: setup-go keys its cache on go.sum alone and never replaces
+          # it, and the copy on `main` was saved by CodeQL's or the fuzz
+          # job's build, which has no -race objects in it. Every PR
+          # recompiled client-go and the rest of the dependencies with race
+          # instrumentation, ~2.5 min before the first test ran. The
+          # race-build cache below replaces it.
+          cache: false
+
+      # Keep this step identical to the one in warm-backend-cache: the key
+      # the PR restores must be the key main saves. ImageOS is in it because
+      # the cgo packages compile with the image's gcc, and the Go version
+      # because every cached object is invalid under another toolchain.
+      - name: Go race-build cache key
+        id: go-cache
+        env:
+          GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
+          GO_SUM_HASH: ${{ hashFiles('backend/go.sum') }}
+        run: |
+          prefix="go-race-${ImageOS}-go${GO_VERSION}-"
+          {
+            echo "prefix=${prefix}"
+            echo "key=${prefix}${GO_SUM_HASH}"
+            echo "gocache=$(go env GOCACHE)"
+            echo "gomodcache=$(go env GOMODCACHE)"
+          } >> "$GITHUB_OUTPUT"
+
+      # Restore only. main saves it (warm-backend-cache); a PR-scoped copy
+      # would help nothing but that PR's own re-pushes. On a PR that changes
+      # go.sum, the prefix falls back to main's copy for the old go.sum,
+      # which still holds most of the dependency graph.
+      - name: Restore Go race-build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-cache.outputs.key }}
+          restore-keys: ${{ steps.go-cache.outputs.prefix }}
+          path: |
+            ${{ steps.go-cache.outputs.gocache }}
+            ${{ steps.go-cache.outputs.gomodcache }}
 
       - name: Check cluster-routing discipline
         # P2-5: fail any handler that calls .ClientForUser / .DynamicClientForUser
@@ -122,6 +179,8 @@ jobs:
           # skip silently while CI stayed green — the exact failure this
           # harness exists to prevent.
           KUBECENTER_TEST_REQUIRE_DATABASE: "1"
+        # The build flags must match warm-backend-cache's compile-only run:
+        # -race and -cover change every object's cache key.
         run: go test ./... -race -cover -count=1
 
       - name: Build
@@ -204,6 +263,7 @@ jobs:
 
   actionlint:
     name: actionlint
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -282,3 +342,79 @@ jobs:
       # well-known.yaml should emit nothing in this branch.
       - name: helm template — defaults
         run: helm template kubecenter helm/kubecenter > /dev/null
+
+  # Fills the cache the Backend job restores: the same -race -cover objects
+  # its `go test` compiles, the plain objects `go vet` and `go build` need,
+  # and the module cache. Runs on main only (push, schedule, dispatch), where
+  # a saved cache is readable by every PR.
+  warm-backend-cache:
+    name: Warm Go race-build cache
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        id: setup-go
+        with:
+          # Keep in step with the Backend job.
+          go-version: "1.27.4"
+          cache: false
+
+      # Keep this step identical to the one in the Backend job.
+      - name: Go race-build cache key
+        id: go-cache
+        env:
+          GO_VERSION: ${{ steps.setup-go.outputs.go-version }}
+          GO_SUM_HASH: ${{ hashFiles('backend/go.sum') }}
+        run: |
+          prefix="go-race-${ImageOS}-go${GO_VERSION}-"
+          {
+            echo "prefix=${prefix}"
+            echo "key=${prefix}${GO_SUM_HASH}"
+            echo "gocache=$(go env GOCACHE)"
+            echo "gomodcache=$(go env GOMODCACHE)"
+          } >> "$GITHUB_OUTPUT"
+
+      # A cache key cannot be overwritten, so when this one already exists
+      # there is nothing to do: skip the build instead of compiling for a
+      # save that would be refused.
+      - name: Check for an existing cache
+        id: probe
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-cache.outputs.key }}
+          lookup-only: true
+          path: |
+            ${{ steps.go-cache.outputs.gocache }}
+            ${{ steps.go-cache.outputs.gomodcache }}
+
+      - name: Vet
+        if: steps.probe.outputs.cache-hit != 'true'
+        run: go vet ./...
+
+      # Compile every test binary with the Backend job's flags and run none:
+      # -exec /bin/true stands in for each binary, so no test, TestMain or
+      # database is involved.
+      - name: Compile tests with -race -cover
+        if: steps.probe.outputs.cache-hit != 'true'
+        run: go test ./... -race -cover -count=1 -exec /bin/true
+
+      - name: Build
+        if: steps.probe.outputs.cache-hit != 'true'
+        run: go build -o /dev/null ./cmd/kubecenter
+
+      - name: Save Go race-build cache
+        if: steps.probe.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-cache.outputs.key }}
+          path: |
+            ${{ steps.go-cache.outputs.gocache }}
+            ${{ steps.go-cache.outputs.gomodcache }}
