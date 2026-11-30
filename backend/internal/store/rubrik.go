@@ -186,6 +186,83 @@ func (s *RubrikStore) ConnectionRevision(ctx context.Context, id string) (int64,
 	return rev, nil
 }
 
+// Contact failure kinds RecordConnectionFailure accepts. They are the
+// classes of the RSC client's errors, never RSC's text, and exactly the
+// values the 000031 CHECK on last_failure_kind allows besides the empty
+// string.
+const (
+	RubrikFailureAuth        = "auth_failed"
+	RubrikFailureUnreachable = "unreachable"
+	RubrikFailureRateLimited = "rate_limited"
+	RubrikFailureGraphQL     = "graphql_error"
+	RubrikFailureUnreadable  = "unreadable"
+)
+
+// ErrRubrikFailureKind is returned by RecordConnectionFailure for a kind
+// that is not one of the RubrikFailure constants. Nothing is written.
+var ErrRubrikFailureKind = errors.New("rubrik contact failure kind not recognized")
+
+func validRubrikFailureKind(kind string) bool {
+	switch kind {
+	case RubrikFailureAuth, RubrikFailureUnreachable, RubrikFailureRateLimited,
+		RubrikFailureGraphQL, RubrikFailureUnreadable:
+		return true
+	}
+	return false
+}
+
+// ErrRubrikContactTime is returned by RecordConnectionSuccess and
+// RecordConnectionFailure for a zero contact time. Nothing is written.
+var ErrRubrikContactTime = errors.New("rubrik contact time is required")
+
+// RecordConnectionSuccess records a successful RSC contact that completed
+// at at. at is when the contact finished, not when this write runs, and
+// last_success_at only ever moves forward: a write carrying an older time
+// than the stored one changes nothing. Concurrent outcomes can therefore be
+// written in any order, from any replica, and the stored times still order
+// them as they happened (to the replicas' clock skew), so a success that
+// finished before a failure can never be read as the later outcome.
+//
+// It writes only while the connection is still at revision, the revision
+// the contact was made under: a save in between advances the revision and
+// clears the recorded health, so an outcome of the previous settings never
+// lands on the new ones. It reports whether it wrote; false means a newer
+// success is stored, the revision moved, or the connection is missing,
+// none of which is an error.
+func (s *RubrikStore) RecordConnectionSuccess(ctx context.Context, id string, revision int64, at time.Time) (bool, error) {
+	if at.IsZero() {
+		return false, ErrRubrikContactTime
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE rubrik_connection SET last_success_at = $3
+		WHERE id = $1 AND revision = $2 AND (last_success_at IS NULL OR last_success_at < $3)`,
+		id, revision, at)
+	if err != nil {
+		return false, fmt.Errorf("recording rubrik contact success: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// RecordConnectionFailure records a failed RSC contact that completed at
+// at, with its kind, one of the RubrikFailure constants. The time and kind
+// move together and only forward, as RecordConnectionSuccess describes, so
+// the stored kind is always that of the latest failure. The last success is
+// kept: health is whichever of the two is later.
+func (s *RubrikStore) RecordConnectionFailure(ctx context.Context, id string, revision int64, kind string, at time.Time) (bool, error) {
+	if !validRubrikFailureKind(kind) {
+		return false, ErrRubrikFailureKind
+	}
+	if at.IsZero() {
+		return false, ErrRubrikContactTime
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE rubrik_connection SET last_failure_at = $4, last_failure_kind = $3
+		WHERE id = $1 AND revision = $2 AND (last_failure_at IS NULL OR last_failure_at < $4)`,
+		id, revision, kind, at)
+	if err != nil {
+		return false, fmt.Errorf("recording rubrik contact failure: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // UpsertConnection creates or replaces the connection and returns it.
 //
 // A kept secret (ClientSecret nil) survives only when a connection exists,
@@ -316,6 +393,10 @@ func scanRubrikMapping(row pgx.Row) (RubrikClusterMapping, error) {
 //
 // Saves for one cluster are serialized on its clusters row, so two
 // overlapping saves cannot both report success for different targets. The
+// local cluster is keyed RubrikLocalClusterID, which is not its clusters
+// row's id when KUBECENTER_CLUSTERID is set (000032), so its saves are
+// serialized on a transaction advisory lock instead; that row is never
+// deleted, so it needs no registration check. The
 // connection row is read FOR SHARE and its revision compared with
 // ConnectionRevision, which orders the save against UpsertConnection's
 // FOR UPDATE: a mapping chosen for the old tenant cannot outlive an origin
@@ -323,22 +404,19 @@ func scanRubrikMapping(row pgx.Row) (RubrikClusterMapping, error) {
 //
 // Errors: ErrRubrikMappingConflict when the RSC cluster is mapped to another
 // k8sCenter cluster, ErrRubrikClusterUnknown when the cluster is not
-// registered, ErrRubrikConnectionNotFound when the connection does not
+// registered or is the local cluster's row named by its configured id (the
+// local cluster maps as RubrikLocalClusterID), ErrRubrikConnectionNotFound
+// when the connection does not
 // exist, ErrRubrikConnectionChanged when the connection was saved after the
 // caller read ConnectionRevision.
 func (s *RubrikStore) SetMapping(ctx context.Context, w RubrikMappingWrite) (RubrikClusterMapping, error) {
 	var out RubrikClusterMapping
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var one int
-		err := tx.QueryRow(ctx, `SELECT 1 FROM clusters WHERE id = $1 FOR NO KEY UPDATE`, w.ClusterID).Scan(&one)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrRubrikClusterUnknown
-		}
-		if err != nil {
-			return fmt.Errorf("locking cluster: %w", err)
+		if err := lockRubrikMappingCluster(ctx, tx, w.ClusterID); err != nil {
+			return err
 		}
 		var rev int64
-		err = tx.QueryRow(ctx, `SELECT revision FROM rubrik_connection WHERE id = $1 FOR SHARE`, w.ConnectionID).Scan(&rev)
+		err := tx.QueryRow(ctx, `SELECT revision FROM rubrik_connection WHERE id = $1 FOR SHARE`, w.ConnectionID).Scan(&rev)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrRubrikConnectionNotFound
 		}
@@ -381,6 +459,37 @@ func (s *RubrikStore) SetMapping(ctx context.Context, w RubrikMappingWrite) (Rub
 		return RubrikClusterMapping{}, err
 	}
 	return out, nil
+}
+
+// RubrikLocalClusterID is the key of the local cluster's Rubrik mapping:
+// the API's name for the local cluster, which k8s.LocalClusterID defines.
+// The store cannot import k8s (k8s imports store), so the rubrik package
+// pins the two together in a test.
+const RubrikLocalClusterID = "local"
+
+// lockRubrikMappingCluster serializes mapping saves for one cluster. A
+// remote cluster is locked on its clusters row, which also refuses one that
+// is not registered or is being deleted. The local cluster takes a
+// transaction advisory lock: its mapping key is not its clusters row's id
+// when KUBECENTER_CLUSTERID is set, and that row is never deleted. The
+// local row is refused on the remote path, so its configured id cannot
+// give the local cluster a second mapping beside "local".
+func lockRubrikMappingCluster(ctx context.Context, tx pgx.Tx, clusterID string) error {
+	if clusterID == RubrikLocalClusterID {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('rubrik_local_mapping'))`); err != nil {
+			return fmt.Errorf("locking local cluster mapping: %w", err)
+		}
+		return nil
+	}
+	var one int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM clusters WHERE id = $1 AND is_local IS NOT TRUE FOR NO KEY UPDATE`, clusterID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrRubrikClusterUnknown
+	}
+	if err != nil {
+		return fmt.Errorf("locking cluster: %w", err)
+	}
+	return nil
 }
 
 // classifyRubrikMappingError maps constraint violations on a mapping write to

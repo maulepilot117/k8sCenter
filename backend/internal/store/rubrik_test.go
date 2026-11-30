@@ -13,6 +13,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -573,5 +574,312 @@ func TestRubrikStore_ListComplianceStates(t *testing.T) {
 	if len(got) != 2 || got[0].RSCObjectID != "obj-a" || got[0].Status != RubrikComplianceOut || got[0].LateStreak != 2 ||
 		got[1].Namespace != "team-b" || got[1].Status != RubrikComplianceLate {
 		t.Errorf("ListComplianceStates = %+v; want obj-a out of compliance then obj-b late", got)
+	}
+}
+
+// Contact outcomes carry the time they completed. Each column keeps only
+// the newest, so outcomes written out of order still order as they
+// happened; writes stamp only the revision they were made under and accept
+// only the CHECK's kinds.
+func TestRubrikStore_RecordsContactHealth(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	s := NewRubrikStore(pool, rubrikTestKey)
+	id, c := newRubrikTestConnection(t, s, "https://tenant.my.rubrik.com")
+	if c.LastSuccessAt != nil || c.LastFailureAt != nil || c.LastFailureKind != "" {
+		t.Fatalf("new connection health = %+v; want nothing recorded", c)
+	}
+	read := func() RubrikConnection {
+		t.Helper()
+		got, _, err := s.GetConnection(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// PostgreSQL keeps microseconds.
+	base := time.Now().UTC().Truncate(time.Microsecond)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	same := func(got *time.Time, want time.Time) bool { return got != nil && got.Equal(want) }
+
+	if ok, err := s.RecordConnectionSuccess(ctx, id, c.Revision, at(10)); err != nil || !ok {
+		t.Fatalf("RecordConnectionSuccess = (%v, %v); want a write", ok, err)
+	}
+	got := read()
+	if !same(got.LastSuccessAt, at(10)) || got.LastFailureAt != nil || got.LastFailureKind != "" {
+		t.Fatalf("after a success = %+v; want only the success at its contact time", got)
+	}
+	if ok, err := s.RecordConnectionFailure(ctx, id, c.Revision, RubrikFailureAuth, at(20)); err != nil || !ok {
+		t.Fatalf("RecordConnectionFailure = (%v, %v); want a write", ok, err)
+	}
+	got = read()
+	if !same(got.LastFailureAt, at(20)) || got.LastFailureKind != RubrikFailureAuth || !same(got.LastSuccessAt, at(10)) {
+		t.Fatalf("after a failure = %+v; want auth_failed at 20s and the success kept", got)
+	}
+
+	// A success that completed before the failure but is written after it
+	// lands at its own time, so the failure still reads as the later
+	// outcome. An older outcome of either kind changes nothing.
+	if ok, err := s.RecordConnectionSuccess(ctx, id, c.Revision, at(15)); err != nil || !ok {
+		t.Fatalf("late success = (%v, %v); want a write", ok, err)
+	}
+	if ok, err := s.RecordConnectionSuccess(ctx, id, c.Revision, at(12)); err != nil || ok {
+		t.Errorf("success older than the stored one = (%v, %v); want no write", ok, err)
+	}
+	if ok, err := s.RecordConnectionFailure(ctx, id, c.Revision, RubrikFailureUnreachable, at(18)); err != nil || ok {
+		t.Errorf("failure older than the stored one = (%v, %v); want no write", ok, err)
+	}
+	if ok, err := s.RecordConnectionFailure(ctx, id, c.Revision, RubrikFailureUnreachable, at(20)); err != nil || ok {
+		t.Errorf("failure at the stored time = (%v, %v); want no write", ok, err)
+	}
+	got = read()
+	if !same(got.LastSuccessAt, at(15)) || !same(got.LastFailureAt, at(20)) || got.LastFailureKind != RubrikFailureAuth {
+		t.Fatalf("after out-of-order writes = %+v; want success 15s, auth_failed 20s", got)
+	}
+	if !got.LastFailureAt.After(*got.LastSuccessAt) {
+		t.Fatal("the earlier success reads as the later outcome")
+	}
+
+	for i, kind := range []string{RubrikFailureAuth, RubrikFailureUnreachable, RubrikFailureRateLimited,
+		RubrikFailureGraphQL, RubrikFailureUnreadable} {
+		if ok, err := s.RecordConnectionFailure(ctx, id, c.Revision, kind, at(30+i)); err != nil || !ok {
+			t.Errorf("kind %q = (%v, %v); want the CHECK to accept it", kind, ok, err)
+		}
+	}
+	for _, kind := range []string{"", "rsc_error", "not_configured", "connection refused by 10.0.0.1"} {
+		if _, err := s.RecordConnectionFailure(ctx, id, c.Revision, kind, at(60)); !errors.Is(err, ErrRubrikFailureKind) {
+			t.Errorf("kind %q = %v; want ErrRubrikFailureKind", kind, err)
+		}
+	}
+	if _, err := s.RecordConnectionSuccess(ctx, id, c.Revision, time.Time{}); !errors.Is(err, ErrRubrikContactTime) {
+		t.Errorf("zero success time = %v; want ErrRubrikContactTime", err)
+	}
+	if _, err := s.RecordConnectionFailure(ctx, id, c.Revision, RubrikFailureAuth, time.Time{}); !errors.Is(err, ErrRubrikContactTime) {
+		t.Errorf("zero failure time = %v; want ErrRubrikContactTime", err)
+	}
+	if got := read(); got.LastFailureKind != RubrikFailureUnreadable || !same(got.LastFailureAt, at(34)) {
+		t.Errorf("refused writes changed the row: %+v", got)
+	}
+
+	// A save between the contact and its record clears the health and
+	// advances the revision, so the old revision's outcome is dropped.
+	saved, err := s.UpsertConnection(ctx, id, RubrikConnectionWrite{
+		TenantURL: "https://tenant.my.rubrik.com", ClientID: "client-2", KeptFrom: "https://tenant.my.rubrik.com", UpdatedBy: "admin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.LastSuccessAt != nil || saved.LastFailureAt != nil || saved.LastFailureKind != "" {
+		t.Fatalf("save kept health %+v; want it cleared", saved)
+	}
+	if ok, err := s.RecordConnectionSuccess(ctx, id, c.Revision, at(70)); err != nil || ok {
+		t.Errorf("success at the old revision = (%v, %v); want no write", ok, err)
+	}
+	if ok, err := s.RecordConnectionFailure(ctx, id, c.Revision, RubrikFailureUnreachable, at(70)); err != nil || ok {
+		t.Errorf("failure at the old revision = (%v, %v); want no write", ok, err)
+	}
+	if got := read(); got.LastSuccessAt != nil || got.LastFailureAt != nil || got.LastFailureKind != "" {
+		t.Fatalf("old-revision outcomes landed on the new settings: %+v", got)
+	}
+	if ok, err := s.RecordConnectionFailure(ctx, id, saved.Revision, RubrikFailureUnreachable, at(5)); err != nil || !ok {
+		t.Fatalf("failure at the new revision = (%v, %v); want a write", ok, err)
+	}
+	if got := read(); got.LastFailureKind != RubrikFailureUnreachable || got.LastSuccessAt != nil {
+		t.Errorf("after a new-revision failure = %+v", got)
+	}
+
+	missing := testOwnerID(t)
+	if ok, err := s.RecordConnectionSuccess(ctx, missing, 1, at(80)); err != nil || ok {
+		t.Errorf("success for a missing connection = (%v, %v); want no write and no error", ok, err)
+	}
+	if ok, err := s.RecordConnectionFailure(ctx, missing, 1, RubrikFailureAuth, at(80)); err != nil || ok {
+		t.Errorf("failure for a missing connection = (%v, %v); want no write and no error", ok, err)
+	}
+}
+
+// 000032 lets the local cluster's mapping be keyed "local" when the local
+// clusters row has another id (KUBECENTER_CLUSTERID), and keeps the cluster
+// delete cascade through a trigger. The down file drops a mapping with no
+// clusters row so the foreign key can come back.
+func TestMigration000032_LocalMappingKey(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	if err := m.Migrate(31); err != nil {
+		t.Fatalf("migrating to 000031: %v", err)
+	}
+	s := NewRubrikStore(pool, rubrikTestKey)
+	connID, conn := newRubrikTestConnection(t, s, "https://tenant.my.rubrik.com")
+	// The local row as EnsureLocal writes it for KUBECENTER_CLUSTERID=home.
+	if _, err := pool.Exec(ctx, `INSERT INTO clusters (id, name, display_name, api_server_url, auth_type, auth_data, is_local, status)
+		VALUES ('home', 'home', 'Local Cluster', 'https://kubernetes.default.svc', 'in-cluster', '{}', true, 'connected')`); err != nil {
+		t.Fatalf("writing local cluster row: %v", err)
+	}
+	local := RubrikMappingWrite{
+		ClusterID: RubrikLocalClusterID, ConnectionID: connID, ConnectionRevision: conn.Revision,
+		RSCClusterID: "rsc-local", RSCClusterName: "prod-east", ClusterGeneration: "local", UpdatedBy: "admin",
+	}
+	if _, err := s.SetMapping(ctx, local); err == nil {
+		t.Fatal("local mapping at 31 succeeded; the 000031 foreign key should refuse it")
+	}
+
+	if err := m.Migrate(32); err != nil {
+		t.Fatalf("migrating to 000032: %v", err)
+	}
+	if _, err := s.SetMapping(ctx, local); err != nil {
+		t.Fatalf("local mapping at 32: %v", err)
+	}
+	got, err := s.GetMapping(ctx, RubrikLocalClusterID)
+	if err != nil || got.RSCClusterID != "rsc-local" {
+		t.Fatalf("local mapping at 32 = %+v, %v; want rsc-local", got, err)
+	}
+	insertRubrikPollerRows(ctx, t, pool, RubrikLocalClusterID)
+
+	// The local row named by its configured id is refused, so the local
+	// cluster cannot get a second mapping beside "local".
+	byConfiguredID := local
+	byConfiguredID.ClusterID, byConfiguredID.RSCClusterID = "home", "rsc-home"
+	if _, err := s.SetMapping(ctx, byConfiguredID); !errors.Is(err, ErrRubrikClusterUnknown) {
+		t.Errorf("local row by its configured id = %v; want ErrRubrikClusterUnknown", err)
+	}
+
+	// A remote cluster that is not registered is still refused.
+	unknown := local
+	unknown.ClusterID, unknown.RSCClusterID = "not-registered", "rsc-unknown"
+	if _, err := s.SetMapping(ctx, unknown); !errors.Is(err, ErrRubrikClusterUnknown) {
+		t.Errorf("unregistered cluster at 32 = %v; want ErrRubrikClusterUnknown", err)
+	}
+
+	// Deleting a remote cluster still deletes its mapping and poller rows.
+	remote := mapRubrikTestCluster(t, s, pool, connID, "rsc-remote")
+	insertRubrikPollerRows(ctx, t, pool, remote)
+	if _, err := pool.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetMapping(ctx, remote); !errors.Is(err, ErrRubrikMappingNotFound) {
+		t.Errorf("remote mapping after cluster delete = %v; want ErrRubrikMappingNotFound", err)
+	}
+	if n := countRubrikPollerRows(ctx, t, pool, remote); n != 0 {
+		t.Errorf("remote poller rows after cluster delete = %d; want 0", n)
+	}
+	if _, err := s.GetMapping(ctx, RubrikLocalClusterID); err != nil {
+		t.Errorf("local mapping after a remote cluster delete: %v", err)
+	}
+
+	// The down file drops the mapping with no clusters row, then restores
+	// the foreign key.
+	kept := mapRubrikTestCluster(t, s, pool, connID, "rsc-kept")
+	if err := m.Migrate(31); err != nil {
+		t.Fatalf("rolling back 000032: %v", err)
+	}
+	if _, err := s.GetMapping(ctx, RubrikLocalClusterID); !errors.Is(err, ErrRubrikMappingNotFound) {
+		t.Errorf("local mapping after rollback = %v; want ErrRubrikMappingNotFound", err)
+	}
+	if n := countRubrikPollerRows(ctx, t, pool, RubrikLocalClusterID); n != 0 {
+		t.Errorf("local poller rows after rollback = %d; want 0", n)
+	}
+	if _, err := s.GetMapping(ctx, kept); err != nil {
+		t.Errorf("registered cluster's mapping after rollback: %v", err)
+	}
+	if _, err := s.SetMapping(ctx, local); err == nil {
+		t.Error("local mapping after rollback succeeded; the restored foreign key should refuse it")
+	}
+
+	if err := m.Migrate(32); err != nil {
+		t.Fatalf("re-applying 000032: %v", err)
+	}
+	if _, err := s.SetMapping(ctx, local); err != nil {
+		t.Errorf("local mapping after re-apply: %v", err)
+	}
+}
+
+// Running the up file against a database already at 32 must not fail.
+func TestMigration000032_UpIsIdempotent(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	if err := m.Migrate(32); err != nil {
+		t.Fatalf("migrating to 000032: %v", err)
+	}
+	up, err := os.ReadFile("migrations/000032_rubrik_mapping_local_key.up.sql")
+	if err != nil {
+		t.Fatalf("reading the up file: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), string(up)); err != nil {
+		t.Errorf("re-running 000032 up on a database at 32: %v", err)
+	}
+}
+
+// Local mapping saves have no clusters row to lock on, so they serialize on
+// a transaction advisory lock: a save waits while another transaction holds
+// it. Without the lock two first saves could interleave and keep one
+// save's RSC id with the other's name.
+func TestRubrikStore_LocalMappingSavesSerialize(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	if err := m.Migrate(32); err != nil {
+		t.Fatalf("migrating to 000032: %v", err)
+	}
+	s := NewRubrikStore(pool, rubrikTestKey)
+	connID, conn := newRubrikTestConnection(t, s, "https://tenant.my.rubrik.com")
+
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('rubrik_local_mapping'))`); err != nil {
+		t.Fatalf("taking the lock: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.SetMapping(ctx, RubrikMappingWrite{
+			ClusterID: RubrikLocalClusterID, ConnectionID: connID, ConnectionRevision: conn.Revision,
+			RSCClusterID: "rsc-local", RSCClusterName: "prod-east", ClusterGeneration: "local", UpdatedBy: "admin",
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("local save finished while the lock was held (err %v); want it to wait", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("local save after the lock was released: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("local save still waiting 10s after the lock was released")
+	}
+}
+
+// 000031's down file run by hand on a database at 32 (skipping 000032's
+// down file) drops 000032's trigger too. Left behind, the trigger would
+// name the dropped mappings table and fail every cluster delete.
+func TestMigration000031_DownByHandAt32KeepsClusterDeletesWorking(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	if err := m.Migrate(32); err != nil {
+		t.Fatalf("migrating to 000032: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM nc_notifications WHERE source = 'rubrik'`); err != nil {
+		t.Fatal(err)
+	}
+	down, err := os.ReadFile("migrations/000031_create_rubrik.down.sql")
+	if err != nil {
+		t.Fatalf("reading the down file: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(down)); err != nil {
+		t.Fatalf("running 000031 down by hand at 32: %v", err)
+	}
+	if tableExists(t, pool, "rubrik_cluster_mappings") {
+		t.Fatal("rubrik_cluster_mappings survived the down file")
+	}
+	clusterID := testOwnerID(t)
+	insertMetricsTestCluster(ctx, t, pool, clusterID)
+	if _, err := pool.Exec(ctx, `DELETE FROM clusters WHERE id = $1`, clusterID); err != nil {
+		t.Errorf("cluster delete after the by-hand rollback: %v", err)
 	}
 }

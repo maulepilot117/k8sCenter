@@ -12,7 +12,7 @@ function resolveContent(currentPath: string) {
   if (path === "/settings/auth") return <AuthSettings />;
   if (path === "/settings/audit") return <AuditLogViewer />;
 
-  // Default: general settings
+  // Default: general settings, which include the Rubrik section
   return <SettingsPage />;
 }
 

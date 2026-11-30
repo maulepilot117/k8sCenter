@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
 	"github.com/kubecenter/kubecenter/internal/store"
 	"github.com/kubecenter/kubecenter/internal/urlorigin"
@@ -351,6 +353,7 @@ func TestAdminEndpointsRefuseNonAdmins(t *testing.T) {
 		"GET /rubrik/namespaces":                             true,
 		"GET /rubrik/namespaces/{namespace}":                 true,
 		"GET /rubrik/sla-domains":                            true,
+		"GET /rubrik/operations":                             true,
 		"GET /rubrik/operations/{id}":                        true,
 		"POST /rubrik/namespaces/{namespace}/snapshots":      true,
 		"PUT /rubrik/namespaces/{namespace}/sla":             true,
@@ -1105,5 +1108,128 @@ func TestStatusWhenTheStoreFails(t *testing.T) {
 	st := responseData[StatusView](t, fx.do(t, owner, "local", http.MethodGet, "/rubrik/status", nil))
 	if st.Cluster.State != StateUnavailable {
 		t.Errorf("state = %q, want %q", st.Cluster.State, StateUnavailable)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Helm-suggested tenant URL (rubrik.tenantUrl)
+
+const helmTenant = "https://helm.my.rubrik.com"
+
+// withSuggestion rebuilds fx.h through NewHandler, as main does, with
+// Helm's tenant URL set to raw.
+func (fx *handlerFixture) withSuggestion(t *testing.T, raw string) {
+	t.Helper()
+	h, err := NewHandler(HandlerDeps{
+		Store:              fx.st,
+		Clusters:           fx.clusters,
+		Service:            fx.svc,
+		Access:             fx.h.access,
+		RSC:                fx.rsc,
+		Client:             fx.flush,
+		Audit:              fx.audit,
+		ConnectionID:       testConn,
+		ValidateURL:        func(context.Context, string) error { return nil },
+		SuggestedTenantURL: raw,
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	fx.h = h
+}
+
+func TestStatusSuggestsHelmTenantURLOnlyWhileNothingIsSaved(t *testing.T) {
+	fx := newHandlerFixture(t)
+	fx.withSuggestion(t, " "+helmTenant+" ")
+
+	// A saved connection is the one source of truth: Helm's URL is not
+	// offered, even to an admin.
+	rec := fx.do(t, admin, "local", http.MethodGet, "/rubrik/status", nil)
+	wantStatus(t, rec, http.StatusOK)
+	if strings.Contains(rec.Body.String(), "suggestedTenantUrl") || strings.Contains(rec.Body.String(), "helm.my.rubrik") {
+		t.Fatalf("a saved connection still carries the Helm URL: %s", rec.Body.String())
+	}
+	if got := responseData[StatusView](t, rec).Connection.TenantURL; got != testTenant {
+		t.Errorf("tenantUrl = %q, want the saved %q", got, testTenant)
+	}
+
+	// Nothing saved: the admin sees it as a suggestion, trimmed.
+	fx.st.setRevision(0)
+	st := responseData[StatusView](t, fx.do(t, admin, "local", http.MethodGet, "/rubrik/status", nil))
+	if st.Connection == nil || st.Connection.Configured || st.Connection.SuggestedTenantURL != helmTenant {
+		t.Fatalf("unconfigured admin connection = %+v, want suggestion %q", st.Connection, helmTenant)
+	}
+	if st.Connection.TenantURL != "" {
+		t.Errorf("the suggestion is reported as a saved tenantUrl: %+v", st.Connection)
+	}
+
+	// A non-admin never sees it: the answer succeeds, with no connection.
+	rec = fx.do(t, owner, "local", http.MethodGet, "/rubrik/status", nil)
+	wantStatus(t, rec, http.StatusOK)
+	if strings.Contains(rec.Body.String(), "helm.my.rubrik") || strings.Contains(rec.Body.String(), "suggestedTenantUrl") {
+		t.Errorf("non-admin status carries the Helm URL: %s", rec.Body.String())
+	}
+	if got := responseData[StatusView](t, rec); got.Connection != nil {
+		t.Errorf("non-admin status has a connection: %+v", got.Connection)
+	}
+
+	// A connection that cannot be read is not "nothing saved": one may
+	// exist, and saving Helm's URL over it could move the tenant and clear
+	// every mapping. So it is not offered.
+	fx.st.mu.Lock()
+	fx.st.getErr = errors.New("pool closed")
+	fx.st.mu.Unlock()
+	rec = fx.do(t, admin, "local", http.MethodGet, "/rubrik/status", nil)
+	wantStatus(t, rec, http.StatusOK)
+	st = responseData[StatusView](t, rec)
+	if st.Connection == nil || st.Connection.Health != HealthUnavailable || st.Connection.SuggestedTenantURL != "" {
+		t.Errorf("unreadable connection = %+v, want unavailable with no suggestion", st.Connection)
+	}
+	fx.st.mu.Lock()
+	fx.st.getErr = nil
+	fx.st.mu.Unlock()
+
+	// Nothing is written: the store still has no connection.
+	if _, _, err := fx.st.GetConnection(context.Background(), testConn); !errors.Is(err, store.ErrRubrikConnectionNotFound) {
+		t.Errorf("GetConnection after status = %v, want not found", err)
+	}
+	if n := len(fx.audit.all()); n != 0 {
+		t.Errorf("status wrote %d audit entries", n)
+	}
+}
+
+func TestSuggestedTenantURLKeepsOnlyAValidTenantAddress(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"", ""},
+		{"   ", ""},
+		{helmTenant, helmTenant},
+		{helmTenant + "/", helmTenant + "/"},
+		{"  " + helmTenant + "\n", helmTenant},
+		{"http://helm.my.rubrik.com", ""},
+		{"https://", ""},
+		{"helm.my.rubrik.com", ""},
+		{"https://user:pw@helm.my.rubrik.com", ""},
+		{helmTenant + "/api", ""},
+		{helmTenant + "?x=1", ""},
+		{helmTenant + "#f", ""},
+		{"https://" + strings.Repeat("a", maxTenantURLBytes) + ".com", ""},
+	} {
+		if got := suggestedTenantURL(c.in, slog.New(slog.DiscardHandler)); got != c.want {
+			t.Errorf("suggestedTenantURL(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// The store keys the local cluster's mapping by its own constant (it cannot
+// import k8s), and the handler passes k8s.NormalizedClusterID's "local". The
+// two must stay one value, or every local mapping save would take the remote
+// path and be refused as an unregistered cluster.
+func TestLocalMappingKeyMatchesLocalClusterID(t *testing.T) {
+	if store.RubrikLocalClusterID != k8s.LocalClusterID {
+		t.Fatalf("store.RubrikLocalClusterID = %q, k8s.LocalClusterID = %q; want one value",
+			store.RubrikLocalClusterID, k8s.LocalClusterID)
+	}
+	if got := k8s.NormalizedClusterID(""); got != store.RubrikLocalClusterID {
+		t.Fatalf("NormalizedClusterID(\"\") = %q; want %q", got, store.RubrikLocalClusterID)
 	}
 }

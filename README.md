@@ -36,6 +36,10 @@ A web-based Kubernetes management platform that delivers vCenter-level functiona
 - Flux Notification Controller support (Provider, Alert, Receiver CRUD)
 - GitOps actions: sync, suspend/resume, rollback with real-time WebSocket status updates
 
+**Backup**
+- Velero backups, restores, schedules and storage locations, with backup assurance for the local cluster
+- Rubrik Security Cloud (preview, off by default): per-namespace protection, failed-job notifications and, with writes turned on, on-demand snapshots, SLA changes and restores, each checked against the user's own RBAC grants — see the [Rubrik operator guide](docs/rubrik-operator-guide.md)
+
 **Multi-Cluster**
 - Cluster routing via X-Cluster-ID header with encrypted credential storage
 - SSRF-protected registration, background health probing (60s), connection testing
@@ -95,7 +99,7 @@ What works against a registered remote cluster, operation by operation. The tabl
 | Incident evidence capture | Yes | No | `incidents/handler_capture.go` (400 `remote_capture_unsupported`: evidence is collected from the local cluster's diagnostics, objects and events). Reading, sharing and exporting an incident work under any selection: every evidence item is re-authorized against the cluster recorded on it, never the selected one |
 | Prometheus queries | Yes | Yes | With a per-cluster metrics binding (`PUT /clusters/{id}/metrics`); without one the route answers 404 `metrics_not_configured`. A remote cluster is never answered from the local Prometheus |
 | Dashboard trends | Yes | Yes | With a per-cluster metrics binding (`PUT /clusters/{id}/metrics`); without one the route answers 404 `metrics_not_configured` and the cards render without sparklines |
-| Rubrik protection (requires the Rubrik provider) | Yes | Yes | Each cluster is read from Rubrik Security Cloud through its own cluster mapping, set by an admin; the routes exist only while `rubrik.enabled` is set. On a remote cluster only admins see Rubrik data, through the same admin gate as every remote selection. Authorization asks for the read grant, `get` on `protections` in `rubrik.kubecenter.io` |
+| Rubrik protection (requires the Rubrik provider) | Yes | Yes | Each cluster is read from Rubrik Security Cloud through its own cluster mapping, set by an admin; the routes exist whenever k8sCenter has PostgreSQL. On a remote cluster only admins see Rubrik data, through the same admin gate as every remote selection. Authorization asks for the read grant, `get` on `protections` in `rubrik.kubecenter.io` |
 
 Remote pages get no live updates: the WebSocket feed carries the local cluster's informer events only. Refresh the page to see changes on a remote cluster.
 
@@ -250,6 +254,7 @@ See the [wiki](https://github.com/maulepilot117/k8sCenter/wiki) for detailed doc
 - **[API Reference](https://github.com/maulepilot117/k8sCenter/wiki/API-Reference)** — full endpoint listing with auth requirements
 - **[Architecture](https://github.com/maulepilot117/k8sCenter/wiki/Architecture)** — project structure, design decisions, package layout
 - **[Security](SECURITY.md)** — security model, vulnerability reporting
+- **[Rubrik operator guide](docs/rubrik-operator-guide.md)** — RSC service account, connection and cluster mapping, RBAC grants, egress
 
 ## Contributing
 

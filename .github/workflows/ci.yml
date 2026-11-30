@@ -87,7 +87,7 @@ jobs:
           # security fixes land deterministically — a floating prefix
           # would lag the patch on CI runners cached from an earlier
           # release. Keep in step with go.mod and backend/Dockerfile.
-          go-version: "1.27.3"
+          go-version: "1.27.4"
           cache-dependency-path: backend/go.sum
 
       - name: Check cluster-routing discipline
@@ -240,7 +240,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: "v3.16.2"
 

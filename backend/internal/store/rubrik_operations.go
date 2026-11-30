@@ -362,6 +362,43 @@ func (s *RubrikStore) OpenOperations(ctx context.Context, clusterID string) ([]R
 	return out, nil
 }
 
+// MaxRecentRubrikOperations bounds one listing of recent operations.
+const MaxRecentRubrikOperations = 100
+
+// ErrRubrikOperationKind is returned for a kind no operation can have.
+var ErrRubrikOperationKind = errors.New("unknown rubrik operation kind")
+
+// RecentOperations returns the cluster's newest operations of one kind,
+// newest first, at most limit of them. truncated reports that older ones
+// exist. It reads every owner's operations: the caller applies the read
+// rule to each.
+func (s *RubrikStore) RecentOperations(ctx context.Context, clusterID, kind string, limit int) ([]RubrikOperation, bool, error) {
+	switch kind {
+	case RubrikOpSnapshot, RubrikOpSLAAssign, RubrikOpRestore:
+	default:
+		return nil, false, ErrRubrikOperationKind
+	}
+	if limit <= 0 || limit > MaxRecentRubrikOperations {
+		limit = MaxRecentRubrikOperations
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+rubrikOperationColumns+` FROM rubrik_operations
+		WHERE cluster_id = $1::text AND kind = $2::text
+		ORDER BY created_at DESC, id DESC
+		LIMIT $3`, clusterID, kind, limit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing recent rubrik operations: %w", err)
+	}
+	out, err := collectRubrikOperations(rows)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing recent rubrik operations: %w", err)
+	}
+	if len(out) > limit {
+		return out[:limit], true, nil
+	}
+	return out, false, nil
+}
+
 func collectRubrikOperations(rows pgx.Rows) ([]RubrikOperation, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RubrikOperation, error) {
 		return scanRubrikOperation(row)

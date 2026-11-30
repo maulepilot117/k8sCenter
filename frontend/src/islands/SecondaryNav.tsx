@@ -107,7 +107,7 @@ export default function SecondaryNav({ currentPath }: SecondaryNavProps) {
     }))
     .filter((g) => g.items.length);
 
-  // Total nav items in this domain (for the "N items" header badge).
+  // Nav items this user can see in this domain (the "N items" header badge).
   const totalItems = domain.groups.reduce((sum, g) => sum + g.items.length, 0);
 
   const isActive = (it: NavItem) =>

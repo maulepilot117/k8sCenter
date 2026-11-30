@@ -113,6 +113,24 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "rubrik": {
+      "type": "object",
+      "description": "Rubrik Security Cloud backup provider (preview). Booleans only: a quoted \"false\" would render as on.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Deprecated and ignored: the provider is always on when PostgreSQL is configured. Kept so existing values files still pass the schema."
+        },
+        "writesEnabled": { "type": "boolean" },
+        "tenantUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^$|^https://[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.?(:[0-9]{1,5})?/?$",
+          "description": "RSC tenant URL pre-filled on Settings → Rubrik while no connection is saved. Empty, or https:// and a host name, an optional port and an optional trailing slash: no path, query, fragment or credentials. Never stored."
+        }
+      },
+      "additionalProperties": false
+    },
     "mobile": {
       "type": "object",
       "description": "Mobile app Universal Link domain hosting — opt-in.",
