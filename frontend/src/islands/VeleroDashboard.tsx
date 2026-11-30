@@ -5,6 +5,7 @@ import {
   type RestoreSource,
   RestoreSourceDialog,
 } from "@/components/rubrik/RestoreSourceDialog.tsx";
+import { useRubrikLink } from "@/components/rubrik/RubrikLink.tsx";
 import { RubrikNamespacePanel } from "@/components/rubrik/RubrikNamespacePanel.tsx";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
@@ -81,13 +82,23 @@ function joinLists(names: ListName[]): string {
 
 interface Props {
   initialTab?: Tab;
+  /**
+   * A Rubrik notification link's `?namespace=` and `?cluster=` (Backups
+   * tab): that namespace's Rubrik panel opens once the list shows it.
+   */
+  linkNamespace?: string;
+  linkCluster?: string;
 }
 
 // ---------------------------------------------------------------------------
 // Shared data-fetch hook
 // ---------------------------------------------------------------------------
 
-export default function VeleroDashboard({ initialTab = "backups" }: Props) {
+export default function VeleroDashboard({
+  initialTab = "backups",
+  linkNamespace,
+  linkCluster,
+}: Props) {
   const isClient = useIsClient();
   const [status, setStatus] = useState<VeleroStatus | null>(null);
   const [backups, setBackups] = useState<Backup[]>([]);
@@ -112,6 +123,18 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
   const [rubrikPanel, setRubrikPanel] = useState<string | null>(null);
   /** New restore is asking where to restore from. */
   const [restoreSourceOpen, setRestoreSourceOpen] = useState(false);
+  /** Opening a namespace by hand answers a "not in your list" notice. */
+  const openRubrikPanel = (ns: string) => {
+    rubrikLink.dismissNamespaceNotice();
+    setRubrikPanel(ns);
+  };
+  // A Rubrik notification links to a namespace on the Backups page.
+  const rubrikLink = useRubrikLink({
+    linkNamespace: initialTab === "backups" ? linkNamespace : undefined,
+    linkCluster: initialTab === "backups" ? linkCluster : undefined,
+    list: rubrik,
+    onOpen: setRubrikPanel,
+  });
   // A write from the panel can change an object's snapshot or SLA: read the
   // rows again when it closes, keeping them on screen meanwhile.
   const closeRubrikPanel = useCallback(() => {
@@ -534,6 +557,7 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
       {/* Rubrik rows show whether or not Velero is installed or readable. */}
       {!loading && withRubrik && (
         <>
+          {rubrikLink.notice}
           <RubrikNote list={rubrik} />
           {initialTab === "restores" && rubrikRestores.failed && (
             <Alert variant="warning">
@@ -567,7 +591,7 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
                   deleting={deleting}
                   onDelete={handleDeleteBackup}
                   rubrik={filteredRubrik}
-                  onOpenRubrik={setRubrikPanel}
+                  onOpenRubrik={openRubrikPanel}
                 />
               ) : (
                 <SchedulesResourceTable
@@ -576,7 +600,7 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
                   onDelete={handleDeleteSchedule}
                   rubrik={filteredRubrik}
                   slaFrequency={slaFrequency}
-                  onOpenRubrik={setRubrikPanel}
+                  onOpenRubrik={openRubrikPanel}
                 />
               )}
             </>

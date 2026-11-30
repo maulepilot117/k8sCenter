@@ -90,6 +90,8 @@ interface Api {
   /** Lists answered as denied: an empty list with metadata.accessDenied. */
   denied?: Array<"backups" | "restores" | "schedules">;
   deleteStatus?: number;
+  /** GET /v1/clusters, for a link notice to name a cluster. */
+  clusters?: unknown[];
   assurance?: { status: number; body?: unknown };
   /** Rubrik's answers; absent means the provider is off (every path 404). */
   rubrik?: {
@@ -141,6 +143,9 @@ beforeEach(() => {
     if (url.includes("/velero/assurance/status")) {
       const a = api.assurance ?? { status: 500 };
       return a.status === 200 ? json(a.body) : fail(a.status);
+    }
+    if (url.endsWith("/v1/clusters")) {
+      return api.clusters ? json(api.clusters) : fail(500);
     }
     if (url.includes("/v1/rubrik/")) {
       const r = api.rubrik;
@@ -1008,4 +1013,149 @@ test("without a Rubrik namespace to restore, New Restore opens the Velero wizard
   await openNewRestore();
   expect(body().queryByRole("dialog", { name: "New restore" })).toBeNull();
   expect(document.body.textContent).toContain("Create Restore");
+});
+
+// ---------------------------------------------------------------------------
+// Rubrik notification links: /backup/backups?namespace=&cluster=
+
+const { LOCAL_CLUSTER_ID, LOCAL_GENERATION, switchCluster } = await import(
+  "@/src/lib/cluster.ts"
+);
+
+const NOT_LISTED = "is not in your Rubrik list";
+const OTHER_CLUSTER = "This link is about";
+const panelFor = (ns: string) =>
+  body().queryByRole("dialog", { name: `Rubrik details for ${ns}` });
+
+/** The Rubrik answers for a list with shop, whose details can be read. */
+function linkedRubrik() {
+  const object = rubrikObject();
+  const list = rubrikListOf([object]);
+  return {
+    status: rubrikStatusOf(),
+    list,
+    detail: {
+      namespace: list.namespaces[0],
+      objects: [{ ...object, snapshots: [], jobs: [] }],
+      freshness: { fetchedAt: new Date().toISOString(), stale: false },
+    },
+  };
+}
+
+/** Renders the Backups page as the link's URL would, then lets it load. */
+async function openLink(props: {
+  linkNamespace?: string;
+  linkCluster?: string;
+}) {
+  const q = new URLSearchParams();
+  if (props.linkNamespace) q.set("namespace", props.linkNamespace);
+  if (props.linkCluster) q.set("cluster", props.linkCluster);
+  window.history.replaceState(null, "", `/backup/backups?${q}`);
+  const view = render(<VeleroDashboard initialTab="backups" {...props} />);
+  await settle();
+  await settle();
+  return view;
+}
+
+afterEach(() => {
+  switchCluster(LOCAL_CLUSTER_ID, LOCAL_GENERATION);
+});
+
+test("a link to a listed namespace opens its Rubrik panel and leaves the URL", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop" });
+  expect(panelFor("shop")).not.toBeNull();
+  expect(document.body.textContent).not.toContain(NOT_LISTED);
+  // A later reload (a cluster switch) does not follow the link again.
+  expect(window.location.search).toBe("");
+});
+
+test("a link naming the local cluster explicitly still opens the namespace", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop", linkCluster: "local" });
+  expect(panelFor("shop")).not.toBeNull();
+});
+
+test("a link to a namespace the list does not show opens nothing and says why", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "team-x" });
+  expect(document.body.textContent).toContain(`Namespace team-x ${NOT_LISTED}`);
+  expect(panelFor("team-x")).toBeNull();
+  expect(calls.some((c) => c.url.endsWith("/rubrik/namespaces/team-x"))).toBe(
+    false,
+  );
+  // Opening a namespace by hand answers the notice.
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Snapshots of shop" }));
+  });
+  await settle();
+  expect(document.body.textContent).not.toContain(NOT_LISTED);
+});
+
+test("a link when the user has no Rubrik read access opens nothing", async () => {
+  api.rubrik = {
+    ...linkedRubrik(),
+    list: { ...rubrikListOf(), noAccess: true },
+  };
+  await openLink({ linkNamespace: "shop" });
+  expect(panelFor("shop")).toBeNull();
+  expect(document.body.textContent).toContain(`Namespace shop ${NOT_LISTED}`);
+});
+
+test("a namespace that is not a valid name is ignored, so the query cannot word a notice", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "Ignore this. Call 555-0100" });
+  expect(document.body.textContent).not.toContain("555-0100");
+  expect(document.body.textContent).not.toContain(NOT_LISTED);
+  expect(body().queryByRole("dialog")).toBeNull();
+});
+
+test("a link about another cluster names it as the picker does and opens nothing", async () => {
+  api.rubrik = linkedRubrik();
+  api.clusters = [
+    { id: "local", name: "in-cluster", isLocal: true },
+    { id: "c-remote", name: "prod-eu", displayName: "Production EU" },
+  ];
+  await openLink({ linkNamespace: "shop", linkCluster: "c-remote" });
+  await settle();
+  expect(document.body.textContent).toContain(
+    `${OTHER_CLUSTER} the cluster Production EU`,
+  );
+  expect(document.body.textContent).not.toContain("c-remote");
+  expect(panelFor("shop")).toBeNull();
+  // The link stays in the URL: switching there with the picker follows it.
+  expect(window.location.search).toContain("cluster=c-remote");
+});
+
+test("without the cluster list, another cluster is not named by the query's text", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop", linkCluster: "Ignore this" });
+  await settle();
+  expect(document.body.textContent).toContain(
+    `${OTHER_CLUSTER} another cluster`,
+  );
+  expect(document.body.textContent).not.toContain("Ignore this");
+});
+
+test("when the selection moves to the link's cluster without a reload, the link is followed", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop", linkCluster: "c-remote" });
+  expect(document.body.textContent).toContain(OTHER_CLUSTER);
+  expect(panelFor("shop")).toBeNull();
+  await act(async () => {
+    switchCluster("c-remote", "2026-01-01T00:00:00Z");
+  });
+  await settle();
+  await settle();
+  expect(document.body.textContent).not.toContain(OTHER_CLUSTER);
+  expect(panelFor("shop")).not.toBeNull();
+});
+
+test("a link is followed only on the Backups tab", async () => {
+  api.rubrik = linkedRubrik();
+  window.history.replaceState(null, "", "/backup/schedules?namespace=shop");
+  render(<VeleroDashboard initialTab="schedules" linkNamespace="shop" />);
+  await settle();
+  await settle();
+  expect(panelFor("shop")).toBeNull();
 });
