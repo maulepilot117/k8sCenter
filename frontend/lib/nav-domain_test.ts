@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { getActiveDomain } from "./constants.ts";
+import {
+  DOMAIN_SECTIONS,
+  getActiveDomain,
+  SETTINGS_SECTION,
+} from "./constants.ts";
 
 // The Security domain's routes are spread across three URL prefixes:
 // /rbac (Access Control + the landing page), /admin (webhooks), and
@@ -47,4 +51,31 @@ test("getActiveDomain: /changes and a receipt -> tools", () => {
 // A path that merely starts with the same letters is not the receipts page.
 test("getActiveDomain: /changesets is not claimed by the receipts entry", () => {
   expect(getActiveDomain("/changesets")).toBeNull();
+});
+
+// Storage lists two pages under /cluster. The /cluster rule sends the
+// cluster pages no section lists to Overview, but it must not take these
+// two: Overview has no menu, so the Storage menu would empty on them.
+test("getActiveDomain: Storage's /cluster pages and a PV detail -> storage", () => {
+  expect(getActiveDomain("/cluster/pvs")).toBe("storage");
+  expect(getActiveDomain("/cluster/pvs/pv-data-0")).toBe("storage");
+  expect(getActiveDomain("/cluster/storageclasses")).toBe("storage");
+});
+
+test("getActiveDomain: /cluster pages no section lists -> overview", () => {
+  expect(getActiveDomain("/cluster/nodes")).toBe("overview");
+  expect(getActiveDomain("/cluster/namespaces")).toBe("overview");
+});
+
+// Every menu entry must keep its own menu open, wherever its URL lives.
+test("getActiveDomain: every nav item resolves to the section that lists it", () => {
+  for (const section of [...DOMAIN_SECTIONS, SETTINGS_SECTION]) {
+    for (const group of section.groups ?? []) {
+      for (const item of group.items) {
+        expect({ href: item.href, domain: getActiveDomain(item.href) }).toEqual(
+          { href: item.href, domain: section.id },
+        );
+      }
+    }
+  }
 });
