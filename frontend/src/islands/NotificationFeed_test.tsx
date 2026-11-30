@@ -461,9 +461,9 @@ test("a Rubrik row shows the Rubrik badge and links to the Rubrik page", async (
   // does not show the selected cluster's data as the row's; a local row with
   // no namespace (a monitoring gap) opens the page itself.
   const expected = [
-    "/backup/rubrik?namespace=team-a",
-    "/backup/rubrik?namespace=team-b&cluster=c-remote",
-    "/backup/rubrik",
+    "/backup/backups?namespace=team-a",
+    "/backup/backups?namespace=team-b&cluster=c-remote",
+    "/backup/backups",
   ];
   for (const isAdmin of [false, true]) {
     const urls = rubrikDefaults()
@@ -476,7 +476,7 @@ test("a Rubrik row shows the Rubrik badge and links to the Rubrik page", async (
     notifActionUrl(
       asNote(note(5, { source: "rubrik", resourceNamespace: "a&b" })),
     ),
-  ).toBe("/backup/rubrik?namespace=a%26b");
+  ).toBe("/backup/backups?namespace=a%26b");
 });
 
 test("Rubrik rows with the same fixed title say which namespace, cluster and gap they are about", async () => {
