@@ -98,6 +98,7 @@ interface Api {
     /** The list read fails with this status and reason. */
     listFail?: { status: number; reason: string };
     detail?: RubrikNamespaceDetail;
+    slaDomains?: unknown;
   };
 }
 let api: Api = {};
@@ -148,6 +149,9 @@ beforeEach(() => {
         return r.listFail
           ? fail(r.listFail.status, r.listFail.reason)
           : json(r.list);
+      }
+      if (url.endsWith("/rubrik/sla-domains")) {
+        return r.slaDomains ? json(r.slaDomains) : fail(500);
       }
       if (/\/rubrik\/namespaces\/[^/]+$/.test(url) && r.detail) {
         return json(r.detail);
@@ -741,4 +745,85 @@ test("Refresh reads Rubrik again too", async () => {
   });
   await settle();
   expect(rubrikReads()).toBe(2);
+});
+
+// ---------------------------------------------------------------------------
+// Rubrik SLA domains on the Schedules page
+
+test("Rubrik objects are listed with the Velero schedules, with how often their SLA runs", async () => {
+  api.schedules = [schedule("daily")];
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list: rubrikListOf([rubrikObject({ slaAssignment: "Direct" })]),
+    slaDomains: {
+      noAccess: false,
+      slaDomains: [{ id: "sla-gold", name: "Gold", frequency: 4 * 3.6e12 }],
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="schedules" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("1 schedule · 1 Rubrik object");
+  expect(text).toContain("daily");
+  expect(text).toContain("SLA Gold");
+  expect(text).toContain("every 4 h");
+  const providers = body()
+    .getAllByRole("row")
+    .slice(1)
+    .map(
+      (r: HTMLElement) => r.querySelectorAll('[role="cell"]')[1]?.textContent,
+    );
+  expect(providers).toEqual(["Velero", "Rubrik"]);
+});
+
+test("a failed SLA domain read only leaves the frequency out", async () => {
+  api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
+  const view = render(<VeleroDashboard initialTab="schedules" />);
+  await settle();
+  expect(view.container.textContent).toContain("SLA Gold");
+  expect(view.container.textContent).not.toContain("every");
+});
+
+test("Rubrik SLA rows show on a cluster without Velero, and Details opens the panel", async () => {
+  api.detected = false;
+  api.schedules = [schedule("ghost")];
+  const object = rubrikObject();
+  const list = rubrikListOf([object]);
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list,
+    detail: {
+      namespace: list.namespaces[0],
+      objects: [{ ...object, snapshots: [], jobs: [] }],
+      freshness: { fetchedAt: new Date().toISOString(), stale: false },
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="schedules" />);
+  await settle();
+  expect(view.container.textContent).toContain("Velero Not Detected");
+  expect(view.container.textContent).toContain("SLA Gold");
+  expect(view.container.textContent).not.toContain("ghost");
+  await act(async () => {
+    fireEvent.click(
+      body().getByRole("button", { name: "Rubrik details of shop" }),
+    );
+  });
+  await settle();
+  body().getByRole("dialog", { name: "Rubrik details for shop" });
+});
+
+test("the SLA domains are read only on the Schedules tab", async () => {
+  api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  expect(calls.some((c) => c.url.endsWith("/rubrik/sla-domains"))).toBe(false);
+});
+
+test("the Restores tab stays Velero only", async () => {
+  api.restores = [restore("r1", "nightly-1")];
+  api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
+  const view = render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  expect(view.container.textContent).toContain("r1");
+  expect(view.container.textContent).not.toContain("SLA Gold");
 });

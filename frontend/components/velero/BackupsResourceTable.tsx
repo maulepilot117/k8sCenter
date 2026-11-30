@@ -24,6 +24,10 @@ export interface RubrikBackupRow {
   /** "Namespace", or "Protection set" with what it covers. */
   kind: string;
   sla: string;
+  /** The effective SLA domain's id, to look up its frequency. */
+  slaId: string;
+  /** RSC's assignment type: Direct, Derived (inherited) or Unassigned. */
+  assignment?: string;
   compliance: RubrikCompliance;
   newestSnapshot?: string;
   relic: boolean;
@@ -54,6 +58,8 @@ export function rubrikBackupRows(input: RubrikInput): RubrikBackupRow[] {
         ? `Protection set · covers ${covers(o)}`
         : "Namespace",
     sla: o.effectiveSla?.name || "No SLA",
+    slaId: o.effectiveSla?.id ?? "",
+    assignment: o.slaAssignment,
     compliance: o.compliance,
     newestSnapshot: o.newestSnapshot,
     relic: !!o.relic,
@@ -62,7 +68,8 @@ export function rubrikBackupRows(input: RubrikInput): RubrikBackupRow[] {
   }));
 }
 
-const COMPLIANCE: Record<
+/** A Rubrik row's status badge: its SLA compliance. */
+export const RUBRIK_COMPLIANCE: Record<
   RubrikCompliance,
   { label: string; tone: "ok" | "crit" | "neutral" }
 > = {
@@ -203,7 +210,7 @@ export function BackupsResourceTable({
   }));
 
   for (const r of rubrik) {
-    const badge = COMPLIANCE[r.compliance] ?? COMPLIANCE.unknown;
+    const badge = RUBRIK_COMPLIANCE[r.compliance] ?? RUBRIK_COMPLIANCE.unknown;
     const panel = r.panelNamespace;
     rows.push({
       id: `rubrik/${r.id}`,

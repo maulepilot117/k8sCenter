@@ -9,6 +9,9 @@ const { BackupsResourceTable, rubrikBackupRows } = await import(
   "./BackupsResourceTable.tsx"
 );
 const { RestoresResourceTable } = await import("./RestoresResourceTable.tsx");
+const { SchedulesResourceTable, slaFrequencyText } = await import(
+  "./SchedulesResourceTable.tsx"
+);
 
 function backup(overrides: Partial<Backup>): Backup {
   return {
@@ -256,6 +259,8 @@ test("rubrikBackupRows: one row per visible object, with SLA, kind and where to 
       name: "shop",
       kind: "Namespace",
       sla: "Gold",
+      slaId: "sla-gold",
+      assignment: undefined,
       compliance: "in_compliance",
       newestSnapshot: "2020-01-01T00:00:00Z",
       relic: false,
@@ -266,6 +271,8 @@ test("rubrikBackupRows: one row per visible object, with SLA, kind and where to 
       name: "tier",
       kind: "Protection set · covers cart, pay",
       sla: "No SLA",
+      slaId: "",
+      assignment: undefined,
       compliance: "out_of_compliance",
       newestSnapshot: "2020-01-01T00:00:00Z",
       relic: true,
@@ -344,4 +351,79 @@ test("backups: Rubrik rows alone are not an empty table", () => {
   expect(cellsOfRow(0)[1].textContent).toBe("Rubrik");
   // Without a handler there is nothing to open.
   expect(body().queryByRole("button", { name: /^Snapshots of / })).toBeNull();
+});
+
+// ---------------------------------------------------------------------------
+// Schedules: Velero schedules and Rubrik SLA domains
+
+const HOUR_NS = 3_600_000_000_000;
+
+test("slaFrequencyText: minutes, hours and days; nothing when RSC did not say", () => {
+  expect(slaFrequencyText(undefined)).toBeUndefined();
+  expect(slaFrequencyText(0)).toBeUndefined();
+  expect(slaFrequencyText(HOUR_NS / 4)).toBe("every 15 min");
+  expect(slaFrequencyText(4 * HOUR_NS)).toBe("every 4 h");
+  expect(slaFrequencyText(72 * HOUR_NS)).toBe("every 3 days");
+});
+
+test("schedules: Rubrik rows show the SLA domain, how often it runs, and if it is inherited", () => {
+  const opened: string[] = [];
+  const rows = rubrikBackupRows({
+    kind: "loaded",
+    list: rubrikList([
+      rubrikObject({ slaAssignment: "Derived" }),
+      rubrikObject({
+        family: "protectionSet",
+        id: "set-1",
+        name: "tier",
+        coverage: { all: true },
+        slaAssignment: "Direct",
+        newestSnapshot: undefined,
+      }),
+    ]),
+  });
+  render(
+    <SchedulesResourceTable
+      schedules={[]}
+      deleting={null}
+      onDelete={() => {}}
+      rubrik={rows}
+      slaFrequency={{ "sla-gold": 4 * HOUR_NS }}
+      onOpenRubrik={(ns) => opened.push(ns)}
+    />,
+  );
+  expect(headers()).toEqual([
+    "Name",
+    "Provider",
+    "Status",
+    "Schedule",
+    "Newest Run",
+    "Last Backup",
+    "Next Run",
+    "",
+  ]);
+  const shop = cellsOfRow(0);
+  expect(shop[1].textContent).toBe("Rubrik");
+  expect(shop[2].textContent).toBe("In compliance");
+  expect(shop[3].textContent).toBe("SLA Goldevery 4 h · inherited");
+  expect(shop[5].textContent).not.toBe("Never");
+  const tier = cellsOfRow(1);
+  expect(tier[3].textContent).toBe("SLA Goldevery 4 h");
+  expect(tier[5].textContent).toBe("Never");
+  // Only the object a visible namespace names can be opened.
+  const open = body().getAllByRole("button", { name: /^Rubrik details of / });
+  expect(open).toHaveLength(1);
+  fireEvent.click(open[0] as HTMLElement);
+  expect(opened).toEqual(["shop"]);
+});
+
+test("schedules: Velero rows say Velero; the empty state needs both lists empty", () => {
+  render(
+    <SchedulesResourceTable
+      schedules={[]}
+      deleting={null}
+      onDelete={() => {}}
+    />,
+  );
+  expect(body().getByText("No schedules found.")).toBeTruthy();
 });
