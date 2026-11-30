@@ -239,7 +239,7 @@ export function rubrikCell(ns: string, input: RubrikInput): RubrikCell {
 /**
  * The effective SLA domain of each object protecting the namespace, in the
  * answer's order and without repeats. An object with no SLA reads "No SLA",
- * as on the Rubrik pages.
+ * as on the Backups page.
  */
 function slaNames(row: RubrikNamespaceRow, objects: RubrikObject[]): string[] {
   const ids = new Set(row.objectIds);

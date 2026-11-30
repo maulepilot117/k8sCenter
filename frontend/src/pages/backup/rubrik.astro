@@ -1,16 +1,7 @@
 ---
-import RubrikDashboard from "../../islands/RubrikDashboard.tsx";
-import ChromeLayout from "../../layouts/ChromeLayout.astro";
-
-// A notification link names the namespace (and a remote cluster) it is
-// about; the island opens that namespace once its list shows it.
-const namespace = Astro.url.searchParams.get("namespace") ?? undefined;
-const cluster = Astro.url.searchParams.get("cluster") ?? undefined;
+// Rubrik is listed on the backup pages; this path stays so older links
+// (notifications, bookmarks) still land there. The query is kept: a
+// notification link names its namespace and cluster, which the Backups
+// page follows.
+return Astro.redirect(`/backup/backups${Astro.url.search}`, 302);
 ---
-<ChromeLayout>
-  <RubrikDashboard
-    client:load
-    linkNamespace={namespace}
-    linkCluster={cluster}
-  />
-</ChromeLayout>
