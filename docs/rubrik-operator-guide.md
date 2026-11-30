@@ -2,11 +2,11 @@
 
 k8sCenter can show Rubrik Security Cloud (RSC) protection for the namespaces of each cluster it manages. With writes turned on, it can also take on-demand snapshots, change SLA domains and restore snapshots. Velero stays as it is; Rubrik is a second backup provider beside it.
 
-The provider is a **preview**. It is on whenever k8sCenter has PostgreSQL, and the Backup → Rubrik page and the Rubrik section of Settings → General always appear. It does nothing until an admin saves the RSC connection and maps a cluster (steps 4 and 5): until then no call reaches RSC. Writes stay off until you turn them on (step 7).
+The provider is a **preview**. It is on whenever k8sCenter has PostgreSQL, and the Rubrik section of Settings → General always appears, as does Rubrik's data on the backup pages (see [Where Rubrik appears](#where-rubrik-appears)). It does nothing until an admin saves the RSC connection and maps a cluster (steps 4 and 5): until then no call reaches RSC. Writes stay off until you turn them on (step 7).
 
 ## What you need
 
-- k8sCenter with PostgreSQL. The connection, the cluster mappings, the write operations and the poller's history are stored there. Without PostgreSQL the backend logs a warning at startup and the provider stays off: every `/api/v1/rubrik` path is a 404 and the Rubrik pages say so.
+- k8sCenter with PostgreSQL. The connection, the cluster mappings, the write operations and the poller's history are stored there. Without PostgreSQL the backend logs a warning at startup and the provider stays off: every `/api/v1/rubrik` path is a 404 and the backup pages show Velero only.
 - An RSC tenant (`https://<tenant>.my.rubrik.com`) that already protects your Kubernetes clusters. k8sCenter reads RSC; it does not install or configure the Rubrik agent.
 - An RSC service account for k8sCenter (see below).
 - Network egress from the k8sCenter backend pod to the tenant on port 443.
@@ -44,7 +44,7 @@ kubectl rollout status deployment/<fullname>-backend -n <namespace>
 
 `<fullname>` is the release name, or `<release>-kubecenter` when the release name does not contain `kubecenter` (`kubectl get deploy -n <namespace>` shows it). Then check `writesEnabled` in `GET /api/v1/rubrik/status` (step 4).
 
-Until an admin saves a connection, the Rubrik pages show that Rubrik is not set up and no call reaches RSC. With `writesEnabled` false, every snapshot, SLA change and restore is refused, for admins too. Saving the connection and the cluster mappings (steps 4 and 5) still works.
+Until an admin saves a connection, the backup pages show that Rubrik is not set up and no call reaches RSC. With `writesEnabled` false, every snapshot, SLA change and restore is refused, for admins too. Saving the connection and the cluster mappings (steps 4 and 5) still works.
 
 ## 3. Allow egress to the tenant
 
@@ -222,7 +222,18 @@ rubrik:
 
 Every write is audited once, with the user and the outcome. The tenant URL and the client secret never appear in the audit log. Writes are rate-limited per user.
 
+## Where Rubrik appears
+
+Rubrik has no page of its own. Its data sits next to Velero's on the backup pages:
+
+- **Backup → Overview**: each namespace's Rubrik SLA domain, last snapshot and compliance. Take snapshot and Change SLA show when writes are on and the user may make them.
+- **Backup → Backups**: each Rubrik object (a namespace or a protection set) next to the Velero backups, with a Provider column. Snapshots opens the namespace's snapshots and jobs, where a restore starts.
+- **Backup → Schedules**: each object's SLA domain and how often it runs.
+- **Backup → Restores**: recent Rubrik restores next to Velero's. When the user may restore a Rubrik snapshot into some namespace, New restore asks whether to restore from a Velero backup or a Rubrik snapshot.
+- **Settings → General → Rubrik**: the connection and the cluster mappings (admins).
+
+A Rubrik notification opens the Backups page at its namespace. The old `/backup/rubrik` and `/settings/rubrik` addresses redirect to the Backups page and to Settings → General.
+
 ## Preview limits
 
-- The web pages for Rubrik (settings, namespace views, write dialogs and the protection overview) ship in later releases. Until then, setup is through the API above, and Rubrik failures appear in Notification Center.
 - Remote clusters are admin-only.
