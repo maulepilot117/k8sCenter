@@ -699,6 +699,65 @@ test("Snapshots opens the Rubrik detail; closing it re-reads the rows in place",
   expect(view.container.textContent).toContain("SLA Gold");
 });
 
+/** Opens shop's Rubrik panel on the Backups tab, then closes it. */
+async function openAndCloseShopPanel(failReread: {
+  status: number;
+  reason: string;
+}) {
+  const object = rubrikObject();
+  const list = rubrikListOf([object]);
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list,
+    detail: {
+      namespace: list.namespaces[0],
+      objects: [{ ...object, snapshots: [], jobs: [] }],
+      freshness: { fetchedAt: new Date().toISOString(), stale: false },
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Snapshots of shop" }));
+  });
+  await settle();
+  if (api.rubrik) api.rubrik.listFail = failReread;
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Close" }));
+  });
+  await settle();
+  expect(rubrikReads()).toBe(2);
+  return view;
+}
+
+test("a failed re-read after the panel closes keeps the rows, marked out of date", async () => {
+  const view = await openAndCloseShopPanel({
+    status: 503,
+    reason: "access_check_failed",
+  });
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("SLA Gold");
+  body().getByRole("button", { name: "Snapshots of shop" });
+  expect(text).toContain(
+    "Rubrik: k8sCenter could not refresh the Rubrik data. The Rubrik rows show what RSC last returned, fetched",
+  );
+  // k8sCenter's own failure is not blamed on RSC.
+  expect(text).not.toContain("RSC could not");
+  expect(text).not.toContain("The Rubrik data could not be loaded.");
+});
+
+test("a re-read refused as not set up replaces the rows", async () => {
+  const view = await openAndCloseShopPanel({
+    status: 409,
+    reason: "not_mapped",
+  });
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("Rubrik is not set up for this cluster.");
+  expect(
+    body().queryByRole("button", { name: "Snapshots of shop" }),
+  ).toBeNull();
+});
+
 test("an RSC failure says so above the backups", async () => {
   api.backups = [backup("nightly-1")];
   api.rubrik = {

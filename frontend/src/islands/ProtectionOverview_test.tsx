@@ -785,6 +785,108 @@ test("a snapshot taken from the overview shows its status and re-reads Rubrik in
   view.unmount();
 });
 
+/**
+ * Takes a snapshot of team-a from the overview, with team-b listed as not
+ * protected, and answers the re-read after it settles with `reread`.
+ */
+async function snapshotThenReread(reread: () => Response) {
+  const fetchedAt = hoursAgo(2);
+  routes["GET /api/v1/rubrik/status"] = () =>
+    ok(status("mapped", { writesEnabled: true }));
+  routes["GET /api/v1/rubrik/namespaces"] = () =>
+    ok({
+      ...writableList(),
+      namespaces: [
+        ...writableList().namespaces,
+        nsRow({
+          namespace: "team-b",
+          protected: false,
+          objectIds: [],
+          actionTargets: [],
+        }),
+      ],
+      freshness: { fetchedAt, stale: false },
+    });
+  routes["POST /api/v1/rubrik/namespaces/team-a/snapshots"] = () =>
+    reply(201, {
+      data: {
+        id: "op-1",
+        kind: "snapshot",
+        clusterId: "local",
+        namespace: "team-a",
+        objectId: "obj-a",
+        state: "succeeded",
+        createdAt: hoursAgo(0),
+        updatedAt: hoursAgo(0),
+        finishedAt: hoursAgo(0),
+      },
+    });
+  const view = await open();
+  expect(cell("team-b", "rubrik-cell")?.textContent).toContain("Not protected");
+  routes["GET /api/v1/rubrik/namespaces"] = reread;
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Take snapshot" }));
+  });
+  await settle();
+  await act(async () => {
+    fireEvent.click(
+      body()
+        .getAllByRole("button", { name: "Take snapshot" })
+        .at(-1) as HTMLElement,
+    );
+  });
+  await settle();
+  expect(
+    calls.filter((c) => c === "GET /api/v1/rubrik/namespaces").length,
+  ).toBe(2);
+  return view;
+}
+
+test("AE6: an RSC failure on the re-read after a write keeps the column, out of date", async () => {
+  const view = await snapshotThenReread(() =>
+    fail(502, "unreachable", "RSC could not be reached"),
+  );
+  const a = cell("team-a", "rubrik-cell")?.textContent ?? "";
+  expect(a).toContain("SLA Gold");
+  expect(a).toContain("as of 2h ago");
+  const b = cell("team-b", "rubrik-cell")?.textContent ?? "";
+  expect(b).toContain("RSC unavailable");
+  expect(b).toContain("last fetched 2h ago");
+  expect(body().queryByText("Not protected")).toBeNull();
+  expect(body().getByRole("alert").textContent).toContain(
+    "RSC could not be reached. The Rubrik column shows what RSC last returned, fetched 2h ago.",
+  );
+  view.unmount();
+});
+
+test("k8sCenter's own failure on the re-read keeps the column and is not blamed on RSC", async () => {
+  const view = await snapshotThenReread(() =>
+    fail(500, undefined, "internal error"),
+  );
+  expect(cell("team-a", "rubrik-cell")?.textContent).toContain("SLA Gold");
+  const b = cell("team-b", "rubrik-cell")?.textContent ?? "";
+  expect(b).toContain("Refresh failed");
+  expect(b).toContain("k8sCenter could not refresh the Rubrik data");
+  expect(b).not.toContain("RSC");
+  expect(body().queryByText("Not protected")).toBeNull();
+  expect(body().getByRole("alert").textContent).toContain(
+    "k8sCenter could not refresh the Rubrik data.",
+  );
+  view.unmount();
+});
+
+test("a re-read refused for access replaces the column: the old rows no longer apply", async () => {
+  const view = await snapshotThenReread(() =>
+    fail(403, undefined, "forbidden"),
+  );
+  for (const ns of ["team-a", "team-b"]) {
+    const text = cell(ns, "rubrik-cell")?.textContent ?? "";
+    expect(text).not.toContain("SLA Gold");
+    expect(text).not.toContain("Not protected");
+  }
+  view.unmount();
+});
+
 test("a write's status does not follow the page to another cluster", async () => {
   const { selectedCluster } = await import("@/src/lib/cluster.ts");
   routes["GET /api/v1/rubrik/status"] = () =>

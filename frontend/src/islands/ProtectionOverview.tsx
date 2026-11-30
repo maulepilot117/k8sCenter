@@ -42,7 +42,11 @@ import type { Backup, VeleroStatus } from "@/lib/velero-types.ts";
 import { clusterEpoch, selectedCluster } from "@/src/lib/cluster.ts";
 import { rubrikNavVisible, rubrikStatus } from "@/src/lib/rubrik-status.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
-import { RSC_FAILURE, useRubrikList } from "@/src/lib/use-rubrik-list.ts";
+import {
+  REFRESH_FAILED,
+  rubrikStaleReason,
+  useRubrikList,
+} from "@/src/lib/use-rubrik-list.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 // Full literals: e2e/tests/api-routes.spec.ts checks every quoted "/v1/..."
@@ -256,9 +260,8 @@ export default function ProtectionOverview() {
         {fresh?.stale && (
           <div role="alert">
             <Alert variant="warning">
-              {RSC_FAILURE[fresh.error ?? ""] ?? "RSC could not be asked"}. The
-              Rubrik column shows what RSC last returned, fetched{" "}
-              {timeAgo(fresh.fetchedAt)}.
+              {rubrikStaleReason(fresh.error)}. The Rubrik column shows what RSC
+              last returned, fetched {timeAgo(fresh.fetchedAt)}.
             </Alert>
           </div>
         )}
@@ -425,9 +428,16 @@ function RubrikCellView({ cell }: { cell: RubrikCell }) {
     case "rsc_failing":
       return (
         <>
-          <StatusBadge label="RSC unavailable" tone="warn" />
+          <StatusBadge
+            label={
+              cell.reason === REFRESH_FAILED
+                ? "Refresh failed"
+                : "RSC unavailable"
+            }
+            tone="warn"
+          />
           <Detail>
-            {RSC_FAILURE[cell.reason ?? ""] ?? "RSC could not be asked"}
+            {rubrikStaleReason(cell.reason)}
             {cell.fetchedAt
               ? `; last fetched ${timeAgo(cell.fetchedAt)}`
               : "; no earlier answer to show"}

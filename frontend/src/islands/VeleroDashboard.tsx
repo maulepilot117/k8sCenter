@@ -54,7 +54,7 @@ import { clusterEpoch, selectedCluster } from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { rubrikStatus } from "@/src/lib/rubrik-status.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
-import { RSC_FAILURE, useRubrikList } from "@/src/lib/use-rubrik-list.ts";
+import { rubrikStaleReason, useRubrikList } from "@/src/lib/use-rubrik-list.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 type Tab = "overview" | "backups" | "restores" | "schedules";
@@ -700,16 +700,15 @@ function RubrikNote({ list }: { list: RubrikInput }) {
       if (!fresh?.stale) return null;
       return (
         <Alert variant="warning">
-          Rubrik: {RSC_FAILURE[fresh.error ?? ""] ?? "RSC could not be asked"}.
-          The Rubrik rows show what RSC last returned, fetched{" "}
-          {timeAgo(fresh.fetchedAt)}.
+          Rubrik: {rubrikStaleReason(fresh.error)}. The Rubrik rows show what
+          RSC last returned, fetched {timeAgo(fresh.fetchedAt)}.
         </Alert>
       );
     }
     case "rsc_failing":
       return (
         <Alert variant="warning">
-          Rubrik: {RSC_FAILURE[list.reason ?? ""] ?? "RSC could not be asked"}
+          Rubrik: {rubrikStaleReason(list.reason)}
           {list.lastFetchedAt
             ? `; last fetched ${timeAgo(list.lastFetchedAt)}`
             : ""}
