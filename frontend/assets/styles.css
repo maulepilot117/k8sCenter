@@ -105,56 +105,60 @@ body {
    (main scrolls in its own grid cell), so the gradients stay put. */
 body {
   font-family: var(--font-sans);
-  /* The topmost layer is a fine, brightness-neutral noise tile that DITHERS the
-     radial washes below it. Smooth low-alpha gradients over a near-black base
-     (#05080f) get quantized to 8-bit steps, which reads as banding / pixelated
-     artifacts. The grain (feTurbulence, amplitude compressed to ±0.06 around
-     mid-grey, `overlay`-blended) nudges neighbouring pixels across the
-     quantization boundary so the steps dissolve. It's a static 140px repeat
-     (does NOT drift — its background-position stays 0 0 in the keyframes). */
+  /* Low-alpha washes over a near-black base span only a handful of 8-bit
+     levels, so each one renders as stepped rings. Two things keep that from
+     reading as a bad gradient:
+     - Each wash fades out along a smoothstep curve (the 25/50/75/87.5% stops
+       sample 1 - smoothstep) instead of a straight ramp. A straight ramp
+       stops dead at its end stop, and that kink shows as a hard elliptical
+       rim; where three rims meet, the dark gap between them forms a
+       pointed, box-like shape.
+     - The topmost layer is a dither tile: grey noise (sRGB, stretched to
+       span 0-1) composited normally at 1.6% alpha. That adds about +/-1.2
+       8-bit levels on any base, which is enough to dissolve one-level steps
+       and too little to see. Do not switch it to an `overlay` blend: over a
+       dark base overlay is a multiply, so the dither shrinks with the base
+       and vanishes where the steps are, and in the default linearRGB filter
+       space it also lifts the whole background by about a fifth.
+     The tile repeats at its 140px intrinsic size.
+     Size, position and attachment go nowhere but this shorthand. Its
+     `!important` makes every longhand it resets important too, so a later
+     `background-size` or `background-position` declaration, or a keyframe
+     animating one, is silently ignored. Each wash is therefore sized to the
+     body box, which is the viewport because body never scrolls. */
   background:
-    url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='140'%20height='140'%3E%3Cfilter%20id='n'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.8'%20numOctaves='2'%20stitchTiles='stitch'/%3E%3CfeColorMatrix%20type='saturate'%20values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncR%20type='linear'%20slope='0.12'%20intercept='0.44'/%3E%3CfeFuncG%20type='linear'%20slope='0.12'%20intercept='0.44'/%3E%3CfeFuncB%20type='linear'%20slope='0.12'%20intercept='0.44'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect%20width='100%25'%20height='100%25'%20filter='url(%23n)'/%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='140'%20height='140'%3E%3Cfilter%20id='d'%20color-interpolation-filters='sRGB'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.8'%20numOctaves='2'%20stitchTiles='stitch'/%3E%3CfeColorMatrix%20type='saturate'%20values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncR%20type='linear'%20slope='4'%20intercept='-1.5'/%3E%3CfeFuncG%20type='linear'%20slope='4'%20intercept='-1.5'/%3E%3CfeFuncB%20type='linear'%20slope='4'%20intercept='-1.5'/%3E%3CfeFuncA%20type='linear'%20slope='0'%20intercept='0.016'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect%20width='100%25'%20height='100%25'%20filter='url(%23d)'/%3E%3C/svg%3E"),
     radial-gradient(
-    55% 50% at 12% 0%,
-    color-mix(in srgb, var(--accent) 13%, transparent),
-    transparent 68%
-  ),
+      55% 50% at 12% 0%,
+      color-mix(in srgb, var(--accent) 13%, transparent) 0%,
+      color-mix(in srgb, var(--accent) 10.97%, transparent) 17%,
+      color-mix(in srgb, var(--accent) 6.5%, transparent) 34%,
+      color-mix(in srgb, var(--accent) 2.03%, transparent) 51%,
+      color-mix(in srgb, var(--accent) 0.56%, transparent) 59.5%,
+      transparent 68%
+    ),
     radial-gradient(
-    50% 45% at 88% 100%,
-    color-mix(in srgb, var(--accent-secondary) 11%, transparent),
-    transparent 68%
-  ),
+      50% 45% at 88% 100%,
+      color-mix(in srgb, var(--accent-secondary) 11%, transparent) 0%,
+      color-mix(in srgb, var(--accent-secondary) 9.28%, transparent) 17%,
+      color-mix(in srgb, var(--accent-secondary) 5.5%, transparent) 34%,
+      color-mix(in srgb, var(--accent-secondary) 1.72%, transparent) 51%,
+      color-mix(in srgb, var(--accent-secondary) 0.47%, transparent) 59.5%,
+      transparent 68%
+    ),
     radial-gradient(
-    45% 42% at 66% 28%,
-    color-mix(in srgb, var(--info) 6%, transparent),
-    transparent 70%
-  ),
+      45% 42% at 66% 28%,
+      color-mix(in srgb, var(--info) 6%, transparent) 0%,
+      color-mix(in srgb, var(--info) 5.06%, transparent) 17.5%,
+      color-mix(in srgb, var(--info) 3%, transparent) 35%,
+      color-mix(in srgb, var(--info) 0.94%, transparent) 52.5%,
+      color-mix(in srgb, var(--info) 0.26%, transparent) 61.2%,
+      transparent 70%
+    ),
     var(--bg-base) !important;
-  background-attachment: fixed;
-  background-size: 140px 140px, 160% 160%, 160% 160%, 160% 160%, auto;
-  background-position: 0 0, 0% 0%, 100% 100%, 50% 30%, 0 0;
-  background-blend-mode: overlay, normal, normal, normal, normal;
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-/* The ambient washes drift slowly so the glass chrome refracts living light
-   instead of a frozen gradient. Motion is tiny + 34s + paused for
-   prefers-reduced-motion. */
-@media (prefers-reduced-motion: no-preference) {
-  body {
-    animation: ambient-drift 34s ease-in-out infinite alternate;
-  }
-}
-
-@keyframes ambient-drift {
-  from {
-    background-position: 0 0, 0% 0%, 100% 100%, 50% 30%, 0 0;
-  }
-  to {
-    background-position: 0 0, 12% 9%, 88% 91%, 58% 38%, 0 0;
-  }
 }
 
 /* ── Liquid glass ─────────────────────────────────────────────────────
