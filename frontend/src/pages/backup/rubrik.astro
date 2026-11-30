@@ -2,6 +2,11 @@
 // Rubrik is listed on the backup pages; this path stays so older links
 // (notifications, bookmarks) still land there. The query is kept: a
 // notification link names its namespace and cluster, which the Backups
-// page follows.
-return Astro.redirect(`/backup/backups${Astro.url.search}`, 302);
+// page follows. The bare path keeps a plain string target, which is what
+// e2e/tests/route-inventory.spec.ts reads to classify this file as a redirect
+// and to check its Location.
+if (Astro.url.search) {
+  return Astro.redirect(`/backup/backups${Astro.url.search}`, 302);
+}
+return Astro.redirect("/backup/backups", 302);
 ---
