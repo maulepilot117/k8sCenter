@@ -57,7 +57,8 @@ type Server struct {
 	OIDCStateStore *auth.OIDCStateStore
 	Sessions       *auth.SessionStore
 	// StepUpGrants holds open step-up windows, keyed by sign-in session.
-	// Never nil after New: without a database it is in memory, like Sessions.
+	// Never nil after New: a Server built without one (tests) gets an
+	// in-memory store.
 	StepUpGrants           auth.StepUpStore
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger
@@ -180,8 +181,8 @@ type Deps struct {
 	AuthRegistry             *auth.ProviderRegistry
 	OIDCStateStore           *auth.OIDCStateStore
 	Sessions                 *auth.SessionStore
-	// StepUpGrants is the PostgreSQL grant store when a database is
-	// configured. Nil selects an in-memory store.
+	// StepUpGrants is the PostgreSQL grant store in production. Nil
+	// selects an in-memory store (tests).
 	StepUpGrants           auth.StepUpStore
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger

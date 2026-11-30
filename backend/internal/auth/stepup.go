@@ -42,9 +42,9 @@ type StepUpGrant struct {
 	ExpiresAt time.Time
 }
 
-// StepUpStore persists step-up grants. The PostgreSQL implementation lives
-// in the store package; [MemoryStepUpStore] serves deployments without a
-// database, whose sign-in sessions are in memory too.
+// StepUpStore persists step-up grants. Production uses the PostgreSQL
+// implementation in the store package; [MemoryStepUpStore] serves tests and
+// any Server built without a store.
 //
 // Contract shared by every implementation:
 //   - An empty session id never matches a grant (tokens minted before the

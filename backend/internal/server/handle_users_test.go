@@ -77,6 +77,10 @@ func TestHandleDeleteUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
+	// The user holds an open step-up window that must end with the account.
+	if _, err := srv.StepUpGrants.Grant(context.Background(), "victim-session", user.ID, auth.StepUpMethodPassword, auth.StepUpWindow); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
 
 	req := authedRequest(http.MethodDelete, "/api/v1/users/"+user.ID, token, "")
 	w := httptest.NewRecorder()
@@ -90,6 +94,9 @@ func TestHandleDeleteUser(t *testing.T) {
 	_, err = srv.LocalAuth.Store().GetByID(context.Background(), user.ID)
 	if err == nil {
 		t.Error("user should be deleted but was found")
+	}
+	if _, ok, _ := srv.StepUpGrants.Active(context.Background(), "victim-session", user.ID); ok {
+		t.Error("deleted user's step-up window survived")
 	}
 }
 

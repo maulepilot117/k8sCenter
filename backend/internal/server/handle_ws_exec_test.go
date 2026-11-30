@@ -95,6 +95,40 @@ func newWSExecTest(t *testing.T, ac *resources.AccessChecker) *wsExecTest {
 	return &wsExecTest{srv: srv, base: base, url: base + execTestPath, audit: lg, builds: &builds}
 }
 
+// token issues an access token for a new sign-in session that holds an open
+// step-up window, which a shell needs.
+func (e *wsExecTest) token(t *testing.T, admin bool) string {
+	t.Helper()
+	tok, sid := e.sessionToken(t, admin)
+	if _, err := e.srv.StepUpGrants.Grant(context.Background(), sid, "test-user", auth.StepUpMethodPassword, auth.StepUpWindow); err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	return tok
+}
+
+// sessionToken issues an access token for a new sign-in session, without a
+// step-up window, and returns it with the session id.
+func (e *wsExecTest) sessionToken(t *testing.T, admin bool) (string, string) {
+	t.Helper()
+	sid, err := auth.NewSessionID()
+	if err != nil {
+		t.Fatalf("NewSessionID: %v", err)
+	}
+	roles := []string{"viewer"}
+	if admin {
+		roles = []string{"admin"}
+	}
+	tok, err := e.srv.TokenManager.IssueAccessToken(&auth.User{
+		ID: "test-user", Username: "alice", Provider: "local",
+		KubernetesUsername: "alice", KubernetesGroups: []string{"dev"},
+		Roles: roles, SessionID: sid,
+	})
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+	return tok, sid
+}
+
 // dialWS opens a WebSocket that the test closes on cleanup.
 func dialWS(t *testing.T, url string) *websocket.Conn {
 	t.Helper()
@@ -149,7 +183,7 @@ func expectEcho(t *testing.T, conn *websocket.Conn, input []byte) {
 func (e *wsExecTest) openShell(t *testing.T) *websocket.Conn {
 	t.Helper()
 	conn := dialWS(t, e.url)
-	token := issueWSToken(t, e.srv, true)
+	token := e.token(t, true)
 	if err := conn.WriteJSON(map[string]any{"type": "auth", "token": token, "clusterId": "local"}); err != nil {
 		t.Fatalf("WriteJSON auth: %v", err)
 	}
@@ -247,7 +281,7 @@ func TestRunExecSession_ClearsAuthReadDeadline(t *testing.T) {
 // no more sessions than the limit allows.
 func TestWSExec_DelayedAuthCannotExceedCap(t *testing.T) {
 	e := newWSExecTest(t, resources.NewAlwaysAllowAccessChecker())
-	token := issueWSToken(t, e.srv, true)
+	token := e.token(t, true)
 
 	const n = 60 // above maxExecConnections (50)
 	conns := make([]*websocket.Conn, n)
@@ -334,7 +368,7 @@ func TestWSExec_InBandRefusals(t *testing.T) {
 			if tc.path != "" {
 				url = e.base + tc.path
 			}
-			auth := map[string]any{"token": issueWSToken(t, e.srv, tc.admin)}
+			auth := map[string]any{"token": e.token(t, tc.admin)}
 			if tc.clusterID != "" {
 				auth["clusterId"] = tc.clusterID
 			}
@@ -368,7 +402,7 @@ func TestWSExec_InBandRefusals(t *testing.T) {
 // has to send an auth frame first, and input in its place opens no shell.
 func TestWSExec_AuthorizationHeaderWithoutAuthFrameRefused(t *testing.T) {
 	e := newWSExecTest(t, resources.NewAlwaysAllowAccessChecker())
-	token := issueWSToken(t, e.srv, true)
+	token := e.token(t, true)
 
 	h := http.Header{"Origin": {"http://localhost"}, "X-Cluster-ID": {"local"}}
 	h.Set("Authorization", "Bearer "+token)
@@ -430,5 +464,50 @@ func TestWSExec_OriginRefusedBeforeUpgrade(t *testing.T) {
 				t.Fatalf("built %d executors for a refused origin, want 0", n)
 			}
 		})
+	}
+}
+
+// Covers AE12: a shell needs a step-up window. Without one, the request is
+// refused with the step-up reason and methods, audited as denied, and never
+// reaches a cluster.
+func TestWSExec_RequiresStepUp(t *testing.T) {
+	e := newWSExecTest(t, resources.NewAlwaysAllowAccessChecker())
+	tok, _ := e.sessionToken(t, true)
+	msg := wsFirstFrame(t, e.url, "", map[string]any{"token": tok, "clusterId": "local"})
+	if msg["type"] != "error" || msg["reason"] != stepUpRequiredReason {
+		t.Fatalf("frame = %v, want a %s error frame", msg, stepUpRequiredReason)
+	}
+	if methods, _ := msg["methods"].([]any); len(methods) != 1 || methods[0] != auth.StepUpMethodPassword {
+		t.Errorf("methods = %v, want [password]", msg["methods"])
+	}
+	if n := e.builds.Load(); n != 0 {
+		t.Fatalf("built %d executors without a step-up window, want 0", n)
+	}
+	e.audit.mu.Lock()
+	defer e.audit.mu.Unlock()
+	var denied bool
+	for _, entry := range e.audit.entries {
+		if entry.Action == audit.ActionStepUp && entry.Result == audit.ResultDenied &&
+			entry.ResourceNamespace == "default" && entry.ResourceName == "web-0" {
+			denied = true
+		}
+	}
+	if !denied {
+		t.Errorf("no denied step_up audit row naming the pod; got %+v", e.audit.entries)
+	}
+}
+
+// A remote cluster without a window is refused too, and no executor is
+// built. Until remote exec ships, the auth helper refuses remote exec before
+// the step-up check, so the reason is unsupported_platform.
+func TestWSExec_RemoteWithoutStepUpRefused(t *testing.T) {
+	e := newWSExecTest(t, resources.NewAlwaysAllowAccessChecker())
+	tok, _ := e.sessionToken(t, true)
+	msg := wsFirstFrame(t, e.url, "", map[string]any{"token": tok, "clusterId": "remote-1"})
+	if msg["type"] != "error" {
+		t.Fatalf("frame = %v, want an error frame", msg)
+	}
+	if n := e.builds.Load(); n != 0 {
+		t.Fatalf("built %d executors, want 0", n)
 	}
 }

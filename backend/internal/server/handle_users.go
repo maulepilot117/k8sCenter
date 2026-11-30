@@ -240,6 +240,13 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The user is gone, so any step-up window they hold must end with them.
+	// A failure here does not undo the delete: the windows expire on their
+	// own within auth.StepUpWindow.
+	if err := s.StepUpGrants.RevokeSubject(r.Context(), id); err != nil {
+		s.Logger.Error("ending deleted user's step-up windows", "error", err)
+	}
+
 	entry := s.newAuditEntry(r, caller.Username, audit.ActionDelete, audit.ResultSuccess)
 	entry.ResourceKind = "User"
 	entry.ResourceName = id

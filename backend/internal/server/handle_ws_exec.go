@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/audit"
+	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/k8s/resources"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
@@ -59,6 +60,34 @@ func (s *Server) handleWSExec(w http.ResponseWriter, r *http.Request) {
 			s.AuditLogger.Log(reqCtx, entry)
 		}
 		conn.WriteJSON(map[string]any{"type": "error", "message": message, "reason": reason})
+	}
+
+	// Opening a shell needs a step-up window (R23, KTD7). Auth is in-band,
+	// so this check runs after the upgrade, but before anything reaches a
+	// cluster. It runs before the cluster checks so the reason a client
+	// sees is the one it can act on.
+	if _, active, err := s.StepUpGrants.Active(reqCtx, user.SessionID, user.ID); err != nil {
+		s.Logger.Error("reading step-up grant", "error", err, "user", user.Username)
+		conn.WriteJSON(map[string]any{"type": "error", "message": "could not check identity confirmation; try again"})
+		return
+	} else if !active {
+		if s.AuditLogger != nil {
+			entry := s.newAuditEntry(r, user.Username, audit.ActionStepUp, audit.ResultDenied)
+			entry.ClusterID = s.auditClusterID(middleware.ClusterIDFromContext(reqCtx))
+			entry.ResourceKind = execWSRoute.auditKind
+			entry.ResourceNamespace = ns
+			entry.ResourceName = name
+			entry.Detail = "step-up required: ws exec"
+			s.AuditLogger.Log(reqCtx, entry)
+		}
+		conn.WriteJSON(map[string]any{
+			"type":          "error",
+			"message":       "confirm your identity to open a terminal",
+			"reason":        stepUpRequiredReason,
+			"methods":       stepUpMethods(user),
+			"windowSeconds": int(auth.StepUpWindow.Seconds()),
+		})
+		return
 	}
 
 	// The helper refuses a remote in-band cluster; a remote X-Cluster-ID
