@@ -31,6 +31,15 @@ body {
      glass rather than flat frosting (Apple Liquid Glass cue). */
   --glass-saturate: 180%;
   --glass-brightness: 1.08;
+  /* Re-dither for blurred glass. The body's grain stops its washes banding,
+     but a glass surface's backdrop blur averages that grain away, so the
+     blurred wash under the chrome bars and glass cards bands again; at a
+     fractional display scale the bands render as blocky, off-colour boxes.
+     This tile sits on top of the glass fill and adds sparse white and black
+     specks (each at most 10% alpha, 0 at mid-grey noise) after the blur, which
+     breaks the bands up. Black and white roughly cancel, so the surface
+     does not lighten or darken noticeably in either theme. */
+  --glass-grain: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='140'%20height='140'%3E%3Cfilter%20id='g'%20color-interpolation-filters='sRGB'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.8'%20numOctaves='2'%20stitchTiles='stitch'/%3E%3CfeColorMatrix%20type='matrix'%20values='0.33%200.33%200.33%200%200%200.33%200.33%200.33%200%200%200.33%200.33%200.33%200%200%200.33%200.33%200.33%200%200'/%3E%3CfeComponentTransfer%3E%3CfeFuncR%20type='discrete'%20tableValues='0%201'/%3E%3CfeFuncG%20type='discrete'%20tableValues='0%201'/%3E%3CfeFuncB%20type='discrete'%20tableValues='0%201'/%3E%3CfeFuncA%20type='table'%20tableValues='0.1%200%200.1'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect%20width='100%25'%20height='100%25'%20filter='url(%23g)'/%3E%3C/svg%3E");
   /* Specular rim vars (--glass-rim-light/soft/dark) are theme tokens —
      set per-theme in themes.generated.css, imported below. */
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
@@ -160,7 +169,9 @@ body {
    own their dividers); the specular edge is expressed purely as an inset
    bevel so it never doubles up with a component border. */
 .glass-bar {
-  background: var(--glass-surface);
+  background:
+    var(--glass-grain) 0 0 / 140px 140px,
+    var(--glass-surface);
   -webkit-backdrop-filter: blur(var(--glass-blur))
     saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate))
@@ -189,7 +200,9 @@ body {
   z-index: -1;
   pointer-events: none;
   border-radius: inherit;
-  background: var(--glass-surface);
+  background:
+    var(--glass-grain) 0 0 / 140px 140px,
+    var(--glass-surface);
   -webkit-backdrop-filter: blur(var(--glass-blur))
     saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate))
@@ -203,7 +216,9 @@ body {
    edge = the "thick lens" illusion that separates liquid glass from flat
    frosting. box-shadow follows each element's own border-radius. */
 .glass {
-  background: var(--glass-surface);
+  background:
+    var(--glass-grain) 0 0 / 140px 140px,
+    var(--glass-surface);
   -webkit-backdrop-filter: blur(var(--glass-blur))
     saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate))
@@ -216,7 +231,9 @@ body {
 }
 
 .glass-elevated {
-  background: var(--glass-elevated);
+  background:
+    var(--glass-grain) 0 0 / 140px 140px,
+    var(--glass-elevated);
   -webkit-backdrop-filter: blur(var(--glass-blur-strong))
     saturate(var(--glass-saturate)) brightness(var(--glass-brightness));
   backdrop-filter: blur(var(--glass-blur-strong))
