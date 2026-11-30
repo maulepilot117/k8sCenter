@@ -1,5 +1,20 @@
 import { defineConfig, devices } from "@playwright/test";
 
+// The four trailing projects (route-contract, route-inventory,
+// dashboard-layout, discoverability) wait for `chromium` so that, in one
+// environment, they never share the admin user's records or the backend's
+// rate-limit buckets with the main suite.
+//
+// CI runs them in a job of their own instead, against its own kind cluster,
+// backend and database (the `group` matrix in .github/workflows/e2e.yml), and
+// sets E2E_SPLIT_PROJECTS. There they share nothing with `chromium`, and the
+// dependency would only cost time: Playwright runs EVERY test of a dependency
+// project whenever a dependent test is selected, --shard and --project
+// included, so the trailing job would re-run all of the main suite first.
+const afterMainSuite = process.env.E2E_SPLIT_PROJECTS
+  ? ["setup"]
+  : ["chromium"];
+
 export default defineConfig({
   testDir: "./tests",
   timeout: 30_000,
@@ -123,7 +138,7 @@ export default defineConfig({
       },
       // Run strictly after the main suite finishes so its tests can't
       // compete for backend rate-limit buckets or browser resources.
-      dependencies: ["chromium"],
+      dependencies: afterMainSuite,
     },
     {
       // route-inventory walks every page under frontend/src/pages and asserts
@@ -137,7 +152,7 @@ export default defineConfig({
         ...devices["Desktop Chrome"],
         storageState: "playwright/.auth/admin.json",
       },
-      dependencies: ["chromium"],
+      dependencies: afterMainSuite,
     },
     {
       // The dashboard builder's acceptance specs, and the one dashboard file
@@ -157,7 +172,7 @@ export default defineConfig({
         ...devices["Desktop Chrome"],
         storageState: "playwright/.auth/admin.json",
       },
-      dependencies: ["chromium"],
+      dependencies: afterMainSuite,
     },
     {
       name: "discoverability",
@@ -176,7 +191,7 @@ export default defineConfig({
       // these three files could land in different workers, and the delete would
       // race a sibling mid-test. Safe beside route-contract, which touches no
       // preference routes.
-      dependencies: ["chromium"],
+      dependencies: afterMainSuite,
     },
   ],
 });
