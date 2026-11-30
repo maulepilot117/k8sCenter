@@ -5,7 +5,7 @@ on:
     branches: [main]
     # E2E exercises only the web frontend + backend + Helm chart against a
     # kind cluster. Skip when a PR touches none of those — running the
-    # 5–6m suite on mobile-only or docs-only diffs burns CI for no signal.
+    # suite on mobile-only or docs-only diffs burns CI for no signal.
     paths-ignore:
       - 'mobile/**'
       - 'plans/**'
@@ -13,13 +13,33 @@ on:
       - '**/*.md'
       - 'CLAUDE.md'
       - '.github/CODEOWNERS'
+  # Only to seed the Go build cache on `main` (the warm-go-cache job). A PR
+  # run can restore a cache saved on its own ref or on `main`, never one saved
+  # by another PR, so without a `main` copy the first E2E run of every PR
+  # compiled the backend from cold. setup-go keys that cache on go.sum, so
+  # these paths are exactly the pushes that change the key.
+  push:
+    branches: [main]
+    paths:
+      - 'backend/go.mod'
+      - 'backend/go.sum'
+      - '.github/workflows/e2e.yml'
   workflow_dispatch:
+
+# A new push to a PR supersedes the run in flight: cancel it rather than hold
+# four runners for a result nobody will read. Pushes to main are never
+# cancelled, so a cache seed always finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Deny by default — each job declares minimum permissions
 permissions: {}
 
 jobs:
-  e2e:
+  suite:
+    name: E2E (${{ matrix.name }})
+    if: github.event_name != 'push'
     # Pinned: ubuntu-latest moved to ubuntu-26.04 on 2026-10-27, and
     # Playwright cannot install Chromium there yet ("Playwright does not
     # support chromium on ubuntu26.04-x64"). Move back once it can.
@@ -27,6 +47,41 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+
+    # The suite ran as ONE job on ONE worker: 758 tests, ~10 minutes, the
+    # slowest check on every PR. It is split four ways here, and each leg gets
+    # its own kind cluster, backend, frontend and PostgreSQL, so the legs share
+    # no state and the in-suite isolation rules still hold inside each one.
+    #
+    # The split is by project, not a plain --shard of everything: the four
+    # trailing projects depend on `chromium`, and Playwright runs every test of
+    # a dependency whenever a dependent test is selected, so a shard holding
+    # one route-contract test would re-run the whole main suite first.
+    # E2E_SPLIT_PROJECTS (below) drops that dependency for this layout; see
+    # the comment at the top of e2e/playwright.config.ts.
+    #
+    # `chromium` is 412 browser tests, sharded three ways by file. The trailing
+    # leg is ~370 tests, all but eleven of them request-only and cheap.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: main 1/3
+            slug: main-1
+            args: --project=chromium --shard=1/3
+          - name: main 2/3
+            slug: main-2
+            args: --project=chromium --shard=2/3
+          - name: main 3/3
+            slug: main-3
+            args: --project=chromium --shard=3/3
+          - name: trailing
+            slug: trailing
+            args: >-
+              --project=route-contract
+              --project=route-inventory
+              --project=dashboard-layout
+              --project=discoverability
 
     services:
       postgres:
@@ -49,7 +104,10 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: backend/go.mod
-          cache: true
+          # setup-go looks for go.sum at the repo root by default, and there
+          # is none: every run logged "Restore cache failed: Dependencies file
+          # is not found" and compiled the backend from cold (~107s).
+          cache-dependency-path: backend/go.sum
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -121,6 +179,7 @@ jobs:
         working-directory: e2e
         env:
           CI: "true"
+          E2E_SPLIT_PROJECTS: "1"
           E2E_BACKEND_COMMAND: "../backend/bin/kubecenter --config ''"
           KUBECENTER_DATABASE_URL: "postgresql://k8scenter:k8scenter@localhost:5432/k8scenter?sslmode=disable"
           # The `astro dev` server playwright.config.ts starts alongside the
@@ -130,7 +189,13 @@ jobs:
           # implementation. Without this the spec silently falls back to a
           # source-level assertion.
           E2E_ALT_BASE_URL: "http://localhost:5173"
-        run: npx playwright test
+          # Through env, not interpolated into the script (actionlint/zizmor
+          # template-injection rule). The matrix is the only thing that sets it.
+          PLAYWRIGHT_ARGS: ${{ matrix.args }}
+        run: |
+          # Unquoted on purpose: it is a list of flags and must word-split.
+          # shellcheck disable=SC2086
+          npx playwright test $PLAYWRIGHT_ARGS
 
       # Specs delete what they create, and the delete helpers throw on any
       # failure but a 404. This proves it end to end: an object named the way
@@ -166,7 +231,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.slug }}
           path: e2e/playwright-report/
           retention-days: 14
 
@@ -174,6 +239,47 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: test-results
+          name: test-results-${{ matrix.slug }}
           path: e2e/test-results/
           retention-days: 7
+
+  # One check that is green only when every leg is, so a branch rule (or a
+  # human) has a single name to look at instead of four.
+  e2e:
+    name: E2E
+    if: always() && github.event_name != 'push'
+    needs: [suite]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every E2E leg passed
+        env:
+          RESULT: ${{ needs.suite.result }}
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "::error::One or more E2E legs did not pass (result: $RESULT)."
+            exit 1
+          fi
+
+  warm-go-cache:
+    name: Warm Go build cache
+    if: github.event_name == 'push'
+    # Same image as the suite: setup-go's cache key includes the runner image,
+    # so a cache saved on ubuntu-latest would never match.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      # setup-go saves the module and build caches in its post step; building
+      # the same binary the suite builds is what fills them.
+      - name: Build backend binary
+        working-directory: backend
+        run: go build -o /dev/null ./cmd/kubecenter

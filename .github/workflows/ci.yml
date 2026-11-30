@@ -11,11 +11,17 @@ name: CI
 # on the base and broke three PostgreSQL-backed tests that only the base PR's
 # CI could see.
 #
-# E2E deliberately keeps its `branches: [main]` filter: it stands up a kind
-# cluster for 8 minutes, and paying that on every push to every PR in a stack
-# buys far less than this workflow does.
+# E2E deliberately keeps its `branches: [main]` filter: it stands up four kind
+# clusters for several minutes, and paying that on every push to every PR in a
+# stack buys far less than this workflow does.
 on:
   pull_request:
+
+# A new push to a PR supersedes the run in flight: cancel it instead of letting
+# both finish and holding runners for a result nobody will read.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 # Deny by default — each job declares minimum permissions
 permissions: {}
