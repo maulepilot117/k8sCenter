@@ -635,8 +635,21 @@ export const SETTINGS_SECTION: DomainSection = {
 
 const _ALL_SECTIONS = [...DOMAIN_SECTIONS, SETTINGS_SECTION];
 
+/** True when one of the section's nav items is this path or a page under it. */
+function sectionListsPath(section: DomainSection, path: string): boolean {
+  return !!section.groups?.some((g) =>
+    g.items.some((it) => path === it.href || path.startsWith(`${it.href}/`)),
+  );
+}
+
 /** Which top-level domain owns this path. */
 export function getActiveDomain(path: string): string | null {
+  // The section that lists the page owns it, ahead of the prefix rules below.
+  // Storage lists /cluster/pvs and /cluster/storageclasses, which the /cluster
+  // rule would otherwise hand to Overview, a domain with no menu.
+  const lister = _ALL_SECTIONS.find((s) => sectionListsPath(s, path));
+  if (lister) return lister.id;
+
   // Explicit overrides for routes that don't share a domain's prefix.
   if (path.startsWith("/cluster")) return "overview";
   if (path.startsWith("/rbac")) return "security";
@@ -647,15 +660,6 @@ export function getActiveDomain(path: string): string | null {
   for (const s of _ALL_SECTIONS) {
     if (s.href === "/" && path === "/") return s.id;
     if (s.href !== "/" && path.startsWith(`/${s.id}`)) return s.id;
-    if (
-      s.groups?.some((g) =>
-        g.items.some(
-          (it) => path === it.href || path.startsWith(`${it.href}/`),
-        ),
-      )
-    ) {
-      return s.id;
-    }
   }
   return null;
 }
