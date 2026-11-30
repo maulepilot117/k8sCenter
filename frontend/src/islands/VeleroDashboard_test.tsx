@@ -744,6 +744,73 @@ test("with Rubrik off the Backups page shows no Rubrik row or note", async () =>
   expect(view.container.textContent).toContain("1 backup");
 });
 
+test("a user with no Rubrik read access is told how access is granted", async () => {
+  api.backups = [backup("nightly-1")];
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list: { ...rubrikListOf(), noAccess: true },
+  };
+  const view = render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("you do not have Rubrik read access");
+  expect(text).toContain("rubrik.kubecenter.io");
+  expect(body().queryByRole("button", { name: /^Snapshots of/ })).toBeNull();
+  expect(text).toContain("nightly-1");
+});
+
+test("a stale list keeps its rows and says what failed and when it was fetched", async () => {
+  const list = rubrikListOf();
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list: {
+      ...list,
+      freshness: {
+        fetchedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+        stale: true,
+        error: "auth_failed",
+      },
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("Rubrik: RSC refused k8sCenter's credentials");
+  expect(text).toContain("fetched 2h ago");
+  body().getByRole("button", { name: "Snapshots of shop" });
+});
+
+test("k8sCenter's own failure is not blamed on RSC", async () => {
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    listFail: { status: 503, reason: "access_check_failed" },
+  };
+  const view = render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("The Rubrik data could not be loaded.");
+  expect(text).not.toContain("RSC");
+});
+
+test("Refresh after an unreadable setup reads the setup again, then lists Rubrik", async () => {
+  api.rubrik = { status: rubrikStatusOf("unavailable"), list: rubrikListOf() };
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  expect(rubrikReads()).toBe(0);
+  const statusReads = () =>
+    calls.filter((c) => c.url.endsWith("/rubrik/status")).length;
+  const before = statusReads();
+  api.rubrik = { ...api.rubrik, status: rubrikStatusOf() };
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  });
+  await settle();
+  await settle();
+  expect(statusReads()).toBe(before + 1);
+  expect(rubrikReads()).toBe(1);
+  body().getByRole("button", { name: "Snapshots of shop" });
+});
+
 test("Refresh reads Rubrik again too", async () => {
   api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
   render(<VeleroDashboard initialTab="backups" />);

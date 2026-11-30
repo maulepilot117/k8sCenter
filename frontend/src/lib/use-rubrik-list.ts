@@ -8,8 +8,9 @@
  * a 409 is "not set up", a 403 "not applicable", an RSC failure class is
  * "RSC failing" with the time of the last answer this page saw.
  *
- * `reload()` reads the list again; `reload({ quiet: true })` keeps what is
- * shown while it reads, for a refresh after a write settles.
+ * `reload()` reads the list again, or the status when the cluster is not
+ * mapped; `reload({ quiet: true })` keeps what is shown while it reads, for a
+ * refresh after a write settles.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,7 +18,11 @@ import { ApiError, apiGet } from "@/lib/api.ts";
 import type { RubrikInput } from "@/lib/protection-overview.ts";
 import type { RubrikNamespaceList } from "@/lib/rubrik-types.ts";
 import { selectedCluster } from "@/src/lib/cluster.ts";
-import { ensureRubrikStatus, rubrikStatus } from "@/src/lib/rubrik-status.ts";
+import {
+  ensureRubrikStatus,
+  reloadRubrikStatus,
+  rubrikStatus,
+} from "@/src/lib/rubrik-status.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 // Full literal: e2e/tests/api-routes.spec.ts checks every quoted "/v1/..."
@@ -130,6 +135,15 @@ export function useRubrikList(): {
   }, [status, tick]);
 
   const reload = useCallback((opts?: { quiet?: boolean }) => {
+    // With no mapped cluster to list (not set up, an unreadable setup, a
+    // failed status read), the setup is what to read again: it may have been
+    // fixed since, and the new answer lists the namespaces if so.
+    const s = rubrikStatus.peek();
+    if (s.kind === "loading") return;
+    if (s.kind !== "enabled" || s.status.cluster?.state !== "mapped") {
+      void reloadRubrikStatus();
+      return;
+    }
     quiet.current = !!opts?.quiet;
     setTick((t) => t + 1);
   }, []);

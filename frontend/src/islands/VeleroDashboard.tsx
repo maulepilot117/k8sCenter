@@ -683,6 +683,19 @@ export default function VeleroDashboard({
 function RubrikNote({ list }: { list: RubrikInput }) {
   switch (list.kind) {
     case "loaded": {
+      // No grant anywhere: say how access is granted, so no Rubrik row is
+      // not taken for nothing protected.
+      if (list.list.noAccess) {
+        return (
+          <Alert variant="info">
+            Rubrik: you do not have Rubrik read access in any namespace of this
+            cluster. Access is granted per namespace with a Kubernetes Role
+            allowing <code>get</code> on <code>protections</code> in the API
+            group <code>rubrik.kubecenter.io</code>. Ask a cluster admin to bind
+            one to you.
+          </Alert>
+        );
+      }
       const fresh = list.list.freshness;
       if (!fresh?.stale) return null;
       return (
