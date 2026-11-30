@@ -119,8 +119,11 @@ func (s *Server) newAuditEntry(r *http.Request, username string, action audit.Ac
 // The shorter window propagates IdP revocation (account disabled, group
 // removed) within the hour rather than the standard 7-day window — see
 // the constant's doc comment for the rationale.
+//
+// Each call starts a new sign-in session with a fresh session id. Refresh,
+// which continues an existing session, calls [Server.issueTokenPairAt].
 func (s *Server) issueTokenPair(w http.ResponseWriter, user *auth.User, cookieMode bool) (string, string, error) {
-	return s.issueTokenPairAt(w, user, cookieMode, time.Now())
+	return s.issueTokenPairAt(w, user, cookieMode, time.Now(), "")
 }
 
 // issueTokenPairAt is the lower-level variant of [Server.issueTokenPair]
@@ -134,8 +137,23 @@ func (s *Server) issueTokenPair(w http.ResponseWriter, user *auth.User, cookieMo
 // Every other caller goes through issueTokenPair, which passes
 // time.Now() — the LastRevalidated field is unused for non-LDAP
 // providers and the timestamp is harmless extra metadata.
-func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookieMode bool, lastRevalidated time.Time) (string, string, error) {
-	accessToken, err := s.TokenManager.IssueAccessToken(user)
+//
+// sessionID continues an existing sign-in session: refresh passes the
+// rotated session's id so the access token's "sid" claim, and anything
+// keyed to it (step-up grants), survives rotation. An empty sessionID
+// starts a new session with a fresh id.
+func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookieMode bool, lastRevalidated time.Time, sessionID string) (string, string, error) {
+	if sessionID == "" {
+		var err error
+		if sessionID, err = auth.NewSessionID(); err != nil {
+			return "", "", err
+		}
+	}
+	// Mint from a copy so the caller's User (possibly a session's
+	// CachedUser) is not mutated.
+	tokenUser := *user
+	tokenUser.SessionID = sessionID
+	accessToken, err := s.TokenManager.IssueAccessToken(&tokenUser)
 	if err != nil {
 		return "", "", err
 	}
@@ -151,6 +169,7 @@ func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookie
 		Token:           refreshToken,
 		UserID:          user.ID,
 		Provider:        user.Provider,
+		SessionID:       sessionID,
 		ExpiresAt:       time.Now().Add(refreshLifetime),
 		LastRevalidated: lastRevalidated,
 	}

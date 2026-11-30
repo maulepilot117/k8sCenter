@@ -235,7 +235,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	// path preserves the original LastRevalidated timestamp so a
 	// sustained outage cannot extend revoked-user access beyond the
 	// 5-minute grace window.
-	accessToken, newRefreshToken, err := s.issueTokenPairAt(w, user, !bodyMode, lastRevalidated)
+	// Passing the rotated session's id keeps the sign-in session (and any
+	// step-up grant keyed to it) alive across rotation.
+	accessToken, newRefreshToken, err := s.issueTokenPairAt(w, user, !bodyMode, lastRevalidated, session.SessionID)
 	if err != nil {
 		// Token mint failed — Restore the original session so the
 		// client can retry. The new sentinel uses the original

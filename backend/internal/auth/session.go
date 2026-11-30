@@ -20,9 +20,14 @@ var ErrSessionExpired = errors.New("session expired")
 
 // RefreshSession holds a refresh token and its associated user/expiry.
 type RefreshSession struct {
-	Token     string
-	UserID    string
-	Provider  string // auth provider that created this session
+	Token    string
+	UserID   string
+	Provider string // auth provider that created this session
+	// SessionID is the sign-in session (refresh-token family) id. A
+	// session minted at sign-in gets a fresh one; every successor minted
+	// by refresh inherits it, so it outlives token rotation. Access tokens
+	// carry it as the "sid" claim (see [User.SessionID]).
+	SessionID string
 	ExpiresAt time.Time
 	// CachedUser stores the full user for providers without a local store
 	// (OIDC, LDAP). For local users this is nil and lookups go through the
@@ -146,4 +151,3 @@ func (s *SessionStore) StartCleanup(ctx context.Context, interval time.Duration)
 		}
 	}()
 }
-
