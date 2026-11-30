@@ -1,7 +1,18 @@
 ---
 import VeleroDashboard from "../../islands/VeleroDashboard.tsx";
 import ChromeLayout from "../../layouts/ChromeLayout.astro";
+
+// A Rubrik notification link names the namespace (and a remote cluster) it
+// is about; the island opens that namespace's Rubrik panel once its list
+// shows it.
+const namespace = Astro.url.searchParams.get("namespace") ?? undefined;
+const cluster = Astro.url.searchParams.get("cluster") ?? undefined;
 ---
 <ChromeLayout>
-  <VeleroDashboard client:load initialTab="backups" />
+  <VeleroDashboard
+    client:load
+    initialTab="backups"
+    linkNamespace={namespace}
+    linkCluster={cluster}
+  />
 </ChromeLayout>

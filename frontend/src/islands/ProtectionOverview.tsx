@@ -284,7 +284,7 @@ export default function ProtectionOverview() {
                     <th className={TH}>
                       <a
                         className="text-text-muted underline"
-                        href="/backup/rubrik"
+                        href="/backup/backups"
                       >
                         Rubrik
                       </a>{" "}

@@ -226,6 +226,7 @@ func (h *Handler) RegisterRoutes(r chi.Router, writeLimit func(http.Handler) htt
 	r.Get("/namespaces", h.HandleNamespaces)
 	r.Get("/namespaces/{namespace}", h.HandleNamespace)
 	r.Get("/sla-domains", h.HandleSLADomains)
+	r.Get("/operations", h.HandleOperations)
 	r.Get("/operations/{id}", h.HandleOperation)
 	r.With(writeLimit).Post("/namespaces/{namespace}/snapshots", h.HandleSnapshot)
 	r.With(writeLimit).Put("/namespaces/{namespace}/sla", h.HandleSLA)

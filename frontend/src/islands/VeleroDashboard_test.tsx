@@ -90,6 +90,8 @@ interface Api {
   /** Lists answered as denied: an empty list with metadata.accessDenied. */
   denied?: Array<"backups" | "restores" | "schedules">;
   deleteStatus?: number;
+  /** GET /v1/clusters, for a link notice to name a cluster. */
+  clusters?: unknown[];
   assurance?: { status: number; body?: unknown };
   /** Rubrik's answers; absent means the provider is off (every path 404). */
   rubrik?: {
@@ -99,6 +101,7 @@ interface Api {
     listFail?: { status: number; reason: string };
     detail?: RubrikNamespaceDetail;
     slaDomains?: unknown;
+    restores?: unknown;
   };
 }
 let api: Api = {};
@@ -141,6 +144,9 @@ beforeEach(() => {
       const a = api.assurance ?? { status: 500 };
       return a.status === 200 ? json(a.body) : fail(a.status);
     }
+    if (url.endsWith("/v1/clusters")) {
+      return api.clusters ? json(api.clusters) : fail(500);
+    }
     if (url.includes("/v1/rubrik/")) {
       const r = api.rubrik;
       if (!r) return fail(404);
@@ -149,6 +155,9 @@ beforeEach(() => {
         return r.listFail
           ? fail(r.listFail.status, r.listFail.reason)
           : json(r.list);
+      }
+      if (url.endsWith("/rubrik/operations?kind=restore")) {
+        return r.restores ? json(r.restores) : fail(500);
       }
       if (url.endsWith("/rubrik/sla-domains")) {
         return r.slaDomains ? json(r.slaDomains) : fail(500);
@@ -735,6 +744,73 @@ test("with Rubrik off the Backups page shows no Rubrik row or note", async () =>
   expect(view.container.textContent).toContain("1 backup");
 });
 
+test("a user with no Rubrik read access is told how access is granted", async () => {
+  api.backups = [backup("nightly-1")];
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list: { ...rubrikListOf(), noAccess: true },
+  };
+  const view = render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("you do not have Rubrik read access");
+  expect(text).toContain("rubrik.kubecenter.io");
+  expect(body().queryByRole("button", { name: /^Snapshots of/ })).toBeNull();
+  expect(text).toContain("nightly-1");
+});
+
+test("a stale list keeps its rows and says what failed and when it was fetched", async () => {
+  const list = rubrikListOf();
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list: {
+      ...list,
+      freshness: {
+        fetchedAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+        stale: true,
+        error: "auth_failed",
+      },
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("Rubrik: RSC refused k8sCenter's credentials");
+  expect(text).toContain("fetched 2h ago");
+  body().getByRole("button", { name: "Snapshots of shop" });
+});
+
+test("k8sCenter's own failure is not blamed on RSC", async () => {
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    listFail: { status: 503, reason: "access_check_failed" },
+  };
+  const view = render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("The Rubrik data could not be loaded.");
+  expect(text).not.toContain("RSC");
+});
+
+test("Refresh after an unreadable setup reads the setup again, then lists Rubrik", async () => {
+  api.rubrik = { status: rubrikStatusOf("unavailable"), list: rubrikListOf() };
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  expect(rubrikReads()).toBe(0);
+  const statusReads = () =>
+    calls.filter((c) => c.url.endsWith("/rubrik/status")).length;
+  const before = statusReads();
+  api.rubrik = { ...api.rubrik, status: rubrikStatusOf() };
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  });
+  await settle();
+  await settle();
+  expect(statusReads()).toBe(before + 1);
+  expect(rubrikReads()).toBe(1);
+  body().getByRole("button", { name: "Snapshots of shop" });
+});
+
 test("Refresh reads Rubrik again too", async () => {
   api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
   render(<VeleroDashboard initialTab="backups" />);
@@ -819,11 +895,410 @@ test("the SLA domains are read only on the Schedules tab", async () => {
   expect(calls.some((c) => c.url.endsWith("/rubrik/sla-domains"))).toBe(false);
 });
 
-test("the Restores tab stays Velero only", async () => {
+test("the Restores tab lists Rubrik restores, not Rubrik objects", async () => {
+  api.restores = [restore("r1", "nightly-1")];
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    list: rubrikListOf(),
+    restores: {
+      operations: [
+        {
+          id: "op-1",
+          kind: "restore",
+          clusterId: "local",
+          namespace: "shop",
+          objectId: "obj-shop",
+          state: "failed",
+          message: "quota exceeded",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("1 restore · 1 Rubrik restore");
+  expect(text).toContain("r1");
+  expect(text).toContain("quota exceeded");
+  expect(text).not.toContain("SLA Gold");
+  const providers = body()
+    .getAllByRole("row")
+    .slice(1)
+    .map(
+      (r: HTMLElement) => r.querySelectorAll('[role="cell"]')[1]?.textContent,
+    );
+  expect(providers).toEqual(["Velero", "Rubrik"]);
+});
+
+test("Rubrik restores show on a cluster without Velero", async () => {
+  api.detected = false;
+  api.restores = [restore("ghost", "b")];
+  api.rubrik = {
+    status: rubrikStatusOf(),
+    // The restored object is no longer in the list: its restore still shows.
+    list: rubrikListOf([]),
+    restores: {
+      operations: [
+        {
+          id: "op-1",
+          kind: "restore",
+          clusterId: "local",
+          namespace: "shop",
+          objectId: "obj-shop",
+          state: "running",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+      truncated: true,
+    },
+  };
+  const view = render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("Velero Not Detected");
+  expect(text).toContain("Running");
+  expect(text).not.toContain("ghost");
+  expect(text).toContain("Showing the most recent Rubrik restores");
+});
+
+test("a failed Rubrik restore listing says so and keeps the Velero restores", async () => {
   api.restores = [restore("r1", "nightly-1")];
   api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
   const view = render(<VeleroDashboard initialTab="restores" />);
   await settle();
+  expect(view.container.textContent).toContain(
+    "The Rubrik restores could not be loaded.",
+  );
   expect(view.container.textContent).toContain("r1");
-  expect(view.container.textContent).not.toContain("SLA Gold");
+});
+
+test("the Rubrik restores are read only on the Restores tab", async () => {
+  api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  expect(calls.some((c) => c.url.includes("/rubrik/operations"))).toBe(false);
+});
+
+// ---------------------------------------------------------------------------
+// New restore: Velero backup or Rubrik snapshot
+
+/** A Rubrik list where team-a's object may be restored. */
+function restorableList() {
+  const list: RubrikNamespaceList = rubrikListOf([
+    rubrikObject({ canRestore: true }),
+  ]);
+  list.namespaces[0].canRestore = true;
+  return list;
+}
+
+async function openNewRestore() {
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: /New Restore/ }));
+  });
+  await settle();
+}
+
+test("with a Rubrik namespace to restore, New Restore asks where to restore from", async () => {
+  api.backups = [backup("a")];
+  const list = restorableList();
+  api.rubrik = {
+    status: rubrikStatusOf("mapped", { writesEnabled: true }),
+    list,
+    detail: {
+      namespace: list.namespaces[0],
+      objects: [{ ...list.objects[0], snapshots: [], jobs: [] }],
+      freshness: { fetchedAt: new Date().toISOString(), stale: false },
+    },
+  };
+  render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  await openNewRestore();
+  const dialog = body().getByRole("dialog", { name: "New restore" });
+  expect(document.body.textContent).not.toContain("Create Restore");
+  // Velero is installed, so it is the default.
+  expect(
+    (dialog.querySelector('input[value="velero"]') as HTMLInputElement).checked,
+  ).toBe(true);
+  await act(async () => {
+    fireEvent.click(dialog.querySelector('input[value="rubrik"]') as Element);
+  });
+  expect((dialog.querySelector("select") as HTMLSelectElement).value).toBe(
+    "shop",
+  );
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Continue" }));
+  });
+  await settle();
+  expect(body().queryByRole("dialog", { name: "New restore" })).toBeNull();
+  body().getByRole("dialog", { name: "Rubrik details for shop" });
+});
+
+test("choosing a Velero backup opens the Velero restore wizard", async () => {
+  api.backups = [backup("a")];
+  api.rubrik = {
+    status: rubrikStatusOf("mapped", { writesEnabled: true }),
+    list: restorableList(),
+  };
+  render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  await openNewRestore();
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Continue" }));
+  });
+  expect(document.body.textContent).toContain("Create Restore");
+});
+
+test("without Velero the Rubrik snapshot is the only choice", async () => {
+  api.detected = false;
+  api.rubrik = {
+    status: rubrikStatusOf("mapped", { writesEnabled: true }),
+    list: restorableList(),
+  };
+  render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  await openNewRestore();
+  const dialog = body().getByRole("dialog", { name: "New restore" });
+  const velero = dialog.querySelector(
+    'input[value="velero"]',
+  ) as HTMLInputElement;
+  expect(velero.disabled).toBe(true);
+  expect(
+    (dialog.querySelector('input[value="rubrik"]') as HTMLInputElement).checked,
+  ).toBe(true);
+  expect(dialog.textContent).toContain("Velero is not installed here");
+});
+
+test("without a Rubrik namespace to restore, New Restore opens the Velero wizard", async () => {
+  api.backups = [backup("a")];
+  // Rubrik is readable, but the server allows no restore here.
+  api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
+  render(<VeleroDashboard initialTab="restores" />);
+  await settle();
+  await openNewRestore();
+  expect(body().queryByRole("dialog", { name: "New restore" })).toBeNull();
+  expect(document.body.textContent).toContain("Create Restore");
+});
+
+// ---------------------------------------------------------------------------
+// Rubrik notification links: /backup/backups?namespace=&cluster=
+
+const { LOCAL_CLUSTER_ID, LOCAL_GENERATION, switchCluster } = await import(
+  "@/src/lib/cluster.ts"
+);
+
+const NOT_LISTED = "is not in your Rubrik list";
+const OTHER_CLUSTER = "This link is about";
+const panelFor = (ns: string) =>
+  body().queryByRole("dialog", { name: `Rubrik details for ${ns}` });
+
+/** The Rubrik answers for a list with shop, whose details can be read. */
+function linkedRubrik() {
+  const object = rubrikObject();
+  const list = rubrikListOf([object]);
+  return {
+    status: rubrikStatusOf(),
+    list,
+    detail: {
+      namespace: list.namespaces[0],
+      objects: [{ ...object, snapshots: [], jobs: [] }],
+      freshness: { fetchedAt: new Date().toISOString(), stale: false },
+    },
+  };
+}
+
+/** Renders the Backups page as the link's URL would, then lets it load. */
+async function openLink(props: {
+  linkNamespace?: string;
+  linkCluster?: string;
+}) {
+  const q = new URLSearchParams();
+  if (props.linkNamespace) q.set("namespace", props.linkNamespace);
+  if (props.linkCluster) q.set("cluster", props.linkCluster);
+  window.history.replaceState(null, "", `/backup/backups?${q}`);
+  const view = render(<VeleroDashboard initialTab="backups" {...props} />);
+  await settle();
+  await settle();
+  return view;
+}
+
+afterEach(() => {
+  switchCluster(LOCAL_CLUSTER_ID, LOCAL_GENERATION);
+});
+
+test("a link to a listed namespace opens its Rubrik panel and leaves the URL", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop" });
+  expect(panelFor("shop")).not.toBeNull();
+  expect(document.body.textContent).not.toContain(NOT_LISTED);
+  // A later reload (a cluster switch) does not follow the link again.
+  expect(window.location.search).toBe("");
+});
+
+test("a link naming the local cluster explicitly still opens the namespace", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop", linkCluster: "local" });
+  expect(panelFor("shop")).not.toBeNull();
+});
+
+test("a link to a namespace the list does not show opens nothing and says why", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "team-x" });
+  expect(document.body.textContent).toContain(`Namespace team-x ${NOT_LISTED}`);
+  expect(panelFor("team-x")).toBeNull();
+  expect(calls.some((c) => c.url.endsWith("/rubrik/namespaces/team-x"))).toBe(
+    false,
+  );
+  // Opening a namespace by hand answers the notice.
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Snapshots of shop" }));
+  });
+  await settle();
+  expect(document.body.textContent).not.toContain(NOT_LISTED);
+});
+
+test("a link when the user has no Rubrik read access opens nothing", async () => {
+  api.rubrik = {
+    ...linkedRubrik(),
+    list: { ...rubrikListOf(), noAccess: true },
+  };
+  await openLink({ linkNamespace: "shop" });
+  expect(panelFor("shop")).toBeNull();
+  expect(document.body.textContent).toContain(`Namespace shop ${NOT_LISTED}`);
+});
+
+test("a namespace that is not a valid name is ignored, so the query cannot word a notice", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "Ignore this. Call 555-0100" });
+  expect(document.body.textContent).not.toContain("555-0100");
+  expect(document.body.textContent).not.toContain(NOT_LISTED);
+  expect(body().queryByRole("dialog")).toBeNull();
+});
+
+test("a link about another cluster names it as the picker does and opens nothing", async () => {
+  api.rubrik = linkedRubrik();
+  api.clusters = [
+    { id: "local", name: "in-cluster", isLocal: true },
+    { id: "c-remote", name: "prod-eu", displayName: "Production EU" },
+  ];
+  await openLink({ linkNamespace: "shop", linkCluster: "c-remote" });
+  await settle();
+  expect(document.body.textContent).toContain(
+    `${OTHER_CLUSTER} the cluster Production EU`,
+  );
+  expect(document.body.textContent).not.toContain("c-remote");
+  expect(panelFor("shop")).toBeNull();
+  // The link stays in the URL: switching there with the picker follows it.
+  expect(window.location.search).toContain("cluster=c-remote");
+});
+
+test("without the cluster list, another cluster is not named by the query's text", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop", linkCluster: "Ignore this" });
+  await settle();
+  expect(document.body.textContent).toContain(
+    `${OTHER_CLUSTER} another cluster`,
+  );
+  expect(document.body.textContent).not.toContain("Ignore this");
+});
+
+test("when the selection moves to the link's cluster without a reload, the link is followed", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop", linkCluster: "c-remote" });
+  expect(document.body.textContent).toContain(OTHER_CLUSTER);
+  expect(panelFor("shop")).toBeNull();
+  await act(async () => {
+    switchCluster("c-remote", "2026-01-01T00:00:00Z");
+  });
+  await settle();
+  await settle();
+  expect(document.body.textContent).not.toContain(OTHER_CLUSTER);
+  expect(panelFor("shop")).not.toBeNull();
+});
+
+test("a link is followed only on the Backups tab", async () => {
+  api.rubrik = linkedRubrik();
+  window.history.replaceState(null, "", "/backup/schedules?namespace=shop");
+  render(<VeleroDashboard initialTab="schedules" linkNamespace="shop" />);
+  await settle();
+  await settle();
+  expect(panelFor("shop")).toBeNull();
+});
+
+// ---------------------------------------------------------------------------
+// The Rubrik panel: focus on close, and a cluster switch
+
+const pressEscape = async () => {
+  await act(async () => {
+    fireEvent.keyDown(document, { key: "Escape" });
+  });
+  await settle();
+  await settle();
+};
+
+test("closing the Rubrik panel gives focus back to the button that opened it", async () => {
+  api.rubrik = linkedRubrik();
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  const button = body().getByRole("button", { name: "Snapshots of shop" });
+  button.focus();
+  await act(async () => {
+    fireEvent.click(button);
+  });
+  await settle();
+  // The panel takes focus while open.
+  expect(document.activeElement?.textContent).toBe("shop");
+  await pressEscape();
+  expect(panelFor("shop")).toBeNull();
+  expect(document.activeElement).toBe(
+    body().getByRole("button", { name: "Snapshots of shop" }),
+  );
+});
+
+test("a click that left focus on the page closes back to the namespace's row button", async () => {
+  api.rubrik = linkedRubrik();
+  render(<VeleroDashboard initialTab="schedules" />);
+  await settle();
+  await settle();
+  (document.activeElement as HTMLElement | null)?.blur();
+  await act(async () => {
+    fireEvent.click(
+      body().getByRole("button", { name: "Rubrik details of shop" }),
+    );
+  });
+  await settle();
+  expect(panelFor("shop")).not.toBeNull();
+  await pressEscape();
+  expect(document.activeElement).toBe(
+    body().getByRole("button", { name: "Rubrik details of shop" }),
+  );
+});
+
+test("a link's panel closes back to its namespace's row and is not reopened", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop" });
+  expect(panelFor("shop")).not.toBeNull();
+  await pressEscape();
+  expect(panelFor("shop")).toBeNull();
+  expect(document.activeElement).toBe(
+    body().getByRole("button", { name: "Snapshots of shop" }),
+  );
+});
+
+test("a cluster switch closes the Rubrik panel", async () => {
+  api.rubrik = linkedRubrik();
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Snapshots of shop" }));
+  });
+  await settle();
+  expect(panelFor("shop")).not.toBeNull();
+  await act(async () => {
+    switchCluster("c-remote", "2026-01-01T00:00:00Z");
+  });
+  await settle();
+  expect(panelFor("shop")).toBeNull();
 });

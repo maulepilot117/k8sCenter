@@ -2,9 +2,10 @@
  * snapshots and recent jobs, Take snapshot and Change SLA, and a restore from
  * a snapshot, with the status of each write started here.
  *
- * It reads GET /v1/rubrik/namespaces/{namespace}. The Backups page opens it
- * for a Rubrik row; the Rubrik dashboard opened it for a namespace. The
- * helpers it exports are the wording the Rubrik pages share.
+ * It reads GET /v1/rubrik/namespaces/{namespace}. The Backups and Schedules
+ * pages open it for a Rubrik row, the Restores page for New restore, and a
+ * notification link for its namespace. The helpers it exports are the
+ * wording the backup pages share for Rubrik.
  */
 
 import {

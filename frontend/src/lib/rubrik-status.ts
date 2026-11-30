@@ -13,9 +13,9 @@
  * the selected cluster changes (the cluster's Rubrik state is per cluster) or
  * a page asks for a retry.
  *
- * `rubrikNavVisible` drives nav entries marked `requires: "rubrik"`. It
- * follows the last answer that said enabled or disabled, so a failed read
- * keeps the nav as it was, and a failure before any answer keeps it hidden.
+ * `rubrikNavVisible` says the provider was on at the last answer that said
+ * enabled or disabled, so a failed read keeps a page's Rubrik column as it
+ * was, and a failure before any answer keeps it hidden.
  *
  * Module-level signals are process-global. They are never written on the
  * server (no consumer effect runs there), so no state leaks across requests.
@@ -43,7 +43,7 @@ export const rubrikStatus = signal<RubrikStatusState>({ kind: "loading" });
  */
 const lastKnownEnabled = signal<boolean | null>(null);
 
-/** True when nav entries marked `requires: "rubrik"` may show. */
+/** True when the last enabled-or-disabled answer said enabled. */
 export const rubrikNavVisible = computed(() => lastKnownEnabled.value === true);
 
 let started = false;

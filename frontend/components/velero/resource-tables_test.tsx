@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import type { RubrikNamespaceList, RubrikObject } from "@/lib/rubrik-types.ts";
+import type {
+  RubrikNamespaceList,
+  RubrikObject,
+  RubrikOperation,
+} from "@/lib/rubrik-types.ts";
 import type { Backup, Restore } from "@/lib/velero-types.ts";
 import { body, fireEvent, render, setupDom } from "@/src/test-utils/render.tsx";
 
@@ -162,8 +166,9 @@ test("restores: headers and cells, backup falls back to schedule then dash", () 
       ]}
     />,
   );
-  expect(headers().slice(0, 6)).toEqual([
+  expect(headers().slice(0, 7)).toEqual([
     "Name",
+    "Provider",
     "Status",
     "Backup",
     "Started",
@@ -172,23 +177,24 @@ test("restores: headers and cells, backup falls back to schedule then dash", () 
   ]);
   const first = cellsOfRow(0);
   expect(first[0].textContent).toBe("restore-1velero");
-  expect(first[1].textContent).toBe("Completed");
-  expect((first[1].firstElementChild as HTMLElement).style.color).toBe(
+  expect(first[1].textContent).toBe("Velero");
+  expect(first[2].textContent).toBe("Completed");
+  expect((first[2].firstElementChild as HTMLElement).style.color).toBe(
     "var(--success)",
   );
-  expect(first[2].textContent).toBe("b1");
-  expect(first[3].textContent).not.toBe("—");
-  expect(first[4].textContent).toBe("10/12");
-  expect(first[5].textContent).toBe("0");
+  expect(first[3].textContent).toBe("b1");
+  expect(first[4].textContent).not.toBe("—");
+  expect(first[5].textContent).toBe("10/12");
+  expect(first[6].textContent).toBe("0");
   const second = cellsOfRow(1);
-  expect(second[2].textContent).toBe("nightly");
-  expect(second[3].textContent).toBe("—");
-  expect((second[1].firstElementChild as HTMLElement).style.color).toBe(
+  expect(second[3].textContent).toBe("nightly");
+  expect(second[4].textContent).toBe("—");
+  expect((second[2].firstElementChild as HTMLElement).style.color).toBe(
     "var(--error)",
   );
   const third = cellsOfRow(2);
-  expect(third[2].textContent).toBe("—");
-  expect(third[5].textContent).toBe("1W/4E");
+  expect(third[3].textContent).toBe("—");
+  expect(third[6].textContent).toBe("1W/4E");
 });
 
 test("restores: empty state", () => {
@@ -426,4 +432,61 @@ test("schedules: Velero rows say Velero; the empty state needs both lists empty"
     />,
   );
   expect(body().getByText("No schedules found.")).toBeTruthy();
+});
+
+// ---------------------------------------------------------------------------
+// Restores: Rubrik restore operations
+
+function rubrikRestore(over: Partial<RubrikOperation> = {}): RubrikOperation {
+  return {
+    id: "op-1",
+    kind: "restore",
+    clusterId: "local",
+    namespace: "shop",
+    objectId: "obj-shop",
+    state: "succeeded",
+    createdAt: "2020-01-01T00:00:00Z",
+    updatedAt: "2020-01-01T00:00:00Z",
+    ...over,
+  };
+}
+
+test("restores: Rubrik restores sit with the Velero ones, with their state and why one failed", () => {
+  render(
+    <RestoresResourceTable
+      restores={[restore({})]}
+      rubrik={[
+        rubrikRestore(),
+        rubrikRestore({
+          id: "op-2",
+          objectId: "set-1",
+          state: "failed",
+          message: "target namespace is terminating",
+        }),
+        rubrikRestore({ id: "op-3", objectId: "gone", state: "running" }),
+      ]}
+      objectNames={{ "obj-shop": "shop", "set-1": "tier" }}
+    />,
+  );
+  expect(cellsOfRow(0)[1].textContent).toBe("Velero");
+  const done = cellsOfRow(1);
+  expect(done[0].textContent).toBe("shopshop");
+  expect(done[1].textContent).toBe("Rubrik");
+  expect(done[2].textContent).toBe("Succeeded");
+  expect(done[3].textContent).toBe("Rubrik snapshot");
+  expect(done[6].textContent).toBe("—");
+  const failed = cellsOfRow(2);
+  expect(failed[0].textContent).toBe("tiershop");
+  expect(failed[2].textContent).toBe("Failed");
+  expect(failed[6].textContent).toBe("target namespace is terminating");
+  // An object the list no longer names reads as its namespace.
+  const running = cellsOfRow(3);
+  expect(running[0].textContent).toBe("shopshop");
+  expect(running[2].textContent).toBe("Running");
+});
+
+test("restores: Rubrik restores alone are not an empty table", () => {
+  render(<RestoresResourceTable restores={[]} rubrik={[rubrikRestore()]} />);
+  expect(body().queryByText("No restores found.")).toBeNull();
+  expect(cellsOfRow(0)[1].textContent).toBe("Rubrik");
 });

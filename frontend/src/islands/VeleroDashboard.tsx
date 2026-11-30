@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import BarRow from "@/components/charts/BarRow.tsx";
 import Donut from "@/components/charts/Donut.tsx";
+import {
+  type RestoreSource,
+  RestoreSourceDialog,
+} from "@/components/rubrik/RestoreSourceDialog.tsx";
+import { useRubrikLink } from "@/components/rubrik/RubrikLink.tsx";
 import { RubrikNamespacePanel } from "@/components/rubrik/RubrikNamespacePanel.tsx";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
@@ -28,7 +33,11 @@ import {
 } from "@/lib/backup-assurance-types.ts";
 import { age } from "@/lib/format.ts";
 import type { RubrikInput } from "@/lib/protection-overview.ts";
-import type { RubrikSlaDomainList } from "@/lib/rubrik-types.ts";
+import type {
+  RubrikOperation,
+  RubrikOperationList,
+  RubrikSlaDomainList,
+} from "@/lib/rubrik-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import type {
   Backup,
@@ -41,6 +50,7 @@ import { getPhaseCategory } from "@/lib/velero-types.ts";
 import VeleroBackupWizard from "@/src/islands/VeleroBackupWizard.tsx";
 import VeleroRestoreWizard from "@/src/islands/VeleroRestoreWizard.tsx";
 import VeleroScheduleWizard from "@/src/islands/VeleroScheduleWizard.tsx";
+import { clusterEpoch, selectedCluster } from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { rubrikStatus } from "@/src/lib/rubrik-status.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -73,13 +83,23 @@ function joinLists(names: ListName[]): string {
 
 interface Props {
   initialTab?: Tab;
+  /**
+   * A Rubrik notification link's `?namespace=` and `?cluster=` (Backups
+   * tab): that namespace's Rubrik panel opens once the list shows it.
+   */
+  linkNamespace?: string;
+  linkCluster?: string;
 }
 
 // ---------------------------------------------------------------------------
 // Shared data-fetch hook
 // ---------------------------------------------------------------------------
 
-export default function VeleroDashboard({ initialTab = "backups" }: Props) {
+export default function VeleroDashboard({
+  initialTab = "backups",
+  linkNamespace,
+  linkCluster,
+}: Props) {
   const isClient = useIsClient();
   const [status, setStatus] = useState<VeleroStatus | null>(null);
   const [backups, setBackups] = useState<Backup[]>([]);
@@ -102,12 +122,89 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
   const rubrikState = useSignalValue(rubrikStatus);
   /** The namespace whose Rubrik detail (snapshots) is open. */
   const [rubrikPanel, setRubrikPanel] = useState<string | null>(null);
+  /** New restore is asking where to restore from. */
+  const [restoreSourceOpen, setRestoreSourceOpen] = useState(false);
+  /** The control that opened the Rubrik panel, focused again on close. */
+  const rubrikOpener = useRef<HTMLElement | null>(null);
+  /** Opening a namespace by hand answers a "not in your list" notice. */
+  const openRubrikPanel = (ns: string) => {
+    // A click that does not focus its button (Safari) leaves the body active:
+    // that is no opener, and closing falls back to the namespace's row.
+    const active = document.activeElement;
+    rubrikOpener.current =
+      active instanceof HTMLElement && active !== document.body ? active : null;
+    rubrikLink.dismissNamespaceNotice();
+    setRubrikPanel(ns);
+  };
+  // A Rubrik notification links to a namespace on the Backups page.
+  const rubrikLink = useRubrikLink({
+    linkNamespace: initialTab === "backups" ? linkNamespace : undefined,
+    linkCluster: initialTab === "backups" ? linkCluster : undefined,
+    list: rubrik,
+    onOpen: setRubrikPanel,
+  });
   // A write from the panel can change an object's snapshot or SLA: read the
   // rows again when it closes, keeping them on screen meanwhile.
   const closeRubrikPanel = useCallback(() => {
+    // Focus goes back to the control that opened the panel. A panel a link
+    // or New restore opened has none on the page: focus a row button of its
+    // namespace instead, when the tab shows one.
+    const opener = rubrikOpener.current;
+    const back = opener?.isConnected
+      ? opener
+      : Array.from(
+          document.querySelectorAll<HTMLElement>("[data-rubrik-namespace]"),
+        ).find((el) => el.dataset.rubrikNamespace === rubrikPanel);
+    rubrikOpener.current = null;
     setRubrikPanel(null);
+    back?.focus();
     reloadRubrik({ quiet: true });
-  }, [reloadRubrik]);
+  }, [reloadRubrik, rubrikPanel]);
+
+  // A cluster switch closes the Rubrik panel: its namespace and objects are
+  // the previous cluster's, and a write from it would reach the new one.
+  const cluster = useSignalValue(selectedCluster);
+  const epoch = useSignalValue(clusterEpoch);
+  useEffect(() => {
+    void cluster;
+    void epoch;
+    rubrikOpener.current = null;
+    setRubrikPanel(null);
+  }, [cluster, epoch]);
+  /**
+   * Rubrik restores for the Restores tab. `failed` means the listing could
+   * not be read; `truncated` that older restores exist than it holds.
+   */
+  const [rubrikRestores, setRubrikRestores] = useState<{
+    ops: RubrikOperation[];
+    failed?: boolean;
+    truncated?: boolean;
+  }>({ ops: [] });
+
+  // The Restores tab lists Rubrik restores once Rubrik is readable here;
+  // each Rubrik read (a Refresh, a cluster switch) reads them again.
+  useEffect(() => {
+    if (initialTab !== "restores" || rubrik.kind !== "loaded") {
+      setRubrikRestores({ ops: [] });
+      return;
+    }
+    let current = true;
+    apiGet<RubrikOperationList>(RUBRIK_RESTORES_URL)
+      .then((res) => {
+        if (!current) return;
+        setRubrikRestores({
+          ops: res.data.operations ?? [],
+          truncated: !!res.data.truncated,
+        });
+      })
+      .catch(() => {
+        if (current) setRubrikRestores({ ops: [], failed: true });
+      });
+    return () => {
+      current = false;
+    };
+  }, [initialTab, rubrik]);
+
   /** SLA domain id to snapshot frequency, for the Schedules tab. */
   const [slaFrequency, setSlaFrequency] = useState<Record<string, number>>({});
 
@@ -232,6 +329,9 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
     (s) => !search || s.name.toLowerCase().includes(search.toLowerCase()),
   );
   const rubrikRows = rubrikBackupRows(rubrik);
+  /** RSC object id to its name, for the Rubrik restore rows. */
+  const rubrikObjectNames: Record<string, string> = {};
+  for (const r of rubrikRows) rubrikObjectNames[r.id] = r.name;
   const filteredRubrik = rubrikRows.filter(
     (r) =>
       !search ||
@@ -241,12 +341,35 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
   /** A Velero list can be shown: Velero installed, read, and not denied. */
   const veleroListed = (list: ListName) =>
     !error && !!status?.detected && !denied[list];
-  /** Tabs that list Rubrik objects with Velero's items. */
-  const withRubrik = initialTab === "backups" || initialTab === "schedules";
+  /** Tabs that list Rubrik's items with Velero's. */
+  const withRubrik = initialTab !== "overview";
   const rubrikCount =
     !loading && rubrikRows.length > 0
       ? ` · ${rubrikRows.length} Rubrik object${rubrikRows.length !== 1 ? "s" : ""}`
       : "";
+  const restoreCount = rubrikRestores.ops.length;
+  const rubrikRestoreCount =
+    !loading && restoreCount > 0
+      ? ` · ${restoreCount} Rubrik restore${restoreCount !== 1 ? "s" : ""}`
+      : "";
+  const filteredRubrikRestores = rubrikRestores.ops.filter(
+    (op) =>
+      !search ||
+      op.namespace.toLowerCase().includes(search.toLowerCase()) ||
+      (rubrikObjectNames[op.objectId] ?? "")
+        .toLowerCase()
+        .includes(search.toLowerCase()),
+  );
+  /** Namespaces the server says the user may restore a Rubrik snapshot for. */
+  const rubrikRestorable =
+    rubrik.kind === "loaded" && !rubrik.list.noAccess
+      ? rubrik.list.namespaces
+          .filter((r) => r.canRestore)
+          .map((r) => r.namespace)
+      : [];
+  /** Whether the tab has Rubrik rows to show with Velero's. */
+  const rubrikHasRows =
+    initialTab === "restores" ? restoreCount > 0 : rubrikRows.length > 0;
 
   // ---------------------------------------------------------------------------
   // Page header labels
@@ -267,7 +390,8 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
   const subtitles: Record<Tab, string> = {
     overview: "Velero backup and restore management",
     backups: countOf("backups", backups.length, "backup") + rubrikCount,
-    restores: countOf("restores", restores.length, "restore"),
+    restores:
+      countOf("restores", restores.length, "restore") + rubrikRestoreCount,
     schedules: countOf("schedules", schedules.length, "schedule") + rubrikCount,
   };
   const createLabels: Partial<Record<Tab, string>> = {
@@ -336,7 +460,9 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
               onClick={() => {
                 if (initialTab === "backups") setBackupWizardOpen(true);
                 else if (initialTab === "restores") {
-                  setRestoreWizardOpen(true);
+                  // With a Rubrik namespace to restore, ask which provider.
+                  if (rubrikRestorable.length > 0) setRestoreSourceOpen(true);
+                  else setRestoreWizardOpen(true);
                 } else if (initialTab === "schedules") {
                   setScheduleWizardOpen(true);
                 }
@@ -454,21 +580,6 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
           {initialTab !== "overview" && denied[initialTab] && (
             <DeniedListsNote names={[initialTab]} />
           )}
-
-          {initialTab === "restores" && !denied.restores && (
-            <>
-              {/* Search bar */}
-              <div style={{ maxWidth: "320px" }}>
-                <SearchBar
-                  value={search}
-                  onInput={setSearch}
-                  placeholder="Search…"
-                />
-              </div>
-
-              <RestoresResourceTable restores={filteredRestores} />
-            </>
-          )}
         </>
       )}
 
@@ -476,8 +587,20 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
       {/* Rubrik rows show whether or not Velero is installed or readable. */}
       {!loading && withRubrik && (
         <>
+          {rubrikLink.notice}
           <RubrikNote list={rubrik} />
-          {(veleroListed(initialTab) || rubrikRows.length > 0) && (
+          {initialTab === "restores" && rubrikRestores.failed && (
+            <Alert variant="warning">
+              The Rubrik restores could not be loaded.
+            </Alert>
+          )}
+          {initialTab === "restores" && rubrikRestores.truncated && (
+            <Alert variant="info">
+              Showing the most recent Rubrik restores; older ones are not
+              listed.
+            </Alert>
+          )}
+          {(veleroListed(initialTab) || rubrikHasRows) && (
             <>
               <div style={{ maxWidth: "320px" }}>
                 <SearchBar
@@ -486,13 +609,19 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
                   placeholder="Search…"
                 />
               </div>
-              {initialTab === "backups" ? (
+              {initialTab === "restores" ? (
+                <RestoresResourceTable
+                  restores={veleroListed("restores") ? filteredRestores : []}
+                  rubrik={filteredRubrikRestores}
+                  objectNames={rubrikObjectNames}
+                />
+              ) : initialTab === "backups" ? (
                 <BackupsResourceTable
                   backups={veleroListed("backups") ? filteredBackups : []}
                   deleting={deleting}
                   onDelete={handleDeleteBackup}
                   rubrik={filteredRubrik}
-                  onOpenRubrik={setRubrikPanel}
+                  onOpenRubrik={openRubrikPanel}
                 />
               ) : (
                 <SchedulesResourceTable
@@ -501,7 +630,7 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
                   onDelete={handleDeleteSchedule}
                   rubrik={filteredRubrik}
                   slaFrequency={slaFrequency}
-                  onOpenRubrik={setRubrikPanel}
+                  onOpenRubrik={openRubrikPanel}
                 />
               )}
             </>
@@ -516,6 +645,19 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
             rubrikState.kind === "enabled" && rubrikState.status.writesEnabled
           }
           onClose={closeRubrikPanel}
+        />
+      )}
+
+      {restoreSourceOpen && (
+        <RestoreSourceDialog
+          veleroAvailable={veleroListed("backups")}
+          rubrikNamespaces={rubrikRestorable}
+          onClose={() => setRestoreSourceOpen(false)}
+          onChoose={(source: RestoreSource) => {
+            setRestoreSourceOpen(false);
+            if (source.provider === "velero") setRestoreWizardOpen(true);
+            else setRubrikPanel(source.namespace);
+          }}
         />
       )}
 
@@ -541,6 +683,19 @@ export default function VeleroDashboard({ initialTab = "backups" }: Props) {
 function RubrikNote({ list }: { list: RubrikInput }) {
   switch (list.kind) {
     case "loaded": {
+      // No grant anywhere: say how access is granted, so no Rubrik row is
+      // not taken for nothing protected.
+      if (list.list.noAccess) {
+        return (
+          <Alert variant="info">
+            Rubrik: you do not have Rubrik read access in any namespace of this
+            cluster. Access is granted per namespace with a Kubernetes Role
+            allowing <code>get</code> on <code>protections</code> in the API
+            group <code>rubrik.kubecenter.io</code>. Ask a cluster admin to bind
+            one to you.
+          </Alert>
+        );
+      }
       const fresh = list.list.freshness;
       if (!fresh?.stale) return null;
       return (
@@ -619,6 +774,7 @@ const ASSURANCE_STATUS_URL = "/v1/velero/assurance/status";
 // Full literal: e2e/tests/api-routes.spec.ts checks every quoted "/v1/..."
 // path is mounted.
 const SLA_DOMAINS_URL = "/v1/rubrik/sla-domains";
+const RUBRIK_RESTORES_URL = "/v1/rubrik/operations?kind=restore";
 
 /**
  * One summary strip on the overview. Self-contained: it owns its own fetch so

@@ -234,6 +234,7 @@ export function SchedulesResourceTable({
                 type="button"
                 variant="ghost"
                 size="sm"
+                data-rubrik-namespace={panel}
                 aria-label={`Rubrik details of ${r.name}`}
                 onClick={() => onOpenRubrik(panel)}
               >

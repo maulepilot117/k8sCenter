@@ -374,6 +374,15 @@ test("every listed namespace has a row, protected by a provider or not", async (
   view.unmount();
 });
 
+test("the Rubrik column header opens the Backups page, which lists Rubrik snapshots", async () => {
+  const view = await open();
+  const header = body().getByRole("columnheader", { name: /Rubrik/ });
+  expect(header.querySelector("a")?.getAttribute("href")).toBe(
+    "/backup/backups",
+  );
+  view.unmount();
+});
+
 test("AE1: an ungranted namespace's cell renders exactly like not applicable", async () => {
   const first = await open();
   const ungranted = cell("team-b", "rubrik-cell")?.innerHTML;

@@ -51,6 +51,34 @@ type fakeOps struct {
 	// openErr fails OpenOperations; openCalls counts its calls.
 	openErr   error
 	openCalls int
+	// recentErr fails RecentOperations.
+	recentErr error
+}
+
+// RecentOperations lists clusterID's operations of kind, newest first, as
+// the store does.
+func (f *fakeOps) RecentOperations(_ context.Context, clusterID, kind string, limit int) ([]store.RubrikOperation, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch kind {
+	case store.RubrikOpSnapshot, store.RubrikOpSLAAssign, store.RubrikOpRestore:
+	default:
+		return nil, false, store.ErrRubrikOperationKind
+	}
+	if f.recentErr != nil {
+		return nil, false, f.recentErr
+	}
+	var out []store.RubrikOperation
+	for _, x := range f.ops {
+		if x.ClusterID == clusterID && x.Kind == kind {
+			out = append(out, x)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.RubrikOperation) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	if len(out) > limit {
+		return out[:limit], true, nil
+	}
+	return out, false, nil
 }
 
 // blocking is the store's in-flight rule (store.RubrikOperationBlocks, held
@@ -1200,5 +1228,98 @@ func TestBlockedWriteSettlesAnUnattributedRestoreOnlyAfterItsGrace(t *testing.T)
 				t.Errorf("blocker = %s %q; want failed with msgNoRestoreJob", got.State, got.FailureMessage)
 			}
 		})
+	}
+}
+
+// seedOp stores an operation as the store would hold it.
+func seedOp(ops *fakeOps, id, owner, cluster, kind, ns string, at time.Time) {
+	ops.mu.Lock()
+	defer ops.mu.Unlock()
+	ops.ops[id] = store.RubrikOperation{ID: id, Owner: owner, ClusterID: cluster, Kind: kind, Namespace: ns,
+		RSCObjectID: idNS, State: store.RubrikOpSucceeded, CreatedAt: at, UpdatedAt: at}
+}
+
+func listedIDs(t *testing.T, rec *httptest.ResponseRecorder) []string {
+	t.Helper()
+	got := responseData[OperationList](t, rec)
+	ids := make([]string, 0, len(got.Operations))
+	for _, o := range got.Operations {
+		ids = append(ids, o.ID)
+	}
+	return ids
+}
+
+// The Restores page's list applies the read rule of GET /operations/{id} to
+// every operation: admins see all, anyone else their own in a namespace
+// they can still read that is not newer than the operation.
+func TestOperationListAppliesTheReadRule(t *testing.T) {
+	fx, ops, w, _ := writeFixture(t, teamA(), true, "get protections team-a")
+	now := time.Now()
+	seedOp(ops, "r-alice-old", "u-alice", "local", store.RubrikOpRestore, "team-a", now.Add(-2*time.Hour))
+	seedOp(ops, "r-alice-new", "u-alice", "local", store.RubrikOpRestore, "team-a", now.Add(-time.Hour))
+	seedOp(ops, "r-bob", "u-bob", "local", store.RubrikOpRestore, "team-a", now.Add(-30*time.Minute))
+	seedOp(ops, "s-alice", "u-alice", "local", store.RubrikOpSnapshot, "team-a", now)
+	seedOp(ops, "r-remote", "u-alice", "c2", store.RubrikOpRestore, "team-a", now)
+	// Before the namespace existed: an earlier namespace of the same name.
+	seedOp(ops, "r-before", "u-alice", "local", store.RubrikOpRestore, "team-a", created.Add(-time.Hour))
+	path := "/rubrik/operations?kind=restore"
+
+	rec := fx.do(t, alice, "local", http.MethodGet, path, nil)
+	wantStatus(t, rec, http.StatusOK)
+	if got, want := listedIDs(t, rec), []string{"r-alice-new", "r-alice-old"}; !slices.Equal(got, want) {
+		t.Errorf("alice sees %v, want %v (her restores, newest first)", got, want)
+	}
+	rec = fx.do(t, root, "local", http.MethodGet, path, nil)
+	wantStatus(t, rec, http.StatusOK)
+	if got, want := listedIDs(t, rec), []string{"r-bob", "r-alice-new", "r-alice-old", "r-before"}; !slices.Equal(got, want) {
+		t.Errorf("an admin sees %v, want %v (every restore on the cluster)", got, want)
+	}
+
+	// Without the read grant the list is empty, not an error.
+	fx.h.access = NewAccess(newFakeChecker(), lister(t, teamA()), true)
+	rec = fx.do(t, alice, "local", http.MethodGet, path, nil)
+	wantStatus(t, rec, http.StatusOK)
+	if got := listedIDs(t, rec); len(got) != 0 {
+		t.Errorf("without the grant alice sees %v, want none", got)
+	}
+
+	// A remote cluster is admin-only, as for every read.
+	rec = fx.do(t, alice, "c2", http.MethodGet, path, nil)
+	wantStatus(t, rec, http.StatusForbidden)
+	if got := errorReason(t, rec); got != StateAdminOnly {
+		t.Errorf("remote reason = %q, want %q", got, StateAdminOnly)
+	}
+
+	if w.mutations() != 0 {
+		t.Error("listing operations reached RSC")
+	}
+}
+
+func TestOperationListRefusals(t *testing.T) {
+	fx, ops, _, _ := writeFixture(t, teamA(), true, "get protections team-a")
+	for _, q := range []string{"", "?kind=delete"} {
+		wantStatus(t, fx.do(t, root, "local", http.MethodGet, "/rubrik/operations"+q, nil), http.StatusBadRequest)
+	}
+	ops.recentErr = fmt.Errorf("pg down at 10.0.0.7")
+	rec := fx.do(t, root, "local", http.MethodGet, "/rubrik/operations?kind=restore", nil)
+	wantStatus(t, rec, http.StatusServiceUnavailable)
+	if errorReason(t, rec) != "store_unavailable" || strings.Contains(rec.Body.String(), "10.0.0.7") {
+		t.Errorf("store failure = %s; want store_unavailable, no detail", rec.Body.String())
+	}
+}
+
+// A listing past the bound says so, so the page does not claim it is all.
+func TestOperationListTruncates(t *testing.T) {
+	fx, ops, _, _ := writeFixture(t, teamA(), true)
+	now := time.Now()
+	for i := range store.MaxRecentRubrikOperations + 1 {
+		seedOp(ops, fmt.Sprintf("r-%03d", i), "u-root", "local", store.RubrikOpRestore, "team-a", now.Add(-time.Duration(i)*time.Minute))
+	}
+	rec := fx.do(t, root, "local", http.MethodGet, "/rubrik/operations?kind=restore", nil)
+	wantStatus(t, rec, http.StatusOK)
+	got := responseData[OperationList](t, rec)
+	if len(got.Operations) != store.MaxRecentRubrikOperations || !got.Truncated || got.Operations[0].ID != "r-000" {
+		t.Errorf("listing = %d operations, truncated %v, first %q; want %d, truncated, newest first",
+			len(got.Operations), got.Truncated, got.Operations[0].ID, store.MaxRecentRubrikOperations)
 	}
 }

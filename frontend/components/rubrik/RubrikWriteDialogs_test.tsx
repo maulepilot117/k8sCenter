@@ -4,7 +4,6 @@ import type {
   RubrikNamespaceDetail,
   RubrikObjectDetail,
   RubrikOperation,
-  RubrikStatus,
 } from "@/lib/rubrik-types.ts";
 import {
   act,
@@ -30,17 +29,13 @@ const { RubrikWriteControls, RubrikRestoreDialog } = await import(
 type Ids = import("./RubrikWriteDialogs.tsx").OperationIds;
 const newIds = (): Ids => ({ current: new Map<string, string>() });
 const { RubrikJobStatus } = await import("./RubrikJobStatus.tsx");
-const { default: RubrikDashboard } = await import(
-  "@/src/islands/RubrikDashboard.tsx"
-);
-const { resetRubrikStatusForTest } = await import("@/src/lib/rubrik-status.ts");
+const { RubrikNamespacePanel } = await import("./RubrikNamespacePanel.tsx");
 
 const bunFetch = globalThis.fetch;
 afterAll(() => {
   globalThis.fetch = bunFetch;
   // Bun runs every file in one process: leave api.ts as it was found.
   setAccessToken(null);
-  resetRubrikStatusForTest();
 });
 
 const NOW = new Date().toISOString();
@@ -184,14 +179,8 @@ test("with writes disabled no write control renders", async () => {
 });
 
 test("controls follow the server's flags: snapshot only, no SLA change or restore", async () => {
-  // Through the page, so the restore control on each snapshot is covered.
-  resetRubrikStatusForTest();
-  const status: RubrikStatus = {
-    enabled: true,
-    preview: true,
-    writesEnabled: true,
-    cluster: { id: "local", state: "mapped" },
-  };
+  // Through the namespace panel, so the restore control on each snapshot is
+  // covered.
   const d = detail([
     object({
       canChangeSla: false,
@@ -199,23 +188,15 @@ test("controls follow the server's flags: snapshot only, no SLA change or restor
       snapshots: [{ id: "s-1", time: NOW }],
     }),
   ]);
-  routes["GET /api/v1/rubrik/status"] = () => ok(status);
-  routes["GET /api/v1/rubrik/namespaces"] = () =>
-    ok({
-      noAccess: false,
-      namespaces: [d.namespace],
-      objects: d.objects,
-      freshness: d.freshness,
-    });
   routes["GET /api/v1/rubrik/namespaces/shop"] = () => ok(d);
-  const view = render(<RubrikDashboard />);
+  const view = render(
+    <RubrikNamespacePanel namespace="shop" writesEnabled onClose={() => {}} />,
+  );
   await settle();
-  await click("shop");
   body().getByRole("button", { name: "Take snapshot" });
   expect(body().queryByRole("button", { name: "Change SLA" })).toBeNull();
   expect(body().queryByRole("button", { name: /^Restore/ })).toBeNull();
   view.unmount();
-  resetRubrikStatusForTest();
 });
 
 test("an object with no SLA domain asks for one before the snapshot can start", async () => {

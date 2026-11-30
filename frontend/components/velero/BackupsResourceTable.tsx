@@ -251,6 +251,7 @@ export function BackupsResourceTable({
                 type="button"
                 variant="ghost"
                 size="sm"
+                data-rubrik-namespace={panel}
                 aria-label={`Snapshots of ${r.name}`}
                 onClick={() => onOpenRubrik(panel)}
               >
