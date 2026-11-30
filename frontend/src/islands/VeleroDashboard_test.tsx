@@ -1159,3 +1159,79 @@ test("a link is followed only on the Backups tab", async () => {
   await settle();
   expect(panelFor("shop")).toBeNull();
 });
+
+// ---------------------------------------------------------------------------
+// The Rubrik panel: focus on close, and a cluster switch
+
+const pressEscape = async () => {
+  await act(async () => {
+    fireEvent.keyDown(document, { key: "Escape" });
+  });
+  await settle();
+  await settle();
+};
+
+test("closing the Rubrik panel gives focus back to the button that opened it", async () => {
+  api.rubrik = linkedRubrik();
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  const button = body().getByRole("button", { name: "Snapshots of shop" });
+  button.focus();
+  await act(async () => {
+    fireEvent.click(button);
+  });
+  await settle();
+  // The panel takes focus while open.
+  expect(document.activeElement?.textContent).toBe("shop");
+  await pressEscape();
+  expect(panelFor("shop")).toBeNull();
+  expect(document.activeElement).toBe(
+    body().getByRole("button", { name: "Snapshots of shop" }),
+  );
+});
+
+test("a click that left focus on the page closes back to the namespace's row button", async () => {
+  api.rubrik = linkedRubrik();
+  render(<VeleroDashboard initialTab="schedules" />);
+  await settle();
+  await settle();
+  (document.activeElement as HTMLElement | null)?.blur();
+  await act(async () => {
+    fireEvent.click(
+      body().getByRole("button", { name: "Rubrik details of shop" }),
+    );
+  });
+  await settle();
+  expect(panelFor("shop")).not.toBeNull();
+  await pressEscape();
+  expect(document.activeElement).toBe(
+    body().getByRole("button", { name: "Rubrik details of shop" }),
+  );
+});
+
+test("a link's panel closes back to its namespace's row and is not reopened", async () => {
+  api.rubrik = linkedRubrik();
+  await openLink({ linkNamespace: "shop" });
+  expect(panelFor("shop")).not.toBeNull();
+  await pressEscape();
+  expect(panelFor("shop")).toBeNull();
+  expect(document.activeElement).toBe(
+    body().getByRole("button", { name: "Snapshots of shop" }),
+  );
+});
+
+test("a cluster switch closes the Rubrik panel", async () => {
+  api.rubrik = linkedRubrik();
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Snapshots of shop" }));
+  });
+  await settle();
+  expect(panelFor("shop")).not.toBeNull();
+  await act(async () => {
+    switchCluster("c-remote", "2026-01-01T00:00:00Z");
+  });
+  await settle();
+  expect(panelFor("shop")).toBeNull();
+});

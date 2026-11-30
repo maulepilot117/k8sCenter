@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import BarRow from "@/components/charts/BarRow.tsx";
 import Donut from "@/components/charts/Donut.tsx";
 import {
@@ -50,6 +50,7 @@ import { getPhaseCategory } from "@/lib/velero-types.ts";
 import VeleroBackupWizard from "@/src/islands/VeleroBackupWizard.tsx";
 import VeleroRestoreWizard from "@/src/islands/VeleroRestoreWizard.tsx";
 import VeleroScheduleWizard from "@/src/islands/VeleroScheduleWizard.tsx";
+import { clusterEpoch, selectedCluster } from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { rubrikStatus } from "@/src/lib/rubrik-status.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -123,8 +124,15 @@ export default function VeleroDashboard({
   const [rubrikPanel, setRubrikPanel] = useState<string | null>(null);
   /** New restore is asking where to restore from. */
   const [restoreSourceOpen, setRestoreSourceOpen] = useState(false);
+  /** The control that opened the Rubrik panel, focused again on close. */
+  const rubrikOpener = useRef<HTMLElement | null>(null);
   /** Opening a namespace by hand answers a "not in your list" notice. */
   const openRubrikPanel = (ns: string) => {
+    // A click that does not focus its button (Safari) leaves the body active:
+    // that is no opener, and closing falls back to the namespace's row.
+    const active = document.activeElement;
+    rubrikOpener.current =
+      active instanceof HTMLElement && active !== document.body ? active : null;
     rubrikLink.dismissNamespaceNotice();
     setRubrikPanel(ns);
   };
@@ -138,9 +146,31 @@ export default function VeleroDashboard({
   // A write from the panel can change an object's snapshot or SLA: read the
   // rows again when it closes, keeping them on screen meanwhile.
   const closeRubrikPanel = useCallback(() => {
+    // Focus goes back to the control that opened the panel. A panel a link
+    // or New restore opened has none on the page: focus a row button of its
+    // namespace instead, when the tab shows one.
+    const opener = rubrikOpener.current;
+    const back = opener?.isConnected
+      ? opener
+      : Array.from(
+          document.querySelectorAll<HTMLElement>("[data-rubrik-namespace]"),
+        ).find((el) => el.dataset.rubrikNamespace === rubrikPanel);
+    rubrikOpener.current = null;
     setRubrikPanel(null);
+    back?.focus();
     reloadRubrik({ quiet: true });
-  }, [reloadRubrik]);
+  }, [reloadRubrik, rubrikPanel]);
+
+  // A cluster switch closes the Rubrik panel: its namespace and objects are
+  // the previous cluster's, and a write from it would reach the new one.
+  const cluster = useSignalValue(selectedCluster);
+  const epoch = useSignalValue(clusterEpoch);
+  useEffect(() => {
+    void cluster;
+    void epoch;
+    rubrikOpener.current = null;
+    setRubrikPanel(null);
+  }, [cluster, epoch]);
   /**
    * Rubrik restores for the Restores tab. `failed` means the listing could
    * not be read; `truncated` that older restores exist than it holds.
