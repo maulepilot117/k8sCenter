@@ -10,7 +10,9 @@
  *
  * `reload()` reads the list again, or the status when the cluster is not
  * mapped; `reload({ quiet: true })` keeps what is shown while it reads, for a
- * refresh after a write settles.
+ * refresh after a write settles. If that quiet read fails, the list stays,
+ * marked stale with the failure, so the pages show it as out of date and
+ * never as unprotected (AE6); only a setup or access refusal replaces it.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -37,6 +39,20 @@ export const RSC_FAILURE: Record<string, string> = {
   rsc_error: "RSC returned an answer k8sCenter could not use",
 };
 
+/**
+ * The stale mark on a list kept after k8sCenter itself failed to read it
+ * again: not an RSC failure class, so the pages do not blame RSC.
+ */
+export const REFRESH_FAILED = "client_refresh_failed";
+
+/** Why Rubrik data is out of date or missing, for a stale or failing mark. */
+export function rubrikStaleReason(reason?: string): string {
+  if (reason === REFRESH_FAILED) {
+    return "k8sCenter could not refresh the Rubrik data";
+  }
+  return RSC_FAILURE[reason ?? ""] ?? "RSC could not be asked";
+}
+
 /** Setup reasons only admins are sent (non-admins get not_set_up). */
 const ADMIN_SETUP = new Set([
   "not_configured",
@@ -53,8 +69,9 @@ export function useRubrikList(): {
   /** Bumped by reload() to read the list again. */
   const [tick, setTick] = useState(0);
   /**
-   * The fetch time of the last list this page loaded, per cluster: what an
-   * RSC failure with no earlier answer reports as the last fetch.
+   * The fetch time of the last list this page loaded, per cluster (when it
+   * arrived, if the answer had none): what an RSC failure with no earlier
+   * answer, or a kept list with no freshness, reports as the last fetch.
    */
   const lastFetched = useRef(new Map<string, string>());
   const [list, setList] = useState<RubrikInput>({ kind: "loading" });
@@ -103,8 +120,10 @@ export function useRubrikList(): {
     apiGet<RubrikNamespaceList>(RUBRIK_NAMESPACES_URL)
       .then((res) => {
         if (gen.current !== g) return;
-        const fetchedAt = res.data.freshness?.fetchedAt;
-        if (fetchedAt) lastFetched.current.set(forCluster, fetchedAt);
+        lastFetched.current.set(
+          forCluster,
+          res.data.freshness?.fetchedAt ?? new Date().toISOString(),
+        );
         setList({ kind: "loaded", list: res.data });
       })
       .catch((err) => {
@@ -116,21 +135,47 @@ export function useRubrikList(): {
             kind: "not_set_up",
             setupLink: ADMIN_SETUP.has(reason ?? ""),
           });
-        } else if (code === 403) {
-          setList({ kind: "not_applicable" });
-        } else if (reason && RSC_FAILURE[reason]) {
-          setList({
-            kind: "rsc_failing",
-            reason,
-            // The last answer this page saw, else the connection's own
-            // record (admins only, when the server keeps one).
-            lastFetchedAt:
-              lastFetched.current.get(forCluster) ??
-              status.status.connection?.lastSuccessAt,
-          });
-        } else {
-          setList({ kind: "error" });
+          return;
         }
+        if (code === 403) {
+          setList({ kind: "not_applicable" });
+          return;
+        }
+        const rsc = !!reason && !!RSC_FAILURE[reason];
+        const lastAt = lastFetched.current.get(forCluster);
+        const failed: RubrikInput = rsc
+          ? {
+              kind: "rsc_failing",
+              reason,
+              // The last answer this page saw, else the connection's own
+              // record (admins only, when the server keeps one).
+              lastFetchedAt: lastAt ?? status.status.connection?.lastSuccessAt,
+            }
+          : { kind: "error" };
+        if (!keep) {
+          setList(failed);
+          return;
+        }
+        // A failed refresh after a write keeps the list it showed, marked
+        // stale with why: the rows stay, and nothing reads as unprotected.
+        setList((prev) =>
+          prev.kind === "loaded"
+            ? {
+                kind: "loaded",
+                list: {
+                  ...prev.list,
+                  freshness: {
+                    fetchedAt:
+                      prev.list.freshness?.fetchedAt ??
+                      lastAt ??
+                      new Date().toISOString(),
+                    stale: true,
+                    error: rsc ? reason : REFRESH_FAILED,
+                  },
+                },
+              }
+            : failed,
+        );
       });
   }, [status, tick]);
 
