@@ -46,9 +46,9 @@ const (
 	ActionCertReissue Action = "cert_reissue"
 
 	// External Secrets Operator actions (Phase E)
-	ActionESOForceSync             Action = "eso_force_sync"
-	ActionESOBulkRefresh           Action = "eso_bulk_refresh"
-	ActionESOBulkRefreshNamespace  Action = "eso_bulk_refresh_namespace"
+	ActionESOForceSync            Action = "eso_force_sync"
+	ActionESOBulkRefresh          Action = "eso_bulk_refresh"
+	ActionESOBulkRefreshNamespace Action = "eso_bulk_refresh_namespace"
 
 	// Rubrik Security Cloud backup provider actions. The connection actions
 	// never carry the client secret in Detail.
@@ -63,6 +63,13 @@ const (
 	// Tracked changes (Release E): a verification verdict became final for a
 	// change receipt. See server.changesVerificationAudit.
 	ActionChangeVerify Action = "change_verify"
+
+	// Step-up re-verification (passkey plan KTD5). ActionStepUp records a
+	// window being opened (success), a failed re-verification (failure) or
+	// a guarded action refused for want of one (denied, Detail names the
+	// route). ActionStepUpEnd records the user ending a window early.
+	ActionStepUp    Action = "step_up"
+	ActionStepUpEnd Action = "step_up_end"
 
 	// Infrastructure / cross-cutting actions
 	//
@@ -87,15 +94,15 @@ const (
 
 // Entry is a single audit log record.
 type Entry struct {
-	Timestamp         time.Time `json:"timestamp"`
-	ClusterID         string    `json:"clusterID"`
-	User              string    `json:"user"`
+	Timestamp time.Time `json:"timestamp"`
+	ClusterID string    `json:"clusterID"`
+	User      string    `json:"user"`
 	// SourceIP is the IP as seen after chi's RealIP middleware has applied
 	// X-Forwarded-For / X-Real-IP rewriting. Behind a trusted load-balancer
 	// this is the client's logical IP; without a load-balancer this equals
 	// the TCP peer address. Do not use this field for access-control
 	// decisions — it can be spoofed by an attacker who controls headers.
-	SourceIP          string    `json:"sourceIP"`
+	SourceIP string `json:"sourceIP"`
 	// ConnectionIP is the raw TCP socket peer address captured by
 	// CaptureSocketPeer BEFORE chi's RealIP rewrote r.RemoteAddr. This is
 	// the ground-truth network peer and is safe to use for access-control
@@ -103,13 +110,13 @@ type Entry struct {
 	// and in the slog output; not persisted to the audit_logs PostgreSQL
 	// table in this version (follow-up: add connection_ip column to
 	// migrations). See Finding #1+#8, ce-code-review 2026-05-22.
-	ConnectionIP      string    `json:"connectionIP,omitempty"`
-	Action            Action    `json:"action"`
-	ResourceKind      string    `json:"resourceKind,omitempty"`
-	ResourceNamespace string    `json:"resourceNamespace,omitempty"`
-	ResourceName      string    `json:"resourceName,omitempty"`
-	Result            Result    `json:"result"`
-	Detail            string    `json:"detail,omitempty"`
+	ConnectionIP      string `json:"connectionIP,omitempty"`
+	Action            Action `json:"action"`
+	ResourceKind      string `json:"resourceKind,omitempty"`
+	ResourceNamespace string `json:"resourceNamespace,omitempty"`
+	ResourceName      string `json:"resourceName,omitempty"`
+	Result            Result `json:"result"`
+	Detail            string `json:"detail,omitempty"`
 }
 
 // Logger is the interface for audit logging implementations.

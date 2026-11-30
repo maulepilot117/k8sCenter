@@ -33,6 +33,7 @@ func authedRequest(method, path, token string, body string) *http.Request {
 func TestHandleListUsers(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	// Create a second user
 	_, err := srv.LocalAuth.CreateUser(context.Background(), "viewer", "password1234", []string{"viewer"}, nil)
@@ -69,6 +70,7 @@ func TestHandleListUsers(t *testing.T) {
 func TestHandleDeleteUser(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	// Create a user to delete
 	user, err := srv.LocalAuth.CreateUser(context.Background(), "to-delete", "password1234", []string{"viewer"}, nil)
@@ -94,6 +96,7 @@ func TestHandleDeleteUser(t *testing.T) {
 func TestHandleDeleteUser_SelfDelete(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	// Get admin user ID
 	users, _ := srv.LocalAuth.Store().List(context.Background())
@@ -117,6 +120,7 @@ func TestHandleDeleteUser_SelfDelete(t *testing.T) {
 func TestHandleDeleteUser_LastAdmin(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	// Create a second admin so the first admin can make the request
 	admin2, err := srv.LocalAuth.CreateUser(context.Background(), "admin2", "password1234", []string{"admin"}, nil)
@@ -164,6 +168,7 @@ func TestHandleDeleteUser_LastAdmin(t *testing.T) {
 	}
 	json.NewDecoder(lw.Body).Decode(&loginResp)
 	token3 := loginResp.Data.AccessToken
+	grantStepUp(t, srv, token3)
 
 	// Delete original admin — should succeed (2 admins: admin + admin3)
 	req = authedRequest(http.MethodDelete, "/api/v1/users/"+origAdminID, token3, "")
@@ -185,6 +190,7 @@ func TestHandleDeleteUser_LastAdmin(t *testing.T) {
 func TestHandleUpdateUserPassword(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	// Create a user
 	user, err := srv.LocalAuth.CreateUser(context.Background(), "testuser", "oldpassword1", []string{"viewer"}, nil)
@@ -218,6 +224,7 @@ func TestHandleUpdateUserPassword(t *testing.T) {
 func TestHandleUpdateUserPassword_TooShort(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	user, err := srv.LocalAuth.CreateUser(context.Background(), "testuser", "password1234", []string{"viewer"}, nil)
 	if err != nil {
@@ -289,6 +296,7 @@ func TestHandleUsers_NonAdminAccess(t *testing.T) {
 func TestHandleCreateUser(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	body := `{"username":"newuser","password":"password1234","roles":["viewer"]}`
 	req := authedRequest(http.MethodPost, "/api/v1/users", token, body)
@@ -328,6 +336,7 @@ func TestHandleCreateUser(t *testing.T) {
 func TestHandleCreateUser_WithK8sIdentity(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	body := `{"username":"oidcuser","password":"password1234","k8sUsername":"oidc:jane@example.com","k8sGroups":["devs","system:authenticated"],"roles":["admin"]}`
 	req := authedRequest(http.MethodPost, "/api/v1/users", token, body)
@@ -356,6 +365,7 @@ func TestHandleCreateUser_WithK8sIdentity(t *testing.T) {
 func TestHandleCreateUser_DuplicateUsername(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	// admin already exists from loginAdmin
 	body := `{"username":"admin","password":"password1234"}`
@@ -371,6 +381,7 @@ func TestHandleCreateUser_DuplicateUsername(t *testing.T) {
 func TestHandleCreateUser_SystemK8sUsername(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	body := `{"username":"testuser","password":"password1234","k8sUsername":"system:admin"}`
 	req := authedRequest(http.MethodPost, "/api/v1/users", token, body)
@@ -385,6 +396,7 @@ func TestHandleCreateUser_SystemK8sUsername(t *testing.T) {
 func TestHandleCreateUser_SystemMastersGroup(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	body := `{"username":"testuser","password":"password1234","k8sGroups":["system:masters"]}`
 	req := authedRequest(http.MethodPost, "/api/v1/users", token, body)
@@ -399,6 +411,7 @@ func TestHandleCreateUser_SystemMastersGroup(t *testing.T) {
 func TestHandleCreateUser_SystemPrefixGroup(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	body := `{"username":"testuser","password":"password1234","k8sGroups":["system:nodes"]}`
 	req := authedRequest(http.MethodPost, "/api/v1/users", token, body)
@@ -413,6 +426,7 @@ func TestHandleCreateUser_SystemPrefixGroup(t *testing.T) {
 func TestHandleCreateUser_InvalidRole(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	body := `{"username":"testuser","password":"password1234","roles":["superuser"]}`
 	req := authedRequest(http.MethodPost, "/api/v1/users", token, body)
@@ -427,6 +441,7 @@ func TestHandleCreateUser_InvalidRole(t *testing.T) {
 func TestHandleCreateUser_TooManyGroups(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	// Build JSON with 21 groups
 	groups := make([]string, 21)
@@ -447,6 +462,7 @@ func TestHandleCreateUser_TooManyGroups(t *testing.T) {
 func TestHandleCreateUser_PasswordTooShort(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
 
 	body := `{"username":"testuser","password":"short"}`
 	req := authedRequest(http.MethodPost, "/api/v1/users", token, body)

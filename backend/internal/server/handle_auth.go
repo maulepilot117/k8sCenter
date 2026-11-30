@@ -417,7 +417,13 @@ func (s *Server) writeLDAPRefreshFailure(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie("refresh_token")
 	if err == nil {
-		s.Sessions.Revoke(cookie.Value)
+		// Rotate removes the refresh session (as Revoke would) and hands
+		// back its session id, so the session's step-up window ends too.
+		if session, rerr := s.Sessions.Rotate(cookie.Value); rerr == nil && session.SessionID != "" {
+			if gerr := s.StepUpGrants.Revoke(r.Context(), session.SessionID); gerr != nil {
+				s.Logger.Error("ending step-up window on logout", "error", gerr)
+			}
+		}
 	}
 
 	s.setRefreshCookie(w, "", -1)
