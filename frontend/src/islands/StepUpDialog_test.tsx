@@ -29,7 +29,19 @@ interface Call {
 }
 let calls: Call[] = [];
 /** Answers each request; the test replaces it per scenario. */
-let respond: (call: Call) => Response = () => json(null);
+let respond: (call: Call) => Response | Promise<Response> = () => json(null);
+
+/** A response the test releases later. */
+function deferred(): {
+  promise: Promise<Response>;
+  resolve: (r: Response) => void;
+} {
+  let resolve!: (r: Response) => void;
+  const promise = new Promise<Response>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 
 beforeEach(() => {
   calls = [];
@@ -203,6 +215,36 @@ test("Escape cancels this dialog without reaching the dialog underneath", async 
   }
 });
 
+test("a password answer that arrives after Cancel neither grants nor marks the next challenge", async () => {
+  render(<StepUpDialog />);
+  for (const late of [
+    () => status(true),
+    () => error(403, "incorrect password"),
+  ]) {
+    const pending = deferred();
+    respond = () => pending.promise;
+    const first = await ask(passwordChallenge);
+    typePassword("hunter22");
+    fireEvent.click(body().getByRole("button", { name: "Confirm" }));
+    await settle();
+    fireEvent.click(body().getByRole("button", { name: "Cancel" }));
+    expect(await first.outcome).toBe("cancelled");
+
+    const second = await ask(passwordChallenge);
+    await act(async () => {
+      pending.resolve(late());
+    });
+    await settle();
+    expect(await settled(second.outcome)).toBe(false);
+    expect(body().queryByRole("alert")).toBeNull();
+    expect(
+      (body().getByLabelText("Password") as HTMLInputElement).disabled,
+    ).toBe(false);
+    fireEvent.click(body().getByRole("button", { name: "Cancel" }));
+    expect(await second.outcome).toBe("cancelled");
+  }
+});
+
 test("a passkey-first challenge falls back to the password form until passkeys ship", async () => {
   render(<StepUpDialog />);
   await ask({ methods: ["passkey", "password"], windowSeconds: 600 });
@@ -304,6 +346,54 @@ test("OIDC: a popup closed before confirming offers to open sign-in again or can
   ).toBeTruthy();
   fireEvent.click(body().getByRole("button", { name: "Cancel" }));
   expect(await outcome).toBe("cancelled");
+});
+
+test("OIDC: the grant still completes after the popup handle reads closed", async () => {
+  const popup = fakePopup();
+  stubOpen(popup);
+  let active = false;
+  respond = (c) => (c.url.endsWith("/oidc/start") ? started() : status(active));
+  render(<StepUpDialog pollMs={5} />);
+  const { outcome } = await ask(oidcChallenge);
+
+  fireEvent.click(body().getByRole("button", { name: "Sign in" }));
+  await settle();
+  // An IdP's Cross-Origin-Opener-Policy cuts the handle mid sign-in.
+  popup.closed = true;
+  await settle();
+  expect(
+    body().getByText(/closed before your identity was confirmed/),
+  ).toBeTruthy();
+
+  active = true;
+  await settle();
+  expect(await outcome).toBe("granted");
+});
+
+test("OIDC: a start that returns after Cancel leaves the next challenge idle", async () => {
+  const popup = fakePopup();
+  stubOpen(popup);
+  const pending = deferred();
+  respond = (c) =>
+    c.url.endsWith("/oidc/start") ? pending.promise : status(false);
+  render(<StepUpDialog pollMs={5} />);
+  const first = await ask(oidcChallenge);
+  fireEvent.click(body().getByRole("button", { name: "Sign in" }));
+  await settle();
+  fireEvent.click(body().getByRole("button", { name: "Cancel" }));
+  expect(await first.outcome).toBe("cancelled");
+
+  const second = await ask(oidcChallenge);
+  await act(async () => {
+    pending.resolve(started());
+  });
+  await settle();
+  expect(popup.location.href).toBe("");
+  expect(popup.closed).toBe(true);
+  expect(
+    body().getByText(/Sign in to your identity provider again in a new window/),
+  ).toBeTruthy();
+  expect(await settled(second.outcome)).toBe(false);
 });
 
 test("OIDC: a blocked popup switches to a full redirect back to this page", async () => {

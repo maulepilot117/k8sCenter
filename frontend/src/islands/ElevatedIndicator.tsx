@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { stepUpApi } from "@/lib/api.ts";
 import { stepUpGrants } from "@/lib/step-up.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
@@ -26,10 +26,15 @@ export default function ElevatedIndicator() {
   const [endsAt, setEndsAt] = useState<number | null>(null);
   const [now, setNow] = useState(0);
   const [ending, setEnding] = useState(false);
+  // Numbers each read; ending the window bumps it too, so a read that was
+  // already in flight cannot bring back a window that has just been ended.
+  const readSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++readSeq.current;
     try {
       const res = await stepUpApi.status();
+      if (seq !== readSeq.current) return;
       const status = res.data;
       if (status?.active && status.remainingSeconds > 0) {
         const at = Date.now();
@@ -39,6 +44,7 @@ export default function ElevatedIndicator() {
         setEndsAt(null);
       }
     } catch {
+      if (seq !== readSeq.current) return;
       // Not signed in, or the read failed: show nothing.
       setEndsAt(null);
     }
@@ -69,6 +75,7 @@ export default function ElevatedIndicator() {
     setEnding(true);
     try {
       await stepUpApi.end();
+      readSeq.current++;
       setEndsAt(null);
     } catch {
       // Leave it showing; the next read corrects it.
@@ -85,19 +92,7 @@ export default function ElevatedIndicator() {
       role="status"
       aria-label={`Sensitive actions unlocked for ${remaining}`}
       title="You confirmed your identity recently, so sensitive actions run without asking until this runs out."
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "6px",
-        padding: "2px 4px 2px 10px",
-        borderRadius: "999px",
-        border: "1px solid var(--warning)",
-        background: "var(--warning-dim)",
-        color: "var(--warning)",
-        fontSize: "12px",
-        fontVariantNumeric: "tabular-nums",
-        whiteSpace: "nowrap",
-      }}
+      className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-warning bg-warning-dim py-0.5 pr-1 pl-2.5 text-xs tabular-nums text-warning"
     >
       <svg
         width="12"
@@ -117,16 +112,7 @@ export default function ElevatedIndicator() {
         onClick={end}
         disabled={ending}
         aria-label="End elevated access now"
-        style={{
-          border: "none",
-          borderRadius: "999px",
-          padding: "1px 8px",
-          background: "transparent",
-          color: "inherit",
-          fontSize: "12px",
-          cursor: "pointer",
-          textDecoration: "underline",
-        }}
+        className="cursor-pointer rounded-full border-0 bg-transparent px-2 py-px text-xs text-inherit underline"
       >
         End
       </button>

@@ -80,8 +80,13 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
   const popupRef = useRef<Window | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  // Numbers each challenge. finish() and a new challenge bump it, so an
+  // answer still in flight from a cancelled challenge (a password check, an
+  // OIDC start) is dropped instead of resolving or dirtying the next one.
+  const attemptRef = useRef(0);
 
   const finish = useCallback((outcome: "granted" | "cancelled") => {
+    attemptRef.current++;
     const popup = popupRef.current;
     popupRef.current = null;
     if (popup && !popup.closed) popup.close();
@@ -104,8 +109,13 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
         // practice lib/step-up.ts never asks twice at once.
         answerRef.current?.("cancelled");
         answerRef.current = resolve;
+        attemptRef.current++;
         const active = document.activeElement;
         returnFocusRef.current = active instanceof HTMLElement ? active : null;
+        setPassword("");
+        setBusy(false);
+        setError(null);
+        setOIDC("idle");
         setChallenge(next);
       });
     const previous = setStepUpHandler(handler);
@@ -132,10 +142,13 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
   }, [challenge, finish]);
 
   // While the popup is open, poll for the window and watch for the popup
-  // closing without one. A tick is skipped while the previous read is still
-  // outstanding, so a slow server never has reads piling up.
+  // closing without one. Polling goes on after the popup reads as closed:
+  // an IdP that sets Cross-Origin-Opener-Policy cuts the handle while the
+  // user is still signing in, and the grant can still arrive. A tick is
+  // skipped while the previous read is still outstanding, so a slow server
+  // never has reads piling up.
   useEffect(() => {
-    if (oidc !== "waiting") return;
+    if (oidc !== "waiting" && oidc !== "closed") return;
     let stopped = false;
     let reading = false;
     const check = async () => {
@@ -169,12 +182,15 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
   const submitPassword = async (e: FormEvent) => {
     e.preventDefault();
     if (!password || busy) return;
+    const attempt = attemptRef.current;
     setBusy(true);
     setError(null);
     try {
       await stepUpApi.password(password);
+      if (attempt !== attemptRef.current) return;
       finish("granted");
     } catch (err) {
+      if (attempt !== attemptRef.current) return;
       setBusy(false);
       setPassword("");
       setError(describeError(err));
@@ -194,13 +210,19 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
     // The IdP page must not reach back into this one.
     popup.opener = null;
     popupRef.current = popup;
+    const attempt = attemptRef.current;
     setOIDC("starting");
     try {
       const res = await stepUpApi.startOIDC();
+      if (attempt !== attemptRef.current) {
+        popup.close();
+        return;
+      }
       popup.location.href = res.data.authorizationUrl;
       setOIDC("waiting");
     } catch (err) {
       popup.close();
+      if (attempt !== attemptRef.current) return;
       popupRef.current = null;
       setOIDC("idle");
       setError(describeError(err));
@@ -209,13 +231,16 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
 
   // The popup was blocked: confirm in this tab and come back here.
   const continueInTab = async () => {
+    const attempt = attemptRef.current;
     setError(null);
     setBusy(true);
     try {
       const here = globalThis.location.pathname + globalThis.location.search;
       const res = await stepUpApi.startOIDC(here);
+      if (attempt !== attemptRef.current) return;
       globalThis.location.assign(res.data.authorizationUrl);
     } catch (err) {
+      if (attempt !== attemptRef.current) return;
       setBusy(false);
       setError(describeError(err));
     }
