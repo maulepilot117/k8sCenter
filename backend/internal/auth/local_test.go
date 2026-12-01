@@ -2,9 +2,11 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 )
 
 func testLogger() *slog.Logger {
@@ -136,5 +138,71 @@ func TestLocalProvider_CreateFirstUser(t *testing.T) {
 	_, err = p.CreateFirstUser(context.Background(), "admin2", "password456", []string{"admin"})
 	if err != ErrSetupCompleted {
 		t.Errorf("expected ErrSetupCompleted, got %v", err)
+	}
+}
+
+
+// An account with no password (passkey-only or awaiting enrollment) and one
+// whose stored hash cannot be read both refuse every password with the same
+// error as a wrong one, and spend comparable Argon2id work, so neither the
+// error nor the timing tells them apart from a wrong password (R5).
+func TestLocalProvider_UnusablePasswordFailsLikeWrongPassword(t *testing.T) {
+	store := NewMemoryUserStore()
+	p := NewLocalProvider(store, testLogger())
+	ctx := context.Background()
+	if _, err := p.CreateUser(ctx, "pw", "password123", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := "!locked:passkey-only-account-rolled-back"
+	for _, u := range []UserRecord{
+		{ID: "id-nopw", Username: "nopw", K8sUsername: "nopw"},
+		{ID: "id-locked", Username: "locked", K8sUsername: "locked", PasswordPHC: &sentinel},
+	} {
+		if err := store.Create(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// fastest returns the quickest of three attempts, so one slow run on a
+	// busy machine cannot make a cheap path look expensive.
+	fastest := func(username string) time.Duration {
+		best := time.Duration(1<<63 - 1)
+		for range 3 {
+			start := time.Now()
+			_, err := p.Authenticate(ctx, Credentials{Username: username, Password: "password123x"})
+			if !errors.Is(err, ErrInvalidCredentials) {
+				t.Fatalf("Authenticate(%s) = %v, want ErrInvalidCredentials", username, err)
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	wrong := fastest("pw")
+	for _, username := range []string{"nopw", "locked", "nobody"} {
+		// An Argon2id pass takes tens of milliseconds; skipping it takes
+		// microseconds. A quarter of the wrong-password time separates the
+		// two by orders of magnitude without being sensitive to noise.
+		if got := fastest(username); got < wrong/4 {
+			t.Errorf("Authenticate(%s) took %v against %v for a wrong password: the dummy hash was skipped", username, got, wrong)
+		}
+	}
+	if _, err := p.Authenticate(ctx, Credentials{Username: "nopw", Password: ""}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("empty password on a passwordless account = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+// Setting a password on a passwordless account makes it a password account.
+func TestLocalProvider_UpdatePasswordOnPasswordlessAccount(t *testing.T) {
+	store := NewMemoryUserStore()
+	p := NewLocalProvider(store, testLogger())
+	ctx := context.Background()
+	if err := store.Create(ctx, UserRecord{ID: "id-nopw", Username: "nopw", K8sUsername: "nopw"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.UpdatePassword(ctx, "id-nopw", "password123"); err != nil {
+		t.Fatalf("UpdatePassword: %v", err)
+	}
+	if _, err := p.Authenticate(ctx, Credentials{Username: "nopw", Password: "password123"}); err != nil {
+		t.Errorf("signing in after setting a password: %v", err)
 	}
 }

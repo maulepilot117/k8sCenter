@@ -97,7 +97,7 @@ func (m *MemoryUserStore) UpdatePassword(_ context.Context, id, passwordPHC stri
 	if !ok {
 		return ErrUserNotFound
 	}
-	u.PasswordPHC = passwordPHC
+	u.PasswordPHC = &passwordPHC
 	m.byID[id] = u
 	m.users[u.Username] = u
 	return nil

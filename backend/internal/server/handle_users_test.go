@@ -53,16 +53,18 @@ func TestHandleListUsers(t *testing.T) {
 		Data     []auth.UserRecord `json:"data"`
 		Metadata *api.Metadata     `json:"metadata"`
 	}
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+	body := w.Body.String()
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if resp.Metadata.Total != 2 {
 		t.Errorf("expected 2 users, got %d", resp.Metadata.Total)
 	}
-	// Verify no password data in response
-	for _, u := range resp.Data {
-		if u.PasswordPHC != "" {
-			t.Errorf("password should be empty in JSON, got %q for user %s", u.PasswordPHC, u.Username)
+	// No password data in the response. Checked on the raw body: decoding
+	// into UserRecord could never show it, since the field is json:"-".
+	for _, leak := range []string{"argon2id", "passwordPHC", "password_phc"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("user list response contains %q: %s", leak, body)
 		}
 	}
 }

@@ -40,11 +40,14 @@ type UserStore interface {
 }
 
 // UserRecord is the database representation of a local user.
-// PasswordPHC stores the password in PHC format: $argon2id$v=19$m=65536,t=1,p=4$<salt>$<hash>
+// PasswordPHC stores the password in PHC format: $argon2id$v=19$m=65536,t=1,p=4$<salt>$<hash>.
+// It is nil for an account with no password: a passkey-only account or one
+// awaiting enrollment (passkey plan KTD4). Such an account cannot sign in
+// with a password.
 type UserRecord struct {
 	ID          string   `json:"id"`
 	Username    string   `json:"username"`
-	PasswordPHC string   `json:"-"`
+	PasswordPHC *string  `json:"-"`
 	K8sUsername string   `json:"k8sUsername"`
 	K8sGroups   []string `json:"k8sGroups"`
 	Roles       []string `json:"roles"`
@@ -119,15 +122,17 @@ func (p *LocalProvider) Authenticate(ctx context.Context, creds Credentials) (*U
 		return nil, ctx.Err()
 	}
 
-	if err != nil {
-		// Constant-time: hash the password anyway to prevent timing attacks
-		dummySalt := make([]byte, argon2SaltLen)
-		argon2.IDKey([]byte(creds.Password), dummySalt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
+	// An unknown user, an account with no password and an unreadable hash
+	// (such as the rollback sentinel 000034 writes) all fail the same way and
+	// in the same time as a wrong password, so neither the error nor the
+	// timing reveals which accounts exist or are passkey-only (R5).
+	if err != nil || stored.PasswordPHC == nil {
+		burnDummyHash(creds.Password)
 		return nil, ErrInvalidCredentials
 	}
-
-	salt, storedHash, err := parsePHC(stored.PasswordPHC)
+	salt, storedHash, err := parsePHC(*stored.PasswordPHC)
 	if err != nil {
+		burnDummyHash(creds.Password)
 		return nil, ErrInvalidCredentials
 	}
 
@@ -236,14 +241,21 @@ func (p *LocalProvider) hashAndBuild(ctx context.Context, username, password str
 		return nil, fmt.Errorf("generating user ID: %w", err)
 	}
 
+	phc := encodePHC(salt, hash)
 	return &UserRecord{
 		ID:          id,
 		Username:    username,
-		PasswordPHC: encodePHC(salt, hash),
+		PasswordPHC: &phc,
 		K8sUsername: username,
 		K8sGroups:   []string{"k8scenter:users"},
 		Roles:       roles,
 	}, nil
+}
+
+// burnDummyHash spends the same Argon2id work as a real password check, for a
+// sign-in that cannot reach one. The caller holds hashSem.
+func burnDummyHash(password string) {
+	argon2.IDKey([]byte(password), make([]byte, argon2SaltLen), argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
 }
 
 // encodePHC encodes salt and hash into PHC format: $argon2id$v=19$m=65536,t=1,p=4$<salt>$<hash>
