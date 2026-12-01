@@ -437,9 +437,28 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.Response{Data: map[string]string{"status": "logged out"}})
 }
 
-// handleAuthProviders returns the list of configured auth providers.
+// authProvidersMetadata is the metadata of GET /auth/providers. It carries
+// install-wide sign-in facts next to the provider list, because data stays a
+// bare array: installed mobile builds decode it as a list.
+type authProvidersMetadata struct {
+	Total             int  `json:"total"`
+	PasskeysAvailable bool `json:"passkeysAvailable"`
+}
+
+// handleAuthProviders returns the configured auth providers and whether
+// passkeys are available on this install.
 func (s *Server) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, api.Response{Data: s.AuthRegistry.ListProviders()})
+	providers := s.AuthRegistry.ListProviders()
+	writeJSON(w, http.StatusOK, struct {
+		Data     []auth.ProviderInfo   `json:"data"`
+		Metadata authProvidersMetadata `json:"metadata"`
+	}{
+		Data: providers,
+		Metadata: authProvidersMetadata{
+			Total:             len(providers),
+			PasskeysAvailable: s.Config.Auth.Passkeys.Available(),
+		},
+	})
 }
 
 // handleOIDCLogin initiates an OIDC authorization flow by redirecting to the provider.

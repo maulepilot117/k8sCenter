@@ -697,12 +697,49 @@ func TestHandleAuthProviders(t *testing.T) {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 
-	var resp api.Response
-	json.NewDecoder(w.Body).Decode(&resp)
+	var resp struct {
+		Data     []map[string]any `json:"data"`
+		Metadata struct {
+			Total             int   `json:"total"`
+			PasskeysAvailable *bool `json:"passkeysAvailable"`
+		} `json:"metadata"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
 
-	providers, ok := resp.Data.([]any)
-	if !ok || len(providers) == 0 {
+	// data stays a bare array: installed mobile builds decode it as a list.
+	if len(resp.Data) == 0 {
 		t.Fatal("expected at least one provider")
+	}
+	if resp.Metadata.Total != len(resp.Data) {
+		t.Errorf("metadata.total = %d, want %d", resp.Metadata.Total, len(resp.Data))
+	}
+	if resp.Metadata.PasskeysAvailable == nil || *resp.Metadata.PasskeysAvailable {
+		t.Errorf("metadata.passkeysAvailable = %v, want an explicit false with no rpid", resp.Metadata.PasskeysAvailable)
+	}
+}
+
+func TestHandleAuthProviders_PasskeysAvailable(t *testing.T) {
+	srv := testServer(t)
+	srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: "localhost", Origins: []string{"http://localhost:5173"}}
+
+	w := httptest.NewRecorder()
+	srv.Router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+
+	var resp struct {
+		Metadata struct {
+			PasskeysAvailable bool `json:"passkeysAvailable"`
+		} `json:"metadata"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !resp.Metadata.PasskeysAvailable {
+		t.Error("metadata.passkeysAvailable = false with rpid configured")
 	}
 }
 
