@@ -126,35 +126,67 @@ func (s *PasskeyStore) AddPasskey(ctx context.Context, cred auth.PasskeyCredenti
 	if err := validateNewPasskey(cred); err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
-	transports := cred.Transports
-	if transports == nil {
-		transports = []string{}
-	}
-
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, fmt.Errorf("beginning passkey add: %w", err)
 	}
 	defer tx.Rollback(ctx)
 
+	epoch, err := lockPasskeyOwner(ctx, tx, cred.UserID)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, err
+	}
+	stored, first, err := insertPasskeyTx(ctx, tx, cred)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, err
+	}
+	if first {
+		// Every session minted before the account became passkey-only ends
+		// (KTD6).
+		if epoch, err = bumpSessionEpochTx(ctx, tx, cred.UserID); err != nil {
+			return auth.PasskeyCredential{}, 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return auth.PasskeyCredential{}, 0, fmt.Errorf("committing passkey add: %w", err)
+	}
+	return stored, epoch, nil
+}
+
+// lockPasskeyOwner locks the account's local_users row (the first lock of
+// every credential change, KTD20) and returns its session epoch. The account
+// must already have a user handle: discoverable sign-in finds the account by
+// it, so a passkey without one could never sign in.
+func lockPasskeyOwner(ctx context.Context, tx pgx.Tx, userID string) (int64, error) {
 	var hasHandle bool
 	var epoch int64
-	err = tx.QueryRow(ctx, `SELECT webauthn_user_handle IS NOT NULL, session_epoch
-FROM local_users WHERE id = $1 FOR UPDATE`, cred.UserID).Scan(&hasHandle, &epoch)
+	err := tx.QueryRow(ctx, `SELECT webauthn_user_handle IS NOT NULL, session_epoch
+FROM local_users WHERE id = $1 FOR UPDATE`, userID).Scan(&hasHandle, &epoch)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return auth.PasskeyCredential{}, 0, auth.ErrUserNotFound
+		return 0, auth.ErrUserNotFound
 	}
 	if err != nil {
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("locking user: %w", err)
+		return 0, fmt.Errorf("locking user: %w", err)
 	}
 	if !hasHandle {
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("%w: the account has no user handle yet", auth.ErrUserHandleInvalid)
+		return 0, fmt.Errorf("%w: the account has no user handle yet", auth.ErrUserHandleInvalid)
 	}
+	return epoch, nil
+}
+
+// insertPasskeyTx inserts cred for an owner lockPasskeyOwner has locked, and
+// reports whether it is the account's first passkey. A first passkey makes
+// the account passkey-only (KTD4): its password is removed here, in the same
+// transaction. The caller decides on the epoch bump.
+func insertPasskeyTx(ctx context.Context, tx pgx.Tx, cred auth.PasskeyCredential) (auth.PasskeyCredential, bool, error) {
 	var existing int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM webauthn_credentials WHERE user_id = $1`, cred.UserID).Scan(&existing); err != nil {
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("counting passkeys: %w", err)
+		return auth.PasskeyCredential{}, false, fmt.Errorf("counting passkeys: %w", err)
 	}
-
+	transports := cred.Transports
+	if transports == nil {
+		transports = []string{}
+	}
 	stored, err := scanPasskey(tx.QueryRow(ctx, `
 INSERT INTO webauthn_credentials (user_id, credential_id, public_key, rp_id, attestation_format, aaguid,
 	sign_count, backup_eligible, backup_state, user_verified, transports, name)
@@ -164,27 +196,19 @@ RETURNING `+passkeyColumns,
 		int64(cred.SignCount), cred.BackupEligible, cred.BackupState, cred.UserVerified, transports, cred.Name))
 	switch {
 	case isPgError(err, pgUniqueViolation):
-		return auth.PasskeyCredential{}, 0, auth.ErrDuplicatePasskey
+		return auth.PasskeyCredential{}, false, auth.ErrDuplicatePasskey
 	case isPgError(err, pgCheckViolation):
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("invalid passkey: %w", err)
+		return auth.PasskeyCredential{}, false, fmt.Errorf("invalid passkey: %w", err)
 	case err != nil:
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("inserting passkey: %w", err)
+		return auth.PasskeyCredential{}, false, fmt.Errorf("inserting passkey: %w", err)
 	}
-
-	if existing == 0 {
-		// First passkey: the account becomes passkey-only (KTD4) and every
-		// session minted before this one ends (KTD6).
-		if _, err := tx.Exec(ctx, `UPDATE local_users SET password_phc = NULL WHERE id = $1`, cred.UserID); err != nil {
-			return auth.PasskeyCredential{}, 0, fmt.Errorf("removing password: %w", err)
-		}
-		if epoch, err = bumpSessionEpochTx(ctx, tx, cred.UserID); err != nil {
-			return auth.PasskeyCredential{}, 0, err
-		}
+	if existing > 0 {
+		return stored, false, nil
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("committing passkey add: %w", err)
+	if _, err := tx.Exec(ctx, `UPDATE local_users SET password_phc = NULL WHERE id = $1`, cred.UserID); err != nil {
+		return auth.PasskeyCredential{}, false, fmt.Errorf("removing password: %w", err)
 	}
-	return stored, epoch, nil
+	return stored, true, nil
 }
 
 func validateNewPasskey(c auth.PasskeyCredential) error {

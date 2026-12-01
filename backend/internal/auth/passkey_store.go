@@ -163,3 +163,73 @@ func ValidateCeremony(c PasskeyCeremony) error {
 	}
 	return nil
 }
+
+// EnrollmentLinkPurpose records why a link was issued; it sets the link's
+// lifetime and is audited on redemption.
+type EnrollmentLinkPurpose string
+
+const (
+	// LinkPurposeEnroll is an admin-issued link: onboarding, or adding a
+	// passkey after the account lost its own.
+	LinkPurposeEnroll EnrollmentLinkPurpose = "enroll"
+	// LinkPurposeRecovery is issued by the recovery command.
+	LinkPurposeRecovery EnrollmentLinkPurpose = "recovery"
+)
+
+// Enrollment link lifetimes (KTD11).
+const (
+	EnrollLinkTTL   = 24 * time.Hour
+	RecoveryLinkTTL = time.Hour
+)
+
+// TTL returns the purpose's link lifetime, or 0 for an unknown purpose.
+func (p EnrollmentLinkPurpose) TTL() time.Duration {
+	switch p {
+	case LinkPurposeEnroll:
+		return EnrollLinkTTL
+	case LinkPurposeRecovery:
+		return RecoveryLinkTTL
+	}
+	return 0
+}
+
+// ErrEnrollmentLinkInvalid is every reason a link cannot be used: unknown,
+// expired, used or superseded. Callers return one body for all of them
+// (KTD11), so the reason is never told apart.
+var ErrEnrollmentLinkInvalid = errors.New("enrollment link is invalid or expired")
+
+// EnrollmentLink is one issued link. Only the SHA-256 of its token is kept.
+type EnrollmentLink struct {
+	TokenHash []byte
+	UserID    string
+	Purpose   EnrollmentLinkPurpose
+	IssuedBy  string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+// EnrollmentLinkStore persists enrollment links (KTD11, KTD20).
+type EnrollmentLinkStore interface {
+	// IssueEnrollmentLink stores a link for userID with the purpose's TTL,
+	// superseding any unused link the account has (expired ones included).
+	// Issuing a link does not revoke existing passkeys.
+	IssueEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, purpose EnrollmentLinkPurpose, issuedBy string) (EnrollmentLink, error)
+	// ActiveEnrollmentLink returns the link when it is unused, unsuperseded
+	// and unexpired, without consuming it (registration begin).
+	ActiveEnrollmentLink(ctx context.Context, tokenHash []byte) (EnrollmentLink, error)
+	// RedeemEnrollmentLink marks the link used and registers cred in one
+	// transaction (registration finish). The passkey's owner is the link's
+	// account; cred.UserID is ignored. A first passkey removes the account's
+	// password, and the epoch is bumped either way. It returns the stored
+	// passkey, the redeemed link and the new epoch. A failed insert leaves
+	// the link unused.
+	RedeemEnrollmentLink(ctx context.Context, tokenHash []byte, cred PasskeyCredential) (PasskeyCredential, EnrollmentLink, int64, error)
+}
+
+// ValidateEnrollmentLinkHash refuses a hash that is not 32 bytes (SHA-256).
+func ValidateEnrollmentLinkHash(hash []byte) error {
+	if len(hash) != 32 {
+		return fmt.Errorf("%w: token hash must be 32 bytes", ErrEnrollmentLinkInvalid)
+	}
+	return nil
+}
