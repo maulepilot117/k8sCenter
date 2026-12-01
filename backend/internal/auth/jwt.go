@@ -64,6 +64,11 @@ type TokenClaims struct {
 	// SessionID is the sign-in session id (see [User.SessionID]). Omitted
 	// when empty so tokens without a session keep their old shape.
 	SessionID string `json:"sid,omitempty"`
+	// SessionEpoch is the local account's session epoch when the token was
+	// minted (passkey plan KTD6); TokenValidator refuses it once the
+	// account's epoch moves past it. Omitted at 0, so tokens keep their old
+	// shape until an account's first bump.
+	SessionEpoch int64 `json:"ep,omitempty"`
 }
 
 // TokenManager handles JWT creation and validation.
@@ -111,6 +116,7 @@ func (tm *TokenManager) IssueAccessToken(user *User) (string, error) {
 		KubernetesGroups:   user.KubernetesGroups,
 		Roles:              user.Roles,
 		SessionID:          user.SessionID,
+		SessionEpoch:       user.SessionEpoch,
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -150,6 +156,7 @@ func UserFromClaims(claims *TokenClaims) *User {
 		KubernetesGroups:   claims.KubernetesGroups,
 		Roles:              claims.Roles,
 		SessionID:          claims.SessionID,
+		SessionEpoch:       claims.SessionEpoch,
 	}
 }
 
