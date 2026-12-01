@@ -69,7 +69,11 @@ func (s *Server) registerRoutes() {
 
 			// OIDC routes — redirect-based flow, rate limited
 			ar.With(middleware.RateLimit(s.RateLimiter)).Get("/oidc/{providerID}/login", s.handleOIDCLogin)
-			ar.With(middleware.RateLimit(s.RateLimiter)).Get("/oidc/{providerID}/callback", s.handleOIDCCallback)
+			// The callback serves sign-in and step-up flows. Only sign-in
+			// (and any unknown state) is behind the login limiter; a
+			// step-up flow was already counted per user when it started.
+			ar.Get("/oidc/{providerID}/callback", s.routeOIDCCallback(
+				middleware.RateLimit(s.RateLimiter)(http.HandlerFunc(s.handleOIDCCallback))))
 			// Mobile body-mode exchange — mobile clients generate PKCE +
 			// nonce + state client-side and POST the authorization code
 			// here. Response is JSON-only (no Set-Cookie). Shares the
@@ -111,11 +115,13 @@ func (s *Server) registerRoutes() {
 
 			ar.Get("/auth/me", s.handleAuthMe)
 			// Step-up window: status, early end, and opening one by
-			// re-entering a password (local, LDAP). OIDC and passkey
-			// methods follow.
+			// re-entering a password (local, LDAP) or signing in at the
+			// IdP again (OIDC; finished by the OIDC callback above).
+			// The passkey method follows in PR2.
 			ar.Get("/auth/stepup", s.handleStepUpStatus)
 			ar.Delete("/auth/stepup", s.handleStepUpEnd)
 			ar.Post("/auth/stepup/password", s.handleStepUpPassword)
+			ar.Post("/auth/stepup/oidc/start", s.handleStepUpOIDCStart)
 			ar.Get("/cluster/info", s.handleClusterInfo)
 
 			// Per-cluster, per-identity capability disclosure (U8). Deliberately

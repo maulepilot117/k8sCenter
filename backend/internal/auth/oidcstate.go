@@ -60,6 +60,17 @@ func (s *OIDCStateStore) Store(state OIDCFlowState) {
 	s.states.Store(state.State, state)
 }
 
+// PeekKind reports the kind of the flow stateParam names, without consuming
+// it, so the callback can route a flow before spending it. ok is false for
+// an unknown state; expiry is left to [OIDCStateStore.Consume].
+func (s *OIDCStateStore) PeekKind(stateParam string) (kind OIDCFlowKind, ok bool) {
+	val, ok := s.states.Load(stateParam)
+	if !ok {
+		return "", false
+	}
+	return val.(OIDCFlowState).Kind, true
+}
+
 // Consume retrieves and deletes an OIDC flow state entry (single-use).
 // Returns an error if the state is not found or has expired.
 func (s *OIDCStateStore) Consume(stateParam string) (*OIDCFlowState, error) {
