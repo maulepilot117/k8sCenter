@@ -519,13 +519,87 @@ export async function deleteAccount(
   id: string,
   label: string,
 ): Promise<void> {
-  const res = await api.request.delete(`/api/v1/users/${id}`, {
-    headers: api.headers,
-    failOnStatusCode: false,
-  });
+  const remove = () =>
+    api.request.delete(`/api/v1/users/${id}`, {
+      headers: api.headers,
+      failOnStatusCode: false,
+    });
+  let res = await remove();
+  // Deleting a user is a guarded action, and a cleanup can run after the
+  // window the test opened has closed: open one and try once more.
+  if (res.status() === 428) {
+    await ensureStepUp(api);
+    res = await remove();
+  }
   if (!res.ok() && res.status() !== 404) {
     throw new Error(`could not delete ${label} (${id}): ${res.status()}`);
   }
+}
+
+/** How much of a step-up window must be left for ensureStepUp to reuse it. */
+const STEP_UP_MIN_REMAINING_S = 120;
+
+/**
+ * Makes sure the sign-in session `api.headers` authenticates holds an open
+ * step-up window (passkey plan KTD7), so guarded actions -- creating or
+ * deleting users and clusters, saving settings, revealing a Secret, opening
+ * a pod terminal -- run instead of answering 428 step_up_required.
+ *
+ * It reads GET /auth/stepup first and re-verifies only when no window is open
+ * or less than two minutes of one is left. Every worker shares the stored
+ * admin token, so every worker shares one sign-in session and one window: in
+ * a run this re-verifies about once per window, not once per call, which
+ * keeps it inside the step-up allowance (5 attempts a minute per user,
+ * separate from the login bucket). A 429 is waited out and retried.
+ *
+ * `password` must be the password of the user the headers belong to; the
+ * default is the stored admin's. Use it before a guarded call, including
+ * in cleanups, which can run long after the window the test body opened.
+ */
+export async function ensureStepUp(
+  api: CleanupApi,
+  password: string = E2E_PASSWORD,
+): Promise<void> {
+  const status = await api.request.get("/api/v1/auth/stepup", {
+    headers: api.headers,
+    failOnStatusCode: false,
+  });
+  if (status.ok()) {
+    const data = (await status.json().catch(() => null))?.data;
+    if (data?.active && data.remainingSeconds >= STEP_UP_MIN_REMAINING_S) {
+      return;
+    }
+  }
+
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const res = await api.request.post("/api/v1/auth/stepup/password", {
+      headers: {
+        ...api.headers,
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      data: { password },
+      failOnStatusCode: false,
+    });
+    if (res.ok()) return;
+    if (res.status() !== 429) {
+      throw new Error(`step-up failed: ${res.status()} ${await res.text()}`);
+    }
+    const retryAfter = Number(res.headers()["retry-after"]);
+    const waitS = Number.isFinite(retryAfter) && retryAfter > 0
+      ? Math.min(retryAfter, 30)
+      : Math.min(5 * 2 ** (attempt - 1), 30);
+    // test.info() throws outside a test or hook, where there is no timeout
+    // to extend.
+    try {
+      const info = test.info();
+      info.setTimeout(info.timeout + waitS * 1000);
+    } catch {
+      // No running test: nothing to extend.
+    }
+    await new Promise((resolve) => setTimeout(resolve, waitS * 1000));
+  }
+  throw new Error("step-up still rate limited after 4 attempts");
 }
 
 /**
@@ -699,6 +773,8 @@ export async function createSecondUser(
       },
     ]);
   try {
+    // Creating a user is a guarded action.
+    await ensureStepUp(await pageCleanupApi(adminPage));
     const created = await postWithBackoff(
       adminPage,
       "/api/v1/users",

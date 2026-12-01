@@ -7,6 +7,7 @@ import {
   deleteAllPins,
   e2eName,
   e2eSecureName,
+  ensureStepUp,
   getAuthHeaders,
   loginThroughUI,
   type PinConfigSeed,
@@ -122,6 +123,8 @@ async function withSecondUser(
   const password = `e2e-${crypto.randomUUID()}`;
   const headers = await getAuthHeaders(page);
 
+  // Creating and deleting users are guarded actions.
+  await ensureStepUp({ request: page.request, headers });
   const createdUser = await page.request.post("/api/v1/users", {
     headers,
     data: {
@@ -166,6 +169,7 @@ async function withSecondUser(
     await body((await login.json()).data.accessToken as string, username);
   } finally {
     if (createdId) {
+      await ensureStepUp({ request: page.request, headers });
       await page.request.delete(`/api/v1/users/${createdId}`, {
         headers,
         failOnStatusCode: false,

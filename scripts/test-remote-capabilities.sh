@@ -207,14 +207,21 @@ login() {
   # Login shares the 5 req/min per-IP auth bucket, so this runs once.
   resp="$(curl -sS -X POST "${KUBECENTER_URL}/api/v1/auth/login" \
     -H 'Content-Type: application/json' -H 'X-Requested-With: XMLHttpRequest' \
-    --data-binary "@${body_file}")" || die "login request failed"
-  rm -f "$body_file"
+    --data-binary "@${body_file}")" || { rm -f "$body_file"; die "login request failed"; }
   ACCESS_TOKEN="$(printf '%s' "$resp" | jq -r '.data.accessToken // empty')"
-  [ -n "$ACCESS_TOKEN" ] || die "login failed: $(printf '%s' "$resp" | jq -c '.error // .')"
+  [ -n "$ACCESS_TOKEN" ] || { rm -f "$body_file"; die "login failed: $(printf '%s' "$resp" | jq -c '.error // .')"; }
   # curl reads the bearer header from this file (-H @file) so the access
   # token stays out of argv too.
   AUTH_HEADER_FILE="$TMP_DIR/auth-header"
   printf 'Authorization: Bearer %s\n' "$ACCESS_TOKEN" >"$AUTH_HEADER_FILE"
+  # Registering and deleting clusters needs a step-up window (passkey plan
+  # KTD7): re-enter the password for this sign-in session, which keeps
+  # guarded actions open for 10 minutes. The endpoint reads only "password"
+  # from the same body file, so the secret stays out of argv. Its attempts
+  # count against a per-user allowance, not the per-IP login bucket.
+  api POST /api/v1/auth/stepup/password "$body_file" >/dev/null ||
+    { rm -f "$body_file"; die "step-up (password re-verification) failed"; }
+  rm -f "$body_file"
 }
 
 # api METHOD PATH [JSON-FILE] — prints the body, fails on a non-2xx status.
