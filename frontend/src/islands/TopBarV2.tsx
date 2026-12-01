@@ -4,6 +4,7 @@ import { useAuth } from "@/lib/auth.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import { initTheme } from "@/lib/themes.ts";
 import ClusterSwitcher from "@/src/islands/ClusterSwitcher.tsx";
+import ElevatedIndicator from "@/src/islands/ElevatedIndicator.tsx";
 import NavToggle from "@/src/islands/NavToggle.tsx";
 import NotificationBell from "@/src/islands/NotificationBell.tsx";
 import ThemeToggle from "@/src/islands/ThemeToggle.tsx";
@@ -165,8 +166,11 @@ export default function TopBarV2() {
         </button>
       </div>
 
-      {/* Right section: theme + notifications + user */}
+      {/* Right section: elevated window + theme + notifications + user */}
       <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        {/* Open step-up window, when there is one */}
+        <ElevatedIndicator />
+
         {/* Light / dark */}
         <ThemeToggle />
 

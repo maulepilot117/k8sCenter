@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { getAccessToken, readyAccessToken } from "@/lib/api.ts";
+import { parseStepUpChallenge, requestStepUp } from "@/lib/step-up.ts";
 import { streamAuthFrame, streamErrorMessage } from "@/lib/stream-state.ts";
 import { type ClusterTarget, currentTarget } from "@/src/lib/cluster.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
+import { useLatest } from "@/src/lib/use-latest.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
 interface PodTerminalProps {
@@ -156,6 +158,33 @@ export default function PodTerminal({
             if (msg.type === "shell") {
               updateSession(id, { shell: msg.name });
             } else if (msg.type === "error") {
+              // A terminal needs a step-up window (R30): ask the user to
+              // confirm, then open a fresh session on the same container
+              // and cluster. The server closes this socket after the frame.
+              const challenge = parseStepUpChallenge(
+                msg.reason,
+                msg.methods,
+                msg.windowSeconds,
+              );
+              if (challenge) {
+                terminal.writeln(
+                  "\r\n\x1b[33mConfirm your identity to open a terminal.\x1b[0m",
+                );
+                void requestStepUp(challenge).then((outcome) => {
+                  if (outcome === "granted") {
+                    reopenAfterStepUp.current(id);
+                    return;
+                  }
+                  if (!sessionsRef.current.some((s) => s.id === id)) return;
+                  const message =
+                    outcome === "cancelled"
+                      ? "Identity confirmation was cancelled."
+                      : streamErrorMessage(msg, "Terminal");
+                  updateSession(id, { error: message });
+                  terminal.writeln(`\r\n\x1b[31mError: ${message}\x1b[0m`);
+                });
+                return;
+              }
               const message = streamErrorMessage(msg, "Terminal");
               updateSession(id, { error: message });
               terminal.writeln(`\r\n\x1b[31mError: ${message}\x1b[0m`);
@@ -235,10 +264,12 @@ export default function PodTerminal({
     }
   }, [activeSessionId, initTerminalInDom]);
 
-  const openSession = async (container: string) => {
+  const openSession = async (
+    container: string,
     // Taken once, before any await: the session stays on the cluster
-    // selected when it was opened.
-    const target = currentTarget();
+    // selected when it was opened (or the one a reopened session had).
+    target: ClusterTarget = currentTarget(),
+  ) => {
     const id = ++sessionIdCounter;
 
     // Register cancellation token before any async work, the token wait
@@ -334,6 +365,16 @@ export default function PodTerminal({
     closeSession(id);
     openSession(session.container);
   };
+
+  // After a step-up, replace the refused session with a new one on the same
+  // container and cluster, unless the user closed it meanwhile. Read through
+  // a ref because the socket handler that calls it outlives this render.
+  const reopenAfterStepUp = useLatest((id: number) => {
+    const session = sessionsRef.current.find((s) => s.id === id);
+    if (!session) return;
+    closeSession(id);
+    void openSession(session.container, session.target);
+  });
 
   if (!isClient) return null;
 

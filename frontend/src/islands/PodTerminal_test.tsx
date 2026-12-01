@@ -8,6 +8,7 @@ import {
   test,
 } from "bun:test";
 import { refreshSession, setAccessToken } from "@/lib/api.ts";
+import { type StepUpChallenge, setStepUpHandler } from "@/lib/step-up.ts";
 import {
   selectedCluster,
   selectedClusterGeneration,
@@ -142,6 +143,7 @@ afterEach(() => {
   globalThis.WebSocket = realWebSocket;
   globalThis.ResizeObserver = realResizeObserver;
   setAccessToken(null);
+  setStepUpHandler(null);
   selectedCluster.value = "local";
   selectedClusterGeneration.value = "local";
 });
@@ -327,4 +329,73 @@ test("the terminal mounts after server render and hydration", async () => {
   expect(ws.url).toBe("ws://localhost/ws/v1/ws/exec/default/web-0/app");
   await act(() => root?.unmount());
   container.remove();
+});
+
+// --- Step-up (R30): a terminal needs a recent identity confirmation ---
+
+const stepUpFrame = {
+  type: "error",
+  message: "confirm your identity to open a terminal",
+  reason: "step_up_required",
+  methods: ["password"],
+  windowSeconds: 600,
+};
+
+/** Waits for the socket after `previous` sockets to open. */
+async function socketAfter(
+  previous: number,
+): Promise<FakeWebSocket | undefined> {
+  for (let i = 0; i < 50 && FakeWebSocket.instances.length <= previous; i++) {
+    await act(async () => {
+      await new Promise((res) => setTimeout(res, 0));
+    });
+  }
+  return FakeWebSocket.instances[previous];
+}
+
+test("a step_up_required frame asks to confirm, then reopens the terminal on the same cluster", async () => {
+  const challenges: StepUpChallenge[] = [];
+  setStepUpHandler(async (c) => {
+    challenges.push(c);
+    return "granted";
+  });
+  selectedCluster.value = "c1";
+  selectedClusterGeneration.value = "2026-10-01T12:30:00Z";
+  mount();
+  clickOpen();
+  const first = await nextSocket();
+  act(() => first.onopen?.());
+  // Switched after the refused session opened: the reopened one keeps c1.
+  selectedCluster.value = "c2";
+  selectedClusterGeneration.value = "2026-10-02T08:00:00Z";
+  act(() => first.onmessage?.({ data: JSON.stringify(stepUpFrame) }));
+  act(() => first.onclose?.());
+
+  const second = await socketAfter(1);
+  expect(challenges).toEqual([{ methods: ["password"], windowSeconds: 600 }]);
+  expect(second).toBeDefined();
+  act(() => second?.onopen?.());
+  expect(second?.sent[0]).toMatchObject({ type: "auth", clusterId: "c1" });
+  expect(FakeTerminal.instances[0].disposed).toBe(true);
+  expect(FakeTerminal.lines.join("\n")).toContain(
+    "Confirm your identity to open a terminal.",
+  );
+});
+
+test("cancelling the confirmation leaves the session ended with the reason, and opens nothing", async () => {
+  setStepUpHandler(async () => "cancelled");
+  mount();
+  clickOpen();
+  const ws = await nextSocket();
+  act(() => ws.onopen?.());
+  act(() => ws.onmessage?.({ data: JSON.stringify(stepUpFrame) }));
+  act(() => ws.onclose?.());
+  await act(async () => {
+    await new Promise((res) => setTimeout(res, 10));
+  });
+
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  expect(document.body.textContent ?? "").toContain(
+    "Identity confirmation was cancelled.",
+  );
 });
