@@ -204,16 +204,68 @@ func bumpSessionEpochTx(ctx context.Context, q rowQuerier, id string) (int64, er
 	return epoch, nil
 }
 
-// UpdatePassword updates a user's password hash.
+// UpdatePassword sets a user's password hash, refusing with
+// auth.ErrHasPasskeys when the account has passkeys. It locks the account's
+// row first, as passkey enrollment does (KTD20), so a reset racing a first
+// enrollment ends with a password or with passkeys, never both.
 func (s *UserStore) UpdatePassword(ctx context.Context, id, passwordPHC string) error {
-	result, err := s.pool.Exec(ctx, `UPDATE local_users SET password_phc = $2 WHERE id = $1`, id, passwordPHC)
+	_, err := s.setPassword(ctx, id, passwordPHC, false)
+	return err
+}
+
+// ResetPasswordRemovingPasskeys sets a user's password hash and deletes the
+// account's passkeys in the same transaction, bumping the session epoch when
+// any were removed. It returns how many it removed.
+func (s *UserStore) ResetPasswordRemovingPasskeys(ctx context.Context, id, passwordPHC string) (int, error) {
+	return s.setPassword(ctx, id, passwordPHC, true)
+}
+
+func (s *UserStore) setPassword(ctx context.Context, id, passwordPHC string, removePasskeys bool) (int, error) {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("updating password: %w", err)
+		return 0, fmt.Errorf("beginning password update: %w", err)
 	}
-	if result.RowsAffected() == 0 {
-		return auth.ErrUserNotFound
+	defer tx.Rollback(ctx)
+
+	var locked string
+	err = tx.QueryRow(ctx, `SELECT id FROM local_users WHERE id = $1 FOR UPDATE`, id).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, auth.ErrUserNotFound
 	}
-	return nil
+	if err != nil {
+		return 0, fmt.Errorf("locking user: %w", err)
+	}
+
+	removed := 0
+	if removePasskeys {
+		tag, err := tx.Exec(ctx, `DELETE FROM webauthn_credentials WHERE user_id = $1`, id)
+		if err != nil {
+			return 0, fmt.Errorf("removing passkeys: %w", err)
+		}
+		removed = int(tag.RowsAffected())
+	} else {
+		var hasPasskeys bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM webauthn_credentials WHERE user_id = $1)`, id).Scan(&hasPasskeys); err != nil {
+			return 0, fmt.Errorf("checking passkeys: %w", err)
+		}
+		if hasPasskeys {
+			return 0, auth.ErrHasPasskeys
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE local_users SET password_phc = $2 WHERE id = $1`, id, passwordPHC); err != nil {
+		return 0, fmt.Errorf("updating password: %w", err)
+	}
+	if removed > 0 {
+		// Sessions signed in with the removed passkeys end, as for a revoke.
+		if _, err := bumpSessionEpochTx(ctx, tx, id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("committing password update: %w", err)
+	}
+	return removed, nil
 }
 
 // Count returns the number of local users.

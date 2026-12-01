@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -278,10 +279,27 @@ func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := s.LocalAuth.UpdatePassword(r.Context(), id, req.Password); err != nil {
+	// While passkeys are available an account with passkeys is recovered with
+	// an enrollment link, never a password (R16). Once they are unavailable
+	// its passkeys cannot be used, so the reset removes them and restores
+	// password sign-in (R15).
+	removedPasskeys := 0
+	var err error
+	if s.Config.Auth.Passkeys.Available() {
+		err = s.LocalAuth.UpdatePassword(r.Context(), id, req.Password)
+	} else {
+		removedPasskeys, err = s.LocalAuth.ResetPasswordRemovingPasskeys(r.Context(), id, req.Password)
+	}
+	if err != nil {
 		if errors.Is(err, auth.ErrPasswordInvalid) {
 			writeJSON(w, http.StatusBadRequest, api.Response{
 				Error: &api.APIError{Code: 400, Message: err.Error()},
+			})
+			return
+		}
+		if errors.Is(err, auth.ErrHasPasskeys) {
+			writeJSON(w, http.StatusConflict, api.Response{
+				Error: &api.APIError{Code: 409, Message: err.Error()},
 			})
 			return
 		}
@@ -301,6 +319,9 @@ func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request
 	entry := s.newAuditEntry(r, caller.Username, audit.ActionUpdate, audit.ResultSuccess)
 	entry.ResourceKind = "User"
 	entry.ResourceName = id
+	if removedPasskeys > 0 {
+		entry.Detail = fmt.Sprintf("password reset while passkeys are unavailable; removed %d passkey(s)", removedPasskeys)
+	}
 	s.AuditLogger.Log(r.Context(), entry)
 
 	writeJSON(w, http.StatusOK, api.Response{

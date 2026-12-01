@@ -102,3 +102,9 @@ func (m *MemoryUserStore) UpdatePassword(_ context.Context, id, passwordPHC stri
 	m.users[u.Username] = u
 	return nil
 }
+
+// ResetPasswordRemovingPasskeys sets the password. The memory store holds no
+// passkeys (they need PostgreSQL), so there are none to remove.
+func (m *MemoryUserStore) ResetPasswordRemovingPasskeys(ctx context.Context, id, passwordPHC string) (int, error) {
+	return 0, m.UpdatePassword(ctx, id, passwordPHC)
+}

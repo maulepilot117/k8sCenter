@@ -36,8 +36,21 @@ type UserStore interface {
 	Count(ctx context.Context) (int, error)
 	List(ctx context.Context) ([]UserRecord, error)
 	Delete(ctx context.Context, id string) error
+	// UpdatePassword sets the account's password. It refuses with
+	// ErrHasPasskeys when the account has passkeys: an account never holds
+	// both (passkey plan R16, KTD4).
 	UpdatePassword(ctx context.Context, id, passwordPHC string) error
+	// ResetPasswordRemovingPasskeys sets the password and deletes the
+	// account's passkeys in the same transaction, ending its sessions when
+	// any were removed. It is for installs where passkeys are unavailable
+	// (R15), so an account can always be recovered. It returns how many
+	// passkeys it removed.
+	ResetPasswordRemovingPasskeys(ctx context.Context, id, passwordPHC string) (int, error)
 }
+
+// ErrHasPasskeys refuses a password for an account that signs in with
+// passkeys; recover it with an enrollment link instead.
+var ErrHasPasskeys = errors.New("this account signs in with a passkey; issue an enrollment link instead of setting a password")
 
 // UserRecord is the database representation of a local user.
 // PasswordPHC stores the password in PHC format: $argon2id$v=19$m=65536,t=1,p=4$<salt>$<hash>.
@@ -85,11 +98,32 @@ func (p *LocalProvider) Type() string { return "local" }
 // Store returns the underlying UserStore for direct List/Delete access.
 func (p *LocalProvider) Store() UserStore { return p.store }
 
-// UpdatePassword validates, hashes, and stores a new password for the given user.
-// Password validation (8-128 chars) is enforced here as the single source of truth.
+// UpdatePassword validates, hashes, and stores a new password for the given
+// user, refusing with ErrHasPasskeys when the account has passkeys. Password
+// validation (8-128 chars) is enforced here as the single source of truth.
 func (p *LocalProvider) UpdatePassword(ctx context.Context, id, newPassword string) error {
+	phc, err := p.hashNewPassword(ctx, newPassword)
+	if err != nil {
+		return err
+	}
+	return p.store.UpdatePassword(ctx, id, phc)
+}
+
+// ResetPasswordRemovingPasskeys is UpdatePassword for an install where
+// passkeys are unavailable: the account's passkeys are deleted with the
+// password change, and the count removed is returned for the audit log.
+func (p *LocalProvider) ResetPasswordRemovingPasskeys(ctx context.Context, id, newPassword string) (int, error) {
+	phc, err := p.hashNewPassword(ctx, newPassword)
+	if err != nil {
+		return 0, err
+	}
+	return p.store.ResetPasswordRemovingPasskeys(ctx, id, phc)
+}
+
+// hashNewPassword validates a new password and returns its PHC string.
+func (p *LocalProvider) hashNewPassword(ctx context.Context, newPassword string) (string, error) {
 	if len(newPassword) < 8 || len(newPassword) > 128 {
-		return ErrPasswordInvalid
+		return "", ErrPasswordInvalid
 	}
 
 	// Acquire hash semaphore with context cancellation support.
@@ -97,17 +131,15 @@ func (p *LocalProvider) UpdatePassword(ctx context.Context, id, newPassword stri
 	case p.hashSem <- struct{}{}:
 		defer func() { <-p.hashSem }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 
 	salt := make([]byte, argon2SaltLen)
 	if _, err := rand.Read(salt); err != nil {
-		return fmt.Errorf("generating salt: %w", err)
+		return "", fmt.Errorf("generating salt: %w", err)
 	}
 	hash := argon2.IDKey([]byte(newPassword), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
-	phc := encodePHC(salt, hash)
-
-	return p.store.UpdatePassword(ctx, id, phc)
+	return encodePHC(salt, hash), nil
 }
 
 // Authenticate validates credentials against the database.

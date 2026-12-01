@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
 
@@ -159,5 +161,103 @@ func TestUserStore_SessionEpoch(t *testing.T) {
 	}
 	if epoch, err := s.SessionEpoch(ctx, id); err != nil || epoch != 1+n {
 		t.Errorf("epoch after %d concurrent bumps = %d, %v; want %d", n, epoch, err, 1+n)
+	}
+}
+
+const testPHC = "$argon2id$v=19$m=65536,t=1,p=4$c2FsdA$aGFzaA"
+
+func passkeyCount(t *testing.T, s *PasskeyStore, id string) int {
+	t.Helper()
+	list, err := s.ListPasskeys(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(list)
+}
+
+// While passkeys are available an account with passkeys cannot be given a
+// password (R16); the reset for installs without passkeys removes them and
+// ends the account's sessions (R15, AE11 at the store).
+func TestUserStore_PasswordAndPasskeysNeverCoexist(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s := NewUserStore(pool), NewPasskeyStore(pool)
+	id := newPasskeyUser(t, users, s)
+	for _, label := range []string{"a", "b"} {
+		if _, _, err := s.AddPasskey(ctx, testPasskey(id, label)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	epoch, err := users.SessionEpoch(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := users.UpdatePassword(ctx, id, testPHC); !errors.Is(err, auth.ErrHasPasskeys) {
+		t.Fatalf("password for an account with passkeys = %v, want ErrHasPasskeys", err)
+	}
+	if !passwordIsNull(t, users, id) || passkeyCount(t, s, id) != 2 {
+		t.Fatal("a refused password change altered the account")
+	}
+
+	removed, err := users.ResetPasswordRemovingPasskeys(ctx, id, testPHC)
+	if err != nil || removed != 2 {
+		t.Fatalf("ResetPasswordRemovingPasskeys = %d, %v; want 2 removed", removed, err)
+	}
+	if passwordIsNull(t, users, id) || passkeyCount(t, s, id) != 0 {
+		t.Error("after the reset the account should have a password and no passkeys")
+	}
+	if got, _ := users.SessionEpoch(ctx, id); got != epoch+1 {
+		t.Errorf("epoch after removing passkeys = %d, want %d", got, epoch+1)
+	}
+
+	// With no passkeys to remove, the reset leaves the epoch alone.
+	if removed, err := users.ResetPasswordRemovingPasskeys(ctx, id, testPHC); err != nil || removed != 0 {
+		t.Errorf("second reset = %d, %v; want 0 removed", removed, err)
+	}
+	if got, _ := users.SessionEpoch(ctx, id); got != epoch+1 {
+		t.Errorf("epoch after a reset that removed nothing = %d, want %d", got, epoch+1)
+	}
+	if _, err := users.ResetPasswordRemovingPasskeys(ctx, id+"-missing", testPHC); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("reset for a missing user = %v, want ErrUserNotFound", err)
+	}
+	if err := users.UpdatePassword(ctx, id+"-missing", testPHC); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("password for a missing user = %v, want ErrUserNotFound", err)
+	}
+}
+
+// A password reset racing a first enrollment ends with a password or with
+// passkeys, never both. The rendezvous holds whichever reads the account's
+// passkeys first until the other has read them too: with the reset's owner
+// lock the second waits instead, and without it the reset sees no passkeys,
+// the enrollment commits, and the reset's password lands beside the passkey.
+func TestUserStore_PasswordResetRacingFirstEnrollment(t *testing.T) {
+	setup := testDB(t)
+	ctx := t.Context()
+	id := newPasskeyUser(t, NewUserStore(setup), NewPasskeyStore(setup))
+	if _, err := setup.Exec(ctx, `UPDATE local_users SET password_phc = NULL WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	rv := newIncidentLockRendezvous("FROM webauthn_credentials WHERE user_id = $1")
+	raced := testDBWithOptions(t, 4, func(c *pgxpool.Config) { c.ConnConfig.Tracer = rv })
+	users, s := NewUserStore(raced), NewPasskeyStore(raced)
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := users.UpdatePassword(ctx, id, testPHC); err != nil && !errors.Is(err, auth.ErrHasPasskeys) {
+			t.Errorf("racing reset: %v", err)
+		}
+	})
+	wg.Go(func() {
+		if _, _, err := s.AddPasskey(ctx, testPasskey(id, "a")); err != nil {
+			t.Errorf("racing enrollment: %v", err)
+		}
+	})
+	wg.Wait()
+
+	hasPassword := !passwordIsNull(t, NewUserStore(setup), id)
+	passkeys := passkeyCount(t, NewPasskeyStore(setup), id)
+	if hasPassword && passkeys > 0 {
+		t.Errorf("account holds a password and %d passkey(s) after the race", passkeys)
 	}
 }
