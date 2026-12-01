@@ -1,0 +1,383 @@
+// Package passkey verifies WebAuthn ceremonies for local accounts (passkey
+// plan U9, KTD1). It wraps go-webauthn and keeps every ceremony's session
+// data in auth.PasskeyStore, so any replica can finish a ceremony another
+// began (KTD3).
+//
+// The service is transport-neutral: Begin methods return the options the
+// browser passes to navigator.credentials.create/get, and Finish methods take
+// the browser's JSON response as bytes. Every verification failure is
+// ErrVerification, so callers answer an unknown credential, a wrong origin
+// and a replayed ceremony with one body.
+package passkey
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/kubecenter/kubecenter/internal/auth"
+)
+
+// UserHandleLen is the size of a new random WebAuthn user handle, the
+// maximum the specification allows.
+const UserHandleLen = 64
+
+var (
+	// ErrVerification is every reason a ceremony cannot finish: an unknown or
+	// replayed ceremony, a malformed response, a wrong origin or RP ID, a bad
+	// signature, or an unknown credential. Callers must not tell them apart.
+	ErrVerification = errors.New("passkey verification failed")
+	// ErrCloneDetected is a signature counter that went backwards on a
+	// credential that cannot be synced, so a copy of the key may exist
+	// (KTD16). It wraps ErrVerification; the caller audits it.
+	ErrCloneDetected = fmt.Errorf("%w: signature counter went backwards on a device-bound passkey", ErrVerification)
+)
+
+// Config is the relying party the service verifies against (KTD2).
+type Config struct {
+	RPID        string
+	Origins     []string
+	DisplayName string
+}
+
+// Service begins and finishes WebAuthn ceremonies.
+type Service struct {
+	wa    *webauthn.WebAuthn
+	rpID  string
+	store passkeyStore
+	users auth.UserStore
+}
+
+// passkeyStore is everything the service needs from the store.
+type passkeyStore interface {
+	auth.PasskeyStore
+	auth.EnrollmentLinkStore
+}
+
+// New builds a service for cfg. The configuration was validated at startup
+// (config.PasskeysConfig); New fails only if go-webauthn refuses it.
+func New(cfg Config, store passkeyStore, users auth.UserStore) (*Service, error) {
+	wa, err := webauthn.New(&webauthn.Config{
+		RPID:                  cfg.RPID,
+		RPDisplayName:         cfg.DisplayName,
+		RPOrigins:             cfg.Origins,
+		AttestationPreference: protocol.PreferNoAttestation,
+		AuthenticatorSelection: protocol.AuthenticatorSelection{
+			RequireResidentKey: protocol.ResidentKeyRequired(),
+			ResidentKey:        protocol.ResidentKeyRequirementRequired,
+			UserVerification:   protocol.VerificationRequired,
+		},
+		Timeouts: webauthn.TimeoutsConfig{
+			Login:        webauthn.TimeoutConfig{Enforce: true, Timeout: auth.CeremonyTTL, TimeoutUVD: auth.CeremonyTTL},
+			Registration: webauthn.TimeoutConfig{Enforce: true, Timeout: auth.CeremonyTTL, TimeoutUVD: auth.CeremonyTTL},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("configuring WebAuthn: %w", err)
+	}
+	return &Service{wa: wa, rpID: cfg.RPID, store: store, users: users}, nil
+}
+
+// waUser adapts a local account to go-webauthn's User.
+type waUser struct {
+	handle []byte
+	name   string
+	creds  []webauthn.Credential
+}
+
+func (u *waUser) WebAuthnID() []byte                         { return u.handle }
+func (u *waUser) WebAuthnName() string                       { return u.name }
+func (u *waUser) WebAuthnDisplayName() string                { return u.name }
+func (u *waUser) WebAuthnCredentials() []webauthn.Credential { return u.creds }
+
+// loadUser builds the go-webauthn view of a local account, giving it a
+// random user handle the first time.
+func (s *Service) loadUser(ctx context.Context, userID string) (*waUser, error) {
+	rec, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	candidate := make([]byte, UserHandleLen)
+	if _, err := rand.Read(candidate); err != nil {
+		return nil, fmt.Errorf("generating user handle: %w", err)
+	}
+	handle, err := s.store.EnsureUserHandle(ctx, userID, candidate)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := s.store.ListPasskeys(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	u := &waUser{handle: handle, name: rec.Username, creds: make([]webauthn.Credential, 0, len(stored))}
+	for _, c := range stored {
+		u.creds = append(u.creds, toWebAuthn(c))
+	}
+	return u, nil
+}
+
+// toWebAuthn converts a stored passkey for go-webauthn.
+func toWebAuthn(c auth.PasskeyCredential) webauthn.Credential {
+	transports := make([]protocol.AuthenticatorTransport, 0, len(c.Transports))
+	for _, t := range c.Transports {
+		transports = append(transports, protocol.AuthenticatorTransport(t))
+	}
+	return webauthn.Credential{
+		ID:                c.CredentialID,
+		PublicKey:         c.PublicKey,
+		AttestationFormat: c.AttestationFormat,
+		Transport:         transports,
+		Flags: webauthn.CredentialFlags{
+			UserPresent:    true,
+			UserVerified:   c.UserVerified,
+			BackupEligible: c.BackupEligible,
+			BackupState:    c.BackupState,
+		},
+		Authenticator: webauthn.Authenticator{AAGUID: c.AAGUID, SignCount: c.SignCount},
+	}
+}
+
+func (s *Service) saveCeremony(ctx context.Context, kind auth.CeremonyKind, userID, sessionID string, linkHash []byte, session *webauthn.SessionData) (string, error) {
+	data, err := json.Marshal(session)
+	if err != nil {
+		return "", fmt.Errorf("encoding ceremony: %w", err)
+	}
+	return s.store.CreateCeremony(ctx, auth.PasskeyCeremony{
+		Kind: kind, UserID: userID, SessionID: sessionID, LinkTokenHash: linkHash, SessionData: data,
+	})
+}
+
+// consume takes the ceremony out of the store. Anything that stops it from
+// being finished is ErrVerification.
+func (s *Service) consume(ctx context.Context, id string, kind auth.CeremonyKind) (auth.PasskeyCeremony, webauthn.SessionData, error) {
+	c, err := s.store.ConsumeCeremony(ctx, id, kind)
+	if errors.Is(err, auth.ErrCeremonyNotFound) {
+		return c, webauthn.SessionData{}, ErrVerification
+	}
+	if err != nil {
+		return c, webauthn.SessionData{}, err
+	}
+	var session webauthn.SessionData
+	if err := json.Unmarshal(c.SessionData, &session); err != nil {
+		return c, session, fmt.Errorf("decoding ceremony: %w", err)
+	}
+	return c, session, nil
+}
+
+// BeginRegistration starts adding a passkey to userID. linkHash is set when
+// the registration redeems an enrollment link, whose owner userID must be.
+// The account's existing passkeys are excluded, so one authenticator cannot
+// register twice.
+func (s *Service) BeginRegistration(ctx context.Context, userID string, linkHash []byte) (*protocol.CredentialCreation, string, error) {
+	u, err := s.loadUser(ctx, userID)
+	if err != nil {
+		return nil, "", err
+	}
+	creation, session, err := s.wa.BeginRegistration(u,
+		webauthn.WithExclusions(webauthn.Credentials(u.creds).CredentialDescriptors()),
+		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
+	)
+	if err != nil {
+		return nil, "", fmt.Errorf("beginning registration: %w", err)
+	}
+	id, err := s.saveCeremony(ctx, auth.CeremonyRegister, userID, "", linkHash, session)
+	if err != nil {
+		return nil, "", err
+	}
+	return creation, id, nil
+}
+
+// FinishRegistration verifies the browser's attestation response and stores
+// the passkey as name. A registration begun from an enrollment link redeems
+// that link in the same transaction. It returns the stored passkey and the
+// account's session epoch afterwards.
+func (s *Service) FinishRegistration(ctx context.Context, ceremonyID string, response []byte, name string) (auth.PasskeyCredential, int64, error) {
+	if err := auth.ValidatePasskeyName(name); err != nil {
+		return auth.PasskeyCredential{}, 0, err
+	}
+	c, session, err := s.consume(ctx, ceremonyID, auth.CeremonyRegister)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, err
+	}
+	if c.UserID == "" {
+		return auth.PasskeyCredential{}, 0, ErrVerification
+	}
+	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, fmt.Errorf("%w: %w", ErrVerification, err)
+	}
+	u, err := s.loadUser(ctx, c.UserID)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, err
+	}
+	cred, err := s.wa.CreateCredential(u, session, parsed)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, fmt.Errorf("%w: %w", ErrVerification, err)
+	}
+
+	stored := auth.PasskeyCredential{
+		UserID:            c.UserID,
+		CredentialID:      cred.ID,
+		PublicKey:         cred.PublicKey,
+		RPID:              s.rpID,
+		AttestationFormat: cred.AttestationFormat,
+		AAGUID:            normalizeAAGUID(cred.Authenticator.AAGUID),
+		SignCount:         cred.Authenticator.SignCount,
+		BackupEligible:    cred.Flags.BackupEligible,
+		BackupState:       cred.Flags.BackupState,
+		UserVerified:      cred.Flags.UserVerified,
+		Transports:        transportStrings(cred.Transport),
+		Name:              name,
+	}
+	if c.LinkTokenHash != nil {
+		saved, _, epoch, err := s.store.RedeemEnrollmentLink(ctx, c.LinkTokenHash, stored)
+		return saved, epoch, err
+	}
+	return s.store.AddPasskey(ctx, stored)
+}
+
+// LoginResult is a verified passkey sign-in or step-up.
+type LoginResult struct {
+	UserID     string
+	Credential auth.PasskeyCredential
+	// CloneWarning is set when a synced passkey's counter went backwards.
+	// The assertion is accepted (synced passkeys may not keep a counter in
+	// step) and the caller audits the warning (KTD16).
+	CloneWarning bool
+}
+
+// BeginLogin starts a discoverable passkey sign-in: the browser offers any
+// passkey for this site, and the response names its account.
+func (s *Service) BeginLogin(ctx context.Context) (*protocol.CredentialAssertion, string, error) {
+	assertion, session, err := s.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return nil, "", fmt.Errorf("beginning sign-in: %w", err)
+	}
+	id, err := s.saveCeremony(ctx, auth.CeremonyLogin, "", "", nil, session)
+	if err != nil {
+		return nil, "", err
+	}
+	return assertion, id, nil
+}
+
+// FinishLogin verifies a discoverable sign-in and returns the account it
+// belongs to.
+func (s *Service) FinishLogin(ctx context.Context, ceremonyID string, response []byte) (LoginResult, error) {
+	_, session, err := s.consume(ctx, ceremonyID, auth.CeremonyLogin)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
+	}
+	var owner string
+	handler := func(rawID, userHandle []byte) (webauthn.User, error) {
+		userID, err := s.store.UserIDByHandle(ctx, userHandle)
+		if err != nil {
+			return nil, err
+		}
+		owner = userID
+		return s.loadUser(ctx, userID)
+	}
+	_, cred, err := s.wa.ValidatePasskeyLogin(handler, session, parsed)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
+	}
+	return s.recordUse(ctx, owner, cred)
+}
+
+// BeginStepUp starts a passkey re-verification for userID's sign-in session
+// sessionID, offering only that account's passkeys.
+func (s *Service) BeginStepUp(ctx context.Context, userID, sessionID string) (*protocol.CredentialAssertion, string, error) {
+	u, err := s.loadUser(ctx, userID)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(u.creds) == 0 {
+		return nil, "", auth.ErrPasskeyNotFound
+	}
+	assertion, session, err := s.wa.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return nil, "", fmt.Errorf("beginning step-up: %w", err)
+	}
+	id, err := s.saveCeremony(ctx, auth.CeremonyStepUp, userID, sessionID, nil, session)
+	if err != nil {
+		return nil, "", err
+	}
+	return assertion, id, nil
+}
+
+// FinishStepUp verifies a step-up assertion. The ceremony must have been
+// begun by the same account and sign-in session that finishes it.
+func (s *Service) FinishStepUp(ctx context.Context, ceremonyID, userID, sessionID string, response []byte) (LoginResult, error) {
+	c, session, err := s.consume(ctx, ceremonyID, auth.CeremonyStepUp)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if c.UserID != userID || c.SessionID != sessionID {
+		return LoginResult{}, ErrVerification
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(response)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
+	}
+	u, err := s.loadUser(ctx, userID)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	cred, err := s.wa.ValidateLogin(u, session, parsed)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
+	}
+	return s.recordUse(ctx, userID, cred)
+}
+
+// recordUse applies the sign-count policy and writes the assertion back
+// (KTD16). A counter regression is rejected on a passkey that cannot be
+// synced and accepted with a warning on one that can.
+func (s *Service) recordUse(ctx context.Context, userID string, cred *webauthn.Credential) (LoginResult, error) {
+	stored, err := s.store.PasskeyByCredentialID(ctx, cred.ID)
+	if err != nil {
+		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
+	}
+	if stored.UserID != userID {
+		return LoginResult{}, ErrVerification
+	}
+	res := LoginResult{UserID: userID, Credential: stored, CloneWarning: cred.Authenticator.CloneWarning}
+	if res.CloneWarning && !stored.BackupEligible {
+		return res, ErrCloneDetected
+	}
+	use := auth.PasskeyUse{
+		SignCount:    cred.Authenticator.SignCount,
+		BackupState:  cred.Flags.BackupState,
+		UserVerified: cred.Flags.UserVerified,
+	}
+	if err := s.store.RecordPasskeyUse(ctx, cred.ID, use); err != nil {
+		return LoginResult{}, err
+	}
+	res.Credential.SignCount, res.Credential.BackupState, res.Credential.UserVerified = use.SignCount, use.BackupState, use.UserVerified
+	return res, nil
+}
+
+// normalizeAAGUID returns a 16-byte AAGUID; a missing one is all zeros
+// ("Unknown provider").
+func normalizeAAGUID(aaguid []byte) []byte {
+	if len(aaguid) == 16 {
+		return aaguid
+	}
+	return make([]byte, 16)
+}
+
+func transportStrings(ts []protocol.AuthenticatorTransport) []string {
+	out := make([]string, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, string(t))
+	}
+	return out
+}
