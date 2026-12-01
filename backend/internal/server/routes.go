@@ -109,7 +109,7 @@ func (s *Server) registerRoutes() {
 
 		// Authenticated routes — auth + CSRF enforced at the group level
 		r.Group(func(ar chi.Router) {
-			ar.Use(middleware.Auth(s.TokenManager))
+			ar.Use(middleware.Auth(s.TokenValidator))
 			ar.Use(middleware.CSRF)
 			ar.Use(middleware.ClusterContext)
 
@@ -428,7 +428,7 @@ func (s *Server) registerWizardRoutes(ar chi.Router) {
 // security review.
 func (s *Server) registerGrafanaProxyRoute(r chi.Router) {
 	r.Group(func(gr chi.Router) {
-		gr.Use(middleware.AuthCookieOrBearer(s.TokenManager, grafanaProxyCookieName))
+		gr.Use(middleware.AuthCookieOrBearer(s.TokenValidator, grafanaProxyCookieName))
 		gr.Use(middleware.ClusterContext)
 		gr.Use(middleware.RequireAdmin)
 		// CSRF is inert for the GET/HEAD-only registration below, but kept for

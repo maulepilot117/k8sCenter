@@ -122,7 +122,7 @@ func TestRequireStepUp_SecretReveal(t *testing.T) {
 	token, _ := loginAdmin(t, srv)
 	srv.ResourceHandler = &resources.Handler{}
 	r := chi.NewRouter()
-	r.Use(middleware.Auth(srv.TokenManager))
+	r.Use(middleware.Auth(srv.TokenValidator))
 	srv.registerResourceRoutes(r)
 
 	req := authedRequest(http.MethodGet, "/resources/secrets/default/db/reveal/password", token, "")

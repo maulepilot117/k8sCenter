@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/server/middleware"
 )
 
 // stubEpochs is a SessionEpochSource for handler tests.
@@ -46,18 +47,62 @@ func (s *stubEpochs) set(id string, epoch int64, err error) {
 	s.epochs[id], s.err = epoch, err
 }
 
-// epochServer is testServer with an epoch-checking validator and one local
-// admin at epoch 2.
+// epochServer is testServer built, as in production, with an
+// epoch-checking validator in Deps (routes capture it when registered), and
+// one local admin at epoch 2.
 func epochServer(t *testing.T) (*Server, *stubEpochs, string) {
 	t.Helper()
-	srv := testServer(t)
+	base := testServer(t)
+	src := &stubEpochs{epochs: map[string]int64{}}
+	srv := New(Deps{
+		Config:         base.Config,
+		Logger:         base.Logger,
+		TokenManager:   base.TokenManager,
+		TokenValidator: auth.NewTokenValidator(base.TokenManager, src),
+		LocalAuth:      base.LocalAuth,
+		AuthRegistry:   base.AuthRegistry,
+		OIDCStateStore: base.OIDCStateStore,
+		Sessions:       base.Sessions,
+		AuditLogger:    base.AuditLogger,
+		RateLimiter:    middleware.NewRateLimiter(),
+		ReadyFn:        func() bool { return true },
+	})
 	u, err := srv.LocalAuth.CreateUser(context.Background(), "admin", "password1234", []string{"admin"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := &stubEpochs{epochs: map[string]int64{u.ID: 2}}
-	srv.TokenValidator = auth.NewTokenValidator(srv.TokenManager, src)
+	src.set(u.ID, 2, nil)
 	return srv, src, u.ID
+}
+
+// get calls an authenticated route with a bearer token.
+func get(t *testing.T, srv *Server, path, access string) int {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Authorization", "Bearer "+access)
+	w := httptest.NewRecorder()
+	srv.Router.ServeHTTP(w, req)
+	return w.Code
+}
+
+// Covers AE10 through the router: once the account's epoch moves, the old
+// access token is refused on an authenticated route, and a fresh sign-in
+// works.
+func TestRoutes_EpochEndsOlderAccessTokens(t *testing.T) {
+	srv, src, id := epochServer(t)
+	access, _ := signIn(t, srv)
+	if code := get(t, srv, "/api/v1/auth/stepup", access); code != http.StatusOK {
+		t.Fatalf("/auth/stepup at the current epoch = %d; want 200", code)
+	}
+	src.set(id, 3, nil)
+	srv.TokenValidator.InvalidateEpoch(id)
+	if code := get(t, srv, "/api/v1/auth/stepup", access); code != http.StatusUnauthorized {
+		t.Errorf("/auth/stepup with a token from the old epoch = %d; want 401", code)
+	}
+	fresh, _ := signIn(t, srv)
+	if code := get(t, srv, "/api/v1/auth/stepup", fresh); code != http.StatusOK {
+		t.Errorf("/auth/stepup after signing in again = %d; want 200", code)
+	}
 }
 
 func signIn(t *testing.T, srv *Server) (string, string) {
