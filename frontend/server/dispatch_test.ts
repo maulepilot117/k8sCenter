@@ -169,3 +169,18 @@ test("createRequestListener leaves an ordinary page path untouched by the KTD11 
   listener(req as any, res as any);
   expect(seenUrl).toBe("/workloads/pods?namespace=default");
 });
+
+test("createRequestListener sends no-referrer on the enrollment page", () => {
+  let reached = false;
+  const listener = createRequestListener({
+    astroHandler: () => {
+      reached = true;
+    },
+    serveStatic: () => false,
+  });
+  const { req, res } = makeFakeReqRes({ url: "/enroll" });
+  // biome-ignore lint/suspicious/noExplicitAny: minimal fakes
+  listener(req as any, res as any);
+  expect(reached).toBe(true);
+  expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+});

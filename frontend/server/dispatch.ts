@@ -111,7 +111,7 @@ export function createRequestListener(
   options: RequestListenerOptions,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
-    applySecurityHeaders(res);
+    applySecurityHeaders(res, req.url);
 
     if (rejectMalformed(req, res)) return;
     if (handleWsHttpRequest(req, res)) return;

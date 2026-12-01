@@ -36,7 +36,7 @@ export function bunServerDevPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use(
         (req: IncomingMessage, res: ServerResponse, next: () => void) => {
-          applySecurityHeaders(res);
+          applySecurityHeaders(res, req.url);
           if (rejectMalformed(req, res)) return;
           if (handleWsHttpRequest(req, res)) return;
           if (dispatchApi(req, res)) return;
