@@ -213,8 +213,12 @@ func (s *Server) handleStepUpPassword(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		writeJSON(w, http.StatusUnauthorized, api.Response{
-			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "incorrect password"},
+		// 403, not 401: the caller is signed in, and both clients read 401
+		// as "the session expired" (refresh, then sign-in), which a mistyped
+		// password must not trigger. api.ts never treats a 403 under
+		// /v1/auth/ as a permission change.
+		writeJSON(w, http.StatusForbidden, api.Response{
+			Error: &api.APIError{Code: http.StatusForbidden, Message: "incorrect password", Reason: "step_up_failed"},
 		})
 		return
 	}

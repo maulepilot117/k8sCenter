@@ -314,8 +314,8 @@ func TestStepUpPassword_WrongPassword(t *testing.T) {
 	srv.AuditLogger = rec
 	token, _ := loginAdmin(t, srv)
 
-	if w := postStepUpPassword(srv, token, `{"password":"wrong-password"}`); w.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", w.Code)
+	if w := postStepUpPassword(srv, token, `{"password":"wrong-password"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
 	}
 	if _, ok := activeGrant(t, srv, token); ok {
 		t.Error("wrong password opened a window")
@@ -339,8 +339,8 @@ func TestStepUpPassword_IgnoresUsernameInBody(t *testing.T) {
 	if _, err := srv.LocalAuth.CreateUser(context.Background(), "bob", "bobs-password", []string{"viewer"}, nil); err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if w := postStepUpPassword(srv, token, `{"username":"bob","password":"bobs-password"}`); w.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", w.Code)
+	if w := postStepUpPassword(srv, token, `{"username":"bob","password":"bobs-password"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
 	}
 	if _, ok := activeGrant(t, srv, token); ok {
 		t.Error("another user's password opened the caller's window")
@@ -415,8 +415,8 @@ func TestStepUpPassword_LDAP(t *testing.T) {
 		want     int
 	}{
 		{"same identity", ldapUser, "right", http.StatusOK},
-		{"wrong password", ldapUser, "wrong", http.StatusUnauthorized},
-		{"directory returns another identity", &auth.User{ID: "ldap:corp:uid=eve,dc=example,dc=com", Username: "bob", Provider: "ldap"}, "right", http.StatusUnauthorized},
+		{"wrong password", ldapUser, "wrong", http.StatusForbidden},
+		{"directory returns another identity", &auth.User{ID: "ldap:corp:uid=eve,dc=example,dc=com", Username: "bob", Provider: "ldap"}, "right", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
