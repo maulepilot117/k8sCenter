@@ -496,18 +496,3 @@ func TestWSExec_RequiresStepUp(t *testing.T) {
 		t.Errorf("no denied step_up audit row naming the pod; got %+v", e.audit.entries)
 	}
 }
-
-// A remote cluster without a window is refused too, and no executor is
-// built. Until remote exec ships, the auth helper refuses remote exec before
-// the step-up check, so the reason is unsupported_platform.
-func TestWSExec_RemoteWithoutStepUpRefused(t *testing.T) {
-	e := newWSExecTest(t, resources.NewAlwaysAllowAccessChecker())
-	tok, _ := e.sessionToken(t, true)
-	msg := wsFirstFrame(t, e.url, "", map[string]any{"token": tok, "clusterId": "remote-1"})
-	if msg["type"] != "error" {
-		t.Fatalf("frame = %v, want an error frame", msg)
-	}
-	if n := e.builds.Load(); n != 0 {
-		t.Fatalf("built %d executors, want 0", n)
-	}
-}

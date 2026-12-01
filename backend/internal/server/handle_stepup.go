@@ -32,6 +32,53 @@ func stepUpMethods(u *auth.User) []string {
 	return []string{auth.StepUpMethodPassword}
 }
 
+// stepUpWindowSeconds is the window length the clients are told.
+var stepUpWindowSeconds = int(auth.StepUpWindow.Seconds())
+
+// stepUpCaller returns the signed-in caller, or writes 401 and reports false.
+func stepUpCaller(w http.ResponseWriter, r *http.Request) (*auth.User, bool) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, api.Response{
+			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "not authenticated"},
+		})
+	}
+	return user, ok
+}
+
+// writeSignInAgain refuses a token without a session id. Such a token
+// (minted before session ids existed) can never hold a window; signing in
+// again issues one that can.
+func writeSignInAgain(w http.ResponseWriter) {
+	writeJSON(w, http.StatusUnauthorized, api.Response{
+		Error: &api.APIError{Code: http.StatusUnauthorized, Message: "sign in again to continue"},
+	})
+}
+
+// writeStepUpMethodUnavailable refuses a step-up method the caller's account
+// cannot use, naming the methods it can.
+func writeStepUpMethodUnavailable(w http.ResponseWriter, u *auth.User, message string) {
+	writeJSON(w, http.StatusBadRequest, api.Response{
+		Error: &api.APIError{
+			Code:    http.StatusBadRequest,
+			Message: message,
+			Reason:  "step_up_method_unavailable",
+			Extra:   map[string]any{"methods": stepUpMethods(u)},
+		},
+	})
+}
+
+// userIDProvider splits a user id of the form "<kind>:<providerID>:<rest>"
+// (LDAP and OIDC ids), reporting false for another kind or an empty
+// provider id.
+func userIDProvider(u *auth.User, kind string) (providerID, rest string, ok bool) {
+	parts := strings.SplitN(u.ID, ":", 3)
+	if len(parts) != 3 || parts[0] != kind || parts[1] == "" {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
 // writeStepUpRequired writes the 428 refusal for a guarded action.
 func writeStepUpRequired(w http.ResponseWriter, u *auth.User) {
 	writeJSON(w, http.StatusPreconditionRequired, api.Response{
@@ -41,7 +88,7 @@ func writeStepUpRequired(w http.ResponseWriter, u *auth.User) {
 			Reason:  stepUpRequiredReason,
 			Extra: map[string]any{
 				"methods":       stepUpMethods(u),
-				"windowSeconds": int(auth.StepUpWindow.Seconds()),
+				"windowSeconds": stepUpWindowSeconds,
 			},
 		},
 	})
@@ -54,11 +101,8 @@ func writeStepUpRequired(w http.ResponseWriter, u *auth.User) {
 // closed), not let through.
 func (s *Server) requireStepUp(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := auth.UserFromContext(r.Context())
+		user, ok := stepUpCaller(w, r)
 		if !ok {
-			writeJSON(w, http.StatusUnauthorized, api.Response{
-				Error: &api.APIError{Code: http.StatusUnauthorized, Message: "not authenticated"},
-			})
 			return
 		}
 		_, active, err := s.StepUpGrants.Active(r.Context(), user.SessionID, user.ID)
@@ -95,11 +139,8 @@ type stepUpStatus struct {
 // handleStepUpStatus reports whether the caller's session holds an open
 // step-up window, and how the caller can open one.
 func (s *Server) handleStepUpStatus(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	user, ok := stepUpCaller(w, r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, api.Response{
-			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "not authenticated"},
-		})
 		return
 	}
 	g, active, err := s.StepUpGrants.Active(r.Context(), user.SessionID, user.ID)
@@ -118,7 +159,7 @@ func newStepUpStatus(user *auth.User, g auth.StepUpGrant, active bool) stepUpSta
 	status := stepUpStatus{
 		Active:        active,
 		Methods:       stepUpMethods(user),
-		WindowSeconds: int(auth.StepUpWindow.Seconds()),
+		WindowSeconds: stepUpWindowSeconds,
 	}
 	if active {
 		status.Method = g.Method
@@ -140,11 +181,11 @@ func (s *Server) passwordStepUpProvider(u *auth.User) (auth.AuthProvider, bool) 
 	case "local":
 		return s.AuthRegistry.GetCredential("local")
 	case "ldap":
-		parts := strings.SplitN(u.ID, ":", 3)
-		if len(parts) != 3 || parts[0] != "ldap" || parts[1] == "" {
+		providerID, _, ok := userIDProvider(u, "ldap")
+		if !ok {
 			return nil, false
 		}
-		return s.AuthRegistry.GetCredential(parts[1])
+		return s.AuthRegistry.GetCredential(providerID)
 	}
 	return nil, false
 }
@@ -156,31 +197,17 @@ func (s *Server) passwordStepUpProvider(u *auth.User) (auth.AuthProvider, bool) 
 // (same user id), and attempts count against a per-user step-up allowance
 // that is separate from sign-in, so exhausting it never blocks signing in.
 func (s *Server) handleStepUpPassword(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	user, ok := stepUpCaller(w, r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, api.Response{
-			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "not authenticated"},
-		})
 		return
 	}
 	provider, ok := s.passwordStepUpProvider(user)
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, api.Response{
-			Error: &api.APIError{
-				Code:    http.StatusBadRequest,
-				Message: "this account cannot confirm its identity with a password",
-				Reason:  "step_up_method_unavailable",
-				Extra:   map[string]any{"methods": stepUpMethods(user)},
-			},
-		})
+		writeStepUpMethodUnavailable(w, user, "this account cannot confirm its identity with a password")
 		return
 	}
 	if user.SessionID == "" {
-		// A token from before session ids existed can never hold a window;
-		// signing in again issues one that can.
-		writeJSON(w, http.StatusUnauthorized, api.Response{
-			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "sign in again to continue"},
-		})
+		writeSignInAgain(w)
 		return
 	}
 
@@ -240,11 +267,8 @@ func (s *Server) handleStepUpPassword(w http.ResponseWriter, r *http.Request) {
 // handleStepUpEnd closes the caller's step-up window early ("end
 // elevation"). Ending a window that is not open is not an error.
 func (s *Server) handleStepUpEnd(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	user, ok := stepUpCaller(w, r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, api.Response{
-			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "not authenticated"},
-		})
 		return
 	}
 	if user.SessionID != "" {

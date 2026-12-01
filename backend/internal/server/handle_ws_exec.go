@@ -5,7 +5,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/audit"
-	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/k8s/resources"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
@@ -85,7 +84,7 @@ func (s *Server) handleWSExec(w http.ResponseWriter, r *http.Request) {
 			"message":       "confirm your identity to open a terminal",
 			"reason":        stepUpRequiredReason,
 			"methods":       stepUpMethods(user),
-			"windowSeconds": int(auth.StepUpWindow.Seconds()),
+			"windowSeconds": stepUpWindowSeconds,
 		})
 		return
 	}

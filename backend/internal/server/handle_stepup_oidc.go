@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -46,17 +45,36 @@ var stepUpPageCSP = func() string {
 // oidcProviderIDOf returns the provider id an OIDC user's id names
 // ("oidc:<providerID>:<subject>").
 func oidcProviderIDOf(u *auth.User) (string, bool) {
-	parts := strings.SplitN(u.ID, ":", 3)
-	if u.Provider != "oidc" || len(parts) != 3 || parts[0] != "oidc" || parts[1] == "" || parts[2] == "" {
+	if u.Provider != "oidc" {
 		return "", false
 	}
-	return parts[1], true
+	providerID, subject, ok := userIDProvider(u, "oidc")
+	if !ok || subject == "" {
+		return "", false
+	}
+	return providerID, true
 }
 
 // oidcCallbackPath is the callback path for a provider, which the binder
 // cookie is scoped to.
 func oidcCallbackPath(providerID string) string {
 	return "/api/v1/auth/oidc/" + providerID + "/callback"
+}
+
+// stepUpBinder builds the binder cookie for a provider's callback. Setting
+// and clearing it go through here so the clear always matches the cookie it
+// replaces (same name, path and attributes). SameSite=Lax lets it ride the
+// IdP's top-level redirect back.
+func (s *Server) stepUpBinder(providerID, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     stepUpBinderCookie,
+		Value:    value,
+		Path:     oidcCallbackPath(providerID),
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   !s.Config.Dev,
+		SameSite: http.SameSiteLaxMode,
+	}
 }
 
 // safeReturnPath returns p when it is a same-origin path, and "/" otherwise.
@@ -88,11 +106,8 @@ func safeReturnPath(p string) string {
 // popup was blocked), sending the browser back to returnPath afterwards.
 // Starts count against the caller's step-up allowance (KTD10).
 func (s *Server) handleStepUpOIDCStart(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	user, ok := stepUpCaller(w, r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, api.Response{
-			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "not authenticated"},
-		})
 		return
 	}
 	providerID, isOIDC := oidcProviderIDOf(user)
@@ -101,20 +116,11 @@ func (s *Server) handleStepUpOIDCStart(w http.ResponseWriter, r *http.Request) {
 		provider, isOIDC = s.AuthRegistry.GetOIDC(providerID)
 	}
 	if !isOIDC {
-		writeJSON(w, http.StatusBadRequest, api.Response{
-			Error: &api.APIError{
-				Code:    http.StatusBadRequest,
-				Message: "this account cannot confirm its identity with an identity provider",
-				Reason:  "step_up_method_unavailable",
-				Extra:   map[string]any{"methods": stepUpMethods(user)},
-			},
-		})
+		writeStepUpMethodUnavailable(w, user, "this account cannot confirm its identity with an identity provider")
 		return
 	}
 	if user.SessionID == "" {
-		writeJSON(w, http.StatusUnauthorized, api.Response{
-			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "sign in again to continue"},
-		})
+		writeSignInAgain(w)
 		return
 	}
 
@@ -146,15 +152,7 @@ func (s *Server) handleStepUpOIDCStart(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     stepUpBinderCookie,
-		Value:    binder,
-		Path:     oidcCallbackPath(providerID),
-		MaxAge:   int(auth.OIDCStateTTL.Seconds()),
-		HttpOnly: true,
-		Secure:   !s.Config.Dev,
-		SameSite: http.SameSiteLaxMode, // sent on the IdP's top-level redirect back
-	})
+	http.SetCookie(w, s.stepUpBinder(providerID, binder, int(auth.OIDCStateTTL.Seconds())))
 	writeJSON(w, http.StatusOK, api.Response{Data: map[string]string{"authorizationUrl": authURL}})
 }
 
@@ -193,15 +191,7 @@ func (s *Server) handleOIDCStepUpCallback(w http.ResponseWriter, r *http.Request
 	if c, err := r.Cookie(stepUpBinderCookie); err == nil {
 		binder = c.Value
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     stepUpBinderCookie,
-		Value:    "",
-		Path:     oidcCallbackPath(providerID),
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   !s.Config.Dev,
-		SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, s.stepUpBinder(providerID, "", -1))
 
 	if errMsg := q.Get("error"); errMsg != "" {
 		s.auditStepUpFailure(r, flow.Subject, "OIDC error: "+errMsg)

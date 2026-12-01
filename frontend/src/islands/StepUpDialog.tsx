@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Button } from "@/components/ui/Button.tsx";
 import { ApiError, stepUpApi } from "@/lib/api.ts";
 import {
   type StepUpChallenge,
@@ -34,12 +35,20 @@ const SUPPORTED: ReadonlySet<StepUpMethod> = new Set(["password", "oidc"]);
 const POPUP_NAME = "k8scenter-step-up";
 const POPUP_FEATURES = "popup,width=520,height=680";
 
-type OIDCState =
-  | "idle"
-  | "starting"
-  | "waiting" // popup open, polling
-  | "closed" // popup closed without a window opening
-  | "blocked"; // the browser refused to open the popup
+type OIDCState = "idle" | "starting" | "waiting" | "closed" | "blocked";
+
+const WAITING_TEXT =
+  "Waiting for you to sign in to your identity provider in the window that opened…";
+
+/** What the OIDC method says in each state of the popup flow. */
+const OIDC_STATUS_TEXT: Record<OIDCState, string> = {
+  idle: "Sign in to your identity provider again in a new window.",
+  starting: WAITING_TEXT,
+  waiting: WAITING_TEXT,
+  closed: "The sign-in window was closed before your identity was confirmed.",
+  blocked:
+    "Your browser blocked the sign-in window. You can confirm in this tab instead; you will come back to this page afterwards, and anything unsaved on it will be lost.",
+};
 
 interface Props {
   /** How often the OIDC wait polls the window's status, in ms. */
@@ -88,7 +97,6 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
     answer?.(outcome);
   }, []);
 
-  // Become the page's step-up handler while mounted.
   useEffect(() => {
     const handler: StepUpHandler = (next) =>
       new Promise((resolve) => {
@@ -124,23 +132,32 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
   }, [challenge, finish]);
 
   // While the popup is open, poll for the window and watch for the popup
-  // closing without one.
+  // closing without one. A tick is skipped while the previous read is still
+  // outstanding, so a slow server never has reads piling up.
   useEffect(() => {
     if (oidc !== "waiting") return;
     let stopped = false;
+    let reading = false;
     const check = async () => {
-      const popupClosed = popupRef.current?.closed ?? true;
+      if (reading) return;
+      reading = true;
       try {
-        const status = await stepUpApi.status();
+        const popupClosed = popupRef.current?.closed ?? true;
+        let active = false;
+        try {
+          active = (await stepUpApi.status()).data.active;
+        } catch {
+          // A failed read is retried on the next tick.
+        }
         if (stopped) return;
-        if (status.data.active) {
+        if (active) {
           finish("granted");
           return;
         }
-      } catch {
-        // A failed poll is retried on the next tick.
+        if (popupClosed) setOIDC("closed");
+      } finally {
+        reading = false;
       }
-      if (!stopped && popupClosed) setOIDC("closed");
     };
     const timer = setInterval(check, pollMs);
     return () => {
@@ -207,6 +224,12 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
   if (!challenge) return null;
 
   const minutes = Math.round(challenge.windowSeconds / 60);
+  const cancel = () => finish("cancelled");
+  const errorText = error && (
+    <p role="alert" className="mt-2 text-sm text-error">
+      {error}
+    </p>
+  );
 
   return (
     <div className="glass-scrim fixed inset-0 z-[60] flex items-center justify-center">
@@ -247,89 +270,51 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
               onChange={(e) => setPassword(e.currentTarget.value)}
               className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary"
             />
-            {error && (
-              <p role="alert" className="mt-2 text-sm text-error">
-                {error}
-              </p>
-            )}
+            {errorText}
             <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => finish("cancelled")}
-                className="rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-text-secondary hover:bg-hover"
+              <Button
+                variant="secondary"
+                className="hover:bg-hover"
+                onClick={cancel}
               >
                 Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!password || busy}
-                className="cursor-pointer rounded-md bg-brand px-4 py-2 text-sm font-medium hover:bg-brand/90 disabled:opacity-50"
-                style={{ color: "var(--bg-base)" }}
-              >
+              </Button>
+              <Button type="submit" disabled={!password || busy}>
                 {busy ? "Confirming..." : "Confirm"}
-              </button>
+              </Button>
             </div>
           </form>
         )}
 
         {method === "oidc" && (
           <div className="mt-4">
-            {oidc === "waiting" || oidc === "starting" ? (
-              <p className="text-sm text-text-secondary" aria-live="polite">
-                Waiting for you to sign in to your identity provider in the
-                window that opened…
-              </p>
-            ) : oidc === "closed" ? (
-              <p className="text-sm text-text-secondary" aria-live="polite">
-                The sign-in window was closed before your identity was
-                confirmed.
-              </p>
-            ) : oidc === "blocked" ? (
-              <p className="text-sm text-text-secondary" aria-live="polite">
-                Your browser blocked the sign-in window. You can confirm in this
-                tab instead; you will come back to this page afterwards, and
-                anything unsaved on it will be lost.
-              </p>
-            ) : (
-              <p className="text-sm text-text-secondary">
-                Sign in to your identity provider again in a new window.
-              </p>
-            )}
-            {error && (
-              <p role="alert" className="mt-2 text-sm text-error">
-                {error}
-              </p>
-            )}
+            <p
+              className="text-sm text-text-secondary"
+              aria-live={oidc === "idle" ? undefined : "polite"}
+            >
+              {OIDC_STATUS_TEXT[oidc]}
+            </p>
+            {errorText}
             <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => finish("cancelled")}
-                className="rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-text-secondary hover:bg-hover"
+              <Button
+                variant="secondary"
+                className="hover:bg-hover"
+                onClick={cancel}
               >
                 Cancel
-              </button>
+              </Button>
               {oidc === "blocked" ? (
-                <button
-                  type="button"
-                  data-autofocus
-                  disabled={busy}
-                  onClick={continueInTab}
-                  className="cursor-pointer rounded-md bg-brand px-4 py-2 text-sm font-medium hover:bg-brand/90 disabled:opacity-50"
-                  style={{ color: "var(--bg-base)" }}
-                >
+                <Button data-autofocus disabled={busy} onClick={continueInTab}>
                   Continue in this tab
-                </button>
+                </Button>
               ) : (
-                <button
-                  type="button"
+                <Button
                   data-autofocus
                   disabled={oidc === "starting"}
                   onClick={openSignIn}
-                  className="cursor-pointer rounded-md bg-brand px-4 py-2 text-sm font-medium hover:bg-brand/90 disabled:opacity-50"
-                  style={{ color: "var(--bg-base)" }}
                 >
                   {oidc === "idle" ? "Sign in" : "Open sign-in again"}
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -342,14 +327,14 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
               administrator for help.
             </p>
             <div className="mt-6 flex justify-end">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                className="hover:bg-hover"
                 data-autofocus
-                onClick={() => finish("cancelled")}
-                className="rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-text-secondary hover:bg-hover"
+                onClick={cancel}
               >
                 Close
-              </button>
+              </Button>
             </div>
           </>
         )}
