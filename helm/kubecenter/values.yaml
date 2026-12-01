@@ -176,6 +176,22 @@ auth:
   #   groupNameAttr: "cn"
   #   usernameMapAttr: "sAMAccountName"
   #   groupsPrefix: "ldap:"
+  # Passkey (WebAuthn) sign-in for local users. Off while rpID is empty.
+  # Browsers allow passkeys only on a hostname served over HTTPS, so set
+  # rpID to the hostname k8sCenter is served on (not an IP address).
+  #
+  # WARNING: every passkey is bound to rpID. Changing or removing it stops
+  # every registered passkey from working, and passkey-only accounts can then
+  # sign in only after an admin issues a new enrollment link.
+  passkeys:
+    # Hostname k8sCenter is served on, e.g. "k8scenter.example.com".
+    rpID: ""
+    # Browser origins sign-in may come from: https:// (http:// only for
+    # localhost), on rpID or a subdomain of it, with no path or trailing
+    # slash. Empty → "https://<rpID>".
+    origins: []
+    # Name authenticators show for this site. Empty → "k8sCenter".
+    displayName: ""
 
 # -- Database (PostgreSQL)
 postgresql:

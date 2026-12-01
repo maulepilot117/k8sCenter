@@ -37,6 +37,16 @@ data:
   KUBECENTER_ALERTING_SMTP_FROM: {{ .Values.alerting.smtp.from | quote }}
   {{- end }}
   {{- end }}
+  {{- with (.Values.auth.passkeys | default dict) }}
+  {{- if .rpID }}
+  # Passkeys are bound to this hostname: changing it invalidates every passkey.
+  KUBECENTER_AUTH_PASSKEYS_RPID: {{ .rpID | quote }}
+  KUBECENTER_AUTH_PASSKEYS_ORIGINS: {{ join "," (.origins | default (list (printf "https://%s" .rpID))) | quote }}
+  {{- if .displayName }}
+  KUBECENTER_AUTH_PASSKEYS_DISPLAYNAME: {{ .displayName | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
   {{- if .Values.cors.allowedOrigins }}
   KUBECENTER_CORS_ALLOWEDORIGINS: {{ join "," .Values.cors.allowedOrigins | quote }}
   {{- end }}

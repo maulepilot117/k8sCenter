@@ -96,7 +96,16 @@
           }
         },
         "oidc": { "type": "array" },
-        "ldap": { "type": "array" }
+        "ldap": { "type": "array" },
+        "passkeys": {
+          "type": "object",
+          "description": "Passkey sign-in for local users. Changing rpID invalidates every registered passkey.",
+          "properties": {
+            "rpID": { "type": "string" },
+            "origins": { "type": "array", "items": { "type": "string" } },
+            "displayName": { "type": "string" }
+          }
+        }
       }
     },
     "alerting": {
