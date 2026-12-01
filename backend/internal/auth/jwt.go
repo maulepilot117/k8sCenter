@@ -61,6 +61,9 @@ type TokenClaims struct {
 	KubernetesUsername string   `json:"kubernetesUsername"`
 	KubernetesGroups   []string `json:"kubernetesGroups"`
 	Roles              []string `json:"roles"`
+	// SessionID is the sign-in session id (see [User.SessionID]). Omitted
+	// when empty so tokens without a session keep their old shape.
+	SessionID string `json:"sid,omitempty"`
 }
 
 // TokenManager handles JWT creation and validation.
@@ -107,6 +110,7 @@ func (tm *TokenManager) IssueAccessToken(user *User) (string, error) {
 		KubernetesUsername: user.KubernetesUsername,
 		KubernetesGroups:   user.KubernetesGroups,
 		Roles:              user.Roles,
+		SessionID:          user.SessionID,
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -145,7 +149,18 @@ func UserFromClaims(claims *TokenClaims) *User {
 		KubernetesUsername: claims.KubernetesUsername,
 		KubernetesGroups:   claims.KubernetesGroups,
 		Roles:              claims.Roles,
+		SessionID:          claims.SessionID,
 	}
+}
+
+// NewSessionID returns a random id for a new sign-in session (16 bytes,
+// hex-encoded). See [User.SessionID].
+func NewSessionID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generating session id: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // GenerateRefreshToken creates a cryptographically random refresh token.

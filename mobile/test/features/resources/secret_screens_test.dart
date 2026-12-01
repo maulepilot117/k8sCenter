@@ -381,6 +381,48 @@ void main() {
       },
     );
 
+    // AE8: revealing needs a recent identity confirmation, which mobile
+    // cannot perform yet; the user is sent to the web instead of being told
+    // the reveal failed.
+    testWidgets(
+      'a step_up_required refusal says to do this on the web, not "Reveal failed"',
+      (tester) async {
+        await withPlatform(TargetPlatform.android, () async {
+          final calls = mockWindowManager();
+          final (:container, :mock) = makeContainer();
+          addTearDown(container.dispose);
+
+          mockSecret(mock);
+          mock.onJson(
+            'GET',
+            '/api/v1/resources/secrets/$namespace/$name/reveal/username',
+            status: 428,
+            body: {
+              'error': {
+                'code': 428,
+                'message': 'confirm your identity to continue',
+                'reason': 'step_up_required',
+                'extra': {
+                  'methods': ['password'],
+                  'windowSeconds': 600,
+                },
+              },
+            },
+          );
+
+          await tester.pumpWidget(harness(container));
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.byKey(const ValueKey('secret-toggle-username')));
+          await tester.pumpAndSettle();
+
+          expect(find.textContaining('Do this on the web.'), findsOneWidget);
+          expect(find.textContaining('Reveal failed'), findsNothing);
+          expect(calls.where((c) => c.method == 'addFlags'), isEmpty);
+        });
+      },
+    );
+
     testWidgets(
       'rapid reveal/conceal/reveal toggles leave consistent state',
       (tester) async {

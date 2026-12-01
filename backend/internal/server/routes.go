@@ -69,7 +69,11 @@ func (s *Server) registerRoutes() {
 
 			// OIDC routes — redirect-based flow, rate limited
 			ar.With(middleware.RateLimit(s.RateLimiter)).Get("/oidc/{providerID}/login", s.handleOIDCLogin)
-			ar.With(middleware.RateLimit(s.RateLimiter)).Get("/oidc/{providerID}/callback", s.handleOIDCCallback)
+			// The callback serves sign-in and step-up flows. Only sign-in
+			// (and any unknown state) is behind the login limiter; a
+			// step-up flow was already counted per user when it started.
+			ar.Get("/oidc/{providerID}/callback", s.routeOIDCCallback(
+				middleware.RateLimit(s.RateLimiter)(http.HandlerFunc(s.handleOIDCCallback))))
 			// Mobile body-mode exchange — mobile clients generate PKCE +
 			// nonce + state client-side and POST the authorization code
 			// here. Response is JSON-only (no Set-Cookie). Shares the
@@ -110,6 +114,14 @@ func (s *Server) registerRoutes() {
 			ar.Use(middleware.ClusterContext)
 
 			ar.Get("/auth/me", s.handleAuthMe)
+			// Step-up window: status, early end, and opening one by
+			// re-entering a password (local, LDAP) or signing in at the
+			// IdP again (OIDC; finished by the OIDC callback above).
+			// The passkey method follows in PR2.
+			ar.Get("/auth/stepup", s.handleStepUpStatus)
+			ar.Delete("/auth/stepup", s.handleStepUpEnd)
+			ar.Post("/auth/stepup/password", s.handleStepUpPassword)
+			ar.Post("/auth/stepup/oidc/start", s.handleStepUpOIDCStart)
 			ar.Get("/cluster/info", s.handleClusterInfo)
 
 			// Per-cluster, per-identity capability disclosure (U8). Deliberately
@@ -266,9 +278,10 @@ func (s *Server) registerRoutes() {
 			ar.Route("/users", func(ur chi.Router) {
 				ur.Use(middleware.RequireAdmin)
 				ur.Get("/", s.handleListUsers)
-				ur.With(middleware.RateLimit(s.RateLimiter)).Post("/", s.handleCreateUser)
-				ur.Delete("/{id}", s.handleDeleteUser)
-				ur.Put("/{id}/password", s.handleUpdateUserPassword)
+				// Account changes need a step-up window (R23).
+				ur.With(s.requireStepUp, middleware.RateLimit(s.RateLimiter)).Post("/", s.handleCreateUser)
+				ur.With(s.requireStepUp).Delete("/{id}", s.handleDeleteUser)
+				ur.With(s.requireStepUp).Put("/{id}/password", s.handleUpdateUserPassword)
 			})
 
 			// Audit log route — admin only
@@ -278,7 +291,7 @@ func (s *Server) registerRoutes() {
 			ar.Route("/settings", func(sr chi.Router) {
 				sr.Use(middleware.RequireAdmin)
 				sr.Get("/", s.handleGetAppSettings)
-				sr.Put("/", s.handleUpdateAppSettings)
+				sr.With(s.requireStepUp).Put("/", s.handleUpdateAppSettings)
 			})
 
 			// Auth settings routes — admin only (prevents SSRF via test endpoints)
@@ -301,9 +314,10 @@ func (s *Server) registerClusterRoutes(ar chi.Router) {
 	ar.Route("/clusters", func(cr chi.Router) {
 		cr.Use(middleware.RequireAdmin)
 		cr.Get("/", s.handleListClusters)
-		cr.Post("/", s.handleCreateCluster)
+		// Registering or removing a cluster needs a step-up window (R23).
+		cr.With(s.requireStepUp).Post("/", s.handleCreateCluster)
 		cr.Get("/{clusterID}", s.handleGetCluster)
-		cr.Delete("/{clusterID}", s.handleDeleteCluster)
+		cr.With(s.requireStepUp).Delete("/{clusterID}", s.handleDeleteCluster)
 		cr.Post("/{clusterID}/test", s.handleTestCluster)
 		cr.Get("/{clusterID}/metrics", s.handleGetClusterMetrics)
 		cr.Put("/{clusterID}/metrics", s.handlePutClusterMetrics)
@@ -1044,7 +1058,8 @@ func (s *Server) registerResourceEndpoints(ar chi.Router, h *resources.Handler) 
 	ar.Get("/resources/secrets", h.HandleListSecrets)
 	ar.Get("/resources/secrets/{namespace}", h.HandleListSecrets)
 	ar.Get("/resources/secrets/{namespace}/{name}", h.HandleGetSecret)
-	ar.Get("/resources/secrets/{namespace}/{name}/reveal/{key}", h.HandleRevealSecret)
+	// Revealing a Secret value needs a step-up window (R23).
+	ar.With(s.requireStepUp).Get("/resources/secrets/{namespace}/{name}/reveal/{key}", h.HandleRevealSecret)
 
 	// CiliumNetworkPolicies (via dynamic client)
 	ar.Get("/resources/ciliumnetworkpolicies", h.HandleListCiliumPolicies)

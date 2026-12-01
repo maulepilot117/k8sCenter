@@ -3,9 +3,12 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -112,48 +115,117 @@ func NewOIDCProvider(ctx context.Context, config OIDCProviderConfig, stateStore 
 	}, nil
 }
 
-// LoginRedirect generates OIDC authorization URL with state, nonce, and PKCE.
-// The caller should redirect the user's browser to the returned URL.
-func (p *OIDCProvider) LoginRedirect() (redirectURL string, err error) {
-	// Generate state parameter (CSRF protection)
-	stateBytes := make([]byte, 16)
-	if _, err := rand.Read(stateBytes); err != nil {
+// Step-up callback failures (passkey plan KTD9). The server maps each to an
+// audit detail; none of them opens a window.
+var (
+	// ErrOIDCFlowKind: a flow reached the callback branch for another kind
+	// (a sign-in state on the step-up branch, or the reverse).
+	ErrOIDCFlowKind = errors.New("oidc flow is not of the expected kind")
+	// ErrStepUpBinderMismatch: the browser finishing the flow is not the one
+	// that started it.
+	ErrStepUpBinderMismatch = errors.New("step-up binder does not match")
+	// ErrStepUpSubjectMismatch: the IdP signed in a different account.
+	ErrStepUpSubjectMismatch = errors.New("step-up signed in a different account")
+	// ErrStepUpAuthTimeMissing: the ID token carries no auth_time, so a fresh
+	// sign-in cannot be proven.
+	ErrStepUpAuthTimeMissing = errors.New("step-up id token has no auth_time")
+	// ErrStepUpAuthTimeStale: the IdP reused a sign-in from before the flow
+	// started instead of asking again.
+	ErrStepUpAuthTimeStale = errors.New("step-up sign-in predates the request")
+)
+
+// randomHex returns n random bytes, hex-encoded.
+func randomHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// hashStepUpBinder is the form a step-up binder is stored in.
+func hashStepUpBinder(binder string) string {
+	sum := sha256.Sum256([]byte(binder))
+	return hex.EncodeToString(sum[:])
+}
+
+// oidcUserID is the [User.ID] of an OIDC user.
+func oidcUserID(providerID, subject string) string {
+	return fmt.Sprintf("oidc:%s:%s", providerID, subject)
+}
+
+// newFlow stores a flow with fresh state, nonce and PKCE verifier and
+// returns its authorization URL. fill sets kind-specific fields before the
+// flow is stored; opts add authorization parameters.
+func (p *OIDCProvider) newFlow(fill func(*OIDCFlowState), opts ...oauth2.AuthCodeOption) (string, error) {
+	// State parameter (CSRF protection)
+	state, err := randomHex(16)
+	if err != nil {
 		return "", fmt.Errorf("generating state: %w", err)
 	}
-	state := hex.EncodeToString(stateBytes)
-
-	// Generate nonce (ID token anti-replay)
-	nonceBytes := make([]byte, 16)
-	if _, err := rand.Read(nonceBytes); err != nil {
+	// Nonce (ID token anti-replay)
+	nonce, err := randomHex(16)
+	if err != nil {
 		return "", fmt.Errorf("generating nonce: %w", err)
 	}
-	nonce := hex.EncodeToString(nonceBytes)
-
-	// Generate PKCE verifier
 	verifier := oauth2.GenerateVerifier()
 
-	// Store flow state server-side
-	p.stateStore.Store(OIDCFlowState{
+	flow := OIDCFlowState{
 		State:        state,
 		Nonce:        nonce,
 		PKCEVerifier: verifier,
 		ProviderID:   p.Config.ID,
 		CreatedAt:    time.Now(),
-	})
+	}
+	if fill != nil {
+		fill(&flow)
+	}
+	p.stateStore.Store(flow)
 
-	// Build authorization URL with PKCE + nonce
-	url := p.oauth2Config.AuthCodeURL(
-		state,
-		oauth2.S256ChallengeOption(verifier),
-		oidc.Nonce(nonce),
-	)
-
-	return url, nil
+	opts = append([]oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oidc.Nonce(nonce)}, opts...)
+	return p.oauth2Config.AuthCodeURL(state, opts...), nil
 }
 
-// HandleCallback exchanges the authorization code for tokens, verifies the ID token,
-// and maps claims to a k8sCenter User.
-func (p *OIDCProvider) HandleCallback(ctx context.Context, code string, flowState *OIDCFlowState) (*User, error) {
+// LoginRedirect generates OIDC authorization URL with state, nonce, and PKCE.
+// The caller should redirect the user's browser to the returned URL.
+func (p *OIDCProvider) LoginRedirect() (redirectURL string, err error) {
+	return p.newFlow(nil)
+}
+
+// StepUpRedirect starts a step-up flow (KTD9) for sign-in session sessionID
+// of user subject, who must belong to this provider. The authorization URL
+// asks the IdP for a fresh sign-in (prompt=login, max_age=0); the callback
+// still checks auth_time, since both are only requests. binder must be set
+// as a cookie on the starting browser and presented at the callback; only
+// its hash is stored. An empty returnPath marks a popup flow.
+func (p *OIDCProvider) StepUpRedirect(sessionID, subject, returnPath string) (redirectURL, binder string, err error) {
+	if sessionID == "" {
+		return "", "", errors.New("step-up needs a session id")
+	}
+	prefix := oidcUserID(p.Config.ID, "")
+	if !strings.HasPrefix(subject, prefix) || len(subject) == len(prefix) {
+		return "", "", errors.New("step-up subject does not belong to this provider")
+	}
+	binder, err = randomHex(32)
+	if err != nil {
+		return "", "", fmt.Errorf("generating binder: %w", err)
+	}
+	redirectURL, err = p.newFlow(func(f *OIDCFlowState) {
+		f.Kind = OIDCFlowStepUp
+		f.SessionID = sessionID
+		f.Subject = subject
+		f.ReturnPath = returnPath
+		f.BinderHash = hashStepUpBinder(binder)
+	}, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
+	if err != nil {
+		return "", "", err
+	}
+	return redirectURL, binder, nil
+}
+
+// exchangeAndVerify trades the code for tokens and returns the verified ID
+// token, whose nonce must match the flow's.
+func (p *OIDCProvider) exchangeAndVerify(ctx context.Context, code string, flowState *OIDCFlowState) (*oidc.IDToken, error) {
 	// Inject the custom HTTP client (with TLS config) into the context for token exchange.
 	// Without this, Exchange falls back to http.DefaultClient, ignoring CACertPath/TLSInsecure.
 	exchangeCtx := oidc.ClientContext(ctx, p.httpClient)
@@ -179,6 +251,67 @@ func (p *OIDCProvider) HandleCallback(ctx context.Context, code string, flowStat
 	// Validate nonce (go-oidc does NOT validate this automatically)
 	if idToken.Nonce != flowState.Nonce {
 		return nil, fmt.Errorf("%s", ErrOIDCNonceMismatch)
+	}
+	return idToken, nil
+}
+
+// HandleStepUpCallback finishes a step-up flow (KTD9). It succeeds only when
+// the browser presents the flow's binder, the IdP signed in the flow's own
+// subject, and the ID token's auth_time shows a sign-in at or after the flow
+// started. It returns the re-verified user and never mints a session.
+func (p *OIDCProvider) HandleStepUpCallback(ctx context.Context, code string, flowState *OIDCFlowState, binder string) (*User, error) {
+	if flowState.Kind != OIDCFlowStepUp {
+		return nil, ErrOIDCFlowKind
+	}
+	if flowState.ProviderID != p.Config.ID {
+		return nil, errors.New("step-up flow belongs to another provider")
+	}
+	if binder == "" || flowState.BinderHash == "" ||
+		subtle.ConstantTimeCompare([]byte(hashStepUpBinder(binder)), []byte(flowState.BinderHash)) != 1 {
+		return nil, ErrStepUpBinderMismatch
+	}
+
+	idToken, err := p.exchangeAndVerify(ctx, code, flowState)
+	if err != nil {
+		return nil, err
+	}
+	if oidcUserID(p.Config.ID, idToken.Subject) != flowState.Subject {
+		return nil, ErrStepUpSubjectMismatch
+	}
+
+	var claims struct {
+		oidcClaims
+		AuthTime *float64 `json:"auth_time"`
+	}
+	if err := idToken.Claims(&claims); err != nil {
+		return nil, fmt.Errorf("extracting claims: %w", err)
+	}
+	if claims.AuthTime == nil {
+		return nil, ErrStepUpAuthTimeMissing
+	}
+	// auth_time has whole-second precision, so compare against the start
+	// truncated to the second.
+	if time.Unix(int64(*claims.AuthTime), 0).Before(flowState.CreatedAt.Truncate(time.Second)) {
+		return nil, ErrStepUpAuthTimeStale
+	}
+
+	user := p.mapClaimsToUser(&claims.oidcClaims, p.extractGroups(idToken), idToken.Subject)
+	if user == nil {
+		return nil, fmt.Errorf("failed to map OIDC claims to user")
+	}
+	return user, nil
+}
+
+// HandleCallback exchanges the authorization code for tokens, verifies the ID token,
+// and maps claims to a k8sCenter User.
+func (p *OIDCProvider) HandleCallback(ctx context.Context, code string, flowState *OIDCFlowState) (*User, error) {
+	// A step-up state must never sign anyone in.
+	if flowState.Kind != OIDCFlowLogin {
+		return nil, ErrOIDCFlowKind
+	}
+	idToken, err := p.exchangeAndVerify(ctx, code, flowState)
+	if err != nil {
+		return nil, err
 	}
 
 	// Extract claims
@@ -291,7 +424,7 @@ func (p *OIDCProvider) mapClaimsToUser(claims *oidcClaims, groups []string, subj
 	}
 
 	return &User{
-		ID:                 fmt.Sprintf("oidc:%s:%s", p.Config.ID, subject),
+		ID:                 oidcUserID(p.Config.ID, subject),
 		Username:           displayName,
 		Provider:           "oidc",
 		KubernetesUsername: k8sUsername,

@@ -12,6 +12,37 @@ correlate findings back to the audit reports under `docs/security/`.
 
 ---
 
+## Step-up re-verification (2026-11)
+
+Sensitive actions now need a recent confirmation of the user's identity:
+a step-up window of 10 minutes per sign-in session. Local and LDAP users
+re-enter their password; OIDC users sign in at their identity provider
+again (`prompt=login`, `max_age=0`). The web UI asks in place and retries
+the action; the mobile app tells the user to do it on the web. Database
+migration `000033` adds the `step_up_grants` table.
+
+### Breaking changes
+
+- **Guarded routes return `428 step_up_required` without an open window.**
+  The guarded routes are `POST /api/v1/users`, `DELETE /api/v1/users/{id}`,
+  `PUT /api/v1/users/{id}/password`, `PUT /api/v1/settings`,
+  `POST /api/v1/clusters`, `DELETE /api/v1/clusters/{clusterID}`, Secret
+  reveal (`GET /api/v1/resources/secrets/{namespace}/{name}/reveal/{key}`),
+  and pod exec (`/ws/exec/...`, refused with an error frame carrying
+  `"reason": "step_up_required"`). The HTTP body is the usual error shape
+  with `error.reason` set to `step_up_required` and `error.extra` naming
+  the `methods` the account can confirm with and the `windowSeconds`.
+- **Scripts that call guarded routes must open a window first.** For a
+  local or LDAP account, `POST /api/v1/auth/stepup/password` with
+  `{"password": "..."}` (and the usual `X-Requested-With: XMLHttpRequest`
+  header) after signing in; `GET /api/v1/auth/stepup` reports the window.
+  An OIDC-only account has no non-interactive way to open a window.
+- **Sessions from before the upgrade must sign in again** before a guarded
+  action: their tokens carry no session id, so they can never hold a
+  window. Ordinary reads are unaffected.
+
+---
+
 ## Phase 7 — Supply chain & LDAP TLS (2026-05 audit)
 
 Phase 7 closes three audit findings across supply-chain integrity and LDAP

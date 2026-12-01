@@ -13,6 +13,13 @@ type User struct {
 	KubernetesUsername string   `json:"kubernetesUsername"`
 	KubernetesGroups   []string `json:"kubernetesGroups"`
 	Roles              []string `json:"roles"`
+	// SessionID identifies the sign-in session (the refresh-token family)
+	// this identity was authenticated under. It is stable across token
+	// rotation, carried in the access token's "sid" claim, and keys
+	// per-session state such as step-up grants. Empty for identities that
+	// did not come from a token (store lookups, tests) and for tokens
+	// minted before the claim existed. Never serialised.
+	SessionID string `json:"-"`
 }
 
 // IsAdmin returns true if the user has the "admin" role.

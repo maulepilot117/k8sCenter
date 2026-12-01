@@ -276,6 +276,26 @@ func main() {
 	localAuth := auth.NewLocalProvider(userStore, logger)
 	sessions := auth.NewSessionStore()
 	sessions.StartCleanup(ctx, auth.RefreshTokenLifetime/2)
+
+	// Step-up grants (passkey plan KTD5, KTD22) live in PostgreSQL, which
+	// is required by this point. Expired grants are purged every minute.
+	stepUpGrants := appstore.NewStepUpStore(dbPool)
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				recoverutil.Tick(ctx, logger, "step-up grant purge", func(ctx context.Context) {
+					if _, err := stepUpGrants.PurgeExpired(ctx); err != nil {
+						logger.Warn("purging expired step-up grants", "error", err)
+					}
+				})
+			}
+		}
+	}()
 	rbacChecker := auth.NewRBACChecker(k8sClient, logger)
 	oidcStateStore := auth.NewOIDCStateStore()
 	oidcStateStore.StartCleanup(ctx, time.Minute)
@@ -1189,6 +1209,7 @@ func main() {
 		AuthRegistry:           authRegistry,
 		OIDCStateStore:         oidcStateStore,
 		Sessions:               sessions,
+		StepUpGrants:           stepUpGrants,
 		RBACChecker:            rbacChecker,
 		AuditLogger:            auditLogger,
 		ClusterStore:           clusterStore,

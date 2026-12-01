@@ -11,6 +11,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kubecenter/api/api_error.dart';
 import 'package:kubecenter/api/auth_token_holder.dart';
 import 'package:kubecenter/api/dio_client.dart';
 import 'package:kubecenter/auth/secure_storage.dart';
@@ -117,6 +118,57 @@ void main() {
     expect(res.statusCode, 200);
     expect(protectedHits, 2);
     expect(container.read(authTokenHolderProvider).accessToken, 'fresh-access');
+  });
+
+  test(
+      'AuthInterceptor: a 428 step_up_required passes through untouched '
+      '(no refresh, no retry, tokens kept)', () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+
+    container.read(authTokenHolderProvider).set('live-access');
+    await container
+        .read(secureTokenStoreProvider)
+        .writeRefreshToken('live-refresh');
+
+    var guardedHits = 0;
+    var refreshHits = 0;
+    mock.on('GET', '/api/v1/guarded', (_) {
+      guardedHits++;
+      return _json(
+        {
+          'error': {
+            'code': 428,
+            'message': 'confirm your identity to continue',
+            'reason': 'step_up_required',
+          },
+        },
+        status: 428,
+      );
+    });
+    mock.on('POST', '/api/v1/auth/refresh', (_) {
+      refreshHits++;
+      return _json({'data': <String, dynamic>{}});
+    });
+
+    Object? caught;
+    try {
+      await container.read(dioProvider).get<dynamic>('/api/v1/guarded');
+    } on DioException catch (e) {
+      caught = e.error;
+    }
+
+    expect(caught, isA<ApiError>());
+    final err = caught! as ApiError;
+    expect(err.statusCode, 428);
+    expect(err.reason, stepUpRequiredReason);
+    expect(guardedHits, 1);
+    expect(refreshHits, 0);
+    expect(container.read(authTokenHolderProvider).accessToken, 'live-access');
+    expect(
+      await container.read(secureTokenStoreProvider).readRefreshToken(),
+      'live-refresh',
+    );
   });
 
   test('AuthInterceptor: refresh failure clears tokens and propagates 401',

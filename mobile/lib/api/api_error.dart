@@ -10,6 +10,11 @@
 
 import 'package:dio/dio.dart';
 
+/// `ApiError.reason` of a guarded action refused with 428 until the sign-in
+/// session confirms its identity again (step-up, passkey plan KTD7). Mobile
+/// cannot confirm yet (KTD18), so screens point the user to the web.
+const String stepUpRequiredReason = 'step_up_required';
+
 class ApiError implements Exception {
   ApiError({
     required this.statusCode,

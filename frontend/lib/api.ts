@@ -19,6 +19,12 @@ import type {
   NotifRule,
   NotifRuleInput,
 } from "@/lib/notif-center-types.ts";
+import {
+  requestStepUp,
+  STEP_UP_CANCELLED,
+  type StepUpMethod,
+  stepUpChallengeFromBody,
+} from "@/lib/step-up.ts";
 
 /** In-memory access token. Never stored in localStorage. */
 let accessToken: string | null = null;
@@ -310,22 +316,47 @@ async function send(
     joined = await refreshPromise;
   }
 
-  let res = await doFetch();
-
   // On 401, attempt a single token refresh and retry.
   // Check even when accessToken is null — after a full page reload the
   // in-memory token is gone but the httpOnly refresh cookie may still exist.
-  if (res.status === 401) {
+  const fetchWithRefresh = async (): Promise<Response> => {
+    const first = await doFetch();
+    if (first.status !== 401) return first;
     const refreshed = joined === false ? false : await refreshSession();
-    if (refreshed) {
-      res = await doFetch();
-    } else {
-      // Refresh failed — clear token and redirect to login
-      accessToken = null;
-      if (typeof globalThis.document !== "undefined") {
-        globalThis.location.href = "/login";
+    if (refreshed) return await doFetch();
+    // Refresh failed — clear token and redirect to login
+    accessToken = null;
+    if (typeof globalThis.document !== "undefined") {
+      globalThis.location.href = "/login";
+    }
+    throw new ApiError(401, 401, "Session expired");
+  };
+
+  let res = await fetchWithRefresh();
+
+  // On 428 step_up_required, ask the user to confirm their identity (joining
+  // a confirmation already open) and retry once. The retry goes through the
+  // 401 path again: the access token can expire while the dialog is open.
+  // With no dialog mounted the 428 falls through as an ordinary ApiError.
+  if (res.status === 428) {
+    const challenge = stepUpChallengeFromBody(
+      await res
+        .clone()
+        .json()
+        .catch(() => undefined),
+    );
+    if (challenge) {
+      const outcome = await requestStepUp(challenge);
+      if (outcome === "cancelled") {
+        const message = "Identity confirmation was cancelled";
+        throw new ApiError(428, 428, message, {
+          error: { code: 428, message, reason: STEP_UP_CANCELLED },
+        });
       }
-      throw new ApiError(401, 401, "Session expired");
+      if (outcome === "granted") {
+        joined = undefined;
+        res = await fetchWithRefresh();
+      }
     }
   }
 
@@ -484,4 +515,35 @@ export const limitsApi = {
   list: () => apiGet<NamespaceSummary[]>("/v1/limits/namespaces"),
   get: (namespace: string) =>
     apiGet<NamespaceLimits>(`/v1/limits/namespaces/${namespace}`),
+};
+
+/** GET /v1/auth/stepup: the caller's step-up window. */
+export interface StepUpStatus {
+  active: boolean;
+  /** How the open window was opened; absent when inactive. */
+  method?: StepUpMethod;
+  expiresAt?: string;
+  remainingSeconds: number;
+  /** Methods the caller can confirm with, strongest first. */
+  methods: StepUpMethod[];
+  windowSeconds: number;
+}
+
+// Step-up re-verification API (passkey plan U3-U5). None of these can
+// return the 428 they exist to clear.
+export const stepUpApi = {
+  status: () => apiGet<StepUpStatus>("/v1/auth/stepup"),
+  end: () => apiDelete("/v1/auth/stepup"),
+  /** Opens a window by re-entering the password (local, LDAP). */
+  password: (password: string) =>
+    apiPost<StepUpStatus>("/v1/auth/stepup/password", { password }),
+  /**
+   * Starts an OIDC re-sign-in. A popup flow passes nothing; the full-redirect
+   * fallback passes the path to come back to.
+   */
+  startOIDC: (returnPath?: string) =>
+    apiPost<{ authorizationUrl: string }>(
+      "/v1/auth/stepup/oidc/start",
+      returnPath === undefined ? {} : { redirect: true, returnPath },
+    ),
 };

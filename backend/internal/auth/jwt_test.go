@@ -149,3 +149,44 @@ func TestRefreshLifetimeFor(t *testing.T) {
 		})
 	}
 }
+
+// The sid claim round-trips onto the User; a token minted without one (as
+// before the claim existed) still validates and yields an empty id.
+func TestAccessToken_SessionIDClaim(t *testing.T) {
+	tm := NewTokenManager([]byte("test-secret-key-32-bytes-long!!"))
+
+	withSID, err := tm.IssueAccessToken(&User{ID: "u1", Username: "a", SessionID: "sid-1"})
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+	claims, err := tm.ValidateAccessToken(withSID)
+	if err != nil {
+		t.Fatalf("ValidateAccessToken: %v", err)
+	}
+	if got := UserFromClaims(claims).SessionID; got != "sid-1" {
+		t.Errorf("SessionID = %q, want sid-1", got)
+	}
+
+	noSID, err := tm.IssueAccessToken(&User{ID: "u1", Username: "a"})
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+	claims, err = tm.ValidateAccessToken(noSID)
+	if err != nil {
+		t.Fatalf("token without sid must still validate: %v", err)
+	}
+	if got := UserFromClaims(claims).SessionID; got != "" {
+		t.Errorf("SessionID = %q, want empty", got)
+	}
+}
+
+func TestNewSessionID_Unique(t *testing.T) {
+	a, err := NewSessionID()
+	if err != nil {
+		t.Fatalf("NewSessionID: %v", err)
+	}
+	b, _ := NewSessionID()
+	if len(a) != 32 || a == b {
+		t.Errorf("NewSessionID returned %q and %q; want two distinct 32-char ids", a, b)
+	}
+}

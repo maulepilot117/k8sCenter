@@ -2,7 +2,11 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/base.ts";
-import { getAuthHeaders, seedClusterTarget } from "../helpers.ts";
+import {
+  ensureStepUp,
+  getAuthHeaders,
+  seedClusterTarget,
+} from "../helpers.ts";
 
 /**
  * Release C's two-cluster evidence (U12): AE2 (a preview and apply stay pinned
@@ -758,6 +762,11 @@ test.describe.serial("Remote cluster capabilities", () => {
     // Warm the remote discovery cache under the original id.
     expect((await validateOn(REMOTE!)).status()).toBe(200);
 
+    // Deleting and registering clusters are guarded actions.
+    await ensureStepUp({
+      request: page.request,
+      headers: await getAuthHeaders(page),
+    });
     const del = await page.request.delete(`/api/v1/clusters/${REMOTE}`, {
       headers: await getAuthHeaders(page),
     });
@@ -789,6 +798,10 @@ test.describe.serial("Remote cluster capabilities", () => {
       const stale = await validateOn(REMOTE!);
       expect(stale.ok()).toBe(false);
     } finally {
+      await ensureStepUp({
+        request: page.request,
+        headers: await getAuthHeaders(page),
+      });
       const cleanup = await page.request.delete(`/api/v1/clusters/${newId}`, {
         headers: await getAuthHeaders(page),
       });

@@ -46,16 +46,20 @@ import (
 
 // Server holds all dependencies needed by HTTP handlers.
 type Server struct {
-	Router                 *chi.Mux
-	Config                 *config.Config
-	K8sClient              *k8s.ClientFactory
-	Informers              *k8s.InformerManager
-	Logger                 *slog.Logger
-	TokenManager           *auth.TokenManager
-	LocalAuth              *auth.LocalProvider
-	AuthRegistry           *auth.ProviderRegistry
-	OIDCStateStore         *auth.OIDCStateStore
-	Sessions               *auth.SessionStore
+	Router         *chi.Mux
+	Config         *config.Config
+	K8sClient      *k8s.ClientFactory
+	Informers      *k8s.InformerManager
+	Logger         *slog.Logger
+	TokenManager   *auth.TokenManager
+	LocalAuth      *auth.LocalProvider
+	AuthRegistry   *auth.ProviderRegistry
+	OIDCStateStore *auth.OIDCStateStore
+	Sessions       *auth.SessionStore
+	// StepUpGrants holds open step-up windows, keyed by sign-in session.
+	// Never nil after New: a Server built without one (tests) gets an
+	// in-memory store.
+	StepUpGrants           auth.StepUpStore
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger
 	ClusterStore           *store.ClusterStore
@@ -177,47 +181,50 @@ type Deps struct {
 	AuthRegistry             *auth.ProviderRegistry
 	OIDCStateStore           *auth.OIDCStateStore
 	Sessions                 *auth.SessionStore
-	RBACChecker              *auth.RBACChecker
-	AuditLogger              audit.Logger
-	ClusterStore             *store.ClusterStore
-	ClusterRouter            *k8s.ClusterRouter
-	ClusterProber            *k8s.ClusterProber
-	SettingsService          *store.SettingsService
-	RateLimiter              *middleware.RateLimiter
-	YAMLRateLimiter          *middleware.RateLimiter
-	ChangesRateLimiter       *middleware.RateLimiter
-	IncidentsRateLimiter     *middleware.RateLimiter
-	Hub                      *websocket.Hub
-	MonitoringHandler        *monitoring.Handler
-	LokiHandler              *loki.Handler
-	TopologyHandler          *topology.Handler
-	StorageHandler           *storage.Handler
-	NetworkingHandler        *networking.Handler
-	AlertingHandler          *alerting.Handler
-	DiagnosticsHandler       *diagnostics.Handler
-	PolicyHandler            *policy.Handler
-	GitOpsHandler            *gitops.Handler
-	ChangesHandler           *changes.Handler
-	ChangesService           *changes.Service
-	IncidentsHandler         *incidents.Handler
-	FluxNotifHandler         *notification.Handler
-	ScanningHandler          *scanning.Handler
-	LimitsHandler            *limits.Handler
-	VeleroHandler            *velero.Handler
-	RubrikHandler            *rubrik.Handler
-	CertManagerHandler       *certmanager.Handler
-	ExternalSecretsHandler   *externalsecrets.Handler
-	GatewayHandler           *gateway.Handler
-	ServiceMeshHandler       *servicemesh.Handler
-	CRDHandler               *resources.GenericCRDHandler
-	NotifCenterHandler       *notifications.Handler
-	NotifCenterService       *notifications.NotificationService
-	PreferencesHandler       *preferences.Handler
-	LogQueryLimiter          *middleware.RateLimiter
-	WebhookRateLimiter       *middleware.RateLimiter
-	AccessChecker            *resources.AccessChecker
-	ReadyFn                  func() bool
-	DBPing                   func(context.Context) error // nil if no database
+	// StepUpGrants is the PostgreSQL grant store in production. Nil
+	// selects an in-memory store (tests).
+	StepUpGrants           auth.StepUpStore
+	RBACChecker            *auth.RBACChecker
+	AuditLogger            audit.Logger
+	ClusterStore           *store.ClusterStore
+	ClusterRouter          *k8s.ClusterRouter
+	ClusterProber          *k8s.ClusterProber
+	SettingsService        *store.SettingsService
+	RateLimiter            *middleware.RateLimiter
+	YAMLRateLimiter        *middleware.RateLimiter
+	ChangesRateLimiter     *middleware.RateLimiter
+	IncidentsRateLimiter   *middleware.RateLimiter
+	Hub                    *websocket.Hub
+	MonitoringHandler      *monitoring.Handler
+	LokiHandler            *loki.Handler
+	TopologyHandler        *topology.Handler
+	StorageHandler         *storage.Handler
+	NetworkingHandler      *networking.Handler
+	AlertingHandler        *alerting.Handler
+	DiagnosticsHandler     *diagnostics.Handler
+	PolicyHandler          *policy.Handler
+	GitOpsHandler          *gitops.Handler
+	ChangesHandler         *changes.Handler
+	ChangesService         *changes.Service
+	IncidentsHandler       *incidents.Handler
+	FluxNotifHandler       *notification.Handler
+	ScanningHandler        *scanning.Handler
+	LimitsHandler          *limits.Handler
+	VeleroHandler          *velero.Handler
+	RubrikHandler          *rubrik.Handler
+	CertManagerHandler     *certmanager.Handler
+	ExternalSecretsHandler *externalsecrets.Handler
+	GatewayHandler         *gateway.Handler
+	ServiceMeshHandler     *servicemesh.Handler
+	CRDHandler             *resources.GenericCRDHandler
+	NotifCenterHandler     *notifications.Handler
+	NotifCenterService     *notifications.NotificationService
+	PreferencesHandler     *preferences.Handler
+	LogQueryLimiter        *middleware.RateLimiter
+	WebhookRateLimiter     *middleware.RateLimiter
+	AccessChecker          *resources.AccessChecker
+	ReadyFn                func() bool
+	DBPing                 func(context.Context) error // nil if no database
 }
 
 // monitoringResolver returns the metrics client resolver shared by the
@@ -253,6 +260,7 @@ func New(deps Deps) *Server {
 		AuthRegistry:         deps.AuthRegistry,
 		OIDCStateStore:       deps.OIDCStateStore,
 		Sessions:             deps.Sessions,
+		StepUpGrants:         deps.StepUpGrants,
 		RBACChecker:          deps.RBACChecker,
 		AuditLogger:          deps.AuditLogger,
 		ClusterStore:         deps.ClusterStore,
@@ -268,6 +276,9 @@ func New(deps Deps) *Server {
 		dbPing:               deps.DBPing,
 		flowStreams:          newStreamRegistry(flowStreamEnds),
 		logStreams:           newStreamRegistry(logStreamEnds),
+	}
+	if s.StepUpGrants == nil {
+		s.StepUpGrants = auth.NewMemoryStepUpStore()
 	}
 
 	// One metrics resolver serves the monitoring handler, the dashboard

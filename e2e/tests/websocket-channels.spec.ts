@@ -1,6 +1,12 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/base.ts";
-import { E2E_PASSWORD, E2E_USERNAME, loginViaApi } from "../helpers.ts";
+import {
+  bearerHeaders,
+  E2E_PASSWORD,
+  E2E_USERNAME,
+  ensureStepUp,
+  loginViaApi,
+} from "../helpers.ts";
 
 /**
  * Every WebSocket channel the bridge relays (U11 step 5, covers AE2 / R4).
@@ -335,6 +341,12 @@ test.describe("WebSocket channels", () => {
   test("exec authenticates in-band and reports a missing pod", async ({
     page,
   }) => {
+    // Opening a terminal is a guarded action: without a step-up window the
+    // backend answers step_up_required before it looks for the pod.
+    await ensureStepUp({
+      request: page.request,
+      headers: bearerHeaders(accessToken as string),
+    });
     const probe = await probeWs(page, {
       path: `/ws/v1/ws/exec/${NAMESPACE}/${POD}/${CONTAINER}`,
       send: [

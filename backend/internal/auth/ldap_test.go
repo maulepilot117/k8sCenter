@@ -76,6 +76,49 @@ func TestClassifyLDAPError(t *testing.T) {
 	}
 }
 
+// TestClassifyUserBindError pins how step-up reads a failed bind as the
+// user: a wrong password or an unknown DN is the user's answer being wrong;
+// anything else is the directory failing, which the handler reports as
+// unavailable instead of as an incorrect password.
+func TestClassifyUserBindError(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		wantIs error
+	}{
+		{"wrong password", ldap.NewError(ldap.LDAPResultInvalidCredentials, errors.New("bad")), ErrInvalidCredentials},
+		{"unknown DN", ldap.NewError(ldap.LDAPResultNoSuchObject, errors.New("gone")), ErrInvalidCredentials},
+		{"malformed DN", ldap.NewError(ldap.LDAPResultInvalidDNSyntax, errors.New("syntax")), ErrInvalidCredentials},
+		{"server busy", ldap.NewError(ldap.LDAPResultBusy, errors.New("busy")), ErrLDAPTransient},
+		{"network", ldap.NewError(ldap.ErrorNetwork, errors.New("reset")), ErrLDAPTransient},
+		{"timeout", errors.New("i/o timeout"), ErrLDAPTransient},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyUserBindError(tc.err); !errors.Is(got, tc.wantIs) {
+				t.Fatalf("classifyUserBindError(%v) = %v, want %v", tc.err, got, tc.wantIs)
+			}
+		})
+	}
+}
+
+// VerifyPassword refuses an empty DN or password before any IO (an empty
+// password would be an anonymous bind), and reports an unreachable
+// directory as transient, not as a wrong password.
+func TestLDAPProvider_VerifyPassword(t *testing.T) {
+	p := NewLDAPProvider(LDAPProviderConfig{ID: "ldap-corp", URL: "ldaps://127.0.0.1:1"}, testLogger())
+	const dn = "uid=bob,dc=example,dc=com"
+	if _, err := p.VerifyPassword(t.Context(), "", "pw"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("empty DN: err = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := p.VerifyPassword(t.Context(), dn, ""); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("empty password: err = %v, want ErrInvalidCredentials", err)
+	}
+	if _, err := p.VerifyPassword(t.Context(), dn, "pw"); !errors.Is(err, ErrLDAPTransient) {
+		t.Errorf("unreachable directory: err = %v, want ErrLDAPTransient", err)
+	}
+}
+
 // TestLDAPProvider_Revalidate_EmptyDN exercises the only Revalidate
 // branch that doesn't require a live LDAP server: an empty DN must
 // short-circuit to ErrInvalidCredentials before any IO. Anything else

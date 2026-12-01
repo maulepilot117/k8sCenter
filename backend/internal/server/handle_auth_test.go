@@ -1180,7 +1180,7 @@ func TestIssueTokenPairAt_LastRevalidatedStamped(t *testing.T) {
 	user := &auth.User{ID: "ldap:corp:CN=alice,OU=Users", Username: "alice", Provider: "ldap"}
 
 	w := httptest.NewRecorder()
-	_, refreshToken, err := srv.issueTokenPairAt(w, user, false /* cookieMode */, fixedTime)
+	_, refreshToken, err := srv.issueTokenPairAt(w, user, false /* cookieMode */, fixedTime, "")
 	if err != nil {
 		t.Fatalf("issueTokenPairAt: %v", err)
 	}
@@ -1200,5 +1200,108 @@ func TestIssueTokenPairAt_LastRevalidatedStamped(t *testing.T) {
 	}
 	if !got.Equal(fixedTime) {
 		t.Errorf("session.LastRevalidated = %v, want %v", got, fixedTime)
+	}
+}
+
+// --- Session family identity (passkey plan U1) ---
+
+// accessTokenSID returns the "sid" claim of a response's access token.
+func accessTokenSID(t *testing.T, srv *Server, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			AccessToken string `json:"accessToken"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	claims, err := srv.TokenManager.ValidateAccessToken(resp.Data.AccessToken)
+	if err != nil {
+		t.Fatalf("ValidateAccessToken: %v", err)
+	}
+	return claims.SessionID
+}
+
+// storedSessionID returns the SessionID of the stored refresh session for
+// the response's refresh_token cookie, without consuming it.
+func storedSessionID(t *testing.T, srv *Server, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	var token string
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "refresh_token" {
+			token = c.Value
+		}
+	}
+	if token == "" {
+		t.Fatal("response set no refresh_token cookie")
+	}
+	var sid string
+	var found bool
+	srv.Sessions.RangeSessions(func(s auth.RefreshSession) bool {
+		if s.Token == token {
+			sid, found = s.SessionID, true
+			return false
+		}
+		return true
+	})
+	if !found {
+		t.Fatal("refresh token not in SessionStore")
+	}
+	return sid
+}
+
+// A sign-in session's id is minted at login, matches the stored refresh
+// session, survives refresh rotation, and differs between two logins.
+func TestSessionID_StableAcrossRefreshAndDistinctPerLogin(t *testing.T) {
+	srv := testServer(t)
+	if _, err := srv.LocalAuth.CreateUser(context.Background(), "admin", "password1234", []string{"admin"}, nil); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	creds := map[string]string{"username": "admin", "password": "password1234"}
+
+	login1 := postLogin(t, srv, creds, "192.0.2.1:1234")
+	stored1 := storedSessionID(t, srv, login1)
+	sid1 := accessTokenSID(t, srv, login1)
+	if sid1 == "" {
+		t.Fatal("login access token carries no sid")
+	}
+	if sid1 != stored1 {
+		t.Fatalf("token sid %q != stored session id %q", sid1, stored1)
+	}
+
+	refreshReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	refreshReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	for _, c := range login1.Result().Cookies() {
+		refreshReq.AddCookie(c)
+	}
+	refreshed := httptest.NewRecorder()
+	srv.Router.ServeHTTP(refreshed, refreshReq)
+	if got := storedSessionID(t, srv, refreshed); got != sid1 {
+		t.Errorf("successor session id = %q, want %q", got, sid1)
+	}
+	if got := accessTokenSID(t, srv, refreshed); got != sid1 {
+		t.Errorf("refreshed token sid = %q, want %q", got, sid1)
+	}
+
+	login2 := postLogin(t, srv, creds, "192.0.2.1:1234")
+	if sid2 := accessTokenSID(t, srv, login2); sid2 == "" || sid2 == sid1 {
+		t.Errorf("second login sid = %q, want a new non-empty id (first was %q)", sid2, sid1)
+	}
+}
+
+// Minting must not write the session id into the caller's User, which may
+// be a stored session's CachedUser.
+func TestIssueTokenPair_DoesNotMutateCallerUser(t *testing.T) {
+	srv := testServer(t)
+	user := &auth.User{ID: "oidc:p:sub", Username: "u", Provider: "oidc"}
+	if _, _, err := srv.issueTokenPair(httptest.NewRecorder(), user, false); err != nil {
+		t.Fatalf("issueTokenPair: %v", err)
+	}
+	if user.SessionID != "" {
+		t.Errorf("caller's User.SessionID = %q, want unchanged empty", user.SessionID)
 	}
 }

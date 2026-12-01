@@ -3,9 +3,19 @@ import {
   ApiError,
   api,
   apiBlob,
+  apiPost,
+  onForbidden,
   refreshSession,
   setAccessToken,
+  stepUpApi,
 } from "./api.ts";
+import {
+  STEP_UP_CANCELLED,
+  STEP_UP_REQUIRED,
+  type StepUpChallenge,
+  setStepUpHandler,
+  stepUpGrants,
+} from "./step-up.ts";
 
 // apiBlob shares api()'s transport: the bearer token, X-Cluster-ID, the
 // single 401 refresh-and-retry and ApiError parsing. It differs only in what
@@ -16,6 +26,7 @@ interface Recorded {
   url: string;
   method: string;
   headers: Headers;
+  body?: unknown;
 }
 
 let calls: Recorded[] = [];
@@ -30,6 +41,7 @@ function stubFetch(responses: Array<() => Response>) {
       url: String(input),
       method: init?.method ?? "GET",
       headers: new Headers(init?.headers),
+      body: init?.body,
     });
     const make = responses[i++];
     return Promise.resolve(make ? make() : new Response("{}", { status: 500 }));
@@ -40,6 +52,7 @@ afterEach(() => {
   if (original) globalThis.fetch = original;
   original = undefined;
   setAccessToken(null);
+  setStepUpHandler(null);
 });
 
 const file = () =>
@@ -200,5 +213,213 @@ test("a joined refresh that failed is not tried again on the 401", async () => {
   expect(calls.map((c) => c.url)).toEqual([
     "/api/v1/auth/refresh",
     "/api/v1/resources/pods",
+  ]);
+});
+
+// --- Step-up (428 step_up_required) ---
+
+const stepUpRequired = () =>
+  new Response(
+    JSON.stringify({
+      error: {
+        code: 428,
+        message: "confirm your identity to continue",
+        reason: STEP_UP_REQUIRED,
+        extra: { methods: ["password", "bogus"], windowSeconds: 600 },
+      },
+    }),
+    { status: 428, headers: { "Content-Type": "application/json" } },
+  );
+
+/** A handler whose answer the test gives later, recording each challenge. */
+function deferredHandler() {
+  const challenges: StepUpChallenge[] = [];
+  let answer: (outcome: "granted" | "cancelled") => void = () => {};
+  const asked = new Promise<void>((resolveAsked) => {
+    setStepUpHandler((challenge) => {
+      challenges.push(challenge);
+      resolveAsked();
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    });
+  });
+  return {
+    challenges,
+    asked,
+    answer: (o: "granted" | "cancelled") => answer(o),
+  };
+}
+
+test("a 428 step_up_required asks to confirm, then retries the request once with its body", async () => {
+  setAccessToken("tok");
+  stubFetch([stepUpRequired, ok]);
+  const h = deferredHandler();
+  const grantsBefore = stepUpGrants.value;
+
+  const pending = apiPost("/v1/users", { username: "bob" });
+  await h.asked;
+  expect(h.challenges).toEqual([{ methods: ["password"], windowSeconds: 600 }]);
+  h.answer("granted");
+
+  expect(await pending).toEqual({ data: [] } as unknown as Awaited<
+    typeof pending
+  >);
+  expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+    ["POST", "/api/v1/users", '{"username":"bob"}'],
+    ["POST", "/api/v1/users", '{"username":"bob"}'],
+  ]);
+  expect(stepUpGrants.value).toBe(grantsBefore + 1);
+});
+
+test("two requests refused at once share one confirmation and both retry", async () => {
+  stubFetch([stepUpRequired, stepUpRequired, ok, ok]);
+  const h = deferredHandler();
+
+  const both = Promise.all([
+    api("/v1/a", { method: "DELETE" }),
+    api("/v1/b", { method: "DELETE" }),
+  ]);
+  await h.asked;
+  // Let the second request reach its 428 and join the open confirmation.
+  await new Promise((r) => setTimeout(r, 0));
+  h.answer("granted");
+  await both;
+
+  expect(h.challenges).toHaveLength(1);
+  expect(calls.map((c) => c.url).sort()).toEqual([
+    "/api/v1/a",
+    "/api/v1/a",
+    "/api/v1/b",
+    "/api/v1/b",
+  ]);
+});
+
+test("cancelling rejects the request with a step_up_cancelled ApiError and does not retry", async () => {
+  stubFetch([stepUpRequired, ok]);
+  const h = deferredHandler();
+  const pending = api("/v1/users/1", { method: "DELETE" }).catch((e) => e);
+  await h.asked;
+  h.answer("cancelled");
+
+  const err = (await pending) as ApiError;
+  expect(err).toBeInstanceOf(ApiError);
+  expect(err.status).toBe(428);
+  expect(err.reason).toBe(STEP_UP_CANCELLED);
+  expect(calls).toHaveLength(1);
+});
+
+test("a handler that throws counts as a cancellation", async () => {
+  stubFetch([stepUpRequired, ok]);
+  setStepUpHandler(() => Promise.reject(new Error("dialog crashed")));
+  const err = (await api("/v1/x", { method: "POST" }).catch(
+    (e) => e,
+  )) as ApiError;
+  expect(err.reason).toBe(STEP_UP_CANCELLED);
+  expect(calls).toHaveLength(1);
+});
+
+test("a 428 with another reason is not intercepted", async () => {
+  let asked = false;
+  setStepUpHandler(async () => {
+    asked = true;
+    return "granted";
+  });
+  stubFetch([
+    () =>
+      new Response(
+        JSON.stringify({
+          error: { code: 428, message: "precondition", reason: "other" },
+        }),
+        {
+          status: 428,
+        },
+      ),
+  ]);
+  const err = (await api("/v1/x").catch((e) => e)) as ApiError;
+  expect(err.status).toBe(428);
+  expect(err.reason).toBe("other");
+  expect(asked).toBe(false);
+  expect(calls).toHaveLength(1);
+});
+
+test("with no dialog mounted, the 428 surfaces as an ApiError without a retry", async () => {
+  stubFetch([stepUpRequired, ok]);
+  const err = (await api("/v1/x").catch((e) => e)) as ApiError;
+  expect(err.status).toBe(428);
+  expect(err.reason).toBe(STEP_UP_REQUIRED);
+  expect(calls).toHaveLength(1);
+});
+
+test("the retry refreshes the token when it expired while the dialog was open", async () => {
+  setAccessToken("stale");
+  stubFetch([stepUpRequired, unauthorized, refreshed, ok]);
+  setStepUpHandler(async () => "granted");
+  await api("/v1/x", { method: "POST" });
+  expect(calls.map((c) => c.url)).toEqual([
+    "/api/v1/x",
+    "/api/v1/x",
+    "/api/v1/auth/refresh",
+    "/api/v1/x",
+  ]);
+  expect(calls[3].headers.get("Authorization")).toBe("Bearer fresh");
+});
+
+test("a retry refused again is an ApiError, not a second confirmation", async () => {
+  stubFetch([stepUpRequired, stepUpRequired, ok]);
+  let asks = 0;
+  setStepUpHandler(async () => {
+    asks++;
+    return "granted";
+  });
+  const err = (await api("/v1/x", { method: "POST" }).catch(
+    (e) => e,
+  )) as ApiError;
+  expect(err.status).toBe(428);
+  expect(asks).toBe(1);
+  expect(calls).toHaveLength(2);
+});
+
+test("a wrong step-up password (403 under /v1/auth/) does not refresh permissions", async () => {
+  let forbidden = 0;
+  const previous = onForbidden(() => {
+    forbidden++;
+  });
+  try {
+    stubFetch([
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 403,
+              message: "incorrect password",
+              reason: "step_up_failed",
+            },
+          }),
+          { status: 403 },
+        ),
+    ]);
+    const err = (await stepUpApi.password("nope").catch((e) => e)) as ApiError;
+    expect(err.status).toBe(403);
+    expect(err.reason).toBe("step_up_failed");
+    expect(forbidden).toBe(0);
+    expect(calls.map((c) => c.url)).toEqual(["/api/v1/auth/stepup/password"]);
+  } finally {
+    onForbidden(previous);
+  }
+});
+
+test("stepUpApi.startOIDC asks for a popup, or a full redirect with a return path", async () => {
+  const started = () =>
+    new Response(
+      JSON.stringify({ data: { authorizationUrl: "https://idp/a" } }),
+      { status: 200 },
+    );
+  stubFetch([started, started]);
+  await stepUpApi.startOIDC();
+  await stepUpApi.startOIDC("/settings");
+  expect(calls.map((c) => c.body)).toEqual([
+    "{}",
+    '{"redirect":true,"returnPath":"/settings"}',
   ]);
 });
