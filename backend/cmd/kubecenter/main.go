@@ -1224,6 +1224,7 @@ func main() {
 		Informers:              informerMgr,
 		Logger:                 logger,
 		TokenManager:           tokenManager,
+		TokenValidator:         auth.NewTokenValidator(tokenManager, userStore),
 		LocalAuth:              localAuth,
 		AuthRegistry:           authRegistry,
 		OIDCStateStore:         oidcStateStore,

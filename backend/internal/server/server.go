@@ -52,6 +52,10 @@ type Server struct {
 	Informers      *k8s.InformerManager
 	Logger         *slog.Logger
 	TokenManager   *auth.TokenManager
+	// TokenValidator is the one access-token check (passkey plan KTD21),
+	// including the local session epoch. Never nil after New: a Server
+	// built without one (tests) checks signature and expiry only.
+	TokenValidator *auth.TokenValidator
 	LocalAuth      *auth.LocalProvider
 	AuthRegistry   *auth.ProviderRegistry
 	OIDCStateStore *auth.OIDCStateStore
@@ -177,6 +181,9 @@ type Deps struct {
 	Informers                *k8s.InformerManager
 	Logger                   *slog.Logger
 	TokenManager             *auth.TokenManager
+	// TokenValidator is built over the PostgreSQL user store in production.
+	// Nil selects one without an epoch check (tests).
+	TokenValidator           *auth.TokenValidator
 	LocalAuth                *auth.LocalProvider
 	AuthRegistry             *auth.ProviderRegistry
 	OIDCStateStore           *auth.OIDCStateStore
@@ -256,6 +263,7 @@ func New(deps Deps) *Server {
 		Informers:            deps.Informers,
 		Logger:               deps.Logger,
 		TokenManager:         deps.TokenManager,
+		TokenValidator:       deps.TokenValidator,
 		LocalAuth:            deps.LocalAuth,
 		AuthRegistry:         deps.AuthRegistry,
 		OIDCStateStore:       deps.OIDCStateStore,
@@ -279,6 +287,9 @@ func New(deps Deps) *Server {
 	}
 	if s.StepUpGrants == nil {
 		s.StepUpGrants = auth.NewMemoryStepUpStore()
+	}
+	if s.TokenValidator == nil {
+		s.TokenValidator = auth.NewTokenValidator(s.TokenManager, nil)
 	}
 
 	// One metrics resolver serves the monitoring handler, the dashboard

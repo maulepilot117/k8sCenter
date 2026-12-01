@@ -229,6 +229,36 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A local session signed in before the account's session epoch moved
+	// (passkey enrolled or removed, enrollment link redeemed, recovery) is
+	// over (passkey plan KTD6, AE10). Rotate already removed it, so it is
+	// not restored. When the epoch cannot be read the session is restored
+	// and the client told to retry, so a database blip signs nobody out.
+	if session.Provider == "local" {
+		switch err := s.TokenValidator.CheckEpoch(r.Context(), session.Provider, session.UserID, session.SessionEpoch); {
+		case errors.Is(err, auth.ErrSessionRevoked):
+			entry := s.newAuditEntry(r, user.Username, audit.ActionRefresh, audit.ResultFailure)
+			entry.Detail = "session signed out: the account's sign-in methods changed"
+			s.AuditLogger.Log(r.Context(), entry)
+			writeJSON(w, http.StatusUnauthorized, api.Response{
+				Error: &api.APIError{Code: 401, Message: "session has been signed out"},
+			})
+			return
+		case err != nil:
+			s.Sessions.Restore(session)
+			s.Logger.Error("checking session epoch on refresh", "error", err)
+			writeJSON(w, http.StatusServiceUnavailable, api.Response{
+				Error: &api.APIError{Code: 503, Message: "session check unavailable, try again"},
+			})
+			return
+		}
+		// Mint at the session's epoch, never a newer one: a bump that races
+		// this refresh must still end the tokens it issues.
+		refreshed := *user
+		refreshed.SessionEpoch = session.SessionEpoch
+		user = &refreshed
+	}
+
 	// In body-mode (mobile) we skip setting the cookie — the new refresh
 	// token is echoed in the JSON response. In cookie-mode (web) we keep
 	// the existing httpOnly cookie behaviour. The LDAP grace fallback
