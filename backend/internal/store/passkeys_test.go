@@ -34,7 +34,7 @@ func testBytes(owner, label string, n int) []byte {
 func newPasskeyUser(t *testing.T, users *UserStore, s *PasskeyStore) string {
 	t.Helper()
 	id := newTestLocalUser(t, users)
-	if err := users.UpdatePassword(t.Context(), id, "$argon2id$v=19$m=65536,t=1,p=4$c2FsdA$aGFzaA"); err != nil {
+	if err := users.UpdatePassword(t.Context(), id, testPHC); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.EnsureUserHandle(t.Context(), id, testBytes(id, "handle", 32)); err != nil {

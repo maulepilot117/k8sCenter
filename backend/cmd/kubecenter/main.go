@@ -277,9 +277,12 @@ func main() {
 	sessions := auth.NewSessionStore()
 	sessions.StartCleanup(ctx, auth.RefreshTokenLifetime/2)
 
-	// Step-up grants (passkey plan KTD5, KTD22) live in PostgreSQL, which
-	// is required by this point. Expired grants are purged every minute.
+	// Step-up grants (passkey plan KTD5) and passkey ceremonies and
+	// enrollment links (KTD3, KTD11) live in PostgreSQL, which is required
+	// by this point. Expired rows are purged every minute (KTD22); each purge
+	// runs in its own Tick so a panic in one cannot skip the other.
 	stepUpGrants := appstore.NewStepUpStore(dbPool)
+	passkeyStore := appstore.NewPasskeyStore(dbPool)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -291,6 +294,11 @@ func main() {
 				recoverutil.Tick(ctx, logger, "step-up grant purge", func(ctx context.Context) {
 					if _, err := stepUpGrants.PurgeExpired(ctx); err != nil {
 						logger.Warn("purging expired step-up grants", "error", err)
+					}
+				})
+				recoverutil.Tick(ctx, logger, "passkey state purge", func(ctx context.Context) {
+					if _, err := passkeyStore.PurgeExpired(ctx); err != nil {
+						logger.Warn("purging expired passkey ceremonies and links", "error", err)
 					}
 				})
 			}

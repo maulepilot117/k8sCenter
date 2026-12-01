@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/config"
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
@@ -480,5 +481,80 @@ func TestHandleCreateUser_PasswordTooShort(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for short password, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// passkeyHolderStore wraps the memory user store and pretends the accounts
+// in passkeys hold that many passkeys: the memory store itself never has
+// any, because passkeys need PostgreSQL.
+type passkeyHolderStore struct {
+	auth.UserStore
+	passkeys map[string]int
+}
+
+func (s *passkeyHolderStore) UpdatePassword(ctx context.Context, id, phc string) error {
+	if s.passkeys[id] > 0 {
+		return auth.ErrHasPasskeys
+	}
+	return s.UserStore.UpdatePassword(ctx, id, phc)
+}
+
+func (s *passkeyHolderStore) ResetPasswordRemovingPasskeys(ctx context.Context, id, phc string) (int, error) {
+	n := s.passkeys[id]
+	delete(s.passkeys, id)
+	return n, s.UserStore.UpdatePassword(ctx, id, phc)
+}
+
+// With passkeys available, a reset for an account with passkeys is refused
+// with 409 (R16); with them unavailable, it removes them, succeeds and says
+// so in the audit entry (R15, AE11).
+func TestHandleUpdateUserPassword_AccountWithPasskeys(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		available   bool
+		wantCode    int
+		wantDetail  string
+		wantRemoved bool
+	}{
+		{"passkeys available", true, http.StatusConflict, "", false},
+		{"passkeys unavailable", false, http.StatusOK, "removed 2 passkey(s)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := testServer(t)
+			token, _ := loginAdmin(t, srv)
+			grantStepUp(t, srv, token)
+			user, err := srv.LocalAuth.CreateUser(context.Background(), "pkuser", "oldpassword1", []string{"viewer"}, nil)
+			if err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			holder := &passkeyHolderStore{UserStore: srv.LocalAuth.Store(), passkeys: map[string]int{user.ID: 2}}
+			srv.LocalAuth = auth.NewLocalProvider(holder, srv.Logger)
+			if tc.available {
+				srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: "localhost", Origins: []string{"http://localhost:5173"}}
+			}
+			rec := &recordingAuditLogger{}
+			srv.AuditLogger = rec
+
+			w := httptest.NewRecorder()
+			srv.Router.ServeHTTP(w, authedRequest(http.MethodPut, "/api/v1/users/"+user.ID+"/password", token, `{"password":"newpassword1"}`))
+			if w.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tc.wantCode, w.Body.String())
+			}
+			if removed := holder.passkeys[user.ID] == 0; removed != tc.wantRemoved {
+				t.Errorf("passkeys removed = %v, want %v", removed, tc.wantRemoved)
+			}
+			var detail string
+			for _, e := range rec.snapshot() {
+				if e.ResourceKind == "User" && e.ResourceName == user.ID {
+					detail = e.Detail
+				}
+			}
+			if tc.wantDetail != "" && !strings.Contains(detail, tc.wantDetail) {
+				t.Errorf("audit detail = %q, want it to mention %q", detail, tc.wantDetail)
+			}
+			if tc.wantCode == http.StatusConflict && !strings.Contains(w.Body.String(), "enrollment link") {
+				t.Errorf("409 body does not point the admin at an enrollment link: %s", w.Body.String())
+			}
+		})
 	}
 }
