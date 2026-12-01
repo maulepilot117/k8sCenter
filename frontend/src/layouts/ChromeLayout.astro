@@ -5,6 +5,7 @@ import IconRail from "../islands/IconRail.tsx";
 import KeyboardShortcuts from "../islands/KeyboardShortcuts.tsx";
 import QuickActionsFab from "../islands/QuickActionsFab.tsx";
 import SecondaryNav from "../islands/SecondaryNav.tsx";
+import StepUpDialog from "../islands/StepUpDialog.tsx";
 import ToastProvider from "../islands/ToastProvider.tsx";
 import TopBarV2 from "../islands/TopBarV2.tsx";
 import { shouldBypassChrome } from "../lib/chrome-bypass.ts";
@@ -74,6 +75,8 @@ const bypass = shouldBypassChrome(pathname);
       </main>
 
       <ToastProvider client:load />
+      {/* Identity confirmation for guarded actions (428 step_up_required) */}
+      <StepUpDialog client:load />
       <KeyboardShortcuts client:load />
       <CommandPalette client:load />
       <QuickActionsFab client:load />

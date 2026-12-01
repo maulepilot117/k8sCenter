@@ -58,6 +58,7 @@ export const FORBIDDEN_MODULES: ReadonlySet<string> = new Set([
   "lib/namespace.ts",
   "lib/pin-store.ts",
   "lib/resource-counts.ts",
+  "lib/step-up.ts",
   "lib/ws.ts",
   "src/lib/api.ts",
   "src/lib/auth.ts",
