@@ -4,8 +4,11 @@ package store
 // row is keyed by testOwnerID(t) per the isolation contract in testdb_test.go.
 
 import (
+	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
@@ -60,5 +63,101 @@ func TestUserStore_PasswordlessAccount(t *testing.T) {
 	}
 	if _, err := p.Authenticate(ctx, auth.Credentials{Username: id, Password: "password123"}); err != nil {
 		t.Errorf("signing in after setting a password: %v", err)
+	}
+}
+
+// newTestLocalUser writes a password-less local user keyed by testOwnerID(t)
+// and returns its id.
+func newTestLocalUser(t *testing.T, s *UserStore) string {
+	t.Helper()
+	id := testOwnerID(t)
+	rec := auth.UserRecord{ID: id, Username: id, K8sUsername: id, K8sGroups: []string{}, Roles: []string{}}
+	if err := s.Create(t.Context(), rec); err != nil {
+		t.Fatalf("creating test user: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Delete(context.Background(), id) })
+	return id
+}
+
+// Deleting a user ends its step-up grants in the same transaction, and
+// leaves other users' grants alone.
+func TestUserStore_DeleteRemovesStepUpGrants(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	s := NewUserStore(pool)
+	grants := NewStepUpStore(pool)
+	doomed := newTestLocalUser(t, s)
+	other := newTestLocalUser(t, s)
+	for _, g := range []struct{ sid, subject string }{
+		{doomed + "-sid-a", doomed}, {doomed + "-sid-b", doomed}, {other + "-sid", other},
+	} {
+		if _, err := grants.Grant(ctx, g.sid, g.subject, auth.StepUpMethodPassword, time.Minute); err != nil {
+			t.Fatalf("granting: %v", err)
+		}
+	}
+	t.Cleanup(func() { _ = grants.RevokeSubject(context.Background(), other) })
+
+	if err := s.Delete(ctx, doomed); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	for _, sid := range []string{doomed + "-sid-a", doomed + "-sid-b"} {
+		if _, active, err := grants.Active(ctx, sid, doomed); err != nil || active {
+			t.Errorf("deleted user's grant %s active = %v, %v; want gone", sid, active, err)
+		}
+	}
+	if _, active, err := grants.Active(ctx, other+"-sid", other); err != nil || !active {
+		t.Errorf("other user's grant active = %v, %v; want kept", active, err)
+	}
+	if err := s.Delete(ctx, doomed); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("deleting twice = %v, want ErrUserNotFound", err)
+	}
+}
+
+func TestUserStore_SessionEpoch(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	s := NewUserStore(pool)
+	id := newTestLocalUser(t, s)
+
+	if epoch, err := s.SessionEpoch(ctx, id); err != nil || epoch != 0 {
+		t.Fatalf("new user's epoch = %d, %v; want 0", epoch, err)
+	}
+	if epoch, err := s.BumpSessionEpoch(ctx, id); err != nil || epoch != 1 {
+		t.Fatalf("first bump = %d, %v; want 1", epoch, err)
+	}
+	if epoch, err := s.SessionEpoch(ctx, id); err != nil || epoch != 1 {
+		t.Errorf("epoch after bump = %d, %v; want 1", epoch, err)
+	}
+	if _, err := s.SessionEpoch(ctx, id+"-missing"); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("SessionEpoch for a missing user = %v, want ErrUserNotFound", err)
+	}
+	if _, err := s.BumpSessionEpoch(ctx, id+"-missing"); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("BumpSessionEpoch for a missing user = %v, want ErrUserNotFound", err)
+	}
+
+	// Concurrent bumps each see a distinct new value and none is lost.
+	const n = 8
+	seen := make(chan int64, n)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() {
+			epoch, err := s.BumpSessionEpoch(ctx, id)
+			if err != nil {
+				t.Errorf("concurrent bump: %v", err)
+			}
+			seen <- epoch
+		})
+	}
+	wg.Wait()
+	close(seen)
+	values := map[int64]bool{}
+	for v := range seen {
+		values[v] = true
+	}
+	if len(values) != n {
+		t.Errorf("concurrent bumps returned %d distinct values, want %d: %v", len(values), n, values)
+	}
+	if epoch, err := s.SessionEpoch(ctx, id); err != nil || epoch != 1+n {
+		t.Errorf("epoch after %d concurrent bumps = %d, %v; want %d", n, epoch, err, 1+n)
 	}
 }

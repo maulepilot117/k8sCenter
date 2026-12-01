@@ -133,16 +133,75 @@ func (s *UserStore) List(ctx context.Context) ([]auth.UserRecord, error) {
 	return users, rows.Err()
 }
 
-// Delete removes a local user by ID.
+// Delete removes a local user by ID, with its step-up grants in the same
+// transaction. Its passkeys, enrollment links and ceremonies go by their
+// foreign-key cascades (000035). Grants are keyed by subject, not a foreign
+// key, because any provider's user can hold one.
 func (s *UserStore) Delete(ctx context.Context, id string) error {
-	result, err := s.pool.Exec(ctx, `DELETE FROM local_users WHERE id = $1`, id)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("beginning user delete: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	result, err := tx.Exec(ctx, `DELETE FROM local_users WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("deleting user: %w", err)
 	}
 	if result.RowsAffected() == 0 {
 		return auth.ErrUserNotFound
 	}
+	if _, err := tx.Exec(ctx, `DELETE FROM step_up_grants WHERE subject = $1`, id); err != nil {
+		return fmt.Errorf("deleting user's step-up grants: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("committing user delete: %w", err)
+	}
 	return nil
+}
+
+// SessionEpoch returns the user's current session epoch (passkey plan KTD6).
+// Tokens minted at a lower epoch are no longer valid.
+func (s *UserStore) SessionEpoch(ctx context.Context, id string) (int64, error) {
+	var epoch int64
+	err := s.pool.QueryRow(ctx, `SELECT session_epoch FROM local_users WHERE id = $1`, id).Scan(&epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, auth.ErrUserNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading session epoch: %w", err)
+	}
+	return epoch, nil
+}
+
+// BumpSessionEpoch increments the user's session epoch on its own and
+// returns the new value, ending every session minted before it. Changes
+// that must bump it atomically with another write call bumpSessionEpochTx
+// inside their own transaction instead.
+func (s *UserStore) BumpSessionEpoch(ctx context.Context, id string) (int64, error) {
+	return bumpSessionEpochTx(ctx, s.pool, id)
+}
+
+// rowQuerier is the part of pgxpool.Pool and pgx.Tx the epoch bump needs.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// bumpSessionEpochTx increments the session epoch through q, which is a
+// transaction when the bump belongs to a larger change (first enrollment,
+// passkey removal, link redemption). It returns the new value.
+func bumpSessionEpochTx(ctx context.Context, q rowQuerier, id string) (int64, error) {
+	var epoch int64
+	err := q.QueryRow(ctx,
+		`UPDATE local_users SET session_epoch = session_epoch + 1 WHERE id = $1 RETURNING session_epoch`,
+		id).Scan(&epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, auth.ErrUserNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("bumping session epoch: %w", err)
+	}
+	return epoch, nil
 }
 
 // UpdatePassword updates a user's password hash.

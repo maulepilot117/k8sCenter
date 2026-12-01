@@ -1015,3 +1015,142 @@ Inspect:
       FROM rubrik_cluster_mappings m
       LEFT JOIN clusters c ON c.id = m.cluster_id
      ORDER BY m.cluster_id;
+
+------------------------------------------------------------------------
+000033_create_step_up_grants (step-up re-verification, passkey plan U2, 2026-11-30)
+------------------------------------------------------------------------
+
+Creates step_up_grants: one open step-up window per sign-in session, keyed
+by the session id carried as the access token's "sid" claim, with the
+user's subject, the method used (passkey, password, oidc) and an expiry
+(10 minutes). No backfill.
+
+The guard reads the row on every guarded request; ending elevation,
+logout and user delete remove it (user delete in the same transaction
+since 000034's store change), and a background loop purges expired rows.
+subject is plain TEXT, not a foreign key, because users of any provider
+hold grants.
+
+Operator action: none. Sessions minted before the upgrade carry no sid and
+must sign in again before a guarded action (CHANGELOG, 2026-11).
+
+Rollback:
+  The down file drops the table. Open windows are lost; users re-verify.
+
+Inspect:
+    SELECT session_id, subject, method, expires_at
+      FROM step_up_grants
+     WHERE expires_at > now()
+     ORDER BY expires_at;
+
+------------------------------------------------------------------------
+000034_local_users_passkey_columns (passkey core, passkey plan U8, 2026-12-01)
+------------------------------------------------------------------------
+
+Alters local_users: password_phc becomes nullable, and two columns are
+added, session_epoch (BIGINT NOT NULL DEFAULT 0, >= 0) and
+webauthn_user_handle (BYTEA, 16-64 bytes, unique, NULL until the account
+registers its first passkey). Existing rows keep their password and get
+epoch 0. No backfill.
+
+What it is for:
+  A passkey-only account, or one awaiting enrollment, has a NULL password.
+  Password sign-in fails for it exactly as for a wrong password. An account
+  never holds both a password and passkeys.
+  session_epoch is bumped in the same transaction as a credential change
+  that must end the account's other sessions (first enrollment, passkey
+  removal, link redemption, the recovery command); tokens carry the epoch
+  they were minted at, and a lower one is refused.
+  webauthn_user_handle is the random handle a discoverable passkey returns,
+  which maps it back to the account. It carries no personal data.
+
+Operator action: none on upgrade.
+
+Lock impact:
+  DROP NOT NULL and the ADD COLUMNs with constant defaults are catalog-only.
+  The CHECK constraints validate local_users once and the UNIQUE constraint
+  builds an index over it; local_users is small.
+
+ROLLBACK HAZARD:
+  Once any row has a NULL password_phc, no binary older than this migration
+  may run against the database: it assumes every row has a password.
+  Roll the schema back first (below), then the binary.
+
+Rollback:
+  Run 000035's down file first (the migrator does), which deletes every
+  passkey. 000034's down file then writes the sentinel
+  '!locked:passkey-only-account-rolled-back' into every NULL password_phc
+  before restoring NOT NULL and dropping the two columns. The sentinel is
+  not a PHC string, so no password ever verifies against it: those
+  accounts cannot sign in until an admin resets their password. List them
+  before rolling back, so you know whom to reset:
+    SELECT id, username FROM local_users WHERE password_phc IS NULL;
+  After rollback they are:
+    SELECT id, username FROM local_users
+     WHERE password_phc = '!locked:passkey-only-account-rolled-back';
+  If none is an admin, an admin resets them from the user page. If every
+  admin is locked, reset one admin's hash directly in the database.
+  TestMigration000034_000035_RoundTrip covers up, down and re-apply, and
+  TestMigration000034_000035_UpIsIdempotent re-runs the up file at 35.
+
+Inspect:
+    SELECT id, username, password_phc IS NULL AS passwordless,
+           session_epoch, webauthn_user_handle IS NOT NULL AS has_handle
+      FROM local_users
+     ORDER BY username;
+
+------------------------------------------------------------------------
+000035_create_passkey_tables (passkey core, passkey plan U8, 2026-12-01)
+------------------------------------------------------------------------
+
+Creates webauthn_credentials, webauthn_ceremonies and enrollment_links.
+Every row references local_users(id) ON DELETE CASCADE, so deleting a user
+deletes its passkeys, ceremonies and links. No backfill.
+
+What it is for:
+  webauthn_credentials: one registered passkey. id (UUID) addresses it in
+  the API; credential_id (unique) is the authenticator's own id, which
+  sign-in looks it up by. It keeps the public key, RP ID, attestation
+  format, AAGUID (display only), sign count (advisory for synced passkeys),
+  backup-eligible, backup-state and user-verified flags, transports, a name
+  and created/last-used times.
+  webauthn_ceremonies: one in-flight ceremony's go-webauthn session data,
+  valid 5 minutes and deleted when finished, so it finishes once. kind
+  (register, login, step_up) binds it to the endpoint that may finish it;
+  a step_up ceremony must carry the user and the sign-in session that began
+  it, a login ceremony has no user (discoverable), and link_token_hash ties
+  a registration to the enrollment link it came from.
+  enrollment_links: one-time links. Only the SHA-256 of the 256-bit token is
+  stored; the token rides in the URL fragment. purpose is enroll (admin
+  issued, 24 hours) or recovery (the recovery command, 1 hour). A partial
+  unique index allows one link per user that is neither used nor
+  superseded; issuing a new one supersedes the old in the same transaction.
+
+  Lock order for every state change: the local_users row FOR UPDATE, then
+  enrollment_links, then webauthn_credentials. Expiry compares against
+  database now(). A background loop deletes expired ceremonies and links
+  used, superseded or expired more than 30 days ago.
+
+  Test isolation (postgres-test-harness-conventions): credential_id and
+  token_hash are unique and are derived from testOwnerID(t) in tests; every
+  other uniqueness constraint includes user_id.
+
+Operator action: none.
+
+Lock impact:
+  New tables only. The foreign keys take a SHARE ROW EXCLUSIVE lock on
+  local_users while being created, which is brief.
+
+Rollback:
+  The down file drops the three tables: every passkey, pending ceremony and
+  enrollment link is deleted, and passkey-only accounts can no longer sign
+  in. Run it before 000034's down file (the migrator does); see 000034 for
+  locating and resetting those accounts.
+
+Inspect:
+    SELECT u.username, c.name, c.created_at, c.last_used_at, c.backup_state
+      FROM webauthn_credentials c JOIN local_users u ON u.id = c.user_id
+     ORDER BY u.username, c.created_at;
+    SELECT u.username, l.purpose, l.issued_by, l.expires_at
+      FROM enrollment_links l JOIN local_users u ON u.id = l.user_id
+     WHERE l.used_at IS NULL AND l.superseded_at IS NULL AND l.expires_at > now();
