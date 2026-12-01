@@ -496,3 +496,19 @@ func TestWSExec_RequiresStepUp(t *testing.T) {
 		t.Errorf("no denied step_up audit row naming the pod; got %+v", e.audit.entries)
 	}
 }
+
+// When the grant store cannot be read, the shell is refused (fail closed)
+// with a plain error, not the step-up reason: re-verifying would not help.
+func TestWSExec_StepUpStoreErrorRefused(t *testing.T) {
+	e := newWSExecTest(t, resources.NewAlwaysAllowAccessChecker())
+	tok, _ := e.sessionToken(t, true)
+	grantStepUp(t, e.srv, tok)
+	e.srv.StepUpGrants = failingStepUpStore{auth.NewMemoryStepUpStore()}
+	msg := wsFirstFrame(t, e.url, "", map[string]any{"token": tok, "clusterId": "local"})
+	if msg["type"] != "error" || msg["reason"] == stepUpRequiredReason {
+		t.Fatalf("frame = %v, want an error frame without the %s reason", msg, stepUpRequiredReason)
+	}
+	if n := e.builds.Load(); n != 0 {
+		t.Fatalf("built %d executors while the grant store failed, want 0", n)
+	}
+}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -171,21 +172,49 @@ func newStepUpStatus(user *auth.User, g auth.StepUpGrant, active bool) stepUpSta
 	return status
 }
 
-// passwordStepUpProvider returns the credential provider that verifies the
-// user's password: the local provider for local users, and for LDAP users
-// the directory their id names ("ldap:<providerID>:<DN>"). ok is false for
-// users who do not re-verify with a password (OIDC) or whose provider is
-// no longer registered.
-func (s *Server) passwordStepUpProvider(u *auth.User) (auth.AuthProvider, bool) {
+// dnPasswordVerifier re-checks a directory user's password by their DN
+// (implemented by *auth.LDAPProvider).
+type dnPasswordVerifier interface {
+	VerifyPassword(ctx context.Context, userDN, password string) (*auth.User, error)
+}
+
+// verifyPasswordFunc checks the caller's password and returns the identity
+// it belongs to.
+type verifyPasswordFunc func(ctx context.Context, password string) (*auth.User, error)
+
+// passwordStepUpVerifier returns how to verify the user's password: the
+// local provider by username for local users, and for LDAP users the
+// directory their id names ("ldap:<providerID>:<DN>"), by that DN. An LDAP
+// user's Username is the entry's display name, which the directory's login
+// search does not match, so it is never used to find them. ok is false for
+// users who do not re-verify with a password (OIDC) or whose provider is no
+// longer registered.
+func (s *Server) passwordStepUpVerifier(u *auth.User) (verifyPasswordFunc, bool) {
 	switch u.Provider {
 	case "local":
-		return s.AuthRegistry.GetCredential("local")
-	case "ldap":
-		providerID, _, ok := userIDProvider(u, "ldap")
+		provider, ok := s.AuthRegistry.GetCredential("local")
 		if !ok {
 			return nil, false
 		}
-		return s.AuthRegistry.GetCredential(providerID)
+		return func(ctx context.Context, password string) (*auth.User, error) {
+			return provider.Authenticate(ctx, auth.Credentials{Username: u.Username, Password: password})
+		}, true
+	case "ldap":
+		providerID, dn, ok := userIDProvider(u, "ldap")
+		if !ok || dn == "" {
+			return nil, false
+		}
+		provider, ok := s.AuthRegistry.GetCredential(providerID)
+		if !ok {
+			return nil, false
+		}
+		directory, ok := provider.(dnPasswordVerifier)
+		if !ok {
+			return nil, false
+		}
+		return func(ctx context.Context, password string) (*auth.User, error) {
+			return directory.VerifyPassword(ctx, dn, password)
+		}, true
 	}
 	return nil, false
 }
@@ -201,7 +230,7 @@ func (s *Server) handleStepUpPassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	provider, ok := s.passwordStepUpProvider(user)
+	verify, ok := s.passwordStepUpVerifier(user)
 	if !ok {
 		writeStepUpMethodUnavailable(w, user, "this account cannot confirm its identity with a password")
 		return
@@ -226,7 +255,7 @@ func (s *Server) handleStepUpPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verified, err := provider.Authenticate(r.Context(), auth.Credentials{Username: user.Username, Password: body.Password})
+	verified, err := verify(r.Context(), body.Password)
 	if err == nil && verified.ID != user.ID {
 		err = errors.New("verified identity is not the caller")
 	}

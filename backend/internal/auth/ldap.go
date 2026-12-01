@@ -384,7 +384,67 @@ func (p *LDAPProvider) Revalidate(ctx context.Context, userDN string) (*User, er
 		// the operator still sees the failure in logs and the audit table.
 		return nil, fmt.Errorf("%w: service bind: %w", ErrLDAPTransient, berr)
 	}
+	return p.lookupUser(conn, userDN)
+}
 
+// VerifyPassword re-checks the password of a user already signed in, for
+// step-up re-verification. It binds as the user's DN (the one captured at
+// sign-in and carried in the user id) rather than searching by login name,
+// because the signed-in identity carries the entry's display name, not the
+// value the UserFilter matches. It then reads the entry back so the caller
+// can confirm it is the same identity.
+//
+// Error contract, as for [LDAPProvider.Revalidate]: a wrong password, a
+// missing or malformed entry, and an ambiguous entry return
+// [ErrInvalidCredentials]; connection, timeout, service-account and other
+// server failures return an error wrapping [ErrLDAPTransient], so the
+// caller can say the directory is unavailable instead of blaming the
+// password.
+func (p *LDAPProvider) VerifyPassword(ctx context.Context, userDN, password string) (*User, error) {
+	// An empty password would make the bind an unauthenticated (anonymous)
+	// bind, which many directories accept.
+	if userDN == "" || password == "" {
+		return nil, ErrInvalidCredentials
+	}
+
+	conn, err := p.connect()
+	if err != nil {
+		return nil, fmt.Errorf("%w: connect: %w", ErrLDAPTransient, err)
+	}
+	defer conn.Close()
+
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrLDAPTransient, cerr)
+	}
+
+	if berr := conn.Bind(userDN, password); berr != nil {
+		return nil, classifyUserBindError(berr)
+	}
+	if berr := conn.Bind(p.config.BindDN, p.config.BindPassword); berr != nil {
+		return nil, fmt.Errorf("%w: service bind: %w", ErrLDAPTransient, berr)
+	}
+	return p.lookupUser(conn, userDN)
+}
+
+// classifyUserBindError maps a failed bind as the user. A wrong password
+// and a DN the directory does not know (or cannot parse) are definitive;
+// anything else is a directory problem.
+func classifyUserBindError(err error) error {
+	for _, code := range []uint16{
+		ldap.LDAPResultInvalidCredentials,
+		ldap.LDAPResultNoSuchObject,
+		ldap.LDAPResultInvalidDNSyntax,
+	} {
+		if ldap.IsErrorWithCode(err, code) {
+			return ErrInvalidCredentials
+		}
+	}
+	return fmt.Errorf("%w: user bind: %w", ErrLDAPTransient, err)
+}
+
+// lookupUser reads the entry at userDN (the connection must be bound as
+// the service account) and maps it with its current groups.
+func (p *LDAPProvider) lookupUser(conn *ldap.Conn, userDN string) (*User, error) {
 	searchReq := ldap.NewSearchRequest(
 		userDN,
 		ldap.ScopeBaseObject,
@@ -410,7 +470,7 @@ func (p *LDAPProvider) Revalidate(ctx context.Context, userDN string) (*User, er
 		// happy path; fall through.
 	default:
 		// Ambiguous identity — refuse to choose. Logged for the operator.
-		p.logger.Warn("LDAP revalidation found multiple entries", "dn", userDN, "count", len(result.Entries))
+		p.logger.Warn("LDAP entry lookup found multiple entries", "dn", userDN, "count", len(result.Entries))
 		return nil, ErrInvalidCredentials
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -388,15 +389,27 @@ func TestStepUpPassword_TokenWithoutSessionRefused(t *testing.T) {
 	}
 }
 
-// fakeDirectory stands in for an LDAP provider: it accepts one password and
-// returns the identity it was built with.
+// fakeDirectory stands in for an LDAP provider. It verifies a password only
+// by DN, as auth.LDAPProvider.VerifyPassword does: it accepts one password
+// for one DN and returns the identity it was built with, or err when set.
+// Signing in by name (Authenticate) always fails, so a handler that looked
+// the user up by their display name would fail these tests.
 type fakeDirectory struct {
+	dn       string
 	password string
 	user     *auth.User
+	err      error
 }
 
-func (f fakeDirectory) Authenticate(_ context.Context, c auth.Credentials) (*auth.User, error) {
-	if c.Password != f.password {
+func (fakeDirectory) Authenticate(context.Context, auth.Credentials) (*auth.User, error) {
+	return nil, auth.ErrInvalidCredentials
+}
+
+func (f fakeDirectory) VerifyPassword(_ context.Context, dn, password string) (*auth.User, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if dn != f.dn || password != f.password {
 		return nil, auth.ErrInvalidCredentials
 	}
 	return f.user, nil
@@ -405,23 +418,30 @@ func (f fakeDirectory) Authenticate(_ context.Context, c auth.Credentials) (*aut
 func (fakeDirectory) Type() string { return "ldap" }
 
 func TestStepUpPassword_LDAP(t *testing.T) {
-	const id = "ldap:corp:uid=bob,dc=example,dc=com"
-	ldapUser := &auth.User{ID: id, Username: "bob", Provider: "ldap"}
+	const dn = "uid=bob,dc=example,dc=com"
+	const id = "ldap:corp:" + dn
+	// The shape LDAPProvider.mapToUser produces: Username is the entry's cn
+	// (a display name the login search would never match), the id carries
+	// the DN.
+	ldapUser := &auth.User{ID: id, Username: "Bob Smith", Provider: "ldap"}
+	directoryDown := fmt.Errorf("%w: connect: refused", auth.ErrLDAPTransient)
 
 	cases := []struct {
 		name     string
 		dirUser  *auth.User
+		dirErr   error
 		password string
 		want     int
 	}{
-		{"same identity", ldapUser, "right", http.StatusOK},
-		{"wrong password", ldapUser, "wrong", http.StatusForbidden},
-		{"directory returns another identity", &auth.User{ID: "ldap:corp:uid=eve,dc=example,dc=com", Username: "bob", Provider: "ldap"}, "right", http.StatusForbidden},
+		{"same identity", ldapUser, nil, "right", http.StatusOK},
+		{"wrong password", ldapUser, nil, "wrong", http.StatusForbidden},
+		{"directory returns another identity", &auth.User{ID: "ldap:corp:uid=eve,dc=example,dc=com", Username: "Bob Smith", Provider: "ldap"}, nil, "right", http.StatusForbidden},
+		{"directory unavailable", ldapUser, directoryDown, "right", http.StatusServiceUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := testServer(t)
-			srv.AuthRegistry.RegisterCredential("corp", "Corp LDAP", fakeDirectory{password: "right", user: tc.dirUser})
+			srv.AuthRegistry.RegisterCredential("corp", "Corp LDAP", fakeDirectory{dn: dn, password: "right", user: tc.dirUser, err: tc.dirErr})
 			sid, _ := auth.NewSessionID()
 			u := *ldapUser
 			u.SessionID = sid
