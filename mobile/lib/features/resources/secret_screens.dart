@@ -134,9 +134,21 @@ class _SecretDetailScreenState extends ConsumerState<SecretDetailScreen>
       if (!mounted) return;
       setState(() => _revealing.remove(key));
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Reveal failed: ${e.message}')),
+        SnackBar(content: Text(_revealFailureText(e))),
       );
     }
+  }
+
+  /// The reveal failure snackbar text. Revealing needs a recent identity
+  /// confirmation (step-up), which this app cannot perform yet (passkey plan
+  /// KTD18), so a `step_up_required` refusal sends the user to the web
+  /// rather than reading as a failure.
+  static String _revealFailureText(ApiError e) {
+    if (e.statusCode == 428 && e.reason == stepUpRequiredReason) {
+      return 'Revealing a secret needs you to confirm your identity. '
+          'Do this on the web.';
+    }
+    return 'Reveal failed: ${e.message}';
   }
 
   void _concealKey(String key) {
