@@ -1154,3 +1154,42 @@ Inspect:
     SELECT u.username, l.purpose, l.issued_by, l.expires_at
       FROM enrollment_links l JOIN local_users u ON u.id = l.user_id
      WHERE l.used_at IS NULL AND l.superseded_at IS NULL AND l.expires_at > now();
+------------------------------------------------------------------------
+000036_create_passkey_provider_metadata (passkey core, passkey plan U9b, 2026-12-01)
+------------------------------------------------------------------------
+
+Creates passkey_provider_metadata and seeds its one row (id = 1, serial 0,
+no names). No foreign keys.
+
+What it is for:
+  The backend's cached copy of the FIDO Convenience Metadata Service
+  (C-MDS), reduced to AAGUID -> English provider name, so passkey lists can
+  show "YubiKey 5 Series" rather than "Unknown provider". C-MDS serves about
+  5 MB of JSON, mostly icons; only the names are kept, and icons are never
+  stored. A lookup tries this cache, then a snapshot built into the binary,
+  then shows "Unknown provider". Names are display only: nothing decides
+  access from them.
+
+  Refresh: every replica checks every 10 minutes. A replica that finds
+  next_attempt_at in the past claims the refresh by moving it an hour
+  ahead, then fetches. A newer serial replaces the names and sets
+  next_attempt_at a day ahead; "not modified" also waits a day; a failure
+  records last_error and keeps the hour. A serial not above the stored one
+  never replaces the names.
+
+Operator action: none. With internet egress blocked, or
+auth.passkeys.providerMetadataURL set empty, the row stays at serial 0 and
+the built-in snapshot is used.
+
+Lock impact: new table only.
+
+Rollback:
+  The down file drops the table. Only cached names are lost; the next
+  up migration starts again at serial 0 and the next refresh refills it.
+
+Inspect:
+    SELECT serial, fetched_at, next_attempt_at, last_error,
+           (SELECT count(*) FROM jsonb_object_keys(names)) AS names
+      FROM passkey_provider_metadata;
+  Force a refresh on the next tick:
+    UPDATE passkey_provider_metadata SET next_attempt_at = '-infinity';
