@@ -2,7 +2,9 @@ package passkey
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -125,6 +127,49 @@ func TestRegistrationReplayAndBadInput(t *testing.T) {
 	}
 	if _, _, err := f.svc.FinishRegistration(ctx, second, []byte(`{"id":"x"}`), "Laptop"); !errors.Is(err, ErrVerification) {
 		t.Errorf("malformed response = %v, want ErrVerification", err)
+	}
+}
+
+// Under "none" attestation the browser reports the credential ID and the
+// transports. A credential ID under 16 bytes is a failed verification, not a
+// database constraint error, and transports keep only known values, once.
+func TestRegistrationBrowserReportedFields(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	short := newSoftAuthenticator(t, testRPID, testOrigin)
+	short.credID = short.credID[:MinCredentialIDLen-1]
+	creation, ceremony, err := f.svc.BeginRegistration(ctx, f.userID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.FinishRegistration(ctx, ceremony, short.create(t, creation), "Short"); !errors.Is(err, ErrVerification) {
+		t.Errorf("credential ID of %d bytes = %v; want ErrVerification", len(short.credID), err)
+	}
+	if list, _ := f.store.ListPasskeys(ctx, f.userID); len(list) != 0 {
+		t.Errorf("a refused registration stored %d passkeys", len(list))
+	}
+
+	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	creation, ceremony, err = f.svc.BeginRegistration(ctx, f.userID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(a.create(t, creation), &resp); err != nil {
+		t.Fatal(err)
+	}
+	reported := []string{"usb", "carrier-pigeon", "usb", "internal"}
+	for range 20 {
+		reported = append(reported, "x")
+	}
+	resp["response"].(map[string]any)["transports"] = reported
+	cred, _, err := f.svc.FinishRegistration(ctx, ceremony, mustJSON(t, resp), "Laptop")
+	if err != nil {
+		t.Fatalf("FinishRegistration: %v", err)
+	}
+	if got := strings.Join(cred.Transports, ","); got != "usb,internal" {
+		t.Errorf("stored transports = %q; want usb,internal", got)
 	}
 }
 
@@ -312,5 +357,29 @@ func TestStepUp(t *testing.T) {
 
 	if _, _, err := f.svc.BeginStepUp(ctx, "u2", "sid-9"); !errors.Is(err, auth.ErrPasskeyNotFound) {
 		t.Errorf("step-up for an account without passkeys = %v, want ErrPasskeyNotFound", err)
+	}
+}
+
+// A step-up assertion that fails verification itself (wrong origin, or a
+// signature from another key) is ErrVerification like every other failure.
+func TestStepUpVerificationFailures(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	f.register(t, f.userID, a)
+
+	evil := *a
+	evil.origin = "https://evil.example"
+	forged := *a
+	forged.key = newSoftAuthenticator(t, testRPID, testOrigin).key
+
+	for name, signer := range map[string]*softAuthenticator{"wrong origin": &evil, "another key": &forged} {
+		assertion, ceremony, err := f.svc.BeginStepUp(ctx, f.userID, "sid-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.svc.FinishStepUp(ctx, ceremony, f.userID, "sid-1", signer.get(t, assertion)); !errors.Is(err, ErrVerification) {
+			t.Errorf("%s = %v, want ErrVerification", name, err)
+		}
 	}
 }

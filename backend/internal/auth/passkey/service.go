@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -26,6 +27,14 @@ import (
 // UserHandleLen is the size of a new random WebAuthn user handle, the
 // maximum the specification allows.
 const UserHandleLen = 64
+
+// MinCredentialIDLen is the shortest credential ID a registration may
+// store. Authenticators use at least 16 bytes of entropy, and the
+// webauthn_credentials CHECK requires it; go-webauthn bounds only the
+// maximum (1023 bytes). Under "none" attestation the browser reports the ID,
+// so a shorter one is refused as a failed verification rather than reaching
+// the database as a constraint error.
+const MinCredentialIDLen = 16
 
 var (
 	// ErrVerification is every reason a ceremony cannot finish: an unknown or
@@ -219,6 +228,9 @@ func (s *Service) FinishRegistration(ctx context.Context, ceremonyID string, res
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
+	if len(cred.ID) < MinCredentialIDLen || len(cred.PublicKey) == 0 {
+		return auth.PasskeyCredential{}, 0, fmt.Errorf("%w: credential ID shorter than %d bytes or no public key", ErrVerification, MinCredentialIDLen)
+	}
 
 	stored := auth.PasskeyCredential{
 		UserID:            c.UserID,
@@ -374,10 +386,22 @@ func normalizeAAGUID(aaguid []byte) []byte {
 	return make([]byte, 16)
 }
 
+// knownTransports are the WebAuthn transports the browser may be told to
+// try. The list a registration reports comes from the browser unchecked, so
+// only these are kept.
+var knownTransports = []protocol.AuthenticatorTransport{
+	protocol.USB, protocol.NFC, protocol.BLE, protocol.SmartCard, protocol.Hybrid, protocol.Internal,
+}
+
+// transportStrings keeps each known transport once, in the order reported,
+// and drops the rest: they are only hints, and an unbounded list would break
+// the column's 16-entry CHECK.
 func transportStrings(ts []protocol.AuthenticatorTransport) []string {
-	out := make([]string, 0, len(ts))
+	out := make([]string, 0, len(knownTransports))
 	for _, t := range ts {
-		out = append(out, string(t))
+		if slices.Contains(knownTransports, t) && !slices.Contains(out, string(t)) {
+			out = append(out, string(t))
+		}
 	}
 	return out
 }
