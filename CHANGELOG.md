@@ -26,6 +26,18 @@ correlate findings back to the audit reports under `docs/security/`.
   only turns on `metadata.passkeysAvailable` in `GET /api/v1/auth/providers`.
 - **Changing `rpID` later invalidates every registered passkey.** Pick the
   hostname you will keep.
+- **Passkey provider names from FIDO.** With passkeys configured, one
+  backend replica fetches the FIDO Convenience Metadata Service
+  (`https://c-mds.fidoalliance.org/`) at most once a day and caches only
+  the provider names in PostgreSQL (migration 000036), so passkeys can show
+  "YubiKey 5 Series" or "Google Password Manager". Until a fetch succeeds,
+  or when it cannot, names come from a snapshot built into the backend, then
+  "Unknown provider". Set `auth.passkeys.providerMetadataURL` to an
+  `https://` mirror, or to `""` to never fetch. The names are display only.
+  If `networkPolicy.egress.kubernetesApiCIDRs` is set, the backend has no
+  internet egress: allow a mirror through `extraAllowedCIDRs`, or set
+  `networkPolicy.egress.allowPasskeyMetadataEgress: true`, which opens 443
+  to any public address because the service sits behind a CDN.
 
 ### Behaviour changes
 

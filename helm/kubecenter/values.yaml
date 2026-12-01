@@ -192,6 +192,15 @@ auth:
     origins: []
     # Name authenticators show for this site. Empty → "k8sCenter".
     displayName: ""
+    # Where passkey provider names ("YubiKey 5 Series", "Google Password
+    # Manager") are fetched, at most once a day by one replica: the FIDO
+    # Convenience Metadata Service, or an https:// mirror of it. Set "" to
+    # never fetch (air-gapped installs); names then come from a snapshot
+    # built into the backend. Names are display only. With
+    # networkPolicy.egress.kubernetesApiCIDRs set, the backend cannot reach
+    # the internet: list a mirror in extraAllowedCIDRs or set
+    # networkPolicy.egress.allowPasskeyMetadataEgress.
+    providerMetadataURL: "https://c-mds.fidoalliance.org/"
 
 # -- Database (PostgreSQL)
 postgresql:
@@ -343,6 +352,13 @@ networkPolicy:
     # backend dependencies not covered above.
     extraAllowedCIDRs: []
     # - 10.20.30.0/24
+    # Let the backend reach auth.passkeys.providerMetadataURL on 443 at any
+    # public address. Only matters when kubernetesApiCIDRs is set (otherwise
+    # 443 is already open) and passkeys are configured. The FIDO service
+    # sits behind a CDN whose addresses change, so it cannot be listed by
+    # CIDR; this opens 443 to 0.0.0.0/0 minus the blocked ranges. Leave it
+    # false to keep egress narrow: passkeys then show built-in names.
+    allowPasskeyMetadataEgress: false
     # Pod labels matched by the egress rule for in-cluster PostgreSQL.
     # Defaults to bitnami / standard chart convention. Override for
     # CrunchyData (postgres-operator.crunchydata.com/cluster),
