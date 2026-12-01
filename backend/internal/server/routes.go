@@ -110,10 +110,12 @@ func (s *Server) registerRoutes() {
 			ar.Use(middleware.ClusterContext)
 
 			ar.Get("/auth/me", s.handleAuthMe)
-			// Step-up window status and early end. Opening a window is
-			// per method (password, OIDC; passkey in PR2).
+			// Step-up window: status, early end, and opening one by
+			// re-entering a password (local, LDAP). OIDC and passkey
+			// methods follow.
 			ar.Get("/auth/stepup", s.handleStepUpStatus)
 			ar.Delete("/auth/stepup", s.handleStepUpEnd)
+			ar.Post("/auth/stepup/password", s.handleStepUpPassword)
 			ar.Get("/cluster/info", s.handleClusterInfo)
 
 			// Per-cluster, per-identity capability disclosure (U8). Deliberately

@@ -1,7 +1,10 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/audit"
@@ -107,6 +110,11 @@ func (s *Server) handleStepUpStatus(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	writeJSON(w, http.StatusOK, api.Response{Data: newStepUpStatus(user, g, active)})
+}
+
+// newStepUpStatus describes the caller's window (g, when active).
+func newStepUpStatus(user *auth.User, g auth.StepUpGrant, active bool) stepUpStatus {
 	status := stepUpStatus{
 		Active:        active,
 		Methods:       stepUpMethods(user),
@@ -119,7 +127,110 @@ func (s *Server) handleStepUpStatus(w http.ResponseWriter, r *http.Request) {
 			status.RemainingSeconds = int(remaining.Round(time.Second).Seconds())
 		}
 	}
-	writeJSON(w, http.StatusOK, api.Response{Data: status})
+	return status
+}
+
+// passwordStepUpProvider returns the credential provider that verifies the
+// user's password: the local provider for local users, and for LDAP users
+// the directory their id names ("ldap:<providerID>:<DN>"). ok is false for
+// users who do not re-verify with a password (OIDC) or whose provider is
+// no longer registered.
+func (s *Server) passwordStepUpProvider(u *auth.User) (auth.AuthProvider, bool) {
+	switch u.Provider {
+	case "local":
+		return s.AuthRegistry.GetCredential("local")
+	case "ldap":
+		parts := strings.SplitN(u.ID, ":", 3)
+		if len(parts) != 3 || parts[0] != "ldap" || parts[1] == "" {
+			return nil, false
+		}
+		return s.AuthRegistry.GetCredential(parts[1])
+	}
+	return nil, false
+}
+
+// handleStepUpPassword opens a step-up window for a local or LDAP user who
+// re-enters their password (U3, KTD8, KTD10). Only the password is read
+// from the body: the account is always the caller's own, so a body naming
+// another user changes nothing. The verified identity must be the caller's
+// (same user id), and attempts count against a per-user step-up allowance
+// that is separate from sign-in, so exhausting it never blocks signing in.
+func (s *Server) handleStepUpPassword(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, api.Response{
+			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "not authenticated"},
+		})
+		return
+	}
+	provider, ok := s.passwordStepUpProvider(user)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, api.Response{
+			Error: &api.APIError{
+				Code:    http.StatusBadRequest,
+				Message: "this account cannot confirm its identity with a password",
+				Reason:  "step_up_method_unavailable",
+				Extra:   map[string]any{"methods": stepUpMethods(user)},
+			},
+		})
+		return
+	}
+	if user.SessionID == "" {
+		// A token from before session ids existed can never hold a window;
+		// signing in again issues one that can.
+		writeJSON(w, http.StatusUnauthorized, api.Response{
+			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "sign in again to continue"},
+		})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Password == "" || len(body.Password) > maxPasswordLen {
+		writeJSON(w, http.StatusBadRequest, api.Response{
+			Error: &api.APIError{Code: http.StatusBadRequest, Message: "password is required"},
+		})
+		return
+	}
+
+	if s.accountThrottle(w, r, "stepup", user.Provider+":"+user.ID, audit.ActionStepUp) {
+		return
+	}
+
+	verified, err := provider.Authenticate(r.Context(), auth.Credentials{Username: user.Username, Password: body.Password})
+	if err == nil && verified.ID != user.ID {
+		err = errors.New("verified identity is not the caller")
+	}
+	if err != nil {
+		entry := s.newAuditEntry(r, user.Username, audit.ActionStepUp, audit.ResultFailure)
+		entry.Detail = "password re-verification failed"
+		s.AuditLogger.Log(r.Context(), entry)
+		if errors.Is(err, auth.ErrLDAPTransient) {
+			writeJSON(w, http.StatusServiceUnavailable, api.Response{
+				Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: "the directory is unavailable; try again"},
+			})
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, api.Response{
+			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "incorrect password"},
+		})
+		return
+	}
+
+	g, err := s.StepUpGrants.Grant(r.Context(), user.SessionID, user.ID, auth.StepUpMethodPassword, auth.StepUpWindow)
+	if err != nil {
+		s.Logger.Error("opening step-up window", "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, api.Response{
+			Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: "could not confirm your identity; try again"},
+		})
+		return
+	}
+	entry := s.newAuditEntry(r, user.Username, audit.ActionStepUp, audit.ResultSuccess)
+	entry.Detail = "method: " + auth.StepUpMethodPassword
+	s.AuditLogger.Log(r.Context(), entry)
+	writeJSON(w, http.StatusOK, api.Response{Data: newStepUpStatus(user, g, true)})
 }
 
 // handleStepUpEnd closes the caller's step-up window early ("end

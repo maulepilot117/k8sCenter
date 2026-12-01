@@ -260,3 +260,182 @@ func TestStepUpMethods(t *testing.T) {
 		}
 	}
 }
+
+// --- U3: password and LDAP re-verification ---
+
+func postStepUpPassword(srv *Server, token, body string) *httptest.ResponseRecorder {
+	return serve(srv, authedRequest(http.MethodPost, "/api/v1/auth/stepup/password", token, body))
+}
+
+func activeGrant(t *testing.T, srv *Server, token string) (auth.StepUpGrant, bool) {
+	t.Helper()
+	claims, err := srv.TokenManager.ValidateAccessToken(token)
+	if err != nil {
+		t.Fatalf("ValidateAccessToken: %v", err)
+	}
+	g, ok, err := srv.StepUpGrants.Active(context.Background(), claims.SessionID, claims.Subject)
+	if err != nil {
+		t.Fatalf("Active: %v", err)
+	}
+	return g, ok
+}
+
+func TestStepUpPassword_LocalOpensWindow(t *testing.T) {
+	srv := testServer(t)
+	rec := &captureAudit{}
+	srv.AuditLogger = rec
+	token, _ := loginAdmin(t, srv)
+
+	w := postStepUpPassword(srv, token, `{"password":"password1234"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	g, ok := activeGrant(t, srv, token)
+	if !ok || g.Method != auth.StepUpMethodPassword {
+		t.Fatalf("grant = %+v, active %v; want an active password grant", g, ok)
+	}
+	var audited bool
+	for _, e := range rec.entries {
+		if e.Action == audit.ActionStepUp && e.Result == audit.ResultSuccess {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Error("successful re-verification not audited")
+	}
+	if w := serve(srv, authedRequest(http.MethodDelete, "/api/v1/users/some-id", token, "")); w.Code == http.StatusPreconditionRequired {
+		t.Error("guarded action still refused after re-verification")
+	}
+}
+
+func TestStepUpPassword_WrongPassword(t *testing.T) {
+	srv := testServer(t)
+	rec := &captureAudit{}
+	srv.AuditLogger = rec
+	token, _ := loginAdmin(t, srv)
+
+	if w := postStepUpPassword(srv, token, `{"password":"wrong-password"}`); w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Code)
+	}
+	if _, ok := activeGrant(t, srv, token); ok {
+		t.Error("wrong password opened a window")
+	}
+	var audited bool
+	for _, e := range rec.entries {
+		if e.Action == audit.ActionStepUp && e.Result == audit.ResultFailure {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Error("failed re-verification not audited")
+	}
+}
+
+// The account is always the caller's: naming another user, with that
+// user's password, verifies nothing.
+func TestStepUpPassword_IgnoresUsernameInBody(t *testing.T) {
+	srv := testServer(t)
+	token, _ := loginAdmin(t, srv)
+	if _, err := srv.LocalAuth.CreateUser(context.Background(), "bob", "bobs-password", []string{"viewer"}, nil); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if w := postStepUpPassword(srv, token, `{"username":"bob","password":"bobs-password"}`); w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Code)
+	}
+	if _, ok := activeGrant(t, srv, token); ok {
+		t.Error("another user's password opened the caller's window")
+	}
+}
+
+// Covers AE13: the step-up allowance runs out on its own, and signing in
+// still works for the same user afterwards.
+func TestStepUpPassword_ThrottleSeparateFromLogin(t *testing.T) {
+	srv := testServer(t)
+	token, _ := loginAdmin(t, srv)
+
+	var last int
+	for range 6 {
+		last = postStepUpPassword(srv, token, `{"password":"wrong-password"}`).Code
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("sixth attempt = %d, want 429", last)
+	}
+	if w := postLogin(t, srv, map[string]string{"username": "admin", "password": "password1234"}, "192.0.2.50:1"); w.Code != http.StatusOK {
+		t.Fatalf("login after step-up throttle = %d, want 200: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestStepUpPassword_OIDCUserRefused(t *testing.T) {
+	srv := testServer(t)
+	sid, _ := auth.NewSessionID()
+	token, err := srv.TokenManager.IssueAccessToken(&auth.User{ID: "oidc:idp:sub-1", Username: "o", Provider: "oidc", SessionID: sid})
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+	w := postStepUpPassword(srv, token, `{"password":"anything"}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"oidc"`) {
+		t.Fatalf("status = %d body %s; want 400 naming the oidc method", w.Code, w.Body.String())
+	}
+}
+
+func TestStepUpPassword_TokenWithoutSessionRefused(t *testing.T) {
+	srv := testServer(t)
+	token, _ := loginAdmin(t, srv)
+	claims, _ := srv.TokenManager.ValidateAccessToken(token)
+	noSID, _ := srv.TokenManager.IssueAccessToken(&auth.User{ID: claims.Subject, Username: claims.Username, Provider: "local", Roles: claims.Roles})
+	if w := postStepUpPassword(srv, noSID, `{"password":"password1234"}`); w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Code)
+	}
+}
+
+// fakeDirectory stands in for an LDAP provider: it accepts one password and
+// returns the identity it was built with.
+type fakeDirectory struct {
+	password string
+	user     *auth.User
+}
+
+func (f fakeDirectory) Authenticate(_ context.Context, c auth.Credentials) (*auth.User, error) {
+	if c.Password != f.password {
+		return nil, auth.ErrInvalidCredentials
+	}
+	return f.user, nil
+}
+
+func (fakeDirectory) Type() string { return "ldap" }
+
+func TestStepUpPassword_LDAP(t *testing.T) {
+	const id = "ldap:corp:uid=bob,dc=example,dc=com"
+	ldapUser := &auth.User{ID: id, Username: "bob", Provider: "ldap"}
+
+	cases := []struct {
+		name     string
+		dirUser  *auth.User
+		password string
+		want     int
+	}{
+		{"same identity", ldapUser, "right", http.StatusOK},
+		{"wrong password", ldapUser, "wrong", http.StatusUnauthorized},
+		{"directory returns another identity", &auth.User{ID: "ldap:corp:uid=eve,dc=example,dc=com", Username: "bob", Provider: "ldap"}, "right", http.StatusUnauthorized},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := testServer(t)
+			srv.AuthRegistry.RegisterCredential("corp", "Corp LDAP", fakeDirectory{password: "right", user: tc.dirUser})
+			sid, _ := auth.NewSessionID()
+			u := *ldapUser
+			u.SessionID = sid
+			token, err := srv.TokenManager.IssueAccessToken(&u)
+			if err != nil {
+				t.Fatalf("IssueAccessToken: %v", err)
+			}
+			if w := postStepUpPassword(srv, token, `{"password":"`+tc.password+`"}`); w.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tc.want, w.Body.String())
+			}
+			_, ok := activeGrant(t, srv, token)
+			if ok != (tc.want == http.StatusOK) {
+				t.Errorf("window open = %v, want %v", ok, tc.want == http.StatusOK)
+			}
+		})
+	}
+}
