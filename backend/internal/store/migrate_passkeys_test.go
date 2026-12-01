@@ -13,7 +13,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -22,11 +21,6 @@ import (
 var passkeyTables = []string{"webauthn_credentials", "webauthn_ceremonies", "enrollment_links"}
 
 const lockedPasswordSentinel = "!locked:passkey-only-account-rolled-back"
-
-func isPgCode(err error, code string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == code
-}
 
 func columnExists(t *testing.T, pool *pgxpool.Pool, table, column string) bool {
 	t.Helper()
@@ -69,7 +63,7 @@ func TestMigration000034_000035_RoundTrip(t *testing.T) {
 	if err := insertLocalUser(ctx, pool, "pw-user", new("$argon2id$v=19$m=65536,t=1,p=4$c2FsdA$aGFzaA")); err != nil {
 		t.Fatalf("writing a password user at 33: %v", err)
 	}
-	if err := insertLocalUser(ctx, pool, "no-pw-at-33", nil); !isPgCode(err, "23502") {
+	if err := insertLocalUser(ctx, pool, "no-pw-at-33", nil); !isPgError(err, "23502") {
 		t.Fatalf("NULL password at 33 = %v; want a not_null_violation", err)
 	}
 
@@ -94,16 +88,16 @@ func TestMigration000034_000035_RoundTrip(t *testing.T) {
 	if err := insertCredential(ctx, pool, "pk-user", filled(1, 32)); err != nil {
 		t.Fatalf("writing a credential: %v", err)
 	}
-	if err := insertCredential(ctx, pool, "pw-user", filled(1, 32)); !isPgCode(err, pgUniqueViolation) {
+	if err := insertCredential(ctx, pool, "pw-user", filled(1, 32)); !isPgError(err, pgUniqueViolation) {
 		t.Errorf("duplicate credential id = %v; want a unique_violation", err)
 	}
-	if err := insertCredential(ctx, pool, "ghost", filled(2, 32)); !isPgCode(err, pgForeignKeyViolation) {
+	if err := insertCredential(ctx, pool, "ghost", filled(2, 32)); !isPgError(err, pgForeignKeyViolation) {
 		t.Errorf("credential for a missing user = %v; want a foreign_key_violation", err)
 	}
 	if err := insertLink(ctx, pool, "pk-user", filled(3, 32)); err != nil {
 		t.Fatalf("writing a link: %v", err)
 	}
-	if err := insertLink(ctx, pool, "pk-user", filled(4, 32)); !isPgCode(err, pgUniqueViolation) {
+	if err := insertLink(ctx, pool, "pk-user", filled(4, 32)); !isPgError(err, pgUniqueViolation) {
 		t.Errorf("second open link for one user = %v; want a unique_violation", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE enrollment_links SET superseded_at = now() WHERE user_id = 'pk-user'`); err != nil {
@@ -117,10 +111,10 @@ func TestMigration000034_000035_RoundTrip(t *testing.T) {
 		t.Fatalf("writing a ceremony: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO webauthn_ceremonies (kind, user_id, session_data, expires_at)
-		VALUES ('step_up', 'pk-user', '{}', now() + interval '5 minutes')`); !isPgCode(err, pgCheckViolation) {
+		VALUES ('step_up', 'pk-user', '{}', now() + interval '5 minutes')`); !isPgError(err, pgCheckViolation) {
 		t.Errorf("step_up ceremony without a session id = %v; want a check_violation", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE local_users SET webauthn_user_handle = $1 WHERE id = 'pk-user'`, filled(5, 8)); !isPgCode(err, pgCheckViolation) {
+	if _, err := pool.Exec(ctx, `UPDATE local_users SET webauthn_user_handle = $1 WHERE id = 'pk-user'`, filled(5, 8)); !isPgError(err, pgCheckViolation) {
 		t.Errorf("8-byte user handle = %v; want a check_violation", err)
 	}
 
@@ -171,7 +165,7 @@ func TestMigration000034_000035_RoundTrip(t *testing.T) {
 	if pwPHC != "$argon2id$v=19$m=65536,t=1,p=4$c2FsdA$aGFzaA" {
 		t.Errorf("password account's hash changed on rollback: %q", pwPHC)
 	}
-	if err := insertLocalUser(ctx, pool, "no-pw-after-rollback", nil); !isPgCode(err, "23502") {
+	if err := insertLocalUser(ctx, pool, "no-pw-after-rollback", nil); !isPgError(err, "23502") {
 		t.Errorf("NULL password after rollback = %v; want a not_null_violation", err)
 	}
 
