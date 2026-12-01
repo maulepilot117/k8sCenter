@@ -112,11 +112,16 @@ type AuthConfig struct {
 // when auth.passkeys.displayname is unset.
 const DefaultPasskeysDisplayName = "k8sCenter"
 
+// DefaultPasskeysProviderMetadataURL is the FIDO Convenience Metadata
+// Service, the source of passkey provider names (passkey plan KTD15).
+const DefaultPasskeysProviderMetadataURL = "https://c-mds.fidoalliance.org/"
+
 // PasskeysConfig is the one place passkey availability comes from: passkeys
 // are available exactly when RPID is set, never from request headers.
 //
 // Env vars: KUBECENTER_AUTH_PASSKEYS_RPID, KUBECENTER_AUTH_PASSKEYS_ORIGINS
-// (comma-separated) and KUBECENTER_AUTH_PASSKEYS_DISPLAYNAME.
+// (comma-separated), KUBECENTER_AUTH_PASSKEYS_DISPLAYNAME and
+// KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL.
 //
 // Every passkey is bound to RPID. Changing or removing it stops every
 // registered passkey from working.
@@ -130,6 +135,12 @@ type PasskeysConfig struct {
 	Origins []string `koanf:"origins"`
 	// DisplayName is the name authenticators show for this site.
 	DisplayName string `koanf:"displayname"`
+	// ProviderMetadataURL is where provider names for passkeys are fetched,
+	// at most daily: DefaultPasskeysProviderMetadataURL, or an https://
+	// mirror of it. Set it empty to never fetch, as on an air-gapped
+	// install; names then come from the snapshot built into the binary.
+	// The names are display only and never decide access.
+	ProviderMetadataURL string `koanf:"providermetadataurl"`
 }
 
 // Available reports whether passkeys are configured on this install.
@@ -147,6 +158,9 @@ func (p PasskeysConfig) RPDisplayName() string {
 // would refuse, or one outside RPID, fails startup here rather than failing
 // every ceremony later.
 func (p PasskeysConfig) validate() error {
+	if err := validateProviderMetadataURL(p.ProviderMetadataURL); err != nil {
+		return err
+	}
 	if p.RPID == "" {
 		if len(p.Origins) > 0 {
 			return fmt.Errorf("auth.passkeys.origins is set but auth.passkeys.rpid is empty: set rpid to the hostname k8sCenter is served on, or remove origins")
@@ -170,6 +184,19 @@ func (p PasskeysConfig) validate() error {
 		if err := validatePasskeyOrigin(rpID, origin); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateProviderMetadataURL accepts an empty value (fetching off) or an
+// absolute https:// URL without credentials or a fragment.
+func validateProviderMetadataURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("auth.passkeys.providermetadataurl %q must be an https:// URL such as %s, or empty to turn fetching off", raw, DefaultPasskeysProviderMetadataURL)
 	}
 	return nil
 }
@@ -360,6 +387,8 @@ func Load(configPath string) (*Config, error) {
 		"alerting.retentiondays":       DefaultAlertingRetentionDays,
 		"alerting.ratelimit":           DefaultAlertingRateLimit,
 		"alerting.smtp.port":           DefaultAlertingSMTPPort,
+
+		"auth.passkeys.providermetadataurl": DefaultPasskeysProviderMetadataURL,
 	}
 	for key, val := range defaults {
 		k.Set(key, val)

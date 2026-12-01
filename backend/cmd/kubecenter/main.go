@@ -23,6 +23,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/certmanager"
 	"github.com/kubecenter/kubecenter/internal/changes"
 	"github.com/kubecenter/kubecenter/internal/config"
@@ -304,6 +305,16 @@ func main() {
 			}
 		}
 	}()
+
+	// Passkey provider names (KTD15) come from FIDO C-MDS, cached in
+	// PostgreSQL and refreshed at most daily by one replica, with the
+	// snapshot built into the binary as the fallback. Only an install with
+	// passkeys fetches; the passkey API (U10) reads providerNames.
+	providerNames := passkey.NewProviderNames()
+	if cfg.Auth.Passkeys.Available() {
+		go passkey.NewProviderRefresher(providerNames, passkeyStore,
+			cfg.Auth.Passkeys.ProviderMetadataURL, logger).Run(ctx)
+	}
 	rbacChecker := auth.NewRBACChecker(k8sClient, logger)
 	oidcStateStore := auth.NewOIDCStateStore()
 	oidcStateStore.StartCleanup(ctx, time.Minute)

@@ -330,6 +330,13 @@ func TestPasskeysConfigValidate(t *testing.T) {
 		{name: "rp id without origins refused", cfg: PasskeysConfig{RPID: "k8s.example.com"}, wantErr: "origins is empty"},
 		{name: "origins without rp id refused", cfg: PasskeysConfig{Origins: []string{"https://k8s.example.com"}}, wantErr: "rpid is empty"},
 		{name: "one bad origin among good ones refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com", "http://k8s.example.com"}}, wantErr: "only over https://"},
+		{name: "metadata url empty turns fetching off", cfg: PasskeysConfig{ProviderMetadataURL: ""}},
+		{name: "metadata mirror with a path", cfg: PasskeysConfig{ProviderMetadataURL: "https://mirror.internal/fido/c-mds.json"}},
+		{name: "metadata url over http refused", cfg: PasskeysConfig{ProviderMetadataURL: "http://c-mds.fidoalliance.org/"}, wantErr: "must be an https:// URL"},
+		{name: "metadata url without host refused", cfg: PasskeysConfig{ProviderMetadataURL: "https:///x"}, wantErr: "must be an https:// URL"},
+		{name: "metadata url with credentials refused", cfg: PasskeysConfig{ProviderMetadataURL: "https://u:p@mirror.internal/"}, wantErr: "must be an https:// URL"},
+		{name: "metadata url not a url refused", cfg: PasskeysConfig{ProviderMetadataURL: "c-mds.fidoalliance.org"}, wantErr: "must be an https:// URL"},
+		{name: "bad metadata url refused with passkeys off", cfg: PasskeysConfig{ProviderMetadataURL: "ftp://x"}, wantErr: "must be an https:// URL"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,6 +365,27 @@ func TestPasskeysConfigFromEnv(t *testing.T) {
 		}
 		if got := cfg.Auth.Passkeys.RPDisplayName(); got != DefaultPasskeysDisplayName {
 			t.Errorf("RPDisplayName() = %q, want %q", got, DefaultPasskeysDisplayName)
+		}
+		if got := cfg.Auth.Passkeys.ProviderMetadataURL; got != DefaultPasskeysProviderMetadataURL {
+			t.Errorf("ProviderMetadataURL = %q, want the C-MDS default %q", got, DefaultPasskeysProviderMetadataURL)
+		}
+	})
+
+	t.Run("an empty metadata url turns fetching off", func(t *testing.T) {
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL", "")
+		cfg, err := Load("")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if got := cfg.Auth.Passkeys.ProviderMetadataURL; got != "" {
+			t.Errorf("ProviderMetadataURL = %q, want empty", got)
+		}
+	})
+
+	t.Run("an http metadata url fails startup", func(t *testing.T) {
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL", "http://mirror.internal/")
+		if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "must be an https:// URL") {
+			t.Fatalf("Load = %v, want an https error", err)
 		}
 	})
 
