@@ -18,7 +18,7 @@ const testOIDCProvider = "corp"
 // and the state store its flows go to.
 func newTestOIDCProvider(t *testing.T) (*OIDCProvider, *oidctest.IdP, *OIDCStateStore) {
 	t.Helper()
-	idp := oidctest.New(t, "k8scenter")
+	idp := oidctest.New(t, "k8scenter", "http://k8scenter.test/api/v1/auth/oidc/corp/callback")
 	store := NewOIDCStateStore()
 	p, err := NewOIDCProvider(context.Background(), OIDCProviderConfig{
 		ID:           testOIDCProvider,

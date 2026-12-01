@@ -24,7 +24,7 @@ func oidcStepUpServer(t *testing.T) (*Server, *oidctest.IdP, *captureAudit) {
 	srv := testServer(t)
 	rec := &captureAudit{}
 	srv.AuditLogger = rec
-	idp := oidctest.New(t, "k8scenter")
+	idp := oidctest.New(t, "k8scenter", "http://k8scenter.test/api/v1/auth/oidc/corp/callback")
 	p, err := auth.NewOIDCProvider(context.Background(), auth.OIDCProviderConfig{
 		ID:           "corp",
 		IssuerURL:    idp.URL,

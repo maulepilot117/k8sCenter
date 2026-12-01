@@ -36,6 +36,11 @@ type IdP struct {
 	URL string
 	// ClientID is the audience of issued ID tokens.
 	ClientID string
+	// RedirectURI is the client's registered redirect URI. As at a real
+	// IdP, an authorization request naming any other redirect_uri is
+	// refused, so the authorization endpoint never redirects to a URL taken
+	// from the request.
+	RedirectURI string
 
 	key *rsa.PrivateKey
 
@@ -51,14 +56,15 @@ type authorization struct {
 	claims    map[string]any
 }
 
-// New starts an IdP for clientID; it is closed when the test ends.
-func New(t testing.TB, clientID string) *IdP {
+// New starts an IdP for a client registered with clientID and
+// redirectURI; it is closed when the test ends.
+func New(t testing.TB, clientID, redirectURI string) *IdP {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generating IdP key: %v", err)
 	}
-	idp := &IdP{ClientID: clientID, key: key, codes: make(map[string]authorization)}
+	idp := &IdP{ClientID: clientID, RedirectURI: redirectURI, key: key, codes: make(map[string]authorization)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", idp.discovery)
 	mux.HandleFunc("GET /authorize", idp.authorize)
@@ -121,9 +127,13 @@ func (i *IdP) discovery(w http.ResponseWriter, _ *http.Request) {
 
 func (i *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	redirect, err := url.Parse(q.Get("redirect_uri"))
-	if err != nil || q.Get("client_id") != i.ClientID {
+	if q.Get("client_id") != i.ClientID || q.Get("redirect_uri") != i.RedirectURI {
 		http.Error(w, "bad authorization request", http.StatusBadRequest)
+		return
+	}
+	redirect, err := url.Parse(i.RedirectURI)
+	if err != nil {
+		http.Error(w, "bad registered redirect URI", http.StatusInternalServerError)
 		return
 	}
 	code := randomHex()
