@@ -1193,3 +1193,35 @@ Inspect:
       FROM passkey_provider_metadata;
   Force a refresh on the next tick:
     UPDATE passkey_provider_metadata SET next_attempt_at = '-infinity';
+------------------------------------------------------------------------
+000037_notification_target_user (passkey core, passkey plan U11, 2026-12-01)
+------------------------------------------------------------------------
+
+Adds nc_notifications.target_user_id (TEXT, references local_users(id),
+ON DELETE CASCADE), adds 'security' to the source CHECK, and adds
+nc_notifications_target_check: target_user_id is set exactly when source
+is 'security'. Adds the partial index idx_nc_notif_target.
+
+What it is for:
+  Security alerts tell one local user that their account changed: a passkey
+  added or removed (by them or an admin), an enrollment link used on their
+  account, their password turned off (R20). Each row names its one reader.
+  The feed, unread count and mark-read admit a security row only for that
+  user; admins do not see other users' alerts. Security rows are never sent
+  to Slack, webhooks, mobile push or email digests, and notification rules
+  cannot name the source. Deleting a user deletes their alerts.
+
+Operator action: none.
+
+Lock impact: ADD COLUMN with no default is a catalog-only change. Adding
+the two CHECK constraints scans nc_notifications once under an ACCESS
+EXCLUSIVE lock; the table is pruned to 90 days, so the scan is short.
+
+Rollback:
+  The down file deletes every security notification (and its read marks),
+  then drops the column and restores the 000031 source list. The audit log
+  keeps the events the alerts described.
+
+Inspect:
+    SELECT target_user_id, count(*) FROM nc_notifications
+     WHERE source = 'security' GROUP BY target_user_id;
