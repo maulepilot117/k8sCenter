@@ -80,6 +80,14 @@ const (
 	ActionPasskeyRename Action = "passkey_rename"
 	ActionPasskeyRemove Action = "passkey_remove"
 
+	// Enrollment links (passkey plan R22, KTD11). ActionEnrollmentLinkIssue
+	// records an admin issuing a link (ResourceName is the account's id;
+	// Detail gives the expiry); ActionEnrollmentLinkUse records a link
+	// registering a passkey and signing its holder in (ResourceName is the
+	// passkey's id; Detail names it). The token never appears in either.
+	ActionEnrollmentLinkIssue Action = "enrollment_link_issue"
+	ActionEnrollmentLinkUse   Action = "enrollment_link_use"
+
 	// Infrastructure / cross-cutting actions
 	//
 	// ActionRateLimited fires when the rate-limit middleware rejects a

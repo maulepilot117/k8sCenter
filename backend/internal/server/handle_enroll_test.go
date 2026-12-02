@@ -1,0 +1,332 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+
+	"github.com/kubecenter/kubecenter/internal/audit"
+	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
+	"github.com/kubecenter/kubecenter/internal/config"
+	"github.com/kubecenter/kubecenter/internal/notifications"
+)
+
+// newEnrollLinks is newPasskeyEnroll with passkeys configured, so links
+// can be issued, and the admin signed in with a step-up window.
+func newEnrollLinks(t *testing.T) (*passkeyEnroll, string) {
+	t.Helper()
+	e := newPasskeyEnroll(t)
+	e.srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: loginRPID, Origins: []string{loginOrigin}}
+	return e, signInAs(t, e.srv, "admin", "password1234")
+}
+
+func (e *passkeyEnroll) issueLink(adminToken, userID string) *httptest.ResponseRecorder {
+	return serve(e.srv, authedRequest(http.MethodPost, "/api/v1/users/"+userID+"/enrollment-link", adminToken, ""))
+}
+
+// linkToken issues a link for userID and returns its token.
+func (e *passkeyEnroll) linkToken(t *testing.T, adminToken, userID string) string {
+	t.Helper()
+	w := e.issueLink(adminToken, userID)
+	var resp struct {
+		Data enrollmentLinkIssued `json:"data"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+		t.Fatalf("issue link: %d %s", w.Code, w.Body.String())
+	}
+	_, token, ok := strings.Cut(resp.Data.URL, "#")
+	if !ok {
+		t.Fatalf("link %q has no fragment", resp.Data.URL)
+	}
+	return token
+}
+
+// enrollPost posts to a public enrollment route the way the browser does.
+func (e *passkeyEnroll) enrollPost(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return (&passkeyLogin{srv: e.srv}).post("/enroll/"+path, passkeytest.MustJSON(t, body), nil)
+}
+
+func (e *passkeyEnroll) enrollBegin(t *testing.T, token string) (string, *protocol.CredentialCreation) {
+	t.Helper()
+	w := e.enrollPost(t, "begin", map[string]any{"token": token})
+	var resp struct {
+		Data struct {
+			CeremonyID string                      `json:"ceremonyId"`
+			Options    protocol.CredentialCreation `json:"options"`
+		} `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Data.CeremonyID == "" {
+		t.Fatalf("enroll begin: %d %s", w.Code, w.Body.String())
+	}
+	handle, err := base64.RawURLEncoding.DecodeString(fmt.Sprint(resp.Data.Options.Response.User.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Data.Options.Response.User.ID = protocol.URLEncodedBase64(handle)
+	return resp.Data.CeremonyID, &resp.Data.Options
+}
+
+func (e *passkeyEnroll) enrollFinish(t *testing.T, token, ceremonyID string, credential []byte, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.enrollPost(t, "finish", map[string]any{
+		"token": token, "ceremonyId": ceremonyID, "credential": json.RawMessage(credential), "name": name,
+	})
+}
+
+// enroll runs a whole enrollment with signer.
+func (e *passkeyEnroll) enrollWith(t *testing.T, token string, signer *passkeytest.Authenticator, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	id, creation := e.enrollBegin(t, token)
+	return e.enrollFinish(t, token, id, signer.Create(t, creation), name)
+}
+
+// enrolledToken decodes a successful enrollment's access token.
+func enrolledToken(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	var resp struct {
+		Data sessionTokens `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Data.AccessToken == "" ||
+		resp.Data.ExpiresIn != int(auth.AccessTokenLifetime.Seconds()) {
+		t.Fatalf("enroll finish = %d %s; want 200 with tokens", w.Code, w.Body.String())
+	}
+	return resp.Data.AccessToken
+}
+
+// Covers R10/R12 and KTD11 for issuing: an admin with a step-up window gets
+// a link on the configured origin, valid for the enroll TTL and never
+// cached; the issue is audited without the token. Other callers are
+// refused.
+func TestIssueEnrollmentLink(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+	w := e.issueLink(admin, e.bobID)
+	var resp struct {
+		Data enrollmentLinkIssued `json:"data"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+		t.Fatalf("issue = %d %s; want 201", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q; want no-store", got)
+	}
+	token, ok := strings.CutPrefix(resp.Data.URL, loginOrigin+"/enroll#")
+	if !ok || len(token) != 43 {
+		t.Errorf("url = %q; want %s/enroll#<43-character token>", resp.Data.URL, loginOrigin)
+	}
+	if left := time.Until(resp.Data.ExpiresAt); left < auth.EnrollLinkTTL-time.Minute || left > auth.EnrollLinkTTL {
+		t.Errorf("expires in %v; want about %v", left, auth.EnrollLinkTTL)
+	}
+	issues := e.auditsOf(audit.ActionEnrollmentLinkIssue)
+	if len(issues) != 1 || issues[0].User != "admin" || issues[0].ResourceKind != "User" || issues[0].ResourceName != e.bobID ||
+		!strings.HasPrefix(issues[0].Detail, "expires ") {
+		t.Errorf("enrollment_link_issue audits = %+v; want one for bob by admin with the expiry", issues)
+	}
+	all, _ := json.Marshal(e.audit.snapshot())
+	if strings.Contains(string(all), token) {
+		t.Error("the audit log holds the link's token")
+	}
+
+	if w := e.issueLink(admin, "no-such-user"); w.Code != http.StatusNotFound {
+		t.Errorf("unknown account = %d; want 404", w.Code)
+	}
+	bob := signInAs(t, e.srv, "bob", "password5678")
+	if w := e.issueLink(bob, e.adminID); w.Code != http.StatusForbidden {
+		t.Errorf("non-admin = %d; want 403", w.Code)
+	}
+	// A link needs an origin to point at.
+	e.srv.Config.Auth.Passkeys.Origins = nil
+	if w := e.issueLink(admin, e.bobID); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("no configured origin = %d %s; want 503", w.Code, w.Body.String())
+	}
+	serve(e.srv, authedRequest(http.MethodDelete, "/api/v1/auth/stepup", admin, ""))
+	assertStepUpRequired(t, e.issueLink(admin, e.bobID), auth.StepUpMethodPassword)
+}
+
+// Covers AE3, F5 and R12/R20/R21 on a password account: a superseded link
+// fails; the current one registers a passkey, turns the password off, ends
+// the account's other sessions, signs the holder in as the account, alerts
+// the owner and is audited; it cannot be used twice.
+func TestEnroll_SupersededThenCurrent(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+	bobsSession := signInAs(t, e.srv, "bob", "password5678")
+	a := e.linkToken(t, admin, e.bobID)
+	b := e.linkToken(t, admin, e.bobID)
+
+	if w := e.enrollPost(t, "begin", map[string]any{"token": a}); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid or has expired") {
+		t.Errorf("begin with superseded link A = %d %s; want 400", w.Code, w.Body.String())
+	}
+	id, creation := e.enrollBegin(t, b)
+	w := e.enrollFinish(t, b, id, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin).Create(t, creation), "Laptop")
+	token := enrolledToken(t, w)
+	if refreshCookie(w) == "" {
+		t.Error("no refresh cookie")
+	}
+	if claims, err := e.srv.TokenManager.ValidateAccessToken(token); err != nil || claims.Subject != e.bobID {
+		t.Errorf("signed in as %+v, %v; want bob", claims, err)
+	}
+	if code := get(t, e.srv, "/api/v1/auth/stepup", token); code != http.StatusOK {
+		t.Errorf("/auth/stepup with the new token = %d; want 200", code)
+	}
+	if code := get(t, e.srv, "/api/v1/auth/stepup", bobsSession); code != http.StatusUnauthorized {
+		t.Errorf("bob's earlier session = %d; want 401", code)
+	}
+	if w := passwordLogin(e.srv, "bob", "password5678"); w.Code != http.StatusUnauthorized {
+		t.Errorf("bob's password after enrollment = %d; want 401", w.Code)
+	}
+	if w := e.enrollFinish(t, b, id, []byte(`{"id":"x"}`), "Again"); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid or has expired") {
+		t.Errorf("finish with the used link = %d %s; want 400", w.Code, w.Body.String())
+	}
+
+	var bobs []recordedAlert
+	for _, a := range e.alerts.snapshot() {
+		if a.userID == e.bobID {
+			bobs = append(bobs, a)
+		}
+	}
+	if len(bobs) != 2 || bobs[0] != (recordedAlert{e.bobID, notifications.SecurityEnrollmentLinkUsed, "Laptop", nil}) ||
+		bobs[1] != (recordedAlert{e.bobID, notifications.SecurityPasswordRemoved, "", nil}) {
+		t.Errorf("bob's alerts = %+v; want enrollment_link_used naming Laptop, then password_removed", bobs)
+	}
+	uses := e.auditsOf(audit.ActionEnrollmentLinkUse)
+	list, _ := e.srv.Passkeys.Passkeys(context.Background(), e.bobID)
+	if len(list) != 1 || len(uses) != 1 || uses[0].Result != audit.ResultSuccess || uses[0].User != "bob" ||
+		uses[0].ResourceName != list[0].ID || uses[0].Detail != "passkey: Laptop; password sign-in turned off" {
+		t.Errorf("enrollment_link_use audits = %+v for passkeys %+v; want one success naming Laptop", uses, list)
+	}
+}
+
+// A passkey account recovering with a link (F5): its other sessions end
+// and the owner is alerted, but no password is turned off.
+func TestEnroll_RecoversPasskeyAccount(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+	_, laptop, _ := e.enroll(t, "bob", "password5678", "Laptop")
+	before := len(e.alerts.snapshot())
+	bobsSession := passkeyAccessToken(t, &passkeyLogin{srv: e.srv, signer: laptop})
+
+	enrolledToken(t, e.enrollWith(t, e.linkToken(t, admin, e.bobID), passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone"))
+	if code := get(t, e.srv, "/api/v1/auth/stepup", bobsSession); code != http.StatusUnauthorized {
+		t.Errorf("bob's passkey session after recovery = %d; want 401", code)
+	}
+	if n := e.count(t, e.bobID); n != 2 {
+		t.Errorf("passkeys = %d; want 2: a link does not revoke existing ones", n)
+	}
+	alerts := e.alerts.snapshot()[before:]
+	if len(alerts) != 1 || alerts[0] != (recordedAlert{e.bobID, notifications.SecurityEnrollmentLinkUsed, "Phone", nil}) {
+		t.Errorf("alerts = %+v; want only enrollment_link_used naming Phone", alerts)
+	}
+	if uses := e.auditsOf(audit.ActionEnrollmentLinkUse); len(uses) != 1 || uses[0].Detail != "passkey: Phone" {
+		t.Errorf("enrollment_link_use audits = %+v; want one naming Phone only", uses)
+	}
+}
+
+// Covers KTD11's one error: an unknown, malformed, superseded or used link,
+// or one whose account was deleted, gets the same body from begin and from
+// finish. (Expiry maps to the same service error; the service tests cover
+// it.)
+func TestEnroll_InvalidLinksLookAlike(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+	superseded := e.linkToken(t, admin, e.bobID)
+	current := e.linkToken(t, admin, e.bobID)
+	enrolledToken(t, e.enrollWith(t, current, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Laptop"))
+	unknown := base64.RawURLEncoding.EncodeToString(make([]byte, 32)) // well formed, never issued
+	if err := e.srv.LocalAuth.Store().Create(context.Background(), auth.UserRecord{ID: "carol-id", Username: "carol", K8sUsername: "carol", Roles: []string{"viewer"}}); err != nil {
+		t.Fatal(err)
+	}
+	deleted := e.linkToken(t, admin, "carol-id")
+	if err := e.srv.LocalAuth.Store().Delete(context.Background(), "carol-id"); err != nil {
+		t.Fatal(err)
+	}
+
+	want, _ := json.Marshal(enrollLinkInvalid)
+	for name, token := range map[string]string{
+		"unknown": unknown, "malformed": "not a token", "empty": "", "superseded": superseded, "used": current, "account deleted": deleted,
+	} {
+		for _, w := range []*httptest.ResponseRecorder{
+			e.enrollPost(t, "begin", map[string]any{"token": token}),
+			e.enrollPost(t, "finish", map[string]any{"token": token, "ceremonyId": "abc-123", "credential": map[string]string{"id": "x"}, "name": "Key"}),
+		} {
+			if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != string(want) {
+				t.Errorf("%s: %d %s; want 400 %s", name, w.Code, w.Body.String(), want)
+			}
+		}
+	}
+	if alerts := len(e.alerts.snapshot()); alerts != 2 {
+		t.Errorf("alerts = %d; want only the one enrollment's two", alerts)
+	}
+}
+
+// A finish the passkey service refuses stores nothing and keeps the link
+// usable: a bad name, a response that does not verify (audited), a passkey
+// already registered (audited), or a malformed body.
+func TestEnroll_Refusals(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+	laptop := passkeytest.NewAuthenticator(t, loginRPID, loginOrigin)
+	enrolledToken(t, e.enrollWith(t, e.linkToken(t, admin, e.bobID), laptop, "Laptop"))
+	token := e.linkToken(t, admin, e.bobID)
+
+	id, creation := e.enrollBegin(t, token)
+	response := laptop.Create(t, creation)
+	if w := e.enrollFinish(t, token, id, response, " "); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), `"message":"`+auth.ErrPasskeyNameInvalid.Error()+`"`) {
+		t.Errorf("blank name = %d %s; want 400", w.Code, w.Body.String())
+	}
+	if w := e.enrollFinish(t, token, id, response, "Laptop again"); w.Code != http.StatusConflict {
+		t.Errorf("a registered passkey = %d %s; want 409", w.Code, w.Body.String())
+	}
+	id, _ = e.enrollBegin(t, token)
+	if w := e.enrollFinish(t, token, id, []byte(`{"id":"x"}`), "Phone"); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "could not be verified") {
+		t.Errorf("a response that does not verify = %d %s; want 400", w.Code, w.Body.String())
+	}
+	for name, body := range map[string]map[string]any{
+		"bad ceremony id": {"token": token, "ceremonyId": "not a ceremony!", "credential": map[string]string{"id": "x"}},
+		"no credential":   {"token": token, "ceremonyId": "abc-123"},
+	} {
+		if w := e.enrollPost(t, "finish", body); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request body") {
+			t.Errorf("%s = %d %s; want 400 invalid request body", name, w.Code, w.Body.String())
+		}
+	}
+	if w := (&passkeyLogin{srv: e.srv}).post("/enroll/begin", []byte(`{`), nil); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "invalid request body") {
+		t.Errorf("malformed begin = %d %s; want 400 invalid request body", w.Code, w.Body.String())
+	}
+
+	uses := e.auditsOf(audit.ActionEnrollmentLinkUse)
+	if len(uses) != 3 || uses[1].Result != audit.ResultFailure || uses[1].User != "bob" || uses[1].Detail != "passkey already registered" ||
+		uses[2].Result != audit.ResultFailure || uses[2].Detail != "passkey registration failed" {
+		t.Errorf("enrollment_link_use audits = %+v; want the success, then the duplicate and the failed verification", uses)
+	}
+	if n := e.count(t, e.bobID); n != 1 {
+		t.Errorf("passkeys = %d; want 1", n)
+	}
+	enrolledToken(t, e.enrollWith(t, token, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone"))
+}
+
+// A link for a new account with no password signs its holder in and alerts
+// only that a link was used.
+func TestEnroll_NewAccount(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+	if err := e.srv.LocalAuth.Store().Create(context.Background(), auth.UserRecord{ID: "carol-id", Username: "carol", K8sUsername: "carol", Roles: []string{"viewer"}}); err != nil {
+		t.Fatal(err)
+	}
+	token := enrolledToken(t, e.enrollWith(t, e.linkToken(t, admin, "carol-id"), passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone"))
+	if claims, err := e.srv.TokenManager.ValidateAccessToken(token); err != nil || claims.Subject != "carol-id" || claims.Username != "carol" {
+		t.Errorf("signed in as %+v, %v; want carol", claims, err)
+	}
+	if alerts := e.alerts.snapshot(); len(alerts) != 1 || alerts[0] != (recordedAlert{"carol-id", notifications.SecurityEnrollmentLinkUsed, "Phone", nil}) {
+		t.Errorf("alerts = %+v; want only enrollment_link_used", alerts)
+	}
+	if uses := e.auditsOf(audit.ActionEnrollmentLinkUse); len(uses) != 1 || uses[0].User != "carol" || uses[0].Detail != "passkey: Phone" {
+		t.Errorf("enrollment_link_use audits = %+v; want carol's, naming Phone only", uses)
+	}
+}

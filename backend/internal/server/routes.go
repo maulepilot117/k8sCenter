@@ -93,6 +93,9 @@ func (s *Server) registerRoutes() {
 					pr.Use(middleware.RateLimit(s.PasskeyRateLimiter), requirePasskeyRequest)
 					pr.Post("/login/begin", s.handlePasskeyLoginBegin)
 					pr.Post("/login/finish", s.handlePasskeyLoginFinish)
+					// Redeeming an enrollment link (U19, KTD11).
+					pr.Post("/enroll/begin", s.handleEnrollBegin)
+					pr.Post("/enroll/finish", s.handleEnrollFinish)
 				})
 			}
 		})
@@ -308,6 +311,9 @@ func (s *Server) registerRoutes() {
 				ur.With(s.requireStepUp, middleware.RateLimit(s.RateLimiter)).Post("/", s.handleCreateUser)
 				ur.With(s.requireStepUp).Delete("/{id}", s.handleDeleteUser)
 				ur.With(s.requireStepUp).Put("/{id}/password", s.handleUpdateUserPassword)
+				if s.Passkeys != nil {
+					ur.With(s.requireStepUp).Post("/{id}/enrollment-link", s.handleIssueEnrollmentLink)
+				}
 			})
 
 			// Audit log route — admin only

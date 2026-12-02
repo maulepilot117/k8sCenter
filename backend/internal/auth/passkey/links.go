@@ -63,15 +63,30 @@ func (s *Service) IssueEnrollmentLink(ctx context.Context, userID string, purpos
 	return token, link, nil
 }
 
+// activeLink returns the link a token belongs to, and its hash, while the
+// link can be used.
+func (s *Service) activeLink(ctx context.Context, token string) (auth.EnrollmentLink, []byte, error) {
+	hash, err := HashEnrollmentToken(token)
+	if err != nil {
+		return auth.EnrollmentLink{}, nil, err
+	}
+	link, err := s.store.ActiveEnrollmentLink(ctx, hash)
+	return link, hash, err
+}
+
+// EnrollmentLinkOwner returns the account an enrollment link was issued
+// for, while the link can be used. A token that cannot be used for any
+// reason is auth.ErrEnrollmentLinkInvalid.
+func (s *Service) EnrollmentLinkOwner(ctx context.Context, token string) (string, error) {
+	link, _, err := s.activeLink(ctx, token)
+	return link.UserID, err
+}
+
 // BeginEnrollment starts registering a passkey on the account an enrollment
 // link was issued for. The link is checked, not used. A token that cannot
 // be used for any reason is auth.ErrEnrollmentLinkInvalid.
 func (s *Service) BeginEnrollment(ctx context.Context, token string) (*protocol.CredentialCreation, string, error) {
-	hash, err := HashEnrollmentToken(token)
-	if err != nil {
-		return nil, "", err
-	}
-	link, err := s.store.ActiveEnrollmentLink(ctx, hash)
+	link, hash, err := s.activeLink(ctx, token)
 	if err != nil {
 		return nil, "", err
 	}
