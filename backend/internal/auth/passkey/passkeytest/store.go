@@ -259,3 +259,38 @@ func (m *Store) Use(credentialID []byte) (auth.PasskeyUse, bool) {
 	u, ok := m.uses[string(credentialID)]
 	return u, ok
 }
+
+// Users returns the user store this store was built over, with the password
+// rules the PostgreSQL user store keeps for an account with passkeys
+// (KTD4): UpdatePassword refuses it with auth.ErrHasPasskeys, and
+// ResetPasswordRemovingPasskeys deletes its passkeys with the password
+// change, bumping the epoch when any were removed.
+func (m *Store) Users() auth.UserStore { return passwordRules{m.users, m} }
+
+type passwordRules struct {
+	*auth.MemoryUserStore
+	passkeys *Store
+}
+
+func (p passwordRules) UpdatePassword(ctx context.Context, id, passwordPHC string) error {
+	p.passkeys.mu.Lock()
+	defer p.passkeys.mu.Unlock()
+	if len(p.passkeys.passkeys[id]) > 0 {
+		return auth.ErrHasPasskeys
+	}
+	return p.MemoryUserStore.UpdatePassword(ctx, id, passwordPHC)
+}
+
+func (p passwordRules) ResetPasswordRemovingPasskeys(ctx context.Context, id, passwordPHC string) (int, error) {
+	p.passkeys.mu.Lock()
+	defer p.passkeys.mu.Unlock()
+	if err := p.MemoryUserStore.UpdatePassword(ctx, id, passwordPHC); err != nil {
+		return 0, err
+	}
+	removed := len(p.passkeys.passkeys[id])
+	if removed > 0 {
+		delete(p.passkeys.passkeys, id)
+		p.passkeys.epochs[id]++
+	}
+	return removed, nil
+}

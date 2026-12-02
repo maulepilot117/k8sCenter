@@ -484,77 +484,59 @@ func TestHandleCreateUser_PasswordTooShort(t *testing.T) {
 	}
 }
 
-// passkeyHolderStore wraps the memory user store and pretends the accounts
-// in passkeys hold that many passkeys: the memory store itself never has
-// any, because passkeys need PostgreSQL.
-type passkeyHolderStore struct {
-	auth.UserStore
-	passkeys map[string]int
-}
-
-func (s *passkeyHolderStore) UpdatePassword(ctx context.Context, id, phc string) error {
-	if s.passkeys[id] > 0 {
-		return auth.ErrHasPasskeys
-	}
-	return s.UserStore.UpdatePassword(ctx, id, phc)
-}
-
-func (s *passkeyHolderStore) ResetPasswordRemovingPasskeys(ctx context.Context, id, phc string) (int, error) {
-	n := s.passkeys[id]
-	delete(s.passkeys, id)
-	return n, s.UserStore.UpdatePassword(ctx, id, phc)
-}
-
-// With passkeys available, a reset for an account with passkeys is refused
-// with 409 (R16); with them unavailable, it removes them, succeeds and says
-// so in the audit entry (R15, AE11).
+// Covers R16, R15 and AE11 against the passkey store's password rules.
+// While passkeys are available, an admin cannot set a password on an account
+// that signs in with a passkey: 409, pointing at an enrollment link, and the
+// account is unchanged. Once they are unavailable, the reset deletes its
+// passkeys, ends its sessions, says so in the audit entry, and the user
+// signs in with the new password.
 func TestHandleUpdateUserPassword_AccountWithPasskeys(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		available   bool
-		wantCode    int
-		wantDetail  string
-		wantRemoved bool
-	}{
-		{"passkeys available", true, http.StatusConflict, "", false},
-		{"passkeys unavailable", false, http.StatusOK, "removed 2 passkey(s)", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := testServer(t)
-			token, _ := loginAdmin(t, srv)
-			grantStepUp(t, srv, token)
-			user, err := srv.LocalAuth.CreateUser(context.Background(), "pkuser", "oldpassword1", []string{"viewer"}, nil)
-			if err != nil {
-				t.Fatalf("CreateUser: %v", err)
-			}
-			holder := &passkeyHolderStore{UserStore: srv.LocalAuth.Store(), passkeys: map[string]int{user.ID: 2}}
-			srv.LocalAuth = auth.NewLocalProvider(holder, srv.Logger)
-			if tc.available {
-				srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: "localhost", Origins: []string{"http://localhost:5173"}}
-			}
-			rec := &recordingAuditLogger{}
-			srv.AuditLogger = rec
+	e := newPasskeyEnroll(t)
+	admin := signInAs(t, e.srv, "admin", "password1234")
+	_, bobsKey, _ := e.enroll(t, "bob", "password5678", "Bob's key")
+	passkeySignIn := &passkeyLogin{srv: e.srv, signer: bobsKey}
+	bobsSession := passkeyAccessToken(t, passkeySignIn)
+	reset := func() *httptest.ResponseRecorder {
+		return serve(e.srv, authedRequest(http.MethodPut, "/api/v1/users/"+e.bobID+"/password", admin, `{"password":"newpassword1"}`))
+	}
 
-			w := httptest.NewRecorder()
-			srv.Router.ServeHTTP(w, authedRequest(http.MethodPut, "/api/v1/users/"+user.ID+"/password", token, `{"password":"newpassword1"}`))
-			if w.Code != tc.wantCode {
-				t.Fatalf("status = %d, want %d: %s", w.Code, tc.wantCode, w.Body.String())
-			}
-			if removed := holder.passkeys[user.ID] == 0; removed != tc.wantRemoved {
-				t.Errorf("passkeys removed = %v, want %v", removed, tc.wantRemoved)
-			}
-			var detail string
-			for _, e := range rec.snapshot() {
-				if e.ResourceKind == "User" && e.ResourceName == user.ID {
-					detail = e.Detail
-				}
-			}
-			if tc.wantDetail != "" && !strings.Contains(detail, tc.wantDetail) {
-				t.Errorf("audit detail = %q, want it to mention %q", detail, tc.wantDetail)
-			}
-			if tc.wantCode == http.StatusConflict && !strings.Contains(w.Body.String(), "enrollment link") {
-				t.Errorf("409 body does not point the admin at an enrollment link: %s", w.Body.String())
-			}
-		})
+	e.srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: loginRPID, Origins: []string{loginOrigin}}
+	if w := reset(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "enrollment link") {
+		t.Fatalf("reset while passkeys are available = %d %s; want 409 pointing at an enrollment link", w.Code, w.Body.String())
+	}
+	if n := e.count(t, e.bobID); n != 1 {
+		t.Errorf("bob's passkeys after a refused reset = %d; want 1", n)
+	}
+	if w := passwordLogin(e.srv, "bob", "newpassword1"); w.Code != http.StatusUnauthorized {
+		t.Errorf("the refused password signs in: %d", w.Code)
+	}
+	if code := get(t, e.srv, "/api/v1/auth/stepup", bobsSession); code != http.StatusOK {
+		t.Errorf("bob's session after a refused reset = %d; want 200", code)
+	}
+
+	e.srv.Config.Auth.Passkeys = config.PasskeysConfig{}
+	if w := reset(); w.Code != http.StatusOK {
+		t.Fatalf("reset while passkeys are unavailable = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if n := e.count(t, e.bobID); n != 0 {
+		t.Errorf("bob's passkeys after the reset = %d; want 0", n)
+	}
+	if code := get(t, e.srv, "/api/v1/auth/stepup", bobsSession); code != http.StatusUnauthorized {
+		t.Errorf("bob's passkey session after the reset = %d; want 401", code)
+	}
+	if w := passkeySignIn.signIn(t, bobsKey); w.Code != http.StatusUnauthorized {
+		t.Errorf("sign-in with the removed passkey = %d; want 401", w.Code)
+	}
+	if w := passwordLogin(e.srv, "bob", "newpassword1"); w.Code != http.StatusOK {
+		t.Errorf("sign-in with the new password = %d %s; want 200", w.Code, w.Body.String())
+	}
+	var detail string
+	for _, entry := range e.audit.snapshot() {
+		if entry.ResourceKind == "User" && entry.ResourceName == e.bobID {
+			detail = entry.Detail
+		}
+	}
+	if !strings.Contains(detail, "removed 1 passkey(s)") {
+		t.Errorf("audit detail = %q; want it to count the removed passkey", detail)
 	}
 }

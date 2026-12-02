@@ -169,9 +169,9 @@ func TestListMyPasskeys_UnreadableAndUnauthenticated(t *testing.T) {
 }
 
 // passkeyEnroll is a server with passkeys configured whose session epochs
-// come from the passkey store, as in production, with two local accounts on
-// passwords: admin (password1234, the caller signIn uses) and bob
-// (password5678).
+// and password rules come from the passkey store, as in production, with
+// two local accounts on passwords: admin (password1234, the caller signIn
+// uses) and bob (password5678).
 type passkeyEnroll struct {
 	srv     *Server
 	audit   *recordingAuditLogger
@@ -185,10 +185,10 @@ func newPasskeyEnroll(t *testing.T) *passkeyEnroll {
 	ctx := context.Background()
 	base := testServer(t)
 	users := auth.NewMemoryUserStore()
-	local := auth.NewLocalProvider(users, base.Logger)
+	store := passkeytest.NewStore(users)
+	local := auth.NewLocalProvider(store.Users(), base.Logger)
 	registry := auth.NewProviderRegistry()
 	registry.RegisterCredential("local", "Local Accounts", local)
-	store := passkeytest.NewStore(users)
 	svc, err := passkey.New(passkey.Config{RPID: loginRPID, Origins: []string{loginOrigin}, DisplayName: "k8sCenter"}, store, users)
 	if err != nil {
 		t.Fatal(err)

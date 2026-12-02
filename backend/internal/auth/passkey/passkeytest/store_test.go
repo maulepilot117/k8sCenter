@@ -113,3 +113,50 @@ func TestStore_RenameAndDelete(t *testing.T) {
 		t.Errorf("refused deletes changed the epoch to %d; want 2", e)
 	}
 }
+
+// Users keeps the PostgreSQL password rules: no password beside passkeys,
+// and a reset that removes them ends the account's sessions.
+func TestStore_UsersPasswordRules(t *testing.T) {
+	ctx := context.Background()
+	users := auth.NewMemoryUserStore()
+	newUser(t, users, "alice")
+	newUser(t, users, "bob")
+	s := NewStore(users)
+	addPasskey(t, s, "alice", 1)
+	addPasskey(t, s, "alice", 2)
+	rules := s.Users()
+
+	if err := rules.UpdatePassword(ctx, "alice", "phc-new"); !errors.Is(err, auth.ErrHasPasskeys) {
+		t.Errorf("password beside passkeys = %v; want ErrHasPasskeys", err)
+	}
+	if rec, _ := users.GetByID(ctx, "alice"); rec.PasswordPHC != nil {
+		t.Error("a refused password was stored")
+	}
+	if err := rules.UpdatePassword(ctx, "bob", "phc-bob"); err != nil {
+		t.Errorf("password for an account without passkeys = %v", err)
+	}
+	if n, err := rules.ResetPasswordRemovingPasskeys(ctx, "bob", "phc-bob2"); err != nil || n != 0 {
+		t.Errorf("reset without passkeys = %d, %v; want 0", n, err)
+	}
+	if e, _ := s.SessionEpoch(ctx, "bob"); e != 0 {
+		t.Errorf("bob's epoch = %d; want 0: nothing was removed", e)
+	}
+
+	before, _ := s.SessionEpoch(ctx, "alice")
+	n, err := rules.ResetPasswordRemovingPasskeys(ctx, "alice", "phc-reset")
+	if err != nil || n != 2 {
+		t.Fatalf("reset = %d, %v; want 2 removed", n, err)
+	}
+	if list, _ := s.ListPasskeys(ctx, "alice"); len(list) != 0 {
+		t.Errorf("passkeys after reset = %d; want 0", len(list))
+	}
+	if rec, _ := users.GetByID(ctx, "alice"); rec.PasswordPHC == nil || *rec.PasswordPHC != "phc-reset" {
+		t.Errorf("password after reset = %v; want phc-reset", rec.PasswordPHC)
+	}
+	if e, _ := s.SessionEpoch(ctx, "alice"); e != before+1 {
+		t.Errorf("epoch after reset = %d; want %d", e, before+1)
+	}
+	if _, err := rules.ResetPasswordRemovingPasskeys(ctx, "ghost", "phc"); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("reset of a missing account = %v; want ErrUserNotFound", err)
+	}
+}
