@@ -127,12 +127,16 @@ func (s *Server) registerRoutes() {
 			ar.Get("/auth/me", s.handleAuthMe)
 			// Step-up window: status, early end, and opening one by
 			// re-entering a password (local, LDAP) or signing in at the
-			// IdP again (OIDC; finished by the OIDC callback above).
-			// The passkey method follows in PR2.
+			// IdP again (OIDC; finished by the OIDC callback above), or with
+			// a passkey while passkeys are configured.
 			ar.Get("/auth/stepup", s.handleStepUpStatus)
 			ar.Delete("/auth/stepup", s.handleStepUpEnd)
 			ar.Post("/auth/stepup/password", s.handleStepUpPassword)
 			ar.Post("/auth/stepup/oidc/start", s.handleStepUpOIDCStart)
+			if s.Passkeys != nil {
+				ar.Post("/auth/stepup/passkey/begin", s.handleStepUpPasskeyBegin)
+				ar.Post("/auth/stepup/passkey/finish", s.handleStepUpPasskeyFinish)
+			}
 			ar.Get("/cluster/info", s.handleClusterInfo)
 
 			// Per-cluster, per-identity capability disclosure (U8). Deliberately

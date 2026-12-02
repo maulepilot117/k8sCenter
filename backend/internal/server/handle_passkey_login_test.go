@@ -30,6 +30,9 @@ type passkeyLogin struct {
 	signer *passkeytest.Authenticator
 	userID string
 	epoch  int64
+	// epochs is the session-epoch source; an account created later needs
+	// an entry before it can sign in.
+	epochs *stubEpochs
 }
 
 // newPasskeyLogin builds the server. deviceBound registers a passkey that
@@ -79,7 +82,7 @@ func newPasskeyLogin(t *testing.T, deviceBound bool) *passkeyLogin {
 		t.Fatal(err)
 	}
 	epochs.set(u.ID, epoch, nil)
-	return &passkeyLogin{srv: srv, audit: rec, signer: signer, userID: u.ID, epoch: epoch}
+	return &passkeyLogin{srv: srv, audit: rec, signer: signer, userID: u.ID, epoch: epoch, epochs: epochs}
 }
 
 // post sends a passkey request the way the browser does; edit changes it
