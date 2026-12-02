@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 )
 
 const (
@@ -17,7 +18,7 @@ const (
 
 type fixture struct {
 	svc    *Service
-	store  *memStore
+	store  *passkeytest.Store
 	users  *auth.MemoryUserStore
 	userID string
 }
@@ -32,7 +33,7 @@ func newFixture(t *testing.T) *fixture {
 	if err := users.Create(ctx, auth.UserRecord{ID: "u2", Username: "bob", K8sUsername: "bob"}); err != nil {
 		t.Fatal(err)
 	}
-	store := newMemStore(users)
+	store := passkeytest.NewStore(users)
 	svc, err := New(Config{RPID: testRPID, Origins: []string{testOrigin}, DisplayName: "k8sCenter"}, store, users)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -41,14 +42,14 @@ func newFixture(t *testing.T) *fixture {
 }
 
 // register runs a full registration for userID with authenticator a.
-func (f *fixture) register(t *testing.T, userID string, a *softAuthenticator) auth.PasskeyCredential {
+func (f *fixture) register(t *testing.T, userID string, a *passkeytest.Authenticator) auth.PasskeyCredential {
 	t.Helper()
 	ctx := context.Background()
 	creation, ceremony, err := f.svc.BeginRegistration(ctx, userID, nil)
 	if err != nil {
 		t.Fatalf("BeginRegistration: %v", err)
 	}
-	cred, _, err := f.svc.FinishRegistration(ctx, ceremony, a.create(t, creation), "Laptop")
+	cred, _, err := f.svc.FinishRegistration(ctx, ceremony, a.Create(t, creation), "Laptop")
 	if err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
 	}
@@ -58,8 +59,8 @@ func (f *fixture) register(t *testing.T, userID string, a *softAuthenticator) au
 func TestRegistrationStoresCredential(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	a := newSoftAuthenticator(t, testRPID, testOrigin)
-	copy(a.aaguid, []byte{0xea, 0x9b, 0x8d, 0x66, 0x4d, 0x01, 0x1d, 0x21, 0x3c, 0xe4, 0xb6, 0xb4, 0x8c, 0xb5, 0x75, 0xd4})
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
+	copy(a.AAGUID, []byte{0xea, 0x9b, 0x8d, 0x66, 0x4d, 0x01, 0x1d, 0x21, 0x3c, 0xe4, 0xb6, 0xb4, 0x8c, 0xb5, 0x75, 0xd4})
 
 	creation, ceremony, err := f.svc.BeginRegistration(ctx, f.userID, nil)
 	if err != nil {
@@ -73,17 +74,17 @@ func TestRegistrationStoresCredential(t *testing.T) {
 		t.Errorf("RP ID = %q, want %q", opts.RelyingParty.ID, testRPID)
 	}
 
-	cred, epoch, err := f.svc.FinishRegistration(ctx, ceremony, a.create(t, creation), "Laptop")
+	cred, epoch, err := f.svc.FinishRegistration(ctx, ceremony, a.Create(t, creation), "Laptop")
 	if err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
 	}
-	if cred.UserID != f.userID || string(cred.CredentialID) != string(a.credID) || cred.Name != "Laptop" {
+	if cred.UserID != f.userID || string(cred.CredentialID) != string(a.CredID) || cred.Name != "Laptop" {
 		t.Errorf("stored credential = %+v", cred)
 	}
 	if !cred.BackupEligible || !cred.BackupState || !cred.UserVerified {
 		t.Errorf("flags = BE %v BS %v UV %v; want all true", cred.BackupEligible, cred.BackupState, cred.UserVerified)
 	}
-	if string(cred.AAGUID) != string(a.aaguid) || cred.RPID != testRPID {
+	if string(cred.AAGUID) != string(a.AAGUID) || cred.RPID != testRPID {
 		t.Errorf("AAGUID = %x, RP ID = %q", cred.AAGUID, cred.RPID)
 	}
 	if epoch != 1 {
@@ -95,7 +96,7 @@ func TestRegistrationStoresCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ex := again.Response.CredentialExcludeList; len(ex) != 1 || string(ex[0].CredentialID) != string(a.credID) {
+	if ex := again.Response.CredentialExcludeList; len(ex) != 1 || string(ex[0].CredentialID) != string(a.CredID) {
 		t.Errorf("exclude list = %+v; want the existing passkey", ex)
 	}
 }
@@ -103,12 +104,12 @@ func TestRegistrationStoresCredential(t *testing.T) {
 func TestRegistrationReplayAndBadInput(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 	creation, ceremony, err := f.svc.BeginRegistration(ctx, f.userID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp := a.create(t, creation)
+	resp := a.Create(t, creation)
 
 	// A bad name is refused before the ceremony is used up.
 	if _, _, err := f.svc.FinishRegistration(ctx, ceremony, resp, ""); !errors.Is(err, auth.ErrPasskeyNameInvalid) {
@@ -137,26 +138,26 @@ func TestRegistrationBrowserReportedFields(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 
-	short := newSoftAuthenticator(t, testRPID, testOrigin)
-	short.credID = short.credID[:MinCredentialIDLen-1]
+	short := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
+	short.CredID = short.CredID[:MinCredentialIDLen-1]
 	creation, ceremony, err := f.svc.BeginRegistration(ctx, f.userID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.FinishRegistration(ctx, ceremony, short.create(t, creation), "Short"); !errors.Is(err, ErrVerification) {
-		t.Errorf("credential ID of %d bytes = %v; want ErrVerification", len(short.credID), err)
+	if _, _, err := f.svc.FinishRegistration(ctx, ceremony, short.Create(t, creation), "Short"); !errors.Is(err, ErrVerification) {
+		t.Errorf("credential ID of %d bytes = %v; want ErrVerification", len(short.CredID), err)
 	}
 	if list, _ := f.store.ListPasskeys(ctx, f.userID); len(list) != 0 {
 		t.Errorf("a refused registration stored %d passkeys", len(list))
 	}
 
-	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 	creation, ceremony, err = f.svc.BeginRegistration(ctx, f.userID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var resp map[string]any
-	if err := json.Unmarshal(a.create(t, creation), &resp); err != nil {
+	if err := json.Unmarshal(a.Create(t, creation), &resp); err != nil {
 		t.Fatal(err)
 	}
 	reported := []string{"usb", "carrier-pigeon", "usb", "internal"}
@@ -164,7 +165,7 @@ func TestRegistrationBrowserReportedFields(t *testing.T) {
 		reported = append(reported, "x")
 	}
 	resp["response"].(map[string]any)["transports"] = reported
-	cred, _, err := f.svc.FinishRegistration(ctx, ceremony, mustJSON(t, resp), "Laptop")
+	cred, _, err := f.svc.FinishRegistration(ctx, ceremony, passkeytest.MustJSON(t, resp), "Laptop")
 	if err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
 	}
@@ -182,12 +183,12 @@ func TestRegistrationRedeemsLink(t *testing.T) {
 	if _, err := f.store.IssueEnrollmentLink(ctx, f.userID, hash, auth.LinkPurposeEnroll, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 	creation, ceremony, err := f.svc.BeginRegistration(ctx, f.userID, hash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, _, err := f.svc.FinishRegistration(ctx, ceremony, a.create(t, creation), "Phone")
+	cred, _, err := f.svc.FinishRegistration(ctx, ceremony, a.Create(t, creation), "Phone")
 	if err != nil {
 		t.Fatalf("FinishRegistration via link: %v", err)
 	}
@@ -202,9 +203,9 @@ func TestRegistrationRedeemsLink(t *testing.T) {
 func TestDiscoverableLogin(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 	f.register(t, f.userID, a)
-	b := newSoftAuthenticator(t, testRPID, testOrigin)
+	b := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 	f.register(t, "u2", b)
 
 	assertion, ceremony, err := f.svc.BeginLogin(ctx)
@@ -214,21 +215,21 @@ func TestDiscoverableLogin(t *testing.T) {
 	if len(assertion.Response.AllowedCredentials) != 0 || assertion.Response.UserVerification != "required" {
 		t.Errorf("assertion options = %+v; want discoverable with user verification required", assertion.Response)
 	}
-	a.counter = 1
-	res, err := f.svc.FinishLogin(ctx, ceremony, a.get(t, assertion))
+	a.Counter = 1
+	res, err := f.svc.FinishLogin(ctx, ceremony, a.Get(t, assertion))
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}
 	if res.UserID != f.userID || res.CloneWarning {
 		t.Errorf("login result = %+v; want alice without a clone warning", res)
 	}
-	if use, ok := f.store.uses[string(a.credID)]; !ok || use.SignCount != 1 {
+	if use, ok := f.store.Use(a.CredID); !ok || use.SignCount != 1 {
 		t.Errorf("recorded use = %+v, %v; want sign count 1", use, ok)
 	}
 
 	// The other account's passkey signs in as that account.
 	assertion, ceremony, _ = f.svc.BeginLogin(ctx)
-	if res, err := f.svc.FinishLogin(ctx, ceremony, b.get(t, assertion)); err != nil || res.UserID != "u2" {
+	if res, err := f.svc.FinishLogin(ctx, ceremony, b.Get(t, assertion)); err != nil || res.UserID != "u2" {
 		t.Errorf("bob's login = %+v, %v", res, err)
 	}
 }
@@ -236,37 +237,37 @@ func TestDiscoverableLogin(t *testing.T) {
 func TestLoginRejections(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 	f.register(t, f.userID, a)
 
 	t.Run("wrong origin", func(t *testing.T) {
 		assertion, ceremony, _ := f.svc.BeginLogin(ctx)
 		evil := *a
-		evil.origin = "https://evil.example"
-		if _, err := f.svc.FinishLogin(ctx, ceremony, evil.get(t, assertion)); !errors.Is(err, ErrVerification) {
+		evil.Origin = "https://evil.example"
+		if _, err := f.svc.FinishLogin(ctx, ceremony, evil.Get(t, assertion)); !errors.Is(err, ErrVerification) {
 			t.Errorf("assertion from https://evil.example = %v, want ErrVerification", err)
 		}
 	})
 	t.Run("wrong RP ID", func(t *testing.T) {
 		assertion, ceremony, _ := f.svc.BeginLogin(ctx)
 		other := *a
-		other.rpID = "evil.example"
-		if _, err := f.svc.FinishLogin(ctx, ceremony, other.get(t, assertion)); !errors.Is(err, ErrVerification) {
+		other.RPID = "evil.example"
+		if _, err := f.svc.FinishLogin(ctx, ceremony, other.Get(t, assertion)); !errors.Is(err, ErrVerification) {
 			t.Errorf("assertion for another RP ID = %v, want ErrVerification", err)
 		}
 	})
 	t.Run("unknown credential", func(t *testing.T) {
 		assertion, ceremony, _ := f.svc.BeginLogin(ctx)
-		stranger := newSoftAuthenticator(t, testRPID, testOrigin)
-		stranger.userHandle = []byte("no-such-handle-0123456789")
-		if _, err := f.svc.FinishLogin(ctx, ceremony, stranger.get(t, assertion)); !errors.Is(err, ErrVerification) {
+		stranger := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
+		stranger.UserHandle = []byte("no-such-handle-0123456789")
+		if _, err := f.svc.FinishLogin(ctx, ceremony, stranger.Get(t, assertion)); !errors.Is(err, ErrVerification) {
 			t.Errorf("unregistered passkey = %v, want ErrVerification", err)
 		}
 	})
 	t.Run("replayed ceremony", func(t *testing.T) {
 		assertion, ceremony, _ := f.svc.BeginLogin(ctx)
-		a.counter++
-		resp := a.get(t, assertion)
+		a.Counter++
+		resp := a.Get(t, assertion)
 		if _, err := f.svc.FinishLogin(ctx, ceremony, resp); err != nil {
 			t.Fatalf("first finish: %v", err)
 		}
@@ -276,10 +277,10 @@ func TestLoginRejections(t *testing.T) {
 	})
 	t.Run("tampered signature", func(t *testing.T) {
 		assertion, ceremony, _ := f.svc.BeginLogin(ctx)
-		a.counter++
+		a.Counter++
 		forged := *a
-		forged.key = newSoftAuthenticator(t, testRPID, testOrigin).key
-		if _, err := f.svc.FinishLogin(ctx, ceremony, forged.get(t, assertion)); !errors.Is(err, ErrVerification) {
+		forged.Key = passkeytest.NewAuthenticator(t, testRPID, testOrigin).Key
+		if _, err := f.svc.FinishLogin(ctx, ceremony, forged.Get(t, assertion)); !errors.Is(err, ErrVerification) {
 			t.Errorf("signature from another key = %v, want ErrVerification", err)
 		}
 	})
@@ -300,21 +301,21 @@ func TestCounterRegression(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			ctx := context.Background()
-			a := newSoftAuthenticator(t, testRPID, testOrigin)
-			a.backupEligible, a.backupState = tc.synced, tc.synced
-			a.counter = 10
+			a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
+			a.BackupEligible, a.BackupState = tc.synced, tc.synced
+			a.Counter = 10
 			f.register(t, f.userID, a)
 
 			assertion, ceremony, _ := f.svc.BeginLogin(ctx)
-			a.counter = 5
-			res, err := f.svc.FinishLogin(ctx, ceremony, a.get(t, assertion))
+			a.Counter = 5
+			res, err := f.svc.FinishLogin(ctx, ceremony, a.Get(t, assertion))
 			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
 				t.Fatalf("FinishLogin = %v, want %v", err, tc.wantErr)
 			}
 			if res.CloneWarning != tc.wantWarning {
 				t.Errorf("CloneWarning = %v, want %v", res.CloneWarning, tc.wantWarning)
 			}
-			_, recorded := f.store.uses[string(a.credID)]
+			_, recorded := f.store.Use(a.CredID)
 			if recorded != (tc.wantErr == nil) {
 				t.Errorf("use recorded = %v; a rejected assertion must not be written back", recorded)
 			}
@@ -328,18 +329,18 @@ func TestCounterRegression(t *testing.T) {
 func TestStepUp(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 	f.register(t, f.userID, a)
 
 	assertion, ceremony, err := f.svc.BeginStepUp(ctx, f.userID, "sid-1")
 	if err != nil {
 		t.Fatalf("BeginStepUp: %v", err)
 	}
-	if allowed := assertion.Response.AllowedCredentials; len(allowed) != 1 || string(allowed[0].CredentialID) != string(a.credID) {
+	if allowed := assertion.Response.AllowedCredentials; len(allowed) != 1 || string(allowed[0].CredentialID) != string(a.CredID) {
 		t.Errorf("allowed credentials = %+v; want only the account's passkey", allowed)
 	}
-	a.counter = 1
-	if res, err := f.svc.FinishStepUp(ctx, ceremony, f.userID, "sid-1", a.get(t, assertion)); err != nil || res.UserID != f.userID {
+	a.Counter = 1
+	if res, err := f.svc.FinishStepUp(ctx, ceremony, f.userID, "sid-1", a.Get(t, assertion)); err != nil || res.UserID != f.userID {
 		t.Fatalf("FinishStepUp = %+v, %v", res, err)
 	}
 
@@ -349,8 +350,8 @@ func TestStepUp(t *testing.T) {
 		{"another account", "u2", "sid-1"},
 	} {
 		assertion, ceremony, _ := f.svc.BeginStepUp(ctx, f.userID, "sid-1")
-		a.counter++
-		if _, err := f.svc.FinishStepUp(ctx, ceremony, tc.user, tc.session, a.get(t, assertion)); !errors.Is(err, ErrVerification) {
+		a.Counter++
+		if _, err := f.svc.FinishStepUp(ctx, ceremony, tc.user, tc.session, a.Get(t, assertion)); !errors.Is(err, ErrVerification) {
 			t.Errorf("step-up finished from %s = %v, want ErrVerification", tc.name, err)
 		}
 	}
@@ -365,20 +366,20 @@ func TestStepUp(t *testing.T) {
 func TestStepUpVerificationFailures(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	a := newSoftAuthenticator(t, testRPID, testOrigin)
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 	f.register(t, f.userID, a)
 
 	evil := *a
-	evil.origin = "https://evil.example"
+	evil.Origin = "https://evil.example"
 	forged := *a
-	forged.key = newSoftAuthenticator(t, testRPID, testOrigin).key
+	forged.Key = passkeytest.NewAuthenticator(t, testRPID, testOrigin).Key
 
-	for name, signer := range map[string]*softAuthenticator{"wrong origin": &evil, "another key": &forged} {
+	for name, signer := range map[string]*passkeytest.Authenticator{"wrong origin": &evil, "another key": &forged} {
 		assertion, ceremony, err := f.svc.BeginStepUp(ctx, f.userID, "sid-1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.svc.FinishStepUp(ctx, ceremony, f.userID, "sid-1", signer.get(t, assertion)); !errors.Is(err, ErrVerification) {
+		if _, err := f.svc.FinishStepUp(ctx, ceremony, f.userID, "sid-1", signer.Get(t, assertion)); !errors.Is(err, ErrVerification) {
 			t.Errorf("%s = %v, want ErrVerification", name, err)
 		}
 	}

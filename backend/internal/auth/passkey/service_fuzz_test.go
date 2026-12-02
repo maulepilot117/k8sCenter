@@ -33,6 +33,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 )
 
 const (
@@ -71,9 +72,9 @@ func FuzzFinishCeremonies(f *testing.F) {
 		ctx := context.Background()
 
 		fx := newFixture(t)
-		signer := newSoftAuthenticator(t, testRPID, testOrigin)
+		signer := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 		owned := fx.register(t, fx.userID, signer)
-		handle := signer.userHandle
+		handle := signer.UserHandle
 
 		var (
 			valid  []byte
@@ -81,12 +82,12 @@ func FuzzFinishCeremonies(f *testing.F) {
 		)
 		switch kind {
 		case fuzzRegister:
-			fresh := newSoftAuthenticator(t, testRPID, testOrigin)
+			fresh := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
 			creation, ceremony, err := fx.svc.BeginRegistration(ctx, fx.userID, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			valid = fresh.create(t, creation)
+			valid = fresh.Create(t, creation)
 			finish = func(response []byte) (string, []byte, *auth.PasskeyCredential, error) {
 				cred, _, err := fx.svc.FinishRegistration(ctx, ceremony, response, "Fuzzed")
 				return cred.UserID, cred.CredentialID, &cred, err
@@ -96,7 +97,7 @@ func FuzzFinishCeremonies(f *testing.F) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			valid = signer.get(t, assertion)
+			valid = signer.Get(t, assertion)
 			finish = func(response []byte) (string, []byte, *auth.PasskeyCredential, error) {
 				res, err := fx.svc.FinishLogin(ctx, ceremony, response)
 				return res.UserID, res.Credential.CredentialID, nil, err
@@ -106,7 +107,7 @@ func FuzzFinishCeremonies(f *testing.F) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			valid = signer.get(t, assertion)
+			valid = signer.Get(t, assertion)
 			finish = func(response []byte) (string, []byte, *auth.PasskeyCredential, error) {
 				res, err := fx.svc.FinishStepUp(ctx, ceremony, fx.userID, "session-1", response)
 				return res.UserID, res.Credential.CredentialID, nil, err
@@ -140,8 +141,8 @@ func FuzzFinishCeremonies(f *testing.F) {
 			t.Fatalf("succeeded for account %q; the ceremony belongs to %q", userID, fx.userID)
 		}
 		if kind != fuzzRegister {
-			if !bytes.Equal(credID, signer.credID) {
-				t.Fatalf("sign-in resolved to credential %x; only %x is registered", credID, signer.credID)
+			if !bytes.Equal(credID, signer.CredID) {
+				t.Fatalf("sign-in resolved to credential %x; only %x is registered", credID, signer.CredID)
 			}
 			return
 		}
