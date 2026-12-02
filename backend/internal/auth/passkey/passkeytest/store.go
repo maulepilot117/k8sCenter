@@ -140,6 +140,20 @@ func (m *Store) SessionEpoch(ctx context.Context, userID string) (int64, error) 
 	return m.epochs[userID], nil
 }
 
+// BumpSessionEpoch ends every session the account has, as the user
+// store's does in PostgreSQL.
+func (m *Store) BumpSessionEpoch(ctx context.Context, userID string) (int64, error) {
+	if m.users != nil {
+		if _, err := m.users.GetByID(ctx, userID); err != nil {
+			return 0, auth.ErrUserNotFound
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.epochs[userID]++
+	return m.epochs[userID], nil
+}
+
 func (m *Store) RenamePasskey(_ context.Context, userID, id, name string) error {
 	if err := auth.ValidatePasskeyName(name); err != nil {
 		return err

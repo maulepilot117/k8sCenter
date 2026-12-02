@@ -88,6 +88,12 @@ const (
 	ActionEnrollmentLinkIssue Action = "enrollment_link_issue"
 	ActionEnrollmentLinkUse   Action = "enrollment_link_use"
 
+	// ActionAdminRecovery records a recover-admin run (passkey plan R14,
+	// R22): User is system:recovery, ResourceName the target's username,
+	// Detail what was issued or why it was refused. The credential never
+	// appears.
+	ActionAdminRecovery Action = "admin_recovery"
+
 	// Infrastructure / cross-cutting actions
 	//
 	// ActionRateLimited fires when the rate-limit middleware rejects a

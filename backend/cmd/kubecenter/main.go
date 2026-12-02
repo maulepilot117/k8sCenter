@@ -44,6 +44,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/policy"
 	"github.com/kubecenter/kubecenter/internal/preferences"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
+	"github.com/kubecenter/kubecenter/internal/recovery"
 	"github.com/kubecenter/kubecenter/internal/rubrik"
 	"github.com/kubecenter/kubecenter/internal/scanning"
 	"github.com/kubecenter/kubecenter/internal/server"
@@ -58,6 +59,12 @@ import (
 )
 
 func main() {
+	// recover-admin restores a locked-out admin and exits; it needs only the
+	// configuration and PostgreSQL (passkey plan U12, KTD13).
+	if len(os.Args) > 1 && os.Args[1] == recovery.Command {
+		os.Exit(recovery.Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
+	}
+
 	configPath := flag.String("config", "", "path to config file")
 	flag.Parse()
 
