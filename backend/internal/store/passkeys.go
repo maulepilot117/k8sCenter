@@ -310,6 +310,110 @@ SELECT COALESCE(bool_or(id = $2::uuid), false), count(*)
 	return epoch, nil
 }
 
+// lastAdminLock is the transaction advisory lock every decision about
+// whether an admin is left able to sign in takes (KTD20).
+const lastAdminLock = "local_users_last_admin"
+
+// RevokePasskeys implements auth.EnrollmentLinkStore.
+func (s *PasskeyStore) RevokePasskeys(ctx context.Context, rev auth.PasskeyRevocation) (auth.PasskeyRevocationResult, error) {
+	var res auth.PasskeyRevocationResult
+	if rev.Link != nil {
+		if err := validateEnrollmentLinkRequest(rev.Link.TokenHash, rev.Link.Purpose, rev.Link.IssuedBy); err != nil {
+			return res, err
+		}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return res, fmt.Errorf("beginning passkey revoke: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lastAdminLock); err != nil {
+		return res, fmt.Errorf("taking the last-admin lock: %w", err)
+	}
+	var hasPassword, isAdmin bool
+	err = tx.QueryRow(ctx, `
+SELECT password_phc IS NOT NULL, 'admin' = ANY(roles)
+  FROM local_users WHERE id = $1 FOR UPDATE`, rev.UserID).Scan(&hasPassword, &isAdmin)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return res, auth.ErrUserNotFound
+	}
+	if err != nil {
+		return res, fmt.Errorf("locking user: %w", err)
+	}
+
+	var rows pgx.Rows
+	if rev.PasskeyID == "" {
+		rows, err = tx.Query(ctx, `SELECT `+passkeyColumns+` FROM webauthn_credentials
+WHERE user_id = $1 ORDER BY created_at, id`, rev.UserID)
+	} else {
+		rows, err = tx.Query(ctx, `SELECT `+passkeyColumns+` FROM webauthn_credentials
+WHERE user_id = $1 AND id = $2::uuid`, rev.UserID, rev.PasskeyID)
+	}
+	if err != nil {
+		return res, fmt.Errorf("finding passkeys to revoke: %w", err)
+	}
+	res.Revoked, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (auth.PasskeyCredential, error) {
+		return scanPasskey(row)
+	})
+	switch {
+	case isPgError(err, pgInvalidTextRepresentation):
+		return res, auth.ErrPasskeyNotFound
+	case err != nil:
+		return res, fmt.Errorf("finding passkeys to revoke: %w", err)
+	case rev.PasskeyID != "" && len(res.Revoked) == 0:
+		return res, auth.ErrPasskeyNotFound
+	}
+
+	var held int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM webauthn_credentials WHERE user_id = $1`, rev.UserID).Scan(&held); err != nil {
+		return res, fmt.Errorf("counting passkeys: %w", err)
+	}
+	if held == len(res.Revoked) && !hasPassword && isAdmin && rev.Link == nil {
+		// Another admin counts only while they can sign in: one whose own
+		// passkeys were just revoked still holds the role. The advisory lock
+		// makes two such revocations take turns, so the second sees the
+		// first's result.
+		var otherAdmins int
+		if err := tx.QueryRow(ctx, `
+SELECT count(*) FROM local_users u
+ WHERE u.id <> $1 AND 'admin' = ANY(u.roles)
+   AND (u.password_phc IS NOT NULL
+        OR EXISTS (SELECT 1 FROM webauthn_credentials c WHERE c.user_id = u.id))`, rev.UserID).Scan(&otherAdmins); err != nil {
+			return res, fmt.Errorf("counting admins able to sign in: %w", err)
+		}
+		if otherAdmins == 0 {
+			return res, auth.ErrLastAdminPasskeys
+		}
+	}
+
+	if len(res.Revoked) > 0 {
+		ids := make([]string, len(res.Revoked))
+		for i, c := range res.Revoked {
+			ids[i] = c.ID
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM webauthn_credentials WHERE user_id = $1 AND id = ANY($2::uuid[])`,
+			rev.UserID, ids); err != nil {
+			return res, fmt.Errorf("revoking passkeys: %w", err)
+		}
+	}
+	if res.Epoch, err = bumpSessionEpochTx(ctx, tx, rev.UserID); err != nil {
+		return res, err
+	}
+	if rev.Link != nil {
+		link, err := insertEnrollmentLinkTx(ctx, tx, rev.UserID, rev.Link.TokenHash, rev.Link.Purpose, rev.Link.IssuedBy)
+		if err != nil {
+			return res, err
+		}
+		res.Link = &link
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return res, fmt.Errorf("committing passkey revoke: %w", err)
+	}
+	return res, nil
+}
+
 // CreateCeremony stores c and returns its id; it expires CeremonyTTL from now.
 func (s *PasskeyStore) CreateCeremony(ctx context.Context, c auth.PasskeyCeremony) (string, error) {
 	if err := auth.ValidateCeremony(c); err != nil {
