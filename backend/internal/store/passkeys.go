@@ -349,3 +349,33 @@ RETURNING id, kind, COALESCE(user_id, ''), COALESCE(session_id, ''), link_token_
 	c.Kind = auth.CeremonyKind(k)
 	return c, nil
 }
+
+// PasskeyInventory counts registered passkeys by RP ID, and local accounts
+// with no password, for the passkey health check (auth.CheckPasskeyHealth,
+// R3). Two plain reads: a change between them only shifts a count the
+// operator reads as a warning.
+func (s *PasskeyStore) PasskeyInventory(ctx context.Context) (auth.PasskeyInventory, error) {
+	inv := auth.PasskeyInventory{CredentialsByRPID: map[string]int{}}
+	rows, err := s.pool.Query(ctx, `SELECT rp_id, count(*) FROM webauthn_credentials GROUP BY rp_id`)
+	if err != nil {
+		return inv, fmt.Errorf("counting passkeys by RP ID: %w", err)
+	}
+	for rows.Next() {
+		var (
+			rpID string
+			n    int
+		)
+		if err := rows.Scan(&rpID, &n); err != nil {
+			rows.Close()
+			return inv, fmt.Errorf("scanning passkey counts: %w", err)
+		}
+		inv.CredentialsByRPID[rpID] = n
+	}
+	if err := rows.Err(); err != nil {
+		return inv, fmt.Errorf("counting passkeys by RP ID: %w", err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM local_users WHERE password_phc IS NULL`).Scan(&inv.PasswordlessAccounts); err != nil {
+		return inv, fmt.Errorf("counting passwordless accounts: %w", err)
+	}
+	return inv, nil
+}

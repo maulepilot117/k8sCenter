@@ -365,3 +365,43 @@ func TestPasskeyStore_Ceremonies(t *testing.T) {
 		t.Errorf("expired ceremony = %v, want ErrCeremonyNotFound", err)
 	}
 }
+
+// The inventory counts passkeys per RP ID and passwordless accounts. It
+// reads the whole database, so it runs in its own throwaway one.
+func TestPasskeyStore_PasskeyInventory(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	if err := m.Up(); err != nil {
+		t.Fatalf("migrating: %v", err)
+	}
+	ctx := t.Context()
+	s := NewPasskeyStore(pool)
+
+	inv, err := s.PasskeyInventory(ctx)
+	if err != nil || len(inv.CredentialsByRPID) != 0 || inv.PasswordlessAccounts != 0 {
+		t.Fatalf("empty database = %+v, %v; want nothing counted", inv, err)
+	}
+
+	pw := new("$argon2id$v=19$m=65536,t=1,p=4$c2FsdA$aGFzaA")
+	for id, phc := range map[string]*string{"with-pw": pw, "no-pw-1": nil, "no-pw-2": nil} {
+		if err := insertLocalUser(ctx, pool, id, phc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, rp := range []string{"k8s.example.com", "k8s.example.com", "old.example.com"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO webauthn_credentials
+			(user_id, credential_id, public_key, rp_id, aaguid, backup_eligible, backup_state, user_verified, name)
+			VALUES ('no-pw-1', $1, '\x01', $2, $3, true, true, true, 'Key')`, filled(byte(i+1), 16), rp, filled(0, 16)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inv, err = s.PasskeyInventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inv.CredentialsByRPID["k8s.example.com"] != 2 || inv.CredentialsByRPID["old.example.com"] != 1 || len(inv.CredentialsByRPID) != 2 {
+		t.Errorf("CredentialsByRPID = %v; want 2 on k8s.example.com and 1 on old.example.com", inv.CredentialsByRPID)
+	}
+	if inv.PasswordlessAccounts != 2 {
+		t.Errorf("PasswordlessAccounts = %d; want 2", inv.PasswordlessAccounts)
+	}
+}

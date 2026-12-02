@@ -311,6 +311,19 @@ func main() {
 	// snapshot built into the binary as the fallback. Only an install with
 	// passkeys fetches; the passkey API (U10) reads providerNames.
 	providerNames := passkey.NewProviderNames()
+
+	// Warn when stored passkeys or passwordless accounts are stranded by the
+	// passkey configuration (passkey plan R3): passkeys bound to another
+	// hostname, or accounts with no password while passkeys are off. A
+	// failed read is logged and startup continues.
+	if inv, err := passkeyStore.PasskeyInventory(ctx); err != nil {
+		logger.Warn("checking stored passkeys against the configuration", "error", err)
+	} else {
+		pk := cfg.Auth.Passkeys
+		for _, w := range auth.CheckPasskeyHealth(inv, pk.RPID, pk.Available()).Warnings(pk.RPID) {
+			logger.Warn(w)
+		}
+	}
 	if cfg.Auth.Passkeys.Available() {
 		go passkey.NewProviderRefresher(providerNames, passkeyStore,
 			cfg.Auth.Passkeys.ProviderMetadataURL, logger).Run(ctx)
