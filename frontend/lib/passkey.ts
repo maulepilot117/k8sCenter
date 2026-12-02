@@ -345,23 +345,27 @@ export interface AcceptedPasskeys {
   credentialIds: string[];
 }
 
-/**
- * Tells the password manager which of the signed-in user's passkeys the
- * server still accepts, so one removed or revoked elsewhere stops being
- * offered. Called after every passkey sign-in and when the account page
- * loads. It never signals an empty list, and it never throws: it only
- * tidies the password manager.
- */
-export async function syncAcceptedPasskeys(
-  env: PasskeyEnv = browserEnv(),
-): Promise<void> {
-  const signal = env.PublicKeyCredential?.signalAllAcceptedCredentials;
-  if (!signal) return;
+/** The signed-in user's accepted passkeys, or null when they cannot be read. */
+async function acceptedPasskeys(): Promise<AcceptedPasskeys | null> {
   try {
     const { data } = await api<AcceptedPasskeys>(
       "/v1/auth/me/passkeys/accepted",
     );
-    if (!data.userId || data.credentialIds.length === 0) return;
+    return data;
+  } catch (err) {
+    console.info("passkey signal failed:", err);
+    return null;
+  }
+}
+
+/** Signals data as the full accepted list, unless it is empty. */
+async function signalAccepted(
+  data: AcceptedPasskeys,
+  env: PasskeyEnv,
+): Promise<void> {
+  const signal = env.PublicKeyCredential?.signalAllAcceptedCredentials;
+  if (!signal || !data.userId || data.credentialIds.length === 0) return;
+  try {
     await signal.call(env.PublicKeyCredential, {
       rpId: data.rpId,
       userId: data.userId,
@@ -373,22 +377,45 @@ export async function syncAcceptedPasskeys(
 }
 
 /**
- * Tells the password manager that the passkey with credentialId (base64url)
- * was removed, then re-syncs the ones still accepted. Like
- * syncAcceptedPasskeys, it never throws.
+ * Tells the password manager which of the signed-in user's passkeys the
+ * server still accepts, so one removed or revoked elsewhere stops being
+ * offered. Called after every passkey sign-in and when the account page
+ * loads. It never signals an empty list, and it never throws: it only
+ * tidies the password manager.
+ */
+export async function syncAcceptedPasskeys(
+  env: PasskeyEnv = browserEnv(),
+): Promise<void> {
+  if (!env.PublicKeyCredential?.signalAllAcceptedCredentials) return;
+  const data = await acceptedPasskeys();
+  if (data) await signalAccepted(data, env);
+}
+
+/**
+ * Tells the password manager that the signed-in user's passkey with
+ * credentialId (base64url, as the removal returned it) is gone, then
+ * signals the ones still accepted. Like syncAcceptedPasskeys, it never
+ * throws.
  */
 export async function signalRemovedPasskey(
-  rpId: string,
   credentialId: string,
   env: PasskeyEnv = browserEnv(),
 ): Promise<void> {
-  const signal = env.PublicKeyCredential?.signalUnknownCredential;
-  if (signal && rpId && credentialId) {
+  const unknown = env.PublicKeyCredential?.signalUnknownCredential;
+  if (!unknown && !env.PublicKeyCredential?.signalAllAcceptedCredentials) {
+    return;
+  }
+  const data = await acceptedPasskeys();
+  if (!data) return;
+  if (unknown && credentialId) {
     try {
-      await signal.call(env.PublicKeyCredential, { rpId, credentialId });
+      await unknown.call(env.PublicKeyCredential, {
+        rpId: data.rpId,
+        credentialId,
+      });
     } catch (err) {
       console.info("passkey signal failed:", err);
     }
   }
-  await syncAcceptedPasskeys(env);
+  await signalAccepted(data, env);
 }

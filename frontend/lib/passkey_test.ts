@@ -439,7 +439,7 @@ test("without the Signal API nothing is fetched or signalled", async () => {
   const b = fakeBrowser({ signalApi: false });
   stubFetch({});
   await syncAcceptedPasskeys(b.env);
-  await signalRemovedPasskey("example.com", "a2V5MQ", b.env);
+  await signalRemovedPasskey("a2V5MQ", b.env);
   expect(calls).toEqual([]);
 });
 
@@ -455,7 +455,7 @@ test("signalling never throws", async () => {
     "GET /api/v1/auth/me/passkeys/accepted": () =>
       json(200, { data: ACCEPTED }),
   });
-  await signalRemovedPasskey("example.com", "a2V5Mw", b.env);
+  await signalRemovedPasskey("a2V5Mw", b.env);
   expect(b.unknown).toHaveLength(1);
   expect(b.accepted).toHaveLength(1);
 });
@@ -467,7 +467,32 @@ test("removing a passkey names it to the password manager, then re-syncs", async
     "GET /api/v1/auth/me/passkeys/accepted": () =>
       json(200, { data: ACCEPTED }),
   });
-  await signalRemovedPasskey("example.com", "a2V5Mw", b.env);
+  await signalRemovedPasskey("a2V5Mw", b.env);
   expect(b.unknown).toEqual([{ rpId: "example.com", credentialId: "a2V5Mw" }]);
   expect(b.accepted).toHaveLength(1);
+});
+
+test("a removal whose accepted list cannot be read signals nothing and does not throw", async () => {
+  const b = fakeBrowser();
+  setAccessToken("tok");
+  stubFetch({
+    "GET /api/v1/auth/me/passkeys/accepted": () =>
+      json(503, { error: { code: 503, message: "down" } }),
+  });
+  await signalRemovedPasskey("a2V5Mw", b.env);
+  expect(b.unknown).toEqual([]);
+  expect(b.accepted).toEqual([]);
+});
+
+test("a browser with only signalUnknownCredential still names the removed passkey", async () => {
+  const b = fakeBrowser();
+  const statics = b.env.PublicKeyCredential as Record<string, unknown>;
+  delete statics.signalAllAcceptedCredentials;
+  setAccessToken("tok");
+  stubFetch({
+    "GET /api/v1/auth/me/passkeys/accepted": () =>
+      json(200, { data: ACCEPTED }),
+  });
+  await signalRemovedPasskey("a2V5Mw", b.env);
+  expect(b.unknown).toEqual([{ rpId: "example.com", credentialId: "a2V5Mw" }]);
 });
