@@ -71,6 +71,15 @@ const (
 	ActionStepUp    Action = "step_up"
 	ActionStepUpEnd Action = "step_up_end"
 
+	// Passkeys (passkey plan R22). ActionPasskeyAdd records a passkey
+	// registered on an account, ActionPasskeyRename a rename and
+	// ActionPasskeyRemove a removal by the account's owner. ResourceName is
+	// the passkey's id; Detail names it. Passkey sign-in is ActionLogin with
+	// a passkey Detail.
+	ActionPasskeyAdd    Action = "passkey_add"
+	ActionPasskeyRename Action = "passkey_rename"
+	ActionPasskeyRemove Action = "passkey_remove"
+
 	// Infrastructure / cross-cutting actions
 	//
 	// ActionRateLimited fires when the rate-limit middleware rejects a

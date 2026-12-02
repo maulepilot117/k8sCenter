@@ -113,12 +113,16 @@ type Server struct {
 	CRDHandler             *resources.GenericCRDHandler
 	NotifCenterHandler     *notifications.Handler
 	NotifCenterService     *notifications.NotificationService
-	PreferencesHandler     *preferences.Handler
-	Hub                    *websocket.Hub
-	LogQueryLimiter        *middleware.RateLimiter
-	WebhookRateLimiter     *middleware.RateLimiter
-	ready                  func() bool
-	dbPing                 func(context.Context) error // PostgreSQL health check (nil if no DB)
+	// SecurityAlerts tells a local user about changes to their account
+	// (passkey plan R20). New sets it to NotifCenterService when that is
+	// configured; nil sends none. Tests set a recorder.
+	SecurityAlerts     SecurityAlerter
+	PreferencesHandler *preferences.Handler
+	Hub                *websocket.Hub
+	LogQueryLimiter    *middleware.RateLimiter
+	WebhookRateLimiter *middleware.RateLimiter
+	ready              func() bool
+	dbPing             func(context.Context) error // PostgreSQL health check (nil if no DB)
 	// remoteInfoClient resolves the impersonating clientset for a remote
 	// cluster on /cluster/info. Nil in production, which routes through
 	// ClusterRouter; tests set it because a real resolution needs a cluster
@@ -180,6 +184,30 @@ type Server struct {
 	// logAccess is the check log-stream revalidation runs. Nil in
 	// production, which uses ResourceHandler.AccessChecker.
 	logAccess networking.NamespaceAccess
+}
+
+// SecurityAlerter sends a local user an in-app security alert (passkey
+// plan U11, R20). *notifications.NotificationService implements it.
+type SecurityAlerter interface {
+	EmitSecurityAlert(ctx context.Context, userID string, event notifications.SecurityEvent, passkeyName string) error
+}
+
+// securityAlertTimeout bounds one security alert's write.
+const securityAlertTimeout = 5 * time.Second
+
+// alertSecurity tells userID that event happened to their account. Call it
+// after the change has committed (KTD20): it runs on a context the client
+// cannot cancel, and a failure is logged, never returned, so the change
+// stands either way.
+func (s *Server) alertSecurity(ctx context.Context, userID string, event notifications.SecurityEvent, passkeyName string) {
+	if s.SecurityAlerts == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), securityAlertTimeout)
+	defer cancel()
+	if err := s.SecurityAlerts.EmitSecurityAlert(ctx, userID, event, passkeyName); err != nil {
+		s.Logger.Error("sending security alert", "event", event, "user", userID, "error", err)
+	}
 }
 
 // Deps holds all dependencies needed to create a Server.
@@ -525,6 +553,11 @@ func New(deps Deps) *Server {
 	if deps.NotifCenterHandler != nil {
 		s.NotifCenterHandler = deps.NotifCenterHandler
 		s.NotifCenterService = deps.NotifCenterService
+	}
+	// Assigned only when non-nil, so the field stays a true nil interface
+	// (no typed nil) without a notification centre.
+	if s.NotifCenterService != nil {
+		s.SecurityAlerts = s.NotifCenterService
 	}
 
 	// Personal preferences (saved views + resource pins)

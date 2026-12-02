@@ -3,6 +3,7 @@ package passkeytest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -10,8 +11,10 @@ import (
 )
 
 // Store is an in-memory auth.PasskeyStore and auth.EnrollmentLinkStore
-// with the same visible rules as the PostgreSQL store (first passkey removes
-// the password and bumps the epoch; ceremonies are consumed once).
+// with the same visible rules as the PostgreSQL store: the first passkey
+// removes the password and bumps the epoch; removing a passkey bumps it and
+// refuses the last one; ceremonies are consumed once. It is also an
+// auth.SessionEpochSource.
 type Store struct {
 	mu         sync.Mutex
 	users      *auth.MemoryUserStore
@@ -87,14 +90,64 @@ func (m *Store) AddPasskey(ctx context.Context, cred auth.PasskeyCredential) (au
 	cred.ID = fmt.Sprintf("00000000-0000-0000-0000-%012d", m.seq)
 	cred.CreatedAt = time.Now()
 	first := len(m.passkeys[cred.UserID]) == 0
-	m.passkeys[cred.UserID] = append(m.passkeys[cred.UserID], cred)
 	if first {
+		// The account becomes passkey-only and every earlier session ends
+		// (KTD4, KTD6), as in the PostgreSQL store's transaction.
+		if err := m.removePassword(ctx, cred.UserID); err != nil {
+			return auth.PasskeyCredential{}, 0, err
+		}
 		m.epochs[cred.UserID]++
 	}
+	m.passkeys[cred.UserID] = append(m.passkeys[cred.UserID], cred)
 	return cred, m.epochs[cred.UserID], nil
 }
 
-func (m *Store) RenamePasskey(context.Context, string, string, string) error { return nil }
+// removePassword clears the account's password in the user store. The
+// memory user store has no method for it, so the record is written back
+// without one. Called with m.mu held; the user store has its own lock.
+func (m *Store) removePassword(ctx context.Context, userID string) error {
+	if m.users == nil {
+		return nil
+	}
+	rec, err := m.users.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	rec.PasswordPHC = nil
+	if err := m.users.Delete(ctx, userID); err != nil {
+		return err
+	}
+	return m.users.Create(ctx, *rec)
+}
+
+// SessionEpoch is the account's session epoch, so the store can stand in
+// for the user store as a TokenValidator's epoch source. An account the
+// user store no longer has is ErrUserNotFound, as in PostgreSQL.
+func (m *Store) SessionEpoch(ctx context.Context, userID string) (int64, error) {
+	if m.users != nil {
+		if _, err := m.users.GetByID(ctx, userID); err != nil {
+			return 0, auth.ErrUserNotFound
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.epochs[userID], nil
+}
+
+func (m *Store) RenamePasskey(_ context.Context, userID, id, name string) error {
+	if err := auth.ValidatePasskeyName(name); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, c := range m.passkeys[userID] {
+		if c.ID == id {
+			m.passkeys[userID][i].Name = name
+			return nil
+		}
+	}
+	return auth.ErrPasskeyNotFound
+}
 
 func (m *Store) RecordPasskeyUse(_ context.Context, credentialID []byte, use auth.PasskeyUse) error {
 	m.mu.Lock()
@@ -112,7 +165,24 @@ func (m *Store) RecordPasskeyUse(_ context.Context, credentialID []byte, use aut
 	return auth.ErrPasskeyNotFound
 }
 
-func (m *Store) DeletePasskey(context.Context, string, string) (int64, error) { return 0, nil }
+// DeletePasskey removes the account's passkey unless it is the last one
+// (ErrLastPasskey) and bumps the epoch, as in PostgreSQL. A passkey the
+// account does not hold is ErrPasskeyNotFound.
+func (m *Store) DeletePasskey(_ context.Context, userID, id string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.passkeys[userID]
+	at := slices.IndexFunc(list, func(c auth.PasskeyCredential) bool { return c.ID == id })
+	switch {
+	case at < 0:
+		return 0, auth.ErrPasskeyNotFound
+	case len(list) <= 1:
+		return 0, auth.ErrLastPasskey
+	}
+	m.passkeys[userID] = slices.Delete(slices.Clone(list), at, at+1)
+	m.epochs[userID]++
+	return m.epochs[userID], nil
+}
 
 func (m *Store) CreateCeremony(_ context.Context, c auth.PasskeyCeremony) (string, error) {
 	if err := auth.ValidateCeremony(c); err != nil {
