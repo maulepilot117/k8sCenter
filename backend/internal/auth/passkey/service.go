@@ -221,7 +221,6 @@ func (s *Service) BeginRegistration(ctx context.Context, userID string, linkHash
 	}
 	creation, session, err := s.wa.BeginRegistration(u,
 		webauthn.WithExclusions(webauthn.Credentials(u.creds).CredentialDescriptors()),
-		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
 	)
 	if err != nil {
 		return nil, "", fmt.Errorf("beginning registration: %w", err)
@@ -264,24 +263,48 @@ func (s *Service) finishRegistration(ctx context.Context, ceremonyID string, res
 	if c.UserID == "" || !owner(c) {
 		return auth.PasskeyCredential{}, 0, ErrVerification
 	}
-	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
+	parsed, err := parseRegistration(response)
 	if err != nil {
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("%w: %w", ErrVerification, err)
+		return auth.PasskeyCredential{}, 0, err
 	}
 	u, err := s.loadUser(ctx, c.UserID)
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
+	stored, err := s.verifyRegistration(u, session, parsed, name)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, err
+	}
+	stored.UserID = c.UserID
+	if c.LinkTokenHash != nil {
+		saved, _, epoch, err := s.store.RedeemEnrollmentLink(ctx, c.LinkTokenHash, stored)
+		return saved, epoch, err
+	}
+	return s.store.AddPasskey(ctx, stored)
+}
+
+// parseRegistration parses the browser's attestation response. Anything it
+// cannot parse is ErrVerification.
+func parseRegistration(response []byte) (*protocol.ParsedCredentialCreationData, error) {
+	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrVerification, err)
+	}
+	return parsed, nil
+}
+
+// verifyRegistration checks an attestation response against its ceremony's
+// session for u and returns the passkey to store as name. Its UserID is
+// left for the caller. Any check that fails is ErrVerification.
+func (s *Service) verifyRegistration(u *waUser, session webauthn.SessionData, parsed *protocol.ParsedCredentialCreationData, name string) (auth.PasskeyCredential, error) {
 	cred, err := s.wa.CreateCredential(u, session, parsed)
 	if err != nil {
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("%w: %w", ErrVerification, err)
+		return auth.PasskeyCredential{}, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
 	if len(cred.ID) < MinCredentialIDLen || len(cred.PublicKey) == 0 {
-		return auth.PasskeyCredential{}, 0, fmt.Errorf("%w: credential ID shorter than %d bytes or no public key", ErrVerification, MinCredentialIDLen)
+		return auth.PasskeyCredential{}, fmt.Errorf("%w: credential ID shorter than %d bytes or no public key", ErrVerification, MinCredentialIDLen)
 	}
-
-	stored := auth.PasskeyCredential{
-		UserID:            c.UserID,
+	return auth.PasskeyCredential{
 		CredentialID:      cred.ID,
 		PublicKey:         cred.PublicKey,
 		RPID:              s.rpID,
@@ -293,12 +316,7 @@ func (s *Service) finishRegistration(ctx context.Context, ceremonyID string, res
 		UserVerified:      cred.Flags.UserVerified,
 		Transports:        transportStrings(cred.Transport),
 		Name:              name,
-	}
-	if c.LinkTokenHash != nil {
-		saved, _, epoch, err := s.store.RedeemEnrollmentLink(ctx, c.LinkTokenHash, stored)
-		return saved, epoch, err
-	}
-	return s.store.AddPasskey(ctx, stored)
+	}, nil
 }
 
 // LoginResult is a verified passkey sign-in or step-up.

@@ -237,3 +237,26 @@ func TestLocalProvider_CreateUserWithoutPassword(t *testing.T) {
 		t.Errorf("without overrides = %+v, %v; want the default identity", plain, err)
 	}
 }
+
+// The first admin can be created without a password, once only, and then
+// cannot sign in with any password.
+func TestLocalProvider_CreateFirstUserWithoutPassword(t *testing.T) {
+	ctx := context.Background()
+	p := testProvider()
+	user, err := p.CreateFirstUserWithoutPassword(ctx, "root", []string{"admin"})
+	if err != nil || user.Username != "root" || len(user.Roles) != 1 || user.Roles[0] != "admin" {
+		t.Fatalf("first admin = %+v, %v; want root, an admin", user, err)
+	}
+	if rec, err := p.Store().GetByID(ctx, user.ID); err != nil || rec.PasswordPHC != nil {
+		t.Errorf("stored = %+v, %v; want no password", rec, err)
+	}
+	if _, err := p.Authenticate(ctx, Credentials{Username: "root", Password: ""}); !errors.Is(err, ErrInvalidCredentials) {
+		t.Errorf("sign-in with no password = %v; want ErrInvalidCredentials", err)
+	}
+	if _, err := p.CreateFirstUserWithoutPassword(ctx, "second", []string{"admin"}); !errors.Is(err, ErrSetupCompleted) {
+		t.Errorf("second first admin = %v; want ErrSetupCompleted", err)
+	}
+	if _, err := p.CreateFirstUser(ctx, "third", "password1234", []string{"admin"}); !errors.Is(err, ErrSetupCompleted) {
+		t.Errorf("a password admin after it = %v; want ErrSetupCompleted", err)
+	}
+}

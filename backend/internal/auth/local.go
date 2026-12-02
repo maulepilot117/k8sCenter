@@ -183,7 +183,21 @@ func (p *LocalProvider) CreateFirstUser(ctx context.Context, username, password 
 	if err != nil {
 		return nil, err
 	}
+	return p.createFirst(ctx, record)
+}
 
+// CreateFirstUserWithoutPassword is CreateFirstUser for a first admin who
+// signs in with the passkey setup registers (passkey plan R13, KTD19).
+func (p *LocalProvider) CreateFirstUserWithoutPassword(ctx context.Context, username string, roles []string) (*User, error) {
+	record, err := newUserRecord(username, roles)
+	if err != nil {
+		return nil, err
+	}
+	return p.createFirst(ctx, record)
+}
+
+// createFirst stores record only if no users exist yet.
+func (p *LocalProvider) createFirst(ctx context.Context, record *UserRecord) (*User, error) {
 	created, err := p.store.CreateFirstUser(ctx, *record)
 	if err != nil {
 		return nil, fmt.Errorf("creating first user: %w", err)
@@ -192,7 +206,7 @@ func (p *LocalProvider) CreateFirstUser(ctx context.Context, username, password 
 		return nil, ErrSetupCompleted
 	}
 
-	p.logger.Info("first local user created", "username", username, "roles", roles)
+	p.logger.Info("first local user created", "username", record.Username, "roles", record.Roles, "password", record.PasswordPHC != nil)
 	return record.toUser(), nil
 }
 
