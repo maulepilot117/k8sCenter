@@ -2,6 +2,7 @@ package passkeytest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -13,15 +14,19 @@ import (
 // Store is an in-memory auth.PasskeyStore and auth.EnrollmentLinkStore
 // with the same visible rules as the PostgreSQL store: the first passkey
 // removes the password and bumps the epoch; removing a passkey bumps it and
-// refuses the last one; ceremonies are consumed once. It is also an
-// auth.SessionEpochSource.
+// refuses the last one; ceremonies are consumed once; issuing a link
+// supersedes the account's earlier one, links expire, and a redemption whose
+// insert fails leaves its link usable. It is also an auth.SessionEpochSource.
 type Store struct {
+	// Now is the store's clock for link expiry; tests move it forward.
+	Now func() time.Time
+
 	mu         sync.Mutex
 	users      *auth.MemoryUserStore
 	handles    map[string][]byte
 	passkeys   map[string][]auth.PasskeyCredential
 	ceremonies map[string]auth.PasskeyCeremony
-	links      map[string]auth.EnrollmentLink // by string(hash); deleted when redeemed
+	links      map[string]auth.EnrollmentLink // by string(hash); only active links, deleted when used or superseded
 	epochs     map[string]int64
 	uses       map[string]auth.PasskeyUse
 	seq        int
@@ -30,6 +35,7 @@ type Store struct {
 // NewStore returns an empty store over users.
 func NewStore(users *auth.MemoryUserStore) *Store {
 	return &Store{
+		Now:   time.Now,
 		users: users, handles: map[string][]byte{}, passkeys: map[string][]auth.PasskeyCredential{},
 		ceremonies: map[string]auth.PasskeyCeremony{}, links: map[string]auth.EnrollmentLink{},
 		epochs: map[string]int64{}, uses: map[string]auth.PasskeyUse{},
@@ -208,39 +214,74 @@ func (m *Store) ConsumeCeremony(_ context.Context, id string, kind auth.Ceremony
 	return c, nil
 }
 
-func (m *Store) IssueEnrollmentLink(_ context.Context, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) (auth.EnrollmentLink, error) {
+func (m *Store) IssueEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) (auth.EnrollmentLink, error) {
+	if err := auth.ValidateEnrollmentLinkHash(tokenHash); err != nil {
+		return auth.EnrollmentLink{}, err
+	}
+	if purpose.TTL() == 0 {
+		return auth.EnrollmentLink{}, fmt.Errorf("unknown enrollment link purpose %q", purpose)
+	}
+	if issuedBy == "" {
+		return auth.EnrollmentLink{}, errors.New("enrollment link has no issuer")
+	}
+	if m.users != nil {
+		if _, err := m.users.GetByID(ctx, userID); err != nil {
+			return auth.EnrollmentLink{}, auth.ErrUserNotFound
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l := auth.EnrollmentLink{TokenHash: tokenHash, UserID: userID, Purpose: purpose, IssuedBy: issuedBy, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(purpose.TTL())}
+	for hash, l := range m.links {
+		if l.UserID == userID {
+			delete(m.links, hash) // superseded
+		}
+	}
+	now := m.Now()
+	l := auth.EnrollmentLink{TokenHash: tokenHash, UserID: userID, Purpose: purpose, IssuedBy: issuedBy, CreatedAt: now, ExpiresAt: now.Add(purpose.TTL())}
 	m.links[string(tokenHash)] = l
 	return l, nil
+}
+
+// activeLink returns the link while it can be redeemed. Called with m.mu
+// held.
+func (m *Store) activeLink(tokenHash []byte) (auth.EnrollmentLink, bool) {
+	l, ok := m.links[string(tokenHash)]
+	if !ok || !m.Now().Before(l.ExpiresAt) {
+		return auth.EnrollmentLink{}, false
+	}
+	return l, true
 }
 
 func (m *Store) ActiveEnrollmentLink(_ context.Context, tokenHash []byte) (auth.EnrollmentLink, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if l, ok := m.links[string(tokenHash)]; ok {
+	if l, ok := m.activeLink(tokenHash); ok {
 		return l, nil
 	}
 	return auth.EnrollmentLink{}, auth.ErrEnrollmentLinkInvalid
 }
 
+// RedeemEnrollmentLink takes the link out while it registers the passkey,
+// so a concurrent redemption finds it gone, and puts it back if the
+// passkey cannot be stored. (PostgreSQL also keeps a link issued meanwhile
+// from being overridden by that put-back; tests do not race the two.)
 func (m *Store) RedeemEnrollmentLink(ctx context.Context, tokenHash []byte, cred auth.PasskeyCredential) (auth.PasskeyCredential, auth.EnrollmentLink, int64, error) {
 	m.mu.Lock()
-	l, ok := m.links[string(tokenHash)]
+	l, ok := m.activeLink(tokenHash)
 	if ok {
 		delete(m.links, string(tokenHash))
 	}
+	first := len(m.passkeys[l.UserID]) == 0
 	m.mu.Unlock()
 	if !ok {
 		return auth.PasskeyCredential{}, auth.EnrollmentLink{}, 0, auth.ErrEnrollmentLinkInvalid
 	}
 	cred.UserID = l.UserID
-	m.mu.Lock()
-	first := len(m.passkeys[l.UserID]) == 0
-	m.mu.Unlock()
 	stored, epoch, err := m.AddPasskey(ctx, cred)
 	if err != nil {
+		m.mu.Lock()
+		m.links[string(tokenHash)] = l
+		m.mu.Unlock()
 		return auth.PasskeyCredential{}, auth.EnrollmentLink{}, 0, err
 	}
 	if !first { // redemption bumps the epoch exactly once either way

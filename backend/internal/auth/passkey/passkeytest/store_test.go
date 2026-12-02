@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
@@ -158,5 +159,81 @@ func TestStore_UsersPasswordRules(t *testing.T) {
 	}
 	if _, err := rules.ResetPasswordRemovingPasskeys(ctx, "ghost", "phc"); !errors.Is(err, auth.ErrUserNotFound) {
 		t.Errorf("reset of a missing account = %v; want ErrUserNotFound", err)
+	}
+}
+
+func linkHash(b byte) []byte { return filled(b) }
+
+// Enrollment links keep the PostgreSQL rules: issuing supersedes the
+// account's earlier link and no one else's, links expire, a redemption is
+// one use, and a redemption whose passkey cannot be stored leaves the link
+// usable.
+func TestStore_EnrollmentLinks(t *testing.T) {
+	ctx := context.Background()
+	users := auth.NewMemoryUserStore()
+	newUser(t, users, "alice")
+	newUser(t, users, "bob")
+	s := NewStore(users)
+	enroll := auth.LinkPurposeEnroll
+
+	for name, call := range map[string]func() error{
+		"short hash":      func() error { _, err := s.IssueEnrollmentLink(ctx, "alice", []byte{1}, enroll, "admin"); return err },
+		"unknown purpose": func() error { _, err := s.IssueEnrollmentLink(ctx, "alice", linkHash(9), "other", "admin"); return err },
+		"no issuer":       func() error { _, err := s.IssueEnrollmentLink(ctx, "alice", linkHash(9), enroll, ""); return err },
+		"unknown account": func() error { _, err := s.IssueEnrollmentLink(ctx, "ghost", linkHash(9), enroll, "admin"); return err },
+	} {
+		if call() == nil {
+			t.Errorf("%s: issued; want an error", name)
+		}
+	}
+	if _, err := s.ActiveEnrollmentLink(ctx, linkHash(9)); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("a refused issue stored a link: %v", err)
+	}
+
+	for _, issue := range []struct {
+		user string
+		hash byte
+	}{{"alice", 1}, {"bob", 2}, {"alice", 3}} {
+		if _, err := s.IssueEnrollmentLink(ctx, issue.user, linkHash(issue.hash), enroll, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ActiveEnrollmentLink(ctx, linkHash(1)); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("superseded link = %v; want ErrEnrollmentLinkInvalid", err)
+	}
+	for _, h := range []byte{2, 3} {
+		if l, err := s.ActiveEnrollmentLink(ctx, linkHash(h)); err != nil || l.ExpiresAt.Sub(l.CreatedAt) != auth.EnrollLinkTTL {
+			t.Errorf("link %d = %+v, %v; want active for the enroll TTL", h, l, err)
+		}
+	}
+
+	// A passkey that cannot be stored leaves the link usable.
+	addPasskey(t, s, "bob", 7)
+	dup := auth.PasskeyCredential{CredentialID: filled(7), PublicKey: []byte{1}, Name: "Dup"}
+	if _, _, _, err := s.RedeemEnrollmentLink(ctx, linkHash(3), dup); !errors.Is(err, auth.ErrDuplicatePasskey) {
+		t.Fatalf("redeeming with a duplicate passkey = %v; want ErrDuplicatePasskey", err)
+	}
+	if _, err := s.ActiveEnrollmentLink(ctx, linkHash(3)); err != nil {
+		t.Errorf("link after a failed redemption = %v; want it still active", err)
+	}
+	cred := auth.PasskeyCredential{UserID: "bob", CredentialID: filled(8), PublicKey: []byte{1}, Name: "Laptop"}
+	stored, link, epoch, err := s.RedeemEnrollmentLink(ctx, linkHash(3), cred)
+	if err != nil || stored.UserID != "alice" || link.UserID != "alice" || epoch != 1 {
+		t.Fatalf("redeem = %+v, %+v, %d, %v; want alice's passkey, from the link, at epoch 1", stored, link, epoch, err)
+	}
+	if _, _, _, err := s.RedeemEnrollmentLink(ctx, linkHash(3), auth.PasskeyCredential{CredentialID: filled(10), PublicKey: []byte{1}, Name: "Again"}); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("second redemption = %v; want ErrEnrollmentLinkInvalid", err)
+	}
+
+	// Links expire.
+	s.Now = func() time.Time { return time.Now().Add(auth.EnrollLinkTTL + time.Minute) }
+	if _, err := s.ActiveEnrollmentLink(ctx, linkHash(2)); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("expired link = %v; want ErrEnrollmentLinkInvalid", err)
+	}
+	if _, _, _, err := s.RedeemEnrollmentLink(ctx, linkHash(2), auth.PasskeyCredential{CredentialID: filled(11), PublicKey: []byte{1}, Name: "Late"}); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("redeeming an expired link = %v; want ErrEnrollmentLinkInvalid", err)
+	}
+	if list, _ := s.ListPasskeys(ctx, "bob"); len(list) != 1 {
+		t.Errorf("bob's passkeys = %d; want only the one added directly", len(list))
 	}
 }
