@@ -4,15 +4,21 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
+
+	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
+	"github.com/kubecenter/kubecenter/internal/notifications"
 )
 
 // fixedPasskeyList is a passkey store whose accounts all hold creds.
@@ -158,5 +164,420 @@ func TestListMyPasskeys_UnreadableAndUnauthenticated(t *testing.T) {
 	w := serve(p.srv, httptest.NewRequest(http.MethodGet, "/api/v1/auth/me/passkeys", nil))
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("no token = %d; want 401", w.Code)
+	}
+}
+
+// passkeyEnroll is a server with passkeys configured whose session epochs
+// come from the passkey store, as in production, with two local accounts on
+// passwords: admin (password1234, the caller signIn uses) and bob
+// (password5678).
+type passkeyEnroll struct {
+	srv     *Server
+	audit   *recordingAuditLogger
+	alerts  *alertRecorder
+	adminID string
+	bobID   string
+}
+
+func newPasskeyEnroll(t *testing.T) *passkeyEnroll {
+	t.Helper()
+	ctx := context.Background()
+	base := testServer(t)
+	users := auth.NewMemoryUserStore()
+	local := auth.NewLocalProvider(users, base.Logger)
+	registry := auth.NewProviderRegistry()
+	registry.RegisterCredential("local", "Local Accounts", local)
+	store := passkeytest.NewStore(users)
+	svc, err := passkey.New(passkey.Config{RPID: loginRPID, Origins: []string{loginOrigin}, DisplayName: "k8sCenter"}, store, users)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordingAuditLogger{}
+	srv := New(Deps{
+		Config:         base.Config,
+		Logger:         base.Logger,
+		TokenManager:   base.TokenManager,
+		TokenValidator: auth.NewTokenValidator(base.TokenManager, store),
+		LocalAuth:      local,
+		AuthRegistry:   registry,
+		OIDCStateStore: base.OIDCStateStore,
+		Sessions:       base.Sessions,
+		AuditLogger:    rec,
+		RateLimiter:    base.RateLimiter,
+		Passkeys:       svc,
+		ReadyFn:        func() bool { return true },
+	})
+	alerts := &alertRecorder{}
+	srv.SecurityAlerts = alerts
+	admin, err := local.CreateUser(ctx, "admin", "password1234", []string{"admin"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := local.CreateUser(ctx, "bob", "password5678", []string{"viewer"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &passkeyEnroll{srv: srv, audit: rec, alerts: alerts, adminID: admin.ID, bobID: bob.ID}
+}
+
+// loginAddr numbers passwordLogin's client addresses.
+var loginAddr int
+
+// passwordLogin posts a password sign-in. Each call comes from its own
+// client address, so the sign-in limiter's count from signIn and refresh,
+// which share httptest's default one, does not refuse it.
+func passwordLogin(srv *Server, username, password string) *httptest.ResponseRecorder {
+	loginAddr++
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+		strings.NewReader(`{"username":"`+username+`","password":"`+password+`"}`))
+	req.RemoteAddr = fmt.Sprintf("203.0.113.%d:4000", loginAddr%250+1)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	return serve(srv, req)
+}
+
+// signInAs signs username in with a password and opens a step-up window
+// for the new session.
+func signInAs(t *testing.T, srv *Server, username, password string) string {
+	t.Helper()
+	w := passwordLogin(srv, username, password)
+	var resp struct {
+		Data struct {
+			AccessToken string `json:"accessToken"`
+		} `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+		t.Fatalf("sign-in as %s: %d %s", username, w.Code, w.Body.String())
+	}
+	grantStepUp(t, srv, resp.Data.AccessToken)
+	return resp.Data.AccessToken
+}
+
+func (e *passkeyEnroll) begin(t *testing.T, token string) (string, *protocol.CredentialCreation) {
+	t.Helper()
+	w := serve(e.srv, authedRequest(http.MethodPost, "/api/v1/auth/me/passkeys/begin", token, ""))
+	var resp struct {
+		Data struct {
+			CeremonyID string                      `json:"ceremonyId"`
+			Options    protocol.CredentialCreation `json:"options"`
+		} `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Data.CeremonyID == "" {
+		t.Fatalf("begin: %d %s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("begin Cache-Control = %q; want no-store", got)
+	}
+	// The user handle arrives as base64url text, as a browser receives it.
+	handle, err := base64.RawURLEncoding.DecodeString(fmt.Sprint(resp.Data.Options.Response.User.ID))
+	if err != nil {
+		t.Fatalf("user handle %v: %v", resp.Data.Options.Response.User.ID, err)
+	}
+	resp.Data.Options.Response.User.ID = protocol.URLEncodedBase64(handle)
+	return resp.Data.CeremonyID, &resp.Data.Options
+}
+
+func (e *passkeyEnroll) finish(t *testing.T, token, ceremonyID string, credential []byte, name string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	body := passkeytest.MustJSON(t, map[string]any{
+		"ceremonyId": ceremonyID, "credential": json.RawMessage(credential), "name": name,
+	})
+	req := authedRequest(http.MethodPost, "/api/v1/auth/me/passkeys/finish", token, string(body))
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	return serve(e.srv, req)
+}
+
+// add registers signer's passkey on token's account.
+func (e *passkeyEnroll) add(t *testing.T, token string, signer *passkeytest.Authenticator, name string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	id, creation := e.begin(t, token)
+	return e.finish(t, token, id, signer.Create(t, creation), name, cookies...)
+}
+
+func decodeAdded(t *testing.T, w *httptest.ResponseRecorder) passkeyAdded {
+	t.Helper()
+	var resp struct {
+		Data passkeyAdded `json:"data"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+		t.Fatalf("add = %d %s; want 201", w.Code, w.Body.String())
+	}
+	return resp.Data
+}
+
+func refreshCookie(w *httptest.ResponseRecorder) string {
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "refresh_token" {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+// passkeyAudits returns the passkey_add entries.
+func (e *passkeyEnroll) passkeyAudits() []audit.Entry {
+	var out []audit.Entry
+	for _, entry := range e.audit.snapshot() {
+		if entry.Action == audit.ActionPasskeyAdd {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func (e *passkeyEnroll) count(t *testing.T, userID string) int {
+	t.Helper()
+	list, err := e.srv.Passkeys.Passkeys(context.Background(), userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(list)
+}
+
+// Covers R23: adding a passkey needs a step-up window, at begin and at
+// finish.
+func TestAddPasskey_NeedsStepUp(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, _ := signIn(t, e.srv)
+	for _, path := range []string{"/api/v1/auth/me/passkeys/begin", "/api/v1/auth/me/passkeys/finish"} {
+		assertStepUpRequired(t, serve(e.srv, authedRequest(http.MethodPost, path, token, `{}`)), auth.StepUpMethodPassword)
+	}
+	if n := e.count(t, e.adminID); n != 0 {
+		t.Errorf("passkeys after refused requests = %d; want 0", n)
+	}
+}
+
+// Covers F3 and KTD4/KTD6: the first passkey turns the password off and ends
+// every older session, the caller's old tokens included; the caller carries
+// on in the same sign-in session, step-up window and all, on new tokens. The
+// owner gets both alerts and the add is audited.
+func TestAddPasskey_FirstRetiresPassword(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	other, otherRT := signIn(t, e.srv)
+	token, rt := signIn(t, e.srv)
+	grantStepUp(t, e.srv, token)
+
+	w := e.add(t, token, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Laptop",
+		&http.Cookie{Name: "refresh_token", Value: rt})
+	added := decodeAdded(t, w)
+	if added.Passkey.ID == "" || added.Passkey.Name != "Laptop" || !added.Passkey.Synced {
+		t.Errorf("passkey = %+v; want the synced Laptop with its id", added.Passkey)
+	}
+	if added.AccessToken == "" || added.ExpiresIn != int(auth.AccessTokenLifetime.Seconds()) {
+		t.Fatalf("access token %q expiring in %d; want a new token for the caller", added.AccessToken, added.ExpiresIn)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q; want no-store", got)
+	}
+	newRT := refreshCookie(w)
+	if newRT == "" || newRT == rt {
+		t.Fatalf("refresh cookie %q; want a new one", newRT)
+	}
+
+	oldClaims, err := e.srv.TokenManager.ValidateAccessToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newClaims, err := e.srv.TokenManager.ValidateAccessToken(added.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newClaims.SessionID != oldClaims.SessionID || newClaims.SessionEpoch != oldClaims.SessionEpoch+1 {
+		t.Errorf("new token session %q epoch %d; want session %q at epoch %d",
+			newClaims.SessionID, newClaims.SessionEpoch, oldClaims.SessionID, oldClaims.SessionEpoch+1)
+	}
+	if _, ok := activeGrant(t, e.srv, added.AccessToken); !ok {
+		t.Error("the caller's step-up window ended")
+	}
+
+	if code := get(t, e.srv, "/api/v1/auth/stepup", added.AccessToken); code != http.StatusOK {
+		t.Errorf("/auth/stepup with the new token = %d; want 200", code)
+	}
+	for name, tok := range map[string]string{"the caller's old": token, "another session's": other} {
+		if code := get(t, e.srv, "/api/v1/auth/stepup", tok); code != http.StatusUnauthorized {
+			t.Errorf("/auth/stepup with %s token = %d; want 401", name, code)
+		}
+	}
+	for name, tok := range map[string]string{"the caller's old": rt, "another session's": otherRT} {
+		if code, _, _ := refresh(t, e.srv, tok); code != http.StatusUnauthorized {
+			t.Errorf("refresh with %s refresh token = %d; want 401", name, code)
+		}
+	}
+	if code, _, _ := refresh(t, e.srv, newRT); code != http.StatusOK {
+		t.Errorf("refresh with the new refresh token = %d; want 200", code)
+	}
+	if w := passwordLogin(e.srv, "admin", "password1234"); w.Code != http.StatusUnauthorized {
+		t.Errorf("password sign-in after the first passkey = %d; want 401", w.Code)
+	}
+
+	alerts := e.alerts.snapshot()
+	if len(alerts) != 2 ||
+		alerts[0] != (recordedAlert{e.adminID, notifications.SecurityPasskeyAdded, "Laptop", nil}) ||
+		alerts[1] != (recordedAlert{e.adminID, notifications.SecurityPasswordRemoved, "", nil}) {
+		t.Errorf("alerts = %+v; want passkey_added naming Laptop, then password_removed", alerts)
+	}
+	audits := e.passkeyAudits()
+	if len(audits) != 1 || audits[0].Result != audit.ResultSuccess || audits[0].User != "admin" ||
+		audits[0].ResourceName != added.Passkey.ID || audits[0].Detail != "passkey: Laptop; password sign-in turned off" {
+		t.Errorf("passkey_add audits = %+v; want one success naming the passkey and the password change", audits)
+	}
+}
+
+// A later passkey changes nothing else: no new tokens, every session keeps
+// going, and only the passkey_added alert is sent.
+func TestAddPasskey_LaterPasskeyKeepsSessions(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, _ := signIn(t, e.srv)
+	grantStepUp(t, e.srv, token)
+	laptop := passkeytest.NewAuthenticator(t, loginRPID, loginOrigin)
+	token = decodeAdded(t, e.add(t, token, laptop, "Laptop")).AccessToken
+	other := passkeyAccessToken(t, &passkeyLogin{srv: e.srv, signer: laptop})
+
+	w := e.add(t, token, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone")
+	added := decodeAdded(t, w)
+	if added.AccessToken != "" || strings.Contains(w.Body.String(), "accessToken") || refreshCookie(w) != "" {
+		t.Errorf("a later passkey issued tokens: %s", w.Body.String())
+	}
+	for name, tok := range map[string]string{"the caller's": token, "another session's": other} {
+		if code := get(t, e.srv, "/api/v1/auth/stepup", tok); code != http.StatusOK {
+			t.Errorf("/auth/stepup with %s token = %d; want 200", name, code)
+		}
+	}
+	if n := e.count(t, e.adminID); n != 2 {
+		t.Errorf("passkeys = %d; want 2", n)
+	}
+	alerts := e.alerts.snapshot()
+	if len(alerts) != 3 || alerts[2] != (recordedAlert{e.adminID, notifications.SecurityPasskeyAdded, "Phone", nil}) {
+		t.Errorf("alerts = %+v; want one passkey_added naming Phone after the first passkey's two", alerts)
+	}
+	if audits := e.passkeyAudits(); len(audits) != 2 || audits[1].Detail != "passkey: Phone" {
+		t.Errorf("passkey_add audits = %+v; want the second naming Phone only", audits)
+	}
+}
+
+// A ceremony begun by one account cannot add a passkey to another: the
+// finish is refused and audited, nothing is stored on either account, and
+// the ceremony is spent.
+func TestAddPasskey_CeremonyBoundToCaller(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	admin := signInAs(t, e.srv, "admin", "password1234")
+	bob := signInAs(t, e.srv, "bob", "password5678")
+	signer := passkeytest.NewAuthenticator(t, loginRPID, loginOrigin)
+
+	bobsCeremony, creation := e.begin(t, bob)
+	w := e.finish(t, admin, bobsCeremony, signer.Create(t, creation), "Stolen")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("finishing bob's ceremony as admin = %d %s; want 400", w.Code, w.Body.String())
+	}
+	if w := e.finish(t, bob, bobsCeremony, signer.Create(t, creation), "Bob's"); w.Code != http.StatusBadRequest {
+		t.Errorf("bob finishing his spent ceremony = %d; want 400", w.Code)
+	}
+	for _, id := range []string{e.adminID, e.bobID} {
+		if n := e.count(t, id); n != 0 {
+			t.Errorf("account %s holds %d passkeys; want 0", id, n)
+		}
+	}
+	if audits := e.passkeyAudits(); len(audits) == 0 || audits[0].Result != audit.ResultFailure ||
+		audits[0].User != "admin" || audits[0].Detail != "passkey registration failed" {
+		t.Errorf("passkey_add audits = %+v; want admin's failure first", audits)
+	}
+	if alerts := e.alerts.snapshot(); len(alerts) != 0 {
+		t.Errorf("alerts = %+v; want none", alerts)
+	}
+	if w := passwordLogin(e.srv, "bob", "password5678"); w.Code != http.StatusOK {
+		t.Errorf("bob's password sign-in = %d; want 200", w.Code)
+	}
+}
+
+// Requests that cannot add a passkey are refused with the reason, and a bad
+// name does not spend the ceremony.
+func TestAddPasskey_Refusals(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token := signInAs(t, e.srv, "admin", "password1234")
+	signer := passkeytest.NewAuthenticator(t, loginRPID, loginOrigin)
+
+	id, creation := e.begin(t, token)
+	response := signer.Create(t, creation)
+	if w := e.finish(t, token, id, response, " "); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "passkey name") {
+		t.Errorf("blank name = %d %s; want 400 naming the rule", w.Code, w.Body.String())
+	}
+	token = decodeAdded(t, e.finish(t, token, id, response, "Laptop")).AccessToken
+
+	if w := e.add(t, token, signer, "Again"); w.Code != http.StatusConflict {
+		t.Errorf("the same passkey again = %d %s; want 409", w.Code, w.Body.String())
+	}
+	if audits := e.passkeyAudits(); len(audits) != 2 || audits[1].Result != audit.ResultFailure || audits[1].Detail != "passkey already registered" {
+		t.Errorf("passkey_add audits = %+v; want the duplicate audited as a failure", audits)
+	}
+	// A body that is not a finish request is refused before the service
+	// sees it, so it is not audited; an unknown ceremony is a failed
+	// registration.
+	for name, body := range map[string]string{
+		"malformed JSON":  `{`,
+		"bad ceremony id": `{"ceremonyId":"not a ceremony!","credential":{"id":"x"},"name":"Key"}`,
+		"no credential":   `{"ceremonyId":"abc-123","name":"Key"}`,
+	} {
+		w := serve(e.srv, authedRequest(http.MethodPost, "/api/v1/auth/me/passkeys/finish", token, body))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid request body") {
+			t.Errorf("%s = %d %s; want 400 invalid request body", name, w.Code, w.Body.String())
+		}
+	}
+	if audits := e.passkeyAudits(); len(audits) != 2 {
+		t.Errorf("malformed bodies were audited: %+v", audits[2:])
+	}
+	w := serve(e.srv, authedRequest(http.MethodPost, "/api/v1/auth/me/passkeys/finish", token,
+		`{"ceremonyId":"abc-123","credential":{"id":"x"},"name":"Key"}`))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "could not be verified") {
+		t.Errorf("unknown ceremony = %d %s; want 400", w.Code, w.Body.String())
+	}
+	if audits := e.passkeyAudits(); len(audits) != 3 || audits[2].Detail != "passkey registration failed" {
+		t.Errorf("passkey_add audits = %+v; want the unknown ceremony audited as a failure", audits)
+	}
+	if n := e.count(t, e.adminID); n != 1 {
+		t.Errorf("passkeys = %d; want 1", n)
+	}
+
+	// An account that is not local signs in through its identity provider.
+	sid, err := auth.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oidc, err := e.srv.TokenManager.IssueAccessToken(&auth.User{
+		ID: "oidc:idp:carol", Username: "carol", Provider: "oidc", Roles: []string{"viewer"}, SessionID: sid,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantStepUp(t, e.srv, oidc)
+	for _, path := range []string{"/api/v1/auth/me/passkeys/begin", "/api/v1/auth/me/passkeys/finish"} {
+		w := serve(e.srv, authedRequest(http.MethodPost, path, oidc, `{}`))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "local accounts only") {
+			t.Errorf("OIDC caller at %s = %d %s; want 400", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+// A store that cannot be read refuses before the ceremony is spent, and an
+// alert that cannot be sent does not undo the passkey (KTD20).
+func TestAddPasskey_StoreAndAlertFailures(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token := signInAs(t, e.srv, "admin", "password1234")
+	signer := passkeytest.NewAuthenticator(t, loginRPID, loginOrigin)
+	id, creation := e.begin(t, token)
+	response := signer.Create(t, creation)
+
+	working := e.srv.Passkeys
+	e.srv.Passkeys = passkeyServiceOver(t, failingPasskeyList{emptyStore()})
+	if w := e.finish(t, token, id, response, "Laptop"); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("unreadable store = %d %s; want 503", w.Code, w.Body.String())
+	}
+	e.srv.Passkeys = working
+
+	e.alerts.err = errors.New("notification store down")
+	added := decodeAdded(t, e.finish(t, token, id, response, "Laptop"))
+	if added.AccessToken == "" || e.count(t, e.adminID) != 1 {
+		t.Errorf("with alerts failing: %+v, %d passkeys; want the passkey stored and the caller re-signed", added, e.count(t, e.adminID))
 	}
 }

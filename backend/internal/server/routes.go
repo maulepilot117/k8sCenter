@@ -128,6 +128,11 @@ func (s *Server) registerRoutes() {
 			// The caller's own passkeys; empty for an account that is not
 			// local or while passkeys are not configured.
 			ar.Get("/auth/me/passkeys", s.handleListMyPasskeys)
+			if s.Passkeys != nil {
+				// Adding a passkey changes how the account signs in (R23).
+				ar.With(s.requireStepUp).Post("/auth/me/passkeys/begin", s.handleAddPasskeyBegin)
+				ar.With(s.requireStepUp).Post("/auth/me/passkeys/finish", s.handleAddPasskeyFinish)
+			}
 			// Step-up window: status, early end, and opening one by
 			// re-entering a password (local, LDAP) or signing in at the
 			// IdP again (OIDC; finished by the OIDC callback above), or with

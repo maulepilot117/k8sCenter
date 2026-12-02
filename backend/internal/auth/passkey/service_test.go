@@ -384,3 +384,52 @@ func TestStepUpVerificationFailures(t *testing.T) {
 		}
 	}
 }
+
+// FinishOwnRegistration accepts only a ceremony begun for the same account
+// without an enrollment link: another account's ceremony, or a link
+// ceremony, is refused, spent, and leaves the link unredeemed.
+func TestFinishOwnRegistration(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
+
+	creation, bobs, err := f.svc.BeginRegistration(ctx, "u2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := a.Create(t, creation)
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, bobs, f.userID, response, "Laptop"); !errors.Is(err, ErrVerification) {
+		t.Errorf("another account's ceremony = %v; want ErrVerification", err)
+	}
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, bobs, "u2", response, "Laptop"); !errors.Is(err, ErrVerification) {
+		t.Errorf("the refused ceremony again = %v; want it spent", err)
+	}
+
+	hash := make([]byte, 32)
+	hash[0] = 9
+	if _, err := f.store.IssueEnrollmentLink(ctx, f.userID, hash, auth.LinkPurposeEnroll, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	creation, linked, err := f.svc.BeginRegistration(ctx, f.userID, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, linked, f.userID, a.Create(t, creation), "Laptop"); !errors.Is(err, ErrVerification) {
+		t.Errorf("a link ceremony = %v; want ErrVerification", err)
+	}
+	if _, err := f.store.ActiveEnrollmentLink(ctx, hash); err != nil {
+		t.Errorf("the link after a refused own registration = %v; want it still active", err)
+	}
+
+	creation, own, err := f.svc.BeginRegistration(ctx, f.userID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, _, err := f.svc.FinishOwnRegistration(ctx, own, f.userID, a.Create(t, creation), "Laptop")
+	if err != nil || cred.UserID != f.userID || cred.Name != "Laptop" {
+		t.Fatalf("own ceremony = %+v, %v; want Laptop on %s", cred, err, f.userID)
+	}
+	if list, _ := f.store.ListPasskeys(ctx, "u2"); len(list) != 0 {
+		t.Errorf("bob holds %d passkeys; want 0", len(list))
+	}
+}

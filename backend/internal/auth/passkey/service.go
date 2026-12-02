@@ -212,6 +212,22 @@ func (s *Service) BeginRegistration(ctx context.Context, userID string, linkHash
 // that link in the same transaction. It returns the stored passkey and the
 // account's session epoch afterwards.
 func (s *Service) FinishRegistration(ctx context.Context, ceremonyID string, response []byte, name string) (auth.PasskeyCredential, int64, error) {
+	return s.finishRegistration(ctx, ceremonyID, response, name, func(auth.PasskeyCeremony) bool { return true })
+}
+
+// FinishOwnRegistration is FinishRegistration for a signed-in user adding a
+// passkey to their own account: the ceremony must have been begun for
+// userID, without an enrollment link. Any other ceremony is
+// ErrVerification, so a ceremony id taken from another account cannot add
+// a passkey to it.
+func (s *Service) FinishOwnRegistration(ctx context.Context, ceremonyID, userID string, response []byte, name string) (auth.PasskeyCredential, int64, error) {
+	return s.finishRegistration(ctx, ceremonyID, response, name, func(c auth.PasskeyCeremony) bool {
+		return c.UserID == userID && c.LinkTokenHash == nil
+	})
+}
+
+// finishRegistration finishes a registration ceremony that owner accepts.
+func (s *Service) finishRegistration(ctx context.Context, ceremonyID string, response []byte, name string, owner func(auth.PasskeyCeremony) bool) (auth.PasskeyCredential, int64, error) {
 	if err := auth.ValidatePasskeyName(name); err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
@@ -219,7 +235,7 @@ func (s *Service) FinishRegistration(ctx context.Context, ceremonyID string, res
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
-	if c.UserID == "" {
+	if c.UserID == "" || !owner(c) {
 		return auth.PasskeyCredential{}, 0, ErrVerification
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(response)
