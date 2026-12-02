@@ -458,3 +458,69 @@ test("a removal the server refuses shows its message", async () => {
   body().getByText(/this is your last passkey/);
   expect(signals.unknown).toEqual([]);
 });
+
+// The require-passkeys policy's enrollment page (R17, KTD14, AE5): an
+// enroll-only session is told why, can sign out, and goes to the dashboard
+// on the full session the server re-issues once its passkey is registered.
+async function showRequired() {
+  const view = render(<AccountPasskeys required />);
+  await settle();
+  return view;
+}
+
+test("the required page says why and offers sign-out; the account page does neither", async () => {
+  installWebAuthn();
+  stubServer({ list: () => [] });
+  const view = await showRequired();
+  body().getByText(/Your administrator requires a passkey/);
+  button("Sign out");
+  view.unmount();
+
+  stubServer({ list: () => [] });
+  await show();
+  expect(
+    body().queryByText(/Your administrator requires a passkey/),
+  ).toBeNull();
+  expect(body().queryByRole("button", { name: "Sign out" })).toBeNull();
+});
+
+test("registering the required passkey continues to the dashboard on the new session", async () => {
+  installWebAuthn();
+  history.pushState({}, "", "/passkey-required");
+  stubServer({ list: () => [] });
+  await showRequired();
+  await click("Add passkey");
+  // The same warning as the account page: the password stops working.
+  body().getByText(/turns off password sign-in/);
+  await click("Continue");
+  expect(signals.creates).toBe(1);
+  expect(getAccessToken()).toBe("next");
+  expect(location.pathname).toBe("/");
+  // The password manager learns the new passkey; the list is not reloaded.
+  expect(signals.accepted).toHaveLength(2);
+  expect(callsTo("GET", "/api/v1/auth/me/passkeys")).toHaveLength(1);
+});
+
+test("a dismissed prompt on the required page stays there", async () => {
+  installWebAuthn({
+    create: () => Promise.reject(new DOMException("no", "NotAllowedError")),
+  });
+  history.pushState({}, "", "/passkey-required");
+  stubServer({ list: () => [] });
+  await showRequired();
+  await click("Add passkey");
+  await click("Continue");
+  expect(location.pathname).toBe("/passkey-required");
+  expect(callsTo("POST", "/api/v1/auth/me/passkeys/finish")).toHaveLength(0);
+});
+
+test("signing out from the required page ends the session and goes to sign-in", async () => {
+  installWebAuthn();
+  history.pushState({}, "", "/passkey-required");
+  stubServer({ list: () => [] });
+  await showRequired();
+  await click("Sign out");
+  expect(callsTo("POST", "/api/v1/auth/logout")).toHaveLength(1);
+  expect(getAccessToken()).toBeNull();
+  expect(location.pathname).toBe("/login");
+});

@@ -1,0 +1,27 @@
+---
+// Where an enroll-only session is confined (passkey plan U15, R17, KTD14):
+// a password user signed in under the require-passkeys policy registers a
+// passkey here before anything else. Full-screen like /enroll, since the
+// chrome's islands would be refused; the step-up dialog is mounted here
+// because adding a passkey needs one (R23), with the password just used.
+import { Logo } from "../components/ui/Logo.tsx";
+import AccountPasskeys from "../islands/AccountPasskeys.tsx";
+import StepUpDialog from "../islands/StepUpDialog.tsx";
+import ChromeLayout from "../layouts/ChromeLayout.astro";
+---
+<ChromeLayout title="Register a passkey">
+  <div class="flex min-h-full items-center justify-center bg-base px-4">
+    <div class="w-full max-w-md">
+      <div class="mb-8 text-center">
+        <Logo size={48} className="mx-auto text-brand" />
+        <h1 class="mt-4 text-2xl font-bold text-text-primary">
+          Register a passkey
+        </h1>
+      </div>
+      <div class="glass-elevated rounded-2xl p-6">
+        <AccountPasskeys client:load required />
+      </div>
+    </div>
+  </div>
+  <StepUpDialog client:load />
+</ChromeLayout>

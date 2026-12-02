@@ -72,9 +72,18 @@ function continueSession(tokens: SessionTokens | undefined): void {
  * window, which api() asks for. The last passkey cannot be removed. Before
  * the first passkey the user is warned that it turns password sign-in off
  * and, for now, mobile sign-in with it.
+ *
+ * `required` is the enrollment page an enroll-only session is confined to
+ * (the require-passkeys policy, R17, KTD14): it says why, offers sign-out,
+ * and goes to the dashboard once the passkey is registered, on the full
+ * session the server re-issued.
  */
-export default function AccountPasskeys() {
-  const { user: userSignal } = useAuth();
+export default function AccountPasskeys({
+  required = false,
+}: {
+  required?: boolean;
+}) {
+  const { user: userSignal, logout } = useAuth();
   const user = useSignalValue(userSignal);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [supported, setSupported] = useState(false);
@@ -132,6 +141,12 @@ export default function AccountPasskeys() {
         { ceremonyId: begun.data.ceremonyId, credential, name: newName },
       );
       continueSession(finished.data);
+      if (required) {
+        // The server re-issued a full session: enrollment is done.
+        await syncAcceptedPasskeys();
+        globalThis.location.href = "/";
+        return;
+      }
       await load();
       await syncAcceptedPasskeys();
     } catch (err) {
@@ -139,6 +154,11 @@ export default function AccountPasskeys() {
     } finally {
       setAdding(false);
     }
+  }
+
+  async function signOut() {
+    await logout();
+    globalThis.location.href = "/login";
   }
 
   async function rename(id: string, name: string) {
@@ -210,10 +230,18 @@ export default function AccountPasskeys() {
 
   return (
     <div className="space-y-5">
-      <p className="text-sm text-text-secondary">
-        Passkeys let you sign in with your fingerprint, face, screen lock or a
-        security key instead of a password.
-      </p>
+      {required ? (
+        <Alert variant="info">
+          Your administrator requires a passkey for your account. Register one
+          to continue: after that you sign in with it, and your password stops
+          working.
+        </Alert>
+      ) : (
+        <p className="text-sm text-text-secondary">
+          Passkeys let you sign in with your fingerprint, face, screen lock or a
+          security key instead of a password.
+        </p>
+      )}
       {error && <Alert variant="error">{error}</Alert>}
 
       {list.length === 0 ? (
@@ -332,6 +360,14 @@ export default function AccountPasskeys() {
           This browser cannot create a passkey here. Use an up-to-date browser
           on the address your administrator configured.
         </Alert>
+      )}
+
+      {required && (
+        <div className="flex justify-end">
+          <Button variant="ghost" onClick={() => void signOut()}>
+            Sign out
+          </Button>
+        </div>
       )}
 
       {dialog.kind === "confirmFirst" && (

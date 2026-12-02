@@ -44,3 +44,9 @@ test("does not bypass chrome for bare /auth with no trailing slash", () => {
 test("does not bypass chrome for an unrelated path containing 'auth' mid-segment", () => {
   expect(shouldBypassChrome("/settings/auth")).toBe(false);
 });
+
+test("bypasses chrome for the exact /passkey-required path", () => {
+  expect(shouldBypassChrome("/passkey-required")).toBe(true);
+  expect(shouldBypassChrome("/passkey-required/x")).toBe(false);
+  expect(shouldBypassChrome("/passkey")).toBe(false);
+});
