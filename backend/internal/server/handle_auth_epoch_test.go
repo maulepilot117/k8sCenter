@@ -261,3 +261,51 @@ func TestRefresh_NonLocalSessionsSkipTheEpoch(t *testing.T) {
 		t.Errorf("an OIDC sign-in or refresh read a session epoch")
 	}
 }
+
+// An admin's delete or password reset drops the account's cached session
+// epoch, so its older tokens stop on their next request rather than when
+// the cache runs out.
+func TestUsers_DeleteAndResetEndSessionsAtOnce(t *testing.T) {
+	srv, src, _ := epochServer(t)
+	admin, _ := signIn(t, srv)
+	grantStepUp(t, srv, admin)
+
+	newUser := func(name string) (string, string) {
+		t.Helper()
+		u, err := srv.LocalAuth.CreateUser(context.Background(), name, "password1234", []string{"viewer"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src.set(u.ID, 0, nil)
+		tok := localToken(t, srv, u.ID, 0)
+		if code := get(t, srv, "/api/v1/auth/stepup", tok); code != http.StatusOK {
+			t.Fatalf("%s before the change = %d; want 200 (and the epoch cached)", name, code)
+		}
+		return u.ID, tok
+	}
+
+	// Reset with passkeys unavailable removes passkeys and bumps the epoch.
+	bob, bobTok := newUser("bob")
+	src.set(bob, 1, nil)
+	w := httptest.NewRecorder()
+	srv.Router.ServeHTTP(w, authedRequest(http.MethodPut, "/api/v1/users/"+bob+"/password", admin, `{"password":"new-password-5678"}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("reset = %d %s", w.Code, w.Body.String())
+	}
+	if code := get(t, srv, "/api/v1/auth/stepup", bobTok); code != http.StatusUnauthorized {
+		t.Errorf("bob's token after the reset = %d; want 401 at once", code)
+	}
+
+	carol, carolTok := newUser("carol")
+	src.mu.Lock()
+	delete(src.epochs, carol)
+	src.mu.Unlock()
+	w = httptest.NewRecorder()
+	srv.Router.ServeHTTP(w, authedRequest(http.MethodDelete, "/api/v1/users/"+carol, admin, ""))
+	if w.Code >= 300 {
+		t.Fatalf("delete = %d %s", w.Code, w.Body.String())
+	}
+	if code := get(t, srv, "/api/v1/auth/stepup", carolTok); code != http.StatusUnauthorized {
+		t.Errorf("carol's token after the delete = %d; want 401 at once", code)
+	}
+}

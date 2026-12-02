@@ -227,6 +227,9 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The deleted account's tokens stop on its next request, not when its
+	// cached session epoch runs out (passkey plan KTD6).
+	defer s.TokenValidator.InvalidateEpoch(id)
 	if err := s.LocalAuth.Store().Delete(r.Context(), id); err != nil {
 		if errors.Is(err, auth.ErrUserNotFound) {
 			writeJSON(w, http.StatusNotFound, api.Response{
@@ -285,6 +288,9 @@ func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request
 	// password sign-in (R15).
 	removedPasskeys := 0
 	var err error
+	// Removing passkeys bumps the session epoch; drop the cached one so the
+	// account's older sessions stop on their next request.
+	defer s.TokenValidator.InvalidateEpoch(id)
 	if s.Config.Auth.Passkeys.Available() {
 		err = s.LocalAuth.UpdatePassword(r.Context(), id, req.Password)
 	} else {
