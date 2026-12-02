@@ -3,7 +3,9 @@ package middleware
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -35,16 +37,63 @@ func Auth(v *auth.TokenValidator) func(http.Handler) http.Handler {
 	}
 }
 
+// ReasonPasskeyEnrollmentRequired is the reason on the 403 an enroll-only
+// session (passkey plan KTD14) gets outside the routes it may use. Clients
+// send the user to passkey enrollment instead of signing them out.
+const ReasonPasskeyEnrollmentRequired = "passkey_enrollment_required"
+
+// enrollRoutes are the requests an enroll-only session may make (KTD14):
+// reading who it is, listing and registering its passkeys, and the
+// password step-up that registering needs. Refresh and logout are public
+// routes, outside this middleware. A request matches only when its method
+// and its routed path (see routedPath) are exactly one of these, so any
+// other spelling of a path is refused.
+var enrollRoutes = map[string]bool{
+	"GET /api/v1/auth/me":                   true,
+	"GET /api/v1/auth/me/passkeys":          true,
+	"GET /api/v1/auth/me/passkeys/accepted": true,
+	"POST /api/v1/auth/me/passkeys/begin":   true,
+	"POST /api/v1/auth/me/passkeys/finish":  true,
+	"GET /api/v1/auth/stepup":               true,
+	"POST /api/v1/auth/stepup/password":     true,
+}
+
+// EnrollRoutes lists enrollRoutes as "METHOD /path", sorted, so the server
+// can check every entry is a route it registers.
+func EnrollRoutes() []string {
+	return slices.Sorted(maps.Keys(enrollRoutes))
+}
+
+// routedPath is the path chi routes r on: the escaped form when the URL
+// has one, else the decoded path. Matching enrollRoutes against the same
+// string means a path that is allowed here is the path that is served.
+func routedPath(r *http.Request) string {
+	if r.URL.RawPath != "" {
+		return r.URL.RawPath
+	}
+	return r.URL.Path
+}
+
 // validateAndInjectUser validates an access token, places the resolved user in
 // the request context, and calls next — the shared tail of Auth and
 // AuthCookieOrBearer. On an invalid, expired or signed-out token it writes a
 // 401 and does not call next. When the session epoch cannot be read it
 // writes a 503 instead, so a database blip does not send every client back
-// to the sign-in page.
+// to the sign-in page. An enroll-only session is accepted only on
+// enrollRoutes and gets a 403 with ReasonPasskeyEnrollmentRequired anywhere
+// else.
 func validateAndInjectUser(v *auth.TokenValidator, token string, w http.ResponseWriter, r *http.Request, next http.Handler) {
-	_, user, err := v.Validate(r.Context(), token)
+	validate := v.Validate
+	if enrollRoutes[r.Method+" "+routedPath(r)] {
+		validate = v.ValidateAllowingEnrollment
+	}
+	_, user, err := validate(r.Context(), token)
 	if errors.Is(err, auth.ErrSessionCheckUnavailable) {
 		writeAuthError(w, http.StatusServiceUnavailable, "session check unavailable, try again")
+		return
+	}
+	if errors.Is(err, auth.ErrEnrollmentRequired) {
+		writeAuthErrorReason(w, http.StatusForbidden, "register a passkey to continue", ReasonPasskeyEnrollmentRequired)
 		return
 	}
 	if err != nil {
@@ -126,12 +175,17 @@ func RequireAdmin(next http.Handler) http.Handler {
 }
 
 func writeAuthError(w http.ResponseWriter, status int, message string) {
+	writeAuthErrorReason(w, status, message, "")
+}
+
+func writeAuthErrorReason(w http.ResponseWriter, status int, message, reason string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	resp := api.Response{
 		Error: &api.APIError{
 			Code:    status,
 			Message: message,
+			Reason:  reason,
 		},
 	}
 	json.NewEncoder(w).Encode(resp)

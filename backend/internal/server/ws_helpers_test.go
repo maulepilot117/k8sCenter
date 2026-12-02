@@ -419,6 +419,29 @@ func TestWSAuth_SessionEpoch(t *testing.T) {
 	expectRefused(t, f.connect(t, "", map[string]any{"token": localToken(t, f.srv, "carol", 0)}), wsReasonSessionCheckUnavailable)
 }
 
+// enrollOnlyToken is localToken for an enroll-only session (passkey plan
+// KTD14).
+func enrollOnlyToken(t *testing.T, srv *Server, id string, epoch int64) string {
+	t.Helper()
+	tok, err := srv.TokenManager.IssueAccessToken(&auth.User{
+		ID: id, Username: id, Provider: "local", KubernetesUsername: id, Roles: []string{"admin"},
+		SessionEpoch: epoch, Scope: auth.ScopeEnroll,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// Covers KTD14 on pod exec and log WebSockets: an enroll-only session is
+// refused with a reason that sends the client to enrollment, not with the
+// invalid-token frame a client answers by refreshing.
+func TestWSAuth_EnrollOnlySessionIsRefused(t *testing.T) {
+	f := newWSHelperFixture(t, logsRoute)
+	f.srv.TokenValidator = auth.NewTokenValidator(f.srv.TokenManager, &stubEpochs{epochs: map[string]int64{"alice": 2}})
+	expectRefused(t, f.connect(t, "", map[string]any{"token": enrollOnlyToken(t, f.srv, "alice", 2)}), wsReasonEnrollmentRequired)
+}
+
 // Covers AE10 on the resource WebSocket: its sign-in frame runs the same
 // token check.
 func TestWSResources_SessionEpoch(t *testing.T) {
@@ -461,5 +484,9 @@ func TestWSResources_SessionEpoch(t *testing.T) {
 	}
 	if typ, code := signIn(localToken(t, srv, "alice", 1)); typ == ws.MsgTypeAuthOK || code != 4001 {
 		t.Errorf("older epoch = %q, close %d; want close 4001", typ, code)
+	}
+	// KTD14: an enroll-only session is refused too.
+	if typ, code := signIn(enrollOnlyToken(t, srv, "alice", 2)); typ == ws.MsgTypeAuthOK || code != 4001 {
+		t.Errorf("enroll-only session = %q, close %d; want close 4001", typ, code)
 	}
 }
