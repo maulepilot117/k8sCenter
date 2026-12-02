@@ -2,8 +2,8 @@ import { type FormEvent, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
-import { ApiError, api } from "@/lib/api.ts";
-import { useAuth } from "@/lib/auth.ts";
+import { ApiError, api, PASSKEY_REQUIRED_PATH } from "@/lib/api.ts";
+import { sessionIsEnrollOnly, useAuth } from "@/lib/auth.ts";
 import {
   abortConditional,
   conditionalAvailable,
@@ -83,7 +83,11 @@ export default function LoginForm() {
 
     try {
       await login(username, password);
-      globalThis.location.href = "/";
+      // Under the require-passkeys policy a password sign-in may only
+      // register a passkey (KTD14).
+      globalThis.location.href = sessionIsEnrollOnly()
+        ? PASSKEY_REQUIRED_PATH
+        : "/";
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {

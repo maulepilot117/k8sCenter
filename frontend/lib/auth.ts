@@ -4,7 +4,13 @@
  * this server-side would leak auth state across SSR requests.
  */
 
-import { api, getAccessToken, onForbidden, setAccessToken } from "@/lib/api.ts";
+import {
+  api,
+  getAccessToken,
+  goToPasskeyEnrollment,
+  onForbidden,
+  setAccessToken,
+} from "@/lib/api.ts";
 import {
   LOCAL_CLUSTER_ID,
   LOCAL_GENERATION,
@@ -33,6 +39,17 @@ const loadAttemptedSignal = signal(false);
 
 /** RBAC permissions from /auth/me — keyed by namespace + cluster-scoped. */
 const rbacSignal = signal<RBACSummary | null>(null);
+
+/**
+ * The session's scope from /auth/me: "enroll" for an enroll-only session (a
+ * password user signed in under the require-passkeys policy, passkey plan
+ * KTD14), null for a full one or when no user is loaded.
+ */
+const scopeSignal = signal<string | null>(null);
+const ENROLL_SCOPE = "enroll";
+
+/** Whether the session may only register a passkey. */
+const enrollOnly = computed(() => scopeSignal.value === ENROLL_SCOPE);
 
 /** Whether the user is authenticated. */
 const isAuthenticated = computed(() => userSignal.value !== null);
@@ -124,6 +141,14 @@ export async function handleOIDCCallback(): Promise<boolean> {
 }
 
 /**
+ * Whether the loaded session is enroll-only. A plain read for code outside a
+ * component (it does not subscribe).
+ */
+export function sessionIsEnrollOnly(): boolean {
+  return scopeSignal.peek() === ENROLL_SCOPE;
+}
+
+/**
  * The signed-in user's id, or null when no user is loaded. A plain read for
  * code outside a component (it does not subscribe).
  */
@@ -143,6 +168,7 @@ export async function logout(): Promise<void> {
   setAccessToken(null);
   userSignal.value = null;
   rbacSignal.value = null;
+  scopeSignal.value = null;
   loadAttemptedSignal.value = false;
   // An unknown-outcome apply id, and a pending capture-to-incident key or
   // incident, belong to the session that recorded them.
@@ -169,17 +195,23 @@ export async function fetchCurrentUser(
     const params = namespace
       ? `?namespace=${encodeURIComponent(namespace)}`
       : "";
-    const res = await api<{ user: UserInfo; rbac: RBACSummary }>(
-      `/v1/auth/me${params}`,
-      { method: "GET" },
-    );
+    const res = await api<{
+      user: UserInfo;
+      rbac: RBACSummary;
+      scope?: string;
+    }>(`/v1/auth/me${params}`, { method: "GET" });
     userSignal.value = res.data.user;
     rbacSignal.value = res.data.rbac;
+    scopeSignal.value = res.data.scope ?? null;
+    // Every page loads the user, so this is the guard that keeps an
+    // enroll-only session on the enrollment page.
+    if (res.data.scope === ENROLL_SCOPE) goToPasskeyEnrollment();
     return res.data.user;
   } catch (e) {
     console.info("fetchCurrentUser failed:", e);
     userSignal.value = null;
     rbacSignal.value = null;
+    scopeSignal.value = null;
     return null;
   } finally {
     loadingSignal.value = false;
@@ -227,6 +259,7 @@ export function useAuth() {
   return {
     user: userSignal,
     rbac: rbacSignal,
+    enrollOnly,
     isAuthenticated,
     loading: loadingSignal,
     loadAttempted: loadAttemptedSignal,
