@@ -1,11 +1,20 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertingFields } from "@/components/settings/AlertingFields.tsx";
 import { MonitoringFields } from "@/components/settings/MonitoringFields.tsx";
 import { settingsInputClass } from "@/components/settings/shared.ts";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import StepRail from "@/components/wizard/StepRail.tsx";
-import { apiPut, setAccessToken } from "@/lib/api.ts";
+import { ApiError, api, apiPut, setAccessToken } from "@/lib/api.ts";
+import {
+  createPasskey,
+  isPasskeyCancelled,
+  type PasskeyCeremony,
+  passkeysSupported,
+  postPublic,
+  type SessionTokens,
+  syncAcceptedPasskeys,
+} from "@/lib/passkey.ts";
 import { Logo } from "@/src/components/ui/Logo.tsx";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
@@ -30,6 +39,10 @@ export default function SetupWizard() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [setupToken, setSetupToken] = useState("");
+  // The first admin registers a passkey instead of a password when the
+  // install offers passkeys and this browser can use them (R13, KTD19).
+  const [passkeyPath, setPasskeyPath] = useState(false);
+  const [passkeyName, setPasskeyName] = useState("My passkey");
 
   const [promUrl, setPromUrl] = useState("");
   const [grafUrl, setGrafUrl] = useState("");
@@ -49,6 +62,61 @@ export default function SetupWizard() {
   // The alerting fields need an enabled value even though the wizard doesn't
   // show the toggle.
   const [alertEnabled, setAlertEnabled] = useState(true);
+
+  useEffect(() => {
+    if (!passkeysSupported()) return;
+    let active = true;
+    api<unknown>("/v1/auth/providers")
+      .then((res) => {
+        const meta = res.metadata as { passkeysAvailable?: boolean };
+        if (active && meta?.passkeysAvailable === true) setPasskeyPath(true);
+      })
+      .catch(() => {
+        // The password path stays.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const createAdminWithPasskey = async () => {
+    if (submitting.current) return; // guard against double-click
+    submitting.current = true;
+    setLoading(true);
+    setError("");
+    try {
+      const begun = await postPublic<PasskeyCeremony>(
+        "/v1/auth/passkey/setup/begin",
+        { username, setupToken },
+      );
+      const credential = await createPasskey(begun.options);
+      const tokens = await postPublic<SessionTokens>(
+        "/v1/auth/passkey/setup/finish",
+        {
+          username,
+          setupToken,
+          ceremonyId: begun.ceremonyId,
+          credential,
+          name: passkeyName,
+        },
+      );
+      setAccessToken(tokens.accessToken);
+      await syncAcceptedPasskeys();
+      setAdminCreated(true);
+      setStep(2);
+    } catch (err) {
+      if (!isPasskeyCancelled(err)) {
+        setError(
+          err instanceof ApiError
+            ? (err.detail ?? "Setup failed")
+            : "Could not create a passkey on this device",
+        );
+      }
+    } finally {
+      submitting.current = false;
+      setLoading(false);
+    }
+  };
 
   const createAdmin = async () => {
     if (submitting.current) return; // guard against double-click
@@ -232,28 +300,49 @@ export default function SetupWizard() {
               className={settingsInputClass}
             />
           </div>
-          <div>
-            <label className="mb-1 block text-sm font-medium text-text-secondary">
-              Password
-            </label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.currentTarget.value)}
-              className={settingsInputClass}
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-sm font-medium text-text-secondary">
-              Confirm Password
-            </label>
-            <input
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.currentTarget.value)}
-              className={settingsInputClass}
-            />
-          </div>
+          {passkeyPath ? (
+            <div>
+              <label className="mb-1 block text-sm font-medium text-text-secondary">
+                Passkey Name
+              </label>
+              <input
+                type="text"
+                value={passkeyName}
+                maxLength={64}
+                onChange={(e) => setPasskeyName(e.currentTarget.value)}
+                className={settingsInputClass}
+              />
+              <p className="mt-1 text-xs text-text-muted">
+                You will sign in with this passkey instead of a password. The
+                k8sCenter mobile app cannot sign in with a passkey yet.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-text-secondary">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.currentTarget.value)}
+                  className={settingsInputClass}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-text-secondary">
+                  Confirm Password
+                </label>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.currentTarget.value)}
+                  className={settingsInputClass}
+                />
+              </div>
+            </>
+          )}
           <div>
             <label className="mb-1 block text-sm font-medium text-text-secondary">
               Setup Token
@@ -270,14 +359,25 @@ export default function SetupWizard() {
             />
           </div>
           <div className="flex justify-end pt-2">
-            <Button
-              variant="primary"
-              onClick={createAdmin}
-              loading={loading}
-              disabled={!username || !password}
-            >
-              Create Account
-            </Button>
+            {passkeyPath ? (
+              <Button
+                variant="primary"
+                onClick={createAdminWithPasskey}
+                loading={loading}
+                disabled={!username || !passkeyName.trim()}
+              >
+                Create Account with Passkey
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                onClick={createAdmin}
+                loading={loading}
+                disabled={!username || !password}
+              >
+                Create Account
+              </Button>
+            )}
           </div>
         </div>
       )}

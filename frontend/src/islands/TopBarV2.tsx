@@ -279,6 +279,38 @@ export default function TopBarV2() {
                 </div>
               </div>
 
+              {/* The account page: a local account's own passkeys (R8). */}
+              {user?.provider === "local" && (
+                <a
+                  href="/account"
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    width: "100%",
+                    padding: "10px 16px",
+                    color: "var(--text-secondary)",
+                    fontSize: "13px",
+                    textDecoration: "none",
+                    borderBottom: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    aria-hidden="true"
+                  >
+                    <circle cx="8" cy="5.5" r="2.5" />
+                    <path d="M3 14c0-2.8 2.2-5 5-5s5 2.2 5 5" />
+                  </svg>
+                  Account
+                </a>
+              )}
+
               {/* Sign out */}
               <button
                 type="button"

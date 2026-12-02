@@ -245,10 +245,128 @@ test("a password answer that arrives after Cancel neither grants nor marks the n
   }
 });
 
-test("a passkey-first challenge falls back to the password form until passkeys ship", async () => {
+// --- passkeys (U13) ---
+
+const ASSERTION = { publicKey: { challenge: "AQID", rpId: "localhost" } };
+
+/** Gives the page a secure context whose get() runs `get`. */
+function installWebAuthn(
+  get: () => Promise<unknown> = () =>
+    Promise.resolve({ toJSON: () => ({ id: "pk" }) }),
+) {
+  Object.defineProperty(globalThis, "isSecureContext", {
+    value: true,
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, "PublicKeyCredential", {
+    value: () => {},
+    configurable: true,
+  });
+  Object.defineProperty(navigator, "credentials", {
+    value: { create: () => Promise.reject(new Error("unused")), get },
+    configurable: true,
+  });
+}
+
+afterEach(() => {
+  for (const [target, key] of [
+    [globalThis, "isSecureContext"],
+    [globalThis, "PublicKeyCredential"],
+    [navigator, "credentials"],
+  ] as const) {
+    delete (target as unknown as Record<string, unknown>)[key];
+  }
+});
+
+/** The server's passkey step-up: begin, then `finish`. */
+function passkeyServer(finish: () => Response | Promise<Response>) {
+  respond = (c) => {
+    if (c.url.endsWith("/stepup/passkey/begin")) {
+      return json({ ceremonyId: "s1", options: ASSERTION });
+    }
+    if (c.url.endsWith("/stepup/passkey/finish")) return finish();
+    return json(null);
+  };
+}
+
+const usePasskey = () => body().getByRole("button", { name: "Use passkey" });
+
+test("where the browser cannot use passkeys, a passkey-first challenge offers the password", async () => {
   render(<StepUpDialog />);
   await ask({ methods: ["passkey", "password"], windowSeconds: 600 });
   expect(body().getByLabelText("Password")).toBeTruthy();
+  expect(body().queryByRole("button", { name: "Use passkey" })).toBeNull();
+});
+
+test("a passkey-only account in a browser without passkeys is told why it cannot confirm", async () => {
+  render(<StepUpDialog />);
+  const { outcome } = await ask({ methods: ["passkey"], windowSeconds: 600 });
+  body().getByText(/this browser cannot use one here/);
+  fireEvent.click(body().getByRole("button", { name: "Close" }));
+  expect(await outcome).toBe("cancelled");
+});
+
+test("a passkey confirms the user and closes the dialog", async () => {
+  installWebAuthn();
+  passkeyServer(() => json({ active: true }));
+  render(<StepUpDialog />);
+  const { outcome } = await ask({
+    methods: ["passkey", "password"],
+    windowSeconds: 600,
+  });
+  expect(body().queryByLabelText("Password")).toBeNull();
+  fireEvent.click(usePasskey());
+  await settle();
+  expect(await outcome).toBe("granted");
+  expect(dialog()).toBeNull();
+  const finish = calls.find((c) => c.url.endsWith("/stepup/passkey/finish"));
+  expect(finish?.body).toEqual({ ceremonyId: "s1", credential: { id: "pk" } });
+});
+
+test("a passkey the server refuses says so and keeps the dialog open", async () => {
+  installWebAuthn();
+  passkeyServer(() => error(403, "passkey verification failed"));
+  render(<StepUpDialog />);
+  const { outcome } = await ask({ methods: ["passkey"], windowSeconds: 600 });
+  fireEvent.click(usePasskey());
+  await settle();
+  body().getByText("That passkey could not confirm your identity. Try again.");
+  expect(await settled(outcome)).toBe(false);
+  expect(usePasskey().hasAttribute("disabled")).toBe(false);
+});
+
+test("a dismissed passkey prompt shows nothing and can be tried again", async () => {
+  installWebAuthn(() =>
+    Promise.reject(new DOMException("no", "NotAllowedError")),
+  );
+  passkeyServer(() => json({ active: true }));
+  render(<StepUpDialog />);
+  const { outcome } = await ask({ methods: ["passkey"], windowSeconds: 600 });
+  fireEvent.click(usePasskey());
+  await settle();
+  expect(body().queryByRole("alert")).toBeNull();
+  expect(await settled(outcome)).toBe(false);
+  expect(usePasskey().hasAttribute("disabled")).toBe(false);
+});
+
+test("a passkey answer that arrives after Cancel does not grant", async () => {
+  installWebAuthn();
+  const late = deferred();
+  passkeyServer(() => late.promise);
+  render(<StepUpDialog />);
+  const { outcome } = await ask({ methods: ["passkey"], windowSeconds: 600 });
+  fireEvent.click(usePasskey());
+  await settle();
+  fireEvent.click(body().getByRole("button", { name: "Cancel" }));
+  expect(await outcome).toBe("cancelled");
+
+  // A new challenge is open when the first one's answer finally arrives.
+  const next = await ask({ methods: ["passkey"], windowSeconds: 600 });
+  late.resolve(json({ active: true }));
+  await settle();
+  expect(await settled(next.outcome)).toBe(false);
+  expect(dialog()).not.toBeNull();
+  expect(usePasskey().hasAttribute("disabled")).toBe(false);
 });
 
 // --- OIDC popup ---
@@ -485,4 +603,24 @@ test("AE6: a pending delete confirmation survives an OIDC step-up and completes"
   expect(dialog()).toBeNull();
   expect(body().getByRole("dialog", { name: "Delete user bob" })).toBeTruthy();
   expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(2);
+});
+
+test("a passkey ceremony begun before Cancel does not open the browser prompt", async () => {
+  let prompts = 0;
+  installWebAuthn(() => {
+    prompts++;
+    return Promise.resolve({ toJSON: () => ({ id: "pk" }) });
+  });
+  const begun = deferred();
+  respond = (c) =>
+    c.url.endsWith("/stepup/passkey/begin") ? begun.promise : json(null);
+  render(<StepUpDialog />);
+  const { outcome } = await ask({ methods: ["passkey"], windowSeconds: 600 });
+  fireEvent.click(usePasskey());
+  await settle();
+  fireEvent.click(body().getByRole("button", { name: "Cancel" }));
+  expect(await outcome).toBe("cancelled");
+  begun.resolve(json({ ceremonyId: "s1", options: ASSERTION }));
+  await settle();
+  expect(prompts).toBe(0);
 });
