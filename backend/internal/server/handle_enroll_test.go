@@ -330,3 +330,111 @@ func TestEnroll_NewAccount(t *testing.T) {
 		t.Errorf("enrollment_link_use audits = %+v; want carol's, naming Phone only", uses)
 	}
 }
+
+func (e *passkeyEnroll) createUser(adminToken, body string) *httptest.ResponseRecorder {
+	return serve(e.srv, authedRequest(http.MethodPost, "/api/v1/users", adminToken, body))
+}
+
+// Covers F2 and R10: while passkeys are available an admin creates a user
+// without a password and gets their enrollment link; the user cannot sign
+// in until they use it, and then signs in with the passkey they registered.
+// A password is refused.
+func TestCreateUser_PasskeysAvailable(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+
+	if w := e.createUser(admin, `{"username":"dave","password":"password1234","roles":["viewer"]}`); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "without a password") {
+		t.Errorf("a password while passkeys are available = %d %s; want 400", w.Code, w.Body.String())
+	}
+	if _, err := e.srv.LocalAuth.Store().GetByUsername(context.Background(), "dave"); err == nil {
+		t.Error("the refused user was created")
+	}
+
+	w := e.createUser(admin, `{"username":"carol","roles":["viewer"]}`)
+	var resp struct {
+		Data struct {
+			ID             string               `json:"id"`
+			Username       string               `json:"username"`
+			EnrollmentLink enrollmentLinkIssued `json:"enrollmentLink"`
+		} `json:"data"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Data.Username != "carol" {
+		t.Fatalf("create = %d %s; want 201 for carol", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q; want no-store", got)
+	}
+	token, ok := strings.CutPrefix(resp.Data.EnrollmentLink.URL, loginOrigin+"/enroll#")
+	if !ok || len(token) != 43 || time.Until(resp.Data.EnrollmentLink.ExpiresAt) < auth.EnrollLinkTTL-time.Minute {
+		t.Fatalf("enrollment link = %+v; want a 24-hour link on the configured origin", resp.Data.EnrollmentLink)
+	}
+	rec, err := e.srv.LocalAuth.Store().GetByID(context.Background(), resp.Data.ID)
+	if err != nil || rec.PasswordPHC != nil {
+		t.Fatalf("stored carol = %+v, %v; want no password", rec, err)
+	}
+	creates := e.auditsOf(audit.ActionCreate)
+	if len(creates) != 1 || creates[0].ResourceName != "carol" || !strings.HasSuffix(creates[0].Detail, "; no password, awaiting passkey enrollment") {
+		t.Errorf("create audits = %+v; want carol's, noting she awaits enrollment", creates)
+	}
+	if issues := e.auditsOf(audit.ActionEnrollmentLinkIssue); len(issues) != 1 || issues[0].ResourceName != resp.Data.ID || issues[0].User != "admin" {
+		t.Errorf("enrollment_link_issue audits = %+v; want one for carol by admin", issues)
+	}
+
+	signedIn := enrolledToken(t, e.enrollWith(t, token, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone"))
+	if claims, err := e.srv.TokenManager.ValidateAccessToken(signedIn); err != nil || claims.Subject != resp.Data.ID {
+		t.Errorf("signed in as %+v, %v; want carol", claims, err)
+	}
+	for _, a := range e.alerts.snapshot() {
+		if a.event == notifications.SecurityPasswordRemoved {
+			t.Errorf("alert %+v: carol never had a password", a)
+		}
+	}
+}
+
+// Without passkeys a password is still required, and no link is issued.
+func TestCreateUser_PasskeysUnavailable(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	admin := signInAs(t, e.srv, "admin", "password1234")
+	if w := e.createUser(admin, `{"username":"carol","roles":["viewer"]}`); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "password must be 8-128 characters") {
+		t.Errorf("no password without passkeys = %d %s; want 400", w.Code, w.Body.String())
+	}
+	w := e.createUser(admin, `{"username":"carol","password":"password1234","roles":["viewer"]}`)
+	if w.Code != http.StatusCreated || strings.Contains(w.Body.String(), "enrollmentLink") {
+		t.Errorf("with a password = %d %s; want 201 without a link", w.Code, w.Body.String())
+	}
+	if w := passwordLogin(e.srv, "carol", "password1234"); w.Code != http.StatusOK {
+		t.Errorf("carol's password sign-in = %d; want 200", w.Code)
+	}
+	if n := len(e.auditsOf(audit.ActionEnrollmentLinkIssue)); n != 0 {
+		t.Errorf("enrollment_link_issue audits = %d; want 0", n)
+	}
+}
+
+// When the link cannot be issued the account still exists, without a
+// password, and the admin is told to issue a link for it.
+func TestCreateUser_LinkFailure(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+	e.srv.Config.Auth.Passkeys.Origins = nil
+	w := e.createUser(admin, `{"username":"carol","roles":["viewer"]}`)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "issue a new link") {
+		t.Errorf("create with no origin = %d %s; want 500 telling the admin to issue a link", w.Code, w.Body.String())
+	}
+	if rec, err := e.srv.LocalAuth.Store().GetByUsername(context.Background(), "carol"); err != nil || rec.PasswordPHC != nil {
+		t.Errorf("carol = %+v, %v; want her created without a password", rec, err)
+	}
+}
+
+// Passkeys configured without a passkey service (never wired so in main,
+// but possible in a misconfigured build) fall back to requiring a password
+// rather than creating an account no link can reach.
+func TestCreateUser_ConfigWithoutService(t *testing.T) {
+	srv := testServer(t)
+	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
+	srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: loginRPID, Origins: []string{loginOrigin}}
+	w := serve(srv, authedRequest(http.MethodPost, "/api/v1/users", token, `{"username":"carol","roles":["viewer"]}`))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "password must be 8-128 characters") {
+		t.Errorf("no password, no passkey service = %d %s; want 400", w.Code, w.Body.String())
+	}
+}

@@ -141,7 +141,6 @@ func TestLocalProvider_CreateFirstUser(t *testing.T) {
 	}
 }
 
-
 // An account with no password (passkey-only or awaiting enrollment) and one
 // whose stored hash cannot be read both refuse every password with the same
 // error as a wrong one, and spend comparable Argon2id work, so neither the
@@ -204,5 +203,37 @@ func TestLocalProvider_UpdatePasswordOnPasswordlessAccount(t *testing.T) {
 	}
 	if _, err := p.Authenticate(ctx, Credentials{Username: "nopw", Password: "password123"}); err != nil {
 		t.Errorf("signing in after setting a password: %v", err)
+	}
+}
+
+// A user created without a password has none stored, cannot sign in with
+// any password, and takes the same identity overrides and duplicate check
+// as CreateUser.
+func TestLocalProvider_CreateUserWithoutPassword(t *testing.T) {
+	ctx := context.Background()
+	p := testProvider()
+	user, err := p.CreateUserWithoutPassword(ctx, "carol", []string{"viewer"}, &CreateUserOpts{K8sUsername: "carol@corp", K8sGroups: []string{"team-a"}})
+	if err != nil {
+		t.Fatalf("CreateUserWithoutPassword: %v", err)
+	}
+	if user.ID == "" || user.Username != "carol" || user.KubernetesUsername != "carol@corp" ||
+		len(user.KubernetesGroups) != 1 || user.KubernetesGroups[0] != "team-a" || len(user.Roles) != 1 || user.Roles[0] != "viewer" {
+		t.Errorf("user = %+v; want carol as carol@corp in team-a, a viewer", user)
+	}
+	rec, err := p.Store().GetByID(ctx, user.ID)
+	if err != nil || rec.PasswordPHC != nil {
+		t.Fatalf("stored record = %+v, %v; want no password", rec, err)
+	}
+	for _, password := range []string{"", "password123"} {
+		if _, err := p.Authenticate(ctx, Credentials{Username: "carol", Password: password}); !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("sign-in with %q = %v; want ErrInvalidCredentials", password, err)
+		}
+	}
+	if _, err := p.CreateUserWithoutPassword(ctx, "carol", nil, nil); !errors.Is(err, ErrDuplicateUser) {
+		t.Errorf("duplicate = %v; want ErrDuplicateUser", err)
+	}
+	plain, err := p.CreateUserWithoutPassword(ctx, "dave", nil, nil)
+	if err != nil || plain.KubernetesUsername != "dave" || len(plain.KubernetesGroups) != 1 || plain.KubernetesGroups[0] != "k8scenter:users" {
+		t.Errorf("without overrides = %+v, %v; want the default identity", plain, err)
 	}
 }

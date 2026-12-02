@@ -46,8 +46,17 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate password
-	if len(req.Password) < 8 || len(req.Password) > maxPasswordLen {
+	// While passkeys are available a new user never gets a password: they
+	// are created without one and handed an enrollment link (R10). Otherwise
+	// a password is required.
+	passkeysOn := s.Passkeys != nil && s.Config.Auth.Passkeys.Available()
+	switch {
+	case passkeysOn && req.Password != "":
+		writeJSON(w, http.StatusBadRequest, api.Response{
+			Error: &api.APIError{Code: 400, Message: "passkeys are available: create the user without a password and give them the enrollment link"},
+		})
+		return
+	case !passkeysOn && (len(req.Password) < 8 || len(req.Password) > maxPasswordLen):
 		writeJSON(w, http.StatusBadRequest, api.Response{
 			Error: &api.APIError{Code: 400, Message: "password must be 8-128 characters"},
 		})
@@ -124,7 +133,13 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		K8sGroups:   k8sGroups,
 	}
 
-	user, err := s.LocalAuth.CreateUser(r.Context(), req.Username, req.Password, roles, opts)
+	var user *auth.User
+	var err error
+	if passkeysOn {
+		user, err = s.LocalAuth.CreateUserWithoutPassword(r.Context(), req.Username, roles, opts)
+	} else {
+		user, err = s.LocalAuth.CreateUser(r.Context(), req.Username, req.Password, roles, opts)
+	}
 	if err != nil {
 		if errors.Is(err, auth.ErrDuplicateUser) {
 			writeJSON(w, http.StatusConflict, api.Response{
@@ -143,17 +158,32 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	entry.ResourceKind = "User"
 	entry.ResourceName = user.Username
 	entry.Detail = "k8sUsername=" + user.KubernetesUsername + " k8sGroups=" + strings.Join(user.KubernetesGroups, ",")
+	if passkeysOn {
+		entry.Detail += "; no password, awaiting passkey enrollment"
+	}
 	s.AuditLogger.Log(r.Context(), entry)
 
-	writeJSON(w, http.StatusCreated, api.Response{
-		Data: map[string]any{
-			"id":          user.ID,
-			"username":    user.Username,
-			"k8sUsername": user.KubernetesUsername,
-			"k8sGroups":   user.KubernetesGroups,
-			"roles":       user.Roles,
-		},
-	})
+	data := map[string]any{
+		"id":          user.ID,
+		"username":    user.Username,
+		"k8sUsername": user.KubernetesUsername,
+		"k8sGroups":   user.KubernetesGroups,
+		"roles":       user.Roles,
+	}
+	if passkeysOn {
+		link, err := s.issueEnrollmentLink(r, caller, user.ID)
+		if err != nil {
+			// The account exists; an admin issues its link from the user list.
+			s.Logger.Error("issuing a new user's enrollment link", "error", err)
+			writeJSON(w, http.StatusInternalServerError, api.Response{
+				Error: &api.APIError{Code: 500, Message: "the user was created, but issuing their enrollment link failed; issue a new link for them"},
+			})
+			return
+		}
+		data["enrollmentLink"] = link
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusCreated, api.Response{Data: data})
 }
 
 // handleListUsers returns all local users. Admin only.

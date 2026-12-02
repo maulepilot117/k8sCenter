@@ -209,7 +209,23 @@ func (p *LocalProvider) CreateUser(ctx context.Context, username, password strin
 	if err != nil {
 		return nil, err
 	}
+	return p.create(ctx, record, opts)
+}
 
+// CreateUserWithoutPassword adds a new local user who has no password: they
+// cannot sign in until they register a passkey with an enrollment link
+// (passkey plan R10). opts overrides the Kubernetes identity as for
+// CreateUser.
+func (p *LocalProvider) CreateUserWithoutPassword(ctx context.Context, username string, roles []string, opts *CreateUserOpts) (*User, error) {
+	record, err := newUserRecord(username, roles)
+	if err != nil {
+		return nil, err
+	}
+	return p.create(ctx, record, opts)
+}
+
+// create stores a new user built by CreateUser or CreateUserWithoutPassword.
+func (p *LocalProvider) create(ctx context.Context, record *UserRecord, opts *CreateUserOpts) (*User, error) {
 	// Apply optional k8s identity overrides
 	if opts != nil {
 		if opts.K8sUsername != "" {
@@ -227,8 +243,8 @@ func (p *LocalProvider) CreateUser(ctx context.Context, username, password strin
 		return nil, fmt.Errorf("creating user: %w", err)
 	}
 
-	p.logger.Info("local user created", "username", username, "roles", roles,
-		"k8sUsername", record.K8sUsername, "k8sGroups", record.K8sGroups)
+	p.logger.Info("local user created", "username", record.Username, "roles", record.Roles,
+		"k8sUsername", record.K8sUsername, "k8sGroups", record.K8sGroups, "password", record.PasswordPHC != nil)
 	return record.toUser(), nil
 }
 
@@ -268,16 +284,24 @@ func (p *LocalProvider) hashAndBuild(ctx context.Context, username, password str
 
 	hash := argon2.IDKey([]byte(password), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
 
+	record, err := newUserRecord(username, roles)
+	if err != nil {
+		return nil, err
+	}
+	phc := encodePHC(salt, hash)
+	record.PasswordPHC = &phc
+	return record, nil
+}
+
+// newUserRecord builds a UserRecord with a new ID and no password.
+func newUserRecord(username string, roles []string) (*UserRecord, error) {
 	id, err := generateID()
 	if err != nil {
 		return nil, fmt.Errorf("generating user ID: %w", err)
 	}
-
-	phc := encodePHC(salt, hash)
 	return &UserRecord{
 		ID:          id,
 		Username:    username,
-		PasswordPHC: &phc,
 		K8sUsername: username,
 		K8sGroups:   []string{"k8scenter:users"},
 		Roles:       roles,

@@ -41,6 +41,34 @@ var enrollLinkInvalid = api.Response{Error: &api.APIError{
 	Message: "this enrollment link is invalid or has expired; ask an administrator for a new one",
 }}
 
+// errNoEnrollOrigin refuses a link while no origin is configured for it to
+// point at.
+var errNoEnrollOrigin = errors.New("passkeys are not configured")
+
+// issueEnrollmentLink issues an enrollment link for account id on caller's
+// behalf, superseding the account's earlier one, and audits the issue
+// (never the token). The caller sets Cache-Control: no-store on the
+// response that carries the link.
+func (s *Server) issueEnrollmentLink(r *http.Request, caller *auth.User, id string) (enrollmentLinkIssued, error) {
+	origins := s.Config.Auth.Passkeys.Origins
+	if len(origins) == 0 {
+		return enrollmentLinkIssued{}, errNoEnrollOrigin
+	}
+	token, link, err := s.Passkeys.IssueEnrollmentLink(r.Context(), id, auth.LinkPurposeEnroll, caller.Username)
+	if err != nil {
+		return enrollmentLinkIssued{}, err
+	}
+	entry := s.newAuditEntry(r, caller.Username, audit.ActionEnrollmentLinkIssue, audit.ResultSuccess)
+	entry.ResourceKind = "User"
+	entry.ResourceName = id
+	entry.Detail = "expires " + link.ExpiresAt.UTC().Format(time.RFC3339)
+	s.AuditLogger.Log(r.Context(), entry)
+	return enrollmentLinkIssued{
+		URL:       strings.TrimRight(origins[0], "/") + "/enroll#" + token,
+		ExpiresAt: link.ExpiresAt,
+	}, nil
+}
+
 // handleIssueEnrollmentLink issues an enrollment link for a local account,
 // superseding its earlier one. Onboarding and recovery use the same link
 // (R10, R12); issuing it changes nothing else on the account.
@@ -52,40 +80,27 @@ func (s *Server) handleIssueEnrollmentLink(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	origins := s.Config.Auth.Passkeys.Origins
-	if len(origins) == 0 {
+	issued, err := s.issueEnrollmentLink(r, caller, chi.URLParam(r, "id"))
+	switch {
+	case errors.Is(err, errNoEnrollOrigin):
 		writeJSON(w, http.StatusServiceUnavailable, api.Response{
-			Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: "passkeys are not configured"},
+			Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: err.Error()},
 		})
 		return
-	}
-	id := chi.URLParam(r, "id")
-	token, link, err := s.Passkeys.IssueEnrollmentLink(r.Context(), id, auth.LinkPurposeEnroll, caller.Username)
-	if errors.Is(err, auth.ErrUserNotFound) {
+	case errors.Is(err, auth.ErrUserNotFound):
 		writeJSON(w, http.StatusNotFound, api.Response{
 			Error: &api.APIError{Code: http.StatusNotFound, Message: "user not found"},
 		})
 		return
-	}
-	if err != nil {
+	case err != nil:
 		s.Logger.Error("issuing enrollment link", "error", err)
 		writeJSON(w, http.StatusInternalServerError, api.Response{
 			Error: &api.APIError{Code: http.StatusInternalServerError, Message: "failed to issue an enrollment link"},
 		})
 		return
 	}
-
-	entry := s.newAuditEntry(r, caller.Username, audit.ActionEnrollmentLinkIssue, audit.ResultSuccess)
-	entry.ResourceKind = "User"
-	entry.ResourceName = id
-	entry.Detail = "expires " + link.ExpiresAt.UTC().Format(time.RFC3339)
-	s.AuditLogger.Log(r.Context(), entry)
-
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, api.Response{Data: enrollmentLinkIssued{
-		URL:       strings.TrimRight(origins[0], "/") + "/enroll#" + token,
-		ExpiresAt: link.ExpiresAt,
-	}})
+	writeJSON(w, http.StatusCreated, api.Response{Data: issued})
 }
 
 // enrollRequest is an enrollment begin or finish request. Begin reads only
