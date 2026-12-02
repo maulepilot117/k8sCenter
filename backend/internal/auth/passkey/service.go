@@ -92,6 +92,37 @@ func New(cfg Config, store passkeyStore, users auth.UserStore) (*Service, error)
 	return &Service{wa: wa, rpID: cfg.RPID, store: store, users: users}, nil
 }
 
+// Accepted is what a browser needs to drop passkeys the server no longer
+// accepts (the WebAuthn Signal API, R9): the RP ID, the account's user
+// handle, and the credential ids of its passkeys. These are not secrets; a
+// step-up ceremony already sends the same ids to the account's browser.
+type Accepted struct {
+	RPID          string
+	UserHandle    []byte
+	CredentialIDs [][]byte
+}
+
+// AcceptedCredentials returns userID's Accepted. An account without
+// passkeys has no handle and no ids.
+func (s *Service) AcceptedCredentials(ctx context.Context, userID string) (Accepted, error) {
+	out := Accepted{RPID: s.rpID}
+	stored, err := s.store.ListPasskeys(ctx, userID)
+	if err != nil || len(stored) == 0 {
+		return out, err
+	}
+	// An account with passkeys already has its handle; loadUser's candidate
+	// is never stored.
+	u, err := s.loadUser(ctx, userID)
+	if err != nil {
+		return out, err
+	}
+	out.UserHandle = u.handle
+	for _, c := range stored {
+		out.CredentialIDs = append(out.CredentialIDs, c.CredentialID)
+	}
+	return out, nil
+}
+
 // Passkeys returns userID's registered passkeys. Step-up uses it to pick
 // the account's strongest method (KTD8).
 func (s *Service) Passkeys(ctx context.Context, userID string) ([]auth.PasskeyCredential, error) {

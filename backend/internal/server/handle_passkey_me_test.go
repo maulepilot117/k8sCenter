@@ -703,11 +703,15 @@ func TestRemovePasskey_EndsOtherSessions(t *testing.T) {
 
 	w := e.remove(token, phoneID)
 	var resp struct {
-		Data sessionTokens `json:"data"`
+		Data passkeyRemoved `json:"data"`
 	}
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil ||
 		resp.Data.AccessToken == "" || resp.Data.ExpiresIn != int(auth.AccessTokenLifetime.Seconds()) {
 		t.Fatalf("remove = %d %s; want 200 with new tokens", w.Code, w.Body.String())
+	}
+	// R9: the browser is told which passkey to stop offering.
+	if got, want := resp.Data.CredentialID, base64.RawURLEncoding.EncodeToString(phone.CredID); got != want {
+		t.Errorf("credentialId = %q; want the phone's, %q", got, want)
 	}
 	if refreshCookie(w) == "" {
 		t.Error("no new refresh cookie")
@@ -770,5 +774,65 @@ func TestRemovePasskey_StoreAndAlertFailures(t *testing.T) {
 	}
 	if n := e.count(t, e.adminID); n != 1 {
 		t.Errorf("passkeys = %d; want 1", n)
+	}
+}
+
+func acceptedPasskeysOf(t *testing.T, srv *Server, token string) acceptedPasskeys {
+	t.Helper()
+	w := serve(srv, authedRequest(http.MethodGet, "/api/v1/auth/me/passkeys/accepted", token, ""))
+	var resp struct {
+		Data acceptedPasskeys `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+		t.Fatalf("accepted = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q; want no-store", got)
+	}
+	return resp.Data
+}
+
+// Covers R9's data: the caller gets the RP ID, their user handle and
+// exactly their current passkeys' credential ids, base64url encoded; an
+// account without passkeys gets an empty list; an unreadable store is 503.
+func TestAcceptedPasskeys(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, laptop, _ := e.enroll(t, "admin", "password1234", "Laptop")
+	phone := passkeytest.NewAuthenticator(t, loginRPID, loginOrigin)
+	phoneID := decodeAdded(t, e.add(t, token, phone, "Phone")).Passkey.ID
+	// Bob's passkey must not appear in admin's list.
+	e.enroll(t, "bob", "password5678", "Bob's key")
+
+	enc := base64.RawURLEncoding.EncodeToString
+	got := acceptedPasskeysOf(t, e.srv, token)
+	if got.RPID != loginRPID || got.UserID != enc(laptop.UserHandle) ||
+		!slices.Equal(got.CredentialIDs, []string{enc(laptop.CredID), enc(phone.CredID)}) {
+		t.Errorf("accepted = %+v; want admin's handle and both passkeys", got)
+	}
+
+	// After a removal the list is what the server still accepts.
+	w := e.remove(token, phoneID)
+	var removed struct {
+		Data passkeyRemoved `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &removed) != nil {
+		t.Fatalf("remove = %d %s", w.Code, w.Body.String())
+	}
+	if got := acceptedPasskeysOf(t, e.srv, removed.Data.AccessToken); !slices.Equal(got.CredentialIDs, []string{enc(laptop.CredID)}) {
+		t.Errorf("after removing the phone: %+v; want only the laptop", got.CredentialIDs)
+	}
+
+	if _, err := e.srv.LocalAuth.CreateUser(context.Background(), "carol", "password9999", []string{"viewer"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	none := signInAs(t, e.srv, "carol", "password9999")
+	w = serve(e.srv, authedRequest(http.MethodGet, "/api/v1/auth/me/passkeys/accepted", none, ""))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"userId":"","credentialIds":[]`) {
+		t.Errorf("an account without passkeys = %d %s; want no handle and an empty list", w.Code, w.Body.String())
+	}
+
+	e.srv.Passkeys = passkeyServiceOver(t, failingPasskeyList{emptyStore()})
+	if w := serve(e.srv, authedRequest(http.MethodGet, "/api/v1/auth/me/passkeys/accepted", none, "")); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("unreadable store = %d; want 503", w.Code)
 	}
 }

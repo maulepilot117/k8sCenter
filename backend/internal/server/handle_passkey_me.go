@@ -6,6 +6,7 @@ package server
 // step-up window (R23).
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,8 +21,9 @@ import (
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
-// passkeySummary is one passkey as its owner sees it. The credential id,
-// public key and counters never leave the server.
+// passkeySummary is one passkey as its owner sees it. It carries no
+// credential id, public key or counter; the Signal API's credential ids come
+// from handleAcceptedPasskeys alone.
 type passkeySummary struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -74,6 +76,43 @@ func (s *Server) handleListMyPasskeys(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, api.Response{Data: out, Metadata: &api.Metadata{Total: len(out)}})
+}
+
+// acceptedPasskeys is the GET /auth/me/passkeys/accepted response: what the
+// browser's Signal API needs to stop offering passkeys the server no longer
+// has (R9). Ids are base64url, as WebAuthn's JSON forms use. UserID and
+// CredentialIDs are empty for an account without passkeys, which the client
+// never signals.
+type acceptedPasskeys struct {
+	RPID          string   `json:"rpId"`
+	UserID        string   `json:"userId"`
+	CredentialIDs []string `json:"credentialIds"`
+}
+
+// handleAcceptedPasskeys returns the caller's acceptedPasskeys. It is kept
+// apart from the passkey list so the list stays free of credential ids.
+func (s *Server) handleAcceptedPasskeys(w http.ResponseWriter, r *http.Request) {
+	user, ok := passkeyOwner(w, r)
+	if !ok {
+		return
+	}
+	accepted, err := s.Passkeys.AcceptedCredentials(r.Context(), user.ID)
+	if err != nil {
+		s.Logger.Error("reading accepted passkeys", "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, api.Response{
+			Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: "could not read your passkeys; try again"},
+		})
+		return
+	}
+	out := acceptedPasskeys{
+		RPID:          accepted.RPID,
+		UserID:        base64.RawURLEncoding.EncodeToString(accepted.UserHandle),
+		CredentialIDs: []string{},
+	}
+	for _, id := range accepted.CredentialIDs {
+		out.CredentialIDs = append(out.CredentialIDs, base64.RawURLEncoding.EncodeToString(id))
+	}
+	writeJSON(w, http.StatusOK, api.Response{Data: out})
 }
 
 // passkeyOwner returns the signed-in caller when their account can hold
@@ -296,5 +335,16 @@ func (s *Server) handleRemovePasskey(w http.ResponseWriter, r *http.Request) {
 	entry.Detail = "passkey: " + removed.Name
 	s.AuditLogger.Log(r.Context(), entry)
 	s.alertSecurity(r.Context(), user.ID, notifications.SecurityPasskeyRemoved, removed.Name)
-	writeJSON(w, http.StatusOK, api.Response{Data: tokens})
+	writeJSON(w, http.StatusOK, api.Response{Data: passkeyRemoved{
+		CredentialID:  base64.RawURLEncoding.EncodeToString(removed.CredentialID),
+		sessionTokens: tokens,
+	}})
+}
+
+// passkeyRemoved answers a removal: the removed passkey's credential id
+// (base64url), so the browser can tell its password manager to stop
+// offering it (R9), and the caller's continued session.
+type passkeyRemoved struct {
+	CredentialID string `json:"credentialId"`
+	sessionTokens
 }

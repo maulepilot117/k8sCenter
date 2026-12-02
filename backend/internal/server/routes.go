@@ -141,6 +141,9 @@ func (s *Server) registerRoutes() {
 				ar.With(s.requireStepUp).Post("/auth/me/passkeys/begin", s.handleAddPasskeyBegin)
 				ar.With(s.requireStepUp).Post("/auth/me/passkeys/finish", s.handleAddPasskeyFinish)
 				ar.Patch("/auth/me/passkeys/{id}", s.handleRenamePasskey)
+				// What the browser needs to drop passkeys the server no
+				// longer has (R9).
+				ar.Get("/auth/me/passkeys/accepted", s.handleAcceptedPasskeys)
 				ar.With(s.requireStepUp).Delete("/auth/me/passkeys/{id}", s.handleRemovePasskey)
 			}
 			// Step-up window: status, early end, and opening one by
