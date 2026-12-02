@@ -166,6 +166,11 @@ type Notification struct {
 	CreatedAt time.Time `json:"createdAt"`
 	Read      bool      `json:"read,omitempty"`
 
+	// TargetUserID is the one local user a security row is for, and
+	// is empty on every other row (the database enforces both). Never sent
+	// to clients: the feed already shows the row only to that user.
+	TargetUserID string `json:"-"`
+
 	// SuppressResourceFields strips ResourceNS/ResourceName from external
 	// dispatch payloads (Slack, webhook, mobile push). Not persisted to the
 	// feed — in-app readers always see the resource fields, RBAC-filtered.
@@ -269,19 +274,27 @@ type RubrikNamespace struct {
 // empty Namespaces fails closed rather than reading as "no filter".
 //
 // Rubrik rows follow Rubrik alone.
+//
+// Security rows (source "security", KTD12) follow SecurityUser alone: a row is
+// visible only when it targets SecurityUser, the caller's local user id.
+// Empty, as for an OIDC or LDAP caller, admits no security row. Admin
+// rights do not widen it.
 type FeedScope struct {
 	Namespaces    []string
 	AllNamespaces bool
 	Rubrik        RubrikScope
+	SecurityUser  string
 }
 
 // ListOpts controls notification feed pagination and filtering. Its
-// Namespaces, AllNamespaces and Rubrik fields are the FeedScope.
+// Namespaces, AllNamespaces, Rubrik and SecurityUser fields are the
+// FeedScope.
 type ListOpts struct {
 	UserID        string
 	Namespaces    []string
 	AllNamespaces bool
 	Rubrik        RubrikScope
+	SecurityUser  string
 	Source        Source
 	Severity      Severity
 	ReadFilter    string // "read", "unread", or "" (all)

@@ -44,11 +44,11 @@ func (s *Store) InsertNotification(ctx context.Context, n Notification) (string,
 func insertNotification(ctx context.Context, q rowQuerier, n Notification) (string, error) {
 	var id string
 	err := q.QueryRow(ctx, `
-		INSERT INTO nc_notifications (source, severity, title, message, resource_kind, resource_ns, resource_name, resource_uid, cluster_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO nc_notifications (source, severity, title, message, resource_kind, resource_ns, resource_name, resource_uid, cluster_id, target_user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''))
 		RETURNING id`,
 		n.Source, n.Severity, n.Title, n.Message,
-		n.ResourceKind, n.ResourceNS, n.ResourceName, n.ResourceUID, n.ClusterID,
+		n.ResourceKind, n.ResourceNS, n.ResourceName, n.ResourceUID, n.ClusterID, n.TargetUserID,
 	).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("insert notification: %w", err)
@@ -184,10 +184,9 @@ func (s *Store) ListNotifications(ctx context.Context, opts ListOpts) ([]Notific
 	args := []any{opts.UserID}
 	where := "WHERE 1=1"
 
-	if clause, scopeArgs, ok := feedClause(opts.scope(), len(args)+1); ok {
-		where += " AND " + clause
-		args = append(args, scopeArgs...)
-	}
+	clause, scopeArgs := feedClause(opts.scope(), len(args)+1)
+	where += " AND " + clause
+	args = append(args, scopeArgs...)
 	argIdx := len(args) + 1
 	if opts.Source != "" {
 		where += fmt.Sprintf(" AND n.source = $%d", argIdx)
@@ -311,11 +310,28 @@ func rubrikClause(scope RubrikScope, argIdx int) (clause string, args []any, ok 
 	return clause, []any{k8s.LocalClusterID, names, since}, true
 }
 
+// securitySource is the per-user security alert source (passkey plan U11,
+// KTD12, migration 000037) as a SQL literal, like rubrikSource. Its rows
+// carry target_user_id, and the feed shows each only to that user.
+const securitySource = "'security'"
+
+// securityClause returns the predicate a security row must meet to be
+// visible to securityUser (KTD12), bound at $argIdx, and the values to
+// bind. An empty securityUser admits no security row.
+func securityClause(securityUser string, argIdx int) (clause string, args []any) {
+	if securityUser == "" {
+		return "FALSE", nil
+	}
+	return fmt.Sprintf("n.target_user_id = $%d", argIdx), []any{securityUser}
+}
+
 // feedClause returns the feed's visibility predicate for scope, bound from
-// $argIdx, and the values to bind. Rows from every source but Rubrik keep
-// namespaceClause unchanged, and Rubrik rows meet rubrikClause instead. ok
-// is false only when the scope admits every row (an admin's).
-func feedClause(scope FeedScope, argIdx int) (clause string, args []any, ok bool) {
+// $argIdx, and the values to bind. Rows from every source but Rubrik and
+// security keep namespaceClause unchanged, Rubrik rows meet rubrikClause
+// instead, and security rows meet securityClause. There is always a
+// predicate: even an admin, who sees every other row, sees only their own
+// security alerts.
+func feedClause(scope FeedScope, argIdx int) (clause string, args []any) {
 	general, nsArg, nsOK := namespaceClause(scope.AllNamespaces, scope.Namespaces, argIdx)
 	if nsOK {
 		args = append(args, nsArg)
@@ -324,21 +340,20 @@ func feedClause(scope FeedScope, argIdx int) (clause string, args []any, ok bool
 		general = "TRUE"
 	}
 	rubrik, rubrikArgs, rubrikOK := rubrikClause(scope.Rubrik, argIdx)
-	if !nsOK && !rubrikOK {
-		return "", nil, false
-	}
 	if !rubrikOK {
 		rubrik = "TRUE"
 	}
 	args = append(args, rubrikArgs...)
-	clause = fmt.Sprintf("((n.source <> %s AND %s) OR (n.source = %s AND %s))",
-		rubrikSource, general, rubrikSource, rubrik)
-	return clause, args, true
+	security, securityArgs := securityClause(scope.SecurityUser, argIdx+len(rubrikArgs))
+	args = append(args, securityArgs...)
+	clause = fmt.Sprintf("((n.source NOT IN (%s, %s) AND %s) OR (n.source = %s AND %s) OR (n.source = %s AND %s))",
+		rubrikSource, securitySource, general, rubrikSource, rubrik, securitySource, security)
+	return clause, args
 }
 
 // scope returns the FeedScope opts carries.
 func (opts ListOpts) scope() FeedScope {
-	return FeedScope{Namespaces: opts.Namespaces, AllNamespaces: opts.AllNamespaces, Rubrik: opts.Rubrik}
+	return FeedScope{Namespaces: opts.Namespaces, AllNamespaces: opts.AllNamespaces, Rubrik: opts.Rubrik, SecurityUser: opts.SecurityUser}
 }
 
 // UnreadCount returns the number of unread notifications for a user that
@@ -349,11 +364,9 @@ func (s *Store) UnreadCount(ctx context.Context, userID string, scope FeedScope)
 		LEFT JOIN nc_reads nr ON nr.notification_id = n.id AND nr.user_id = $1
 		WHERE nr.notification_id IS NULL
 		  AND n.created_at > now() - INTERVAL '30 days'`
-	args := []any{userID}
-	if clause, scopeArgs, ok := feedClause(scope, 2); ok {
-		query += " AND " + clause
-		args = append(args, scopeArgs...)
-	}
+	clause, scopeArgs := feedClause(scope, 2)
+	query += " AND " + clause
+	args := append([]any{userID}, scopeArgs...)
 
 	var count int
 	err := s.pool.QueryRow(ctx, query, args...).Scan(&count)
@@ -364,26 +377,27 @@ func (s *Store) UnreadCount(ctx context.Context, userID string, scope FeedScope)
 }
 
 // MarkRead marks a single notification as read for a user. A Rubrik row
-// outside rubrik is left unread, and the call still succeeds, as it does
-// for a visible row. Other rows keep the unfiltered behaviour, so an id
-// that names no row still fails on the foreign key, as it always has. That
-// difference tells a caller a hidden Rubrik id exists, which reveals
-// nothing new: the live push already sends every Rubrik row's id to every
-// subscriber.
-func (s *Store) MarkRead(ctx context.Context, userID, notificationID string, rubrik RubrikScope) error {
-	query := `
-		INSERT INTO nc_reads (user_id, notification_id)
-		SELECT $1::text, $2::uuid`
-	args := []any{userID, notificationID}
-	if clause, rubrikArgs, ok := rubrikClause(rubrik, 3); ok {
-		query += fmt.Sprintf(`
-		WHERE NOT EXISTS (
-			SELECT 1 FROM nc_notifications n
-			WHERE n.id = $2::uuid AND n.source = %s AND NOT COALESCE(%s, FALSE))`, rubrikSource, clause)
+// outside rubrik, or a security row not for securityUser (the caller's
+// local user id, empty for none), is left unread, and the call still
+// succeeds, as it does for a visible row. Other rows keep the unfiltered
+// behaviour, so an id that names no row still fails on the foreign key, as
+// it always has. That difference tells a caller a hidden Rubrik or security
+// id exists, which reveals nothing new: the live push already sends every
+// such row's id to every subscriber.
+func (s *Store) MarkRead(ctx context.Context, userID, notificationID string, rubrik RubrikScope, securityUser string) error {
+	hidden := fmt.Sprintf("(n.source = %s AND n.target_user_id IS DISTINCT FROM NULLIF($3::text, ''))", securitySource)
+	args := []any{userID, notificationID, securityUser}
+	if clause, rubrikArgs, ok := rubrikClause(rubrik, 4); ok {
+		hidden += fmt.Sprintf(" OR (n.source = %s AND NOT COALESCE(%s, FALSE))", rubrikSource, clause)
 		args = append(args, rubrikArgs...)
 	}
-	query += `
-		ON CONFLICT DO NOTHING`
+	query := fmt.Sprintf(`
+		INSERT INTO nc_reads (user_id, notification_id)
+		SELECT $1::text, $2::uuid
+		WHERE NOT EXISTS (
+			SELECT 1 FROM nc_notifications n
+			WHERE n.id = $2::uuid AND (%s))
+		ON CONFLICT DO NOTHING`, hidden)
 	if _, err := s.pool.Exec(ctx, query, args...); err != nil {
 		return fmt.Errorf("mark read: %w", err)
 	}
@@ -391,17 +405,19 @@ func (s *Store) MarkRead(ctx context.Context, userID, notificationID string, rub
 }
 
 // MarkAllRead marks all notifications as read for a user (batched to avoid
-// WAL pressure). Rubrik rows outside rubrik stay unread. Other rows keep the
-// unfiltered behaviour they have always had here.
-func (s *Store) MarkAllRead(ctx context.Context, userID string, rubrik RubrikScope) error {
-	query := `
+// WAL pressure). Rubrik rows outside rubrik, and security rows not for
+// securityUser, stay unread. Other rows keep the unfiltered behaviour they
+// have always had here.
+func (s *Store) MarkAllRead(ctx context.Context, userID string, rubrik RubrikScope, securityUser string) error {
+	query := fmt.Sprintf(`
 			INSERT INTO nc_reads (user_id, notification_id)
 			SELECT $1, n.id FROM nc_notifications n
 			LEFT JOIN nc_reads nr ON nr.notification_id = n.id AND nr.user_id = $1
 			WHERE nr.notification_id IS NULL
-			  AND n.created_at > now() - INTERVAL '90 days'`
-	args := []any{userID}
-	if clause, rubrikArgs, ok := rubrikClause(rubrik, 2); ok {
+			  AND n.created_at > now() - INTERVAL '90 days'
+			  AND (n.source <> %s OR n.target_user_id = NULLIF($2::text, ''))`, securitySource)
+	args := []any{userID, securityUser}
+	if clause, rubrikArgs, ok := rubrikClause(rubrik, 3); ok {
 		query += fmt.Sprintf(`
 			  AND (n.source <> %s OR %s)`, rubrikSource, clause)
 		args = append(args, rubrikArgs...)
@@ -508,13 +524,15 @@ func (s *Store) RecentBySource(ctx context.Context, source Source, clusterID str
 }
 
 // NotificationsSince returns notifications matching filters created after the given time.
-// Includes namespace filtering for RBAC compliance.
+// Includes namespace filtering for RBAC compliance. It feeds email digests,
+// so it never returns a security row (KTD12), whatever the filters say.
 func (s *Store) NotificationsSince(ctx context.Context, since time.Time, namespaces []string, sourceFilter []string, severityFilter []string) ([]Notification, error) {
 	query := `
 		SELECT id, source, severity, title, message,
 		       resource_kind, resource_ns, resource_name, resource_uid, cluster_id, created_at
 		FROM nc_notifications
-		WHERE created_at > $1`
+		WHERE created_at > $1
+		  AND source <> ` + securitySource
 	args := []any{since}
 	argIdx := 2
 
