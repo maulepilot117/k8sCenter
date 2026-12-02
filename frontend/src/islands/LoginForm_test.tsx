@@ -151,3 +151,243 @@ test("a 401 from an API call refreshes the token once and retries", async () => 
     "/api/v1/things",
   ]);
 });
+
+// --- passkeys (U13, R2, R4) ------------------------------------------------
+
+const ASSERTION = { publicKey: { challenge: "AQID", rpId: "localhost" } };
+
+interface FakeWebAuthn {
+  gets: Array<Record<string, unknown>>;
+  accepted: unknown[];
+}
+
+/**
+ * Gives the page a secure context with WebAuthn. A conditional get() waits
+ * for its signal unless `pickFromAutofill`; a modal get() runs `modal`.
+ */
+function installWebAuthn(
+  opts: { pickFromAutofill?: boolean; modal?: () => Promise<unknown> } = {},
+): FakeWebAuthn {
+  const fake: FakeWebAuthn = { gets: [], accepted: [] };
+  const credential = (id: string) => ({ toJSON: () => ({ id }) });
+  Object.defineProperty(globalThis, "isSecureContext", {
+    value: true,
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, "PublicKeyCredential", {
+    value: Object.assign(() => {}, {
+      isConditionalMediationAvailable: () => Promise.resolve(true),
+      signalAllAcceptedCredentials: (o: unknown) => {
+        fake.accepted.push(o);
+        return Promise.resolve();
+      },
+    }),
+    configurable: true,
+  });
+  Object.defineProperty(navigator, "credentials", {
+    value: {
+      create: () => Promise.reject(new Error("unused")),
+      get: (o: Record<string, unknown>) => {
+        fake.gets.push(o);
+        if (o.mediation === "conditional") {
+          if (opts.pickFromAutofill) return Promise.resolve(credential("auto"));
+          return new Promise((_, reject) =>
+            (o.signal as AbortSignal).addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError")),
+            ),
+          );
+        }
+        return opts.modal ? opts.modal() : Promise.resolve(credential("btn"));
+      },
+    },
+    configurable: true,
+  });
+  return fake;
+}
+
+/** installWebAuthn for a browser without passkey autofill. */
+function installWithoutAutofill(): FakeWebAuthn {
+  const fake = installWebAuthn();
+  Object.assign(
+    (globalThis as unknown as { PublicKeyCredential: object })
+      .PublicKeyCredential,
+    { isConditionalMediationAvailable: () => Promise.resolve(false) },
+  );
+  return fake;
+}
+
+function removeWebAuthn() {
+  for (const [target, key] of [
+    [globalThis, "isSecureContext"],
+    [globalThis, "PublicKeyCredential"],
+    [navigator, "credentials"],
+  ] as const) {
+    delete (target as unknown as Record<string, unknown>)[key];
+  }
+}
+afterEach(removeWebAuthn);
+
+/** The server: passkeys available or not, and the sign-in answers. */
+function passkeyServer(
+  available: boolean,
+  finish: () => Response = () => data({ accessToken: "pk", expiresIn: 900 }),
+): Responder {
+  return (c) => {
+    if (c.url.endsWith("/auth/providers")) {
+      return new Response(
+        JSON.stringify({
+          data: [],
+          metadata: { total: 0, passkeysAvailable: available },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (c.url.endsWith("/passkey/login/begin")) {
+      return data({ ceremonyId: "c1", options: ASSERTION });
+    }
+    if (c.url.endsWith("/passkey/login/finish")) return finish();
+    if (c.url.endsWith("/auth/me/passkeys/accepted")) {
+      return data({ rpId: "localhost", userId: "dQ", credentialIds: ["aw"] });
+    }
+    return data({ user: { id: "u1", username: "admin", roles: [] } });
+  };
+}
+
+const passkeyButton = () =>
+  body().queryByRole("button", { name: "Sign in with passkey" });
+const usernameAutocomplete = () =>
+  body().getByLabelText("Username").getAttribute("autocomplete");
+
+test("passkeys are not offered when the install has none", async () => {
+  installWebAuthn();
+  stubFetch(passkeyServer(false));
+  render(<LoginForm />);
+  await settle();
+  expect(calls.map((c) => c.url)).toEqual(["/api/v1/auth/providers"]);
+  expect(passkeyButton()).toBeNull();
+  expect(usernameAutocomplete()).toBe("username");
+});
+
+test("passkeys are not offered where the browser cannot use them", async () => {
+  stubFetch(passkeyServer(true));
+  render(<LoginForm />);
+  await settle();
+  expect(calls).toEqual([]);
+  expect(passkeyButton()).toBeNull();
+  expect(usernameAutocomplete()).toBe("username");
+});
+
+test("with passkeys available, the button and autofill are offered beside the password form", async () => {
+  const fake = installWebAuthn();
+  stubFetch(passkeyServer(true));
+  render(<LoginForm />);
+  await settle();
+  expect(passkeyButton()).not.toBeNull();
+  expect(usernameAutocomplete()).toBe("username webauthn");
+  // The password form keeps its accessible names.
+  body().getByRole("button", { name: "Sign in" });
+  body().getByLabelText("Password");
+  expect(fake.gets).toHaveLength(1);
+  expect(fake.gets[0].mediation).toBe("conditional");
+});
+
+test("the passkey button aborts the autofill request, signs in and syncs the password manager", async () => {
+  const fake = installWebAuthn();
+  stubFetch(passkeyServer(true));
+  render(<LoginForm />);
+  await settle();
+  const pending = fake.gets[0].signal as AbortSignal;
+
+  fireEvent.click(passkeyButton() as HTMLElement);
+  await settle();
+  expect(pending.aborted).toBe(true);
+  expect(fake.gets[1].mediation).toBeUndefined();
+  const finish = calls.find((c) => c.url.endsWith("/passkey/login/finish"));
+  expect(JSON.parse(finish?.body ?? "{}")).toEqual({
+    ceremonyId: "c1",
+    credential: { id: "btn" },
+  });
+  const me = calls.find(
+    (c) => c.url.includes("/auth/me?") || c.url.endsWith("/auth/me"),
+  );
+  expect(me?.auth).toBe("Bearer pk");
+  expect(fake.accepted).toEqual([
+    { rpId: "localhost", userId: "dQ", allAcceptedCredentialIds: ["aw"] },
+  ]);
+  expect(location.pathname).toBe("/");
+});
+
+test("a passkey picked from autofill signs in", async () => {
+  installWebAuthn({ pickFromAutofill: true });
+  stubFetch(passkeyServer(true));
+  render(<LoginForm />);
+  await settle();
+  const finish = calls.find((c) => c.url.endsWith("/passkey/login/finish"));
+  expect(JSON.parse(finish?.body ?? "{}").credential).toEqual({ id: "auto" });
+  expect(location.pathname).toBe("/");
+});
+
+test("a dismissed passkey prompt shows nothing", async () => {
+  installWebAuthn({
+    modal: () => Promise.reject(new DOMException("no", "NotAllowedError")),
+  });
+  stubFetch(passkeyServer(true));
+  render(<LoginForm />);
+  await settle();
+  fireEvent.click(passkeyButton() as HTMLElement);
+  await settle();
+  // Alert has no role; look for any of the passkey messages.
+  expect(body().queryByText(/passkey could not|sign-in failed/i)).toBeNull();
+  expect(location.pathname).toBe("/login");
+});
+
+test("a passkey the server refuses shows a message and stays on the page", async () => {
+  installWebAuthn();
+  stubFetch(passkeyServer(true, () => failure(401, "passkey sign-in failed")));
+  render(<LoginForm />);
+  await settle();
+  fireEvent.click(passkeyButton() as HTMLElement);
+  await settle();
+  body().getByText(/That passkey could not sign you in/);
+  expect(location.pathname).toBe("/login");
+});
+
+test("a passkey picked from autofill that the server refuses shows the message", async () => {
+  installWebAuthn({ pickFromAutofill: true });
+  stubFetch(passkeyServer(true, () => failure(401, "passkey sign-in failed")));
+  render(<LoginForm />);
+  await settle();
+  body().getByText(/That passkey could not sign you in/);
+  expect(location.pathname).toBe("/login");
+});
+
+test("too many passkey attempts asks the user to wait", async () => {
+  installWebAuthn();
+  stubFetch(passkeyServer(true, () => failure(429, "slow")));
+  render(<LoginForm />);
+  await settle();
+  fireEvent.click(passkeyButton() as HTMLElement);
+  await settle();
+  body().getByText("Too many attempts. Please wait a minute.");
+});
+
+test("without passkey autofill the button is still offered and no autofill request starts", async () => {
+  const fake = installWithoutAutofill();
+  stubFetch(passkeyServer(true));
+  render(<LoginForm />);
+  await settle();
+  expect(passkeyButton()).not.toBeNull();
+  expect(fake.gets).toEqual([]);
+});
+
+test("an aborted autofill request is not a sign-in", async () => {
+  installWebAuthn();
+  stubFetch(passkeyServer(true));
+  const { loginWithPasskeyAutofill } = await import("@/lib/auth.ts");
+  const { abortConditional } = await import("@/lib/passkey.ts");
+  const pending = loginWithPasskeyAutofill();
+  await settle();
+  abortConditional();
+  expect(await pending).toBe(false);
+  expect(calls.some((c) => c.url.includes("/auth/me"))).toBe(false);
+});

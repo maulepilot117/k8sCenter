@@ -13,6 +13,12 @@ import {
 import { clearPendingCaptures } from "@/lib/incident-create.ts";
 import type { RBACSummary, UserInfo } from "@/lib/k8s-types.ts";
 import { selectedNamespace } from "@/lib/namespace.ts";
+import {
+  type SessionTokens,
+  signInWithAutofill,
+  signInWithPasskey,
+  syncAcceptedPasskeys,
+} from "@/lib/passkey.ts";
 import { clearPendingApplies } from "@/lib/pending-apply.ts";
 import { computed, signal } from "@/src/lib/signals.ts";
 
@@ -65,6 +71,33 @@ export async function login(
   setAccessToken(res.data.accessToken);
   // Backend login returns only the token — fetch user info separately
   await fetchCurrentUser();
+}
+
+/**
+ * Starts the session a passkey sign-in returned, as login() does, then tells
+ * the password manager which passkeys the server still accepts (R9).
+ */
+async function startPasskeySession(tokens: SessionTokens): Promise<void> {
+  setAccessToken(tokens.accessToken);
+  await fetchCurrentUser();
+  await syncAcceptedPasskeys();
+}
+
+/** Signs in with a passkey the user picks from the browser's prompt. */
+export async function loginWithPasskey(): Promise<void> {
+  await startPasskeySession(await signInWithPasskey());
+}
+
+/**
+ * Offers passkeys in the username field's autofill and signs in with the one
+ * the user picks. Resolves false when the request was aborted (the user
+ * pressed the passkey button instead, or left the page).
+ */
+export async function loginWithPasskeyAutofill(): Promise<boolean> {
+  const tokens = await signInWithAutofill();
+  if (!tokens) return false;
+  await startPasskeySession(tokens);
+  return true;
 }
 
 /**
@@ -198,6 +231,8 @@ export function useAuth() {
     loading: loadingSignal,
     loadAttempted: loadAttemptedSignal,
     login,
+    loginWithPasskey,
+    loginWithPasskeyAutofill,
     logout,
     fetchCurrentUser,
     refreshPermissions,
