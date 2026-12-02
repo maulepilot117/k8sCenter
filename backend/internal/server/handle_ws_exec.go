@@ -76,6 +76,12 @@ func (s *Server) handleWSExec(w http.ResponseWriter, r *http.Request) {
 		conn.WriteJSON(map[string]any{"type": "error", "message": "could not check identity confirmation; try again"})
 		return
 	} else if !active {
+		methods, err := s.stepUpMethods(reqCtx, user)
+		if err != nil {
+			s.Logger.Error("reading step-up methods", "error", err, "user", user.Username)
+			conn.WriteJSON(map[string]any{"type": "error", "message": "could not check identity confirmation; try again"})
+			return
+		}
 		if s.AuditLogger != nil {
 			entry := s.newAuditEntry(r, user.Username, audit.ActionStepUp, audit.ResultDenied)
 			entry.ClusterID = s.auditClusterID(middleware.ClusterIDFromContext(reqCtx))
@@ -89,7 +95,7 @@ func (s *Server) handleWSExec(w http.ResponseWriter, r *http.Request) {
 			"type":          "error",
 			"message":       "confirm your identity to open a terminal",
 			"reason":        stepUpRequiredReason,
-			"methods":       stepUpMethods(user),
+			"methods":       methods,
 			"windowSeconds": stepUpWindowSeconds,
 		})
 		return

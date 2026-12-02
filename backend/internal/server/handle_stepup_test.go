@@ -15,6 +15,8 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 	"github.com/kubecenter/kubecenter/internal/k8s/resources"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
 )
@@ -253,11 +255,132 @@ func TestRequireStepUp_FailsClosed(t *testing.T) {
 	}
 }
 
+// Covers KTD8: an account steps up with its strongest credential. A local
+// account with a passkey uses only the passkey; without one, or while
+// passkeys are not configured, local and LDAP accounts use a password.
 func TestStepUpMethods(t *testing.T) {
-	cases := map[string]string{"local": "password", "ldap": "password", "oidc": "oidc"}
-	for provider, want := range cases {
-		if got := strings.Join(stepUpMethods(&auth.User{Provider: provider}), ","); got != want {
-			t.Errorf("%s: methods = %s, want %s", provider, got, want)
+	ctx := context.Background()
+	plain := testServer(t)
+	withPasskeys := newPasskeyLogin(t, false)
+	for _, tc := range []struct {
+		name string
+		srv  *Server
+		user auth.User
+		want string
+	}{
+		{"local, passkeys not configured", plain, auth.User{ID: withPasskeys.userID, Provider: "local"}, "password"},
+		{"ldap, passkeys not configured", plain, auth.User{ID: "ldap:corp:cn=a", Provider: "ldap"}, "password"},
+		{"oidc, passkeys not configured", plain, auth.User{ID: "oidc:idp:sub", Provider: "oidc"}, "oidc"},
+		{"local with a passkey", withPasskeys.srv, auth.User{ID: withPasskeys.userID, Provider: "local"}, "passkey"},
+		{"local without a passkey", withPasskeys.srv, auth.User{ID: "no-passkeys", Provider: "local"}, "password"},
+		// The id of an account that holds a passkey: only a local account's
+		// passkeys count, whatever id another provider's account carries.
+		{"ldap, passkeys configured", withPasskeys.srv, auth.User{ID: withPasskeys.userID, Provider: "ldap"}, "password"},
+		{"oidc, passkeys configured", withPasskeys.srv, auth.User{ID: withPasskeys.userID, Provider: "oidc"}, "oidc"},
+	} {
+		got, err := tc.srv.stepUpMethods(ctx, &tc.user)
+		if err != nil || strings.Join(got, ",") != tc.want {
+			t.Errorf("%s: methods = %v, %v; want %s", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// passkeyAccessToken signs alice in with her passkey and returns the access
+// token.
+func passkeyAccessToken(t *testing.T, p *passkeyLogin) string {
+	t.Helper()
+	w := p.signIn(t, p.signer)
+	var resp struct {
+		Data struct {
+			AccessToken string `json:"accessToken"`
+		} `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Data.AccessToken == "" {
+		t.Fatalf("passkey sign-in: %d %s", w.Code, w.Body.String())
+	}
+	return resp.Data.AccessToken
+}
+
+// Covers KTD8 over HTTP: an account with a passkey is told to use it (status
+// and 428), and its password step-up is refused, naming the passkey method,
+// before any password is checked or a window opened.
+func TestStepUp_PasskeyAccountUsesPasskeyOnly(t *testing.T) {
+	p := newPasskeyLogin(t, false)
+	token := passkeyAccessToken(t, p)
+
+	w := serve(p.srv, authedRequest(http.MethodGet, "/api/v1/auth/stepup", token, ""))
+	var status struct {
+		Data stepUpStatus `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil {
+		t.Fatalf("status: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Join(status.Data.Methods, ",") != auth.StepUpMethodPasskey {
+		t.Errorf("status methods = %v, want [passkey]", status.Data.Methods)
+	}
+
+	assertStepUpRequired(t, serve(p.srv, authedRequest(http.MethodPut, "/api/v1/settings", token, `{}`)), auth.StepUpMethodPasskey)
+
+	before := len(p.audit.snapshot())
+	w = postStepUpPassword(p.srv, token, `{"password":"password1234"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("password step-up = %d %s; want 400", w.Code, w.Body.String())
+	}
+	var refusal struct {
+		Error struct {
+			Message string `json:"message"`
+			Reason  string `json:"reason"`
+			Extra   struct {
+				Methods []string `json:"methods"`
+			} `json:"extra"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &refusal); err != nil {
+		t.Fatal(err)
+	}
+	if refusal.Error.Reason != "step_up_method_unavailable" || strings.Join(refusal.Error.Extra.Methods, ",") != auth.StepUpMethodPasskey ||
+		!strings.Contains(refusal.Error.Message, "passkey") {
+		t.Errorf("refusal = %+v; want step_up_method_unavailable naming the passkey method", refusal.Error)
+	}
+	if _, ok := activeGrant(t, p.srv, token); ok {
+		t.Error("a refused password step-up opened a window")
+	}
+	for _, e := range p.audit.snapshot()[before:] {
+		if e.Action == audit.ActionStepUp {
+			t.Errorf("a refused method was audited as an attempt: %+v", e)
+		}
+	}
+}
+
+// failingPasskeyList is a passkey store whose listing fails, as when the
+// database is unreachable.
+type failingPasskeyList struct{ *passkeytest.Store }
+
+func (failingPasskeyList) ListPasskeys(context.Context, string) ([]auth.PasskeyCredential, error) {
+	return nil, errors.New("database unavailable")
+}
+
+// When the caller's passkeys cannot be read, step-up refuses with 503 rather
+// than guessing a method: status, guarded routes and password step-up alike.
+func TestStepUp_MethodsUnreadable(t *testing.T) {
+	p := newPasskeyLogin(t, false)
+	token := passkeyAccessToken(t, p)
+	users := auth.NewMemoryUserStore()
+	svc, err := passkey.New(passkey.Config{RPID: loginRPID, Origins: []string{loginOrigin}, DisplayName: "k8sCenter"},
+		failingPasskeyList{passkeytest.NewStore(users)}, users)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.srv.Passkeys = svc
+
+	for _, req := range []*http.Request{
+		authedRequest(http.MethodGet, "/api/v1/auth/stepup", token, ""),
+		authedRequest(http.MethodPut, "/api/v1/settings", token, `{}`),
+		authedRequest(http.MethodPost, "/api/v1/auth/stepup/password", token, `{"password":"password1234"}`),
+		authedRequest(http.MethodPost, "/api/v1/auth/stepup/oidc/start", token, `{}`),
+	} {
+		if w := serve(p.srv, req); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s = %d %s; want 503", req.Method, req.URL.Path, w.Code, w.Body.String())
 		}
 	}
 }

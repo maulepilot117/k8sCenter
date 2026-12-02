@@ -116,7 +116,7 @@ func (s *Server) handleStepUpOIDCStart(w http.ResponseWriter, r *http.Request) {
 		provider, isOIDC = s.AuthRegistry.GetOIDC(providerID)
 	}
 	if !isOIDC {
-		writeStepUpMethodUnavailable(w, user, "this account cannot confirm its identity with an identity provider")
+		s.refuseStepUpMethod(w, r, user, "this account cannot confirm its identity with an identity provider")
 		return
 	}
 	if user.SessionID == "" {

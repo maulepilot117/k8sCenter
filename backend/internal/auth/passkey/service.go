@@ -92,6 +92,12 @@ func New(cfg Config, store passkeyStore, users auth.UserStore) (*Service, error)
 	return &Service{wa: wa, rpID: cfg.RPID, store: store, users: users}, nil
 }
 
+// Passkeys returns userID's registered passkeys. Step-up uses it to pick
+// the account's strongest method (KTD8).
+func (s *Service) Passkeys(ctx context.Context, userID string) ([]auth.PasskeyCredential, error) {
+	return s.store.ListPasskeys(ctx, userID)
+}
+
 // waUser adapts a local account to go-webauthn's User.
 type waUser struct {
 	handle []byte
