@@ -309,7 +309,7 @@ func main() {
 	// Passkey provider names (KTD15) come from FIDO C-MDS, cached in
 	// PostgreSQL and refreshed at most daily by one replica, with the
 	// snapshot built into the binary as the fallback. Only an install with
-	// passkeys fetches; the passkey API (U10) reads providerNames.
+	// passkeys fetches; GET /auth/me/passkeys reads providerNames.
 	providerNames := passkey.NewProviderNames()
 
 	// Warn when stored passkeys or passwordless accounts are stranded by the
@@ -1257,6 +1257,7 @@ func main() {
 		Sessions:               sessions,
 		StepUpGrants:           stepUpGrants,
 		Passkeys:               passkeyService,
+		ProviderNames:          providerNames,
 		PasskeyRateLimiter:     passkeyRateLimiter,
 		RBACChecker:            rbacChecker,
 		AuditLogger:            auditLogger,

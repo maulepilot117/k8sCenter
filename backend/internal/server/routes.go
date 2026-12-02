@@ -125,6 +125,9 @@ func (s *Server) registerRoutes() {
 			ar.Use(middleware.ClusterContext)
 
 			ar.Get("/auth/me", s.handleAuthMe)
+			// The caller's own passkeys; empty for an account that is not
+			// local or while passkeys are not configured.
+			ar.Get("/auth/me/passkeys", s.handleListMyPasskeys)
 			// Step-up window: status, early end, and opening one by
 			// re-entering a password (local, LDAP) or signing in at the
 			// IdP again (OIDC; finished by the OIDC callback above), or with

@@ -68,6 +68,9 @@ type Server struct {
 	// Passkeys verifies WebAuthn ceremonies. Nil while auth.passkeys is not
 	// configured, and then no passkey route is registered.
 	Passkeys *passkey.Service
+	// ProviderNames names each passkey's provider from its AAGUID: C-MDS
+	// when fetched, else the built-in snapshot (KTD15). Never nil after New.
+	ProviderNames *passkey.ProviderNames
 	// PasskeyRateLimiter is the per-IP limiter on the public passkey
 	// ceremonies (KTD10): 30 a minute, separate from the 5-a-minute sign-in
 	// bucket, because the browser's conditional UI begins a ceremony on
@@ -202,6 +205,9 @@ type Deps struct {
 	StepUpGrants auth.StepUpStore
 	// Passkeys is built only when auth.passkeys is configured.
 	Passkeys *passkey.Service
+	// ProviderNames is the resolver the C-MDS refresher updates. Nil
+	// selects the built-in snapshot alone (tests).
+	ProviderNames *passkey.ProviderNames
 	// PasskeyRateLimiter nil selects a fresh 30-a-minute limiter (tests).
 	PasskeyRateLimiter     *middleware.RateLimiter
 	RBACChecker            *auth.RBACChecker
@@ -283,6 +289,7 @@ func New(deps Deps) *Server {
 		Sessions:             deps.Sessions,
 		StepUpGrants:         deps.StepUpGrants,
 		Passkeys:             deps.Passkeys,
+		ProviderNames:        deps.ProviderNames,
 		PasskeyRateLimiter:   deps.PasskeyRateLimiter,
 		RBACChecker:          deps.RBACChecker,
 		AuditLogger:          deps.AuditLogger,
@@ -305,6 +312,9 @@ func New(deps Deps) *Server {
 	}
 	if s.TokenValidator == nil {
 		s.TokenValidator = auth.NewTokenValidator(s.TokenManager, nil)
+	}
+	if s.ProviderNames == nil {
+		s.ProviderNames = passkey.NewProviderNames()
 	}
 	if s.PasskeyRateLimiter == nil {
 		s.PasskeyRateLimiter = middleware.NewRateLimiterWithRate(PasskeyCeremonyRate, time.Minute)
