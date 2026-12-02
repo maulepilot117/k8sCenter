@@ -1,14 +1,17 @@
 package server
 
 // handle_passkey_me.go — the caller's own passkeys (passkey plan U10, U18;
-// R5, R8, R34; F3). Listing needs only a sign-in; adding a passkey needs a
-// step-up window (R23). Rename and removal follow in U18-B.
+// R5, R8, R34; F3; AE2). Listing and renaming need only a sign-in; adding
+// and removing a passkey change how the account signs in, so they need a
+// step-up window (R23).
 
 import (
 	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -87,7 +90,7 @@ func passkeyOwner(w http.ResponseWriter, r *http.Request) (*auth.User, bool) {
 	}
 	if user.Provider != "local" {
 		writeJSON(w, http.StatusBadRequest, api.Response{
-			Error: &api.APIError{Code: http.StatusBadRequest, Message: "passkeys can be added to local accounts only; this account signs in through " + user.Provider},
+			Error: &api.APIError{Code: http.StatusBadRequest, Message: "passkeys belong to local accounts only; this account signs in through " + user.Provider},
 		})
 		return nil, false
 	}
@@ -113,15 +116,37 @@ func (s *Server) handleAddPasskeyBegin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.Response{Data: passkeyCeremony{CeremonyID: ceremonyID, Options: creation}})
 }
 
-// passkeyAdded answers a finished registration.
-type passkeyAdded struct {
-	Passkey passkeySummary `json:"passkey"`
-	// AccessToken and ExpiresIn are set when adding the passkey ended the
-	// account's other sessions (its first passkey turns the password off):
-	// the caller's old token stops, and this one continues its session. A
-	// new refresh cookie comes with them.
+// sessionTokens continue the caller's sign-in session after a passkey
+// change ended the account's sessions. They are empty when the change did
+// not, or when they could not be issued (the change stands, and the caller
+// signs in again). A new refresh cookie comes with them.
+type sessionTokens struct {
 	AccessToken string `json:"accessToken,omitempty"`
 	ExpiresIn   int    `json:"expiresIn,omitempty"`
+}
+
+// continueSession re-issues the caller's tokens at epoch, after a passkey
+// change moved the account's session epoch. The caller's old tokens carry
+// the old epoch and stop with every other session's; the new ones keep the
+// same sign-in session, step-up window included (KTD6).
+func (s *Server) continueSession(w http.ResponseWriter, user *auth.User, epoch int64) sessionTokens {
+	s.TokenValidator.InvalidateEpoch(user.ID)
+	minted := *user
+	minted.SessionEpoch = epoch
+	token, _, err := s.issueTokenPairAt(w, &minted, true /* cookieMode */, time.Now(), user.SessionID)
+	if err != nil {
+		s.Logger.Error("issuing tokens after a passkey change", "error", err)
+		return sessionTokens{}
+	}
+	return sessionTokens{AccessToken: token, ExpiresIn: int(auth.AccessTokenLifetime.Seconds())}
+}
+
+// passkeyAdded answers a finished registration. The session tokens are set
+// when the passkey was the account's first, which turns the password off
+// and ends its other sessions.
+type passkeyAdded struct {
+	Passkey passkeySummary `json:"passkey"`
+	sessionTokens
 }
 
 // handleAddPasskeyFinish verifies the browser's new passkey and stores it on
@@ -163,19 +188,7 @@ func (s *Server) handleAddPasskeyFinish(w http.ResponseWriter, r *http.Request) 
 
 	out := passkeyAdded{Passkey: s.summarizePasskey(cred)}
 	if epoch > user.SessionEpoch {
-		// The caller's token carries the old epoch and now stops; continue
-		// the same sign-in session, step-up window included, at the new one.
-		// Its refresh token is refused for the same reason.
-		s.TokenValidator.InvalidateEpoch(user.ID)
-		minted := *user
-		minted.SessionEpoch = epoch
-		token, _, err := s.issueTokenPairAt(w, &minted, true /* cookieMode */, time.Now(), user.SessionID)
-		if err != nil {
-			// The passkey is stored; the caller signs in again with it.
-			s.Logger.Error("issuing tokens after adding a passkey", "error", err)
-		} else {
-			out.AccessToken, out.ExpiresIn = token, int(auth.AccessTokenLifetime.Seconds())
-		}
+		out.sessionTokens = s.continueSession(w, user, epoch)
 	}
 
 	entry := s.newAuditEntry(r, user.Username, audit.ActionPasskeyAdd, audit.ResultSuccess)
@@ -198,7 +211,8 @@ func (s *Server) refusePasskeyAdd(w http.ResponseWriter, r *http.Request, user *
 	status, message, detail := http.StatusInternalServerError, "failed to add the passkey", ""
 	switch {
 	case errors.Is(err, auth.ErrPasskeyNameInvalid):
-		status, message = http.StatusBadRequest, err.Error()
+		// The sentinel's text: the store may wrap a database error in it.
+		status, message = http.StatusBadRequest, auth.ErrPasskeyNameInvalid.Error()
 	case errors.Is(err, passkey.ErrVerification):
 		status, message, detail = http.StatusBadRequest, "the passkey could not be verified", "passkey registration failed"
 	case errors.Is(err, auth.ErrDuplicatePasskey):
@@ -212,4 +226,75 @@ func (s *Server) refusePasskeyAdd(w http.ResponseWriter, r *http.Request, user *
 		s.AuditLogger.Log(r.Context(), entry)
 	}
 	writeJSON(w, status, api.Response{Error: &api.APIError{Code: status, Message: message}})
+}
+
+// handleRenamePasskey renames one of the caller's passkeys.
+func (s *Server) handleRenamePasskey(w http.ResponseWriter, r *http.Request) {
+	user, ok := passkeyOwner(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, api.Response{
+			Error: &api.APIError{Code: http.StatusBadRequest, Message: "invalid request body"},
+		})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if err := s.Passkeys.RenamePasskey(r.Context(), user.ID, id, req.Name); err != nil {
+		status, message := http.StatusInternalServerError, "failed to rename the passkey"
+		switch {
+		case errors.Is(err, auth.ErrPasskeyNameInvalid):
+			status, message = http.StatusBadRequest, auth.ErrPasskeyNameInvalid.Error()
+		case errors.Is(err, auth.ErrPasskeyNotFound):
+			status, message = http.StatusNotFound, "passkey not found"
+		default:
+			s.Logger.Error("renaming passkey", "error", err)
+		}
+		writeJSON(w, status, api.Response{Error: &api.APIError{Code: status, Message: message}})
+		return
+	}
+	entry := s.newAuditEntry(r, user.Username, audit.ActionPasskeyRename, audit.ResultSuccess)
+	entry.ResourceName = id
+	entry.Detail = "passkey: " + req.Name
+	s.AuditLogger.Log(r.Context(), entry)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRemovePasskey removes one of the caller's passkeys, never the last
+// (AE2: the account would have no way to sign in). The removal ends the
+// account's other sessions, the ones signed in with that passkey included;
+// the caller's session continues on new tokens.
+func (s *Server) handleRemovePasskey(w http.ResponseWriter, r *http.Request) {
+	user, ok := passkeyOwner(w, r)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	removed, epoch, err := s.Passkeys.RemovePasskey(r.Context(), user.ID, id)
+	if err != nil {
+		status, message := http.StatusInternalServerError, "failed to remove the passkey"
+		switch {
+		case errors.Is(err, auth.ErrPasskeyNotFound):
+			status, message = http.StatusNotFound, "passkey not found"
+		case errors.Is(err, auth.ErrLastPasskey):
+			status, message = http.StatusConflict, "this is your last passkey; add another before removing it"
+		default:
+			s.Logger.Error("removing passkey", "error", err)
+		}
+		writeJSON(w, status, api.Response{Error: &api.APIError{Code: status, Message: message}})
+		return
+	}
+	tokens := s.continueSession(w, user, epoch)
+
+	entry := s.newAuditEntry(r, user.Username, audit.ActionPasskeyRemove, audit.ResultSuccess)
+	entry.ResourceName = id
+	entry.Detail = "passkey: " + removed.Name
+	s.AuditLogger.Log(r.Context(), entry)
+	s.alertSecurity(r.Context(), user.ID, notifications.SecurityPasskeyRemoved, removed.Name)
+	writeJSON(w, http.StatusOK, api.Response{Data: tokens})
 }

@@ -433,3 +433,77 @@ func TestFinishOwnRegistration(t *testing.T) {
 		t.Errorf("bob holds %d passkeys; want 0", len(list))
 	}
 }
+
+// RenamePasskey and RemovePasskey act only on the account's own passkeys;
+// removal returns the removed passkey and the moved epoch, and never takes
+// the last one.
+func TestRenameAndRemovePasskey(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	laptop := f.register(t, f.userID, passkeytest.NewAuthenticator(t, testRPID, testOrigin))
+	phone := f.register(t, f.userID, passkeytest.NewAuthenticator(t, testRPID, testOrigin))
+	bobs := f.register(t, "u2", passkeytest.NewAuthenticator(t, testRPID, testOrigin))
+
+	if err := f.svc.RenamePasskey(ctx, f.userID, phone.ID, "Phone"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if err := f.svc.RenamePasskey(ctx, f.userID, bobs.ID, "Mine"); !errors.Is(err, auth.ErrPasskeyNotFound) {
+		t.Errorf("renaming bob's passkey = %v; want ErrPasskeyNotFound", err)
+	}
+	if _, _, err := f.svc.RemovePasskey(ctx, f.userID, bobs.ID); !errors.Is(err, auth.ErrPasskeyNotFound) {
+		t.Errorf("removing bob's passkey = %v; want ErrPasskeyNotFound", err)
+	}
+	before, _ := f.store.SessionEpoch(ctx, f.userID)
+	removed, epoch, err := f.svc.RemovePasskey(ctx, f.userID, phone.ID)
+	if err != nil || removed.ID != phone.ID || removed.Name != "Phone" || epoch != before+1 {
+		t.Fatalf("remove = %+v, epoch %d, %v; want Phone at epoch %d", removed, epoch, err, before+1)
+	}
+	if _, _, err := f.svc.RemovePasskey(ctx, f.userID, laptop.ID); !errors.Is(err, auth.ErrLastPasskey) {
+		t.Errorf("removing the last passkey = %v; want ErrLastPasskey", err)
+	}
+	if list, _ := f.svc.Passkeys(ctx, "u2"); len(list) != 1 || list[0].Name != "Laptop" {
+		t.Errorf("bob's passkeys = %+v; want his Laptop untouched", list)
+	}
+}
+
+// staleList is a store whose passkey list is fixed: a list read before a
+// concurrent change, or one that cannot be read.
+type staleList struct {
+	*passkeytest.Store
+	list []auth.PasskeyCredential
+	err  error
+}
+
+func (s staleList) ListPasskeys(context.Context, string) ([]auth.PasskeyCredential, error) {
+	return s.list, s.err
+}
+
+// RemovePasskey removes only a passkey it read on the account, and reports
+// a list it cannot read.
+func TestRemovePasskey_ReadsBeforeDeleting(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	laptop := f.register(t, f.userID, passkeytest.NewAuthenticator(t, testRPID, testOrigin))
+	phone := f.register(t, f.userID, passkeytest.NewAuthenticator(t, testRPID, testOrigin))
+
+	for name, store := range map[string]staleList{
+		"stale list": {Store: f.store, list: []auth.PasskeyCredential{laptop}},
+		"unreadable": {Store: f.store, err: errors.New("database unavailable")},
+	} {
+		svc, err := New(Config{RPID: testRPID, Origins: []string{testOrigin}, DisplayName: "k8sCenter"}, store, f.users)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = svc.RemovePasskey(ctx, f.userID, phone.ID)
+		want := error(auth.ErrPasskeyNotFound)
+		if store.err != nil {
+			want = store.err
+		}
+		if !errors.Is(err, want) {
+			t.Errorf("%s: remove = %v; want %v", name, err, want)
+		}
+	}
+	if list, _ := f.store.ListPasskeys(ctx, f.userID); len(list) != 2 {
+		t.Errorf("passkeys = %d; want both kept", len(list))
+	}
+}

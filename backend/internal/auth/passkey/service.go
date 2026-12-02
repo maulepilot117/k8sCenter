@@ -98,6 +98,32 @@ func (s *Service) Passkeys(ctx context.Context, userID string) ([]auth.PasskeyCr
 	return s.store.ListPasskeys(ctx, userID)
 }
 
+// RenamePasskey renames one of userID's passkeys. A passkey the account
+// does not hold is auth.ErrPasskeyNotFound.
+func (s *Service) RenamePasskey(ctx context.Context, userID, id, name string) error {
+	return s.store.RenamePasskey(ctx, userID, id, name)
+}
+
+// RemovePasskey removes one of userID's passkeys and returns it with the
+// account's session epoch afterwards, which the removal moved. A passkey
+// the account does not hold is auth.ErrPasskeyNotFound; its last passkey
+// is auth.ErrLastPasskey.
+func (s *Service) RemovePasskey(ctx context.Context, userID, id string) (auth.PasskeyCredential, int64, error) {
+	creds, err := s.store.ListPasskeys(ctx, userID)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, err
+	}
+	at := slices.IndexFunc(creds, func(c auth.PasskeyCredential) bool { return c.ID == id })
+	if at < 0 {
+		return auth.PasskeyCredential{}, 0, auth.ErrPasskeyNotFound
+	}
+	epoch, err := s.store.DeletePasskey(ctx, userID, id)
+	if err != nil {
+		return auth.PasskeyCredential{}, 0, err
+	}
+	return creds[at], epoch, nil
+}
+
 // waUser adapts a local account to go-webauthn's User.
 type waUser struct {
 	handle []byte

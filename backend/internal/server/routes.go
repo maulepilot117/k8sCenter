@@ -129,9 +129,12 @@ func (s *Server) registerRoutes() {
 			// local or while passkeys are not configured.
 			ar.Get("/auth/me/passkeys", s.handleListMyPasskeys)
 			if s.Passkeys != nil {
-				// Adding a passkey changes how the account signs in (R23).
+				// Adding and removing a passkey change how the account signs
+				// in (R23); renaming does not.
 				ar.With(s.requireStepUp).Post("/auth/me/passkeys/begin", s.handleAddPasskeyBegin)
 				ar.With(s.requireStepUp).Post("/auth/me/passkeys/finish", s.handleAddPasskeyFinish)
+				ar.Patch("/auth/me/passkeys/{id}", s.handleRenamePasskey)
+				ar.With(s.requireStepUp).Delete("/auth/me/passkeys/{id}", s.handleRemovePasskey)
 			}
 			// Step-up window: status, early end, and opening one by
 			// re-entering a password (local, LDAP) or signing in at the

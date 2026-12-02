@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -500,7 +501,7 @@ func TestAddPasskey_Refusals(t *testing.T) {
 
 	id, creation := e.begin(t, token)
 	response := signer.Create(t, creation)
-	if w := e.finish(t, token, id, response, " "); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "passkey name") {
+	if w := e.finish(t, token, id, response, " "); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"message":"`+auth.ErrPasskeyNameInvalid.Error()+`"`) {
 		t.Errorf("blank name = %d %s; want 400 naming the rule", w.Code, w.Body.String())
 	}
 	token = decodeAdded(t, e.finish(t, token, id, response, "Laptop")).AccessToken
@@ -579,5 +580,195 @@ func TestAddPasskey_StoreAndAlertFailures(t *testing.T) {
 	added := decodeAdded(t, e.finish(t, token, id, response, "Laptop"))
 	if added.AccessToken == "" || e.count(t, e.adminID) != 1 {
 		t.Errorf("with alerts failing: %+v, %d passkeys; want the passkey stored and the caller re-signed", added, e.count(t, e.adminID))
+	}
+}
+
+// enroll signs username in, gives them a first passkey named name, and
+// returns the caller's continued access token, the authenticator and the
+// passkey's id. The session keeps its step-up window.
+func (e *passkeyEnroll) enroll(t *testing.T, username, password, name string) (string, *passkeytest.Authenticator, string) {
+	t.Helper()
+	token := signInAs(t, e.srv, username, password)
+	signer := passkeytest.NewAuthenticator(t, loginRPID, loginOrigin)
+	added := decodeAdded(t, e.add(t, token, signer, name))
+	return added.AccessToken, signer, added.Passkey.ID
+}
+
+func (e *passkeyEnroll) rename(token, id, body string) *httptest.ResponseRecorder {
+	return serve(e.srv, authedRequest(http.MethodPatch, "/api/v1/auth/me/passkeys/"+id, token, body))
+}
+
+func (e *passkeyEnroll) remove(token, id string) *httptest.ResponseRecorder {
+	return serve(e.srv, authedRequest(http.MethodDelete, "/api/v1/auth/me/passkeys/"+id, token, ""))
+}
+
+// auditsOf returns the entries recorded for action.
+func (e *passkeyEnroll) auditsOf(action audit.Action) []audit.Entry {
+	var out []audit.Entry
+	for _, entry := range e.audit.snapshot() {
+		if entry.Action == action {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// Renaming needs only a sign-in, applies to the caller's own passkeys, and
+// is audited.
+func TestRenamePasskey(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, _, id := e.enroll(t, "admin", "password1234", "Laptop")
+	_, _, bobs := e.enroll(t, "bob", "password5678", "Bob's key")
+	if w := serve(e.srv, authedRequest(http.MethodDelete, "/api/v1/auth/stepup", token, "")); w.Code != http.StatusOK && w.Code != http.StatusNoContent {
+		t.Fatalf("ending the step-up window = %d %s", w.Code, w.Body.String())
+	}
+
+	if w := e.rename(token, id, `{"name":"Work laptop"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("rename = %d %s; want 204 without a step-up window", w.Code, w.Body.String())
+	}
+	if got := decodePasskeyList(t, listMyPasskeys(e.srv, token)); len(got.Data) != 1 || got.Data[0].Name != "Work laptop" {
+		t.Errorf("after rename: %+v; want Work laptop", got.Data)
+	}
+	audits := e.auditsOf(audit.ActionPasskeyRename)
+	if len(audits) != 1 || audits[0].Result != audit.ResultSuccess || audits[0].User != "admin" ||
+		audits[0].ResourceName != id || audits[0].Detail != "passkey: Work laptop" {
+		t.Errorf("passkey_rename audits = %+v; want one naming the passkey", audits)
+	}
+
+	for name, tc := range map[string]struct {
+		id, body string
+		code     int
+		message  string
+	}{
+		"blank name":            {id, `{"name":" "}`, http.StatusBadRequest, auth.ErrPasskeyNameInvalid.Error()},
+		"malformed body":        {id, `{`, http.StatusBadRequest, "invalid request body"},
+		"another account's key": {bobs, `{"name":"Mine now"}`, http.StatusNotFound, "passkey not found"},
+		"unknown id":            {"not-a-passkey", `{"name":"Key"}`, http.StatusNotFound, "passkey not found"},
+	} {
+		w := e.rename(token, tc.id, tc.body)
+		if w.Code != tc.code || !strings.Contains(w.Body.String(), `"message":"`+tc.message+`"`) {
+			t.Errorf("%s = %d %s; want %d %q", name, w.Code, w.Body.String(), tc.code, tc.message)
+		}
+	}
+	if n := len(e.auditsOf(audit.ActionPasskeyRename)); n != 1 {
+		t.Errorf("refused renames were audited: %d entries", n)
+	}
+	bobsList, _ := e.srv.Passkeys.Passkeys(context.Background(), e.bobID)
+	if len(bobsList) != 1 || bobsList[0].Name != "Bob's key" {
+		t.Errorf("bob's passkeys = %+v; want Bob's key unchanged", bobsList)
+	}
+}
+
+// Covers AE2 and R23: removing needs a step-up window, and the account's
+// last passkey cannot be removed.
+func TestRemovePasskey_LastRefused(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, _, id := e.enroll(t, "admin", "password1234", "Laptop")
+
+	w := e.remove(token, id)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "last passkey") {
+		t.Errorf("removing the last passkey = %d %s; want 409", w.Code, w.Body.String())
+	}
+	if n := e.count(t, e.adminID); n != 1 {
+		t.Errorf("passkeys = %d; want 1", n)
+	}
+	if code := get(t, e.srv, "/api/v1/auth/stepup", token); code != http.StatusOK {
+		t.Errorf("the caller's session after a refused removal = %d; want 200", code)
+	}
+
+	serve(e.srv, authedRequest(http.MethodDelete, "/api/v1/auth/stepup", token, ""))
+	assertStepUpRequired(t, e.remove(token, id), auth.StepUpMethodPasskey)
+	if n := len(e.auditsOf(audit.ActionPasskeyRemove)); n != 0 {
+		t.Errorf("refused removals were audited: %d entries", n)
+	}
+}
+
+// Removing a passkey ends every other session, the ones signed in with it
+// included; the caller carries on in the same session on new tokens. The
+// removal is audited and the owner is alerted.
+func TestRemovePasskey_EndsOtherSessions(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, laptop, laptopID := e.enroll(t, "admin", "password1234", "Laptop")
+	phone := passkeytest.NewAuthenticator(t, loginRPID, loginOrigin)
+	phoneID := decodeAdded(t, e.add(t, token, phone, "Phone")).Passkey.ID
+	signer := &passkeyLogin{srv: e.srv}
+	other := passkeyAccessToken(t, &passkeyLogin{srv: e.srv, signer: phone})
+	_, _, bobs := e.enroll(t, "bob", "password5678", "Bob's key")
+
+	for name, id := range map[string]string{"another account's": bobs, "an unknown": "not-a-passkey"} {
+		if w := e.remove(token, id); w.Code != http.StatusNotFound {
+			t.Errorf("removing %s passkey = %d %s; want 404", name, w.Code, w.Body.String())
+		}
+	}
+
+	w := e.remove(token, phoneID)
+	var resp struct {
+		Data sessionTokens `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil ||
+		resp.Data.AccessToken == "" || resp.Data.ExpiresIn != int(auth.AccessTokenLifetime.Seconds()) {
+		t.Fatalf("remove = %d %s; want 200 with new tokens", w.Code, w.Body.String())
+	}
+	if refreshCookie(w) == "" {
+		t.Error("no new refresh cookie")
+	}
+	oldClaims, _ := e.srv.TokenManager.ValidateAccessToken(token)
+	newClaims, _ := e.srv.TokenManager.ValidateAccessToken(resp.Data.AccessToken)
+	if newClaims == nil || oldClaims == nil || newClaims.SessionID != oldClaims.SessionID || newClaims.SessionEpoch != oldClaims.SessionEpoch+1 {
+		t.Errorf("new token %+v; want the caller's session at the next epoch", newClaims)
+	}
+	if _, ok := activeGrant(t, e.srv, resp.Data.AccessToken); !ok {
+		t.Error("the caller's step-up window ended")
+	}
+	if code := get(t, e.srv, "/api/v1/auth/stepup", resp.Data.AccessToken); code != http.StatusOK {
+		t.Errorf("/auth/stepup with the new token = %d; want 200", code)
+	}
+	for name, tok := range map[string]string{"the caller's old": token, "the phone session's": other} {
+		if code := get(t, e.srv, "/api/v1/auth/stepup", tok); code != http.StatusUnauthorized {
+			t.Errorf("/auth/stepup with %s token = %d; want 401", name, code)
+		}
+	}
+	if w := signer.signIn(t, phone); w.Code != http.StatusUnauthorized {
+		t.Errorf("sign-in with the removed passkey = %d; want 401", w.Code)
+	}
+	if w := signer.signIn(t, laptop); w.Code != http.StatusOK {
+		t.Errorf("sign-in with the kept passkey = %d; want 200", w.Code)
+	}
+	if list, _ := e.srv.Passkeys.Passkeys(context.Background(), e.adminID); len(list) != 1 || list[0].ID != laptopID {
+		t.Errorf("passkeys = %+v; want only the laptop", list)
+	}
+
+	alerts := e.alerts.snapshot()
+	want := recordedAlert{e.adminID, notifications.SecurityPasskeyRemoved, "Phone", nil}
+	if alerts[len(alerts)-1] != want || slices.ContainsFunc(alerts[:len(alerts)-1], func(a recordedAlert) bool { return a.event == notifications.SecurityPasskeyRemoved }) {
+		t.Errorf("alerts = %+v; want one passkey_removed naming Phone, last", alerts)
+	}
+	audits := e.auditsOf(audit.ActionPasskeyRemove)
+	if len(audits) != 1 || audits[0].Result != audit.ResultSuccess || audits[0].User != "admin" ||
+		audits[0].ResourceName != phoneID || audits[0].Detail != "passkey: Phone" {
+		t.Errorf("passkey_remove audits = %+v; want one naming Phone", audits)
+	}
+}
+
+// A store that cannot be read refuses the removal, and an alert that
+// cannot be sent does not undo it (KTD20).
+func TestRemovePasskey_StoreAndAlertFailures(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, _, _ := e.enroll(t, "admin", "password1234", "Laptop")
+	phoneID := decodeAdded(t, e.add(t, token, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone")).Passkey.ID
+
+	working := e.srv.Passkeys
+	e.srv.Passkeys = passkeyServiceOver(t, failingPasskeyList{emptyStore()})
+	if w := e.remove(token, phoneID); w.Code != http.StatusInternalServerError {
+		t.Errorf("unreadable store = %d %s; want 500", w.Code, w.Body.String())
+	}
+	e.srv.Passkeys = working
+
+	e.alerts.err = errors.New("notification store down")
+	if w := e.remove(token, phoneID); w.Code != http.StatusOK {
+		t.Errorf("remove with alerts failing = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if n := e.count(t, e.adminID); n != 1 {
+		t.Errorf("passkeys = %d; want 1", n)
 	}
 }
