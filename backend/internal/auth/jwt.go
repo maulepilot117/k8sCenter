@@ -69,7 +69,15 @@ type TokenClaims struct {
 	// account's epoch moves past it. Omitted at 0, so tokens keep their old
 	// shape until an account's first bump.
 	SessionEpoch int64 `json:"ep,omitempty"`
+	// Scope narrows the session (see [User.Scope]). Omitted for a full
+	// session, so those tokens keep their old shape.
+	Scope string `json:"scope,omitempty"`
 }
+
+// ScopeEnroll is an enroll-only session (passkey plan KTD14): a password
+// user signed in under the require-passkeys policy, who may register a
+// passkey and nothing else. TokenValidator.Validate refuses it.
+const ScopeEnroll = "enroll"
 
 // TokenManager handles JWT creation and validation.
 type TokenManager struct {
@@ -117,6 +125,7 @@ func (tm *TokenManager) IssueAccessToken(user *User) (string, error) {
 		Roles:              user.Roles,
 		SessionID:          user.SessionID,
 		SessionEpoch:       user.SessionEpoch,
+		Scope:              user.Scope,
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -157,6 +166,7 @@ func UserFromClaims(claims *TokenClaims) *User {
 		Roles:              claims.Roles,
 		SessionID:          claims.SessionID,
 		SessionEpoch:       claims.SessionEpoch,
+		Scope:              claims.Scope,
 	}
 }
 

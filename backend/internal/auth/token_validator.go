@@ -5,7 +5,11 @@ package auth
 // cookie-or-bearer middleware, and WebSocket sign-in. Beyond the JWT
 // signature and expiry it applies the session epoch (KTD6): a local user's
 // token minted at an epoch below the account's current one, or for an
-// account that no longer exists, is refused. Epochs are cached per user for
+// account that no longer exists, is refused. It also applies the session
+// scope (KTD14): Validate refuses an enroll-only token, so every path that
+// accepts a token is closed to one unless it opts in through
+// ValidateAllowingEnrollment, which only the bearer middleware does, for
+// the few routes enrollment needs. Epochs are cached per user for
 // EpochCacheTTL; writes in this process call InvalidateEpoch, and a write
 // from another process (the recovery command) takes effect within the TTL.
 
@@ -36,6 +40,11 @@ var (
 	// database is unreachable). Callers answer it as a temporary failure
 	// (503), not 401, so a database blip does not sign every user out.
 	ErrSessionCheckUnavailable = errors.New("session check unavailable")
+	// ErrEnrollmentRequired is a valid enroll-only token (KTD14) presented
+	// where a full session is needed. Callers answer it as 403, so the
+	// client knows to send the user to passkey enrollment rather than to
+	// sign in again.
+	ErrEnrollmentRequired = errors.New("passkey enrollment required")
 )
 
 // SessionEpochSource reads a local account's current session epoch;
@@ -69,13 +78,31 @@ func NewTokenValidator(tokens *TokenManager, epochs SessionEpochSource) *TokenVa
 	return &TokenValidator{tokens: tokens, epochs: epochs, now: time.Now, cache: map[string]epochEntry{}}
 }
 
-// Validate checks token and returns its claims and user. It fails with the
-// TokenManager's parse error, ErrSessionRevoked or
-// ErrSessionCheckUnavailable.
+// Validate checks a token for a full session and returns its claims and
+// user. It fails with the TokenManager's parse error, ErrSessionRevoked,
+// ErrSessionCheckUnavailable or, for an enroll-only token,
+// ErrEnrollmentRequired.
 func (v *TokenValidator) Validate(ctx context.Context, token string) (*TokenClaims, *User, error) {
+	claims, user, err := v.ValidateAllowingEnrollment(ctx, token)
+	if err != nil {
+		return nil, nil, err
+	}
+	if claims.Scope != "" {
+		return nil, nil, ErrEnrollmentRequired
+	}
+	return claims, user, nil
+}
+
+// ValidateAllowingEnrollment is Validate that also accepts an enroll-only
+// token, for the routes an enroll-only session may use; the caller decides
+// which those are. A scope this server does not know is refused.
+func (v *TokenValidator) ValidateAllowingEnrollment(ctx context.Context, token string) (*TokenClaims, *User, error) {
 	claims, err := v.tokens.ValidateAccessToken(token)
 	if err != nil {
 		return nil, nil, err
+	}
+	if claims.Scope != "" && claims.Scope != ScopeEnroll {
+		return nil, nil, fmt.Errorf("unknown token scope %q", claims.Scope)
 	}
 	if err := v.CheckEpoch(ctx, claims.Provider, claims.Subject, claims.SessionEpoch); err != nil {
 		return nil, nil, err
