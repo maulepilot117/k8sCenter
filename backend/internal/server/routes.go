@@ -320,6 +320,10 @@ func (s *Server) registerRoutes() {
 				ur.With(s.requireStepUp).Put("/{id}/password", s.handleUpdateUserPassword)
 				if s.Passkeys != nil {
 					ur.With(s.requireStepUp).Post("/{id}/enrollment-link", s.handleIssueEnrollmentLink)
+					// Seeing and revoking a user's passkeys (R19, KTD17).
+					ur.Get("/{id}/passkeys", s.handleListUserPasskeys)
+					ur.With(s.requireStepUp).Delete("/{id}/passkeys", s.handleRevokeUserPasskeys)
+					ur.With(s.requireStepUp).Delete("/{id}/passkeys/{passkeyID}", s.handleRevokeUserPasskeys)
 				}
 			})
 

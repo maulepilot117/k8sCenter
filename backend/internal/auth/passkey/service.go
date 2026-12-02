@@ -155,6 +155,41 @@ func (s *Service) RemovePasskey(ctx context.Context, userID, id string) (auth.Pa
 	return creds[at], epoch, nil
 }
 
+// Revocation is an admin's revocation of an account's passkeys.
+type Revocation struct {
+	auth.PasskeyRevocationResult
+	// LinkToken is the issued enrollment link's token, when one was asked
+	// for. It is shown once and never stored or logged.
+	LinkToken string
+}
+
+// RevokePasskeys revokes one of userID's passkeys, or every one when
+// passkeyID is empty (R19, KTD17), ending the account's sessions. With
+// linkIssuer set it also issues an enrollment link in the same transaction,
+// the way back in for an account left with no passkey (F5); the last admin
+// able to sign in is refused without one (auth.ErrLastAdminPasskeys).
+func (s *Service) RevokePasskeys(ctx context.Context, userID, passkeyID, linkIssuer string) (Revocation, error) {
+	rev := auth.PasskeyRevocation{UserID: userID, PasskeyID: passkeyID}
+	var token string
+	if linkIssuer != "" {
+		t, hash, err := NewEnrollmentToken()
+		if err != nil {
+			return Revocation{}, err
+		}
+		token = t
+		rev.Link = &auth.EnrollmentLinkRequest{TokenHash: hash, Purpose: auth.LinkPurposeEnroll, IssuedBy: linkIssuer}
+	}
+	res, err := s.store.RevokePasskeys(ctx, rev)
+	if err != nil {
+		return Revocation{}, err
+	}
+	out := Revocation{PasskeyRevocationResult: res}
+	if res.Link != nil {
+		out.LinkToken = token
+	}
+	return out, nil
+}
+
 // waUser adapts a local account to go-webauthn's User.
 type waUser struct {
 	handle []byte
