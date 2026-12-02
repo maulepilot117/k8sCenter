@@ -1,0 +1,115 @@
+import { readFileSync, writeFileSync, mkdirSync } from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import type { CDPSession, Page } from "@playwright/test";
+
+/**
+ * Chromium's virtual WebAuthn authenticator, driven over CDP (passkey plan
+ * U14, KTD18). It answers navigator.credentials.create/get without a prompt:
+ * a platform authenticator with resident keys and user verification, so
+ * every passkey the app creates is discoverable and user-verified, as the
+ * server requires.
+ *
+ * An authenticator belongs to one page. A passkey made in one page is moved
+ * to another by exporting it (credentials()) and adding it there
+ * (addCredentials()); the setup project saves the first admin's passkey to
+ * a file for the specs that sign in with it.
+ */
+
+/** A credential as WebAuthn.getCredentials returns it. */
+export interface VirtualCredential {
+  credentialId: string;
+  isResidentCredential: boolean;
+  rpId?: string;
+  privateKey: string;
+  userHandle?: string;
+  signCount: number;
+}
+
+export interface VirtualAuthenticator {
+  cdp: CDPSession;
+  id: string;
+  /** The passkeys this authenticator holds. */
+  credentials(): Promise<VirtualCredential[]>;
+  /** Adds passkeys exported from another authenticator. */
+  addCredentials(creds: VirtualCredential[]): Promise<void>;
+  /** Removes one passkey, as if the user deleted it from the device. */
+  removeCredential(credentialId: string): Promise<void>;
+}
+
+/** Attaches a virtual authenticator to page. */
+export async function addVirtualAuthenticator(
+  page: Page,
+): Promise<VirtualAuthenticator> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable", { enableUI: false });
+  const { authenticatorId } = await cdp.send(
+    "WebAuthn.addVirtualAuthenticator",
+    {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    },
+  );
+  return {
+    cdp,
+    id: authenticatorId,
+    async credentials() {
+      const res = await cdp.send("WebAuthn.getCredentials", {
+        authenticatorId,
+      });
+      return res.credentials as VirtualCredential[];
+    },
+    async addCredentials(creds) {
+      for (const credential of creds) {
+        await cdp.send("WebAuthn.addCredential", {
+          authenticatorId,
+          credential,
+        });
+      }
+    },
+    async removeCredential(credentialId) {
+      await cdp.send("WebAuthn.removeCredential", {
+        authenticatorId,
+        credentialId,
+      });
+    },
+  };
+}
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const AUTH_DIR = path.join(__dirname, "../../playwright/.auth");
+
+/** The first admin's username, registered by passkey.setup.ts. */
+export const PASSKEY_ADMIN = "admin";
+
+/** Where the setup project saves the admin's session (its refresh cookie). */
+export const PASSKEY_ADMIN_STATE = path.join(AUTH_DIR, "passkey-admin.json");
+
+const ADMIN_PASSKEY_FILE = path.join(AUTH_DIR, "passkey-admin-credential.json");
+
+/** Saves the admin's passkey for the specs that sign in with it. */
+export function saveAdminPasskey(creds: VirtualCredential[]): void {
+  mkdirSync(AUTH_DIR, { recursive: true });
+  writeFileSync(ADMIN_PASSKEY_FILE, JSON.stringify(creds));
+}
+
+/**
+ * Attaches a virtual authenticator holding the admin's passkey to page, as
+ * if it were the device the admin registered it on.
+ */
+export async function addAdminPasskey(
+  page: Page,
+): Promise<VirtualAuthenticator> {
+  const authenticator = await addVirtualAuthenticator(page);
+  const saved = JSON.parse(
+    readFileSync(ADMIN_PASSKEY_FILE, "utf8"),
+  ) as VirtualCredential[];
+  await authenticator.addCredentials(saved);
+  return authenticator;
+}

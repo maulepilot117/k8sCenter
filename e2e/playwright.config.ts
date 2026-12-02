@@ -15,6 +15,32 @@ const afterMainSuite = process.env.E2E_SPLIT_PROJECTS
   ? ["setup"]
   : ["chromium"];
 
+// The passkey shard (passkey plan U14, KTD18). E2E_PASSKEYS=1 starts the
+// backend with passkeys available on localhost and runs ONLY the specs under
+// tests/passkeys/, whose setup registers the first admin with a passkey: it
+// needs a database no other run has set up (CI gives the shard its own job
+// and PostgreSQL; locally, point KUBECENTER_DATABASE_URL at an empty one).
+// Without it the backend keeps passkeys off, as the rest of the suite
+// expects (admin/admin123), and those specs are ignored.
+const passkeys = !!process.env.E2E_PASSKEYS;
+const baseURL =
+  process.env.BASE_URL ??
+  (process.env.CI ? "http://localhost:8000" : "http://localhost:5173");
+// The first origin is the one enrollment links point at, so it is the one
+// the specs browse; CI's second frontend (astro dev) is allowed too.
+const passkeyOrigins = [
+  new URL(baseURL).origin,
+  ...(process.env.CI ? ["http://localhost:5173"] : []),
+].join(",");
+const passkeyEnv: Record<string, string> = passkeys
+  ? {
+      KUBECENTER_AUTH_PASSKEYS_RPID: "localhost",
+      KUBECENTER_AUTH_PASSKEYS_ORIGINS: passkeyOrigins,
+      // No provider-name download in a test run.
+      KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL: "",
+    }
+  : {};
+
 export default defineConfig({
   testDir: "./tests",
   timeout: 30_000,
@@ -28,9 +54,7 @@ export default defineConfig({
     : [["html", { open: "on-failure" }]],
 
   use: {
-    baseURL:
-      process.env.BASE_URL ??
-      (process.env.CI ? "http://localhost:8000" : "http://localhost:5173"),
+    baseURL,
     trace: "on-first-retry",
     screenshot: "only-on-failure",
     video: "retain-on-failure",
@@ -59,6 +83,7 @@ export default defineConfig({
         KUBECENTER_DATABASE_URL:
           process.env.KUBECENTER_DATABASE_URL ??
           "postgresql://k8scenter:k8scenter@localhost:5432/k8scenter?sslmode=disable",
+        ...passkeyEnv,
       },
     },
     {
@@ -101,7 +126,24 @@ export default defineConfig({
       : []),
   ],
 
-  projects: [
+  projects: passkeys
+    ? [
+        {
+          // Registers the first admin with a passkey through Chromium's
+          // virtual authenticator, and saves that passkey and the session.
+          name: "passkeys-setup",
+          testDir: "./tests/passkeys",
+          testMatch: /.*\.setup\.ts/,
+          use: { ...devices["Desktop Chrome"] },
+        },
+        {
+          name: "passkeys",
+          testDir: "./tests/passkeys",
+          use: { ...devices["Desktop Chrome"] },
+          dependencies: ["passkeys-setup"],
+        },
+      ]
+    : [
     { name: "setup", testDir: "./fixtures", testMatch: /.*\.setup\.ts/ },
     {
       name: "chromium",
@@ -123,6 +165,8 @@ export default defineConfig({
       // spec in this project renders the shipped default and asserts where it
       // puts things.
       testIgnore: [
+        // The passkey shard's specs run only with E2E_PASSKEYS (above).
+        /[\/]passkeys[\/]/,
         /api-routes\.spec\.ts/,
         /dashboard-layout\.spec\.ts/,
         /discoverability\.spec\.ts/,
@@ -193,5 +237,5 @@ export default defineConfig({
       // preference routes.
       dependencies: afterMainSuite,
     },
-  ],
+      ],
 });
