@@ -11,6 +11,9 @@ import (
 
 // AppSettings represents the mutable application settings stored in PostgreSQL.
 // Fields are pointers so nil means "not set in DB, use config default".
+// RequirePasskeys (the require-passkeys policy, passkey plan KTD14) is the
+// exception: its column has a default, so it is always set when read, and
+// nil in a patch only means "leave it unchanged".
 type AppSettings struct {
 	MonitoringPrometheusURL *string   `json:"monitoringPrometheusUrl,omitempty"`
 	MonitoringGrafanaURL    *string   `json:"monitoringGrafanaUrl,omitempty"`
@@ -25,6 +28,7 @@ type AppSettings struct {
 	AlertingRateLimit       *int      `json:"alertingRateLimit,omitempty"`
 	AlertingRecipients      []string  `json:"alertingRecipients,omitempty"`
 	GitHubToken             *string   `json:"gitHubToken,omitempty"`
+	RequirePasskeys         *bool     `json:"requirePasskeys,omitempty"`
 	UpdatedAt               time.Time `json:"updatedAt"`
 }
 
@@ -85,6 +89,7 @@ func (s *SettingsService) Update(ctx context.Context, patch AppSettings) error {
 			alerting_rate_limit = COALESCE($11, alerting_rate_limit),
 			alerting_recipients = COALESCE($12, alerting_recipients),
 			github_token_enc = COALESCE($13, github_token_enc),
+			require_passkeys = COALESCE($14, require_passkeys),
 			updated_at = NOW()
 		WHERE id = 1`,
 		patch.MonitoringPrometheusURL, patch.MonitoringGrafanaURL,
@@ -93,7 +98,7 @@ func (s *SettingsService) Update(ctx context.Context, patch AppSettings) error {
 		patch.AlertingSMTPPort, patch.AlertingSMTPUsername,
 		patch.AlertingSMTPPassword, patch.AlertingSMTPFrom,
 		patch.AlertingRateLimit, patch.AlertingRecipients,
-		tokenParam,
+		tokenParam, patch.RequirePasskeys,
 	)
 	if err != nil {
 		return fmt.Errorf("updating settings: %w", err)
@@ -111,7 +116,8 @@ func (s *SettingsService) refresh(ctx context.Context) (*AppSettings, error) {
 		SELECT monitoring_prometheus_url, monitoring_grafana_url, monitoring_grafana_token,
 		       monitoring_namespace, alerting_enabled, alerting_smtp_host, alerting_smtp_port,
 		       alerting_smtp_username, alerting_smtp_password, alerting_smtp_from,
-		       alerting_rate_limit, alerting_recipients, github_token_enc, updated_at
+		       alerting_rate_limit, alerting_recipients, github_token_enc,
+		       require_passkeys, updated_at
 		FROM app_settings WHERE id = 1`).Scan(
 		&settings.MonitoringPrometheusURL, &settings.MonitoringGrafanaURL,
 		&settings.MonitoringGrafanaToken, &settings.MonitoringNamespace,
@@ -120,6 +126,7 @@ func (s *SettingsService) refresh(ctx context.Context) (*AppSettings, error) {
 		&settings.AlertingSMTPPassword, &settings.AlertingSMTPFrom,
 		&settings.AlertingRateLimit, &settings.AlertingRecipients,
 		&tokenEnc,
+		&settings.RequirePasskeys,
 		&settings.UpdatedAt,
 	)
 	if err != nil {
@@ -140,6 +147,19 @@ func (s *SettingsService) refresh(ctx context.Context) (*AppSettings, error) {
 	s.mu.Unlock()
 
 	return &settings, nil
+}
+
+// RequirePasskeys reports whether the require-passkeys policy is on. It
+// reads the row, not the cache: the cache is per replica and is only
+// refreshed by an update on that replica, and sign-in and refresh must see a
+// policy change made through any of them.
+func (s *SettingsService) RequirePasskeys(ctx context.Context) (bool, error) {
+	var on bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT require_passkeys FROM app_settings WHERE id = 1`).Scan(&on); err != nil {
+		return false, fmt.Errorf("reading the require-passkeys policy: %w", err)
+	}
+	return on, nil
 }
 
 // MaskedSettings returns settings with sensitive fields masked.
