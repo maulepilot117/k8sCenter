@@ -324,9 +324,17 @@ func main() {
 			logger.Warn(w)
 		}
 	}
-	if cfg.Auth.Passkeys.Available() {
-		go passkey.NewProviderRefresher(providerNames, passkeyStore,
-			cfg.Auth.Passkeys.ProviderMetadataURL, logger).Run(ctx)
+	// The passkey service exists only while passkeys are configured; without
+	// it the server registers no passkey route (passkey plan U10).
+	var passkeyService *passkey.Service
+	if pk := cfg.Auth.Passkeys; pk.Available() {
+		go passkey.NewProviderRefresher(providerNames, passkeyStore, pk.ProviderMetadataURL, logger).Run(ctx)
+		passkeyService, err = passkey.New(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()},
+			passkeyStore, userStore)
+		if err != nil {
+			logger.Error("configuring passkeys", "error", err)
+			os.Exit(1)
+		}
 	}
 	rbacChecker := auth.NewRBACChecker(k8sClient, logger)
 	oidcStateStore := auth.NewOIDCStateStore()
@@ -362,6 +370,11 @@ func main() {
 	}
 	rateLimiter.StartCleanup(ctx)
 	rateLimiter.SetAuditLogger(auditLogger) // issue #276: surface 429s in audit
+	// Public passkey ceremonies get their own per-IP bucket (passkey plan
+	// KTD10), so the browser's conditional UI does not spend sign-in's.
+	passkeyRateLimiter := middleware.NewRateLimiterWithRate(server.PasskeyCeremonyRate, time.Minute)
+	passkeyRateLimiter.StartCleanup(ctx)
+	passkeyRateLimiter.SetAuditLogger(auditLogger)
 	yamlRateLimiter := middleware.NewRateLimiterWithRate(yamlRateLimit(cfg.Dev))
 	yamlRateLimiter.StartCleanup(ctx)
 	yamlRateLimiter.SetAuditLogger(auditLogger)
@@ -1243,6 +1256,8 @@ func main() {
 		OIDCStateStore:         oidcStateStore,
 		Sessions:               sessions,
 		StepUpGrants:           stepUpGrants,
+		Passkeys:               passkeyService,
+		PasskeyRateLimiter:     passkeyRateLimiter,
 		RBACChecker:            rbacChecker,
 		AuditLogger:            auditLogger,
 		ClusterStore:           clusterStore,

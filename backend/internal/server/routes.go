@@ -84,6 +84,17 @@ func (s *Server) registerRoutes() {
 			// authorization URL with its own PKCE + state + nonce. No
 			// client secret is returned. Shares the login rate-limit bucket.
 			ar.With(middleware.RateLimit(s.RateLimiter)).Get("/oidc/{providerID}/mobile-config", s.handleOIDCMobileConfig)
+
+			// Passkey sign-in (passkey plan U10), only while passkeys are
+			// configured. Its own per-IP limiter, counted before the header
+			// checks so refused requests still spend it (KTD10).
+			if s.Passkeys != nil {
+				ar.Route("/passkey", func(pr chi.Router) {
+					pr.Use(middleware.RateLimit(s.PasskeyRateLimiter), requirePasskeyRequest)
+					pr.Post("/login/begin", s.handlePasskeyLoginBegin)
+					pr.Post("/login/finish", s.handlePasskeyLoginFinish)
+				})
+			}
 		})
 
 		// Setup — rate limited, no auth

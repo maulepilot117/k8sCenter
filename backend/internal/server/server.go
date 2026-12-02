@@ -12,6 +12,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/certmanager"
 	"github.com/kubecenter/kubecenter/internal/changes"
 	"github.com/kubecenter/kubecenter/internal/config"
@@ -46,12 +47,12 @@ import (
 
 // Server holds all dependencies needed by HTTP handlers.
 type Server struct {
-	Router         *chi.Mux
-	Config         *config.Config
-	K8sClient      *k8s.ClientFactory
-	Informers      *k8s.InformerManager
-	Logger         *slog.Logger
-	TokenManager   *auth.TokenManager
+	Router       *chi.Mux
+	Config       *config.Config
+	K8sClient    *k8s.ClientFactory
+	Informers    *k8s.InformerManager
+	Logger       *slog.Logger
+	TokenManager *auth.TokenManager
 	// TokenValidator is the one access-token check (passkey plan KTD21),
 	// including the local session epoch. Never nil after New: a Server
 	// built without one (tests) checks signature and expiry only.
@@ -63,7 +64,15 @@ type Server struct {
 	// StepUpGrants holds open step-up windows, keyed by sign-in session.
 	// Never nil after New: a Server built without one (tests) gets an
 	// in-memory store.
-	StepUpGrants           auth.StepUpStore
+	StepUpGrants auth.StepUpStore
+	// Passkeys verifies WebAuthn ceremonies. Nil while auth.passkeys is not
+	// configured, and then no passkey route is registered.
+	Passkeys *passkey.Service
+	// PasskeyRateLimiter is the per-IP limiter on the public passkey
+	// ceremonies (KTD10): 30 a minute, separate from the 5-a-minute sign-in
+	// bucket, because the browser's conditional UI begins a ceremony on
+	// every visit to the sign-in page. Never nil after New.
+	PasskeyRateLimiter     *middleware.RateLimiter
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger
 	ClusterStore           *store.ClusterStore
@@ -183,14 +192,18 @@ type Deps struct {
 	TokenManager             *auth.TokenManager
 	// TokenValidator is built over the PostgreSQL user store in production.
 	// Nil selects one without an epoch check (tests).
-	TokenValidator           *auth.TokenValidator
-	LocalAuth                *auth.LocalProvider
-	AuthRegistry             *auth.ProviderRegistry
-	OIDCStateStore           *auth.OIDCStateStore
-	Sessions                 *auth.SessionStore
+	TokenValidator *auth.TokenValidator
+	LocalAuth      *auth.LocalProvider
+	AuthRegistry   *auth.ProviderRegistry
+	OIDCStateStore *auth.OIDCStateStore
+	Sessions       *auth.SessionStore
 	// StepUpGrants is the PostgreSQL grant store in production. Nil
 	// selects an in-memory store (tests).
-	StepUpGrants           auth.StepUpStore
+	StepUpGrants auth.StepUpStore
+	// Passkeys is built only when auth.passkeys is configured.
+	Passkeys *passkey.Service
+	// PasskeyRateLimiter nil selects a fresh 30-a-minute limiter (tests).
+	PasskeyRateLimiter     *middleware.RateLimiter
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger
 	ClusterStore           *store.ClusterStore
@@ -269,6 +282,8 @@ func New(deps Deps) *Server {
 		OIDCStateStore:       deps.OIDCStateStore,
 		Sessions:             deps.Sessions,
 		StepUpGrants:         deps.StepUpGrants,
+		Passkeys:             deps.Passkeys,
+		PasskeyRateLimiter:   deps.PasskeyRateLimiter,
 		RBACChecker:          deps.RBACChecker,
 		AuditLogger:          deps.AuditLogger,
 		ClusterStore:         deps.ClusterStore,
@@ -290,6 +305,9 @@ func New(deps Deps) *Server {
 	}
 	if s.TokenValidator == nil {
 		s.TokenValidator = auth.NewTokenValidator(s.TokenManager, nil)
+	}
+	if s.PasskeyRateLimiter == nil {
+		s.PasskeyRateLimiter = middleware.NewRateLimiterWithRate(PasskeyCeremonyRate, time.Minute)
 	}
 
 	// One metrics resolver serves the monitoring handler, the dashboard
