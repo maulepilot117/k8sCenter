@@ -160,6 +160,7 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 	// leaves, at token expiry, on revocation or removal, or at the bound.
 	ticker := wsStartKeepalive(conn, func() { cancel(nil) })
 	defer ticker.Stop()
+	s.watchSessionEpoch(ctx, cancel, logStreamEnds.sessionEnded, user, "ws log session epoch")
 	if remote {
 		remove := s.logStreams.add(clusterID, cancel)
 		defer remove()
