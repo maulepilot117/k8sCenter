@@ -96,6 +96,10 @@ func (s *Server) registerRoutes() {
 					// Redeeming an enrollment link (U19, KTD11).
 					pr.Post("/enroll/begin", s.handleEnrollBegin)
 					pr.Post("/enroll/finish", s.handleEnrollFinish)
+					// The first admin registers a passkey during setup
+					// (U19, R13, KTD19); the setup gate still applies.
+					pr.Post("/setup/begin", s.handleSetupPasskeyBegin)
+					pr.Post("/setup/finish", s.handleSetupPasskeyFinish)
 				})
 			}
 		})
