@@ -113,3 +113,70 @@ export async function addAdminPasskey(
   await authenticator.addCredentials(saved);
   return authenticator;
 }
+
+/**
+ * Signs page in with the passkey button and returns the access token the
+ * sign-in issued, for API calls the spec makes beside the UI. The page's
+ * authenticator must hold a passkey for the account.
+ */
+export async function signInWithPasskey(page: Page): Promise<string> {
+  await page.goto("/login");
+  const finished = page.waitForResponse(
+    (res) =>
+      res.url().endsWith("/api/v1/auth/passkey/login/finish") &&
+      res.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  const res = await finished;
+  if (!res.ok()) {
+    throw new Error(`passkey sign-in failed: ${res.status()}`);
+  }
+  const token = (await res.json())?.data?.accessToken;
+  if (typeof token !== "string" || token === "") {
+    throw new Error("passkey sign-in returned no access token");
+  }
+  await page.waitForURL("/");
+  return token;
+}
+
+/**
+ * Opens a step-up window for the session token belongs to by confirming with
+ * the passkey on page's authenticator, outside the step-up dialog: for specs
+ * whose subject is something else that needs one (creating a user, issuing
+ * a link). The window is per session and lasts 10 minutes.
+ */
+export async function stepUpWithPasskey(
+  page: Page,
+  token: string,
+): Promise<void> {
+  const failure = await page.evaluate(async (accessToken) => {
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+      "X-Requested-With": "XMLHttpRequest",
+    };
+    const begin = await fetch("/api/v1/auth/stepup/passkey/begin", {
+      method: "POST",
+      headers,
+      body: "{}",
+    });
+    if (!begin.ok) return `begin: ${begin.status}`;
+    const { data } = await begin.json();
+    const cred = (await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(
+        data.options.publicKey,
+      ),
+    })) as PublicKeyCredential | null;
+    if (!cred) return "no credential";
+    const finish = await fetch("/api/v1/auth/stepup/passkey/finish", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        ceremonyId: data.ceremonyId,
+        credential: cred.toJSON(),
+      }),
+    });
+    return finish.ok ? "" : `finish: ${finish.status}`;
+  }, token);
+  if (failure) throw new Error(`passkey step-up failed (${failure})`);
+}
