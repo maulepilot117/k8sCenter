@@ -377,6 +377,9 @@ func validateRuleFilters(rule Rule) string {
 		if !src.Valid() {
 			return "unknown source in sourceFilter: " + string(src)
 		}
+		if !src.Dispatchable() {
+			return "source " + string(src) + " is never sent to channels"
+		}
 	}
 	for _, sev := range rule.SeverityFilter {
 		if !sev.Valid() {

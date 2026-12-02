@@ -9,6 +9,7 @@ package notifications
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -51,7 +52,7 @@ func insertSecurityRows(t *testing.T, s *Store) securityRows {
 	})
 	alert := func(target string) string {
 		return mustInsert(t, s, Notification{
-			Source: Source("security"), Severity: SeverityInfo,
+			Source: SourceSecurity, Severity: SeverityInfo,
 			Title: "A passkey was added to your account", TargetUserID: target,
 		})
 	}
@@ -65,7 +66,7 @@ func securityFeed(t *testing.T, s *Store, r securityRows, reader string, scope F
 	got, _, err := s.ListNotifications(t.Context(), ListOpts{
 		UserID: reader, Namespaces: scope.Namespaces, AllNamespaces: scope.AllNamespaces,
 		Rubrik: scope.Rubrik, SecurityUser: scope.SecurityUser,
-		Source: Source("security"), Since: r.since, Limit: 200,
+		Source: SourceSecurity, Since: r.since, Limit: 200,
 	})
 	if err != nil {
 		t.Fatalf("ListNotifications: %v", err)
@@ -202,7 +203,7 @@ func TestNotificationsSince_SkipsSecurityRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, n := range got {
-			if n.ID == r.aliceRow || n.ID == r.bobRow || n.Source == Source("security") {
+			if n.ID == r.aliceRow || n.ID == r.bobRow || n.Source == SourceSecurity {
 				t.Errorf("source filter %v: the digest query returned security row %s", filter, n.ID)
 			}
 		}
@@ -316,5 +317,152 @@ func TestSecurityUser(t *testing.T) {
 		if got := securityUser(&auth.User{ID: "u1", Provider: tc.provider}); got != tc.want {
 			t.Errorf("%s: securityUser = %q; want %q", tc.provider, got, tc.want)
 		}
+	}
+}
+
+// localUser writes a local user for this test and returns its id. Deleting
+// it on cleanup deletes its alerts.
+func localUser(t *testing.T, s *Store) string {
+	t.Helper()
+	id := "sec-user-" + strings.TrimPrefix(uniqueName(t), "test-dedup-")
+	if _, err := s.pool.Exec(t.Context(), `INSERT INTO local_users (id, username, password_phc, k8s_username)
+		VALUES ($1, $1, NULL, $1)`, id); err != nil {
+		t.Fatalf("writing user: %v", err)
+	}
+	t.Cleanup(func() { _, _ = s.pool.Exec(context.Background(), `DELETE FROM local_users WHERE id = $1`, id) })
+	return id
+}
+
+// securityAlerts returns the user's security alerts, newest first.
+func securityAlerts(t *testing.T, s *Store, userID string) []Notification {
+	t.Helper()
+	got, _, err := s.ListNotifications(t.Context(), ListOpts{
+		UserID: "reader-" + userID, SecurityUser: userID, Source: SourceSecurity, Limit: 200,
+	})
+	if err != nil {
+		t.Fatalf("ListNotifications: %v", err)
+	}
+	return got
+}
+
+// Covers R20 and U11's emission scenarios: each event reaches its user's
+// feed with its fixed text (and the passkey's name when given), is pushed
+// live as its id alone and queued for no channel, and two identical events
+// within the dedup window are two alerts.
+func TestEmitSecurityAlert(t *testing.T) {
+	st := testNotifStore(t)
+	for event, text := range securityAlertText {
+		t.Run(string(event), func(t *testing.T) {
+			svc, rec := newTestService(st)
+			user := localUser(t, st)
+			for range 2 {
+				if err := svc.EmitSecurityAlert(t.Context(), user, event, "Work laptop"); err != nil {
+					t.Fatalf("EmitSecurityAlert: %v", err)
+				}
+			}
+			got := securityAlerts(t, st, user)
+			if len(got) != 2 {
+				t.Fatalf("alerts = %d; want 2 (identical events are never deduplicated)", len(got))
+			}
+			for _, n := range got {
+				if n.Title != text.title || n.Severity != text.severity || n.Message != "Passkey: Work laptop. "+text.message {
+					t.Errorf("alert = %q/%s/%q; want %q/%s with the passkey named", n.Title, n.Severity, n.Message, text.title, text.severity)
+				}
+			}
+			calls := rec.take()
+			if len(calls) != 2 {
+				t.Fatalf("broadcasts = %d; want 2", len(calls))
+			}
+			for _, c := range calls {
+				if c.payload != fmt.Sprintf(`{"id":%q}`, c.name) {
+					t.Errorf("live push %s carries more than the id", c.payload)
+				}
+			}
+			if len(svc.queue) != 0 {
+				t.Errorf("a security alert was queued for channel dispatch")
+			}
+		})
+	}
+
+	// Without a passkey name the message is the event's own.
+	svc, _ := newTestService(st)
+	user := localUser(t, st)
+	if err := svc.EmitSecurityAlert(t.Context(), user, SecurityPasswordRemoved, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := securityAlerts(t, st, user); len(got) != 1 || got[0].Message != securityAlertText[SecurityPasswordRemoved].message {
+		t.Errorf("alert without a passkey = %+v", got)
+	}
+}
+
+// An unknown event, a missing user and a security notification without a
+// target are refused and write nothing.
+func TestEmitSecurityAlert_Refusals(t *testing.T) {
+	st := testNotifStore(t)
+	svc, rec := newTestService(st)
+	user := localUser(t, st)
+	// Each is refused by the service itself, before the database's CHECKs
+	// would refuse it with a less useful error.
+	if err := svc.EmitSecurityAlert(t.Context(), user, SecurityEvent("passkey_renamed"), ""); err == nil || !strings.Contains(err.Error(), "unknown security event") {
+		t.Errorf("unknown event: %v; want it refused as unknown", err)
+	}
+	if err := svc.EmitSecurityAlert(t.Context(), "", SecurityPasskeyAdded, ""); err == nil || !strings.Contains(err.Error(), "no target user") {
+		t.Errorf("no user: %v; want it refused for its missing target", err)
+	}
+	res, err := svc.EmitSync(t.Context(), Notification{Source: SourceSecurity, Severity: SeverityInfo, Title: "t"})
+	if res != EmitFailed || err == nil || !strings.Contains(err.Error(), "no target user") {
+		t.Errorf("EmitSync of an untargeted security row = %v, %v; want EmitFailed for its missing target", res, err)
+	}
+	if got := securityAlerts(t, st, user); len(got) != 0 {
+		t.Errorf("refused alerts were written: %+v", got)
+	}
+	if calls := rec.take(); len(calls) != 0 {
+		t.Errorf("refused alerts were broadcast: %+v", calls)
+	}
+}
+
+// A failed write is returned to the caller, which logs it (KTD20).
+func TestEmitSecurityAlert_ReturnsWriteFailure(t *testing.T) {
+	svc, _ := newTestService(unreachableStore(t))
+	if err := svc.EmitSecurityAlert(t.Context(), "u1", SecurityPasskeyAdded, ""); err == nil {
+		t.Error("a failed write was reported as success")
+	}
+}
+
+// dispatch refuses a security alert outright, before any channel code runs.
+func TestDispatch_RefusesSecurityAlerts(t *testing.T) {
+	called := false
+	svc := &NotificationService{dispatchHook: func(context.Context, Channel, Notification) error {
+		called = true
+		return nil
+	}}
+	n := Notification{Source: SourceSecurity, Severity: SeverityWarning, Title: "A passkey was added to your account", TargetUserID: "u1"}
+	for _, ch := range []ChannelType{ChannelSlack, ChannelWebhook, ChannelMobilePush} {
+		if err := svc.dispatch(t.Context(), Channel{Type: ch}, n); err == nil {
+			t.Errorf("dispatch to %s accepted a security alert", ch)
+		}
+	}
+	if called {
+		t.Error("a security alert reached channel code")
+	}
+}
+
+// A rule cannot name the security source: it would never fire.
+func TestValidateRuleFilters_RefusesSecurity(t *testing.T) {
+	if msg := validateRuleFilters(Rule{SourceFilter: []Source{SourceVelero, SourceSecurity}}); !strings.Contains(msg, "security") {
+		t.Errorf("rule naming security: %q; want it refused", msg)
+	}
+	if msg := validateRuleFilters(Rule{SourceFilter: []Source{SourceVelero, SourceRubrik}}); msg != "" {
+		t.Errorf("rule naming dispatchable sources: %q; want it accepted", msg)
+	}
+	if SourceSecurity.Dispatchable() || !SourceSecurity.Valid() || !SourceRubrik.Dispatchable() || Source("nope").Dispatchable() {
+		t.Error("Dispatchable must be every valid source but security")
+	}
+}
+
+// The store's SQL literal is the source constant.
+func TestSecuritySourceLiteral(t *testing.T) {
+	if securitySource != "'"+string(SourceSecurity)+"'" {
+		t.Fatalf("securitySource = %s; want the quoted SourceSecurity", securitySource)
 	}
 }

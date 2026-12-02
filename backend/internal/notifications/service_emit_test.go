@@ -56,6 +56,7 @@ var allSources = []Source{
 	SourceCertManager,
 	SourceExternalSecrets,
 	SourceRubrik,
+	SourceSecurity,
 }
 
 func TestAllSources_MatchesTypesGo(t *testing.T) {
@@ -124,8 +125,8 @@ func TestBroadcastPayload_StrippedShapeForEverySource(t *testing.T) {
 			ClusterID:    "prod-east",
 		}
 		want := fmt.Sprintf(`{"id":%q,"severity":"critical","source":%q,"title":%q}`, n.ID, src, n.Title)
-		if src == SourceRubrik {
-			// KTD11: TestBroadcastPayload_RubrikCarriesOnlyTheID.
+		if idOnlyBroadcast(src) {
+			// KTD11 (TestBroadcastPayload_RubrikCarriesOnlyTheID) and KTD12.
 			want = fmt.Sprintf(`{"id":%q}`, n.ID)
 		}
 		if got := string(broadcastPayload(n)); got != want {
@@ -199,9 +200,15 @@ func newTestService(st *Store) (*NotificationService, *recordingBroadcaster) {
 	return svc, rec
 }
 
+// idOnlyBroadcast reports a source whose live push is the row id alone:
+// Rubrik (KTD11) and security alerts (KTD12).
+func idOnlyBroadcast(src Source) bool {
+	return src == SourceRubrik || src == SourceSecurity
+}
+
 // assertBroadcast checks that exactly one feed event was broadcast for the
 // persisted row id, with the stripped {id, severity, source, title} payload,
-// or the id alone for a Rubrik row (KTD11).
+// or the id alone for a Rubrik or security row (KTD11, KTD12).
 func assertBroadcast(t *testing.T, rec *recordingBroadcaster, id string, n Notification) {
 	t.Helper()
 	calls := rec.take()
@@ -215,7 +222,7 @@ func assertBroadcast(t *testing.T, rec *recordingBroadcaster, id string, n Notif
 		name:      id,
 		payload:   fmt.Sprintf(`{"id":%q,"severity":%q,"source":%q,"title":%q}`, id, n.Severity, n.Source, n.Title),
 	}
-	if n.Source == SourceRubrik {
+	if idOnlyBroadcast(n.Source) {
 		want.payload = fmt.Sprintf(`{"id":%q}`, id)
 	}
 	if calls[0] != want {
@@ -310,18 +317,32 @@ func emitNotification(t *testing.T, src Source) Notification {
 	}
 }
 
-// rowsFor returns the persisted rows for n's unique resource name.
+// rowsFor returns the persisted rows of n's source for n's unique resource
+// name, read from the table itself: the digest query (NotificationsSince)
+// hides security rows.
 func rowsFor(t *testing.T, st *Store, n Notification) []Notification {
 	t.Helper()
-	all, err := st.NotificationsSince(t.Context(), time.Now().Add(-time.Hour), nil, []string{string(n.Source)}, nil)
+	rows, err := st.pool.Query(t.Context(), `
+		SELECT id, source, severity, title, message, resource_kind, resource_ns, resource_name,
+		       resource_uid, cluster_id, COALESCE(target_user_id, ''), created_at
+		FROM nc_notifications
+		WHERE source = $1 AND resource_name = $2 AND created_at > now() - INTERVAL '1 hour'`,
+		string(n.Source), n.ResourceName)
 	if err != nil {
-		t.Fatalf("NotificationsSince: %v", err)
+		t.Fatalf("reading rows: %v", err)
 	}
+	defer rows.Close()
 	var out []Notification
-	for _, row := range all {
-		if row.ResourceName == n.ResourceName {
-			out = append(out, row)
+	for rows.Next() {
+		var row Notification
+		if err := rows.Scan(&row.ID, &row.Source, &row.Severity, &row.Title, &row.Message, &row.ResourceKind,
+			&row.ResourceNS, &row.ResourceName, &row.ResourceUID, &row.ClusterID, &row.TargetUserID, &row.CreatedAt); err != nil {
+			t.Fatalf("scanning row: %v", err)
 		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return out
 }
@@ -334,12 +355,12 @@ func assertRowMatches(t *testing.T, row, in Notification) {
 	got := Notification{
 		Source: row.Source, Severity: row.Severity, Title: row.Title, Message: row.Message,
 		ResourceKind: row.ResourceKind, ResourceNS: row.ResourceNS, ResourceName: row.ResourceName,
-		ResourceUID: row.ResourceUID, ClusterID: row.ClusterID,
+		ResourceUID: row.ResourceUID, ClusterID: row.ClusterID, TargetUserID: row.TargetUserID,
 	}
 	want := Notification{
 		Source: in.Source, Severity: in.Severity, Title: in.Title, Message: in.Message,
 		ResourceKind: in.ResourceKind, ResourceNS: in.ResourceNS, ResourceName: in.ResourceName,
-		ResourceUID: in.ResourceUID, ClusterID: in.ClusterID,
+		ResourceUID: in.ResourceUID, ClusterID: in.ClusterID, TargetUserID: in.TargetUserID,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("persisted row differs from input:\n got %+v\nwant %+v", got, want)
@@ -538,18 +559,24 @@ func TestEmitSync_QueueFullStillReportsPersisted(t *testing.T) {
 //     object, with keys in json.Marshal's sorted order — observed through
 //     the broadcaster seam, not recomputed;
 //   - the item enqueued for channel dispatch is the pre-persist copy of the
-//     input (no ID, SuppressResourceFields retained) — except audit, which
-//     is never enqueued;
+//     input (no ID, SuppressResourceFields retained) — except audit and
+//     security, which are never enqueued;
 //   - a repeat inside the dedup window persists nothing, broadcasts nothing
-//     and enqueues nothing — except audit, which is persisted and broadcast
-//     again every time.
+//     and enqueues nothing — except audit and security, which are persisted
+//     and broadcast again every time.
+//
+// A security row (KTD12) also names its target user, and its payload is
+// the id alone.
 func TestEmit_DelegatesToEmitSyncWithIdenticalObservableBehaviour(t *testing.T) {
 	st := testNotifStore(t)
 	for _, src := range allSources {
 		t.Run(string(src), func(t *testing.T) {
 			svc, rec := newTestService(st)
 			n := emitNotification(t, src)
-			isAudit := src == SourceAudit
+			if src == SourceSecurity {
+				n.TargetUserID = localUser(t, st)
+			}
+			neverDeduped := src == SourceAudit || src == SourceSecurity
 
 			svc.Emit(t.Context(), n)
 
@@ -561,9 +588,9 @@ func TestEmit_DelegatesToEmitSyncWithIdenticalObservableBehaviour(t *testing.T) 
 			seen := map[string]bool{rows[0].ID: true}
 			assertBroadcast(t, rec, rows[0].ID, n)
 
-			if isAudit {
+			if neverDeduped {
 				if len(svc.queue) != 0 {
-					t.Errorf("audit must not be enqueued, queue len = %d", len(svc.queue))
+					t.Errorf("%s must not be enqueued, queue len = %d", src, len(svc.queue))
 				}
 			} else if q := takeQueued(t, svc); !reflect.DeepEqual(q, n) {
 				t.Errorf("queued item differs from input:\n got %+v\nwant %+v", q, n)
@@ -572,9 +599,9 @@ func TestEmit_DelegatesToEmitSyncWithIdenticalObservableBehaviour(t *testing.T) 
 			svc.Emit(t.Context(), n)
 
 			rows = rowsFor(t, st, n)
-			if isAudit {
+			if neverDeduped {
 				if len(rows) != 2 {
-					t.Fatalf("after repeat Emit persisted rows = %d, want 2 (audit is never deduped)", len(rows))
+					t.Fatalf("after repeat Emit persisted rows = %d, want 2 (%s is never deduped)", len(rows), src)
 				}
 				assertBroadcast(t, rec, unseenRow(t, rows, seen).ID, n)
 			} else {
@@ -630,6 +657,9 @@ func TestBroadcastPayload_RubrikCarriesOnlyTheID(t *testing.T) {
 // other source's flag as the emitter set it.
 func TestDispatch_ForcesSuppressionForSuppressedSources(t *testing.T) {
 	for _, src := range allSources {
+		if src == SourceSecurity {
+			continue // never dispatched: TestDispatch_RefusesSecurityAlerts
+		}
 		for _, set := range []bool{false, true} {
 			var got Notification
 			svc := &NotificationService{dispatchHook: func(_ context.Context, _ Channel, n Notification) error {
