@@ -5,6 +5,7 @@ import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { api } from "@/lib/api.ts";
 import type { ProviderInfo } from "@/lib/k8s-types.ts";
+import { PasskeyPolicyCard } from "@/src/components/PasskeyPolicyCard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 
 type TabType = "providers" | "oidc" | "ldap";
@@ -17,6 +18,7 @@ export default function AuthSettings() {
   const [activeTab, setActiveTab] = useState<TabType>("providers");
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [passkeysAvailable, setPasskeysAvailable] = useState(false);
   const [testResult, setTestResult] = useState("");
   const [testLoading, setTestLoading] = useState(false);
 
@@ -36,6 +38,8 @@ export default function AuthSettings() {
         method: "GET",
       });
       setProviders(res.data);
+      const meta = res.metadata as { passkeysAvailable?: boolean } | undefined;
+      setPasskeysAvailable(meta?.passkeysAvailable === true);
     } catch {
       // fail silently
     } finally {
@@ -143,85 +147,88 @@ export default function AuthSettings() {
 
       {/* Providers tab */}
       {activeTab === "providers" && (
-        <WidgetShell title="Configured Providers">
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: "0",
-            }}
-          >
-            {providers.map((p, i) => (
-              <div
-                key={p.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  padding: "12px 0",
-                  borderBottom:
-                    i < providers.length - 1
-                      ? "1px solid var(--border-subtle)"
-                      : "none",
-                }}
-              >
-                <div>
-                  <p
-                    style={{
-                      margin: 0,
-                      fontSize: "13px",
-                      fontWeight: 500,
-                      color: "var(--text-primary)",
-                    }}
-                  >
-                    {p.displayName}
-                  </p>
-                  <p
-                    style={{
-                      margin: "2px 0 0",
-                      fontSize: "12px",
-                      color: "var(--text-muted)",
-                    }}
-                  >
-                    {p.type} · {p.id}
-                  </p>
-                </div>
-                <span
+        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          <WidgetShell title="Configured Providers">
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "0",
+              }}
+            >
+              {providers.map((p, i) => (
+                <div
+                  key={p.id}
                   style={{
-                    borderRadius: "6px",
-                    padding: "2px 8px",
-                    fontSize: "11px",
-                    fontWeight: 500,
-                    background:
-                      p.type === "local"
-                        ? "var(--success-dim)"
-                        : "var(--accent-dim)",
-                    color:
-                      p.type === "local"
-                        ? "var(--success)"
-                        : p.type === "oidc"
-                          ? "var(--accent)"
-                          : "var(--accent-2)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "12px 0",
+                    borderBottom:
+                      i < providers.length - 1
+                        ? "1px solid var(--border-subtle)"
+                        : "none",
                   }}
                 >
-                  {p.type.toUpperCase()}
-                </span>
-              </div>
-            ))}
-            {providers.length === 0 && (
-              <p
-                style={{
-                  margin: 0,
-                  padding: "16px 0",
-                  fontSize: "13px",
-                  color: "var(--text-muted)",
-                }}
-              >
-                No providers configured.
-              </p>
-            )}
-          </div>
-        </WidgetShell>
+                  <div>
+                    <p
+                      style={{
+                        margin: 0,
+                        fontSize: "13px",
+                        fontWeight: 500,
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {p.displayName}
+                    </p>
+                    <p
+                      style={{
+                        margin: "2px 0 0",
+                        fontSize: "12px",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {p.type} · {p.id}
+                    </p>
+                  </div>
+                  <span
+                    style={{
+                      borderRadius: "6px",
+                      padding: "2px 8px",
+                      fontSize: "11px",
+                      fontWeight: 500,
+                      background:
+                        p.type === "local"
+                          ? "var(--success-dim)"
+                          : "var(--accent-dim)",
+                      color:
+                        p.type === "local"
+                          ? "var(--success)"
+                          : p.type === "oidc"
+                            ? "var(--accent)"
+                            : "var(--accent-2)",
+                    }}
+                  >
+                    {p.type.toUpperCase()}
+                  </span>
+                </div>
+              ))}
+              {providers.length === 0 && (
+                <p
+                  style={{
+                    margin: 0,
+                    padding: "16px 0",
+                    fontSize: "13px",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  No providers configured.
+                </p>
+              )}
+            </div>
+          </WidgetShell>
+          <PasskeyPolicyCard available={passkeysAvailable} />
+        </div>
       )}
 
       {/* OIDC tab */}
