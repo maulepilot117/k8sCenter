@@ -210,19 +210,42 @@ export default function AccountPasskeys({
       </p>
     );
   }
+  // The enrollment page confines an enroll-only session, so whatever it shows
+  // keeps the way out.
+  const signOutRow = required && (
+    <div className="flex justify-end">
+      <Button variant="ghost" onClick={() => void signOut()}>
+        Sign out
+      </Button>
+    </div>
+  );
+
   if (checkError || loadError) {
-    return <Alert variant="error">{checkError || loadError}</Alert>;
+    return (
+      <div className="space-y-5">
+        <Alert variant="error">{checkError || loadError}</Alert>
+        {signOutRow}
+      </div>
+    );
   }
   if (available === false) {
     // Passkeys are not configured on this install (R2): no controls.
     return (
-      <p className="text-sm text-text-secondary">
-        Passkeys are not set up on this installation.
-      </p>
+      <div className="space-y-5">
+        <p className="text-sm text-text-secondary">
+          Passkeys are not set up on this installation.
+        </p>
+        {signOutRow}
+      </div>
     );
   }
   if (available === null || passkeys === null) {
-    return <p className="text-sm text-text-secondary">Loading passkeys…</p>;
+    return (
+      <div className="space-y-5">
+        <p className="text-sm text-text-secondary">Loading passkeys…</p>
+        {signOutRow}
+      </div>
+    );
   }
 
   const list = passkeys ?? [];
@@ -362,13 +385,7 @@ export default function AccountPasskeys({
         </Alert>
       )}
 
-      {required && (
-        <div className="flex justify-end">
-          <Button variant="ghost" onClick={() => void signOut()}>
-            Sign out
-          </Button>
-        </div>
-      )}
+      {signOutRow}
 
       {dialog.kind === "confirmFirst" && (
         <ConfirmDialog

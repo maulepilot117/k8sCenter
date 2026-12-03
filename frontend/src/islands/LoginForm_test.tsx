@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { apiGet, PASSKEY_REQUIRED_PATH, setAccessToken } from "@/lib/api.ts";
-import {
-  fetchCurrentUser,
-  logout,
-  sessionIsEnrollOnly,
-  useAuth,
-} from "@/lib/auth.ts";
+import { fetchCurrentUser, logout, sessionIsEnrollOnly } from "@/lib/auth.ts";
 import {
   act,
   body,
@@ -431,7 +426,7 @@ test("loading an enroll-only user away from enrollment goes to enrollment", asyn
     await fetchCurrentUser();
   });
   expect(location.pathname).toBe(PASSKEY_REQUIRED_PATH);
-  expect(useAuth().enrollOnly.value).toBe(true);
+  expect(sessionIsEnrollOnly()).toBe(true);
 
   globalThis.fetch = (async () =>
     data({})) as unknown as typeof globalThis.fetch;

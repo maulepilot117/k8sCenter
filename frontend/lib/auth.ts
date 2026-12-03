@@ -48,9 +48,6 @@ const rbacSignal = signal<RBACSummary | null>(null);
 const scopeSignal = signal<string | null>(null);
 const ENROLL_SCOPE = "enroll";
 
-/** Whether the session may only register a passkey. */
-const enrollOnly = computed(() => scopeSignal.value === ENROLL_SCOPE);
-
 /** Whether the user is authenticated. */
 const isAuthenticated = computed(() => userSignal.value !== null);
 
@@ -259,7 +256,6 @@ export function useAuth() {
   return {
     user: userSignal,
     rbac: rbacSignal,
-    enrollOnly,
     isAuthenticated,
     loading: loadingSignal,
     loadAttempted: loadAttemptedSignal,
