@@ -1264,6 +1264,7 @@ func main() {
 		Sessions:               sessions,
 		StepUpGrants:           stepUpGrants,
 		Passkeys:               passkeyService,
+		PasskeyAccounts:        passkeyStore,
 		ProviderNames:          providerNames,
 		PasskeyRateLimiter:     passkeyRateLimiter,
 		RBACChecker:            rbacChecker,

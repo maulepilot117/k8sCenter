@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/audit"
@@ -186,6 +188,23 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, api.Response{Data: data})
 }
 
+// PasskeyAccountSource reads every account's passkeys at once (passkey
+// plan U16, R3); *store.PasskeyStore implements it.
+type PasskeyAccountSource interface {
+	PasskeyUsage(ctx context.Context) (map[string]auth.PasskeyUsage, error)
+	PasskeyInventory(ctx context.Context) (auth.PasskeyInventory, error)
+}
+
+// listedUser is a local account as the user list shows it: the stored
+// record, its sign-in method (KTD4) and its passkey usage. The three
+// passkey fields are absent when that usage could not be read.
+type listedUser struct {
+	auth.UserRecord
+	SignInMethod      auth.SignInMethod `json:"signInMethod,omitempty"`
+	PasskeyCount      *int              `json:"passkeyCount,omitempty"`
+	PasskeyLastUsedAt *time.Time        `json:"passkeyLastUsedAt,omitempty"`
+}
+
 // handleListUsers returns all local users. Admin only.
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.LocalAuth.Store().List(r.Context())
@@ -197,10 +216,88 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	usage := s.passkeyUsage(r.Context())
+	listed := make([]listedUser, len(users))
+	for i, u := range users {
+		listed[i] = listedUser{UserRecord: u}
+		if usage == nil {
+			continue
+		}
+		pk := usage[u.ID]
+		listed[i].SignInMethod = auth.DeriveSignInMethod(u.PasswordPHC != nil, pk.Count)
+		listed[i].PasskeyCount = &pk.Count
+		listed[i].PasskeyLastUsedAt = pk.LastUsedAt
+	}
 	writeJSON(w, http.StatusOK, api.Response{
-		Data:     users,
-		Metadata: &api.Metadata{Total: len(users)},
+		Data:     listed,
+		Metadata: &api.Metadata{Total: len(listed)},
 	})
+}
+
+// passkeyUsage reads every account's passkey usage for the user list. It
+// returns nil when there is no source or the read failed, and the list
+// then goes out without sign-in methods rather than not at all.
+func (s *Server) passkeyUsage(ctx context.Context) map[string]auth.PasskeyUsage {
+	if s.PasskeyAccounts == nil {
+		return nil
+	}
+	usage, err := s.PasskeyAccounts.PasskeyUsage(ctx)
+	if err != nil {
+		s.Logger.Warn("reading passkey usage for the user list", "error", err)
+		return nil
+	}
+	if usage == nil {
+		usage = map[string]auth.PasskeyUsage{}
+	}
+	return usage
+}
+
+// passkeyHealthResponse is GET /users/passkey-health: what strands a
+// passkey user under the current configuration (passkey plan R3), for the
+// user list's banner.
+type passkeyHealthResponse struct {
+	OK                 bool     `json:"ok"`
+	Warnings           []string `json:"warnings"`
+	ForeignRPIDs       []string `json:"foreignRpIds"`
+	ForeignCredentials int      `json:"foreignCredentials"`
+	StrandedAccounts   int      `json:"strandedAccounts"`
+}
+
+// handlePasskeyHealth checks the stored passkeys against the passkey
+// configuration, as startup does. Admin only; registered whether or not
+// passkeys are available, since unavailability is what strands accounts.
+func (s *Server) handlePasskeyHealth(w http.ResponseWriter, r *http.Request) {
+	unavailable := func() {
+		writeJSON(w, http.StatusServiceUnavailable, api.Response{
+			Error: &api.APIError{Code: 503, Message: "checking stored passkeys is unavailable"},
+		})
+	}
+	if s.PasskeyAccounts == nil {
+		unavailable()
+		return
+	}
+	inv, err := s.PasskeyAccounts.PasskeyInventory(r.Context())
+	if err != nil {
+		s.Logger.Error("checking stored passkeys against the configuration", "error", err)
+		unavailable()
+		return
+	}
+	pk := s.Config.Auth.Passkeys
+	h := auth.CheckPasskeyHealth(inv, pk.RPID, pk.Available())
+	resp := passkeyHealthResponse{
+		OK:                 h.OK(),
+		Warnings:           h.Warnings(pk.RPID),
+		ForeignRPIDs:       h.ForeignRPIDs,
+		ForeignCredentials: h.ForeignCredentials,
+		StrandedAccounts:   h.StrandedAccounts,
+	}
+	if resp.Warnings == nil {
+		resp.Warnings = []string{}
+	}
+	if resp.ForeignRPIDs == nil {
+		resp.ForeignRPIDs = []string{}
+	}
+	writeJSON(w, http.StatusOK, api.Response{Data: resp})
 }
 
 // handleDeleteUser deletes a local user by ID. Admin only.

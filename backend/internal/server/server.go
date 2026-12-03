@@ -72,6 +72,11 @@ type Server struct {
 	// for every token minted. Nil when there is no database, and then the
 	// policy is off.
 	PasskeyPolicy PasskeyPolicySource
+	// PasskeyAccounts reads every account's passkeys for the user list's
+	// sign-in method and the passkey health banner (passkey plan U16, R3).
+	// Set even while passkeys are unavailable, so passwordless accounts
+	// they strand still show. Nil when there is no database.
+	PasskeyAccounts PasskeyAccountSource
 	// ProviderNames names each passkey's provider from its AAGUID: C-MDS
 	// when fetched, else the built-in snapshot (KTD15). Never nil after New.
 	ProviderNames *passkey.ProviderNames
@@ -239,6 +244,8 @@ type Deps struct {
 	Passkeys *passkey.Service
 	// PasskeyPolicy nil selects SettingsService (tests inject a fake).
 	PasskeyPolicy PasskeyPolicySource
+	// PasskeyAccounts is the PostgreSQL passkey store in production.
+	PasskeyAccounts PasskeyAccountSource
 	// ProviderNames is the resolver the C-MDS refresher updates. Nil
 	// selects the built-in snapshot alone (tests).
 	ProviderNames *passkey.ProviderNames
@@ -324,6 +331,7 @@ func New(deps Deps) *Server {
 		StepUpGrants:         deps.StepUpGrants,
 		Passkeys:             deps.Passkeys,
 		PasskeyPolicy:        deps.PasskeyPolicy,
+		PasskeyAccounts:      deps.PasskeyAccounts,
 		ProviderNames:        deps.ProviderNames,
 		PasskeyRateLimiter:   deps.PasskeyRateLimiter,
 		RBACChecker:          deps.RBACChecker,
