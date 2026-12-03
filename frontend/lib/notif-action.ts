@@ -79,6 +79,10 @@ export function notifActionUrl(
       const query = params.toString();
       return query ? `/backup/backups?${query}` : "/backup/backups";
     }
+    case "security":
+      // The reader's own sign-in methods, where they can check or remove a
+      // passkey they do not recognise.
+      return "/account";
     default: {
       const _exhaustive: never = n.source;
       return null;

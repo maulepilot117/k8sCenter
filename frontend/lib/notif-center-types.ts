@@ -19,7 +19,14 @@ export type NotifSource =
    * and holders of its namespace's Rubrik read grant (KTD11), and its live
    * frame carries the id alone, so clients refetch rather than read it.
    */
-  | "rubrik";
+  | "rubrik"
+  /**
+   * An account security alert (passkey plan R20, KTD12): a passkey added or
+   * removed, an enrollment link used, the password turned off. The feed
+   * returns one only to the user it is about; it is never sent to a channel,
+   * so notification rules cannot name it.
+   */
+  | "security";
 
 /** Notification channel types matching backend notifications.ChannelType */
 export type NotifChannelType = "slack" | "email" | "webhook";
@@ -114,11 +121,14 @@ export const NOTIF_SOURCES: NotifSource[] = [
   "certmanager",
   "external_secrets",
   "rubrik",
+  "security",
 ];
 
-/** Source category labels for grouped UI rendering. The source list
- * is no longer flat-flat-readable; categories let operators scan by domain.
- * Order within each category is roughly install-base frequency. */
+/** Source category labels for grouped UI rendering in notification rules.
+ * The source list is no longer flat-flat-readable; categories let operators
+ * scan by domain. Order within each category is roughly install-base
+ * frequency. "security" is left out: it is never sent to a channel, and the
+ * server refuses it in a rule. */
 export const NOTIF_SOURCE_CATEGORIES: ReadonlyArray<{
   label: string;
   sources: NotifSource[];
@@ -169,4 +179,7 @@ export const SOURCE_LABELS: Record<NotifSource, string> = {
   certmanager: "Certificate",
   external_secrets: "External Secrets",
   rubrik: "Rubrik",
+  // "Security" already names vulnerability scans; these are about the
+  // reader's own account.
+  security: "Account",
 };

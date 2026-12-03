@@ -479,6 +479,22 @@ test("a Rubrik row shows the Rubrik badge and links to the Rubrik page", async (
   ).toBe("/backup/backups?namespace=a%26b");
 });
 
+test("an account security alert is labelled Account and links to the account page", async () => {
+  const { notifActionUrl } = await import("@/lib/notif-action.ts");
+  const { NOTIF_SOURCES, NOTIF_SOURCE_CATEGORIES, SOURCE_LABELS } =
+    await import("@/lib/notif-center-types.ts");
+  const alert = asNote(note(7, { source: "security" }));
+  for (const isAdmin of [false, true]) {
+    expect(notifActionUrl(alert, { isAdmin })).toBe("/account");
+  }
+  expect(SOURCE_LABELS.security).toBe("Account");
+  // The feed can filter on it; a rule cannot name it (never dispatched).
+  expect(NOTIF_SOURCES).toContain("security");
+  expect(NOTIF_SOURCE_CATEGORIES.flatMap((c) => c.sources)).not.toContain(
+    "security",
+  );
+});
+
 test("Rubrik rows with the same fixed title say which namespace, cluster and gap they are about", async () => {
   stubRubrikFeed();
   const root = await mount();
