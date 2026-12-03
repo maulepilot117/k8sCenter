@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
-import { apiPost } from "@/lib/api.ts";
+import { api, apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
+import type { EnrollmentLinkIssued } from "@/lib/user-types.ts";
+import { EnrollmentLink } from "@/src/components/EnrollmentLink.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
@@ -15,8 +17,15 @@ interface UserFormState {
   showAdvanced: boolean;
 }
 
-const STEPS: WizardStep[] = [
+const PASSWORD_STEPS: WizardStep[] = [
   { label: "Account", sub: "Username & password" },
+  { label: "Review", sub: "Confirm & create" },
+];
+
+// While passkeys are available a new account has no password: its owner
+// registers a passkey through the enrollment link (passkey plan R10).
+const PASSKEY_STEPS: WizardStep[] = [
+  { label: "Account", sub: "Username & role" },
   { label: "Review", sub: "Confirm & create" },
 ];
 
@@ -39,6 +48,10 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [created, setCreated] = useState(false);
+  const [link, setLink] = useState<EnrollmentLinkIssued | null>(null);
+  // Password sign-in until /auth/providers says passkeys are available; a
+  // failed check keeps asking for a password, as before passkeys (AE4).
+  const [passkeys, setPasskeys] = useState(false);
   const [dirty, setDirty] = useState(false);
   const usernameRef = useRef<HTMLInputElement>(null);
   const formRef = useLatest(form);
@@ -47,6 +60,20 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
 
   useEffect(() => {
     usernameRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api<unknown>("/v1/auth/providers")
+      .then((res) => {
+        const meta = res.metadata as { passkeysAvailable?: boolean };
+        if (!active || meta?.passkeysAvailable !== true) return;
+        setPasskeys(true);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   useDirtyGuard(dirty);
@@ -68,10 +95,10 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
       if (f.username.length > 253) {
         errs.username = "Must be 253 characters or less";
       }
-      if (f.password.length < 8 || f.password.length > 128) {
+      if (!passkeys && (f.password.length < 8 || f.password.length > 128)) {
         errs.password = "Must be 8-128 characters";
       }
-      if (f.password !== f.confirmPassword) {
+      if (!passkeys && f.password !== f.confirmPassword) {
         errs.confirmPassword = "Passwords do not match";
       }
       // Validate k8s identity (always, not just when advanced is open)
@@ -123,9 +150,11 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
 
     const payload: Record<string, unknown> = {
       username: f.username,
-      password: f.password,
       roles: f.roles,
     };
+    if (!passkeys) {
+      payload.password = f.password;
+    }
     if (f.showAdvanced && f.k8sUsername) {
       payload.k8sUsername = f.k8sUsername;
     }
@@ -134,7 +163,11 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
     }
 
     try {
-      await apiPost("/v1/users", payload);
+      const res = await apiPost<{ enrollmentLink?: EnrollmentLinkIssued }>(
+        "/v1/users",
+        payload,
+      );
+      setLink(res.data?.enrollmentLink ?? null);
       setDirty(false);
       setCreated(true);
     } catch (err) {
@@ -156,7 +189,7 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
   return (
     <WizardShell
       title="Create User"
-      steps={STEPS}
+      steps={passkeys ? PASSKEY_STEPS : PASSWORD_STEPS}
       current={currentStep}
       onStep={(i) => {
         if (i < currentStep) setCurrentStep(i);
@@ -190,9 +223,17 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
               </h2>
             </div>
             <p className="mt-2 text-sm text-success">
-              User "{f.username}" has been created successfully. To grant
-              permissions, create a Role Binding.
+              User "{f.username}" has been created successfully.
+              {link
+                ? ` They sign in with a passkey: send them this link to register one.`
+                : ""}{" "}
+              To grant permissions, create a Role Binding.
             </p>
+            {link && (
+              <div className="mt-4">
+                <EnrollmentLink link={link} username={f.username} />
+              </div>
+            )}
             <div className="mt-4 flex gap-3">
               <a
                 href="/rbac/clusterrolebindings/new"
@@ -235,43 +276,55 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
                 )}
               </div>
 
-              <div>
-                <label className="block text-sm font-medium text-text-secondary">
-                  Password <span className="text-error">*</span>
-                </label>
-                <input
-                  type="password"
-                  value={f.password}
-                  onChange={(e) =>
-                    updateField("password", e.currentTarget.value)
-                  }
-                  className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-                  placeholder="Minimum 8 characters"
-                />
-                {errors.password && (
-                  <p className="mt-1 text-xs text-error">{errors.password}</p>
-                )}
-              </div>
+              {passkeys ? (
+                <p className="text-sm text-text-muted">
+                  This user will sign in with a passkey. Once the account is
+                  created you get a one-time link to send them, which they open
+                  to register their passkey.
+                </p>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-sm font-medium text-text-secondary">
+                      Password <span className="text-error">*</span>
+                    </label>
+                    <input
+                      type="password"
+                      value={f.password}
+                      onChange={(e) =>
+                        updateField("password", e.currentTarget.value)
+                      }
+                      className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
+                      placeholder="Minimum 8 characters"
+                    />
+                    {errors.password && (
+                      <p className="mt-1 text-xs text-error">
+                        {errors.password}
+                      </p>
+                    )}
+                  </div>
 
-              <div>
-                <label className="block text-sm font-medium text-text-secondary">
-                  Confirm Password <span className="text-error">*</span>
-                </label>
-                <input
-                  type="password"
-                  value={f.confirmPassword}
-                  onChange={(e) =>
-                    updateField("confirmPassword", e.currentTarget.value)
-                  }
-                  className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-                  placeholder="Re-enter password"
-                />
-                {errors.confirmPassword && (
-                  <p className="mt-1 text-xs text-error">
-                    {errors.confirmPassword}
-                  </p>
-                )}
-              </div>
+                  <div>
+                    <label className="block text-sm font-medium text-text-secondary">
+                      Confirm Password <span className="text-error">*</span>
+                    </label>
+                    <input
+                      type="password"
+                      value={f.confirmPassword}
+                      onChange={(e) =>
+                        updateField("confirmPassword", e.currentTarget.value)
+                      }
+                      className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
+                      placeholder="Re-enter password"
+                    />
+                    {errors.confirmPassword && (
+                      <p className="mt-1 text-xs text-error">
+                        {errors.confirmPassword}
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
 
               {/* Admin role toggle */}
               <div className="flex items-center gap-3">
