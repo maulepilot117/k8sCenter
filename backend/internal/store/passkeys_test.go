@@ -701,6 +701,117 @@ func TestPasskeyStore_ConcurrentLastAdminRevokes(t *testing.T) {
 	}
 }
 
+// DeleteLeavingAnAdmin keeps a local admin, and one able to sign in: the last
+// admin by role is never deleted, nor the last admin able to sign in while
+// the others are only awaiting enrollment. Anyone else may go, and their
+// passkeys with them.
+func TestUserStore_DeleteLeavingAnAdmin(t *testing.T) {
+	pool, users, s := scratchStores(t)
+	ctx := t.Context()
+	newAdmin(t, users, s, "alice", "a")
+
+	if err := users.DeleteLeavingAnAdmin(ctx, "alice"); !errors.Is(err, auth.ErrLastAdmin) {
+		t.Fatalf("deleting the only admin = %v; want ErrLastAdmin", err)
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, "nobody"); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("deleting a missing account = %v; want ErrUserNotFound", err)
+	}
+
+	// bob holds the role but cannot sign in yet.
+	if err := users.Create(ctx, auth.UserRecord{ID: "bob", Username: "bob", K8sUsername: "bob",
+		K8sGroups: []string{}, Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, "alice"); !errors.Is(err, auth.ErrLastAdmin) {
+		t.Errorf("deleting the last admin able to sign in = %v; want ErrLastAdmin", err)
+	}
+
+	// A viewer goes, passkeys and all.
+	viewer := newPasskeyUser(t, users, s)
+	if _, _, err := s.AddPasskey(ctx, testPasskey(viewer, "v")); err != nil {
+		t.Fatal(err)
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, viewer); err != nil {
+		t.Fatalf("deleting a viewer: %v", err)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM webauthn_credentials WHERE user_id = $1`, viewer).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the viewer's passkeys = %d, %v; want gone", left, err)
+	}
+
+	// bob, who cannot sign in, may go while alice can.
+	if err := users.DeleteLeavingAnAdmin(ctx, "bob"); err != nil {
+		t.Errorf("deleting an admin awaiting enrollment: %v", err)
+	}
+	if _, err := users.GetByID(ctx, "alice"); err != nil {
+		t.Errorf("alice after the deletes: %v", err)
+	}
+}
+
+// Admins who cannot sign in yet: the last one by role stays, so
+// recover-admin has an account to recover; another may go, since deleting
+// it leaves no fewer admins able to sign in.
+func TestUserStore_DeleteAdminsAwaitingEnrollment(t *testing.T) {
+	_, users, _ := scratchStores(t)
+	ctx := t.Context()
+	for _, id := range []string{"zed", "yan"} {
+		if err := users.Create(ctx, auth.UserRecord{ID: id, Username: id, K8sUsername: id,
+			K8sGroups: []string{}, Roles: []string{"admin"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, "yan"); err != nil {
+		t.Fatalf("deleting one of two admins awaiting enrollment: %v", err)
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, "zed"); !errors.Is(err, auth.ErrLastAdmin) {
+		t.Errorf("deleting the only admin, awaiting enrollment = %v; want ErrLastAdmin", err)
+	}
+}
+
+// One admin's passkeys revoked while the other admin is deleted, at once:
+// each alone leaves an admin able to sign in, both together leave none.
+// Both take the last-admin lock, so the second waits for the first and is
+// refused. Without the lock in the delete, the rendezvous holds the first
+// admin count open until the second runs, both count the other, and both
+// succeed.
+func TestUserStore_DeleteAndRevokeTakeTurns(t *testing.T) {
+	pool, users, setup := scratchStores(t)
+	newAdmin(t, users, setup, "erin", "e")
+	newAdmin(t, users, setup, "frank", "f")
+
+	rv := newIncidentLockRendezvous("u.id <> $1 AND 'admin' = ANY(u.roles)")
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = rv
+	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(traced.Close)
+	tracedUsers, tracedPasskeys := NewUserStore(traced), NewPasskeyStore(traced)
+
+	var ok, refused atomic.Int32
+	count := func(err error) {
+		switch {
+		case err == nil:
+			ok.Add(1)
+		case errors.Is(err, auth.ErrLastAdminPasskeys), errors.Is(err, auth.ErrLastAdmin):
+			refused.Add(1)
+		default:
+			t.Errorf("concurrent change: %v", err)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, err := tracedPasskeys.RevokePasskeys(t.Context(), auth.PasskeyRevocation{UserID: "erin"})
+		count(err)
+	})
+	wg.Go(func() { count(tracedUsers.DeleteLeavingAnAdmin(t.Context(), "frank")) })
+	wg.Wait()
+	if ok.Load() != 1 || refused.Load() != 1 {
+		t.Errorf("revoke and delete at once: %d succeeded and %d refused; want 1 and 1", ok.Load(), refused.Load())
+	}
+}
+
 // The guard is about the account left with no way in: revoking one of the
 // last admin's two passkeys is allowed, and a non-admin's passkeys may all go
 // even when no admin can sign in.

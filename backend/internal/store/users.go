@@ -144,6 +144,66 @@ func (s *UserStore) Delete(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback(ctx)
 
+	if err := deleteUserTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("committing user delete: %w", err)
+	}
+	return nil
+}
+
+// DeleteLeavingAnAdmin implements auth.UserStore. It takes the last-admin
+// advisory lock RevokePasskeys takes, then locks the account's row, so a
+// delete and a passkey revoke decide in turn and each sees the other's
+// result.
+func (s *UserStore) DeleteLeavingAnAdmin(ctx context.Context, id string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("beginning user delete: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lastAdminLock); err != nil {
+		return fmt.Errorf("taking the last-admin lock: %w", err)
+	}
+	var isAdmin, canSignIn bool
+	err = tx.QueryRow(ctx, `
+SELECT 'admin' = ANY(u.roles),
+       u.password_phc IS NOT NULL OR EXISTS (SELECT 1 FROM webauthn_credentials c WHERE c.user_id = u.id)
+  FROM local_users u WHERE u.id = $1 FOR UPDATE`, id).Scan(&isAdmin, &canSignIn)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return auth.ErrUserNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("locking user: %w", err)
+	}
+	if isAdmin {
+		var admins, able int
+		if err := tx.QueryRow(ctx, `
+SELECT count(*),
+       count(*) FILTER (WHERE u.password_phc IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM webauthn_credentials c WHERE c.user_id = u.id))
+  FROM local_users u WHERE u.id <> $1 AND 'admin' = ANY(u.roles)`, id).Scan(&admins, &able); err != nil {
+			return fmt.Errorf("counting admins: %w", err)
+		}
+		// The same rule as auth.LeavesNoAdmin.
+		if admins == 0 || (canSignIn && able == 0) {
+			return auth.ErrLastAdmin
+		}
+	}
+
+	if err := deleteUserTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("committing user delete: %w", err)
+	}
+	return nil
+}
+
+// deleteUserTx deletes the account and its step-up grants in tx.
+func deleteUserTx(ctx context.Context, tx pgx.Tx, id string) error {
 	result, err := tx.Exec(ctx, `DELETE FROM local_users WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("deleting user: %w", err)
@@ -153,9 +213,6 @@ func (s *UserStore) Delete(ctx context.Context, id string) error {
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM step_up_grants WHERE subject = $1`, id); err != nil {
 		return fmt.Errorf("deleting user's step-up grants: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("committing user delete: %w", err)
 	}
 	return nil
 }

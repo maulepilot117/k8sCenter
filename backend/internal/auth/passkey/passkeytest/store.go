@@ -419,6 +419,23 @@ func (p passwordRules) UpdatePassword(ctx context.Context, id, passwordPHC strin
 	return p.MemoryUserStore.UpdatePassword(ctx, id, passwordPHC)
 }
 
+// DeleteLeavingAnAdmin counts an account able to sign in when it holds a
+// password or a passkey, as PostgreSQL does, and takes the passkeys lock
+// RevokePasskeys takes, so the two decide in turn. The account's passkeys
+// go with it, as PostgreSQL's foreign-key cascade removes them.
+func (p passwordRules) DeleteLeavingAnAdmin(_ context.Context, id string) error {
+	p.passkeys.mu.Lock()
+	defer p.passkeys.mu.Unlock()
+	err := p.DeleteLeavingAnAdminWith(id, func(u auth.UserRecord) bool {
+		return u.PasswordPHC != nil || len(p.passkeys.passkeys[u.ID]) > 0
+	})
+	if err != nil {
+		return err
+	}
+	delete(p.passkeys.passkeys, id)
+	return nil
+}
+
 func (p passwordRules) ResetPasswordRemovingPasskeys(ctx context.Context, id, passwordPHC string) (int, error) {
 	p.passkeys.mu.Lock()
 	defer p.passkeys.mu.Unlock()

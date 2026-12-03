@@ -36,6 +36,13 @@ type UserStore interface {
 	Count(ctx context.Context) (int, error)
 	List(ctx context.Context) ([]UserRecord, error)
 	Delete(ctx context.Context, id string) error
+	// DeleteLeavingAnAdmin is Delete for an admin removing an account. It
+	// refuses with ErrLastAdmin when the account is an admin and deleting it
+	// would leave no other local admin, or would leave none able to sign in
+	// (holding a password or a passkey) when this one can. The decision
+	// takes the same lock as revoking passkeys (KTD17, KTD20), so a delete
+	// and a revoke cannot each leave the other's admin as the last one.
+	DeleteLeavingAnAdmin(ctx context.Context, id string) error
 	// UpdatePassword sets the account's password. It refuses with
 	// ErrHasPasskeys when the account has passkeys: an account never holds
 	// both (passkey plan R16, KTD4).
