@@ -1225,3 +1225,35 @@ Rollback:
 Inspect:
     SELECT target_user_id, count(*) FROM nc_notifications
      WHERE source = 'security' GROUP BY target_user_id;
+------------------------------------------------------------------------
+000038_require_passkeys_setting (admin controls, passkey plan U15, 2026-12-02)
+------------------------------------------------------------------------
+
+Adds app_settings.require_passkeys (BOOLEAN NOT NULL DEFAULT false): the
+require-passkeys policy. Re-runnable (IF NOT EXISTS).
+
+What it is for:
+  While it is true and passkeys are available, a local user who signs in
+  with a password gets an enroll-only session (scope "enroll"): it can
+  register a passkey and nothing else, and once it does, the password stops
+  working and the session becomes a full one. OIDC and LDAP users are not
+  affected. Admins set it under Settings > Authentication; PUT /settings
+  refuses to turn it on while passkeys are unavailable, and turning it off
+  is always allowed. A policy left on after auth.passkeys.rpid is removed
+  has no effect. The value is read from the row on every sign-in and
+  refresh, not from the per-replica settings cache, so every replica sees a
+  change at once.
+
+Operator action: none. The policy starts off.
+
+Lock impact: ADD COLUMN with a constant default is a catalog-only change on
+PostgreSQL 11+; app_settings has one row.
+
+Rollback:
+  The down file drops the column, so password users sign in normally again.
+  An enroll-only session minted before the rollback carries a scope the
+  older server does not know; it treats the session as an ordinary one,
+  which is acceptable because its user signed in with a correct password.
+
+Inspect:
+    SELECT require_passkeys FROM app_settings WHERE id = 1;
