@@ -123,6 +123,24 @@ func (s *PasskeyStore) PasskeyByCredentialID(ctx context.Context, credentialID [
 // (EnsureUserHandle at registration begin). On its first passkey the
 // account's password is removed and its epoch bumped, in this transaction.
 func (s *PasskeyStore) AddPasskey(ctx context.Context, cred auth.PasskeyCredential) (auth.PasskeyCredential, int64, error) {
+	return s.addPasskey(ctx, cred, nil)
+}
+
+// AddOwnPasskey is AddPasskey for a signed-in user registering a passkey
+// on their own account. sessionEpoch is the epoch of the session making the
+// request. Once the owner row is locked, any other epoch means a change
+// committed after that session signed in (an admin revoke, a link
+// redemption, a recovery) has ended it, and the add is refused with
+// ErrSessionRevoked: otherwise a revoked session's registration, finishing
+// after an admin revoke-all, would count as the account's first passkey and
+// re-mint the session the revoke ended.
+func (s *PasskeyStore) AddOwnPasskey(ctx context.Context, cred auth.PasskeyCredential, sessionEpoch int64) (auth.PasskeyCredential, int64, error) {
+	return s.addPasskey(ctx, cred, &sessionEpoch)
+}
+
+// addPasskey stores cred, refusing it when sessionEpoch is set and differs
+// from the locked owner's epoch.
+func (s *PasskeyStore) addPasskey(ctx context.Context, cred auth.PasskeyCredential, sessionEpoch *int64) (auth.PasskeyCredential, int64, error) {
 	if err := validateNewPasskey(cred); err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
@@ -135,6 +153,9 @@ func (s *PasskeyStore) AddPasskey(ctx context.Context, cred auth.PasskeyCredenti
 	epoch, err := lockPasskeyOwner(ctx, tx, cred.UserID)
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
+	}
+	if sessionEpoch != nil && *sessionEpoch != epoch {
+		return auth.PasskeyCredential{}, 0, auth.ErrSessionRevoked
 	}
 	stored, first, err := insertPasskeyTx(ctx, tx, cred)
 	if err != nil {

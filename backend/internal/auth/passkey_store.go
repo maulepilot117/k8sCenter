@@ -107,6 +107,12 @@ type PasskeyStore interface {
 	// first passkey, the same transaction removes the password (KTD4) and
 	// bumps the epoch (KTD6), ending every other session.
 	AddPasskey(ctx context.Context, cred PasskeyCredential) (PasskeyCredential, int64, error)
+	// AddOwnPasskey is AddPasskey for a signed-in user's own registration.
+	// sessionEpoch is the requesting session's epoch; when the account's
+	// epoch has moved past it by the time the account is locked, the session
+	// has been ended and the add is refused with ErrSessionRevoked, storing
+	// nothing.
+	AddOwnPasskey(ctx context.Context, cred PasskeyCredential, sessionEpoch int64) (PasskeyCredential, int64, error)
 	// RenamePasskey renames the account's passkey.
 	RenamePasskey(ctx context.Context, userID, id, name string) error
 	// RecordPasskeyUse writes back a successful assertion's counter and flags

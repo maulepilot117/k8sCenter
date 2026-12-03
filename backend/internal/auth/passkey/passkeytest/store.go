@@ -85,6 +85,22 @@ func (m *Store) PasskeyByCredentialID(_ context.Context, credentialID []byte) (a
 func (m *Store) AddPasskey(ctx context.Context, cred auth.PasskeyCredential) (auth.PasskeyCredential, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.addPasskey(ctx, cred)
+}
+
+// AddOwnPasskey refuses the add when the account's epoch has moved past the
+// requesting session's, as the PostgreSQL store does under its row lock.
+func (m *Store) AddOwnPasskey(ctx context.Context, cred auth.PasskeyCredential, sessionEpoch int64) (auth.PasskeyCredential, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.epochs[cred.UserID] != sessionEpoch {
+		return auth.PasskeyCredential{}, 0, auth.ErrSessionRevoked
+	}
+	return m.addPasskey(ctx, cred)
+}
+
+// addPasskey stores cred; m.mu is held.
+func (m *Store) addPasskey(ctx context.Context, cred auth.PasskeyCredential) (auth.PasskeyCredential, int64, error) {
 	for _, list := range m.passkeys {
 		for _, c := range list {
 			if string(c.CredentialID) == string(cred.CredentialID) {

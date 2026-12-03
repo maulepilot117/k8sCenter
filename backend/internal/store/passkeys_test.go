@@ -480,6 +480,43 @@ func TestPasskeyStore_RevokePasskeys(t *testing.T) {
 	}
 }
 
+// A signed-in user's own registration is fenced on the session's epoch: a
+// registration still in flight when an admin revokes every passkey must not
+// count as a first passkey and re-mint the session the revoke ended.
+func TestPasskeyStore_AddOwnPasskeyFencedOnSessionEpoch(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s := NewUserStore(pool), NewPasskeyStore(pool)
+	id := newPasskeyUser(t, users, s)
+
+	session := sessionEpochOf(t, users, id)
+	_, epoch, err := s.AddOwnPasskey(ctx, testPasskey(id, "a"), session)
+	if err != nil {
+		t.Fatalf("AddOwnPasskey at the current epoch: %v", err)
+	}
+	if epoch != session+1 || !passwordIsNull(t, users, id) {
+		t.Errorf("first own passkey: epoch %d, password removed %v; want %d, true", epoch, passwordIsNull(t, users, id), session+1)
+	}
+
+	// The session that added it carries on at the new epoch; the admin
+	// revokes everything, ending it.
+	session = epoch
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: id}); err != nil {
+		t.Fatalf("revoking all: %v", err)
+	}
+	revoked := sessionEpochOf(t, users, id)
+
+	if _, _, err := s.AddOwnPasskey(ctx, testPasskey(id, "b"), session); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("add from the revoked session = %v; want ErrSessionRevoked", err)
+	}
+	if list, err := s.ListPasskeys(ctx, id); err != nil || len(list) != 0 {
+		t.Errorf("passkeys after the refused add = %d, %v; want 0", len(list), err)
+	}
+	if got := sessionEpochOf(t, users, id); got != revoked {
+		t.Errorf("epoch after the refused add = %d; want %d, unchanged", got, revoked)
+	}
+}
+
 // A revocation that issues a link supersedes the account's older link in
 // the same transaction; a link request that is invalid changes nothing.
 func TestPasskeyStore_RevokePasskeysIssuesLink(t *testing.T) {
