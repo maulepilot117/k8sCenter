@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -709,4 +710,58 @@ func mustPasskeys(t *testing.T, s *PasskeyStore, id string) []auth.PasskeyCreden
 		t.Fatalf("%s's passkeys = %d, %v; want some", id, len(list), err)
 	}
 	return list
+}
+
+// Covers U16's user list: each account's passkey count and the latest use
+// of any of them; an account without passkeys is absent.
+func TestPasskeyStore_PasskeyUsage(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s := NewUserStore(pool), NewPasskeyStore(pool)
+	used, unused, none := newPasskeyUser(t, users, s), newPasskeyUser(t, users, s), newPasskeyUser(t, users, s)
+	a, _, err := s.AddPasskey(ctx, testPasskey(used, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := s.AddPasskey(ctx, testPasskey(used, "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddPasskey(ctx, testPasskey(unused, "c")); err != nil {
+		t.Fatal(err)
+	}
+	// a, then b a moment later: the latest use is b's.
+	for _, c := range []auth.PasskeyCredential{a, b} {
+		if err := s.RecordPasskeyUse(ctx, c.CredentialID, auth.PasskeyUse{SignCount: 1, BackupState: true, UserVerified: true}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var latest *time.Time
+	list, err := s.ListPasskeys(ctx, used)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list {
+		if c.ID == b.ID {
+			latest = c.LastUsedAt
+		}
+	}
+	if latest == nil {
+		t.Fatal("b has no last use")
+	}
+
+	usage, err := s.PasskeyUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := usage[used]; got.Count != 2 || got.LastUsedAt == nil || !got.LastUsedAt.Equal(*latest) {
+		t.Errorf("used account = %+v; want 2 passkeys last used %v", got, *latest)
+	}
+	if got, ok := usage[unused]; !ok || got.Count != 1 || got.LastUsedAt != nil {
+		t.Errorf("unused account = %+v, %v; want 1 passkey never used", got, ok)
+	}
+	if got, ok := usage[none]; ok {
+		t.Errorf("account without passkeys = %+v; want absent", got)
+	}
 }

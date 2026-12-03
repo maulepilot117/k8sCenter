@@ -454,6 +454,32 @@ RETURNING id, kind, COALESCE(user_id, ''), COALESCE(session_id, ''), link_token_
 	return c, nil
 }
 
+// PasskeyUsage counts each account's passkeys and when one was last used,
+// keyed by user id, in one read for the admin user list (U16). Accounts
+// without passkeys are absent.
+func (s *PasskeyStore) PasskeyUsage(ctx context.Context) (map[string]auth.PasskeyUsage, error) {
+	rows, err := s.pool.Query(ctx, `SELECT user_id, count(*), max(last_used_at) FROM webauthn_credentials GROUP BY user_id`)
+	if err != nil {
+		return nil, fmt.Errorf("counting passkeys by account: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]auth.PasskeyUsage{}
+	for rows.Next() {
+		var (
+			id string
+			u  auth.PasskeyUsage
+		)
+		if err := rows.Scan(&id, &u.Count, &u.LastUsedAt); err != nil {
+			return nil, fmt.Errorf("scanning passkey usage: %w", err)
+		}
+		out[id] = u
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("counting passkeys by account: %w", err)
+	}
+	return out, nil
+}
+
 // PasskeyInventory counts registered passkeys by RP ID, and local accounts
 // with no password, for the passkey health check (auth.CheckPasskeyHealth,
 // R3). Two plain reads: a change between them only shifts a count the
