@@ -254,4 +254,49 @@ void main() {
       expect(ApiError.messageOf(huge), 'Unknown error');
     });
   });
+
+  // Passkey plan U16 (R17): mobile cannot register a passkey, so an
+  // enroll-only refusal points the user to the web, whatever the server says.
+  group('ApiError.fromDio passkey enrollment', () {
+    test(
+      'replaces the message of passkey_enrollment_required and keeps the reason',
+      () {
+        for (final body in [
+          {
+            'error': {
+              'code': 403,
+              'message': 'register a passkey to continue',
+              'reason': passkeyEnrollmentRequiredReason,
+            },
+          },
+          {
+            'code': 403,
+            'message': 'register a passkey to continue',
+            'reason': passkeyEnrollmentRequiredReason,
+          },
+        ]) {
+          final err = ApiError.fromDio(_badResponse(status: 403, body: body));
+          expect(err.message, passkeyEnrollmentRequiredMessage);
+          expect(err.reason, passkeyEnrollmentRequiredReason);
+          expect(err.statusCode, 403);
+        }
+      },
+    );
+
+    test("leaves other reasons' messages alone", () {
+      final err = ApiError.fromDio(
+        _badResponse(
+          status: 428,
+          body: {
+            'error': {
+              'code': 428,
+              'message': 'confirm your identity',
+              'reason': stepUpRequiredReason,
+            },
+          },
+        ),
+      );
+      expect(err.message, 'confirm your identity');
+    });
+  });
 }

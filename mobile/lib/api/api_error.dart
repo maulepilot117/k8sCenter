@@ -15,6 +15,25 @@ import 'package:dio/dio.dart';
 /// cannot confirm yet (KTD18), so screens point the user to the web.
 const String stepUpRequiredReason = 'step_up_required';
 
+/// `ApiError.reason` of a request from an enroll-only session: the
+/// administrator requires passkeys (passkey plan KTD14) and the account has
+/// none. Mobile cannot register one yet (KTD18), so the user enrolls on the
+/// web first.
+const String passkeyEnrollmentRequiredReason = 'passkey_enrollment_required';
+
+/// What mobile shows for [passkeyEnrollmentRequiredReason], in place of the
+/// server's web-oriented wording (R17).
+const String passkeyEnrollmentRequiredMessage =
+    'Enroll a passkey on the web first. Your administrator requires a '
+    'passkey for your account, and this app cannot register one yet.';
+
+/// The message shown for an error: the server's own, except where mobile
+/// words a reason itself.
+String _messageFor(String? reason, String serverMessage) =>
+    reason == passkeyEnrollmentRequiredReason
+    ? passkeyEnrollmentRequiredMessage
+    : serverMessage;
+
 class ApiError implements Exception {
   ApiError({
     required this.statusCode,
@@ -64,12 +83,13 @@ class ApiError implements Exception {
       if (nested is Map) {
         final msg = _asString(nested['message']);
         if (msg != null) {
+          final reason = _asString(nested['reason']);
           return ApiError(
             statusCode: status,
             code: _asInt(nested['code']) ?? status,
-            message: msg,
+            message: _messageFor(reason, msg),
             detail: _asString(nested['detail']),
-            reason: _asString(nested['reason']),
+            reason: reason,
             extra: _asExtra(nested['extra']),
           );
         }
@@ -77,12 +97,13 @@ class ApiError implements Exception {
 
       final topMessage = _asString(body['message']);
       if (topMessage != null) {
+        final reason = _asString(body['reason']);
         return ApiError(
           statusCode: status,
           code: _asInt(body['code']) ?? status,
-          message: topMessage,
+          message: _messageFor(reason, topMessage),
           detail: _asString(body['detail']),
-          reason: _asString(body['reason']),
+          reason: reason,
           extra: _asExtra(body['extra']),
         );
       }

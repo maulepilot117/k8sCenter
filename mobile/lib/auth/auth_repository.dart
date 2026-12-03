@@ -69,10 +69,17 @@ class AuthRepository extends Notifier<AuthState> {
         await store.writeRefreshToken(newRefresh);
       }
       await _hydrateUser();
-    } on DioException {
+    } on DioException catch (e) {
       await store.deleteRefreshToken();
       ref.read(authTokenHolderProvider).clear();
-      state = const AuthUnauthenticated();
+      // An expired session signs out quietly; one the require-passkeys
+      // policy ended says why (R17).
+      final apiError = ApiError.fromDio(e);
+      state = AuthUnauthenticated(
+        errorMessage: apiError.reason == passkeyEnrollmentRequiredReason
+            ? apiError.message
+            : null,
+      );
     }
   }
 
@@ -230,6 +237,16 @@ class AuthRepository extends Notifier<AuthState> {
       final data = res.data?['data'] as Map<String, dynamic>?;
       final userJson = data?['user'] as Map<String, dynamic>?;
       final rbacJson = data?['rbac'] as Map<String, dynamic>?;
+      // A password sign-in under the require-passkeys policy gives an
+      // enroll-only session, which can only register a passkey. Mobile
+      // cannot (KTD18), so it is no session here; callers roll the tokens
+      // back on AuthUnauthenticated.
+      if (data?['scope'] == 'enroll') {
+        state = const AuthUnauthenticated(
+          errorMessage: passkeyEnrollmentRequiredMessage,
+        );
+        return;
+      }
       if (userJson == null) {
         state = const AuthUnauthenticated(
           errorMessage: '/auth/me missing user payload.',

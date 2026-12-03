@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kubecenter/api/api_error.dart';
 import 'package:kubecenter/api/auth_token_holder.dart';
 import 'package:kubecenter/api/dio_client.dart';
 import 'package:kubecenter/auth/auth_repository.dart';
@@ -337,5 +338,114 @@ void main() {
     expect(providers.where((p) => p.isCredentialProvider), hasLength(2));
     expect(providers.where((p) => !p.isCredentialProvider).single.id,
         'oidc-google');
+  });
+
+  // Passkey plan U16 (R17, KTD18): under the require-passkeys policy a
+  // password sign-in gives an enroll-only session, which mobile cannot use,
+  // and body-mode refresh is refused with passkey_enrollment_required.
+  test(
+    'login: an enroll-only session is refused with the enroll-on-web message',
+    () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+
+      mock.onJson(
+        'POST',
+        '/api/v1/auth/login',
+        body: {
+          'data': {
+            'accessToken': 'enroll-access',
+            'refreshToken': 'enroll-refresh',
+            'expiresIn': 900,
+          },
+        },
+      );
+      mock.onJson(
+        'GET',
+        '/api/v1/auth/me',
+        body: {
+          'data': {
+            'user': {
+              'id': 'u2',
+              'username': 'bob',
+              'provider': 'local',
+              'roles': ['viewer'],
+            },
+            'rbac': null,
+            'scope': 'enroll',
+          },
+        },
+      );
+
+      await container
+          .read(authRepositoryProvider.notifier)
+          .login(username: 'bob', password: 'password1234');
+
+      final state = container.read(authRepositoryProvider);
+      expect(state, isA<AuthUnauthenticated>());
+      expect(
+        (state as AuthUnauthenticated).errorMessage,
+        passkeyEnrollmentRequiredMessage,
+      );
+      expect(container.read(authTokenHolderProvider).accessToken, isNull);
+      expect(
+        await container.read(secureTokenStoreProvider).readRefreshToken(),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'bootstrap: a refresh refused for passkey enrollment says why',
+    () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      await container
+          .read(secureTokenStoreProvider)
+          .writeRefreshToken('refresh-cold');
+
+      mock.on('POST', '/api/v1/auth/refresh', (_) {
+        return _json({
+          'error': {
+            'code': 403,
+            'message': 'register a passkey to continue',
+            'reason': 'passkey_enrollment_required',
+          },
+        }, status: 403);
+      });
+
+      await container.read(authRepositoryProvider.notifier).bootstrap();
+
+      final state = container.read(authRepositoryProvider);
+      expect(state, isA<AuthUnauthenticated>());
+      expect(
+        (state as AuthUnauthenticated).errorMessage,
+        passkeyEnrollmentRequiredMessage,
+      );
+      expect(
+        await container.read(secureTokenStoreProvider).readRefreshToken(),
+        isNull,
+      );
+    },
+  );
+
+  test('bootstrap: an expired session signs out without a message', () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+    await container
+        .read(secureTokenStoreProvider)
+        .writeRefreshToken('refresh-cold');
+
+    mock.on('POST', '/api/v1/auth/refresh', (_) {
+      return _json({
+        'error': {'code': 401, 'message': 'session expired'},
+      }, status: 401);
+    });
+
+    await container.read(authRepositoryProvider.notifier).bootstrap();
+
+    final state = container.read(authRepositoryProvider);
+    expect(state, isA<AuthUnauthenticated>());
+    expect((state as AuthUnauthenticated).errorMessage, isNull);
   });
 }
