@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 	"github.com/kubecenter/kubecenter/internal/config"
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
@@ -196,6 +197,91 @@ func TestHandleDeleteUser_LastAdmin(t *testing.T) {
 	srv.Router.ServeHTTP(w, req)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for last admin self-delete, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// oidcAdminToken signs in an admin from an identity provider, with an open
+// step-up window. It is not a local account, so the last-admin guard never
+// counts it: deleting local admins as it is the case the guard exists for.
+func oidcAdminToken(t *testing.T, srv *Server) string {
+	t.Helper()
+	sid, err := auth.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := srv.TokenManager.IssueAccessToken(&auth.User{
+		ID: "oidc:idp:olga", Username: "olga", Provider: "oidc", Roles: []string{"admin"}, SessionID: sid,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantStepUp(t, srv, token)
+	return token
+}
+
+func deleteUser(srv *Server, token, id string) *httptest.ResponseRecorder {
+	return serve(srv, authedRequest(http.MethodDelete, "/api/v1/users/"+id, token, ""))
+}
+
+// The last local admin able to sign in stays: one with a password is kept
+// while the only other admin is awaiting enrollment, and the last admin by
+// role is kept whatever it holds.
+func TestHandleDeleteUser_KeepsAnAdminAbleToSignIn(t *testing.T) {
+	srv := testServer(t)
+	ctx := context.Background()
+	loginAdmin(t, srv)
+	olga := oidcAdminToken(t, srv)
+	admin, err := srv.LocalAuth.Store().GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.LocalAuth.Store().Create(ctx, auth.UserRecord{ID: "pending", Username: "pending", Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := deleteUser(srv, olga, admin.ID); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), auth.ErrLastAdmin.Error()) {
+		t.Errorf("deleting the last admin with a password = %d %s; want 409", w.Code, w.Body.String())
+	}
+	if w := deleteUser(srv, olga, "pending"); w.Code != http.StatusNoContent {
+		t.Errorf("deleting the admin awaiting enrollment = %d %s; want 204", w.Code, w.Body.String())
+	}
+	if w := deleteUser(srv, olga, admin.ID); w.Code != http.StatusConflict {
+		t.Errorf("deleting the only admin = %d %s; want 409", w.Code, w.Body.String())
+	}
+	if w := deleteUser(srv, olga, "missing"); w.Code != http.StatusNotFound {
+		t.Errorf("deleting a missing user = %d; want 404", w.Code)
+	}
+}
+
+// A passkey counts as a way in: an admin who signs in only with a passkey is
+// the last one able to sign in while the other admin awaits enrollment, and
+// a deleted account's passkeys go with it.
+func TestHandleDeleteUser_PasskeyAdminCounts(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	ctx := context.Background()
+	admin := signInAs(t, e.srv, "admin", "password1234")
+	grantStepUp(t, e.srv, admin)
+	decodeAdded(t, e.add(t, admin, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Laptop"))
+	if err := e.store.Users().Create(ctx, auth.UserRecord{ID: "pending", Username: "pending", Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	olga := oidcAdminToken(t, e.srv)
+
+	if w := deleteUser(e.srv, olga, e.adminID); w.Code != http.StatusConflict {
+		t.Errorf("deleting the only admin able to sign in, with a passkey = %d %s; want 409", w.Code, w.Body.String())
+	}
+	if w := deleteUser(e.srv, olga, "pending"); w.Code != http.StatusNoContent {
+		t.Errorf("deleting the admin awaiting enrollment = %d %s; want 204", w.Code, w.Body.String())
+	}
+
+	bob := signInAs(t, e.srv, "bob", "password5678")
+	grantStepUp(t, e.srv, bob)
+	decodeAdded(t, e.add(t, bob, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone"))
+	if w := deleteUser(e.srv, olga, e.bobID); w.Code != http.StatusNoContent {
+		t.Fatalf("deleting a viewer = %d %s; want 204", w.Code, w.Body.String())
+	}
+	if list, _ := e.store.ListPasskeys(ctx, e.bobID); len(list) != 0 {
+		t.Errorf("the deleted viewer's passkeys = %d; want gone", len(list))
 	}
 }
 

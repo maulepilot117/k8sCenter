@@ -321,53 +321,28 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Guard: no deleting the last admin.
-	// NOTE: This list-then-delete is not transactional. Under concurrent admin
-	// sessions, a TOCTOU race could allow deleting the last admin. Acceptable
-	// for current single-admin usage; use SELECT ... FOR UPDATE if this becomes
-	// a concern (see CreateFirstUser in store/users.go for the pattern).
-	users, err := s.LocalAuth.Store().List(r.Context())
-	if err != nil {
-		s.Logger.Error("failed to list users for admin guard", "error", err)
-		writeJSON(w, http.StatusInternalServerError, api.Response{
-			Error: &api.APIError{Code: 500, Message: "failed to check admin count"},
-		})
-		return
-	}
-	adminCount := 0
-	isTargetAdmin := false
-	for _, u := range users {
-		for _, role := range u.Roles {
-			if role == "admin" {
-				adminCount++
-				if u.ID == id {
-					isTargetAdmin = true
-				}
-				break
-			}
-		}
-	}
-	if isTargetAdmin && adminCount <= 1 {
-		writeJSON(w, http.StatusConflict, api.Response{
-			Error: &api.APIError{Code: 409, Message: auth.ErrLastAdmin.Error()},
-		})
-		return
-	}
-
+	// The store refuses deleting the last local admin, or the last one able
+	// to sign in, under the lock passkey revocation takes (KTD17), so two
+	// admins acting at once cannot each remove the other's way in.
 	// The deleted account's tokens stop on its next request, not when its
 	// cached session epoch runs out (passkey plan KTD6).
 	defer s.TokenValidator.InvalidateEpoch(id)
-	if err := s.LocalAuth.Store().Delete(r.Context(), id); err != nil {
-		if errors.Is(err, auth.ErrUserNotFound) {
+	if err := s.LocalAuth.Store().DeleteLeavingAnAdmin(r.Context(), id); err != nil {
+		switch {
+		case errors.Is(err, auth.ErrUserNotFound):
 			writeJSON(w, http.StatusNotFound, api.Response{
 				Error: &api.APIError{Code: 404, Message: "user not found"},
 			})
-			return
+		case errors.Is(err, auth.ErrLastAdmin):
+			writeJSON(w, http.StatusConflict, api.Response{
+				Error: &api.APIError{Code: 409, Message: auth.ErrLastAdmin.Error()},
+			})
+		default:
+			s.Logger.Error("failed to delete user", "error", err)
+			writeJSON(w, http.StatusInternalServerError, api.Response{
+				Error: &api.APIError{Code: 500, Message: "failed to delete user"},
+			})
 		}
-		s.Logger.Error("failed to delete user", "error", err)
-		writeJSON(w, http.StatusInternalServerError, api.Response{
-			Error: &api.APIError{Code: 500, Message: "failed to delete user"},
-		})
 		return
 	}
 
