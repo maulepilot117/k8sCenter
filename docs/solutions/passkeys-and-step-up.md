@@ -170,6 +170,15 @@ replica or from `recover-admin` applies within the TTL. **A new code path that
 changes how an account signs in must bump the epoch in its transaction and
 call `InvalidateEpoch` after it commits.**
 
+The middleware check runs when a request starts, so a request can still be in
+flight when a bump ends its session. A path that mints tokens after a write
+must therefore check the session again under the row lock. Adding your own
+passkey does: `AddOwnPasskey` takes the requesting session's epoch and refuses
+with `ErrSessionRevoked` (401 at the endpoint) when the locked account has
+moved past it. Without that check, a registration finishing after an admin
+revoked every passkey would count as the account's first passkey and re-mint
+the session the revoke ended.
+
 ### Enrollment links (KTD11)
 
 A link is a random token, stored hashed, valid once, and superseded by the next
@@ -207,6 +216,19 @@ policy answers the same 403.
 The policy is read from the row on every token minted, not from the settings
 cache, which is per replica. Turning it on is refused while passkeys are
 unavailable.
+
+**A session check that cannot be read fails closed and keeps the session.** If
+the policy row or the account's passkey list cannot be read, no token is
+minted. A password sign-in answers 500. A refresh puts the refresh session
+back and answers an error: mobile body-mode answers 503 "session check
+unavailable, try again", and web cookie-mode answers 500 through the shared
+mint-failure path. The client can then retry once the database is back. This
+is the same rule step-up uses for an unreadable grant store: a session is
+never widened past what could be checked. The mobile client deletes its
+refresh token only on 401 or 403, both in the interceptor and at cold start,
+so a 503 or a network blip does not sign it out. When the server refuses a
+refresh during a session, mobile signs out and shows the refusal's reason,
+"enroll a passkey on the web first", when there is one.
 
 ### Rate limits (KTD10)
 
