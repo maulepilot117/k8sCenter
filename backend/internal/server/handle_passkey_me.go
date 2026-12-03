@@ -219,7 +219,7 @@ func (s *Server) handleAddPasskeyFinish(w http.ResponseWriter, r *http.Request) 
 	}
 	first := len(before) == 0
 
-	cred, epoch, err := s.Passkeys.FinishOwnRegistration(r.Context(), req.CeremonyID, user.ID, req.Credential, req.Name)
+	cred, epoch, err := s.Passkeys.FinishOwnRegistration(r.Context(), req.CeremonyID, user.ID, user.SessionEpoch, req.Credential, req.Name)
 	if err != nil {
 		s.refusePasskeyAdd(w, r, user, err)
 		return
@@ -256,6 +256,10 @@ func (s *Server) refusePasskeyAdd(w http.ResponseWriter, r *http.Request, user *
 		status, message, detail = http.StatusBadRequest, "the passkey could not be verified", "passkey registration failed"
 	case errors.Is(err, auth.ErrDuplicatePasskey):
 		status, message, detail = http.StatusConflict, "this passkey is already registered", "passkey already registered"
+	case errors.Is(err, auth.ErrSessionRevoked):
+		// The account's sessions were ended (an admin revoked its passkeys)
+		// while this registration was in flight; it must not outlive that.
+		status, message, detail = http.StatusUnauthorized, "your session has ended; sign in again", "session ended before the passkey was stored"
 	default:
 		s.Logger.Error("finishing passkey registration", "error", err)
 	}

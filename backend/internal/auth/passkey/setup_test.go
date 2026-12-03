@@ -131,7 +131,7 @@ func TestSetupRegistration_CeremonyChecks(t *testing.T) {
 			return err
 		},
 		"FinishOwnRegistration": func(id string, r []byte) error {
-			_, _, err := f.svc.FinishOwnRegistration(ctx, id, "", r, "Laptop")
+			_, _, err := f.svc.FinishOwnRegistration(ctx, id, "", 0, r, "Laptop")
 			return err
 		},
 	} {

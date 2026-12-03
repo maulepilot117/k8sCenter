@@ -174,6 +174,7 @@ func TestListMyPasskeys_UnreadableAndUnauthenticated(t *testing.T) {
 // uses) and bob (password5678).
 type passkeyEnroll struct {
 	srv     *Server
+	store   *passkeytest.Store
 	audit   *recordingAuditLogger
 	alerts  *alertRecorder
 	adminID string
@@ -218,7 +219,7 @@ func newPasskeyEnroll(t *testing.T) *passkeyEnroll {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &passkeyEnroll{srv: srv, audit: rec, alerts: alerts, adminID: admin.ID, bobID: bob.ID}
+	return &passkeyEnroll{srv: srv, store: store, audit: rec, alerts: alerts, adminID: admin.ID, bobID: bob.ID}
 }
 
 // loginAddr numbers passwordLogin's client addresses.
@@ -455,6 +456,34 @@ func TestAddPasskey_LaterPasskeyKeepsSessions(t *testing.T) {
 	}
 	if audits := e.passkeyAudits(); len(audits) != 2 || audits[1].Detail != "passkey: Phone" {
 		t.Errorf("passkey_add audits = %+v; want the second naming Phone only", audits)
+	}
+}
+
+// A registration still in flight when an admin revokes every passkey of the
+// account cannot outlive the revoke. The revoke here goes straight to the
+// store, as one on another replica would, so this process's epoch cache
+// still lets the request through; the store's epoch fence refuses it, no
+// passkey is stored, no session is minted and the refusal is audited.
+func TestAddPasskey_RevokedWhileInFlight(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	bob := signInAs(t, e.srv, "bob", "password5678")
+	grantStepUp(t, e.srv, bob)
+	bob = decodeAdded(t, e.add(t, bob, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Laptop")).AccessToken
+
+	ceremony, creation := e.begin(t, bob)
+	if _, err := e.store.RevokePasskeys(context.Background(), auth.PasskeyRevocation{UserID: e.bobID}); err != nil {
+		t.Fatal(err)
+	}
+	w := e.finish(t, bob, ceremony, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin).Create(t, creation), "Phone")
+	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "accessToken") || refreshCookie(w) != "" {
+		t.Fatalf("finish after the revoke = %d %s; want 401 with no tokens", w.Code, w.Body.String())
+	}
+	if n := e.count(t, e.bobID); n != 0 {
+		t.Errorf("passkeys after the refused add = %d; want 0", n)
+	}
+	audits := e.passkeyAudits()
+	if last := audits[len(audits)-1]; last.Result != audit.ResultFailure || last.Detail != "session ended before the passkey was stored" {
+		t.Errorf("last passkey_add audit = %+v; want the refusal", last)
 	}
 }
 
