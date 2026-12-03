@@ -19,6 +19,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../auth/auth_repository.dart';
 import '../auth/secure_storage.dart';
 import '../cluster/cluster_provider.dart';
 import 'api_error.dart';
@@ -327,9 +328,16 @@ class AuthInterceptor extends Interceptor {
       final status = e.response?.statusCode;
       if (status == 401 || status == 403) {
         // Server genuinely rejected the token (stale or rotated) — clear
-        // local state so the auth machine transitions to Unauthenticated.
+        // local state and end the session, so the router moves to sign-in.
+        // A refusal under the require-passkeys policy says why (R17).
         await store.deleteRefreshToken();
         ref.read(authTokenHolderProvider).clear();
+        final apiError = ApiError.fromDio(e);
+        ref.read(authRepositoryProvider.notifier).sessionEnded(
+              message: apiError.reason == passkeyEnrollmentRequiredReason
+                  ? passkeyEnrollmentRequiredMessage
+                  : null,
+            );
       }
       // Transient failure (no response = connectivity blip, or 5xx): keep
       // the still-valid refresh token so the next retry can succeed rather

@@ -448,4 +448,99 @@ void main() {
     expect(state, isA<AuthUnauthenticated>());
     expect((state as AuthUnauthenticated).errorMessage, isNull);
   });
+
+  // The server answers 503 when it cannot check the session and keeps it;
+  // a connectivity blip gets no answer at all. Neither is a sign-out: the
+  // refresh token stays so the next start can retry.
+  for (final (name, fail) in [
+    (
+      'a 503 session check',
+      (MockDioAdapter mock) => mock.on('POST', '/api/v1/auth/refresh', (_) {
+            return _json({
+              'error': {'code': 503, 'message': 'session check unavailable, try again'},
+            }, status: 503);
+          }),
+    ),
+    (
+      'no response',
+      (MockDioAdapter mock) => mock.on('POST', '/api/v1/auth/refresh', (req) {
+            throw DioException(
+              requestOptions: req,
+              type: DioExceptionType.connectionTimeout,
+            );
+          }),
+    ),
+  ]) {
+    test('bootstrap: $name keeps the refresh token', () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      await container
+          .read(secureTokenStoreProvider)
+          .writeRefreshToken('refresh-cold');
+      fail(mock);
+
+      await container.read(authRepositoryProvider.notifier).bootstrap();
+
+      final state = container.read(authRepositoryProvider);
+      expect(state, isA<AuthUnauthenticated>());
+      expect((state as AuthUnauthenticated).errorMessage, isNotNull);
+      expect(
+        await container.read(secureTokenStoreProvider).readRefreshToken(),
+        'refresh-cold',
+      );
+    });
+  }
+
+  test('bootstrap: an expired session clears the refresh token', () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+    await container
+        .read(secureTokenStoreProvider)
+        .writeRefreshToken('refresh-cold');
+    mock.on('POST', '/api/v1/auth/refresh', (_) {
+      return _json({
+        'error': {'code': 401, 'message': 'session expired'},
+      }, status: 401);
+    });
+
+    await container.read(authRepositoryProvider.notifier).bootstrap();
+
+    expect(
+      await container.read(secureTokenStoreProvider).readRefreshToken(),
+      isNull,
+    );
+  });
+
+  // A session the interceptor saw refused mid-use ends only when signed in.
+  test('sessionEnded: ends a signed-in session and leaves others alone',
+      () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+    final repo = container.read(authRepositoryProvider.notifier);
+
+    repo.sessionEnded(message: 'ignored');
+    expect(container.read(authRepositoryProvider), isA<AuthInitializing>());
+
+    mock.onJson('GET', '/api/v1/auth/me', body: {
+      'data': {
+        'user': {
+          'id': 'u1',
+          'username': 'admin',
+          'provider': 'local',
+          'roles': ['admin'],
+        },
+        'rbac': <String, dynamic>{},
+      },
+    });
+    await repo.applyAuthTokens(accessToken: 'a', refreshToken: 'r');
+    expect(container.read(authRepositoryProvider), isA<AuthAuthenticated>());
+
+    repo.sessionEnded(message: passkeyEnrollmentRequiredMessage);
+    final state = container.read(authRepositoryProvider);
+    expect(state, isA<AuthUnauthenticated>());
+    expect(
+      (state as AuthUnauthenticated).errorMessage,
+      passkeyEnrollmentRequiredMessage,
+    );
+  });
 }

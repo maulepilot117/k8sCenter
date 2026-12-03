@@ -14,6 +14,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kubecenter/api/api_error.dart';
 import 'package:kubecenter/api/auth_token_holder.dart';
 import 'package:kubecenter/api/dio_client.dart';
+import 'package:kubecenter/auth/auth_repository.dart';
+import 'package:kubecenter/auth/auth_state.dart';
 import 'package:kubecenter/auth/secure_storage.dart';
 import 'package:kubecenter/cluster/cluster_provider.dart';
 
@@ -450,5 +452,124 @@ void main() {
           '(singleflight slot must reset after completion)',
     );
     expect(container.read(authTokenHolderProvider).accessToken, 'access-3');
+  });
+
+  // A session refused mid-use ends: the refresh the server rejected moves a
+  // signed-in app to sign-in, saying why when the require-passkeys policy
+  // refused it (R17).
+  group('AuthInterceptor ends a signed-in session the server refused', () {
+    Future<void> signIn(ProviderContainer container, MockDioAdapter mock) async {
+      mock.onJson('GET', '/api/v1/auth/me', body: {
+        'data': {
+          'user': {
+            'id': 'u1',
+            'username': 'alice',
+            'provider': 'local',
+            'roles': <String>[],
+          },
+          'rbac': <String, dynamic>{},
+        },
+      });
+      await container.read(authRepositoryProvider.notifier).applyAuthTokens(
+            accessToken: 'stale-access',
+            refreshToken: 'live-refresh',
+          );
+      expect(container.read(authRepositoryProvider), isA<AuthAuthenticated>());
+    }
+
+    void refuseRefresh(MockDioAdapter mock, {required int status, String? reason}) {
+      mock.on('GET', '/api/v1/protected', (_) {
+        return _json(
+          {
+            'error': {'code': 401, 'message': 'expired'},
+          },
+          status: 401,
+        );
+      });
+      mock.on('POST', '/api/v1/auth/refresh', (_) {
+        return _json(
+          {
+            'error': {
+              'code': status,
+              'message': 'refused',
+              'reason': ?reason,
+            },
+          },
+          status: status,
+        );
+      });
+    }
+
+    test('an enrollment-required refusal signs out with the enroll-on-web '
+        'message', () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      await signIn(container, mock);
+      refuseRefresh(mock, status: 403, reason: passkeyEnrollmentRequiredReason);
+
+      await expectLater(
+        container.read(dioProvider).get<dynamic>('/api/v1/protected'),
+        throwsA(isA<DioException>()),
+      );
+
+      final state = container.read(authRepositoryProvider);
+      expect(state, isA<AuthUnauthenticated>());
+      expect(
+        (state as AuthUnauthenticated).errorMessage,
+        passkeyEnrollmentRequiredMessage,
+      );
+      expect(container.read(authTokenHolderProvider).accessToken, isNull);
+      expect(
+        await container.read(secureTokenStoreProvider).readRefreshToken(),
+        isNull,
+      );
+    });
+
+    test('any other rejection signs out quietly', () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      await signIn(container, mock);
+      refuseRefresh(mock, status: 401);
+
+      await expectLater(
+        container.read(dioProvider).get<dynamic>('/api/v1/protected'),
+        throwsA(isA<DioException>()),
+      );
+
+      final state = container.read(authRepositoryProvider);
+      expect(state, isA<AuthUnauthenticated>());
+      expect((state as AuthUnauthenticated).errorMessage, isNull);
+    });
+
+    test('a transient refresh failure keeps the session', () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      await signIn(container, mock);
+      refuseRefresh(mock, status: 503);
+
+      await expectLater(
+        container.read(dioProvider).get<dynamic>('/api/v1/protected'),
+        throwsA(isA<DioException>()),
+      );
+
+      expect(container.read(authRepositoryProvider), isA<AuthAuthenticated>());
+    });
+
+    test('a session not yet signed in is left to its own flow', () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      container.read(authTokenHolderProvider).set('stale-access');
+      await container
+          .read(secureTokenStoreProvider)
+          .writeRefreshToken('stale-refresh');
+      refuseRefresh(mock, status: 403, reason: passkeyEnrollmentRequiredReason);
+
+      await expectLater(
+        container.read(dioProvider).get<dynamic>('/api/v1/protected'),
+        throwsA(isA<DioException>()),
+      );
+
+      expect(container.read(authRepositoryProvider), isA<AuthInitializing>());
+    });
   });
 }
