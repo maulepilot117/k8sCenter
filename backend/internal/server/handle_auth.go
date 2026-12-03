@@ -512,7 +512,7 @@ func (s *Server) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
 		Data: providers,
 		Metadata: authProvidersMetadata{
 			Total:             len(providers),
-			PasskeysAvailable: s.Config.Auth.Passkeys.Available(),
+			PasskeysAvailable: s.passkeysOn(),
 		},
 	})
 }

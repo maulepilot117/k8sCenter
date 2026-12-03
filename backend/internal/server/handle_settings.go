@@ -206,7 +206,7 @@ func (s *Server) handleUpdateAppSettings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	if msg := passkeyPolicyRefusal(patch, s.Passkeys != nil && s.Config.Auth.Passkeys.Available()); msg != "" {
+	if msg := passkeyPolicyRefusal(patch, s.passkeysOn()); msg != "" {
 		writeJSON(w, http.StatusBadRequest, api.Response{
 			Error: &api.APIError{Code: 400, Message: msg},
 		})

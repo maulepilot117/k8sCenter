@@ -227,6 +227,15 @@ type PasskeyPolicySource interface {
 	RequirePasskeys(ctx context.Context) (bool, error)
 }
 
+// passkeysOn reports whether passkeys are available on this server: the
+// operator configured them and the passkey service exists. Every passkey
+// decision (user creation, password resets, the require-passkeys policy,
+// session scopes, the providers metadata) asks this one question, so they
+// cannot disagree.
+func (s *Server) passkeysOn() bool {
+	return s.Passkeys != nil && s.Config.Auth.Passkeys.Available()
+}
+
 // sessionScopeTimeout bounds the policy and passkey reads for one token.
 const sessionScopeTimeout = 5 * time.Second
 
@@ -236,8 +245,7 @@ const sessionScopeTimeout = 5 * time.Second
 // policy is on; otherwise a full session. A read that fails is an error,
 // never a full session.
 func (s *Server) sessionScope(ctx context.Context, user *auth.User) (string, error) {
-	if user.Provider != "local" || s.Passkeys == nil || s.PasskeyPolicy == nil ||
-		!s.Config.Auth.Passkeys.Available() {
+	if user.Provider != "local" || s.PasskeyPolicy == nil || !s.passkeysOn() {
 		return "", nil
 	}
 	on, err := s.PasskeyPolicy.RequirePasskeys(ctx)

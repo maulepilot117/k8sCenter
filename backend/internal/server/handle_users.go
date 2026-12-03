@@ -51,7 +51,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	// While passkeys are available a new user never gets a password: they
 	// are created without one and handed an enrollment link (R10). Otherwise
 	// a password is required.
-	passkeysOn := s.Passkeys != nil && s.Config.Auth.Passkeys.Available()
+	passkeysOn := s.passkeysOn()
 	switch {
 	case passkeysOn && req.Password != "":
 		writeJSON(w, http.StatusBadRequest, api.Response{
@@ -418,7 +418,7 @@ func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request
 	// Removing passkeys bumps the session epoch; drop the cached one so the
 	// account's older sessions stop on their next request.
 	defer s.TokenValidator.InvalidateEpoch(id)
-	if s.Config.Auth.Passkeys.Available() {
+	if s.passkeysOn() {
 		err = s.LocalAuth.UpdatePassword(r.Context(), id, req.Password)
 	} else {
 		removedPasskeys, err = s.LocalAuth.ResetPasswordRemovingPasskeys(r.Context(), id, req.Password)
