@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import type { Column, Row } from "@/components/ui/ResourceTable.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
-import { apiDelete, apiGet, apiPut } from "@/lib/api.ts";
+import {
+  ApiError,
+  api,
+  apiDelete,
+  apiGet,
+  apiPost,
+  apiPut,
+} from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
-import type { LocalUser } from "@/lib/user-types.ts";
+import { STEP_UP_CANCELLED } from "@/lib/step-up.ts";
+import type { EnrollmentLinkIssued, LocalUser } from "@/lib/user-types.ts";
+import {
+  EnrollmentLinkDialog,
+  UserPasskeysDialog,
+} from "@/src/components/UserPasskeyDialogs.tsx";
 import UserWizard from "@/src/islands/UserWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
@@ -16,7 +29,33 @@ import { useStateRef } from "@/src/lib/use-state-ref.ts";
 type DialogState =
   | { kind: "idle" }
   | { kind: "confirmDelete"; user: LocalUser }
-  | { kind: "changePassword"; user: LocalUser; password: string };
+  | { kind: "changePassword"; user: LocalUser; password: string }
+  | { kind: "passkeys"; user: LocalUser }
+  | { kind: "enrollmentLink"; user: LocalUser; link: EnrollmentLinkIssued };
+
+/** GET /users/passkey-health: what strands a passkey user under the current
+ * configuration (passkey plan R3). */
+interface PasskeyHealth {
+  ok: boolean;
+  warnings: string[];
+}
+
+/** The sign-in column's text for a user, or null when the server could not
+ * read passkey usage. */
+function signInLabel(user: LocalUser): string | null {
+  switch (user.signInMethod) {
+    case "passkey":
+      return user.passkeyCount === 1
+        ? "Passkey"
+        : `Passkeys (${user.passkeyCount ?? 0})`;
+    case "password":
+      return "Password";
+    case "awaiting_enrollment":
+      return "Awaiting enrollment";
+    default:
+      return null;
+  }
+}
 
 export default function UserManager() {
   const { user: currentUser } = useAuth();
@@ -28,6 +67,10 @@ export default function UserManager() {
   const [actionLoading, setActionLoading, actionLoadingRef] =
     useStateRef(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  // Passkey controls appear only while passkeys are available (AE4); the
+  // health banner shows either way, since unavailability strands accounts.
+  const [passkeys, setPasskeys] = useState(false);
+  const [health, setHealth] = useState<PasskeyHealth | null>(null);
 
   const fetchUsers = useCallback(async () => {
     setLoading(true);
@@ -46,6 +89,45 @@ export default function UserManager() {
     if (!IS_BROWSER) return;
     fetchUsers();
   }, [fetchUsers]);
+
+  useEffect(() => {
+    if (!IS_BROWSER) return;
+    let active = true;
+    api<unknown>("/v1/auth/providers")
+      .then((res) => {
+        const meta = res.metadata as { passkeysAvailable?: boolean };
+        if (active) setPasskeys(meta?.passkeysAvailable === true);
+      })
+      .catch(() => {});
+    apiGet<PasskeyHealth>("/v1/users/passkey-health")
+      .then((res) => {
+        if (active) setHealth(res.data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSendLink = async (user: LocalUser) => {
+    if (actionLoadingRef.current) return;
+    setActionLoading(true);
+    try {
+      const res = await apiPost<EnrollmentLinkIssued>(
+        `/v1/users/${encodeURIComponent(user.id)}/enrollment-link`,
+      );
+      setDialog({ kind: "enrollmentLink", user, link: res.data });
+    } catch (err) {
+      if (err instanceof ApiError && err.reason === STEP_UP_CANCELLED) return;
+      const msg =
+        err instanceof ApiError
+          ? (err.detail ?? "Issuing the link failed")
+          : "Issuing the link failed";
+      showToast(msg, "error");
+    } finally {
+      setActionLoading(false);
+    }
+  };
 
   const handleDelete = async (user: LocalUser) => {
     if (actionLoadingRef.current) return;
@@ -86,9 +168,17 @@ export default function UserManager() {
 
   const columns: Column[] = [
     { key: "username", label: "Username", width: "2fr" },
+    ...(passkeys
+      ? [{ key: "signIn", label: "Sign-in", width: "1.5fr" } as Column]
+      : []),
     { key: "k8sIdentity", label: "Kubernetes Identity", width: "2fr" },
     { key: "roles", label: "Roles", width: "1.5fr" },
-    { key: "actions", label: "", width: "180px", align: "right" },
+    {
+      key: "actions",
+      label: "",
+      width: passkeys ? "400px" : "180px",
+      align: "right",
+    },
   ];
 
   const buildRows = (): Row[] => {
@@ -102,6 +192,7 @@ export default function UserManager() {
                 Loading users…
               </span>
             ),
+            signIn: null,
             k8sIdentity: null,
             roles: null,
             actions: null,
@@ -119,6 +210,7 @@ export default function UserManager() {
                 No local users found
               </span>
             ),
+            signIn: null,
             k8sIdentity: null,
             roles: null,
             actions: null,
@@ -128,6 +220,10 @@ export default function UserManager() {
     }
     return users.map((user) => {
       const isSelf = user.id === currentUserId;
+      const method = signInLabel(user);
+      // An account that signs in with a passkey cannot be given a password
+      // while passkeys are available; the server refuses it (R14).
+      const passwordAllowed = !(passkeys && user.signInMethod === "passkey");
       return {
         id: user.id,
         cells: {
@@ -158,6 +254,24 @@ export default function UserManager() {
                 </span>
               )}
             </div>
+          ),
+          signIn: (
+            <span
+              title={
+                user.passkeyLastUsedAt
+                  ? `Passkey last used ${new Date(user.passkeyLastUsedAt).toLocaleString()}`
+                  : undefined
+              }
+              style={{
+                fontSize: "13px",
+                color:
+                  user.signInMethod === "awaiting_enrollment"
+                    ? "var(--warning)"
+                    : "var(--text-muted)",
+              }}
+            >
+              {method ?? "—"}
+            </span>
           ),
           k8sIdentity: (
             <span
@@ -201,20 +315,47 @@ export default function UserManager() {
                 gap: "6px",
               }}
             >
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setDialog({
-                    kind: "changePassword",
-                    user,
-                    password: "",
-                  });
-                }}
-              >
-                Change Password
-              </Button>
+              {passkeys && !isSelf && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={actionLoading}
+                  onClick={() => {
+                    handleSendLink(user);
+                  }}
+                >
+                  Send enrollment link
+                </Button>
+              )}
+              {passkeys && !isSelf && (user.passkeyCount ?? 0) > 0 && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setDialog({ kind: "passkeys", user });
+                  }}
+                >
+                  Passkeys
+                </Button>
+              )}
+              {passwordAllowed && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setDialog({
+                      kind: "changePassword",
+                      user,
+                      password: "",
+                    });
+                  }}
+                >
+                  Change Password
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="danger"
@@ -249,6 +390,18 @@ export default function UserManager() {
 
       {/* Error */}
       {error && <ErrorBanner message={error} />}
+
+      {/* Passkeys stranded by the configuration (R3) */}
+      {health?.ok === false && (
+        <Alert variant="warning">
+          <p style={{ fontWeight: 600 }}>Some passkeys cannot be used</p>
+          {(health.warnings ?? []).map((w) => (
+            <p key={w} style={{ marginTop: "4px" }}>
+              {w}
+            </p>
+          ))}
+        </Alert>
+      )}
 
       {/* Table */}
       <ResourceTable columns={columns} rows={buildRows()} chevron={false} />
@@ -286,6 +439,26 @@ export default function UserManager() {
             handleChangePassword(dialog.user, dialog.password);
           }}
           onCancel={() => {
+            setDialog({ kind: "idle" });
+          }}
+        />
+      )}
+
+      {dialog.kind === "passkeys" && (
+        <UserPasskeysDialog
+          user={dialog.user}
+          onClose={() => {
+            setDialog({ kind: "idle" });
+          }}
+          onChanged={fetchUsers}
+        />
+      )}
+
+      {dialog.kind === "enrollmentLink" && (
+        <EnrollmentLinkDialog
+          user={dialog.user}
+          link={dialog.link}
+          onClose={() => {
             setDialog({ kind: "idle" });
           }}
         />
