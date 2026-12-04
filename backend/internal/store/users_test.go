@@ -115,6 +115,47 @@ func TestUserStore_DeleteRemovesStepUpGrants(t *testing.T) {
 	}
 }
 
+// grantStepUps opens a minute-long step-up window for each session id of
+// subject, revoking the subject's grants at cleanup.
+func grantStepUps(t *testing.T, grants *StepUpStore, subject string, sessionIDs ...string) {
+	t.Helper()
+	for _, sid := range sessionIDs {
+		if _, err := grants.Grant(t.Context(), sid, subject, auth.StepUpMethodPassword, time.Minute); err != nil {
+			t.Fatalf("granting %s: %v", sid, err)
+		}
+	}
+	t.Cleanup(func() { _ = grants.RevokeSubject(context.Background(), subject) })
+}
+
+// assertGrants checks which of subject's session ids hold an open window.
+func assertGrants(t *testing.T, grants *StepUpStore, subject string, want map[string]bool) {
+	t.Helper()
+	for sid, open := range want {
+		if _, active, err := grants.Active(t.Context(), sid, subject); err != nil || active != open {
+			t.Errorf("grant %s active = %v, %v; want %v", sid, active, err, open)
+		}
+	}
+}
+
+// Covers KTD5: a session-epoch bump ends every step-up window the account's
+// sessions hold, in the same statement, and leaves other accounts' alone.
+// Another replica can still accept an ended session's token until its epoch
+// cache expires, and must not find its window open.
+func TestUserStore_BumpEndsStepUpGrants(t *testing.T) {
+	pool := testDB(t)
+	s, grants := NewUserStore(pool), NewStepUpStore(pool)
+	id := newTestLocalUser(t, s)
+	other := newTestLocalUser(t, s)
+	grantStepUps(t, grants, id, id+"-sid-a", id+"-sid-b")
+	grantStepUps(t, grants, other, other+"-sid")
+
+	if _, err := s.BumpSessionEpoch(t.Context(), id); err != nil {
+		t.Fatalf("BumpSessionEpoch: %v", err)
+	}
+	assertGrants(t, grants, id, map[string]bool{id + "-sid-a": false, id + "-sid-b": false})
+	assertGrants(t, grants, other, map[string]bool{other + "-sid": true})
+}
+
 func TestUserStore_SessionEpoch(t *testing.T) {
 	pool := testDB(t)
 	ctx := t.Context()

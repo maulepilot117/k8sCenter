@@ -150,7 +150,7 @@ RETURNING `+enrollmentLinkColumns, tokenHash, owner))
 	}
 	// Redemption on an existing account ends its other sessions, and a new
 	// account has none to end, so the epoch is bumped either way (KTD6).
-	epoch, err := bumpSessionEpochTx(ctx, tx, owner)
+	epoch, err := bumpSessionEpochTx(ctx, tx, owner, "")
 	if err != nil {
 		return fail(err)
 	}
