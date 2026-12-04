@@ -27,6 +27,13 @@ type PasskeyStore struct {
 
 var _ auth.PasskeyStore = (*PasskeyStore)(nil)
 
+// SessionEpoch returns the account's session epoch, for a passkey sign-in
+// to read before it verifies the passkey (passkey plan KTD6). A missing
+// account is auth.ErrUserNotFound.
+func (s *PasskeyStore) SessionEpoch(ctx context.Context, userID string) (int64, error) {
+	return (&UserStore{pool: s.pool}).SessionEpoch(ctx, userID)
+}
+
 // NewPasskeyStore returns a passkey store over pool.
 func NewPasskeyStore(pool *pgxpool.Pool) *PasskeyStore {
 	return &PasskeyStore{pool: pool}

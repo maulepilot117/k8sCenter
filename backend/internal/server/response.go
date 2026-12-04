@@ -128,6 +128,26 @@ func (s *Server) issueTokenPair(w http.ResponseWriter, user *auth.User, cookieMo
 	return s.issueTokenPairAt(w, user, cookieMode, time.Now(), "")
 }
 
+// issueSignInTokens is [Server.issueTokenPair] for a sign-in that read the
+// account's session epoch before verifying its credential: the new session
+// starts at that epoch rather than one read now, so a sign-in-method change
+// that commits between the verification and this call ends the new session
+// like every other (KTD6).
+func (s *Server) issueSignInTokens(w http.ResponseWriter, user *auth.User, cookieMode bool, epoch int64) (string, string, error) {
+	sessionID, err := auth.NewSessionID()
+	if err != nil {
+		return "", "", err
+	}
+	if s.TokenValidator != nil {
+		// Any epoch this process cached is no newer than the store's; drop
+		// it so the next check reads a change that raced this sign-in.
+		s.TokenValidator.InvalidateEpoch(user.ID)
+	}
+	minted := *user
+	minted.SessionEpoch = epoch
+	return s.issueTokenPairAt(w, &minted, cookieMode, time.Now(), sessionID)
+}
+
 // issueTokenPairAt is the lower-level variant of [Server.issueTokenPair]
 // that stamps a caller-supplied LastRevalidated time on the new session.
 // The refresh handler's LDAP path uses this to preserve the original

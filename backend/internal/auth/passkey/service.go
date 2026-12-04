@@ -62,10 +62,12 @@ type Service struct {
 	users auth.UserStore
 }
 
-// passkeyStore is everything the service needs from the store.
+// passkeyStore is everything the service needs from the store. Sign-in
+// reads the account's session epoch through it (LoginResult.SessionEpoch).
 type passkeyStore interface {
 	auth.PasskeyStore
 	auth.EnrollmentLinkStore
+	auth.SessionEpochSource
 }
 
 // New builds a service for cfg. The configuration was validated at startup
@@ -373,6 +375,11 @@ type LoginResult struct {
 	// The assertion is accepted (synced passkeys may not keep a counter in
 	// step) and the caller audits the warning (KTD16).
 	CloneWarning bool
+	// SessionEpoch is the account's session epoch, read before its
+	// passkeys were loaded for verification; a sign-in's new session starts
+	// at it, so a passkey change that commits during the sign-in ends that
+	// session too (KTD6). FinishLogin sets it; step-up leaves it 0.
+	SessionEpoch int64
 }
 
 // BeginLogin starts a discoverable passkey sign-in: the browser offers any
@@ -401,19 +408,32 @@ func (s *Service) FinishLogin(ctx context.Context, ceremonyID string, response [
 		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
 	var owner string
+	var epoch int64
+	var epochErr error
 	handler := func(rawID, userHandle []byte) (webauthn.User, error) {
 		userID, err := s.store.UserIDByHandle(ctx, userHandle)
 		if err != nil {
 			return nil, err
 		}
 		owner = userID
+		// The epoch is read before the passkeys it verifies against: a
+		// removal that commits after this read ends the new session, and
+		// one that commits before it leaves no passkey to verify.
+		if epoch, epochErr = s.store.SessionEpoch(ctx, userID); epochErr != nil {
+			return nil, epochErr
+		}
 		return s.loadUser(ctx, userID)
 	}
 	_, cred, err := s.wa.ValidatePasskeyLogin(handler, session, parsed)
+	if epochErr != nil {
+		return LoginResult{}, fmt.Errorf("reading session epoch: %w", epochErr)
+	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
-	return s.recordUse(ctx, owner, cred)
+	res, err := s.recordUse(ctx, owner, cred)
+	res.SessionEpoch = epoch
+	return res, err
 }
 
 // BeginStepUp starts a passkey re-verification for userID's sign-in session

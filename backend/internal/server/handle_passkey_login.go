@@ -149,7 +149,7 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	accessToken, _, err := s.issueTokenPair(w, user, true /* cookieMode */)
+	accessToken, _, err := s.issueSignInTokens(w, user, true /* cookieMode */, res.SessionEpoch)
 	if err != nil {
 		s.Logger.Error("failed to issue tokens", "error", err)
 		writeJSON(w, http.StatusInternalServerError, api.Response{
