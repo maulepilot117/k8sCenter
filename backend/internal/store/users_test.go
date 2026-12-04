@@ -171,6 +171,10 @@ func TestUserStore_SessionEpoch(t *testing.T) {
 	if epoch, err := s.SessionEpoch(ctx, id); err != nil || epoch != 1 {
 		t.Errorf("epoch after bump = %d, %v; want 1", epoch, err)
 	}
+	// A password sign-in reads the epoch with the hash.
+	if rec, err := s.GetByUsername(ctx, id); err != nil || rec.SessionEpoch != 1 {
+		t.Errorf("GetByUsername epoch after bump = %v, %v; want 1", rec, err)
+	}
 	if _, err := s.SessionEpoch(ctx, id+"-missing"); !errors.Is(err, auth.ErrUserNotFound) {
 		t.Errorf("SessionEpoch for a missing user = %v, want ErrUserNotFound", err)
 	}

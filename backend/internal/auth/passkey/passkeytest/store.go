@@ -356,6 +356,19 @@ type passwordRules struct {
 	passkeys *Store
 }
 
+// GetByUsername carries the account's session epoch, as the PostgreSQL
+// user store reads it with the password hash.
+func (p passwordRules) GetByUsername(ctx context.Context, username string) (*auth.UserRecord, error) {
+	rec, err := p.MemoryUserStore.GetByUsername(ctx, username)
+	if err != nil {
+		return nil, err
+	}
+	p.passkeys.mu.Lock()
+	defer p.passkeys.mu.Unlock()
+	rec.SessionEpoch = p.passkeys.epochs[rec.ID]
+	return rec, nil
+}
+
 func (p passwordRules) UpdatePassword(ctx context.Context, id, passwordPHC string) error {
 	p.passkeys.mu.Lock()
 	defer p.passkeys.mu.Unlock()

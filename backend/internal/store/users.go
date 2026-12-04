@@ -80,13 +80,14 @@ func (s *UserStore) CreateFirstUser(ctx context.Context, u auth.UserRecord) (boo
 	return true, nil
 }
 
-// GetByUsername looks up a user by username.
+// GetByUsername looks up a user by username. It reads the session epoch in
+// the same row read as the password hash (auth.UserRecord.SessionEpoch).
 func (s *UserStore) GetByUsername(ctx context.Context, username string) (*auth.UserRecord, error) {
 	var u auth.UserRecord
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, username, password_phc, k8s_username, k8s_groups, roles
+		SELECT id, username, password_phc, k8s_username, k8s_groups, roles, session_epoch
 		FROM local_users WHERE username = $1`, username).Scan(
-		&u.ID, &u.Username, &u.PasswordPHC, &u.K8sUsername, &u.K8sGroups, &u.Roles)
+		&u.ID, &u.Username, &u.PasswordPHC, &u.K8sUsername, &u.K8sGroups, &u.Roles, &u.SessionEpoch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, auth.ErrUserNotFound

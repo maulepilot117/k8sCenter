@@ -64,6 +64,11 @@ type UserRecord struct {
 	K8sUsername string   `json:"k8sUsername"`
 	K8sGroups   []string `json:"k8sGroups"`
 	Roles       []string `json:"roles"`
+	// SessionEpoch is the account's session epoch (passkey plan KTD6),
+	// read by GetByUsername in the same row read as PasswordPHC so a
+	// password sign-in starts at the epoch its hash was checked against.
+	// Other reads leave it 0.
+	SessionEpoch int64 `json:"-"`
 }
 
 func (r *UserRecord) toUser() *User {
@@ -173,7 +178,12 @@ func (p *LocalProvider) Authenticate(ctx context.Context, creds Credentials) (*U
 		return nil, ErrInvalidCredentials
 	}
 
-	return stored.toUser(), nil
+	// The new session starts at the epoch read with the hash, not one read
+	// when the tokens are minted: a sign-in-method change that commits in
+	// between then ends this session like every other (KTD6).
+	user := stored.toUser()
+	user.SessionEpoch = stored.SessionEpoch
+	return user, nil
 }
 
 // CreateFirstUser atomically creates the first user only if no users exist.
