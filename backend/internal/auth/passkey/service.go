@@ -62,10 +62,12 @@ type Service struct {
 	users auth.UserStore
 }
 
-// passkeyStore is everything the service needs from the store.
+// passkeyStore is everything the service needs from the store. Sign-in
+// reads the account's session epoch through it (LoginResult.SessionEpoch).
 type passkeyStore interface {
 	auth.PasskeyStore
 	auth.EnrollmentLinkStore
+	auth.SessionEpochSource
 }
 
 // New builds a service for cfg. The configuration was validated at startup
@@ -135,11 +137,14 @@ func (s *Service) RenamePasskey(ctx context.Context, userID, id, name string) er
 	return s.store.RenamePasskey(ctx, userID, id, name)
 }
 
-// RemovePasskey removes one of userID's passkeys and returns it with the
-// account's session epoch afterwards, which the removal moved. A passkey
-// the account does not hold is auth.ErrPasskeyNotFound; its last passkey
-// is auth.ErrLastPasskey.
-func (s *Service) RemovePasskey(ctx context.Context, userID, id string) (auth.PasskeyCredential, int64, error) {
+// RemovePasskey removes one of userID's passkeys for the signed-in session
+// sessionID, at sessionEpoch, and returns it with the account's session
+// epoch afterwards, which the removal moved. A passkey the account does not
+// hold is auth.ErrPasskeyNotFound; its last passkey is auth.ErrLastPasskey.
+// When the account has moved past sessionEpoch the session has ended:
+// nothing is removed and the error is auth.ErrSessionRevoked. The removal
+// ends every other session's step-up grant and keeps sessionID's.
+func (s *Service) RemovePasskey(ctx context.Context, userID, id, sessionID string, sessionEpoch int64) (auth.PasskeyCredential, int64, error) {
 	creds, err := s.store.ListPasskeys(ctx, userID)
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
@@ -148,7 +153,7 @@ func (s *Service) RemovePasskey(ctx context.Context, userID, id string) (auth.Pa
 	if at < 0 {
 		return auth.PasskeyCredential{}, 0, auth.ErrPasskeyNotFound
 	}
-	epoch, err := s.store.DeletePasskey(ctx, userID, id)
+	epoch, err := s.store.DeleteOwnPasskey(ctx, userID, id, sessionID, sessionEpoch)
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
@@ -310,15 +315,15 @@ func (s *Service) FinishRegistration(ctx context.Context, ceremonyID string, res
 // passkey to their own account: the ceremony must have been begun for
 // userID, without an enrollment link. Any other ceremony is
 // ErrVerification, so a ceremony id taken from another account cannot add
-// a passkey to it. sessionEpoch is the requesting session's epoch: when the
-// account has moved past it (an admin revoked its passkeys while the
-// ceremony was in flight), the passkey is not stored and the error is
-// auth.ErrSessionRevoked.
-func (s *Service) FinishOwnRegistration(ctx context.Context, ceremonyID, userID string, sessionEpoch int64, response []byte, name string) (auth.PasskeyCredential, int64, error) {
+// a passkey to it. sessionID and sessionEpoch are the requesting session's:
+// when the account has moved past sessionEpoch the session has ended, the
+// passkey is not stored and the error is auth.ErrSessionRevoked. A first
+// passkey ends every other session's step-up grant and keeps sessionID's.
+func (s *Service) FinishOwnRegistration(ctx context.Context, ceremonyID, userID, sessionID string, sessionEpoch int64, response []byte, name string) (auth.PasskeyCredential, int64, error) {
 	return s.finishRegistrationWith(ctx, ceremonyID, response, name, func(c auth.PasskeyCeremony) bool {
 		return c.UserID == userID && c.LinkTokenHash == nil
 	}, func(ctx context.Context, cred auth.PasskeyCredential) (auth.PasskeyCredential, int64, error) {
-		return s.store.AddOwnPasskey(ctx, cred, sessionEpoch)
+		return s.store.AddOwnPasskey(ctx, cred, sessionID, sessionEpoch)
 	})
 }
 
@@ -405,6 +410,11 @@ type LoginResult struct {
 	// The assertion is accepted (synced passkeys may not keep a counter in
 	// step) and the caller audits the warning (KTD16).
 	CloneWarning bool
+	// SessionEpoch is the account's session epoch, read before its
+	// passkeys were loaded for verification; a sign-in's new session starts
+	// at it, so a passkey change that commits during the sign-in ends that
+	// session too (KTD6). FinishLogin sets it; step-up leaves it 0.
+	SessionEpoch int64
 }
 
 // BeginLogin starts a discoverable passkey sign-in: the browser offers any
@@ -433,19 +443,32 @@ func (s *Service) FinishLogin(ctx context.Context, ceremonyID string, response [
 		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
 	var owner string
+	var epoch int64
+	var epochErr error
 	handler := func(rawID, userHandle []byte) (webauthn.User, error) {
 		userID, err := s.store.UserIDByHandle(ctx, userHandle)
 		if err != nil {
 			return nil, err
 		}
 		owner = userID
+		// The epoch is read before the passkeys it verifies against: a
+		// removal that commits after this read ends the new session, and
+		// one that commits before it leaves no passkey to verify.
+		if epoch, epochErr = s.store.SessionEpoch(ctx, userID); epochErr != nil {
+			return nil, epochErr
+		}
 		return s.loadUser(ctx, userID)
 	}
 	_, cred, err := s.wa.ValidatePasskeyLogin(handler, session, parsed)
+	if epochErr != nil {
+		return LoginResult{}, fmt.Errorf("reading session epoch: %w", epochErr)
+	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
-	return s.recordUse(ctx, owner, cred)
+	res, err := s.recordUse(ctx, owner, cred)
+	res.SessionEpoch = epoch
+	return res, err
 }
 
 // BeginStepUp starts a passkey re-verification for userID's sign-in session

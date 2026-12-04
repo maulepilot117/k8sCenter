@@ -36,6 +36,7 @@ func (f fixedPasskeyList) ListPasskeys(context.Context, string) ([]auth.PasskeyC
 func passkeyServiceOver[S interface {
 	auth.PasskeyStore
 	auth.EnrollmentLinkStore
+	auth.SessionEpochSource
 }](t *testing.T, store S) *passkey.Service {
 	t.Helper()
 	svc, err := passkey.New(passkey.Config{RPID: loginRPID, Origins: []string{loginOrigin}, DisplayName: "k8sCenter"},
@@ -780,6 +781,74 @@ func TestRemovePasskey_EndsOtherSessions(t *testing.T) {
 	if len(audits) != 1 || audits[0].Result != audit.ResultSuccess || audits[0].User != "admin" ||
 		audits[0].ResourceName != phoneID || audits[0].Detail != "passkey: Phone" {
 		t.Errorf("passkey_remove audits = %+v; want one naming Phone", audits)
+	}
+}
+
+// A session the account has moved past cannot change its passkeys, even
+// while this process still holds the session's old epoch from cache (the
+// account's sessions were ended on another replica). Both the add and the
+// removal are refused with 401, change nothing and issue no tokens.
+func TestOwnPasskeyChanges_RefuseEndedSession(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, _, _ := e.enroll(t, "admin", "password1234", "Laptop")
+	phoneID := decodeAdded(t, e.add(t, token, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone")).Passkey.ID
+	ceremony, creation := e.begin(t, token) // the validator now holds this epoch
+	if _, err := e.store.BumpSessionEpoch(context.Background(), e.adminID); err != nil {
+		t.Fatal(err)
+	}
+
+	added := e.finish(t, token, ceremony, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin).Create(t, creation), "Key")
+	removed := e.remove(token, phoneID)
+	for name, w := range map[string]*httptest.ResponseRecorder{"add": added, "remove": removed} {
+		if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "accessToken") || refreshCookie(w) != "" {
+			t.Errorf("%s from an ended session = %d %s; want 401 with no tokens", name, w.Code, w.Body.String())
+		}
+	}
+	if n := e.count(t, e.adminID); n != 2 {
+		t.Errorf("passkeys = %d; want the laptop and the phone, unchanged", n)
+	}
+	audits := e.passkeyAudits()
+	if last := audits[len(audits)-1]; last.Result != audit.ResultFailure || last.Detail != "session ended before the passkey was stored" {
+		t.Errorf("last passkey_add audit = %+v; want the refused add", last)
+	}
+	if got := e.auditsOf(audit.ActionPasskeyRemove); len(got) != 0 {
+		t.Errorf("passkey_remove audits = %+v; want none", got)
+	}
+}
+
+// bumpOnUse is a store on which the account's sessions end while a passkey
+// sign-in is between verifying the passkey and issuing tokens, as when a
+// passkey change commits on another request at that moment.
+type bumpOnUse struct{ *passkeytest.Store }
+
+func (b bumpOnUse) RecordPasskeyUse(ctx context.Context, credentialID []byte, use auth.PasskeyUse) error {
+	if err := b.Store.RecordPasskeyUse(ctx, credentialID, use); err != nil {
+		return err
+	}
+	cred, err := b.PasskeyByCredentialID(ctx, credentialID)
+	if err != nil {
+		return err
+	}
+	_, err = b.BumpSessionEpoch(ctx, cred.UserID)
+	return err
+}
+
+// A passkey sign-in starts its session at the epoch it read before
+// verifying the passkey, so a change that ends the account's sessions while
+// the sign-in is in flight ends the new session too.
+func TestPasskeyLogin_RacingChangeEndsNewSession(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	_, laptop, _ := e.enroll(t, "admin", "password1234", "Laptop")
+	svc, err := passkey.New(passkey.Config{RPID: loginRPID, Origins: []string{loginOrigin}, DisplayName: "k8sCenter"},
+		bumpOnUse{e.store}, e.store.Users())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.Passkeys = svc
+
+	token := passkeyAccessToken(t, &passkeyLogin{srv: e.srv, signer: laptop})
+	if code := get(t, e.srv, "/api/v1/auth/stepup", token); code != http.StatusUnauthorized {
+		t.Errorf("/auth/stepup with the raced sign-in's token = %d; want 401", code)
 	}
 }
 

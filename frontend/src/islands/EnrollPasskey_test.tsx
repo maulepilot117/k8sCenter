@@ -160,6 +160,8 @@ test("the token is read from the fragment, removed from the URL, and checked", a
 /** A server whose begin answers by the link's token; finish is refused. */
 function stubBeginByToken(
   answers: Record<string, () => Response | Promise<Response>>,
+  finish: () => Response | Promise<Response> = () =>
+    failure(400, "the passkey could not be verified"),
 ) {
   globalThis.fetch = (async (
     input: string | URL | Request,
@@ -167,9 +169,7 @@ function stubBeginByToken(
   ) => {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     calls.push({ url: String(input), body });
-    if (String(input).endsWith("/enroll/finish")) {
-      return failure(400, "the passkey could not be verified");
-    }
+    if (String(input).endsWith("/enroll/finish")) return finish();
     const answer = answers[body.token as string];
     if (!answer) throw new Error(`unexpected ${String(input)}`);
     return answer();
@@ -238,6 +238,78 @@ test("the passkey is created for the newer link even when the older one answers 
   await create();
   const [finish] = calls.filter((c) => c.url.endsWith("/enroll/finish"));
   expect(finish.body).toMatchObject({ token: "fresh", ceremonyId: "c-fresh" });
+});
+
+const createButton = () =>
+  body().getByRole("button", { name: "Create passkey" }) as HTMLButtonElement;
+
+test("an attempt on the older link stops when a newer link opens during its passkey prompt", async () => {
+  let answerPrompt: (credential: unknown) => void = () => {};
+  installWebAuthn(() => new Promise((resolve) => (answerPrompt = resolve)));
+  stubBeginByToken({
+    old: () => data({ ceremonyId: "c-old", options: CREATION }),
+    fresh: () => data({ ceremonyId: "c-fresh", options: CREATION }),
+  });
+  await open("#old");
+  await create();
+  await openOver("#fresh");
+  expect(createButton().disabled).toBe(false);
+
+  await act(async () => answerPrompt({ toJSON: () => ({ id: "new" }) }));
+  await settle();
+  // The old link is neither finished nor redeemed into a session.
+  expect(calls.some((c) => c.url.endsWith("/enroll/finish"))).toBe(false);
+  expect(getAccessToken()).toBeNull();
+  expect(location.pathname).toBe("/enroll");
+  expect(createButton().disabled).toBe(false);
+});
+
+test("a failure on the older link after a newer one opened neither shows nor retries it", async () => {
+  installWebAuthn();
+  let answerFinish: (res: Response) => void = () => {};
+  stubBeginByToken(
+    {
+      old: () => data({ ceremonyId: "c-old", options: CREATION }),
+      fresh: () => data({ ceremonyId: "c-fresh", options: CREATION }),
+    },
+    () => new Promise<Response>((resolve) => (answerFinish = resolve)),
+  );
+  await open("#old");
+  await create();
+  await openOver("#fresh");
+
+  await act(async () =>
+    answerFinish(failure(400, "the passkey could not be verified")),
+  );
+  await settle();
+  expect(
+    calls.filter((c) => c.url.endsWith("/enroll/begin")).map((c) => c.body),
+  ).toEqual([{ token: "old" }, { token: "fresh" }]);
+  expect(body().queryByText("the passkey could not be verified")).toBeNull();
+  expect(createButton().disabled).toBe(false);
+});
+
+test("the older link finishing after a newer one opened does not sign in with it", async () => {
+  installWebAuthn();
+  let answerFinish: (res: Response) => void = () => {};
+  stubBeginByToken(
+    {
+      old: () => data({ ceremonyId: "c-old", options: CREATION }),
+      fresh: () => data({ ceremonyId: "c-fresh", options: CREATION }),
+    },
+    () => new Promise<Response>((resolve) => (answerFinish = resolve)),
+  );
+  await open("#old");
+  await create();
+  await openOver("#fresh");
+
+  await act(async () =>
+    answerFinish(data({ accessToken: "old-session", expiresIn: 900 })),
+  );
+  await settle();
+  expect(getAccessToken()).toBeNull();
+  expect(location.pathname).toBe("/enroll");
+  expect(createButton().disabled).toBe(false);
 });
 
 test("a newer link clears the message an attempt on the older one left", async () => {

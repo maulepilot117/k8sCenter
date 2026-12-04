@@ -252,6 +252,66 @@ func TestPasskeyStore_DeletePasskey(t *testing.T) {
 	}
 }
 
+// Covers KTD5 and KTD6 for a user changing their own passkeys. A session
+// whose epoch is no longer the account's has been ended, though another
+// replica may still accept its token: it can neither add nor remove a
+// passkey, and nothing is stored or removed. A current session's change
+// ends every other session's step-up window and keeps its own. A change
+// made without a session (setup, an admin reset) keeps none.
+func TestPasskeyStore_OwnChanges(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s, grants := NewUserStore(pool), NewPasskeyStore(pool), NewStepUpStore(pool)
+	id := newPasskeyUser(t, users, s)
+	mine, theirs := id+"-sid-mine", id+"-sid-theirs"
+	grantStepUps(t, grants, id, mine, theirs)
+
+	// The account is at epoch 0; a session at -1 was ended before it.
+	if _, _, err := s.AddOwnPasskey(ctx, testPasskey(id, "a"), mine, -1); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("an ended session's add = %v, want ErrSessionRevoked", err)
+	}
+	if list, err := s.ListPasskeys(ctx, id); err != nil || len(list) != 0 {
+		t.Fatalf("passkeys after a refused add = %d, %v; want none", len(list), err)
+	}
+	assertGrants(t, grants, id, map[string]bool{mine: true, theirs: true})
+
+	a, epoch, err := s.AddOwnPasskey(ctx, testPasskey(id, "a"), mine, 0)
+	if err != nil || epoch != 1 {
+		t.Fatalf("first own add = %d, %v; want epoch 1", epoch, err)
+	}
+	assertGrants(t, grants, id, map[string]bool{mine: true, theirs: false})
+
+	// A second passkey moves no epoch, so a session still at 0 is stale.
+	if _, _, err := s.AddOwnPasskey(ctx, testPasskey(id, "b"), mine, 0); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("a stale session's second add = %v, want ErrSessionRevoked", err)
+	}
+	b, epoch, err := s.AddOwnPasskey(ctx, testPasskey(id, "b"), mine, 1)
+	if err != nil || epoch != 1 {
+		t.Fatalf("second own add = %d, %v; want epoch 1 unchanged", epoch, err)
+	}
+
+	grantStepUps(t, grants, id, theirs)
+	if _, err := s.DeleteOwnPasskey(ctx, id, b.ID, mine, 0); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("a stale session's removal = %v, want ErrSessionRevoked", err)
+	}
+	if list, err := s.ListPasskeys(ctx, id); err != nil || len(list) != 2 {
+		t.Fatalf("passkeys after a refused removal = %d, %v; want 2", len(list), err)
+	}
+	if epoch, err := s.DeleteOwnPasskey(ctx, id, b.ID, mine, 1); err != nil || epoch != 2 {
+		t.Fatalf("own removal = %d, %v; want epoch 2", epoch, err)
+	}
+	assertGrants(t, grants, id, map[string]bool{mine: true, theirs: false})
+
+	// Without a session the bump keeps no window.
+	if _, _, err := s.AddPasskey(ctx, testPasskey(id, "c")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeletePasskey(ctx, id, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertGrants(t, grants, id, map[string]bool{mine: false})
+}
+
 // Two concurrent deletes of an account's two passkeys: exactly one succeeds.
 // The rendezvous holds the first delete's passkey count open until the
 // second's completes: with the owner lock the second waits for the first to
@@ -490,7 +550,7 @@ func TestPasskeyStore_AddOwnPasskeyFencedOnSessionEpoch(t *testing.T) {
 	id := newPasskeyUser(t, users, s)
 
 	session := sessionEpochOf(t, users, id)
-	_, epoch, err := s.AddOwnPasskey(ctx, testPasskey(id, "a"), session)
+	_, epoch, err := s.AddOwnPasskey(ctx, testPasskey(id, "a"), id+"-sid", session)
 	if err != nil {
 		t.Fatalf("AddOwnPasskey at the current epoch: %v", err)
 	}
@@ -506,7 +566,7 @@ func TestPasskeyStore_AddOwnPasskeyFencedOnSessionEpoch(t *testing.T) {
 	}
 	revoked := sessionEpochOf(t, users, id)
 
-	if _, _, err := s.AddOwnPasskey(ctx, testPasskey(id, "b"), session); !errors.Is(err, auth.ErrSessionRevoked) {
+	if _, _, err := s.AddOwnPasskey(ctx, testPasskey(id, "b"), id+"-sid", session); !errors.Is(err, auth.ErrSessionRevoked) {
 		t.Fatalf("add from the revoked session = %v; want ErrSessionRevoked", err)
 	}
 	if list, err := s.ListPasskeys(ctx, id); err != nil || len(list) != 0 {

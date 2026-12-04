@@ -117,7 +117,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, _, err := s.issueTokenPair(w, user, true /* cookieMode */)
+	// A local sign-in starts at the session epoch read with the password
+	// hash, so a sign-in-method change that commits after that read ends
+	// this session too (KTD6). LDAP has no epoch.
+	var accessToken string
+	if user.Provider == "local" {
+		accessToken, _, err = s.issueSignInTokens(w, user, true /* cookieMode */, user.SessionEpoch)
+	} else {
+		accessToken, _, err = s.issueTokenPair(w, user, true /* cookieMode */)
+	}
 	if err != nil {
 		s.Logger.Error("failed to issue tokens", "error", err)
 		writeJSON(w, http.StatusInternalServerError, api.Response{

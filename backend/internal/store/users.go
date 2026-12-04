@@ -80,13 +80,14 @@ func (s *UserStore) CreateFirstUser(ctx context.Context, u auth.UserRecord) (boo
 	return true, nil
 }
 
-// GetByUsername looks up a user by username.
+// GetByUsername looks up a user by username. It reads the session epoch in
+// the same row read as the password hash (auth.UserRecord.SessionEpoch).
 func (s *UserStore) GetByUsername(ctx context.Context, username string) (*auth.UserRecord, error) {
 	var u auth.UserRecord
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, username, password_phc, k8s_username, k8s_groups, roles
+		SELECT id, username, password_phc, k8s_username, k8s_groups, roles, session_epoch
 		FROM local_users WHERE username = $1`, username).Scan(
-		&u.ID, &u.Username, &u.PasswordPHC, &u.K8sUsername, &u.K8sGroups, &u.Roles)
+		&u.ID, &u.Username, &u.PasswordPHC, &u.K8sUsername, &u.K8sGroups, &u.Roles, &u.SessionEpoch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, auth.ErrUserNotFound
@@ -232,11 +233,12 @@ func (s *UserStore) SessionEpoch(ctx context.Context, id string) (int64, error) 
 }
 
 // BumpSessionEpoch increments the user's session epoch on its own and
-// returns the new value, ending every session minted before it. Changes
-// that must bump it atomically with another write call bumpSessionEpochTx
-// inside their own transaction instead.
+// returns the new value, ending every session minted before it and every
+// step-up window those sessions hold. Changes that must bump it atomically
+// with another write call bumpSessionEpochTx inside their own transaction
+// instead.
 func (s *UserStore) BumpSessionEpoch(ctx context.Context, id string) (int64, error) {
-	return bumpSessionEpochTx(ctx, s.pool, id)
+	return bumpSessionEpochTx(ctx, s.pool, id, "")
 }
 
 // rowQuerier is the part of pgxpool.Pool and pgx.Tx the epoch bump needs.
@@ -247,11 +249,21 @@ type rowQuerier interface {
 // bumpSessionEpochTx increments the session epoch through q, which is a
 // transaction when the bump belongs to a larger change (first enrollment,
 // passkey removal, link redemption). It returns the new value.
-func bumpSessionEpochTx(ctx context.Context, q rowQuerier, id string) (int64, error) {
+//
+// The same statement ends the step-up grants of every session the bump ends
+// (KTD5). Another replica, or the server after a recovery run, can accept an
+// ended session's token until its epoch cache expires; without this its
+// open window would let it make guarded changes in that time. keepSessionID
+// is the session making a change to its own account, which continues at the
+// new epoch with its window (KTD6); empty ends every grant the account has.
+func bumpSessionEpochTx(ctx context.Context, q rowQuerier, id, keepSessionID string) (int64, error) {
 	var epoch int64
-	err := q.QueryRow(ctx,
-		`UPDATE local_users SET session_epoch = session_epoch + 1 WHERE id = $1 RETURNING session_epoch`,
-		id).Scan(&epoch)
+	err := q.QueryRow(ctx, `
+WITH ended_grants AS (
+    DELETE FROM step_up_grants WHERE subject = $1 AND session_id <> $2
+)
+UPDATE local_users SET session_epoch = session_epoch + 1 WHERE id = $1 RETURNING session_epoch`,
+		id, keepSessionID).Scan(&epoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, auth.ErrUserNotFound
 	}
@@ -315,7 +327,7 @@ func (s *UserStore) setPassword(ctx context.Context, id, passwordPHC string, rem
 	}
 	if removed > 0 {
 		// Sessions signed in with the removed passkeys end, as for a revoke.
-		if _, err := bumpSessionEpochTx(ctx, tx, id); err != nil {
+		if _, err := bumpSessionEpochTx(ctx, tx, id, ""); err != nil {
 			return 0, err
 		}
 	}

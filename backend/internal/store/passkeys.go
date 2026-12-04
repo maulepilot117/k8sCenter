@@ -27,6 +27,13 @@ type PasskeyStore struct {
 
 var _ auth.PasskeyStore = (*PasskeyStore)(nil)
 
+// SessionEpoch returns the account's session epoch, for a passkey sign-in
+// to read before it verifies the passkey (passkey plan KTD6). A missing
+// account is auth.ErrUserNotFound.
+func (s *PasskeyStore) SessionEpoch(ctx context.Context, userID string) (int64, error) {
+	return (&UserStore{pool: s.pool}).SessionEpoch(ctx, userID)
+}
+
 // NewPasskeyStore returns a passkey store over pool.
 func NewPasskeyStore(pool *pgxpool.Pool) *PasskeyStore {
 	return &PasskeyStore{pool: pool}
@@ -126,21 +133,43 @@ func (s *PasskeyStore) AddPasskey(ctx context.Context, cred auth.PasskeyCredenti
 	return s.addPasskey(ctx, cred, nil)
 }
 
-// AddOwnPasskey is AddPasskey for a signed-in user registering a passkey
-// on their own account. sessionEpoch is the epoch of the session making the
-// request. Once the owner row is locked, any other epoch means a change
-// committed after that session signed in (an admin revoke, a link
-// redemption, a recovery) has ended it, and the add is refused with
-// ErrSessionRevoked: otherwise a revoked session's registration, finishing
-// after an admin revoke-all, would count as the account's first passkey and
-// re-mint the session the revoke ended.
-func (s *PasskeyStore) AddOwnPasskey(ctx context.Context, cred auth.PasskeyCredential, sessionEpoch int64) (auth.PasskeyCredential, int64, error) {
-	return s.addPasskey(ctx, cred, &sessionEpoch)
+// ownChange is the signed-in session changing its own account's passkeys.
+type ownChange struct {
+	sessionID string
+	epoch     int64
 }
 
-// addPasskey stores cred, refusing it when sessionEpoch is set and differs
-// from the locked owner's epoch.
-func (s *PasskeyStore) addPasskey(ctx context.Context, cred auth.PasskeyCredential, sessionEpoch *int64) (auth.PasskeyCredential, int64, error) {
+// checkCaller refuses an own change from a session that has already ended:
+// once the owner row is locked, an epoch other than the session's means a
+// change committed after it signed in (a removal on another replica, a link
+// redemption, a recovery run) has ended it. Its token can still pass the
+// epoch cache for a while, and a change it made then would re-mint it at
+// the current epoch.
+func (c *ownChange) checkCaller(lockedEpoch int64) error {
+	if c != nil && c.epoch != lockedEpoch {
+		return auth.ErrSessionRevoked
+	}
+	return nil
+}
+
+// keepSessionID is the session whose step-up grant survives the change's
+// epoch bump: the caller's own, when it continues at the new epoch.
+func (c *ownChange) keepSessionID() string {
+	if c == nil {
+		return ""
+	}
+	return c.sessionID
+}
+
+// AddOwnPasskey is AddPasskey for a signed-in user registering a passkey on
+// their own account from session sessionID at sessionEpoch. It refuses with
+// ErrSessionRevoked, storing nothing, when that session has ended, and a
+// first passkey's bump leaves the session's step-up window open.
+func (s *PasskeyStore) AddOwnPasskey(ctx context.Context, cred auth.PasskeyCredential, sessionID string, sessionEpoch int64) (auth.PasskeyCredential, int64, error) {
+	return s.addPasskey(ctx, cred, &ownChange{sessionID: sessionID, epoch: sessionEpoch})
+}
+
+func (s *PasskeyStore) addPasskey(ctx context.Context, cred auth.PasskeyCredential, own *ownChange) (auth.PasskeyCredential, int64, error) {
 	if err := validateNewPasskey(cred); err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
@@ -154,8 +183,8 @@ func (s *PasskeyStore) addPasskey(ctx context.Context, cred auth.PasskeyCredenti
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
-	if sessionEpoch != nil && *sessionEpoch != epoch {
-		return auth.PasskeyCredential{}, 0, auth.ErrSessionRevoked
+	if err := own.checkCaller(epoch); err != nil {
+		return auth.PasskeyCredential{}, 0, err
 	}
 	stored, first, err := insertPasskeyTx(ctx, tx, cred)
 	if err != nil {
@@ -164,7 +193,7 @@ func (s *PasskeyStore) addPasskey(ctx context.Context, cred auth.PasskeyCredenti
 	if first {
 		// Every session minted before the account became passkey-only ends
 		// (KTD6).
-		if epoch, err = bumpSessionEpochTx(ctx, tx, cred.UserID); err != nil {
+		if epoch, err = bumpSessionEpochTx(ctx, tx, cred.UserID, own.keepSessionID()); err != nil {
 			return auth.PasskeyCredential{}, 0, err
 		}
 	}
@@ -292,6 +321,18 @@ UPDATE webauthn_credentials
 // DeletePasskey removes the account's passkey unless it is the last one, and
 // bumps the epoch so sessions signed in with the removed passkey end.
 func (s *PasskeyStore) DeletePasskey(ctx context.Context, userID, id string) (int64, error) {
+	return s.deletePasskey(ctx, userID, id, nil)
+}
+
+// DeleteOwnPasskey is DeletePasskey for a signed-in user removing one of
+// their own passkeys from session sessionID at sessionEpoch. It refuses with
+// ErrSessionRevoked when that session has ended, and the bump leaves the
+// session's step-up window open.
+func (s *PasskeyStore) DeleteOwnPasskey(ctx context.Context, userID, id, sessionID string, sessionEpoch int64) (int64, error) {
+	return s.deletePasskey(ctx, userID, id, &ownChange{sessionID: sessionID, epoch: sessionEpoch})
+}
+
+func (s *PasskeyStore) deletePasskey(ctx context.Context, userID, id string, own *ownChange) (int64, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("beginning passkey delete: %w", err)
@@ -300,8 +341,16 @@ func (s *PasskeyStore) DeletePasskey(ctx context.Context, userID, id string) (in
 
 	// Lock the owner first: two concurrent deletes of an account's last two
 	// passkeys serialize here, and the second sees one left.
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM local_users WHERE id = $1 FOR UPDATE`, userID); err != nil {
+	var locked int64
+	err = tx.QueryRow(ctx, `SELECT session_epoch FROM local_users WHERE id = $1 FOR UPDATE`, userID).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, auth.ErrPasskeyNotFound
+	}
+	if err != nil {
 		return 0, fmt.Errorf("locking user: %w", err)
+	}
+	if err := own.checkCaller(locked); err != nil {
+		return 0, err
 	}
 	var owned bool
 	var count int
@@ -321,7 +370,7 @@ SELECT COALESCE(bool_or(id = $2::uuid), false), count(*)
 	if _, err := tx.Exec(ctx, `DELETE FROM webauthn_credentials WHERE id = $2 AND user_id = $1`, userID, id); err != nil {
 		return 0, fmt.Errorf("deleting passkey: %w", err)
 	}
-	epoch, err := bumpSessionEpochTx(ctx, tx, userID)
+	epoch, err := bumpSessionEpochTx(ctx, tx, userID, own.keepSessionID())
 	if err != nil {
 		return 0, err
 	}
@@ -419,7 +468,7 @@ SELECT count(*) FROM local_users u
 			return res, fmt.Errorf("revoking passkeys: %w", err)
 		}
 	}
-	if res.Epoch, err = bumpSessionEpochTx(ctx, tx, rev.UserID); err != nil {
+	if res.Epoch, err = bumpSessionEpochTx(ctx, tx, rev.UserID, ""); err != nil {
 		return res, err
 	}
 	if rev.Link != nil {

@@ -16,7 +16,10 @@ import (
 // removes the password and bumps the epoch; removing a passkey bumps it and
 // refuses the last one; ceremonies are consumed once; issuing a link
 // supersedes the account's earlier one, links expire, and a redemption whose
-// insert fails leaves its link usable. It is also an auth.SessionEpochSource.
+// insert fails leaves its link usable; an own change from a session whose
+// epoch is not the account's is refused. It holds no step-up grants, so the
+// grants an epoch bump ends in PostgreSQL are the store package's to test.
+// It is also an auth.SessionEpochSource.
 type Store struct {
 	// Now is the store's clock for link expiry; tests move it forward.
 	Now func() time.Time
@@ -83,24 +86,21 @@ func (m *Store) PasskeyByCredentialID(_ context.Context, credentialID []byte) (a
 }
 
 func (m *Store) AddPasskey(ctx context.Context, cred auth.PasskeyCredential) (auth.PasskeyCredential, int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.addPasskey(ctx, cred)
+	return m.addPasskey(ctx, cred, nil)
 }
 
-// AddOwnPasskey refuses the add when the account's epoch has moved past the
-// requesting session's, as the PostgreSQL store does under its row lock.
-func (m *Store) AddOwnPasskey(ctx context.Context, cred auth.PasskeyCredential, sessionEpoch int64) (auth.PasskeyCredential, int64, error) {
+// AddOwnPasskey refuses with ErrSessionRevoked when sessionEpoch is not the
+// account's, as the PostgreSQL store does under its row lock.
+func (m *Store) AddOwnPasskey(ctx context.Context, cred auth.PasskeyCredential, _ string, sessionEpoch int64) (auth.PasskeyCredential, int64, error) {
+	return m.addPasskey(ctx, cred, &sessionEpoch)
+}
+
+func (m *Store) addPasskey(ctx context.Context, cred auth.PasskeyCredential, sessionEpoch *int64) (auth.PasskeyCredential, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.epochs[cred.UserID] != sessionEpoch {
+	if sessionEpoch != nil && *sessionEpoch != m.epochs[cred.UserID] {
 		return auth.PasskeyCredential{}, 0, auth.ErrSessionRevoked
 	}
-	return m.addPasskey(ctx, cred)
-}
-
-// addPasskey stores cred; m.mu is held.
-func (m *Store) addPasskey(ctx context.Context, cred auth.PasskeyCredential) (auth.PasskeyCredential, int64, error) {
 	for _, list := range m.passkeys {
 		for _, c := range list {
 			if string(c.CredentialID) == string(cred.CredentialID) {
@@ -205,8 +205,21 @@ func (m *Store) RecordPasskeyUse(_ context.Context, credentialID []byte, use aut
 // (ErrLastPasskey) and bumps the epoch, as in PostgreSQL. A passkey the
 // account does not hold is ErrPasskeyNotFound.
 func (m *Store) DeletePasskey(_ context.Context, userID, id string) (int64, error) {
+	return m.deletePasskey(userID, id, nil)
+}
+
+// DeleteOwnPasskey refuses with ErrSessionRevoked when sessionEpoch is not
+// the account's, as the PostgreSQL store does under its row lock.
+func (m *Store) DeleteOwnPasskey(_ context.Context, userID, id, _ string, sessionEpoch int64) (int64, error) {
+	return m.deletePasskey(userID, id, &sessionEpoch)
+}
+
+func (m *Store) deletePasskey(userID, id string, sessionEpoch *int64) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if sessionEpoch != nil && *sessionEpoch != m.epochs[userID] {
+		return 0, auth.ErrSessionRevoked
+	}
 	list := m.passkeys[userID]
 	at := slices.IndexFunc(list, func(c auth.PasskeyCredential) bool { return c.ID == id })
 	switch {
@@ -408,6 +421,19 @@ func (m *Store) Users() auth.UserStore { return passwordRules{m.users, m} }
 type passwordRules struct {
 	*auth.MemoryUserStore
 	passkeys *Store
+}
+
+// GetByUsername carries the account's session epoch, as the PostgreSQL
+// user store reads it with the password hash.
+func (p passwordRules) GetByUsername(ctx context.Context, username string) (*auth.UserRecord, error) {
+	rec, err := p.MemoryUserStore.GetByUsername(ctx, username)
+	if err != nil {
+		return nil, err
+	}
+	p.passkeys.mu.Lock()
+	defer p.passkeys.mu.Unlock()
+	rec.SessionEpoch = p.passkeys.epochs[rec.ID]
+	return rec, nil
 }
 
 func (p passwordRules) UpdatePassword(ctx context.Context, id, passwordPHC string) error {

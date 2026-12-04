@@ -46,6 +46,30 @@ func TestLocalProvider_CreateAndAuthenticate(t *testing.T) {
 	}
 }
 
+// A password sign-in's user carries the session epoch the store read with
+// the hash, so the new session starts at it rather than at one read later
+// (passkey plan KTD6).
+func TestLocalProvider_AuthenticateCarriesStoredEpoch(t *testing.T) {
+	store := NewMemoryUserStore()
+	p := NewLocalProvider(store, testLogger())
+	rec, err := p.hashAndBuild(context.Background(), "admin", "password123", []string{"admin"})
+	if err != nil {
+		t.Fatalf("hashAndBuild: %v", err)
+	}
+	rec.SessionEpoch = 7
+	if err := store.Create(context.Background(), *rec); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	user, err := p.Authenticate(context.Background(), Credentials{Username: "admin", Password: "password123"})
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	if user.SessionEpoch != 7 {
+		t.Errorf("SessionEpoch = %d, want 7", user.SessionEpoch)
+	}
+}
+
 func TestLocalProvider_WrongPassword(t *testing.T) {
 	p := testProvider()
 	p.CreateUser(context.Background(), "admin", "password123", []string{"admin"}, nil)

@@ -164,10 +164,13 @@ type sessionTokens struct {
 	ExpiresIn   int    `json:"expiresIn,omitempty"`
 }
 
-// continueSession re-issues the caller's tokens at epoch, after a passkey
-// change moved the account's session epoch. The caller's old tokens carry
-// the old epoch and stop with every other session's; the new ones keep the
-// same sign-in session, step-up window included (KTD6).
+// continueSession re-issues the caller's tokens at epoch, after the
+// caller's own passkey change moved the account's session epoch. The
+// caller's old tokens carry the old epoch and stop with every other
+// session's; the new ones keep the same sign-in session. The change ended
+// every other session's step-up grant and kept the caller's (KTD6). The
+// store refuses a change from a session the account had already moved past
+// (auth.ErrSessionRevoked), so an ended session is never re-issued here.
 func (s *Server) continueSession(w http.ResponseWriter, user *auth.User, epoch int64) sessionTokens {
 	s.TokenValidator.InvalidateEpoch(user.ID)
 	minted := *user
@@ -219,7 +222,7 @@ func (s *Server) handleAddPasskeyFinish(w http.ResponseWriter, r *http.Request) 
 	}
 	first := len(before) == 0
 
-	cred, epoch, err := s.Passkeys.FinishOwnRegistration(r.Context(), req.CeremonyID, user.ID, user.SessionEpoch, req.Credential, req.Name)
+	cred, epoch, err := s.Passkeys.FinishOwnRegistration(r.Context(), req.CeremonyID, user.ID, user.SessionID, user.SessionEpoch, req.Credential, req.Name)
 	if err != nil {
 		s.refusePasskeyAdd(w, r, user, err)
 		return
@@ -257,8 +260,8 @@ func (s *Server) refusePasskeyAdd(w http.ResponseWriter, r *http.Request, user *
 	case errors.Is(err, auth.ErrDuplicatePasskey):
 		status, message, detail = http.StatusConflict, "this passkey is already registered", "passkey already registered"
 	case errors.Is(err, auth.ErrSessionRevoked):
-		// The account's sessions were ended (an admin revoked its passkeys)
-		// while this registration was in flight; it must not outlive that.
+		// The account's sessions were ended after this token's epoch was
+		// last read; the session must not add a passkey or outlive that.
 		status, message, detail = http.StatusUnauthorized, "your session has ended; sign in again", "session ended before the passkey was stored"
 	default:
 		s.Logger.Error("finishing passkey registration", "error", err)
@@ -318,7 +321,7 @@ func (s *Server) handleRemovePasskey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	removed, epoch, err := s.Passkeys.RemovePasskey(r.Context(), user.ID, id)
+	removed, epoch, err := s.Passkeys.RemovePasskey(r.Context(), user.ID, id, user.SessionID, user.SessionEpoch)
 	if err != nil {
 		status, message := http.StatusInternalServerError, "failed to remove the passkey"
 		switch {
@@ -326,6 +329,8 @@ func (s *Server) handleRemovePasskey(w http.ResponseWriter, r *http.Request) {
 			status, message = http.StatusNotFound, "passkey not found"
 		case errors.Is(err, auth.ErrLastPasskey):
 			status, message = http.StatusConflict, "this is your last passkey; add another before removing it"
+		case errors.Is(err, auth.ErrSessionRevoked):
+			status, message = http.StatusUnauthorized, "your session has ended; sign in again"
 		default:
 			s.Logger.Error("removing passkey", "error", err)
 		}

@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
@@ -40,28 +40,46 @@ export default function LoginForm() {
   // known only in the browser, so the first render never offers them.
   const offerPasskeys =
     usePasskeysAvailable({ inThisBrowser: true }).available === true;
+  // Starts the autofill request again once something ended it (a button
+  // ceremony aborts it; a picked passkey uses it up). Set while mounted on a
+  // browser with passkey autofill, null otherwise.
+  const restartAutofill = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!offerPasskeys) return;
     let active = true;
-    (async () => {
+    // Saved passkeys appear in the username field's autofill (R4).
+    async function startAutofill() {
       try {
-        if (!(await conditionalAvailable()) || !active) return;
-        // Saved passkeys appear in the username field's autofill (R4).
         if (await loginWithPasskeyAutofill()) globalThis.location.href = "/";
       } catch (err) {
-        // A passkey picked from autofill that failed is worth a message;
-        // anything before the user picked one (the ceremony's start) leaves
-        // the password form as it is.
+        // A passkey picked from autofill that failed is worth a message,
+        // and the other saved passkeys are offered again; anything before
+        // the user picked one (the ceremony's start) leaves the password
+        // form as it is.
         if (active && err instanceof ApiError && err.status === 401) {
           setError(passkeyError(err));
+          void startAutofill();
         } else if (!isPasskeyCancelled(err)) {
           console.info("passkey autofill unavailable:", err);
         }
       }
+    }
+    (async () => {
+      try {
+        if (!(await conditionalAvailable()) || !active) return;
+      } catch (err) {
+        console.info("passkey autofill unavailable:", err);
+        return;
+      }
+      restartAutofill.current = () => {
+        if (active) void startAutofill();
+      };
+      await startAutofill();
     })();
     return () => {
       active = false;
+      restartAutofill.current = null;
       abortConditional();
     };
   }, [offerPasskeys, loginWithPasskeyAutofill]);
@@ -105,6 +123,9 @@ export default function LoginForm() {
       globalThis.location.href = "/";
     } catch (err) {
       if (!isPasskeyCancelled(err)) setError(passkeyError(err));
+      // The button's ceremony aborted the autofill request; offer saved
+      // passkeys in the username field again.
+      restartAutofill.current?.();
     } finally {
       setPasskeyLoading(false);
     }

@@ -398,10 +398,10 @@ func TestFinishOwnRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := a.Create(t, creation)
-	if _, _, err := f.svc.FinishOwnRegistration(ctx, bobs, f.userID, 0, response, "Laptop"); !errors.Is(err, ErrVerification) {
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, bobs, f.userID, "s1", 0, response, "Laptop"); !errors.Is(err, ErrVerification) {
 		t.Errorf("another account's ceremony = %v; want ErrVerification", err)
 	}
-	if _, _, err := f.svc.FinishOwnRegistration(ctx, bobs, "u2", 0, response, "Laptop"); !errors.Is(err, ErrVerification) {
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, bobs, "u2", "s1", 0, response, "Laptop"); !errors.Is(err, ErrVerification) {
 		t.Errorf("the refused ceremony again = %v; want it spent", err)
 	}
 
@@ -414,22 +414,33 @@ func TestFinishOwnRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.FinishOwnRegistration(ctx, linked, f.userID, 0, a.Create(t, creation), "Laptop"); !errors.Is(err, ErrVerification) {
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, linked, f.userID, "s1", 0, a.Create(t, creation), "Laptop"); !errors.Is(err, ErrVerification) {
 		t.Errorf("a link ceremony = %v; want ErrVerification", err)
 	}
 	if _, err := f.store.ActiveEnrollmentLink(ctx, hash); err != nil {
 		t.Errorf("the link after a refused own registration = %v; want it still active", err)
 	}
 
+	epoch, err := f.store.SessionEpoch(ctx, f.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creation, ended, err := f.svc.BeginRegistration(ctx, f.userID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, ended, f.userID, "s1", epoch-1, a.Create(t, creation), "Laptop"); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Errorf("an ended session's own ceremony = %v; want ErrSessionRevoked", err)
+	}
+	if list, _ := f.store.ListPasskeys(ctx, f.userID); len(list) != 0 {
+		t.Errorf("an ended session stored %d passkeys; want 0", len(list))
+	}
+
 	creation, own, err := f.svc.BeginRegistration(ctx, f.userID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := f.store.SessionEpoch(ctx, f.userID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cred, session, err := f.svc.FinishOwnRegistration(ctx, own, f.userID, session, a.Create(t, creation), "Laptop")
+	cred, session, err := f.svc.FinishOwnRegistration(ctx, own, f.userID, "s1", epoch, a.Create(t, creation), "Laptop")
 	if err != nil || cred.UserID != f.userID || cred.Name != "Laptop" {
 		t.Fatalf("own ceremony = %+v, %v; want Laptop on %s", cred, err, f.userID)
 	}
@@ -446,7 +457,7 @@ func TestFinishOwnRegistration(t *testing.T) {
 	if _, err := f.store.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: f.userID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.svc.FinishOwnRegistration(ctx, inFlight, f.userID, session, a.Create(t, creation), "Phone"); !errors.Is(err, auth.ErrSessionRevoked) {
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, inFlight, f.userID, "s1", session, a.Create(t, creation), "Phone"); !errors.Is(err, auth.ErrSessionRevoked) {
 		t.Errorf("registration finishing after a revoke-all = %v; want ErrSessionRevoked", err)
 	}
 	if list, _ := f.store.ListPasskeys(ctx, f.userID); len(list) != 0 {
@@ -455,8 +466,8 @@ func TestFinishOwnRegistration(t *testing.T) {
 }
 
 // RenamePasskey and RemovePasskey act only on the account's own passkeys;
-// removal returns the removed passkey and the moved epoch, and never takes
-// the last one.
+// removal returns the removed passkey and the moved epoch, never takes the
+// last one, and refuses a session the account has moved past.
 func TestRenameAndRemovePasskey(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -470,15 +481,18 @@ func TestRenameAndRemovePasskey(t *testing.T) {
 	if err := f.svc.RenamePasskey(ctx, f.userID, bobs.ID, "Mine"); !errors.Is(err, auth.ErrPasskeyNotFound) {
 		t.Errorf("renaming bob's passkey = %v; want ErrPasskeyNotFound", err)
 	}
-	if _, _, err := f.svc.RemovePasskey(ctx, f.userID, bobs.ID); !errors.Is(err, auth.ErrPasskeyNotFound) {
+	before, _ := f.store.SessionEpoch(ctx, f.userID)
+	if _, _, err := f.svc.RemovePasskey(ctx, f.userID, bobs.ID, "s1", before); !errors.Is(err, auth.ErrPasskeyNotFound) {
 		t.Errorf("removing bob's passkey = %v; want ErrPasskeyNotFound", err)
 	}
-	before, _ := f.store.SessionEpoch(ctx, f.userID)
-	removed, epoch, err := f.svc.RemovePasskey(ctx, f.userID, phone.ID)
+	if _, _, err := f.svc.RemovePasskey(ctx, f.userID, phone.ID, "s1", before-1); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Errorf("an ended session's removal = %v; want ErrSessionRevoked", err)
+	}
+	removed, epoch, err := f.svc.RemovePasskey(ctx, f.userID, phone.ID, "s1", before)
 	if err != nil || removed.ID != phone.ID || removed.Name != "Phone" || epoch != before+1 {
 		t.Fatalf("remove = %+v, epoch %d, %v; want Phone at epoch %d", removed, epoch, err, before+1)
 	}
-	if _, _, err := f.svc.RemovePasskey(ctx, f.userID, laptop.ID); !errors.Is(err, auth.ErrLastPasskey) {
+	if _, _, err := f.svc.RemovePasskey(ctx, f.userID, laptop.ID, "s1", epoch); !errors.Is(err, auth.ErrLastPasskey) {
 		t.Errorf("removing the last passkey = %v; want ErrLastPasskey", err)
 	}
 	if list, _ := f.svc.Passkeys(ctx, "u2"); len(list) != 1 || list[0].Name != "Laptop" {
@@ -514,7 +528,8 @@ func TestRemovePasskey_ReadsBeforeDeleting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _, err = svc.RemovePasskey(ctx, f.userID, phone.ID)
+		epoch, _ := f.store.SessionEpoch(ctx, f.userID)
+		_, _, err = svc.RemovePasskey(ctx, f.userID, phone.ID, "s1", epoch)
 		want := error(auth.ErrPasskeyNotFound)
 		if store.err != nil {
 			want = store.err

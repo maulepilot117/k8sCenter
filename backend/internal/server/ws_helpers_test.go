@@ -442,9 +442,10 @@ func TestWSAuth_EnrollOnlySessionIsRefused(t *testing.T) {
 	expectRefused(t, f.connect(t, "", map[string]any{"token": enrollOnlyToken(t, f.srv, "alice", 2)}), wsReasonEnrollmentRequired)
 }
 
-// Covers AE10 on the resource WebSocket: its sign-in frame runs the same
-// token check.
-func TestWSResources_SessionEpoch(t *testing.T) {
+// resourcesSocket serves the resource WebSocket with a running hub and an
+// epoch-checking validator, alice at epoch 2, and returns its URL.
+func resourcesSocket(t *testing.T) (*Server, *stubEpochs, string) {
+	t.Helper()
 	srv := testServer(t)
 	src := &stubEpochs{epochs: map[string]int64{"alice": 2}}
 	srv.TokenValidator = auth.NewTokenValidator(srv.TokenManager, src)
@@ -455,7 +456,14 @@ func TestWSResources_SessionEpoch(t *testing.T) {
 
 	ts := httptest.NewServer(http.HandlerFunc(srv.handleWSResources))
 	t.Cleanup(ts.Close)
-	url := "ws" + strings.TrimPrefix(ts.URL, "http")
+	return srv, src, "ws" + strings.TrimPrefix(ts.URL, "http")
+}
+
+// Covers AE10 on the resource WebSocket: its sign-in frame runs the same
+// token check, and an unreadable epoch is a retryable close, not 4001,
+// which the web client treats as permanent.
+func TestWSResources_SessionEpoch(t *testing.T) {
+	srv, src, url := resourcesSocket(t)
 
 	signIn := func(token string) (string, int) {
 		t.Helper()
@@ -488,5 +496,57 @@ func TestWSResources_SessionEpoch(t *testing.T) {
 	// KTD14: an enroll-only session is refused too.
 	if typ, code := signIn(enrollOnlyToken(t, srv, "alice", 2)); typ == ws.MsgTypeAuthOK || code != 4001 {
 		t.Errorf("enroll-only session = %q, close %d; want close 4001", typ, code)
+	}
+	src.set("carol", 0, errors.New("connection refused"))
+	if typ, code := signIn(localToken(t, srv, "carol", 0)); typ == ws.MsgTypeAuthOK || code != websocket.CloseTryAgainLater {
+		t.Errorf("unreadable epoch = %q, close %d; want the retryable close %d", typ, code, websocket.CloseTryAgainLater)
+	}
+}
+
+// Covers AE10 on an open resource WebSocket: an epoch that cannot be read
+// leaves it open, and within one re-check of the epoch moving it closes
+// with 4001.
+func TestWSResources_OpenSocketEndsWhenSessionEpochMoves(t *testing.T) {
+	prev := ws.SessionEpochRecheckInterval
+	ws.SessionEpochRecheckInterval = 20 * time.Millisecond
+	t.Cleanup(func() { ws.SessionEpochRecheckInterval = prev })
+	srv, src, url := resourcesSocket(t)
+
+	conn, _, err := websocket.DefaultDialer.Dial(url, http.Header{"Origin": {"http://localhost"}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.WriteJSON(map[string]any{"type": "auth", "token": localToken(t, srv, "alice", 2)}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := readFrame(t, conn); msg["type"] != ws.MsgTypeAuthOK {
+		t.Fatalf("first frame = %v; want %s", msg, ws.MsgTypeAuthOK)
+	}
+
+	src.set("alice", 2, errors.New("connection refused"))
+	srv.TokenValidator.InvalidateEpoch("alice")
+	time.Sleep(100 * time.Millisecond)
+	src.set("alice", 2, nil)
+	// The socket still answers: an unreadable epoch did not close it.
+	if err := conn.WriteJSON(map[string]any{"type": "ping-check"}); err != nil {
+		t.Fatal(err)
+	}
+	if msg := readFrame(t, conn); msg["type"] != ws.MsgTypeError {
+		t.Fatalf("reply after an unreadable epoch = %v; want an error frame from the open socket", msg)
+	}
+
+	src.set("alice", 3, nil)
+	srv.TokenValidator.InvalidateEpoch("alice")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		_, _, err := conn.ReadMessage()
+		if err == nil {
+			continue
+		}
+		if ce, ok := errors.AsType[*websocket.CloseError](err); !ok || ce.Code != 4001 {
+			t.Fatalf("socket ended with %v; want close 4001", err)
+		}
+		return
 	}
 }
