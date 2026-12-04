@@ -781,8 +781,8 @@ func TestHandlePasskeyHealth(t *testing.T) {
 	}
 
 	source := &fakePasskeyAccounts{inv: auth.PasskeyInventory{
-		CredentialsByRPID:    map[string]int{"k8s.example.com": 1, "old.example.com": 2},
-		PasswordlessAccounts: 3,
+		CredentialsByRPID:   map[string]int{"k8s.example.com": 1, "old.example.com": 2},
+		PasskeyOnlyAccounts: 3,
 	}}
 	srv.PasskeyAccounts = source
 
@@ -816,7 +816,7 @@ func TestHandlePasskeyHealth(t *testing.T) {
 	}
 
 	srv.Config.Auth.Passkeys = configured
-	source.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"k8s.example.com": 4}, PasswordlessAccounts: 3}
+	source.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"k8s.example.com": 4}, PasskeyOnlyAccounts: 3}
 	_, data, _ = health()
 	for key, want := range map[string]string{"ok": "true", "warnings": "[]", "foreignRpIds": "[]"} {
 		if got := field(data, key); got != want {
