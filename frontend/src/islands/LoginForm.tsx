@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
@@ -44,10 +44,31 @@ export default function LoginForm() {
   // browser can use them here (a secure context with WebAuthn). Both are
   // known only in the browser, so the first render never offers them.
   const [offerPasskeys, setOfferPasskeys] = useState(false);
+  // Starts the autofill request again once something ended it (a button
+  // ceremony aborts it; a picked passkey uses it up). Set while mounted on a
+  // browser with passkey autofill, null otherwise.
+  const restartAutofill = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!IS_BROWSER || !passkeysSupported()) return;
     let active = true;
+    // Saved passkeys appear in the username field's autofill (R4).
+    async function startAutofill() {
+      try {
+        if (await loginWithPasskeyAutofill()) globalThis.location.href = "/";
+      } catch (err) {
+        // A passkey picked from autofill that failed is worth a message,
+        // and the other saved passkeys are offered again; anything before
+        // the user picked one (the ceremony's start) leaves the password
+        // form as it is.
+        if (active && err instanceof ApiError && err.status === 401) {
+          setError(passkeyError(err));
+          void startAutofill();
+        } else if (!isPasskeyCancelled(err)) {
+          console.info("passkey autofill unavailable:", err);
+        }
+      }
+    }
     (async () => {
       try {
         const res = await api<unknown>("/v1/auth/providers", { method: "GET" });
@@ -55,21 +76,18 @@ export default function LoginForm() {
         if (!active || meta?.passkeysAvailable !== true) return;
         setOfferPasskeys(true);
         if (!(await conditionalAvailable()) || !active) return;
-        // Saved passkeys appear in the username field's autofill (R4).
-        if (await loginWithPasskeyAutofill()) globalThis.location.href = "/";
       } catch (err) {
-        // A passkey picked from autofill that failed is worth a message;
-        // anything before the user picked one (the provider list, the
-        // ceremony's start) leaves the password form as it is.
-        if (active && err instanceof ApiError && err.status === 401) {
-          setError(passkeyError(err));
-        } else if (!isPasskeyCancelled(err)) {
-          console.info("passkey autofill unavailable:", err);
-        }
+        console.info("passkey autofill unavailable:", err);
+        return;
       }
+      restartAutofill.current = () => {
+        if (active) void startAutofill();
+      };
+      await startAutofill();
     })();
     return () => {
       active = false;
+      restartAutofill.current = null;
       abortConditional();
     };
   }, [loginWithPasskeyAutofill]);
@@ -109,6 +127,9 @@ export default function LoginForm() {
       globalThis.location.href = "/";
     } catch (err) {
       if (!isPasskeyCancelled(err)) setError(passkeyError(err));
+      // The button's ceremony aborted the autofill request; offer saved
+      // passkeys in the username field again.
+      restartAutofill.current?.();
     } finally {
       setPasskeyLoading(false);
     }

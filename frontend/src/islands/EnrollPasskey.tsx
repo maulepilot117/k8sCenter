@@ -93,6 +93,9 @@ export default function EnrollPasskey() {
         return;
       }
       setError("");
+      // An attempt on the previous link may still be running; it stops on
+      // its own (handleSubmit), so this link's form starts idle.
+      setWorking(false);
       setPhase({ kind: "loading" });
       void begin(token);
     }
@@ -108,19 +111,27 @@ export default function EnrollPasskey() {
     e.preventDefault();
     if (phase.kind !== "ready") return;
     const { token, ceremony } = phase;
+    // A link opened over the page while this attempt runs replaces it: the
+    // attempt stops at its next step rather than signing in with, showing
+    // an error for, or retrying the old link.
+    const link = latestLink.current;
+    const superseded = () => link !== latestLink.current;
     setError("");
     setWorking(true);
     try {
       const credential = await createPasskey(ceremony.options);
+      if (superseded()) return;
       const tokens = await postPublic<SessionTokens>(
         "/v1/auth/passkey/enroll/finish",
         { token, ceremonyId: ceremony.ceremonyId, credential, name },
       );
+      if (superseded()) return;
       setAccessToken(tokens.accessToken);
       await syncAcceptedPasskeys();
       globalThis.location.href = "/";
       return;
     } catch (err) {
+      if (superseded()) return;
       if (isPasskeyCancelled(err)) {
         // The ceremony was not used; the same one can be tried again.
         setWorking(false);

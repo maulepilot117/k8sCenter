@@ -163,12 +163,15 @@ interface FakeWebAuthn {
 
 /**
  * Gives the page a secure context with WebAuthn. A conditional get() waits
- * for its signal unless `pickFromAutofill`; a modal get() runs `modal`.
+ * for its signal, except that with `pickFromAutofill` the first one answers
+ * at once, as a user picking a saved passkey does; a modal get() runs
+ * `modal`.
  */
 function installWebAuthn(
   opts: { pickFromAutofill?: boolean; modal?: () => Promise<unknown> } = {},
 ): FakeWebAuthn {
   const fake: FakeWebAuthn = { gets: [], accepted: [] };
+  let picked = false;
   const credential = (id: string) => ({ toJSON: () => ({ id }) });
   Object.defineProperty(globalThis, "isSecureContext", {
     value: true,
@@ -190,7 +193,10 @@ function installWebAuthn(
       get: (o: Record<string, unknown>) => {
         fake.gets.push(o);
         if (o.mediation === "conditional") {
-          if (opts.pickFromAutofill) return Promise.resolve(credential("auto"));
+          if (opts.pickFromAutofill && !picked) {
+            picked = true;
+            return Promise.resolve(credential("auto"));
+          }
           return new Promise((_, reject) =>
             (o.signal as AbortSignal).addEventListener("abort", () =>
               reject(new DOMException("aborted", "AbortError")),
@@ -359,6 +365,43 @@ test("a passkey picked from autofill that the server refuses shows the message",
   await settle();
   body().getByText(/That passkey could not sign you in/);
   expect(location.pathname).toBe("/login");
+});
+
+/** The autofill requests not aborted (none in these tests was answered). */
+const pendingAutofill = (fake: FakeWebAuthn) =>
+  fake.gets.filter(
+    (g) => g.mediation === "conditional" && !(g.signal as AbortSignal).aborted,
+  );
+
+test("after a dismissed passkey prompt, saved passkeys are offered in autofill again", async () => {
+  const fake = installWebAuthn({
+    modal: () => Promise.reject(new DOMException("no", "NotAllowedError")),
+  });
+  stubFetch(passkeyServer(true));
+  render(<LoginForm />);
+  await settle();
+  fireEvent.click(passkeyButton() as HTMLElement);
+  await settle();
+  expect(fake.gets.map((g) => g.mediation)).toEqual([
+    "conditional",
+    undefined,
+    "conditional",
+  ]);
+  expect(pendingAutofill(fake)).toHaveLength(1);
+});
+
+test("after an autofill passkey the server refuses, saved passkeys are offered again", async () => {
+  const fake = installWebAuthn({ pickFromAutofill: true });
+  stubFetch(passkeyServer(true, () => failure(401, "passkey sign-in failed")));
+  render(<LoginForm />);
+  await settle();
+  body().getByText(/That passkey could not sign you in/);
+  // The first request was answered by the pick; a second one waits.
+  expect(fake.gets.map((g) => g.mediation)).toEqual([
+    "conditional",
+    "conditional",
+  ]);
+  expect((fake.gets[1].signal as AbortSignal).aborted).toBe(false);
 });
 
 test("too many passkey attempts asks the user to wait", async () => {
