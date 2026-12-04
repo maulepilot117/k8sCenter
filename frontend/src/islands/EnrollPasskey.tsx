@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
@@ -38,24 +38,28 @@ function linkRefused(err: unknown): err is ApiError {
 /**
  * Redeems an enrollment link (passkey plan U13, R10–R12, KTD11): the holder
  * registers a passkey on the account the link was issued for and is signed
- * in. The one-time token is in the URL fragment; it is read once, then
- * stripped from the address bar and history, and sent only in request
- * bodies.
+ * in. The one-time token is in the URL fragment; it is read, then stripped
+ * from the address bar and history, and sent only in request bodies.
  */
 export default function EnrollPasskey() {
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [name, setName] = useState("My passkey");
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
+  // Counts the links read, so only the latest one's answer is shown.
+  const latestLink = useRef(0);
 
   async function begin(token: string): Promise<void> {
+    const link = ++latestLink.current;
     try {
       const ceremony = await postPublic<PasskeyCeremony>(
         "/v1/auth/passkey/enroll/begin",
         { token },
       );
+      if (link !== latestLink.current) return;
       setPhase({ kind: "ready", token, ceremony });
     } catch (err) {
+      if (link !== latestLink.current) return;
       setPhase({
         kind: "invalid",
         message: linkRefused(err)
@@ -65,27 +69,39 @@ export default function EnrollPasskey() {
     }
   }
 
-  // Read the token from the fragment once, then remove it from the URL so it
-  // is not left in the address bar, history or a bookmark.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once on mount; begin only sets state
+  // Read the token from the fragment, then remove it from the URL so it is
+  // not left in the address bar, history or a bookmark. A link opened over
+  // this page changes only the fragment, which reloads nothing, so each
+  // hashchange reads the new link.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: subscribes once on mount; begin only sets state
   useEffect(() => {
-    const token = decodeURIComponent(globalThis.location.hash.slice(1));
-    if (globalThis.location.hash) {
-      history.replaceState(
-        history.state,
-        "",
-        globalThis.location.pathname + globalThis.location.search,
-      );
+    function readLink() {
+      const token = decodeURIComponent(globalThis.location.hash.slice(1));
+      if (globalThis.location.hash) {
+        history.replaceState(
+          history.state,
+          "",
+          globalThis.location.pathname + globalThis.location.search,
+        );
+      }
+      if (!token) {
+        setPhase({ kind: "invalid", message: INVALID_LINK });
+        return;
+      }
+      if (!passkeysSupported()) {
+        setPhase({ kind: "unsupported" });
+        return;
+      }
+      setError("");
+      setPhase({ kind: "loading" });
+      void begin(token);
     }
-    if (!token) {
-      setPhase({ kind: "invalid", message: INVALID_LINK });
-      return;
+    function onHashChange() {
+      if (globalThis.location.hash) readLink();
     }
-    if (!passkeysSupported()) {
-      setPhase({ kind: "unsupported" });
-      return;
-    }
-    void begin(token);
+    readLink();
+    globalThis.addEventListener("hashchange", onHashChange);
+    return () => globalThis.removeEventListener("hashchange", onHashChange);
   }, []);
 
   async function handleSubmit(e: { preventDefault(): void }) {
