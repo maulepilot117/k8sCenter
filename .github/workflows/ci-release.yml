@@ -19,17 +19,24 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # This workflow counts as a change to both images: a change to how they
+      # are built or scanned is only proven by building and scanning them, and
+      # a workflow-only merge would otherwise cut no release at all. The
+      # supersede check in version-tag diffs the same paths; keep them in step.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           filters: |
             backend:
               - 'backend/**'
+              - '.github/workflows/ci-release.yml'
             frontend:
               - 'frontend/**'
+              - '.github/workflows/ci-release.yml'
             code:
               - 'backend/**'
               - 'frontend/**'
+              - '.github/workflows/ci-release.yml'
 
   version-tag:
     name: Version Tag
@@ -97,11 +104,11 @@ jobs:
             for newer in $(git tag -l 'v*' --contains "$HEAD_SHA"); do
               NEWER_SHA=$(git rev-parse "${newer}^{commit}")
               [ "$NEWER_SHA" = "$HEAD_SHA" ] && continue
-              if ! git diff --quiet "${NEWER_SHA}^" "$NEWER_SHA" -- backend/; then
+              if ! git diff --quiet "${NEWER_SHA}^" "$NEWER_SHA" -- backend/ .github/workflows/ci-release.yml; then
                 [ "$BUILD_BACKEND" = "true" ] && echo "Backend image is covered by ${newer}"
                 BUILD_BACKEND=false
               fi
-              if ! git diff --quiet "${NEWER_SHA}^" "$NEWER_SHA" -- frontend/; then
+              if ! git diff --quiet "${NEWER_SHA}^" "$NEWER_SHA" -- frontend/ .github/workflows/ci-release.yml; then
                 [ "$BUILD_FRONTEND" = "true" ] && echo "Frontend image is covered by ${newer}"
                 BUILD_FRONTEND=false
               fi
