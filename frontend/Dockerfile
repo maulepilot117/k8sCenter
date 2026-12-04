@@ -122,7 +122,17 @@ COPY --from=runtime-base /var/lib/dpkg/status.d/libc6 /tmp/libc6-orig
 COPY --from=runtime-base /var/lib/dpkg/status.d/zlib1g /tmp/zlib1g-orig
 COPY --from=runtime-base /var/lib/dpkg/status.d/libzstd1 /tmp/libzstd1-orig
 
-RUN set -e && \
+# Changes the stage's definition so a build cache cannot hand back an old
+# overlay. Its instructions never change, so a cached copy keeps yesterday's
+# packages until the Dockerfile is edited. BuildKit's --no-cache-filter is not
+# enough: it reruns this stage, but the final stage's COPY --from steps still
+# matched the remote cache by definition and restored the old status entries
+# (release run 47437142879). The release workflow passes its run id; a local
+# build leaves it empty and keeps Docker's normal caching.
+ARG SECURITY_PATCH_EPOCH=""
+
+RUN echo "security patch epoch: ${SECURITY_PATCH_EPOCH:-<unset>}" && \
+    set -e && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
       libssl3t64 \
