@@ -92,9 +92,18 @@ function alignUp(t: number, step: number): number {
   return Math.ceil((t - offset) / step) * step + offset;
 }
 
+/** Last local-time multiple of `step` at or before `t`. */
+function alignDown(t: number, step: number): number {
+  const offset = new Date(t).getTimezoneOffset() * MINUTE;
+  return Math.floor((t - offset) / step) * step + offset;
+}
+
 /**
  * Tick timestamps for the time range [start, end]: evenly spaced, on whole
- * local minutes, hours or days, and no more than `maxCount` of them.
+ * local minutes, hours or days, and no more than `maxCount` of them. A step
+ * that fits the cap can leave one tick or none (a 7-day range with room for
+ * two labels fits only the 7-day step), so the axis then labels its two ends
+ * instead, each on the range's smallest unit.
  */
 export function timeTicks(
   start: number,
@@ -124,6 +133,12 @@ export function timeTicks(
     } else {
       t += chosen;
     }
+  }
+  if (ticks.length < 2 && maxCount >= 2) {
+    const unit = steps[0];
+    const low = alignUp(start, unit);
+    const high = alignDown(end, unit);
+    if (high > low) return [low, high];
   }
   return ticks;
 }

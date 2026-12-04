@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { setAccessToken } from "@/lib/api.ts";
 import { act, fireEvent, render, setupDom } from "@/src/test-utils/render.tsx";
 
@@ -417,13 +417,23 @@ test("hover and tap open a partial marker's text", async () => {
   expect(markerTip(root)).toContain("Kyverno");
 });
 
+// Pinned to a day whose 30-day window the 14-day step overfills and the
+// 30-day step lands on once: the test DOM has room for only two labels, and
+// before the axis fell back to its two ends it showed one (2026-12-03).
 test("the time axis labels days over the selected range", async () => {
-  const root = await mountChart({ data: [pt(today(), 70)], gaps: [] });
-  const labels = [...root.querySelectorAll("text")]
-    .map((t) => t.textContent ?? "")
-    .filter((s) => /^[A-Z][a-z]{2} \d{1,2}$/.test(s));
-  expect(labels.length).toBeGreaterThanOrEqual(2);
-  const yLabels = [...root.querySelectorAll("text")].map((t) => t.textContent);
-  expect(yLabels).toContain("0%");
-  expect(yLabels).toContain("100%");
+  setSystemTime(new Date("2026-12-03T12:00:00Z"));
+  try {
+    const root = await mountChart({ data: [pt(today(), 70)], gaps: [] });
+    const labels = [...root.querySelectorAll("text")]
+      .map((t) => t.textContent ?? "")
+      .filter((s) => /^[A-Z][a-z]{2} \d{1,2}$/.test(s));
+    expect(labels).toEqual(["Nov 4", "Dec 3"]);
+    const yLabels = [...root.querySelectorAll("text")].map(
+      (t) => t.textContent,
+    );
+    expect(yLabels).toContain("0%");
+    expect(yLabels).toContain("100%");
+  } finally {
+    setSystemTime();
+  }
 });
