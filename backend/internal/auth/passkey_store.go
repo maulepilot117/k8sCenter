@@ -103,6 +103,13 @@ type PasskeyStore interface {
 	// first passkey, the same transaction removes the password (KTD4) and
 	// bumps the epoch (KTD6), ending every other session.
 	AddPasskey(ctx context.Context, cred PasskeyCredential) (PasskeyCredential, int64, error)
+	// AddOwnPasskey is AddPasskey for a signed-in user registering a passkey
+	// on their own account from session sessionID at sessionEpoch. Once the
+	// account is locked, an epoch other than sessionEpoch means the session
+	// has been ended, and the add is refused with ErrSessionRevoked, storing
+	// nothing. A first passkey's bump ends every other session's step-up
+	// window and keeps this session's (KTD5, KTD6).
+	AddOwnPasskey(ctx context.Context, cred PasskeyCredential, sessionID string, sessionEpoch int64) (PasskeyCredential, int64, error)
 	// RenamePasskey renames the account's passkey.
 	RenamePasskey(ctx context.Context, userID, id, name string) error
 	// RecordPasskeyUse writes back a successful assertion's counter and flags
@@ -112,6 +119,11 @@ type PasskeyStore interface {
 	// (ErrLastPasskey), bumping the epoch in the same transaction, and
 	// returns the new epoch.
 	DeletePasskey(ctx context.Context, userID, id string) (int64, error)
+	// DeleteOwnPasskey is DeletePasskey for a signed-in user removing one of
+	// their own passkeys from session sessionID at sessionEpoch. It refuses
+	// with ErrSessionRevoked, removing nothing, when the session has been
+	// ended, and its bump keeps only this session's step-up window.
+	DeleteOwnPasskey(ctx context.Context, userID, id, sessionID string, sessionEpoch int64) (int64, error)
 
 	// CreateCeremony stores c with a CeremonyTTL expiry and returns its id.
 	CreateCeremony(ctx context.Context, c PasskeyCeremony) (string, error)

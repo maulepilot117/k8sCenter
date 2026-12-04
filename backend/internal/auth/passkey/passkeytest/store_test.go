@@ -115,6 +115,42 @@ func TestStore_RenameAndDelete(t *testing.T) {
 	}
 }
 
+// An own change from a session whose epoch is not the account's is refused
+// with ErrSessionRevoked and changes nothing, as in PostgreSQL.
+func TestStore_OwnChangesRefuseEndedSessions(t *testing.T) {
+	ctx := context.Background()
+	users := auth.NewMemoryUserStore()
+	newUser(t, users, "alice")
+	s := NewStore(users)
+	cred := func(b byte) auth.PasskeyCredential {
+		return auth.PasskeyCredential{UserID: "alice", CredentialID: filled(b), PublicKey: []byte{1}, Name: "Laptop"}
+	}
+
+	if _, _, err := s.AddOwnPasskey(ctx, cred(1), "sid", 1); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("add from a session at another epoch = %v; want ErrSessionRevoked", err)
+	}
+	first, epoch, err := s.AddOwnPasskey(ctx, cred(1), "sid", 0)
+	if err != nil || epoch != 1 {
+		t.Fatalf("first own add = %d, %v; want epoch 1", epoch, err)
+	}
+	second, _, err := s.AddOwnPasskey(ctx, cred(2), "sid", 1)
+	if err != nil {
+		t.Fatalf("second own add: %v", err)
+	}
+	if _, err := s.DeleteOwnPasskey(ctx, "alice", second.ID, "sid", 0); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("removal from an ended session = %v; want ErrSessionRevoked", err)
+	}
+	if list, _ := s.ListPasskeys(ctx, "alice"); len(list) != 2 {
+		t.Fatalf("passkeys after refused changes = %d; want 2", len(list))
+	}
+	if epoch, err := s.DeleteOwnPasskey(ctx, "alice", second.ID, "sid", 1); err != nil || epoch != 2 {
+		t.Fatalf("own removal = %d, %v; want epoch 2", epoch, err)
+	}
+	if list, _ := s.ListPasskeys(ctx, "alice"); len(list) != 1 || list[0].ID != first.ID {
+		t.Errorf("after the removal: %+v; want only the first passkey", list)
+	}
+}
+
 // Users keeps the PostgreSQL password rules: no password beside passkeys,
 // and a reset that removes them ends the account's sessions.
 func TestStore_UsersPasswordRules(t *testing.T) {
