@@ -41,6 +41,21 @@ export interface VirtualAuthenticator {
 export async function addVirtualAuthenticator(
   page: Page,
 ): Promise<VirtualAuthenticator> {
+  // The virtual authenticator answers a conditional (autofill) request on its
+  // own, which no browser does until the user picks a passkey, so the login
+  // page would sign in as it loads and race the button a spec presses. Report
+  // conditional UI as unavailable: only a button, a step-up or a registration
+  // starts a ceremony.
+  await page.addInitScript(() => {
+    const credential = (globalThis as { PublicKeyCredential?: object })
+      .PublicKeyCredential;
+    if (credential) {
+      Object.defineProperty(credential, "isConditionalMediationAvailable", {
+        value: () => Promise.resolve(false),
+        configurable: true,
+      });
+    }
+  });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable", { enableUI: false });
   const { authenticatorId } = await cdp.send(
@@ -93,6 +108,12 @@ export const PASSKEY_ADMIN_STATE = path.join(AUTH_DIR, "passkey-admin.json");
 
 const ADMIN_PASSKEY_FILE = path.join(AUTH_DIR, "passkey-admin-credential.json");
 
+/**
+ * How far each load raises the admin passkey's signature counter: more than
+ * the ceremonies one test makes with it.
+ */
+const COUNTER_STEP = 1000;
+
 /** Saves the admin's passkey for the specs that sign in with it. */
 export function saveAdminPasskey(creds: VirtualCredential[]): void {
   mkdirSync(AUTH_DIR, { recursive: true });
@@ -102,6 +123,13 @@ export function saveAdminPasskey(creds: VirtualCredential[]): void {
 /**
  * Attaches a virtual authenticator holding the admin's passkey to page, as
  * if it were the device the admin registered it on.
+ *
+ * The server refuses a device-bound passkey whose signature counter does not
+ * go up (clone detection, KTD16), and the virtual one is device-bound. A real
+ * device keeps one counter; here every page starts from the saved file, so
+ * each load raises the counter past what earlier pages and retries used, and
+ * saves the raised value for the next load. That assumes loads do not
+ * overlap: CI runs the passkey project on one worker.
  */
 export async function addAdminPasskey(
   page: Page,
@@ -110,7 +138,12 @@ export async function addAdminPasskey(
   const saved = JSON.parse(
     readFileSync(ADMIN_PASSKEY_FILE, "utf8"),
   ) as VirtualCredential[];
-  await authenticator.addCredentials(saved);
+  const raised = saved.map((credential) => ({
+    ...credential,
+    signCount: credential.signCount + COUNTER_STEP,
+  }));
+  writeFileSync(ADMIN_PASSKEY_FILE, JSON.stringify(raised));
+  await authenticator.addCredentials(raised);
   return authenticator;
 }
 
