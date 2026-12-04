@@ -54,9 +54,9 @@ type PasskeyInventory struct {
 	// CredentialsByRPID counts registered passkeys by the RP ID each was
 	// registered under.
 	CredentialsByRPID map[string]int
-	// PasswordlessAccounts counts local accounts with no password: they
+	// PasskeyOnlyAccounts counts local accounts with no password: they
 	// sign in with a passkey or not at all.
-	PasswordlessAccounts int
+	PasskeyOnlyAccounts int
 }
 
 // PasskeyHealth is what is wrong, if anything, between the stored passkeys
@@ -102,7 +102,7 @@ func (h PasskeyHealth) Warnings(configuredRPID string) []string {
 func CheckPasskeyHealth(inv PasskeyInventory, configuredRPID string, available bool) PasskeyHealth {
 	var h PasskeyHealth
 	if !available {
-		h.StrandedAccounts = inv.PasswordlessAccounts
+		h.StrandedAccounts = inv.PasskeyOnlyAccounts
 		return h
 	}
 	for _, rpID := range slices.Sorted(maps.Keys(inv.CredentialsByRPID)) {

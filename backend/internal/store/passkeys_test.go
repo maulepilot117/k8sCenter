@@ -378,7 +378,7 @@ func TestPasskeyStore_PasskeyInventory(t *testing.T) {
 	s := NewPasskeyStore(pool)
 
 	inv, err := s.PasskeyInventory(ctx)
-	if err != nil || len(inv.CredentialsByRPID) != 0 || inv.PasswordlessAccounts != 0 {
+	if err != nil || len(inv.CredentialsByRPID) != 0 || inv.PasskeyOnlyAccounts != 0 {
 		t.Fatalf("empty database = %+v, %v; want nothing counted", inv, err)
 	}
 
@@ -402,8 +402,8 @@ func TestPasskeyStore_PasskeyInventory(t *testing.T) {
 	if inv.CredentialsByRPID["k8s.example.com"] != 2 || inv.CredentialsByRPID["old.example.com"] != 1 || len(inv.CredentialsByRPID) != 2 {
 		t.Errorf("CredentialsByRPID = %v; want 2 on k8s.example.com and 1 on old.example.com", inv.CredentialsByRPID)
 	}
-	if inv.PasswordlessAccounts != 2 {
-		t.Errorf("PasswordlessAccounts = %d; want 2", inv.PasswordlessAccounts)
+	if inv.PasskeyOnlyAccounts != 2 {
+		t.Errorf("PasskeyOnlyAccounts = %d; want 2", inv.PasskeyOnlyAccounts)
 	}
 }
 

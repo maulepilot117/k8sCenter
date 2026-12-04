@@ -525,7 +525,7 @@ func (s *PasskeyStore) PasskeyInventory(ctx context.Context) (auth.PasskeyInvent
 	if err := rows.Err(); err != nil {
 		return inv, fmt.Errorf("counting passkeys by RP ID: %w", err)
 	}
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM local_users WHERE password_phc IS NULL`).Scan(&inv.PasswordlessAccounts); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM local_users WHERE password_phc IS NULL`).Scan(&inv.PasskeyOnlyAccounts); err != nil {
 		return inv, fmt.Errorf("counting passwordless accounts: %w", err)
 	}
 	return inv, nil
