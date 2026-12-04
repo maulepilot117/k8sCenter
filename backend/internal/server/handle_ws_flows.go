@@ -187,6 +187,7 @@ func (s *Server) handleWSFlows(w http.ResponseWriter, r *http.Request) {
 	// Ping/pong keepalive + read pump
 	ticker := wsStartKeepalive(conn, func() { cancel(nil) })
 	defer ticker.Stop()
+	s.watchSessionEpoch(ctx, cancel, flowStreamEnds.sessionEnded, user, "ws flow session epoch")
 
 	var relayDone <-chan struct{}
 	if remote {

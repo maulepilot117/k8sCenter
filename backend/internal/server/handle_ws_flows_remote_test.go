@@ -445,6 +445,34 @@ func TestHandleWSFlows_RemoteRevalidationEndsStream(t *testing.T) {
 	}
 }
 
+// Covers AE10 on an open flow stream: within one re-check of the local
+// user's session epoch moving, the stream ends with session_ended.
+func TestHandleWSFlows_StreamEndsWhenSessionEpochMoves(t *testing.T) {
+	setSessionEpochRecheck(t, 20*time.Millisecond)
+	env := newRemoteFlowsEnv(t, true)
+	src := &stubEpochs{epochs: map[string]int64{"alice": 0}}
+	env.srv.TokenValidator = auth.NewTokenValidator(env.srv.TokenManager, src)
+	conn := env.dial(t, localToken(t, env.srv, "alice", 0))
+
+	src.set("alice", 1, nil)
+	env.srv.TokenValidator.InvalidateEpoch("alice")
+	// The relay keeps sending flows, so bound the wait as a whole rather
+	// than per frame.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatal("the stream did not end after the session epoch moved")
+		}
+		if msg := readFrame(t, conn); msg["type"] == "error" {
+			if msg["reason"] != "session_ended" || msg["retryable"] != nil {
+				t.Fatalf("final frame = %v; want a non-retryable session_ended", msg)
+			}
+			break
+		}
+	}
+	waitStreamsDone(t)
+}
+
 func TestHandleWSFlows_RemoteStreamEndsAtTokenExpiry(t *testing.T) {
 	env := newRemoteFlowsEnv(t, true)
 	// A token that expires in two seconds; access stays allowed throughout.
