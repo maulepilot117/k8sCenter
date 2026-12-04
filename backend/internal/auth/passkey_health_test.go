@@ -16,7 +16,7 @@ func TestCheckPasskeyHealth(t *testing.T) {
 			"a.example.com":   1,
 			"empty.example":   0,
 		},
-		PasswordlessAccounts: 3,
+		PasskeyOnlyAccounts: 3,
 	}
 
 	for _, tc := range []struct {
@@ -46,7 +46,7 @@ func TestCheckPasskeyHealth(t *testing.T) {
 		rpID      string
 		available bool
 	}{
-		{"every passkey on the configured hostname", PasskeyInventory{CredentialsByRPID: map[string]int{"k8s.example.com": 5}, PasswordlessAccounts: 2}, "k8s.example.com", true},
+		{"every passkey on the configured hostname", PasskeyInventory{CredentialsByRPID: map[string]int{"k8s.example.com": 5}, PasskeyOnlyAccounts: 2}, "k8s.example.com", true},
 		{"passkeys off, every account has a password", PasskeyInventory{CredentialsByRPID: map[string]int{"old.example.com": 1}}, "", false},
 		{"nothing stored", PasskeyInventory{}, "k8s.example.com", true},
 	}
@@ -65,7 +65,7 @@ func TestPasskeyHealthWarnings(t *testing.T) {
 		t.Errorf("hostname warning = %q; want the count, the stored and the configured hostname", w)
 	}
 
-	h = CheckPasskeyHealth(PasskeyInventory{PasswordlessAccounts: 4}, "", false)
+	h = CheckPasskeyHealth(PasskeyInventory{PasskeyOnlyAccounts: 4}, "", false)
 	w = h.Warnings("")
 	if len(w) != 1 || !strings.Contains(w[0], "4 local account(s)") || !strings.Contains(w[0], "auth.passkeys.rpid is empty") {
 		t.Errorf("stranded warning = %q; want the count and the empty setting", w)
