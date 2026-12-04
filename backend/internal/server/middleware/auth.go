@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -9,10 +10,12 @@ import (
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
-// Auth returns middleware that validates JWT Bearer tokens.
-// Apply this only to route groups that require authentication —
-// public routes should be registered outside this middleware group.
-func Auth(tm *auth.TokenManager) func(http.Handler) http.Handler {
+// Auth returns middleware that validates JWT Bearer tokens through v, the
+// one token check (passkey plan KTD21), so a local session signed out by a
+// session-epoch bump is refused here too. Apply this only to route groups
+// that require authentication — public routes should be registered outside
+// this middleware group.
+func Auth(v *auth.TokenValidator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			header := r.Header.Get("Authorization")
@@ -27,22 +30,27 @@ func Auth(tm *auth.TokenManager) func(http.Handler) http.Handler {
 				return
 			}
 
-			validateAndInjectUser(tm, token, w, r, next)
+			validateAndInjectUser(v, token, w, r, next)
 		})
 	}
 }
 
 // validateAndInjectUser validates an access token, places the resolved user in
 // the request context, and calls next — the shared tail of Auth and
-// AuthCookieOrBearer. On an invalid/expired token it writes a 401 and does not
-// call next.
-func validateAndInjectUser(tm *auth.TokenManager, token string, w http.ResponseWriter, r *http.Request, next http.Handler) {
-	claims, err := tm.ValidateAccessToken(token)
+// AuthCookieOrBearer. On an invalid, expired or signed-out token it writes a
+// 401 and does not call next. When the session epoch cannot be read it
+// writes a 503 instead, so a database blip does not send every client back
+// to the sign-in page.
+func validateAndInjectUser(v *auth.TokenValidator, token string, w http.ResponseWriter, r *http.Request, next http.Handler) {
+	_, user, err := v.Validate(r.Context(), token)
+	if errors.Is(err, auth.ErrSessionCheckUnavailable) {
+		writeAuthError(w, http.StatusServiceUnavailable, "session check unavailable, try again")
+		return
+	}
 	if err != nil {
 		writeAuthError(w, http.StatusUnauthorized, "invalid or expired token")
 		return
 	}
-	user := auth.UserFromClaims(claims)
 	ctx := auth.ContextWithUser(r.Context(), user)
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
@@ -61,7 +69,7 @@ func validateAndInjectUser(tm *auth.TokenManager, token string, w http.ResponseW
 // proxy path, authenticating the whole set. The cookie carries the same access
 // token used as a Bearer elsewhere — no additional privilege — and is set by
 // the auth handlers (see setGrafanaProxyCookie) scoped to the proxy path only.
-func AuthCookieOrBearer(tm *auth.TokenManager, cookieName string) func(http.Handler) http.Handler {
+func AuthCookieOrBearer(v *auth.TokenValidator, cookieName string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var token string
@@ -79,7 +87,7 @@ func AuthCookieOrBearer(tm *auth.TokenManager, cookieName string) func(http.Hand
 				return
 			}
 
-			validateAndInjectUser(tm, token, w, r, next)
+			validateAndInjectUser(v, token, w, r, next)
 		})
 	}
 }

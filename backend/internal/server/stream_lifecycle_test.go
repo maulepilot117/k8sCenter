@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,6 +11,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"k8s.io/client-go/tools/remotecommand"
+
+	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/k8s/resources"
 )
 
 // causeRecorder is a stream's cancel func that records every cause it is
@@ -51,7 +57,7 @@ func lifecycleTestServer() *Server {
 
 func allStreamEnds(e *streamEnds) []*streamEnd {
 	return []*streamEnd{
-		e.clusterRemoved, e.accessRevoked, e.tokenExpired, e.signedOut,
+		e.clusterRemoved, e.accessRevoked, e.tokenExpired, e.signedOut, e.sessionEnded,
 		e.idleTimeout, e.serverRestarting, e.recordingUnavailable, e.recordingLimit,
 	}
 }
@@ -243,4 +249,134 @@ func TestStreamEnds_FlowMessagesUnchanged(t *testing.T) {
 			t.Errorf("%s message = %q, want %q", end.reason, end.message, msg)
 		}
 	}
+}
+
+func setSessionEpochRecheck(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := sessionEpochRecheckInterval
+	sessionEpochRecheckInterval = d
+	t.Cleanup(func() { sessionEpochRecheckInterval = prev })
+}
+
+// A watched stream keeps running while its session is current and the
+// epoch cannot be read, and ends with sessionEnded once the epoch moves.
+// Other providers are never looked up.
+func TestWatchSessionEpoch(t *testing.T) {
+	setSessionEpochRecheck(t, 10*time.Millisecond)
+	s := lifecycleTestServer()
+	src := &stubEpochs{epochs: map[string]int64{"alice": 2}}
+	s.TokenValidator = auth.NewTokenValidator(auth.NewTokenManager([]byte("test-signing-key-minimum-32-bytes")), src)
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	rec := &causeRecorder{}
+	stop := func(cause error) { rec.cancel(cause); cancel(cause) }
+	s.watchSessionEpoch(ctx, stop, logStreamEnds.sessionEnded, &auth.User{ID: "alice", Provider: "local", SessionEpoch: 2}, "test")
+
+	time.Sleep(60 * time.Millisecond)
+	src.set("alice", 2, errors.New("connection refused"))
+	s.TokenValidator.InvalidateEpoch("alice")
+	time.Sleep(60 * time.Millisecond)
+	if got := rec.snapshot(); len(got) != 0 {
+		t.Fatalf("a current or unreadable session ended the stream: %v", got)
+	}
+
+	src.set("alice", 3, nil)
+	s.TokenValidator.InvalidateEpoch("alice")
+	if got := rec.waitForCause(t); got != logStreamEnds.sessionEnded {
+		t.Fatalf("cause = %v; want sessionEnded", got)
+	}
+
+	before := src.lookups
+	octx, ocancel := context.WithCancelCause(t.Context())
+	defer ocancel(nil)
+	s.watchSessionEpoch(octx, ocancel, logStreamEnds.sessionEnded, &auth.User{ID: "olivia", Provider: "oidc"}, "test")
+	time.Sleep(50 * time.Millisecond)
+	if octx.Err() != nil || src.lookups != before {
+		t.Errorf("an OIDC stream was epoch-checked or ended")
+	}
+}
+
+// ctxEchoExecutor is echoExecutor that also ends when its context does, as
+// a real SPDY stream does.
+type ctxEchoExecutor struct{}
+
+func (e ctxEchoExecutor) Stream(o remotecommand.StreamOptions) error {
+	return e.StreamWithContext(context.Background(), o)
+}
+
+func (ctxEchoExecutor) StreamWithContext(ctx context.Context, o remotecommand.StreamOptions) error {
+	done := make(chan error, 1)
+	go func() { done <- echoExecutor{}.StreamWithContext(ctx, o) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Covers AE10 on an open shell: within one re-check of the epoch moving,
+// the shell ends with a session_ended frame.
+func TestWSExec_EndsWhenSessionEpochMoves(t *testing.T) {
+	setSessionEpochRecheck(t, 20*time.Millisecond)
+	e := newWSExecTest(t, resources.NewAlwaysAllowAccessChecker())
+	e.srv.ResourceHandler.ExecExecutor = func(_, _, _, _ string) (remotecommand.Executor, error) {
+		return ctxEchoExecutor{}, nil
+	}
+	src := &stubEpochs{epochs: map[string]int64{"test-user": 0}}
+	e.srv.TokenValidator = auth.NewTokenValidator(e.srv.TokenManager, src)
+	conn := e.openShell(t)
+
+	src.set("test-user", 1, nil)
+	e.srv.TokenValidator.InvalidateEpoch("test-user")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("no session_ended frame: %v", err)
+		}
+		var msg map[string]any
+		if json.Unmarshal(data, &msg) == nil && msg["type"] == "error" {
+			if msg["reason"] != "session_ended" {
+				t.Fatalf("final frame = %v; want session_ended", msg)
+			}
+			return
+		}
+	}
+}
+
+// Covers AE10 on an open local log tail.
+func TestHandleWSLogs_LocalStreamEndsWhenSessionEpochMoves(t *testing.T) {
+	setSessionEpochRecheck(t, 20*time.Millisecond)
+	env := newLogsEnv(t, fakeLogAPI{}, true)
+	src := &stubEpochs{epochs: map[string]int64{"alice": 0}}
+	env.srv.TokenValidator = auth.NewTokenValidator(env.srv.TokenManager, src)
+	conn := env.open(t, localToken(t, env.srv, "alice", 0), "", "local", "web-1")
+	if msg := readFrame(t, conn); msg["type"] != "subscribed" {
+		t.Fatalf("first frame = %v, want subscribed", msg)
+	}
+
+	src.set("alice", 1, nil)
+	env.srv.TokenValidator.InvalidateEpoch("alice")
+	if msg := readLogsUntilError(t, conn); msg["reason"] != "session_ended" || msg["retryable"] != nil {
+		t.Fatalf("final frame = %v; want a non-retryable session_ended", msg)
+	}
+	waitLogStreamsDone(t)
+}
+
+// Covers AE10 on an open Loki log-search tail.
+func TestHandleWSLogsSearch_TailEndsWhenSessionEpochMoves(t *testing.T) {
+	setSessionEpochRecheck(t, 20*time.Millisecond)
+	env := newLokiTailEnv(t, newFakeLokiTail(t, false), remoteLokiObjects()...)
+	src := &stubEpochs{epochs: map[string]int64{"alice": 0}}
+	env.srv.TokenValidator = auth.NewTokenValidator(env.srv.TokenManager, src)
+	conn := env.dial(t, localToken(t, env.srv, "alice", 0))
+
+	src.set("alice", 1, nil)
+	env.srv.TokenValidator.InvalidateEpoch("alice")
+	if msg := readLogsUntilError(t, conn); msg["reason"] != "session_ended" || msg["retryable"] != nil {
+		t.Fatalf("final frame = %v; want a non-retryable session_ended", msg)
+	}
+	waitLokiTailsDone(t)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,14 +24,34 @@ import (
 // reason) for a refused guarded action.
 const stepUpRequiredReason = "step_up_required"
 
-// stepUpMethods returns the methods the user may re-verify with, strongest
-// first (KTD8): OIDC users sign in at their IdP again; local and LDAP users
-// re-enter their password. PR2 puts passkey first for local users with one.
-func stepUpMethods(u *auth.User) []string {
-	if u.Provider == "oidc" {
-		return []string{auth.StepUpMethodOIDC}
+// stepUpMethods returns the methods the user may re-verify with (KTD8): the
+// account's strongest credential, chosen here and never by the client. OIDC
+// users sign in at their IdP again; a local user with a passkey uses it and
+// nothing weaker; other local users and LDAP users re-enter their password.
+// An error means the account's passkeys could not be read.
+func (s *Server) stepUpMethods(ctx context.Context, u *auth.User) ([]string, error) {
+	switch {
+	case u.Provider == "oidc":
+		return []string{auth.StepUpMethodOIDC}, nil
+	case u.Provider == "local" && s.Passkeys != nil:
+		creds, err := s.Passkeys.Passkeys(ctx, u.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(creds) > 0 {
+			return []string{auth.StepUpMethodPasskey}, nil
+		}
 	}
-	return []string{auth.StepUpMethodPassword}
+	return []string{auth.StepUpMethodPassword}, nil
+}
+
+// writeStepUpMethodsUnreadable answers 503 when the caller's step-up
+// methods could not be read. Nothing is opened or refused on a guess.
+func (s *Server) writeStepUpMethodsUnreadable(w http.ResponseWriter, err error) {
+	s.Logger.Error("reading step-up methods", "error", err)
+	writeJSON(w, http.StatusServiceUnavailable, api.Response{
+		Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: "could not check identity confirmation; try again"},
+	})
 }
 
 // stepUpWindowSeconds is the window length the clients are told.
@@ -58,15 +79,26 @@ func writeSignInAgain(w http.ResponseWriter) {
 
 // writeStepUpMethodUnavailable refuses a step-up method the caller's account
 // cannot use, naming the methods it can.
-func writeStepUpMethodUnavailable(w http.ResponseWriter, u *auth.User, message string) {
+func writeStepUpMethodUnavailable(w http.ResponseWriter, methods []string, message string) {
 	writeJSON(w, http.StatusBadRequest, api.Response{
 		Error: &api.APIError{
 			Code:    http.StatusBadRequest,
 			Message: message,
 			Reason:  "step_up_method_unavailable",
-			Extra:   map[string]any{"methods": stepUpMethods(u)},
+			Extra:   map[string]any{"methods": methods},
 		},
 	})
+}
+
+// refuseStepUpMethod is writeStepUpMethodUnavailable for a caller whose
+// methods are not read yet.
+func (s *Server) refuseStepUpMethod(w http.ResponseWriter, r *http.Request, u *auth.User, message string) {
+	methods, err := s.stepUpMethods(r.Context(), u)
+	if err != nil {
+		s.writeStepUpMethodsUnreadable(w, err)
+		return
+	}
+	writeStepUpMethodUnavailable(w, methods, message)
 }
 
 // userIDProvider splits a user id of the form "<kind>:<providerID>:<rest>"
@@ -81,14 +113,14 @@ func userIDProvider(u *auth.User, kind string) (providerID, rest string, ok bool
 }
 
 // writeStepUpRequired writes the 428 refusal for a guarded action.
-func writeStepUpRequired(w http.ResponseWriter, u *auth.User) {
+func writeStepUpRequired(w http.ResponseWriter, methods []string) {
 	writeJSON(w, http.StatusPreconditionRequired, api.Response{
 		Error: &api.APIError{
 			Code:    http.StatusPreconditionRequired,
 			Message: "confirm your identity to continue",
 			Reason:  stepUpRequiredReason,
 			Extra: map[string]any{
-				"methods":       stepUpMethods(u),
+				"methods":       methods,
 				"windowSeconds": stepUpWindowSeconds,
 			},
 		},
@@ -118,10 +150,15 @@ func (s *Server) requireStepUp(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		methods, err := s.stepUpMethods(r.Context(), user)
+		if err != nil {
+			s.writeStepUpMethodsUnreadable(w, err)
+			return
+		}
 		entry := s.newAuditEntry(r, user.Username, audit.ActionStepUp, audit.ResultDenied)
 		entry.Detail = "step-up required: " + r.Method + " " + r.URL.Path
 		s.AuditLogger.Log(r.Context(), entry)
-		writeStepUpRequired(w, user)
+		writeStepUpRequired(w, methods)
 	})
 }
 
@@ -152,14 +189,20 @@ func (s *Server) handleStepUpStatus(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, api.Response{Data: newStepUpStatus(user, g, active)})
+	methods, err := s.stepUpMethods(r.Context(), user)
+	if err != nil {
+		s.writeStepUpMethodsUnreadable(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.Response{Data: newStepUpStatus(methods, g, active)})
 }
 
-// newStepUpStatus describes the caller's window (g, when active).
-func newStepUpStatus(user *auth.User, g auth.StepUpGrant, active bool) stepUpStatus {
+// newStepUpStatus describes the caller's window (g, when active) and the
+// methods that open one.
+func newStepUpStatus(methods []string, g auth.StepUpGrant, active bool) stepUpStatus {
 	status := stepUpStatus{
 		Active:        active,
-		Methods:       stepUpMethods(user),
+		Methods:       methods,
 		WindowSeconds: stepUpWindowSeconds,
 	}
 	if active {
@@ -225,14 +268,25 @@ func (s *Server) passwordStepUpVerifier(u *auth.User) (verifyPasswordFunc, bool)
 // another user changes nothing. The verified identity must be the caller's
 // (same user id), and attempts count against a per-user step-up allowance
 // that is separate from sign-in, so exhausting it never blocks signing in.
+// An account with a passkey is refused before its password is read: the
+// password is weaker than its strongest method (KTD8).
 func (s *Server) handleStepUpPassword(w http.ResponseWriter, r *http.Request) {
 	user, ok := stepUpCaller(w, r)
 	if !ok {
 		return
 	}
+	methods, err := s.stepUpMethods(r.Context(), user)
+	if err != nil {
+		s.writeStepUpMethodsUnreadable(w, err)
+		return
+	}
+	if slices.Contains(methods, auth.StepUpMethodPasskey) {
+		writeStepUpMethodUnavailable(w, methods, "this account confirms its identity with a passkey, not a password")
+		return
+	}
 	verify, ok := s.passwordStepUpVerifier(user)
 	if !ok {
-		writeStepUpMethodUnavailable(w, user, "this account cannot confirm its identity with a password")
+		writeStepUpMethodUnavailable(w, methods, "this account cannot confirm its identity with a password")
 		return
 	}
 	if user.SessionID == "" {
@@ -290,7 +344,7 @@ func (s *Server) handleStepUpPassword(w http.ResponseWriter, r *http.Request) {
 	entry := s.newAuditEntry(r, user.Username, audit.ActionStepUp, audit.ResultSuccess)
 	entry.Detail = "method: " + auth.StepUpMethodPassword
 	s.AuditLogger.Log(r.Context(), entry)
-	writeJSON(w, http.StatusOK, api.Response{Data: newStepUpStatus(user, g, true)})
+	writeJSON(w, http.StatusOK, api.Response{Data: newStepUpStatus(methods, g, true)})
 }
 
 // handleStepUpEnd closes the caller's step-up window early ("end

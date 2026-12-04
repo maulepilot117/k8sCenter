@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/config"
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
@@ -53,16 +54,18 @@ func TestHandleListUsers(t *testing.T) {
 		Data     []auth.UserRecord `json:"data"`
 		Metadata *api.Metadata     `json:"metadata"`
 	}
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+	body := w.Body.String()
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if resp.Metadata.Total != 2 {
 		t.Errorf("expected 2 users, got %d", resp.Metadata.Total)
 	}
-	// Verify no password data in response
-	for _, u := range resp.Data {
-		if u.PasswordPHC != "" {
-			t.Errorf("password should be empty in JSON, got %q for user %s", u.PasswordPHC, u.Username)
+	// No password data in the response. Checked on the raw body: decoding
+	// into UserRecord could never show it, since the field is json:"-".
+	for _, leak := range []string{"argon2id", "passwordPHC", "password_phc"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("user list response contains %q: %s", leak, body)
 		}
 	}
 }
@@ -478,5 +481,62 @@ func TestHandleCreateUser_PasswordTooShort(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for short password, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// Covers R16, R15 and AE11 against the passkey store's password rules.
+// While passkeys are available, an admin cannot set a password on an account
+// that signs in with a passkey: 409, pointing at an enrollment link, and the
+// account is unchanged. Once they are unavailable, the reset deletes its
+// passkeys, ends its sessions, says so in the audit entry, and the user
+// signs in with the new password.
+func TestHandleUpdateUserPassword_AccountWithPasskeys(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	admin := signInAs(t, e.srv, "admin", "password1234")
+	_, bobsKey, _ := e.enroll(t, "bob", "password5678", "Bob's key")
+	passkeySignIn := &passkeyLogin{srv: e.srv, signer: bobsKey}
+	bobsSession := passkeyAccessToken(t, passkeySignIn)
+	reset := func() *httptest.ResponseRecorder {
+		return serve(e.srv, authedRequest(http.MethodPut, "/api/v1/users/"+e.bobID+"/password", admin, `{"password":"newpassword1"}`))
+	}
+
+	e.srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: loginRPID, Origins: []string{loginOrigin}}
+	if w := reset(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "enrollment link") {
+		t.Fatalf("reset while passkeys are available = %d %s; want 409 pointing at an enrollment link", w.Code, w.Body.String())
+	}
+	if n := e.count(t, e.bobID); n != 1 {
+		t.Errorf("bob's passkeys after a refused reset = %d; want 1", n)
+	}
+	if w := passwordLogin(e.srv, "bob", "newpassword1"); w.Code != http.StatusUnauthorized {
+		t.Errorf("the refused password signs in: %d", w.Code)
+	}
+	if code := get(t, e.srv, "/api/v1/auth/stepup", bobsSession); code != http.StatusOK {
+		t.Errorf("bob's session after a refused reset = %d; want 200", code)
+	}
+
+	e.srv.Config.Auth.Passkeys = config.PasskeysConfig{}
+	if w := reset(); w.Code != http.StatusOK {
+		t.Fatalf("reset while passkeys are unavailable = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if n := e.count(t, e.bobID); n != 0 {
+		t.Errorf("bob's passkeys after the reset = %d; want 0", n)
+	}
+	if code := get(t, e.srv, "/api/v1/auth/stepup", bobsSession); code != http.StatusUnauthorized {
+		t.Errorf("bob's passkey session after the reset = %d; want 401", code)
+	}
+	if w := passkeySignIn.signIn(t, bobsKey); w.Code != http.StatusUnauthorized {
+		t.Errorf("sign-in with the removed passkey = %d; want 401", w.Code)
+	}
+	if w := passwordLogin(e.srv, "bob", "newpassword1"); w.Code != http.StatusOK {
+		t.Errorf("sign-in with the new password = %d %s; want 200", w.Code, w.Body.String())
+	}
+	var detail string
+	for _, entry := range e.audit.snapshot() {
+		if entry.ResourceKind == "User" && entry.ResourceName == e.bobID {
+			detail = entry.Detail
+		}
+	}
+	if !strings.Contains(detail, "removed 1 passkey(s)") {
+		t.Errorf("audit detail = %q; want it to count the removed passkey", detail)
 	}
 }

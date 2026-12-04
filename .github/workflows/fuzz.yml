@@ -25,6 +25,8 @@ jobs:
           - { pkg: ./internal/k8s/resources/, target: FuzzSecretPipeline }
           - { pkg: ./internal/k8s/resources/, target: FuzzParseInvolvedObjectFilter }
           - { pkg: ./internal/auth/, target: FuzzParsePHC }
+          - { pkg: ./internal/auth/passkey/, target: FuzzParseConvenienceMetadata }
+          - { pkg: ./internal/auth/passkey/, target: FuzzFinishCeremonies }
           - { pkg: ./internal/yaml/, target: FuzzParseMultiDoc }
           - { pkg: ./internal/yaml/, target: FuzzResolveGVR }
           - { pkg: ./internal/wizard/, target: FuzzIsPublicIP }

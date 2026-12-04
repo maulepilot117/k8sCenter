@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   type APIRequestContext,
   type APIResponse,
@@ -78,9 +79,12 @@ export async function setClusterTarget(
   );
 }
 
-/** Generate a unique E2E resource name (8-char random suffix) */
+/**
+ * Generate a unique E2E resource name (8-char random suffix). Some of these
+ * name user accounts, so the suffix comes from the CSPRNG.
+ */
 export function e2eName(kind: string): string {
-  const rand = Math.random().toString(36).slice(2, 10);
+  const rand = randomBytes(4).toString("hex");
   return `e2e-${kind}-${rand}`;
 }
 

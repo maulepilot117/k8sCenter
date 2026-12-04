@@ -12,6 +12,47 @@ correlate findings back to the audit reports under `docs/security/`.
 
 ---
 
+## Passkey configuration and env list fix (2026-12)
+
+### Added
+
+- **`auth.passkeys` chart values** (`rpID`, `origins`, `displayName`) and the
+  matching `KUBECENTER_AUTH_PASSKEYS_*` env vars. Nothing changes while
+  `rpID` is empty. When it is set, the backend refuses to start on an origin
+  that is not `https://` (`http://` only for `localhost`), is not on `rpID`,
+  or has a path, and on an `rpID` that is an IP address. The chart refuses to
+  render a non-HTTPS origin. Empty `origins` defaults to `https://<rpID>`.
+  Passkey sign-in itself ships later in this release; until then the setting
+  only turns on `metadata.passkeysAvailable` in `GET /api/v1/auth/providers`.
+- **Changing `rpID` later invalidates every registered passkey.** Pick the
+  hostname you will keep.
+- **Passkey provider names from FIDO.** With passkeys configured, one
+  backend replica fetches the FIDO Convenience Metadata Service
+  (`https://c-mds.fidoalliance.org/`) at most once a day and caches only
+  the provider names in PostgreSQL (migration 000036), so passkeys can show
+  "YubiKey 5 Series" or "Google Password Manager". Until a fetch succeeds,
+  or when it cannot, names come from a snapshot built into the backend, then
+  "Unknown provider". Set `auth.passkeys.providerMetadataURL` to an
+  `https://` mirror, or to `""` to never fetch. The names are display only.
+  If `networkPolicy.egress.kubernetesApiCIDRs` is set, the backend has no
+  internet egress: allow a mirror through `extraAllowedCIDRs`, or set
+  `networkPolicy.egress.allowPasskeyMetadataEgress: true`, which opens 443
+  to any public address because the service sits behind a CDN.
+
+### Behaviour changes
+
+- **Comma-separated env vars now split into list entries.** Before, a value
+  such as `KUBECENTER_SERVER_TRUSTEDPROXYCIDRS="10.0.0.1/32,10.0.0.2/32"`
+  reached the backend as one malformed entry, so none of the listed values
+  took effect. That affected the chart's `cors.allowedOrigins` with more than
+  one origin, `server.trustedProxyCIDRs` set by env, and LDAP
+  `userAttributes`. After upgrading, **every listed value applies**: review
+  trusted proxy CIDRs in particular, since each listed proxy is now trusted
+  to set `X-Forwarded-For`. Single values and settings that are not lists
+  (LDAP DNs keep their commas) are unchanged.
+
+---
+
 ## Step-up re-verification (2026-11)
 
 Sensitive actions now need a recent confirmation of the user's identity:

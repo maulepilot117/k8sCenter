@@ -17,6 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 )
 
@@ -47,6 +48,7 @@ type streamEnds struct {
 	accessRevoked        *streamEnd
 	tokenExpired         *streamEnd
 	signedOut            *streamEnd
+	sessionEnded         *streamEnd
 	idleTimeout          *streamEnd
 	serverRestarting     *streamEnd
 	recordingUnavailable *streamEnd
@@ -61,6 +63,7 @@ func newStreamEnds(stream, subject string) *streamEnds {
 		accessRevoked:        &streamEnd{reason: "access_revoked", message: "your access to " + subject + " was revoked; " + stream + " ended"},
 		tokenExpired:         &streamEnd{reason: "token_expired", message: "your session needs refreshing; reconnecting", retryable: true},
 		signedOut:            &streamEnd{reason: "signed_out", message: "you signed out; " + stream + " ended"},
+		sessionEnded:         &streamEnd{reason: "session_ended", message: "your sign-in session ended; " + stream + " ended"},
 		idleTimeout:          &streamEnd{reason: "idle_timeout", message: stream + " was idle too long and ended"},
 		serverRestarting:     &streamEnd{reason: "server_restarting", message: "k8sCenter is restarting; reconnecting", retryable: true},
 		recordingUnavailable: &streamEnd{reason: "recording_unavailable", message: "session recording is unavailable; " + stream + " ended"},
@@ -165,6 +168,45 @@ func (s *Server) watchStream(ctx context.Context, cancel context.CancelCauseFunc
 				end = revalidate(ctx)
 			})
 			if end != nil {
+				cancel(end)
+				return
+			}
+		}
+	}()
+}
+
+// sessionEpochRecheckInterval is how often an open shell or log stream
+// re-checks its local user's session epoch (passkey plan KTD21).
+var sessionEpochRecheckInterval = 30 * time.Second
+
+// watchSessionEpoch ends a long-lived stream with end once its local user's
+// session epoch moves past the one the stream signed in at: a passkey was
+// enrolled or removed, an enrollment link redeemed, or the account deleted
+// or reset (KTD6, AE10). An epoch that cannot be read leaves the stream
+// running, as does a check that panics. Streams of other providers carry no
+// epoch and are not watched. It stops when ctx ends.
+func (s *Server) watchSessionEpoch(ctx context.Context, cancel context.CancelCauseFunc, end *streamEnd, user *auth.User, label string) {
+	if s.TokenValidator == nil || user == nil || user.Provider != "local" {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(sessionEpochRecheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			var revoked bool
+			recoverutil.Tick(ctx, s.Logger, label, func(ctx context.Context) {
+				err := s.TokenValidator.CheckEpoch(ctx, user.Provider, user.ID, user.SessionEpoch)
+				revoked = errors.Is(err, auth.ErrSessionRevoked)
+				if err != nil && !revoked {
+					s.Logger.Warn("re-checking session epoch; stream kept open", "error", err, "user", user.Username)
+				}
+			})
+			if revoked {
 				cancel(end)
 				return
 			}

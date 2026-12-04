@@ -23,6 +23,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/certmanager"
 	"github.com/kubecenter/kubecenter/internal/changes"
 	"github.com/kubecenter/kubecenter/internal/config"
@@ -43,6 +44,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/policy"
 	"github.com/kubecenter/kubecenter/internal/preferences"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
+	"github.com/kubecenter/kubecenter/internal/recovery"
 	"github.com/kubecenter/kubecenter/internal/rubrik"
 	"github.com/kubecenter/kubecenter/internal/scanning"
 	"github.com/kubecenter/kubecenter/internal/server"
@@ -57,6 +59,12 @@ import (
 )
 
 func main() {
+	// recover-admin restores a locked-out admin and exits; it needs only the
+	// configuration and PostgreSQL (passkey plan U12, KTD13).
+	if len(os.Args) > 1 && os.Args[1] == recovery.Command {
+		os.Exit(recovery.Run(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
+	}
+
 	configPath := flag.String("config", "", "path to config file")
 	flag.Parse()
 
@@ -277,9 +285,12 @@ func main() {
 	sessions := auth.NewSessionStore()
 	sessions.StartCleanup(ctx, auth.RefreshTokenLifetime/2)
 
-	// Step-up grants (passkey plan KTD5, KTD22) live in PostgreSQL, which
-	// is required by this point. Expired grants are purged every minute.
+	// Step-up grants (passkey plan KTD5) and passkey ceremonies and
+	// enrollment links (KTD3, KTD11) live in PostgreSQL, which is required
+	// by this point. Expired rows are purged every minute (KTD22); each purge
+	// runs in its own Tick so a panic in one cannot skip the other.
 	stepUpGrants := appstore.NewStepUpStore(dbPool)
+	passkeyStore := appstore.NewPasskeyStore(dbPool)
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -293,9 +304,45 @@ func main() {
 						logger.Warn("purging expired step-up grants", "error", err)
 					}
 				})
+				recoverutil.Tick(ctx, logger, "passkey state purge", func(ctx context.Context) {
+					if _, err := passkeyStore.PurgeExpired(ctx); err != nil {
+						logger.Warn("purging expired passkey ceremonies and links", "error", err)
+					}
+				})
 			}
 		}
 	}()
+
+	// Passkey provider names (KTD15) come from FIDO C-MDS, cached in
+	// PostgreSQL and refreshed at most daily by one replica, with the
+	// snapshot built into the binary as the fallback. Only an install with
+	// passkeys fetches; GET /auth/me/passkeys reads providerNames.
+	providerNames := passkey.NewProviderNames()
+
+	// Warn when stored passkeys or passwordless accounts are stranded by the
+	// passkey configuration (passkey plan R3): passkeys bound to another
+	// hostname, or accounts with no password while passkeys are off. A
+	// failed read is logged and startup continues.
+	if inv, err := passkeyStore.PasskeyInventory(ctx); err != nil {
+		logger.Warn("checking stored passkeys against the configuration", "error", err)
+	} else {
+		pk := cfg.Auth.Passkeys
+		for _, w := range auth.CheckPasskeyHealth(inv, pk.RPID, pk.Available()).Warnings(pk.RPID) {
+			logger.Warn(w)
+		}
+	}
+	// The passkey service exists only while passkeys are configured; without
+	// it the server registers no passkey route (passkey plan U10).
+	var passkeyService *passkey.Service
+	if pk := cfg.Auth.Passkeys; pk.Available() {
+		go passkey.NewProviderRefresher(providerNames, passkeyStore, pk.ProviderMetadataURL, logger).Run(ctx)
+		passkeyService, err = passkey.New(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()},
+			passkeyStore, userStore)
+		if err != nil {
+			logger.Error("configuring passkeys", "error", err)
+			os.Exit(1)
+		}
+	}
 	rbacChecker := auth.NewRBACChecker(k8sClient, logger)
 	oidcStateStore := auth.NewOIDCStateStore()
 	oidcStateStore.StartCleanup(ctx, time.Minute)
@@ -330,6 +377,11 @@ func main() {
 	}
 	rateLimiter.StartCleanup(ctx)
 	rateLimiter.SetAuditLogger(auditLogger) // issue #276: surface 429s in audit
+	// Public passkey ceremonies get their own per-IP bucket (passkey plan
+	// KTD10), so the browser's conditional UI does not spend sign-in's.
+	passkeyRateLimiter := middleware.NewRateLimiterWithRate(server.PasskeyCeremonyRate, time.Minute)
+	passkeyRateLimiter.StartCleanup(ctx)
+	passkeyRateLimiter.SetAuditLogger(auditLogger)
 	yamlRateLimiter := middleware.NewRateLimiterWithRate(yamlRateLimit(cfg.Dev))
 	yamlRateLimiter.StartCleanup(ctx)
 	yamlRateLimiter.SetAuditLogger(auditLogger)
@@ -1205,11 +1257,15 @@ func main() {
 		Informers:              informerMgr,
 		Logger:                 logger,
 		TokenManager:           tokenManager,
+		TokenValidator:         auth.NewTokenValidator(tokenManager, userStore),
 		LocalAuth:              localAuth,
 		AuthRegistry:           authRegistry,
 		OIDCStateStore:         oidcStateStore,
 		Sessions:               sessions,
 		StepUpGrants:           stepUpGrants,
+		Passkeys:               passkeyService,
+		ProviderNames:          providerNames,
+		PasskeyRateLimiter:     passkeyRateLimiter,
 		RBACChecker:            rbacChecker,
 		AuditLogger:            auditLogger,
 		ClusterStore:           clusterStore,

@@ -42,14 +42,43 @@ export const SECURITY_HEADERS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /**
- * Sets all five security headers on a live node:http ServerResponse. Called
- * at the very start of the outer dispatch (KTD3) so every later branch —
- * static files, the 426/400/404 WS rejections that go through `res`, Astro's
- * own handler, and its 404/500 fallbacks — inherits them without having to
- * remember to do so itself.
+ * Pages whose URL fragment carries a credential: the passkey enrollment page
+ * reads its one-time token from `/enroll#<token>` (passkey plan KTD11). A
+ * browser never sends the fragment in a Referer, but `no-referrer` also keeps
+ * the page's own path out of every request it makes, so nothing about the
+ * link reaches a third party.
  */
-export function applySecurityHeaders(res: ServerResponse): void {
+const NO_REFERRER_PATHS: ReadonlyArray<string> = ["/enroll"];
+
+/**
+ * Returns the headers a path adds to, or overrides in, SECURITY_HEADERS. The
+ * match is on the path alone (query and fragment dropped), as the exact page
+ * or anything under it.
+ */
+export function pathSecurityHeaders(
+  url: string | undefined,
+): ReadonlyArray<readonly [string, string]> {
+  if (!url) return [];
+  const path = url.split(/[?#]/, 1)[0];
+  const noReferrer = NO_REFERRER_PATHS.some(
+    (p) => path === p || path.startsWith(`${p}/`),
+  );
+  return noReferrer ? [["Referrer-Policy", "no-referrer"]] : [];
+}
+
+/**
+ * Sets all five security headers on a live node:http ServerResponse, then
+ * the overrides for the request's path. Called at the very start of the
+ * outer dispatch (KTD3) so every later branch — static files, the
+ * 426/400/404 WS rejections that go through `res`, Astro's own handler, and
+ * its 404/500 fallbacks — inherits them without having to remember to do so
+ * itself. `url` is the request's `req.url`.
+ */
+export function applySecurityHeaders(res: ServerResponse, url?: string): void {
   for (const [name, value] of SECURITY_HEADERS) {
+    res.setHeader(name, value);
+  }
+  for (const [name, value] of pathSecurityHeaders(url)) {
     res.setHeader(name, value);
   }
 }

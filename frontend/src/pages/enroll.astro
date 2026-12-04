@@ -1,0 +1,24 @@
+---
+// Redeeming an enrollment link (passkey plan U13, KTD11). Full-screen like
+// login: the holder is not signed in yet. The one-time token is in the URL
+// fragment, which never reaches the server with this page request; the
+// island reads it and strips it. server/headers.ts sends no-referrer here.
+import { Logo } from "../components/ui/Logo.tsx";
+import EnrollPasskey from "../islands/EnrollPasskey.tsx";
+import ChromeLayout from "../layouts/ChromeLayout.astro";
+---
+<ChromeLayout>
+  <div class="flex min-h-full items-center justify-center bg-base px-4">
+    <div class="w-full max-w-sm">
+      <div class="mb-8 text-center">
+        <Logo size={48} className="mx-auto text-brand" />
+        <h1 class="mt-4 text-2xl font-bold text-text-primary">
+          Set up your passkey
+        </h1>
+      </div>
+      <div class="glass-elevated rounded-2xl p-6">
+        <EnrollPasskey client:load />
+      </div>
+    </div>
+  </div>
+</ChromeLayout>

@@ -6,7 +6,13 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/Button.tsx";
-import { ApiError, stepUpApi } from "@/lib/api.ts";
+import { ApiError, apiPost, stepUpApi } from "@/lib/api.ts";
+import {
+  getPasskey,
+  isPasskeyCancelled,
+  type PasskeyCeremony,
+  passkeysSupported,
+} from "@/lib/passkey.ts";
 import {
   type StepUpChallenge,
   type StepUpHandler,
@@ -24,13 +30,20 @@ import {
  * confirmation stays mounted underneath and completes after the retry), so
  * it takes Escape in the capture phase and stops it there.
  *
+ * A user with passkeys confirms with one (U13); a browser that cannot use
+ * passkeys here is told so rather than offered a method that would fail.
+ *
  * OIDC users confirm in a popup. The popup's window handle is kept only to
  * notice that it was blocked or closed: success is learned solely by polling
  * GET /auth/stepup, never from a message another window sends.
  */
 
-/** Methods this build can confirm with, in the server's order. Passkey is PR2. */
-const SUPPORTED: ReadonlySet<StepUpMethod> = new Set(["password", "oidc"]);
+/** Methods this build can confirm with, in the server's order. */
+const SUPPORTED: ReadonlySet<StepUpMethod> = new Set([
+  "passkey",
+  "password",
+  "oidc",
+]);
 
 const POPUP_NAME = "k8scenter-step-up";
 const POPUP_FEATURES = "popup,width=520,height=680";
@@ -55,9 +68,13 @@ interface Props {
   pollMs?: number;
 }
 
-function describeError(err: unknown): string {
+function describeError(err: unknown, method?: StepUpMethod): string {
   if (err instanceof ApiError) {
-    if (err.status === 403) return "Incorrect password.";
+    if (err.status === 403) {
+      return method === "passkey"
+        ? "That passkey could not confirm your identity. Try again."
+        : "Incorrect password.";
+    }
     if (err.status === 429) {
       const retry = err.headers?.get("Retry-After");
       return retry
@@ -75,6 +92,8 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidc, setOIDC] = useState<OIDCState>("idle");
+  // Whether this browser can use passkeys here; known only after mount.
+  const [passkeyReady, setPasskeyReady] = useState(false);
 
   const answerRef = useRef<((o: "granted" | "cancelled") => void) | null>(null);
   const popupRef = useRef<Window | null>(null);
@@ -126,7 +145,14 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
     };
   }, []);
 
-  const method = challenge?.methods.find((m) => SUPPORTED.has(m)) ?? undefined;
+  useEffect(() => {
+    setPasskeyReady(passkeysSupported());
+  }, []);
+
+  const method =
+    challenge?.methods.find(
+      (m) => SUPPORTED.has(m) && (m !== "passkey" || passkeyReady),
+    ) ?? undefined;
 
   // Escape cancels this dialog only, not the one underneath it.
   useEffect(() => {
@@ -194,6 +220,31 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
       setBusy(false);
       setPassword("");
       setError(describeError(err));
+    }
+  };
+
+  const confirmWithPasskey = async () => {
+    if (busy) return;
+    const attempt = attemptRef.current;
+    setBusy(true);
+    setError(null);
+    try {
+      const begun = await apiPost<PasskeyCeremony>(
+        "/v1/auth/stepup/passkey/begin",
+      );
+      if (attempt !== attemptRef.current) return;
+      const credential = await getPasskey(begun.data.options);
+      if (attempt !== attemptRef.current) return;
+      await apiPost("/v1/auth/stepup/passkey/finish", {
+        ceremonyId: begun.data.ceremonyId,
+        credential,
+      });
+      if (attempt !== attemptRef.current) return;
+      finish("granted");
+    } catch (err) {
+      if (attempt !== attemptRef.current) return;
+      setBusy(false);
+      if (!isPasskeyCancelled(err)) setError(describeError(err, "passkey"));
     }
   };
 
@@ -277,6 +328,31 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
           actions stay unlocked for {minutes} minutes.
         </p>
 
+        {method === "passkey" && (
+          <div className="mt-4">
+            <p className="text-sm text-text-secondary">
+              Confirm with your passkey.
+            </p>
+            {errorText}
+            <div className="mt-6 flex justify-end gap-3">
+              <Button
+                variant="secondary"
+                className="hover:bg-hover"
+                onClick={cancel}
+              >
+                Cancel
+              </Button>
+              <Button
+                data-autofocus
+                disabled={busy}
+                onClick={confirmWithPasskey}
+              >
+                {busy ? "Confirming..." : "Use passkey"}
+              </Button>
+            </div>
+          </div>
+        )}
+
         {method === "password" && (
           <form className="mt-4" onSubmit={submitPassword}>
             <label
@@ -348,8 +424,9 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
         {!method && (
           <>
             <p className="mt-4 text-sm text-text-secondary">
-              Your account cannot confirm its identity here. Ask an
-              administrator for help.
+              {challenge.methods.includes("passkey")
+                ? "Your account confirms with a passkey, and this browser cannot use one here. Use an up-to-date browser on the address your administrator configured."
+                : "Your account cannot confirm its identity here. Ask an administrator for help."}
             </p>
             <div className="mt-6 flex justify-end">
               <Button

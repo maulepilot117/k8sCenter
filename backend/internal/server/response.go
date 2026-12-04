@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -126,6 +128,26 @@ func (s *Server) issueTokenPair(w http.ResponseWriter, user *auth.User, cookieMo
 	return s.issueTokenPairAt(w, user, cookieMode, time.Now(), "")
 }
 
+// issueSignInTokens is [Server.issueTokenPair] for a sign-in that read the
+// account's session epoch before verifying its credential: the new session
+// starts at that epoch rather than one read now, so a sign-in-method change
+// that commits between the verification and this call ends the new session
+// like every other (KTD6).
+func (s *Server) issueSignInTokens(w http.ResponseWriter, user *auth.User, cookieMode bool, epoch int64) (string, string, error) {
+	sessionID, err := auth.NewSessionID()
+	if err != nil {
+		return "", "", err
+	}
+	if s.TokenValidator != nil {
+		// Any epoch this process cached is no newer than the store's; drop
+		// it so the next check reads a change that raced this sign-in.
+		s.TokenValidator.InvalidateEpoch(user.ID)
+	}
+	minted := *user
+	minted.SessionEpoch = epoch
+	return s.issueTokenPairAt(w, &minted, cookieMode, time.Now(), sessionID)
+}
+
 // issueTokenPairAt is the lower-level variant of [Server.issueTokenPair]
 // that stamps a caller-supplied LastRevalidated time on the new session.
 // The refresh handler's LDAP path uses this to preserve the original
@@ -142,16 +164,29 @@ func (s *Server) issueTokenPair(w http.ResponseWriter, user *auth.User, cookieMo
 // rotated session's id so the access token's "sid" claim, and anything
 // keyed to it (step-up grants), survives rotation. An empty sessionID
 // starts a new session with a fresh id.
+//
+// The session epoch (passkey plan KTD6) is read for a local user's new
+// sign-in, uncached, so a sign-out that just happened elsewhere is not
+// missed. A refresh keeps the epoch its session was signed in at
+// (user.SessionEpoch, set by the refresh handler after its epoch check), so
+// a bump that races the refresh still ends the new tokens.
 func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookieMode bool, lastRevalidated time.Time, sessionID string) (string, string, error) {
+	// Mint from a copy so the caller's User (possibly a session's
+	// CachedUser) is not mutated.
+	tokenUser := *user
 	if sessionID == "" {
 		var err error
 		if sessionID, err = auth.NewSessionID(); err != nil {
 			return "", "", err
 		}
+		tokenUser.SessionEpoch = 0
+		if user.Provider == "local" && s.TokenValidator != nil {
+			s.TokenValidator.InvalidateEpoch(user.ID)
+			if tokenUser.SessionEpoch, err = s.TokenValidator.CurrentEpoch(context.Background(), user.ID); err != nil {
+				return "", "", fmt.Errorf("reading session epoch: %w", err)
+			}
+		}
 	}
-	// Mint from a copy so the caller's User (possibly a session's
-	// CachedUser) is not mutated.
-	tokenUser := *user
 	tokenUser.SessionID = sessionID
 	accessToken, err := s.TokenManager.IssueAccessToken(&tokenUser)
 	if err != nil {
@@ -170,6 +205,7 @@ func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookie
 		UserID:          user.ID,
 		Provider:        user.Provider,
 		SessionID:       sessionID,
+		SessionEpoch:    tokenUser.SessionEpoch,
 		ExpiresAt:       time.Now().Add(refreshLifetime),
 		LastRevalidated: lastRevalidated,
 	}

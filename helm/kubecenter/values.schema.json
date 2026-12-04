@@ -96,7 +96,21 @@
           }
         },
         "oidc": { "type": "array" },
-        "ldap": { "type": "array" }
+        "ldap": { "type": "array" },
+        "passkeys": {
+          "type": "object",
+          "description": "Passkey sign-in for local users. Changing rpID invalidates every registered passkey.",
+          "properties": {
+            "rpID": { "type": "string" },
+            "origins": { "type": "array", "items": { "type": "string" } },
+            "displayName": { "type": "string" },
+            "providerMetadataURL": {
+              "type": "string",
+              "pattern": "^(https://[^/?#@ ]+([/?][^# ]*)?)?$",
+              "description": "https:// URL of FIDO C-MDS or a mirror; empty turns provider-name fetching off."
+            }
+          }
+        }
       }
     },
     "alerting": {
@@ -110,7 +124,13 @@
     "networkPolicy": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean" }
+        "enabled": { "type": "boolean" },
+        "egress": {
+          "type": "object",
+          "properties": {
+            "allowPasskeyMetadataEgress": { "type": "boolean" }
+          }
+        }
       }
     },
     "rubrik": {

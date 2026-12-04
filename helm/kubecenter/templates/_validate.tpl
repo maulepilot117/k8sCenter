@@ -127,4 +127,19 @@ entry with a non-empty secretName. */}}
 {{- end -}}
 {{- end -}}
 
+{{- /* ── Passkey origins (passkey plan U7, KTD2) ──────────────────────
+Browsers refuse WebAuthn on a plain-HTTP origin other than localhost, so a
+non-HTTPS origin would render a chart whose passkey ceremonies all fail.
+Refuse it here; the backend's startup validation checks the rest (RP ID
+shape, origin on the RP ID). */}}
+{{- $passkeys := .Values.auth.passkeys | default dict }}
+{{- if and $passkeys.origins (not $passkeys.rpID) -}}
+{{- fail "auth.passkeys.origins is set but auth.passkeys.rpID is empty — set rpID to the hostname k8sCenter is served on, or remove origins." -}}
+{{- end -}}
+{{- range $passkeys.origins }}
+{{- if not (or (hasPrefix "https://" .) (regexMatch "^http://localhost(:[0-9]+)?$" .)) -}}
+{{- fail (printf "auth.passkeys.origins entry %q is not https:// — browsers allow passkeys only over HTTPS (http:// is accepted for localhost only)." .) -}}
+{{- end -}}
+{{- end }}
+
 {{- end -}}

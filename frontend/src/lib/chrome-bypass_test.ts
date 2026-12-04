@@ -9,6 +9,12 @@ test("bypasses chrome for the exact /setup path", () => {
   expect(shouldBypassChrome("/setup")).toBe(true);
 });
 
+test("bypasses chrome for the exact /enroll path", () => {
+  expect(shouldBypassChrome("/enroll")).toBe(true);
+  expect(shouldBypassChrome("/enrollment")).toBe(false);
+  expect(shouldBypassChrome("/enroll/x")).toBe(false);
+});
+
 test("bypasses chrome for any /auth/* path", () => {
   expect(shouldBypassChrome("/auth/callback")).toBe(true);
   expect(shouldBypassChrome("/auth/oidc/provider1/mobile-config")).toBe(true);

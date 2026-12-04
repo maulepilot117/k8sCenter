@@ -299,3 +299,162 @@ func TestChangesReceiptRetentionDays(t *testing.T) {
 		}
 	})
 }
+
+// TestPasskeysConfigValidate pins the startup gate for the passkey block: an
+// origin a browser would refuse, or one outside the RP ID, fails startup.
+func TestPasskeysConfigValidate(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     PasskeysConfig
+		wantErr string // substring; empty means valid
+	}{
+		{name: "unset is valid and unavailable", cfg: PasskeysConfig{}},
+		{name: "https origin on rp id", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com"}}},
+		{name: "https origin with port", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com:8443"}}},
+		{name: "subdomain origin", cfg: PasskeysConfig{RPID: "example.com", Origins: []string{"https://k8s.example.com"}}},
+		{name: "localhost over http", cfg: PasskeysConfig{RPID: "localhost", Origins: []string{"http://localhost:5173"}}},
+		{name: "http origin refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"http://k8s.example.com"}}, wantErr: "browsers allow passkeys only over https://"},
+		{name: "ipv4 rp id refused", cfg: PasskeysConfig{RPID: "192.168.1.10", Origins: []string{"https://192.168.1.10"}}, wantErr: "is an IP address"},
+		{name: "ipv6 rp id refused", cfg: PasskeysConfig{RPID: "::1", Origins: []string{"https://[::1]"}}, wantErr: "bare hostname"},
+		{name: "rp id with scheme refused", cfg: PasskeysConfig{RPID: "https://k8s.example.com", Origins: []string{"https://k8s.example.com"}}, wantErr: "bare hostname"},
+		{name: "rp id with port refused", cfg: PasskeysConfig{RPID: "k8s.example.com:443", Origins: []string{"https://k8s.example.com"}}, wantErr: "bare hostname"},
+		{name: "uppercase rp id refused", cfg: PasskeysConfig{RPID: "K8s.example.com", Origins: []string{"https://k8s.example.com"}}, wantErr: "lowercase"},
+		{name: "origin on another domain refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://evil.com"}}, wantErr: "is not on auth.passkeys.rpid"},
+		{name: "suffix that is not a subdomain refused", cfg: PasskeysConfig{RPID: "example.com", Origins: []string{"https://notexample.com"}}, wantErr: "is not on auth.passkeys.rpid"},
+		{name: "parent of rp id refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://example.com"}}, wantErr: "is not on auth.passkeys.rpid"},
+		{name: "origin with path refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com/app"}}, wantErr: "no path"},
+		{name: "origin with trailing slash refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com/"}}, wantErr: "trailing slash"},
+		{name: "uppercase origin refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://K8S.example.com"}}, wantErr: "lowercase"},
+		{name: "non-http scheme refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"ftp://k8s.example.com"}}, wantErr: "must use https://"},
+		{name: "bare host origin refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"k8s.example.com"}}, wantErr: "is not an origin"},
+		{name: "rp id without origins refused", cfg: PasskeysConfig{RPID: "k8s.example.com"}, wantErr: "origins is empty"},
+		{name: "origins without rp id refused", cfg: PasskeysConfig{Origins: []string{"https://k8s.example.com"}}, wantErr: "rpid is empty"},
+		{name: "one bad origin among good ones refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com", "http://k8s.example.com"}}, wantErr: "only over https://"},
+		{name: "metadata url empty turns fetching off", cfg: PasskeysConfig{ProviderMetadataURL: ""}},
+		{name: "metadata mirror with a path", cfg: PasskeysConfig{ProviderMetadataURL: "https://mirror.internal/fido/c-mds.json"}},
+		{name: "metadata url over http refused", cfg: PasskeysConfig{ProviderMetadataURL: "http://c-mds.fidoalliance.org/"}, wantErr: "must be an https:// URL"},
+		{name: "metadata url without host refused", cfg: PasskeysConfig{ProviderMetadataURL: "https:///x"}, wantErr: "must be an https:// URL"},
+		{name: "metadata url with credentials refused", cfg: PasskeysConfig{ProviderMetadataURL: "https://u:p@mirror.internal/"}, wantErr: "must be an https:// URL"},
+		{name: "metadata url not a url refused", cfg: PasskeysConfig{ProviderMetadataURL: "c-mds.fidoalliance.org"}, wantErr: "must be an https:// URL"},
+		{name: "bad metadata url refused with passkeys off", cfg: PasskeysConfig{ProviderMetadataURL: "ftp://x"}, wantErr: "must be an https:// URL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.cfg.validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validate() = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestPasskeysConfigFromEnv(t *testing.T) {
+	t.Run("unset leaves passkeys unavailable", func(t *testing.T) {
+		cfg, err := Load("")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Auth.Passkeys.Available() {
+			t.Error("Available() = true with no rpid configured")
+		}
+		if got := cfg.Auth.Passkeys.RPDisplayName(); got != DefaultPasskeysDisplayName {
+			t.Errorf("RPDisplayName() = %q, want %q", got, DefaultPasskeysDisplayName)
+		}
+		if got := cfg.Auth.Passkeys.ProviderMetadataURL; got != DefaultPasskeysProviderMetadataURL {
+			t.Errorf("ProviderMetadataURL = %q, want the C-MDS default %q", got, DefaultPasskeysProviderMetadataURL)
+		}
+	})
+
+	t.Run("an empty metadata url turns fetching off", func(t *testing.T) {
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL", "")
+		cfg, err := Load("")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if got := cfg.Auth.Passkeys.ProviderMetadataURL; got != "" {
+			t.Errorf("ProviderMetadataURL = %q, want empty", got)
+		}
+	})
+
+	t.Run("an http metadata url fails startup", func(t *testing.T) {
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL", "http://mirror.internal/")
+		if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "must be an https:// URL") {
+			t.Fatalf("Load = %v, want an https error", err)
+		}
+	})
+
+	t.Run("env vars map to the passkeys block", func(t *testing.T) {
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_RPID", "k8s.example.com")
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_ORIGINS", "https://k8s.example.com,https://alt.k8s.example.com:8443")
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_DISPLAYNAME", "Homelab")
+		cfg, err := Load("")
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		p := cfg.Auth.Passkeys
+		if !p.Available() || p.RPID != "k8s.example.com" {
+			t.Errorf("RPID = %q, Available() = %v", p.RPID, p.Available())
+		}
+		want := []string{"https://k8s.example.com", "https://alt.k8s.example.com:8443"}
+		if strings.Join(p.Origins, " ") != strings.Join(want, " ") {
+			t.Errorf("Origins = %q, want %q", p.Origins, want)
+		}
+		if p.RPDisplayName() != "Homelab" {
+			t.Errorf("RPDisplayName() = %q, want Homelab", p.RPDisplayName())
+		}
+	})
+
+	t.Run("an http origin fails startup", func(t *testing.T) {
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_RPID", "k8s.example.com")
+		t.Setenv("KUBECENTER_AUTH_PASSKEYS_ORIGINS", "http://k8s.example.com")
+		_, err := Load("")
+		if err == nil || !strings.Contains(err.Error(), "only over https://") {
+			t.Fatalf("Load() = %v, want an https error", err)
+		}
+	})
+}
+
+// TestEnvListSplitting pins how comma-separated env vars reach list fields:
+// a list target is split, a scalar keeps its commas.
+func TestEnvListSplitting(t *testing.T) {
+	t.Setenv("KUBECENTER_CORS_ALLOWEDORIGINS", "https://a.example.com, https://b.example.com,")
+	t.Setenv("KUBECENTER_SERVER_TRUSTEDPROXYCIDRS", "10.0.0.1/32,10.0.0.2/32")
+	t.Setenv("KUBECENTER_RUBRIK_TENANTURL", "https://x.example.com/a,b")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.CORS.AllowedOrigins, " "); got != "https://a.example.com https://b.example.com" {
+		t.Errorf("CORS.AllowedOrigins = %q", cfg.CORS.AllowedOrigins)
+	}
+	if len(cfg.Server.TrustedProxyCIDRs) != 2 {
+		t.Errorf("Server.TrustedProxyCIDRs = %q, want two entries", cfg.Server.TrustedProxyCIDRs)
+	}
+	if cfg.Rubrik.TenantURL != "https://x.example.com/a,b" {
+		t.Errorf("scalar Rubrik.TenantURL = %q, want commas kept", cfg.Rubrik.TenantURL)
+	}
+}
+
+func TestIsListKey(t *testing.T) {
+	for path, want := range map[string]bool{
+		"cors.allowedorigins":        true,
+		"server.trustedproxycidrs":   true,
+		"auth.passkeys.origins":      true,
+		"alerting.recipients":        true,
+		"auth.ldap.0.userattributes": true,
+		"auth.oidc.12.scopes":        true,
+		"auth.ldap.0.userbasedn":     false,
+		"auth.passkeys.rpid":         false,
+		"database.url":               false,
+	} {
+		if got := isListKey(path); got != want {
+			t.Errorf("isListKey(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

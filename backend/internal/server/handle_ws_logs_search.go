@@ -156,6 +156,7 @@ func (s *Server) handleWSLogsSearch(w http.ResponseWriter, r *http.Request) {
 	// watch checks only that the cluster is still registered.
 	ticker := wsStartKeepalive(conn, func() { cancel(nil) })
 	defer ticker.Stop()
+	s.watchSessionEpoch(ctx, cancel, logStreamEnds.sessionEnded, user, "ws loki tail session epoch")
 	var target atomic.Pointer[lokiTailTarget]
 	if remote {
 		remove := s.logStreams.add(clusterID, cancel)

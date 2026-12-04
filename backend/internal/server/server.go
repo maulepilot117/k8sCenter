@@ -12,6 +12,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/certmanager"
 	"github.com/kubecenter/kubecenter/internal/changes"
 	"github.com/kubecenter/kubecenter/internal/config"
@@ -46,12 +47,16 @@ import (
 
 // Server holds all dependencies needed by HTTP handlers.
 type Server struct {
-	Router         *chi.Mux
-	Config         *config.Config
-	K8sClient      *k8s.ClientFactory
-	Informers      *k8s.InformerManager
-	Logger         *slog.Logger
-	TokenManager   *auth.TokenManager
+	Router       *chi.Mux
+	Config       *config.Config
+	K8sClient    *k8s.ClientFactory
+	Informers    *k8s.InformerManager
+	Logger       *slog.Logger
+	TokenManager *auth.TokenManager
+	// TokenValidator is the one access-token check (passkey plan KTD21),
+	// including the local session epoch. Never nil after New: a Server
+	// built without one (tests) checks signature and expiry only.
+	TokenValidator *auth.TokenValidator
 	LocalAuth      *auth.LocalProvider
 	AuthRegistry   *auth.ProviderRegistry
 	OIDCStateStore *auth.OIDCStateStore
@@ -59,7 +64,18 @@ type Server struct {
 	// StepUpGrants holds open step-up windows, keyed by sign-in session.
 	// Never nil after New: a Server built without one (tests) gets an
 	// in-memory store.
-	StepUpGrants           auth.StepUpStore
+	StepUpGrants auth.StepUpStore
+	// Passkeys verifies WebAuthn ceremonies. Nil while auth.passkeys is not
+	// configured, and then no passkey route is registered.
+	Passkeys *passkey.Service
+	// ProviderNames names each passkey's provider from its AAGUID: C-MDS
+	// when fetched, else the built-in snapshot (KTD15). Never nil after New.
+	ProviderNames *passkey.ProviderNames
+	// PasskeyRateLimiter is the per-IP limiter on the public passkey
+	// ceremonies (KTD10): 30 a minute, separate from the 5-a-minute sign-in
+	// bucket, because the browser's conditional UI begins a ceremony on
+	// every visit to the sign-in page. Never nil after New.
+	PasskeyRateLimiter     *middleware.RateLimiter
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger
 	ClusterStore           *store.ClusterStore
@@ -97,12 +113,16 @@ type Server struct {
 	CRDHandler             *resources.GenericCRDHandler
 	NotifCenterHandler     *notifications.Handler
 	NotifCenterService     *notifications.NotificationService
-	PreferencesHandler     *preferences.Handler
-	Hub                    *websocket.Hub
-	LogQueryLimiter        *middleware.RateLimiter
-	WebhookRateLimiter     *middleware.RateLimiter
-	ready                  func() bool
-	dbPing                 func(context.Context) error // PostgreSQL health check (nil if no DB)
+	// SecurityAlerts tells a local user about changes to their account
+	// (passkey plan R20). New sets it to NotifCenterService when that is
+	// configured; nil sends none. Tests set a recorder.
+	SecurityAlerts     SecurityAlerter
+	PreferencesHandler *preferences.Handler
+	Hub                *websocket.Hub
+	LogQueryLimiter    *middleware.RateLimiter
+	WebhookRateLimiter *middleware.RateLimiter
+	ready              func() bool
+	dbPing             func(context.Context) error // PostgreSQL health check (nil if no DB)
 	// remoteInfoClient resolves the impersonating clientset for a remote
 	// cluster on /cluster/info. Nil in production, which routes through
 	// ClusterRouter; tests set it because a real resolution needs a cluster
@@ -166,6 +186,30 @@ type Server struct {
 	logAccess networking.NamespaceAccess
 }
 
+// SecurityAlerter sends a local user an in-app security alert (passkey
+// plan U11, R20). *notifications.NotificationService implements it.
+type SecurityAlerter interface {
+	EmitSecurityAlert(ctx context.Context, userID string, event notifications.SecurityEvent, passkeyName string) error
+}
+
+// securityAlertTimeout bounds one security alert's write.
+const securityAlertTimeout = 5 * time.Second
+
+// alertSecurity tells userID that event happened to their account. Call it
+// after the change has committed (KTD20): it runs on a context the client
+// cannot cancel, and a failure is logged, never returned, so the change
+// stands either way.
+func (s *Server) alertSecurity(ctx context.Context, userID string, event notifications.SecurityEvent, passkeyName string) {
+	if s.SecurityAlerts == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), securityAlertTimeout)
+	defer cancel()
+	if err := s.SecurityAlerts.EmitSecurityAlert(ctx, userID, event, passkeyName); err != nil {
+		s.Logger.Error("sending security alert", "event", event, "user", userID, "error", err)
+	}
+}
+
 // Deps holds all dependencies needed to create a Server.
 type Deps struct {
 	// ComplianceIdentityStore and RemoteComplianceRecorder are nil without a
@@ -177,13 +221,23 @@ type Deps struct {
 	Informers                *k8s.InformerManager
 	Logger                   *slog.Logger
 	TokenManager             *auth.TokenManager
-	LocalAuth                *auth.LocalProvider
-	AuthRegistry             *auth.ProviderRegistry
-	OIDCStateStore           *auth.OIDCStateStore
-	Sessions                 *auth.SessionStore
+	// TokenValidator is built over the PostgreSQL user store in production.
+	// Nil selects one without an epoch check (tests).
+	TokenValidator *auth.TokenValidator
+	LocalAuth      *auth.LocalProvider
+	AuthRegistry   *auth.ProviderRegistry
+	OIDCStateStore *auth.OIDCStateStore
+	Sessions       *auth.SessionStore
 	// StepUpGrants is the PostgreSQL grant store in production. Nil
 	// selects an in-memory store (tests).
-	StepUpGrants           auth.StepUpStore
+	StepUpGrants auth.StepUpStore
+	// Passkeys is built only when auth.passkeys is configured.
+	Passkeys *passkey.Service
+	// ProviderNames is the resolver the C-MDS refresher updates. Nil
+	// selects the built-in snapshot alone (tests).
+	ProviderNames *passkey.ProviderNames
+	// PasskeyRateLimiter nil selects a fresh 30-a-minute limiter (tests).
+	PasskeyRateLimiter     *middleware.RateLimiter
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger
 	ClusterStore           *store.ClusterStore
@@ -256,11 +310,15 @@ func New(deps Deps) *Server {
 		Informers:            deps.Informers,
 		Logger:               deps.Logger,
 		TokenManager:         deps.TokenManager,
+		TokenValidator:       deps.TokenValidator,
 		LocalAuth:            deps.LocalAuth,
 		AuthRegistry:         deps.AuthRegistry,
 		OIDCStateStore:       deps.OIDCStateStore,
 		Sessions:             deps.Sessions,
 		StepUpGrants:         deps.StepUpGrants,
+		Passkeys:             deps.Passkeys,
+		ProviderNames:        deps.ProviderNames,
+		PasskeyRateLimiter:   deps.PasskeyRateLimiter,
 		RBACChecker:          deps.RBACChecker,
 		AuditLogger:          deps.AuditLogger,
 		ClusterStore:         deps.ClusterStore,
@@ -279,6 +337,15 @@ func New(deps Deps) *Server {
 	}
 	if s.StepUpGrants == nil {
 		s.StepUpGrants = auth.NewMemoryStepUpStore()
+	}
+	if s.TokenValidator == nil {
+		s.TokenValidator = auth.NewTokenValidator(s.TokenManager, nil)
+	}
+	if s.ProviderNames == nil {
+		s.ProviderNames = passkey.NewProviderNames()
+	}
+	if s.PasskeyRateLimiter == nil {
+		s.PasskeyRateLimiter = middleware.NewRateLimiterWithRate(PasskeyCeremonyRate, time.Minute)
 	}
 
 	// One metrics resolver serves the monitoring handler, the dashboard
@@ -486,6 +553,11 @@ func New(deps Deps) *Server {
 	if deps.NotifCenterHandler != nil {
 		s.NotifCenterHandler = deps.NotifCenterHandler
 		s.NotifCenterService = deps.NotifCenterService
+	}
+	// Assigned only when non-nil, so the field stays a true nil interface
+	// (no typed nil) without a notification centre.
+	if s.NotifCenterService != nil {
+		s.SecurityAlerts = s.NotifCenterService
 	}
 
 	// Personal preferences (saved views + resource pins)

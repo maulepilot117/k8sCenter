@@ -3,13 +3,16 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
+	"github.com/kubecenter/kubecenter/internal/recoverutil"
 )
 
 const (
@@ -21,17 +24,32 @@ const (
 	sendBufferSize = 256
 )
 
-// TokenValidator validates JWT tokens and returns user info.
+// TokenValidator validates JWT tokens and returns user info, and re-checks
+// an open socket's session epoch (*auth.TokenValidator).
 type TokenValidator interface {
 	ValidateAccessToken(tokenString string) (*auth.TokenClaims, error)
+	CheckEpoch(ctx context.Context, provider, userID string, epoch int64) error
 }
+
+// SessionEpochRecheckInterval is how often an open socket re-checks its
+// local user's session epoch (passkey plan KTD21), so a passkey change or a
+// sign-out everywhere stops its events within one interval. A variable so
+// tests can shorten it.
+var SessionEpochRecheckInterval = 30 * time.Second
+
+// Close codes the resource socket sends. closeInvalidToken is permanent:
+// the web client does not reconnect. CloseTryAgainLater (1013) is not, so a
+// database blip while the epoch is read does not stop live updates.
+const closeInvalidToken = 4001
 
 // Client represents a single WebSocket connection.
 type Client struct {
-	hub            *Hub
-	conn           *websocket.Conn
-	send           chan []byte
-	user           *auth.User
+	hub  *Hub
+	conn *websocket.Conn
+	send chan []byte
+	// user is set once, by ReadPump after the auth message, and read by the
+	// hub's goroutine too: the hub registers a client before it authenticates.
+	user           atomic.Pointer[auth.User]
 	tokenValidator TokenValidator
 	logger         *slog.Logger
 }
@@ -48,8 +66,8 @@ func NewClient(hub *Hub, conn *websocket.Conn, tv TokenValidator, logger *slog.L
 }
 
 func (c *Client) username() string {
-	if c.user != nil {
-		return c.user.Username
+	if u := c.user.Load(); u != nil {
+		return u.Username
 	}
 	return "unauthenticated"
 }
@@ -74,6 +92,10 @@ func (c *Client) ReadPump() {
 	if !c.waitForAuth() {
 		return
 	}
+
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	go recoverutil.Safe(c.logger, "ws resources session epoch", func() { c.watchSessionEpoch(watchCtx) })
 
 	c.conn.SetReadDeadline(time.Now().Add(pongWait))
 
@@ -148,17 +170,22 @@ func (c *Client) waitForAuth() bool {
 
 	var msg IncomingMessage
 	if err := json.Unmarshal(message, &msg); err != nil || msg.Type != MsgTypeAuth || msg.Token == "" {
-		c.sendCloseError(4001, "first message must be auth with token")
+		c.sendCloseError(closeInvalidToken, "first message must be auth with token")
 		return false
 	}
 
 	claims, err := c.tokenValidator.ValidateAccessToken(msg.Token)
+	if errors.Is(err, auth.ErrSessionCheckUnavailable) {
+		c.sendCloseError(websocket.CloseTryAgainLater, "session check unavailable; try again")
+		return false
+	}
 	if err != nil {
-		c.sendCloseError(4001, "invalid token")
+		c.sendCloseError(closeInvalidToken, "invalid token")
 		return false
 	}
 
-	c.user = auth.UserFromClaims(claims)
+	user := auth.UserFromClaims(claims)
+	c.user.Store(user)
 
 	data := mustJSON(OutgoingMessage{Type: MsgTypeAuthOK})
 	c.conn.SetWriteDeadline(time.Now().Add(writeWait))
@@ -166,8 +193,43 @@ func (c *Client) waitForAuth() bool {
 		return false
 	}
 
-	c.logger.Info("websocket client authenticated", "user", c.user.Username)
+	c.logger.Info("websocket client authenticated", "user", user.Username)
 	return true
+}
+
+// watchSessionEpoch closes the socket once its local user's session epoch
+// moves past the one it signed in at (KTD6, AE10): a passkey was enrolled
+// or removed, an enrollment link redeemed, or the account deleted or reset.
+// An epoch that cannot be read leaves the socket open, as does a check that
+// panics. Sockets of other providers carry no epoch and are not watched. It
+// stops when ctx ends.
+func (c *Client) watchSessionEpoch(ctx context.Context) {
+	user := c.user.Load()
+	if user == nil || user.Provider != "local" {
+		return
+	}
+	ticker := time.NewTicker(SessionEpochRecheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		var revoked bool
+		recoverutil.Tick(ctx, c.logger, "ws resources session epoch", func(ctx context.Context) {
+			err := c.tokenValidator.CheckEpoch(ctx, user.Provider, user.ID, user.SessionEpoch)
+			revoked = errors.Is(err, auth.ErrSessionRevoked)
+			if err != nil && !revoked {
+				c.logger.Warn("re-checking session epoch; socket kept open", "error", err, "user", user.Username)
+			}
+		})
+		if revoked {
+			c.sendCloseError(closeInvalidToken, "session ended")
+			c.conn.Close()
+			return
+		}
+	}
 }
 
 func (c *Client) handleSubscribe(msg IncomingMessage) {
@@ -181,6 +243,9 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 		c.sendError(msg.ID, 400, fmt.Sprintf("subscription to %q is not allowed", msg.Kind))
 		return
 	}
+
+	// Subscribe messages are read only after waitForAuth set the user.
+	user := c.user.Load()
 
 	// Normalize kind for informer matching (P1-069: e.g. "pvcs" → "persistentvolumeclaims")
 	normalizedKind := normalizeKind(msg.Kind)
@@ -200,8 +265,8 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 			allowed, err = c.hub.accessChecker.CanAccessGroupResource(
 				ctx,
 				k8s.LocalClusterID,
-				c.user.KubernetesUsername,
-				c.user.KubernetesGroups,
+				user.KubernetesUsername,
+				user.KubernetesGroups,
 				"list",
 				apiGroup,
 				normalizedKind,
@@ -211,8 +276,8 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 			allowed, err = c.hub.accessChecker.CanAccess(
 				ctx,
 				k8s.LocalClusterID,
-				c.user.KubernetesUsername,
-				c.user.KubernetesGroups,
+				user.KubernetesUsername,
+				user.KubernetesGroups,
 				"list",
 				normalizedKind,
 				msg.Namespace,
@@ -220,7 +285,7 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 		}
 		if err != nil {
 			c.logger.Error("RBAC check failed",
-				"error", err, "user", c.user.Username,
+				"error", err, "user", user.Username,
 				"kind", msg.Kind, "namespace", msg.Namespace)
 			c.sendError(msg.ID, 500, "RBAC check failed")
 			return
@@ -235,7 +300,7 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 	c.hub.subChanges <- subChange{client: c, key: key, add: true, id: msg.ID}
 
 	c.logger.Debug("subscription requested",
-		"user", c.user.Username, "id", msg.ID,
+		"user", user.Username, "id", msg.ID,
 		"kind", msg.Kind, "namespace", msg.Namespace)
 }
 
@@ -261,7 +326,9 @@ func (c *Client) sendError(id string, code int, message string) {
 	}
 }
 
+// sendCloseError sends a close frame. WriteControl, unlike WriteMessage, is
+// safe while WritePump is writing, which it may be once the socket is open.
 func (c *Client) sendCloseError(code int, reason string) {
-	c.conn.WriteMessage(websocket.CloseMessage,
-		websocket.FormatCloseMessage(code, reason))
+	c.conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(code, reason), time.Now().Add(writeWait))
 }

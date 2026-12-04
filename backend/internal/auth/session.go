@@ -43,6 +43,10 @@ type RefreshSession struct {
 	// access for a user whose identity was revoked while LDAP was down.
 	// Unused for local and OIDC providers (audit finding P2-3, 2026-05-22).
 	LastRevalidated time.Time
+	// SessionEpoch is the local account's session epoch the session was
+	// signed in at (passkey plan KTD6). Refresh refuses the session once
+	// the account's epoch moves past it. Zero for other providers.
+	SessionEpoch int64
 }
 
 // SessionStore manages server-side refresh token storage.

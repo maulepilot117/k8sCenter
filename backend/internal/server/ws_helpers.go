@@ -60,6 +60,9 @@ const (
 	wsReasonClusterInvalid     = "cluster_invalid"
 	wsReasonPinMismatch        = "cluster_pin_mismatch"
 	wsReasonGenerationMismatch = "cluster_generation_mismatch"
+	// wsReasonSessionCheckUnavailable: the session epoch could not be read
+	// (database down); the client should retry rather than sign out.
+	wsReasonSessionCheckUnavailable = "session_check_unavailable"
 )
 
 // wsAuthAndUpgradeFor upgrades the connection, authenticates the first frame
@@ -105,13 +108,20 @@ func (s *Server) wsAuthAndUpgradeFor(w http.ResponseWriter, r *http.Request, rou
 		conn.Close()
 		return nil, nil, nil
 	}
-	claims, err := s.TokenManager.ValidateAccessToken(msg.Token)
+	// The one token check (passkey plan KTD21): a local session signed out
+	// by a session-epoch bump is refused here as on every HTTP route.
+	claims, user, err := s.TokenValidator.Validate(r.Context(), msg.Token)
+	if errors.Is(err, auth.ErrSessionCheckUnavailable) {
+		conn.WriteJSON(map[string]any{"type": "error", "reason": wsReasonSessionCheckUnavailable,
+			"message": "session check unavailable, try again"})
+		conn.Close()
+		return nil, nil, nil
+	}
 	if err != nil {
 		conn.WriteJSON(map[string]any{"type": "error", "message": "invalid token"})
 		conn.Close()
 		return nil, nil, nil
 	}
-	user := auth.UserFromClaims(claims)
 
 	ctx := r.Context()
 	if claims.ExpiresAt != nil {

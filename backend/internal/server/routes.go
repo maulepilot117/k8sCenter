@@ -84,6 +84,24 @@ func (s *Server) registerRoutes() {
 			// authorization URL with its own PKCE + state + nonce. No
 			// client secret is returned. Shares the login rate-limit bucket.
 			ar.With(middleware.RateLimit(s.RateLimiter)).Get("/oidc/{providerID}/mobile-config", s.handleOIDCMobileConfig)
+
+			// Passkey sign-in (passkey plan U10), only while passkeys are
+			// configured. Its own per-IP limiter, counted before the header
+			// checks so refused requests still spend it (KTD10).
+			if s.Passkeys != nil {
+				ar.Route("/passkey", func(pr chi.Router) {
+					pr.Use(middleware.RateLimit(s.PasskeyRateLimiter), requirePasskeyRequest)
+					pr.Post("/login/begin", s.handlePasskeyLoginBegin)
+					pr.Post("/login/finish", s.handlePasskeyLoginFinish)
+					// Redeeming an enrollment link (U19, KTD11).
+					pr.Post("/enroll/begin", s.handleEnrollBegin)
+					pr.Post("/enroll/finish", s.handleEnrollFinish)
+					// The first admin registers a passkey during setup
+					// (U19, R13, KTD19); the setup gate still applies.
+					pr.Post("/setup/begin", s.handleSetupPasskeyBegin)
+					pr.Post("/setup/finish", s.handleSetupPasskeyFinish)
+				})
+			}
 		})
 
 		// Setup — rate limited, no auth
@@ -109,19 +127,37 @@ func (s *Server) registerRoutes() {
 
 		// Authenticated routes — auth + CSRF enforced at the group level
 		r.Group(func(ar chi.Router) {
-			ar.Use(middleware.Auth(s.TokenManager))
+			ar.Use(middleware.Auth(s.TokenValidator))
 			ar.Use(middleware.CSRF)
 			ar.Use(middleware.ClusterContext)
 
 			ar.Get("/auth/me", s.handleAuthMe)
+			// The caller's own passkeys; empty for an account that is not
+			// local or while passkeys are not configured.
+			ar.Get("/auth/me/passkeys", s.handleListMyPasskeys)
+			if s.Passkeys != nil {
+				// Adding and removing a passkey change how the account signs
+				// in (R23); renaming does not.
+				ar.With(s.requireStepUp).Post("/auth/me/passkeys/begin", s.handleAddPasskeyBegin)
+				ar.With(s.requireStepUp).Post("/auth/me/passkeys/finish", s.handleAddPasskeyFinish)
+				ar.Patch("/auth/me/passkeys/{id}", s.handleRenamePasskey)
+				// What the browser needs to drop passkeys the server no
+				// longer has (R9).
+				ar.Get("/auth/me/passkeys/accepted", s.handleAcceptedPasskeys)
+				ar.With(s.requireStepUp).Delete("/auth/me/passkeys/{id}", s.handleRemovePasskey)
+			}
 			// Step-up window: status, early end, and opening one by
 			// re-entering a password (local, LDAP) or signing in at the
-			// IdP again (OIDC; finished by the OIDC callback above).
-			// The passkey method follows in PR2.
+			// IdP again (OIDC; finished by the OIDC callback above), or with
+			// a passkey while passkeys are configured.
 			ar.Get("/auth/stepup", s.handleStepUpStatus)
 			ar.Delete("/auth/stepup", s.handleStepUpEnd)
 			ar.Post("/auth/stepup/password", s.handleStepUpPassword)
 			ar.Post("/auth/stepup/oidc/start", s.handleStepUpOIDCStart)
+			if s.Passkeys != nil {
+				ar.Post("/auth/stepup/passkey/begin", s.handleStepUpPasskeyBegin)
+				ar.Post("/auth/stepup/passkey/finish", s.handleStepUpPasskeyFinish)
+			}
 			ar.Get("/cluster/info", s.handleClusterInfo)
 
 			// Per-cluster, per-identity capability disclosure (U8). Deliberately
@@ -282,6 +318,9 @@ func (s *Server) registerRoutes() {
 				ur.With(s.requireStepUp, middleware.RateLimit(s.RateLimiter)).Post("/", s.handleCreateUser)
 				ur.With(s.requireStepUp).Delete("/{id}", s.handleDeleteUser)
 				ur.With(s.requireStepUp).Put("/{id}/password", s.handleUpdateUserPassword)
+				if s.Passkeys != nil {
+					ur.With(s.requireStepUp).Post("/{id}/enrollment-link", s.handleIssueEnrollmentLink)
+				}
 			})
 
 			// Audit log route — admin only
@@ -428,7 +467,7 @@ func (s *Server) registerWizardRoutes(ar chi.Router) {
 // security review.
 func (s *Server) registerGrafanaProxyRoute(r chi.Router) {
 	r.Group(func(gr chi.Router) {
-		gr.Use(middleware.AuthCookieOrBearer(s.TokenManager, grafanaProxyCookieName))
+		gr.Use(middleware.AuthCookieOrBearer(s.TokenValidator, grafanaProxyCookieName))
 		gr.Use(middleware.ClusterContext)
 		gr.Use(middleware.RequireAdmin)
 		// CSRF is inert for the GET/HEAD-only registration below, but kept for

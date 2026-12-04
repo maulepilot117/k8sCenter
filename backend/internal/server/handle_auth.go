@@ -116,7 +116,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, _, err := s.issueTokenPair(w, user, true /* cookieMode */)
+	// A local sign-in starts at the session epoch read with the password
+	// hash, so a sign-in-method change that commits after that read ends
+	// this session too (KTD6). LDAP has no epoch.
+	var accessToken string
+	if user.Provider == "local" {
+		accessToken, _, err = s.issueSignInTokens(w, user, true /* cookieMode */, user.SessionEpoch)
+	} else {
+		accessToken, _, err = s.issueTokenPair(w, user, true /* cookieMode */)
+	}
 	if err != nil {
 		s.Logger.Error("failed to issue tokens", "error", err)
 		writeJSON(w, http.StatusInternalServerError, api.Response{
@@ -227,6 +235,36 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+
+	// A local session signed in before the account's session epoch moved
+	// (passkey enrolled or removed, enrollment link redeemed, recovery) is
+	// over (passkey plan KTD6, AE10). Rotate already removed it, so it is
+	// not restored. When the epoch cannot be read the session is restored
+	// and the client told to retry, so a database blip signs nobody out.
+	if session.Provider == "local" {
+		switch err := s.TokenValidator.CheckEpoch(r.Context(), session.Provider, session.UserID, session.SessionEpoch); {
+		case errors.Is(err, auth.ErrSessionRevoked):
+			entry := s.newAuditEntry(r, user.Username, audit.ActionRefresh, audit.ResultFailure)
+			entry.Detail = "session signed out: the account's sign-in methods changed"
+			s.AuditLogger.Log(r.Context(), entry)
+			writeJSON(w, http.StatusUnauthorized, api.Response{
+				Error: &api.APIError{Code: 401, Message: "session has been signed out"},
+			})
+			return
+		case err != nil:
+			s.Sessions.Restore(session)
+			s.Logger.Error("checking session epoch on refresh", "error", err)
+			writeJSON(w, http.StatusServiceUnavailable, api.Response{
+				Error: &api.APIError{Code: 503, Message: "session check unavailable, try again"},
+			})
+			return
+		}
+		// Mint at the session's epoch, never a newer one: a bump that races
+		// this refresh must still end the tokens it issues.
+		refreshed := *user
+		refreshed.SessionEpoch = session.SessionEpoch
+		user = &refreshed
 	}
 
 	// In body-mode (mobile) we skip setting the cookie — the new refresh
@@ -437,9 +475,28 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, api.Response{Data: map[string]string{"status": "logged out"}})
 }
 
-// handleAuthProviders returns the list of configured auth providers.
+// authProvidersMetadata is the metadata of GET /auth/providers. It carries
+// install-wide sign-in facts next to the provider list, because data stays a
+// bare array: installed mobile builds decode it as a list.
+type authProvidersMetadata struct {
+	Total             int  `json:"total"`
+	PasskeysAvailable bool `json:"passkeysAvailable"`
+}
+
+// handleAuthProviders returns the configured auth providers and whether
+// passkeys are available on this install.
 func (s *Server) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, api.Response{Data: s.AuthRegistry.ListProviders()})
+	providers := s.AuthRegistry.ListProviders()
+	writeJSON(w, http.StatusOK, struct {
+		Data     []auth.ProviderInfo   `json:"data"`
+		Metadata authProvidersMetadata `json:"metadata"`
+	}{
+		Data: providers,
+		Metadata: authProvidersMetadata{
+			Total:             len(providers),
+			PasskeysAvailable: s.Config.Auth.Passkeys.Available(),
+		},
+	})
 }
 
 // handleOIDCLogin initiates an OIDC authorization flow by redirecting to the provider.

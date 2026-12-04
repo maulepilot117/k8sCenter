@@ -20,6 +20,8 @@ theft. Tunable via the `networkPolicy.egress.*` value tree.
 {{- $monitorCIDRs := $egress.monitoringCIDRs | default (list) }}
 {{- $ldapCIDRs := $egress.ldapCIDRs | default (list) }}
 {{- $extraCIDRs := $egress.extraAllowedCIDRs | default (list) }}
+{{- $passkeys := .Values.auth.passkeys | default dict }}
+{{- $passkeyMetadataURL := ternary $passkeys.providerMetadataURL "https://c-mds.fidoalliance.org/" (hasKey $passkeys "providerMetadataURL") }}
 {{- /*
 $blockedRanges is the universal SSRF blocklist appended as `except`
 entries to every `ipBlock` egress rule. Covers link-local (which
@@ -224,6 +226,21 @@ spec:
         - port: 636
           protocol: TCP
     {{- end }}
+    {{- end }}
+    {{- if and $apiCIDRs $egress.allowPasskeyMetadataEgress $passkeys.rpID $passkeyMetadataURL }}
+    # --- Passkey provider names (FIDO C-MDS, at most daily). Opt-in: the
+    # service is behind a CDN, so 443 opens to any public address. Without
+    # kubernetesApiCIDRs the API-server rule above already allows 443. ---
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- range $blockedRanges }}
+              - {{ . | quote }}
+              {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
     {{- end }}
     {{- if $extraCIDRs }}
     # --- Extra operator-configured CIDRs (e.g. external Postgres,

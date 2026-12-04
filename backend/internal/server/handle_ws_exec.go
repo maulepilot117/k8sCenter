@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -13,6 +14,11 @@ import (
 // execWSRoute is the in-band exec route: it must name its cluster, and only
 // the local cluster runs a shell until remote exec ships.
 var execWSRoute = wsRoute{requireCluster: true, auditAction: audit.ActionCreate, auditKind: "Pod/exec"}
+
+// execStreamEnds are a shell's lifecycle ends. Only sessionEnded is used: a
+// shell does not end at token expiry, but does end when its local user's
+// session is signed out (passkey plan KTD21).
+var execStreamEnds = newStreamEnds("the shell", "this shell")
 
 // wsExecHandler serves WS /api/v1/ws/exec/{namespace}/{name}/{container}.
 // Every request authenticates in-band; an Authorization header is ignored.
@@ -70,6 +76,12 @@ func (s *Server) handleWSExec(w http.ResponseWriter, r *http.Request) {
 		conn.WriteJSON(map[string]any{"type": "error", "message": "could not check identity confirmation; try again"})
 		return
 	} else if !active {
+		methods, err := s.stepUpMethods(reqCtx, user)
+		if err != nil {
+			s.Logger.Error("reading step-up methods", "error", err, "user", user.Username)
+			conn.WriteJSON(map[string]any{"type": "error", "message": "could not check identity confirmation; try again"})
+			return
+		}
 		if s.AuditLogger != nil {
 			entry := s.newAuditEntry(r, user.Username, audit.ActionStepUp, audit.ResultDenied)
 			entry.ClusterID = s.auditClusterID(middleware.ClusterIDFromContext(reqCtx))
@@ -83,7 +95,7 @@ func (s *Server) handleWSExec(w http.ResponseWriter, r *http.Request) {
 			"type":          "error",
 			"message":       "confirm your identity to open a terminal",
 			"reason":        stepUpRequiredReason,
-			"methods":       stepUpMethods(user),
+			"methods":       methods,
 			"windowSeconds": stepUpWindowSeconds,
 		})
 		return
@@ -110,5 +122,11 @@ func (s *Server) handleWSExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.ResourceHandler.RunExecSession(r.WithContext(reqCtx), conn, user, ns, name, container)
+	// The shell runs on a context that ends when the user's session is
+	// signed out, and then says why as its final frame.
+	ctx, cancel := context.WithCancelCause(reqCtx)
+	defer cancel(nil)
+	s.watchSessionEpoch(ctx, cancel, execStreamEnds.sessionEnded, user, "ws exec session epoch")
+	s.ResourceHandler.RunExecSession(r.WithContext(ctx), conn, user, ns, name, container)
+	writeStreamEnd(conn, ctx)
 }

@@ -76,6 +76,7 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 		Namespaces:    namespaces,
 		AllNamespaces: all,
 		Rubrik:        h.rubrikScope(r, user),
+		SecurityUser:  securityUser(user),
 		Source:        Source(r.URL.Query().Get("source")),
 		Severity:      Severity(r.URL.Query().Get("severity")),
 		ReadFilter:    r.URL.Query().Get("read"),
@@ -113,6 +114,16 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// securityUser is the local user id whose security alerts the caller sees
+// (KTD12): their own, and only for a local account. OIDC and LDAP callers
+// have no local user row, so they see none.
+func securityUser(user *auth.User) string {
+	if user.Provider != "local" {
+		return ""
+	}
+	return user.ID
+}
+
 // HandleUnreadCount returns the unread notification count for the current user.
 func (h *Handler) HandleUnreadCount(w http.ResponseWriter, r *http.Request) {
 	user, ok := auth.UserFromContext(r.Context())
@@ -128,7 +139,7 @@ func (h *Handler) HandleUnreadCount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scope := FeedScope{Namespaces: namespaces, AllNamespaces: all, Rubrik: h.rubrikScope(r, user)}
+	scope := FeedScope{Namespaces: namespaces, AllNamespaces: all, Rubrik: h.rubrikScope(r, user), SecurityUser: securityUser(user)}
 	count, err := h.Service.store.UnreadCount(r.Context(), user.KubernetesUsername, scope)
 	if err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to count unread", "")
@@ -154,7 +165,7 @@ func (h *Handler) HandleMarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Service.store.MarkRead(r.Context(), user.KubernetesUsername, id, h.rubrikScope(r, user)); err != nil {
+	if err := h.Service.store.MarkRead(r.Context(), user.KubernetesUsername, id, h.rubrikScope(r, user), securityUser(user)); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to mark read", "")
 		return
 	}
@@ -170,7 +181,7 @@ func (h *Handler) HandleMarkAllRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Service.store.MarkAllRead(r.Context(), user.KubernetesUsername, h.rubrikScope(r, user)); err != nil {
+	if err := h.Service.store.MarkAllRead(r.Context(), user.KubernetesUsername, h.rubrikScope(r, user), securityUser(user)); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to mark all read", "")
 		return
 	}
@@ -365,6 +376,9 @@ func validateRuleFilters(rule Rule) string {
 	for _, src := range rule.SourceFilter {
 		if !src.Valid() {
 			return "unknown source in sourceFilter: " + string(src)
+		}
+		if !src.Dispatchable() {
+			return "source " + string(src) + " is never sent to channels"
 		}
 	}
 	for _, sev := range rule.SeverityFilter {

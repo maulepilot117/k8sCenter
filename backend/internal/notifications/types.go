@@ -25,6 +25,14 @@ const (
 	// no content and its external payloads carry no resource identity
 	// (KTD11, R26).
 	SourceRubrik Source = "rubrik"
+	// SourceSecurity is a security alert for one local user (passkey plan
+	// U11, KTD12, R20): a passkey added or removed, an enrollment link used,
+	// a password turned off. Each row names its one reader
+	// (Notification.TargetUserID). The feed shows it to no one else, admins
+	// included; it is never dispatched to a channel or put in a digest, and
+	// its live push carries only the row id. Emit it with
+	// NotificationService.EmitSecurityAlert.
+	SourceSecurity Source = "security"
 )
 
 // Valid reports whether s is a known Source enum value. Used by the rule
@@ -36,10 +44,18 @@ func (s Source) Valid() bool {
 	switch s {
 	case SourceAlert, SourcePolicy, SourceGitOps, SourceDiagnostic,
 		SourceScan, SourceCluster, SourceAudit, SourceLimits,
-		SourceVelero, SourceCertManager, SourceExternalSecrets, SourceRubrik:
+		SourceVelero, SourceCertManager, SourceExternalSecrets, SourceRubrik,
+		SourceSecurity:
 		return true
 	}
 	return false
+}
+
+// Dispatchable reports whether rows of s may be sent to a channel, and so
+// whether a notification rule may name s. Security alerts are for their
+// one reader alone, so a rule naming them would never fire.
+func (s Source) Dispatchable() bool {
+	return s.Valid() && s != SourceSecurity
 }
 
 // Valid reports whether sev is a known Severity enum value.
@@ -166,6 +182,11 @@ type Notification struct {
 	CreatedAt time.Time `json:"createdAt"`
 	Read      bool      `json:"read,omitempty"`
 
+	// TargetUserID is the one local user a SourceSecurity row is for, and
+	// is empty on every other row (the database enforces both). Never sent
+	// to clients: the feed already shows the row only to that user.
+	TargetUserID string `json:"-"`
+
 	// SuppressResourceFields strips ResourceNS/ResourceName from external
 	// dispatch payloads (Slack, webhook, mobile push). Not persisted to the
 	// feed — in-app readers always see the resource fields, RBAC-filtered.
@@ -269,19 +290,27 @@ type RubrikNamespace struct {
 // empty Namespaces fails closed rather than reading as "no filter".
 //
 // Rubrik rows follow Rubrik alone.
+//
+// Security rows (SourceSecurity, KTD12) follow SecurityUser alone: a row is
+// visible only when it targets SecurityUser, the caller's local user id.
+// Empty, as for an OIDC or LDAP caller, admits no security row. Admin
+// rights do not widen it.
 type FeedScope struct {
 	Namespaces    []string
 	AllNamespaces bool
 	Rubrik        RubrikScope
+	SecurityUser  string
 }
 
 // ListOpts controls notification feed pagination and filtering. Its
-// Namespaces, AllNamespaces and Rubrik fields are the FeedScope.
+// Namespaces, AllNamespaces, Rubrik and SecurityUser fields are the
+// FeedScope.
 type ListOpts struct {
 	UserID        string
 	Namespaces    []string
 	AllNamespaces bool
 	Rubrik        RubrikScope
+	SecurityUser  string
 	Source        Source
 	Severity      Severity
 	ReadFilter    string // "read", "unread", or "" (all)

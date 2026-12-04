@@ -24,10 +24,14 @@ import (
 // protectedPaths is the set of GET-readable routes in the auth-only testServer
 // that are reachable without k8s dependencies. /api/v1/auth/me requires only a
 // valid JWT and is the primary GET oracle target. /api/v1/cluster/info is also
-// safe.
+// safe. /api/v1/auth/me/passkeys (passkey plan U10) is registered whether or
+// not passkeys are configured; like /auth/me its handler also refuses a
+// missing user, so it widens coverage rather than isolating the middleware
+// (TestPasskeyRoutes_Walk does that for every passkey route).
 var fuzzProtectedPaths = []string{
 	"/api/v1/auth/me",
 	"/api/v1/cluster/info",
+	"/api/v1/auth/me/passkeys",
 }
 
 // csrfTargetPath is a genuinely state-changing protected route the auth-only
@@ -83,6 +87,10 @@ func FuzzAuthzEnforcement(f *testing.F) {
 	// server); the 2xx-or-5xx rejection oracle catches that. This isolates the
 	// Auth middleware instead of relying on a redundant handler guard.
 	f.Add(1, 4, uint8(0), true, "")
+	// Seed: unauth and garbage-token GETs to the caller's passkey list
+	// (pathIdx 2) → 401.
+	f.Add(2, 4, uint8(0), true, "")
+	f.Add(2, 4, uint8(2), false, "")
 	// Seed: mode-1 GET — exercises the pinning branch that rewrites a valid-token
 	// non-state-changing request into the CSRF-rejection envelope (forced PUT,
 	// csrf absent) → 403. No request in this fuzzer returns 2xx by design: every

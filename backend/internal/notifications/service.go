@@ -189,6 +189,19 @@ func (s *NotificationService) Emit(ctx context.Context, n Notification) {
 // an error. A full dispatch queue drops only the external leg and still
 // yields EmitPersisted: persisted is not dispatched.
 func (s *NotificationService) EmitSync(ctx context.Context, n Notification) (EmitResult, error) {
+	// A security alert (KTD12) is for its one reader. Every event is its own
+	// row, so it skips the dedup window (two passkeys added within 15
+	// minutes are two alerts), and it is never dispatched.
+	if n.Source == SourceSecurity {
+		if n.TargetUserID == "" {
+			return EmitFailed, errors.New("security notification has no target user")
+		}
+		if err := s.persistAndBroadcast(ctx, n); err != nil {
+			return EmitFailed, err
+		}
+		return EmitSkipped, nil
+	}
+
 	// Guard: skip audit-source to prevent circular audit → Emit → audit loop.
 	// Audit notifications are persisted and broadcast but never externally dispatched.
 	if n.Source == SourceAudit {
@@ -226,6 +239,70 @@ func (s *NotificationService) EmitSync(ctx context.Context, n Notification) (Emi
 	return EmitPersisted, nil
 }
 
+// SecurityEvent is a change to a local account that its owner is told about
+// in the app (passkey plan R20, KTD12).
+type SecurityEvent string
+
+const (
+	// SecurityPasskeyAdded: the user added a passkey, or one was registered
+	// for them through an enrollment link.
+	SecurityPasskeyAdded SecurityEvent = "passkey_added"
+	// SecurityPasskeyRemoved: the user removed one of their passkeys.
+	SecurityPasskeyRemoved SecurityEvent = "passkey_removed"
+	// SecurityPasskeyRemovedByAdmin: an administrator removed one.
+	SecurityPasskeyRemovedByAdmin SecurityEvent = "passkey_removed_by_admin"
+	// SecurityEnrollmentLinkUsed: an enrollment link for the account was
+	// redeemed.
+	SecurityEnrollmentLinkUsed SecurityEvent = "enrollment_link_used"
+	// SecurityPasswordRemoved: the account's password was turned off, so it
+	// signs in with a passkey only.
+	SecurityPasswordRemoved SecurityEvent = "password_removed"
+)
+
+// securityAlertText is each event's fixed severity, title and message. The
+// text names no other person or system: the alert is read by its target
+// only, but it is also the record of what changed on the account.
+var securityAlertText = map[SecurityEvent]struct {
+	severity       Severity
+	title, message string
+}{
+	SecurityPasskeyAdded: {SeverityWarning, "A passkey was added to your account",
+		"If you did not add it, remove it from your account page and tell an administrator."},
+	SecurityPasskeyRemoved: {SeverityWarning, "A passkey was removed from your account",
+		"If you did not remove it, tell an administrator."},
+	SecurityPasskeyRemovedByAdmin: {SeverityWarning, "An administrator removed a passkey from your account",
+		"Ask an administrator if you do not know why."},
+	SecurityEnrollmentLinkUsed: {SeverityWarning, "An enrollment link was used on your account",
+		"A passkey was registered with a link an administrator issued. If it was not you, tell an administrator."},
+	SecurityPasswordRemoved: {SeverityInfo, "Your password was turned off",
+		"You now sign in with a passkey."},
+}
+
+// EmitSecurityAlert tells local user userID that event happened to their
+// account (R20). passkeyName, when set, names the passkey concerned. Call it
+// after the change has committed (KTD20): a failed alert is logged by the
+// caller and never undoes the change. The alert is persisted for userID
+// alone, never deduplicated and never dispatched; an empty userID is
+// refused by EmitSync.
+func (s *NotificationService) EmitSecurityAlert(ctx context.Context, userID string, event SecurityEvent, passkeyName string) error {
+	text, ok := securityAlertText[event]
+	if !ok {
+		return fmt.Errorf("unknown security event %q", event)
+	}
+	message := text.message
+	if passkeyName != "" {
+		message = "Passkey: " + passkeyName + ". " + message
+	}
+	_, err := s.EmitSync(ctx, Notification{
+		Source:       SourceSecurity,
+		Severity:     text.severity,
+		Title:        text.title,
+		Message:      message,
+		TargetUserID: userID,
+	})
+	return err
+}
+
 func (s *NotificationService) persistAndBroadcast(ctx context.Context, n Notification) error {
 	id, err := s.store.InsertNotification(ctx, n)
 	if err != nil {
@@ -253,9 +330,11 @@ func (s *NotificationService) broadcast(n Notification, id string) {
 // and holders of its namespace's Rubrik read grant, so even the fixed title
 // and severity would tell everyone else that a backup event happened. The id
 // carries nothing; the frame only tells clients to refetch, and the feed's
-// Rubrik filter decides what they get back.
+// Rubrik filter decides what they get back. A security row's payload is the
+// id alone for the same reason: the feed shows it to one user (KTD12), and
+// its title would tell everyone else that someone's account changed.
 func broadcastPayload(n Notification) json.RawMessage {
-	if n.Source == SourceRubrik {
+	if n.Source == SourceRubrik || n.Source == SourceSecurity {
 		refresh, _ := json.Marshal(map[string]any{"id": n.ID})
 		return json.RawMessage(refresh)
 	}
@@ -342,6 +421,11 @@ func ruleMatches(rule Rule, n Notification) bool {
 // --- Channel dispatch (switch, no interface) ---
 
 func (s *NotificationService) dispatch(ctx context.Context, ch Channel, n Notification) error {
+	// Emit never queues a security alert; refusing here as well keeps any
+	// future path from sending one to a channel (KTD12).
+	if n.Source == SourceSecurity {
+		return errors.New("security notifications are never sent to channels")
+	}
 	// Every external leg below honours the flag, so forcing it here covers
 	// Slack, webhook and mobile push for each suppressed source (R26).
 	if suppressResourceFieldsBySource[n.Source] {

@@ -58,7 +58,7 @@ func (s *Server) handleWSResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := ws.NewClient(s.Hub, conn, s.TokenManager, s.Logger)
+	client := ws.NewClient(s.Hub, conn, s.TokenValidator, s.Logger)
 
 	s.Hub.Register(client)
 

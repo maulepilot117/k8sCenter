@@ -193,9 +193,9 @@ func connect(t *testing.T, hub *Hub, name string) *Client {
 	c := &Client{
 		hub:    hub,
 		send:   make(chan []byte, sendBufferSize),
-		user:   &auth.User{Username: name, KubernetesUsername: name},
 		logger: hub.logger,
 	}
+	c.user.Store(&auth.User{Username: name, KubernetesUsername: name})
 	hub.Register(c)
 	return c
 }
@@ -431,7 +431,8 @@ func TestHub_RevocationRemovesEveryIDOnTheKeyAndFreesTheCap(t *testing.T) {
 	// Calls the hub's handlers on this goroutine, as Run would.
 	checker := &toggleChecker{}
 	hub := NewHub(testHub().logger, checker)
-	c := &Client{hub: hub, send: make(chan []byte, 64), user: &auth.User{Username: "alice"}}
+	c := &Client{hub: hub, send: make(chan []byte, 64)}
+	c.user.Store(&auth.User{Username: "alice"})
 	hub.clients[c] = true
 	key := subKey{Kind: "pods", Namespace: "default"}
 	hub.applySubChange(subChange{client: c, key: key, add: true, id: "a"})

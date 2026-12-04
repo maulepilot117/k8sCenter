@@ -36,18 +36,39 @@ type UserStore interface {
 	Count(ctx context.Context) (int, error)
 	List(ctx context.Context) ([]UserRecord, error)
 	Delete(ctx context.Context, id string) error
+	// UpdatePassword sets the account's password. It refuses with
+	// ErrHasPasskeys when the account has passkeys: an account never holds
+	// both (passkey plan R16, KTD4).
 	UpdatePassword(ctx context.Context, id, passwordPHC string) error
+	// ResetPasswordRemovingPasskeys sets the password and deletes the
+	// account's passkeys in the same transaction, ending its sessions when
+	// any were removed. It is for installs where passkeys are unavailable
+	// (R15), so an account can always be recovered. It returns how many
+	// passkeys it removed.
+	ResetPasswordRemovingPasskeys(ctx context.Context, id, passwordPHC string) (int, error)
 }
 
+// ErrHasPasskeys refuses a password for an account that signs in with
+// passkeys; recover it with an enrollment link instead.
+var ErrHasPasskeys = errors.New("this account signs in with a passkey; issue an enrollment link instead of setting a password")
+
 // UserRecord is the database representation of a local user.
-// PasswordPHC stores the password in PHC format: $argon2id$v=19$m=65536,t=1,p=4$<salt>$<hash>
+// PasswordPHC stores the password in PHC format: $argon2id$v=19$m=65536,t=1,p=4$<salt>$<hash>.
+// It is nil for an account with no password: a passkey-only account or one
+// awaiting enrollment (passkey plan KTD4). Such an account cannot sign in
+// with a password.
 type UserRecord struct {
 	ID          string   `json:"id"`
 	Username    string   `json:"username"`
-	PasswordPHC string   `json:"-"`
+	PasswordPHC *string  `json:"-"`
 	K8sUsername string   `json:"k8sUsername"`
 	K8sGroups   []string `json:"k8sGroups"`
 	Roles       []string `json:"roles"`
+	// SessionEpoch is the account's session epoch (passkey plan KTD6),
+	// read by GetByUsername in the same row read as PasswordPHC so a
+	// password sign-in starts at the epoch its hash was checked against.
+	// Other reads leave it 0.
+	SessionEpoch int64 `json:"-"`
 }
 
 func (r *UserRecord) toUser() *User {
@@ -82,11 +103,32 @@ func (p *LocalProvider) Type() string { return "local" }
 // Store returns the underlying UserStore for direct List/Delete access.
 func (p *LocalProvider) Store() UserStore { return p.store }
 
-// UpdatePassword validates, hashes, and stores a new password for the given user.
-// Password validation (8-128 chars) is enforced here as the single source of truth.
+// UpdatePassword validates, hashes, and stores a new password for the given
+// user, refusing with ErrHasPasskeys when the account has passkeys. Password
+// validation (8-128 chars) is enforced here as the single source of truth.
 func (p *LocalProvider) UpdatePassword(ctx context.Context, id, newPassword string) error {
+	phc, err := p.hashNewPassword(ctx, newPassword)
+	if err != nil {
+		return err
+	}
+	return p.store.UpdatePassword(ctx, id, phc)
+}
+
+// ResetPasswordRemovingPasskeys is UpdatePassword for an install where
+// passkeys are unavailable: the account's passkeys are deleted with the
+// password change, and the count removed is returned for the audit log.
+func (p *LocalProvider) ResetPasswordRemovingPasskeys(ctx context.Context, id, newPassword string) (int, error) {
+	phc, err := p.hashNewPassword(ctx, newPassword)
+	if err != nil {
+		return 0, err
+	}
+	return p.store.ResetPasswordRemovingPasskeys(ctx, id, phc)
+}
+
+// hashNewPassword validates a new password and returns its PHC string.
+func (p *LocalProvider) hashNewPassword(ctx context.Context, newPassword string) (string, error) {
 	if len(newPassword) < 8 || len(newPassword) > 128 {
-		return ErrPasswordInvalid
+		return "", ErrPasswordInvalid
 	}
 
 	// Acquire hash semaphore with context cancellation support.
@@ -94,17 +136,15 @@ func (p *LocalProvider) UpdatePassword(ctx context.Context, id, newPassword stri
 	case p.hashSem <- struct{}{}:
 		defer func() { <-p.hashSem }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 
 	salt := make([]byte, argon2SaltLen)
 	if _, err := rand.Read(salt); err != nil {
-		return fmt.Errorf("generating salt: %w", err)
+		return "", fmt.Errorf("generating salt: %w", err)
 	}
 	hash := argon2.IDKey([]byte(newPassword), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
-	phc := encodePHC(salt, hash)
-
-	return p.store.UpdatePassword(ctx, id, phc)
+	return encodePHC(salt, hash), nil
 }
 
 // Authenticate validates credentials against the database.
@@ -119,15 +159,17 @@ func (p *LocalProvider) Authenticate(ctx context.Context, creds Credentials) (*U
 		return nil, ctx.Err()
 	}
 
-	if err != nil {
-		// Constant-time: hash the password anyway to prevent timing attacks
-		dummySalt := make([]byte, argon2SaltLen)
-		argon2.IDKey([]byte(creds.Password), dummySalt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
+	// An unknown user, an account with no password and an unreadable hash
+	// (such as the rollback sentinel 000034 writes) all fail the same way and
+	// in the same time as a wrong password, so neither the error nor the
+	// timing reveals which accounts exist or are passkey-only (R5).
+	if err != nil || stored.PasswordPHC == nil {
+		burnDummyHash(creds.Password)
 		return nil, ErrInvalidCredentials
 	}
-
-	salt, storedHash, err := parsePHC(stored.PasswordPHC)
+	salt, storedHash, err := parsePHC(*stored.PasswordPHC)
 	if err != nil {
+		burnDummyHash(creds.Password)
 		return nil, ErrInvalidCredentials
 	}
 
@@ -136,7 +178,12 @@ func (p *LocalProvider) Authenticate(ctx context.Context, creds Credentials) (*U
 		return nil, ErrInvalidCredentials
 	}
 
-	return stored.toUser(), nil
+	// The new session starts at the epoch read with the hash, not one read
+	// when the tokens are minted: a sign-in-method change that commits in
+	// between then ends this session like every other (KTD6).
+	user := stored.toUser()
+	user.SessionEpoch = stored.SessionEpoch
+	return user, nil
 }
 
 // CreateFirstUser atomically creates the first user only if no users exist.
@@ -146,7 +193,21 @@ func (p *LocalProvider) CreateFirstUser(ctx context.Context, username, password 
 	if err != nil {
 		return nil, err
 	}
+	return p.createFirst(ctx, record)
+}
 
+// CreateFirstUserWithoutPassword is CreateFirstUser for a first admin who
+// signs in with the passkey setup registers (passkey plan R13, KTD19).
+func (p *LocalProvider) CreateFirstUserWithoutPassword(ctx context.Context, username string, roles []string) (*User, error) {
+	record, err := newUserRecord(username, roles)
+	if err != nil {
+		return nil, err
+	}
+	return p.createFirst(ctx, record)
+}
+
+// createFirst stores record only if no users exist yet.
+func (p *LocalProvider) createFirst(ctx context.Context, record *UserRecord) (*User, error) {
 	created, err := p.store.CreateFirstUser(ctx, *record)
 	if err != nil {
 		return nil, fmt.Errorf("creating first user: %w", err)
@@ -155,7 +216,7 @@ func (p *LocalProvider) CreateFirstUser(ctx context.Context, username, password 
 		return nil, ErrSetupCompleted
 	}
 
-	p.logger.Info("first local user created", "username", username, "roles", roles)
+	p.logger.Info("first local user created", "username", record.Username, "roles", record.Roles, "password", record.PasswordPHC != nil)
 	return record.toUser(), nil
 }
 
@@ -172,7 +233,23 @@ func (p *LocalProvider) CreateUser(ctx context.Context, username, password strin
 	if err != nil {
 		return nil, err
 	}
+	return p.create(ctx, record, opts)
+}
 
+// CreateUserWithoutPassword adds a new local user who has no password: they
+// cannot sign in until they register a passkey with an enrollment link
+// (passkey plan R10). opts overrides the Kubernetes identity as for
+// CreateUser.
+func (p *LocalProvider) CreateUserWithoutPassword(ctx context.Context, username string, roles []string, opts *CreateUserOpts) (*User, error) {
+	record, err := newUserRecord(username, roles)
+	if err != nil {
+		return nil, err
+	}
+	return p.create(ctx, record, opts)
+}
+
+// create stores a new user built by CreateUser or CreateUserWithoutPassword.
+func (p *LocalProvider) create(ctx context.Context, record *UserRecord, opts *CreateUserOpts) (*User, error) {
 	// Apply optional k8s identity overrides
 	if opts != nil {
 		if opts.K8sUsername != "" {
@@ -190,8 +267,8 @@ func (p *LocalProvider) CreateUser(ctx context.Context, username, password strin
 		return nil, fmt.Errorf("creating user: %w", err)
 	}
 
-	p.logger.Info("local user created", "username", username, "roles", roles,
-		"k8sUsername", record.K8sUsername, "k8sGroups", record.K8sGroups)
+	p.logger.Info("local user created", "username", record.Username, "roles", record.Roles,
+		"k8sUsername", record.K8sUsername, "k8sGroups", record.K8sGroups, "password", record.PasswordPHC != nil)
 	return record.toUser(), nil
 }
 
@@ -231,19 +308,34 @@ func (p *LocalProvider) hashAndBuild(ctx context.Context, username, password str
 
 	hash := argon2.IDKey([]byte(password), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
 
+	record, err := newUserRecord(username, roles)
+	if err != nil {
+		return nil, err
+	}
+	phc := encodePHC(salt, hash)
+	record.PasswordPHC = &phc
+	return record, nil
+}
+
+// newUserRecord builds a UserRecord with a new ID and no password.
+func newUserRecord(username string, roles []string) (*UserRecord, error) {
 	id, err := generateID()
 	if err != nil {
 		return nil, fmt.Errorf("generating user ID: %w", err)
 	}
-
 	return &UserRecord{
 		ID:          id,
 		Username:    username,
-		PasswordPHC: encodePHC(salt, hash),
 		K8sUsername: username,
 		K8sGroups:   []string{"k8scenter:users"},
 		Roles:       roles,
 	}, nil
+}
+
+// burnDummyHash spends the same Argon2id work as a real password check, for a
+// sign-in that cannot reach one. The caller holds hashSem.
+func burnDummyHash(password string) {
+	argon2.IDKey([]byte(password), make([]byte, argon2SaltLen), argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
 }
 
 // encodePHC encodes salt and hash into PHC format: $argon2id$v=19$m=65536,t=1,p=4$<salt>$<hash>

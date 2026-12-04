@@ -3,7 +3,9 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
@@ -90,19 +92,142 @@ type DatabaseConfig struct {
 }
 
 type MonitoringConfig struct {
-	Namespace              string `koanf:"namespace"`              // Namespace hint for discovery (empty = search all)
-	PrometheusURL          string `koanf:"prometheusurl"`          // Override auto-discovery
-	GrafanaURL             string `koanf:"grafanaurl"`             // Override auto-discovery
-	GrafanaToken           string `koanf:"grafanatoken"`           // Deprecated: use GrafanaViewerToken. Backward-compat: maps to viewer-only.
-	GrafanaViewerToken     string `koanf:"grafanaviewertoken"`     // Injected into proxy requests (Authorization: Bearer). KUBECENTER_MONITORING_GRAFANAVIEWERTOKEN
+	Namespace                string `koanf:"namespace"`                // Namespace hint for discovery (empty = search all)
+	PrometheusURL            string `koanf:"prometheusurl"`            // Override auto-discovery
+	GrafanaURL               string `koanf:"grafanaurl"`               // Override auto-discovery
+	GrafanaToken             string `koanf:"grafanatoken"`             // Deprecated: use GrafanaViewerToken. Backward-compat: maps to viewer-only.
+	GrafanaViewerToken       string `koanf:"grafanaviewertoken"`       // Injected into proxy requests (Authorization: Bearer). KUBECENTER_MONITORING_GRAFANAVIEWERTOKEN
 	GrafanaProvisioningToken string `koanf:"grafanaprovisioningtoken"` // Used only for dashboard/folder writes. KUBECENTER_MONITORING_GRAFANAPROVISIONINGTOKEN
 }
 
 type AuthConfig struct {
-	JWTSecret  string       `koanf:"jwtsecret"`
-	SetupToken string       `koanf:"setuptoken"`
-	OIDC       []OIDCConfig `koanf:"oidc"`
-	LDAP       []LDAPConfig `koanf:"ldap"`
+	JWTSecret  string         `koanf:"jwtsecret"`
+	SetupToken string         `koanf:"setuptoken"`
+	OIDC       []OIDCConfig   `koanf:"oidc"`
+	LDAP       []LDAPConfig   `koanf:"ldap"`
+	Passkeys   PasskeysConfig `koanf:"passkeys"`
+}
+
+// DefaultPasskeysDisplayName is the relying-party name authenticators show
+// when auth.passkeys.displayname is unset.
+const DefaultPasskeysDisplayName = "k8sCenter"
+
+// DefaultPasskeysProviderMetadataURL is the FIDO Convenience Metadata
+// Service, the source of passkey provider names (passkey plan KTD15).
+const DefaultPasskeysProviderMetadataURL = "https://c-mds.fidoalliance.org/"
+
+// PasskeysConfig is the one place passkey availability comes from: passkeys
+// are available exactly when RPID is set, never from request headers.
+//
+// Env vars: KUBECENTER_AUTH_PASSKEYS_RPID, KUBECENTER_AUTH_PASSKEYS_ORIGINS
+// (comma-separated), KUBECENTER_AUTH_PASSKEYS_DISPLAYNAME and
+// KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL.
+//
+// Every passkey is bound to RPID. Changing or removing it stops every
+// registered passkey from working.
+type PasskeysConfig struct {
+	// RPID is the hostname k8sCenter is served on, such as k8s.example.com.
+	// It cannot be an IP address; "localhost" is accepted for development.
+	RPID string `koanf:"rpid"`
+	// Origins lists the exact browser origins sign-in may come from, such as
+	// https://k8s.example.com. Each must be https:// (http:// only for
+	// localhost) and its host must be RPID or a subdomain of it.
+	Origins []string `koanf:"origins"`
+	// DisplayName is the name authenticators show for this site.
+	DisplayName string `koanf:"displayname"`
+	// ProviderMetadataURL is where provider names for passkeys are fetched,
+	// at most daily: DefaultPasskeysProviderMetadataURL, or an https://
+	// mirror of it. Set it empty to never fetch, as on an air-gapped
+	// install; names then come from the snapshot built into the binary.
+	// The names are display only and never decide access.
+	ProviderMetadataURL string `koanf:"providermetadataurl"`
+}
+
+// Available reports whether passkeys are configured on this install.
+func (p PasskeysConfig) Available() bool { return p.RPID != "" }
+
+// RPDisplayName returns DisplayName, or DefaultPasskeysDisplayName when unset.
+func (p PasskeysConfig) RPDisplayName() string {
+	if p.DisplayName == "" {
+		return DefaultPasskeysDisplayName
+	}
+	return p.DisplayName
+}
+
+// validate checks the block the way a browser will: an origin the browser
+// would refuse, or one outside RPID, fails startup here rather than failing
+// every ceremony later.
+func (p PasskeysConfig) validate() error {
+	if err := validateProviderMetadataURL(p.ProviderMetadataURL); err != nil {
+		return err
+	}
+	if p.RPID == "" {
+		if len(p.Origins) > 0 {
+			return fmt.Errorf("auth.passkeys.origins is set but auth.passkeys.rpid is empty: set rpid to the hostname k8sCenter is served on, or remove origins")
+		}
+		return nil
+	}
+	rpID := p.RPID
+	if rpID != strings.ToLower(rpID) {
+		return fmt.Errorf("auth.passkeys.rpid %q must be lowercase", rpID)
+	}
+	if strings.ContainsAny(rpID, ":/[]@ ") || strings.HasPrefix(rpID, ".") || strings.HasSuffix(rpID, ".") {
+		return fmt.Errorf("auth.passkeys.rpid %q must be a bare hostname such as k8s.example.com, with no scheme, port or path", rpID)
+	}
+	if net.ParseIP(rpID) != nil {
+		return fmt.Errorf("auth.passkeys.rpid %q is an IP address: passkeys need a hostname, so serve k8sCenter on a DNS name", rpID)
+	}
+	if len(p.Origins) == 0 {
+		return fmt.Errorf("auth.passkeys.origins is empty: list the origin k8sCenter is served on, such as https://%s", rpID)
+	}
+	for _, origin := range p.Origins {
+		if err := validatePasskeyOrigin(rpID, origin); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateProviderMetadataURL accepts an empty value (fetching off) or an
+// absolute https:// URL without credentials or a fragment.
+func validateProviderMetadataURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("auth.passkeys.providermetadataurl %q must be an https:// URL such as %s, or empty to turn fetching off", raw, DefaultPasskeysProviderMetadataURL)
+	}
+	return nil
+}
+
+// validatePasskeyOrigin accepts the serialized form browsers send: a scheme,
+// a lowercase host and an optional port, with nothing after it.
+func validatePasskeyOrigin(rpID, origin string) error {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("auth.passkeys.origins entry %q is not an origin such as https://%s", origin, rpID)
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(origin, "/") {
+		return fmt.Errorf("auth.passkeys.origins entry %q must be scheme://host[:port] with no path, trailing slash, query or credentials", origin)
+	}
+	host := u.Hostname()
+	if origin != strings.ToLower(origin) {
+		return fmt.Errorf("auth.passkeys.origins entry %q must be lowercase", origin)
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if host != "localhost" {
+			return fmt.Errorf("auth.passkeys.origins entry %q uses http://: browsers allow passkeys only over https:// (http:// is accepted for localhost only)", origin)
+		}
+	default:
+		return fmt.Errorf("auth.passkeys.origins entry %q must use https://", origin)
+	}
+	if host != rpID && !strings.HasSuffix(host, "."+rpID) {
+		return fmt.Errorf("auth.passkeys.origins entry %q is not on auth.passkeys.rpid %q: its host must be %s or a subdomain of it", origin, rpID, rpID)
+	}
+	return nil
 }
 
 // OIDCConfig holds configuration for a single OIDC provider.
@@ -262,6 +387,8 @@ func Load(configPath string) (*Config, error) {
 		"alerting.retentiondays":       DefaultAlertingRetentionDays,
 		"alerting.ratelimit":           DefaultAlertingRateLimit,
 		"alerting.smtp.port":           DefaultAlertingSMTPPort,
+
+		"auth.passkeys.providermetadataurl": DefaultPasskeysProviderMetadataURL,
 	}
 	for key, val := range defaults {
 		k.Set(key, val)
@@ -274,10 +401,17 @@ func Load(configPath string) (*Config, error) {
 		}
 	}
 
-	// Load env vars (KUBECENTER_ prefix, e.g. KUBECENTER_SERVER_PORT)
-	if err := k.Load(env.Provider("KUBECENTER_", ".", func(s string) string {
-		return strings.ToLower(strings.ReplaceAll(
-			strings.TrimPrefix(s, "KUBECENTER_"), "_", "."))
+	// Load env vars (KUBECENTER_ prefix, e.g. KUBECENTER_SERVER_PORT). A
+	// variable whose target is a list field is split on commas, so
+	// KUBECENTER_CORS_ALLOWEDORIGINS="https://a,https://b" yields two entries;
+	// scalar values keep their commas (LDAP DNs carry them).
+	if err := k.Load(env.ProviderWithValue("KUBECENTER_", ".", func(key, value string) (string, any) {
+		path := strings.ToLower(strings.ReplaceAll(
+			strings.TrimPrefix(key, "KUBECENTER_"), "_", "."))
+		if isListKey(path) {
+			return path, splitList(value)
+		}
+		return path, value
 	}), nil); err != nil {
 		return nil, fmt.Errorf("loading env vars: %w", err)
 	}
@@ -292,6 +426,59 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// listKeys holds the koanf path of every []string field in Config, with list
+// indexes left out (auth.ldap.userattributes covers auth.ldap.0.userattributes).
+// It is derived from the struct so a new list field is split without a
+// separate registration.
+var listKeys = collectListKeys(reflect.TypeFor[Config](), "", map[string]bool{})
+
+func collectListKeys(t reflect.Type, prefix string, keys map[string]bool) map[string]bool {
+	for f := range t.Fields() {
+		tag := f.Tag.Get("koanf")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		path := tag
+		if prefix != "" {
+			path = prefix + "." + tag
+		}
+		ft := f.Type
+		switch {
+		case ft.Kind() == reflect.Struct:
+			collectListKeys(ft, path, keys)
+		case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.String:
+			keys[path] = true
+		case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Struct:
+			collectListKeys(ft.Elem(), path, keys)
+		}
+	}
+	return keys
+}
+
+// isListKey reports whether an env-derived koanf path targets a list field.
+// All-digit segments are list indexes and are skipped for the lookup.
+func isListKey(path string) bool {
+	var kept []string
+	for p := range strings.SplitSeq(path, ".") {
+		if p != "" && strings.Trim(p, "0123456789") == "" {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return listKeys[strings.Join(kept, ".")]
+}
+
+// splitList turns "a, b,,c" into ["a" "b" "c"]; an empty value is an empty list.
+func splitList(value string) []string {
+	out := []string{}
+	for item := range strings.SplitSeq(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func (c *Config) validate() error {
@@ -348,7 +535,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("auth.ldap %q uses ldap:// without StartTLS: switch the URL to ldaps://, set starttls=true, or explicitly set insecureplaintext=true to acknowledge the risk", id)
 	}
 
-	return nil
+	return c.Auth.Passkeys.validate()
 }
 
 func (c *Config) SlogLevel() slog.Level {

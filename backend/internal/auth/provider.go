@@ -20,6 +20,10 @@ type User struct {
 	// did not come from a token (store lookups, tests) and for tokens
 	// minted before the claim existed. Never serialised.
 	SessionID string `json:"-"`
+	// SessionEpoch is the local account's session epoch this identity was
+	// authenticated at, carried in the access token's "ep" claim (passkey
+	// plan KTD6). Zero for other providers. Never serialised.
+	SessionEpoch int64 `json:"-"`
 }
 
 // IsAdmin returns true if the user has the "admin" role.
