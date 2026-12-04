@@ -280,3 +280,34 @@ func TestStore_EnrollmentLinks(t *testing.T) {
 		t.Errorf("bob's passkeys = %d; want only the one added directly", len(list))
 	}
 }
+
+// AddOwnPasskey refuses a session whose epoch the account has moved past, as
+// the PostgreSQL store does: an admin revoke-all ends the session, and a
+// registration it still had in flight must not re-mint it.
+func TestStore_AddOwnPasskeyFencedOnSessionEpoch(t *testing.T) {
+	ctx := context.Background()
+	users := auth.NewMemoryUserStore()
+	newUser(t, users, "alice")
+	s := NewStore(users)
+
+	_, session, err := s.AddOwnPasskey(ctx, auth.PasskeyCredential{
+		UserID: "alice", CredentialID: filled(1), PublicKey: []byte{1}, Name: "Laptop",
+	}, "sid", 0)
+	if err != nil || session != 1 {
+		t.Fatalf("AddOwnPasskey at the current epoch = %d, %v; want 1, nil", session, err)
+	}
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: "alice"}); err != nil {
+		t.Fatalf("revoking all: %v", err)
+	}
+	if _, _, err := s.AddOwnPasskey(ctx, auth.PasskeyCredential{
+		UserID: "alice", CredentialID: filled(2), PublicKey: []byte{1}, Name: "Phone",
+	}, "sid", session); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("add from the revoked session = %v; want ErrSessionRevoked", err)
+	}
+	if list, _ := s.ListPasskeys(ctx, "alice"); len(list) != 0 {
+		t.Errorf("passkeys after the refused add = %d; want 0", len(list))
+	}
+	if e, _ := s.SessionEpoch(ctx, "alice"); e != session+1 {
+		t.Errorf("epoch after the refused add = %d; want %d (the revoke's), unchanged", e, session+1)
+	}
+}

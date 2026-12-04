@@ -5,6 +5,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { ApiError, api, apiPost, setAccessToken } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
+import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
   createPasskey,
   isPasskeyCancelled,
@@ -72,16 +73,27 @@ function continueSession(tokens: SessionTokens | undefined): void {
  * window, which api() asks for. The last passkey cannot be removed. Before
  * the first passkey the user is warned that it turns password sign-in off
  * and, for now, mobile sign-in with it.
+ *
+ * `required` is the enrollment page an enroll-only session is confined to
+ * (the require-passkeys policy, R17, KTD14): it says why, offers sign-out,
+ * and goes to the dashboard once the passkey is registered, on the full
+ * session the server re-issued.
  */
-export default function AccountPasskeys() {
-  const { user: userSignal } = useAuth();
+export default function AccountPasskeys({
+  required = false,
+}: {
+  required?: boolean;
+}) {
+  const { user: userSignal, logout } = useAuth();
   const user = useSignalValue(userSignal);
-  const [available, setAvailable] = useState<boolean | null>(null);
+  const { available, error: checkFailure } = usePasskeysAvailable();
   const [supported, setSupported] = useState(false);
   const [passkeys, setPasskeys] = useState<PasskeySummary[] | null>(null);
   const [loadError, setLoadError] = useState("");
   // Kept apart from loadError: a list load that succeeds clears that one.
-  const [checkError, setCheckError] = useState("");
+  const checkError = checkFailure
+    ? message(checkFailure, "Could not check whether passkeys are available")
+    : "";
   const [error, setError] = useState("");
   const [newName, setNewName] = useState("My passkey");
   const [adding, setAdding] = useState(false);
@@ -103,16 +115,6 @@ export default function AccountPasskeys() {
 
   useEffect(() => {
     setSupported(passkeysSupported());
-    api<unknown>("/v1/auth/providers")
-      .then((res) => {
-        const meta = res.metadata as { passkeysAvailable?: boolean };
-        setAvailable(meta?.passkeysAvailable === true);
-      })
-      .catch((err) =>
-        setCheckError(
-          message(err, "Could not check whether passkeys are available"),
-        ),
-      );
     void load();
     // A passkey removed elsewhere stops being offered (R9).
     void syncAcceptedPasskeys();
@@ -132,6 +134,12 @@ export default function AccountPasskeys() {
         { ceremonyId: begun.data.ceremonyId, credential, name: newName },
       );
       continueSession(finished.data);
+      if (required) {
+        // The server re-issued a full session: enrollment is done.
+        await syncAcceptedPasskeys();
+        globalThis.location.href = "/";
+        return;
+      }
       await load();
       await syncAcceptedPasskeys();
     } catch (err) {
@@ -139,6 +147,11 @@ export default function AccountPasskeys() {
     } finally {
       setAdding(false);
     }
+  }
+
+  async function signOut() {
+    await logout();
+    globalThis.location.href = "/login";
   }
 
   async function rename(id: string, name: string) {
@@ -190,19 +203,42 @@ export default function AccountPasskeys() {
       </p>
     );
   }
+  // The enrollment page confines an enroll-only session, so whatever it shows
+  // keeps the way out.
+  const signOutRow = required && (
+    <div className="flex justify-end">
+      <Button variant="ghost" onClick={() => void signOut()}>
+        Sign out
+      </Button>
+    </div>
+  );
+
   if (checkError || loadError) {
-    return <Alert variant="error">{checkError || loadError}</Alert>;
+    return (
+      <div className="space-y-5">
+        <Alert variant="error">{checkError || loadError}</Alert>
+        {signOutRow}
+      </div>
+    );
   }
   if (available === false) {
     // Passkeys are not configured on this install (R2): no controls.
     return (
-      <p className="text-sm text-text-secondary">
-        Passkeys are not set up on this installation.
-      </p>
+      <div className="space-y-5">
+        <p className="text-sm text-text-secondary">
+          Passkeys are not set up on this installation.
+        </p>
+        {signOutRow}
+      </div>
     );
   }
   if (available === null || passkeys === null) {
-    return <p className="text-sm text-text-secondary">Loading passkeys…</p>;
+    return (
+      <div className="space-y-5">
+        <p className="text-sm text-text-secondary">Loading passkeys…</p>
+        {signOutRow}
+      </div>
+    );
   }
 
   const list = passkeys ?? [];
@@ -210,10 +246,18 @@ export default function AccountPasskeys() {
 
   return (
     <div className="space-y-5">
-      <p className="text-sm text-text-secondary">
-        Passkeys let you sign in with your fingerprint, face, screen lock or a
-        security key instead of a password.
-      </p>
+      {required ? (
+        <Alert variant="info">
+          Your administrator requires a passkey for your account. Register one
+          to continue: after that you sign in with it, and your password stops
+          working.
+        </Alert>
+      ) : (
+        <p className="text-sm text-text-secondary">
+          Passkeys let you sign in with your fingerprint, face, screen lock or a
+          security key instead of a password.
+        </p>
+      )}
       {error && <Alert variant="error">{error}</Alert>}
 
       {list.length === 0 ? (
@@ -333,6 +377,8 @@ export default function AccountPasskeys() {
           on the address your administrator configured.
         </Alert>
       )}
+
+      {signOutRow}
 
       {dialog.kind === "confirmFirst" && (
         <ConfirmDialog

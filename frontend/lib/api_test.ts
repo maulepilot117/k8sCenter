@@ -4,7 +4,10 @@ import {
   api,
   apiBlob,
   apiPost,
+  goToPasskeyEnrollment,
   onForbidden,
+  PASSKEY_ENROLLMENT_REQUIRED,
+  PASSKEY_REQUIRED_PATH,
   refreshSession,
   setAccessToken,
   stepUpApi,
@@ -422,4 +425,103 @@ test("stepUpApi.startOIDC asks for a popup, or a full redirect with a return pat
     "{}",
     '{"redirect":true,"returnPath":"/settings"}',
   ]);
+});
+
+// An enroll-only session (passkey plan KTD14) is sent to the enrollment page
+// on the first request it may not make, and a 403 that only means "go
+// enroll" does not trigger a permissions refresh.
+const enrollmentRequired = () =>
+  new Response(
+    JSON.stringify({
+      error: {
+        code: 403,
+        message: "register a passkey to continue",
+        reason: PASSKEY_ENROLLMENT_REQUIRED,
+      },
+    }),
+    { status: 403 },
+  );
+
+/**
+ * Runs fn with a stand-in page at pathname; returns where the page ended up
+ * and how many times something navigated it.
+ */
+async function onPage(pathname: string, fn: () => Promise<void>) {
+  const g = globalThis as Record<string, unknown>;
+  const saved = { document: g.document, location: g.location };
+  let href = pathname;
+  let navigations = 0;
+  g.document = {};
+  g.location = {
+    pathname,
+    get href() {
+      return href;
+    },
+    set href(to: string) {
+      navigations++;
+      href = to;
+    },
+  };
+  try {
+    await fn();
+  } finally {
+    g.document = saved.document;
+    g.location = saved.location;
+  }
+  return { href, navigations };
+}
+
+test("a 403 naming passkey enrollment sends the page to enrollment, without a permissions refresh", async () => {
+  let forbidden = 0;
+  const previous = onForbidden(() => {
+    forbidden++;
+  });
+  try {
+    stubFetch([enrollmentRequired]);
+    let err: ApiError | undefined;
+    const page = await onPage("/workloads/pods", async () => {
+      err = (await api("/v1/resources/pods").catch((e) => e)) as ApiError;
+    });
+    expect(err?.status).toBe(403);
+    expect(err?.reason).toBe(PASSKEY_ENROLLMENT_REQUIRED);
+    expect(page).toEqual({ href: PASSKEY_REQUIRED_PATH, navigations: 1 });
+    expect(forbidden).toBe(0);
+  } finally {
+    onForbidden(previous);
+  }
+});
+
+test("on the enrollment page itself, a 403 naming enrollment does not navigate", async () => {
+  stubFetch([enrollmentRequired]);
+  const page = await onPage(PASSKEY_REQUIRED_PATH, async () => {
+    await api("/v1/resources/pods").catch(() => undefined);
+  });
+  expect(page).toEqual({ href: PASSKEY_REQUIRED_PATH, navigations: 0 });
+});
+
+test("any other 403 refreshes permissions and stays on the page", async () => {
+  let forbidden = 0;
+  const previous = onForbidden(() => {
+    forbidden++;
+  });
+  try {
+    stubFetch([
+      () =>
+        new Response(
+          JSON.stringify({ error: { code: 403, message: "forbidden" } }),
+          { status: 403 },
+        ),
+    ]);
+    const page = await onPage("/workloads/pods", async () => {
+      await api("/v1/resources/pods").catch(() => undefined);
+    });
+    expect(page).toEqual({ href: "/workloads/pods", navigations: 0 });
+    expect(forbidden).toBe(1);
+  } finally {
+    onForbidden(previous);
+  }
+});
+
+test("without a page, goToPasskeyEnrollment does nothing", () => {
+  expect(() => goToPasskeyEnrollment()).not.toThrow();
 });

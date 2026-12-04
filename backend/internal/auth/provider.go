@@ -24,6 +24,10 @@ type User struct {
 	// authenticated at, carried in the access token's "ep" claim (passkey
 	// plan KTD6). Zero for other providers. Never serialised.
 	SessionEpoch int64 `json:"-"`
+	// Scope narrows what the session may do: empty is a full session,
+	// ScopeEnroll an enroll-only one (passkey plan KTD14). Carried in the
+	// access token's "scope" claim. Never serialised.
+	Scope string `json:"-"`
 }
 
 // IsAdmin returns true if the user has the "admin" role.

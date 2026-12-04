@@ -73,12 +73,14 @@ const (
 
 	// Passkeys (passkey plan R22). ActionPasskeyAdd records a passkey
 	// registered on an account, ActionPasskeyRename a rename and
-	// ActionPasskeyRemove a removal by the account's owner. ResourceName is
-	// the passkey's id; Detail names it. Passkey sign-in is ActionLogin with
-	// a passkey Detail.
+	// ActionPasskeyRemove a removal by the account's owner, and
+	// ActionPasskeyRevoke an admin revoking another account's passkey (R19).
+	// ResourceName is the passkey's id; Detail names it. Passkey sign-in is
+	// ActionLogin with a passkey Detail.
 	ActionPasskeyAdd    Action = "passkey_add"
 	ActionPasskeyRename Action = "passkey_rename"
 	ActionPasskeyRemove Action = "passkey_remove"
+	ActionPasskeyRevoke Action = "passkey_revoke"
 
 	// Enrollment links (passkey plan R22, KTD11). ActionEnrollmentLinkIssue
 	// records an admin issuing a link (ResourceName is the account's id;

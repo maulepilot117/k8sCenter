@@ -23,6 +23,7 @@ const SOURCE_COLORS: Record<NotifSource, string> = {
   // Not --success: a source badge on "Rubrik snapshot failed" must not read
   // as a good outcome; the severity dot carries the outcome.
   rubrik: "var(--accent-secondary)",
+  security: "var(--warning)",
 };
 
 /**

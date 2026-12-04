@@ -2,12 +2,15 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
 func TestAuth_RejectsNoToken(t *testing.T) {
@@ -342,5 +345,94 @@ func TestAuth_SessionEpoch(t *testing.T) {
 		if rec.Code != want {
 			t.Errorf("after the bump: %d; want %d", rec.Code, want)
 		}
+	}
+}
+
+// Covers KTD14 at the middleware: an enroll-only session reaches exactly
+// the enroll routes, on their method and exact routed path, and gets a 403
+// naming passkey enrollment everywhere else, the Grafana cookie path
+// included. A full session is unaffected, and a signed-out enroll-only
+// session is still a 401.
+func TestAuth_EnrollScope(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("test-secret-key-32-bytes-long!!"))
+	src := &epochSource{epochs: map[string]int64{"alice": 2}}
+	v := auth.NewTokenValidator(tm, src)
+	mint := func(scope string, epoch int64) string {
+		t.Helper()
+		tok, err := tm.IssueAccessToken(&auth.User{ID: "alice", Username: "alice", Provider: "local", SessionEpoch: epoch, Scope: scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	enroll, full := mint(auth.ScopeEnroll, 2), mint("", 2)
+
+	var reached *auth.User
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached, _ = auth.UserFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+	bearer := Auth(v)(ok)
+	send := func(method, target, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		reached = nil
+		req := httptest.NewRequest(method, target, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		bearer.ServeHTTP(rec, req)
+		return rec
+	}
+	expectEnrollmentRequired := func(what string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		var body api.Response
+		if rec.Code != http.StatusForbidden || json.Unmarshal(rec.Body.Bytes(), &body) != nil ||
+			body.Error == nil || body.Error.Reason != ReasonPasskeyEnrollmentRequired {
+			t.Errorf("%s: %d %s; want 403 with reason %s", what, rec.Code, rec.Body.String(), ReasonPasskeyEnrollmentRequired)
+		}
+		if reached != nil {
+			t.Errorf("%s: the handler ran", what)
+		}
+	}
+
+	routes := EnrollRoutes()
+	if len(routes) != 7 {
+		t.Fatalf("EnrollRoutes() = %v; want the 7 routes KTD14 names", routes)
+	}
+	for _, rt := range routes {
+		method, path, _ := strings.Cut(rt, " ")
+		if rec := send(method, path, enroll); rec.Code != http.StatusOK || reached == nil || reached.Scope != auth.ScopeEnroll {
+			t.Errorf("enroll-only %s: %d, user %+v; want 200 with the enroll-only user", rt, rec.Code, reached)
+		}
+	}
+
+	for _, tc := range []struct{ method, target string }{
+		{http.MethodGet, "/api/v1/cluster/info"},
+		{http.MethodGet, "/api/v1/resources/pods"},
+		{http.MethodPost, "/api/v1/auth/me"},                      // allowed path, other method
+		{http.MethodDelete, "/api/v1/auth/me/passkeys/x"},         // removing is not enrolling
+		{http.MethodPatch, "/api/v1/auth/me/passkeys/x"},          // nor is renaming
+		{http.MethodPost, "/api/v1/auth/stepup/passkey/begin"},    // no passkey to step up with
+		{http.MethodGet, "/api/v1/auth/me/"},                      // trailing slash
+		{http.MethodGet, "/api/v1/auth/m%65"},                     // escaped spelling of /auth/me
+		{http.MethodPost, "/api/v1/auth/me/passkeys/%62egin"},     // escaped spelling of begin
+		{http.MethodGet, "/api/v1/AUTH/me"},                       // case differs
+		{http.MethodGet, "/api/v1/auth/me/passkeys/accepted/../"}, // not cleaned
+	} {
+		expectEnrollmentRequired("enroll-only "+tc.method+" "+tc.target, send(tc.method, tc.target, enroll))
+	}
+
+	// The Grafana proxy never serves an enroll-only session.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/monitoring/grafana/proxy/d/x", nil)
+	req.AddCookie(&http.Cookie{Name: "grafana_proxy_token", Value: enroll})
+	rec := httptest.NewRecorder()
+	reached = nil
+	AuthCookieOrBearer(v, "grafana_proxy_token")(ok).ServeHTTP(rec, req)
+	expectEnrollmentRequired("enroll-only grafana cookie", rec)
+
+	if rec := send(http.MethodGet, "/api/v1/cluster/info", full); rec.Code != http.StatusOK || reached == nil || reached.Scope != "" {
+		t.Errorf("full session: %d, user %+v; want 200 with an unscoped user", rec.Code, reached)
+	}
+	if rec := send(http.MethodGet, "/api/v1/auth/me", mint(auth.ScopeEnroll, 1)); rec.Code != http.StatusUnauthorized {
+		t.Errorf("signed-out enroll-only session on an enroll route: %d; want 401", rec.Code)
 	}
 }

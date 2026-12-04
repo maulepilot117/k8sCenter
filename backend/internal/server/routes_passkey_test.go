@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/server/middleware"
 )
 
 // routeParam matches a chi URL parameter such as {id}.
@@ -126,5 +128,45 @@ func TestPasskeyRoutes_Walk(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Covers KTD14's route list against the real router: every route an
+// enroll-only session may use is registered as written, so renaming one
+// cannot silently lock enroll-only users out; through the router, such a
+// session reaches them and is refused elsewhere.
+func TestEnrollRoutes_AreRegisteredAndServed(t *testing.T) {
+	p := newPasskeyLogin(t, false)
+	registered := map[string]bool{}
+	err := chi.Walk(p.srv.Router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		registered[method+" "+strings.ReplaceAll(route, "/*/", "/")] = true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range middleware.EnrollRoutes() {
+		if !registered[rt] {
+			t.Errorf("enroll-only route %q is not registered", rt)
+		}
+	}
+
+	token, err := p.srv.TokenManager.IssueAccessToken(&auth.User{
+		ID: p.userID, Username: "alice", Provider: "local", KubernetesUsername: "alice",
+		Roles: []string{"admin"}, SessionEpoch: p.epoch, Scope: auth.ScopeEnroll,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// /auth/me is left to the registration check above: it reads the
+	// cluster's informers, which this fixture does not run.
+	for _, path := range []string{"/api/v1/auth/me/passkeys", "/api/v1/auth/stepup"} {
+		if w := serve(p.srv, authedRequest(http.MethodGet, path, token, "")); w.Code != http.StatusOK {
+			t.Errorf("enroll-only GET %s: %d %s; want 200", path, w.Code, w.Body.String())
+		}
+	}
+	w := serve(p.srv, authedRequest(http.MethodGet, "/api/v1/cluster/info", token, ""))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), middleware.ReasonPasskeyEnrollmentRequired) {
+		t.Errorf("enroll-only GET /api/v1/cluster/info: %d %s; want 403 naming enrollment", w.Code, w.Body.String())
 	}
 }

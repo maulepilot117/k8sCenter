@@ -270,3 +270,96 @@ func TestTokenValidator_CurrentEpochAndNoSource(t *testing.T) {
 		t.Errorf("CurrentEpoch without a source = %d, %v; want 0", got, err)
 	}
 }
+
+func (f *validatorFixture) scopedToken(t *testing.T, scope string, epoch int64) string {
+	t.Helper()
+	tok, err := f.tm.IssueAccessToken(&User{ID: "u1", Username: "u1", Provider: "local", SessionID: "sid", SessionEpoch: epoch, Scope: scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// Covers KTD14 at the validator: an enroll-only token is accepted only by
+// ValidateAllowingEnrollment, and refused by Validate and so by every path
+// that has not opted in, the WebSocket client's ValidateAccessToken among
+// them.
+func TestTokenValidator_EnrollScope(t *testing.T) {
+	f := newValidatorFixture()
+	ctx := t.Context()
+	enroll := f.scopedToken(t, ScopeEnroll, 3)
+
+	claims, user, err := f.v.ValidateAllowingEnrollment(ctx, enroll)
+	if err != nil {
+		t.Fatalf("ValidateAllowingEnrollment(enroll) = %v; want accepted", err)
+	}
+	if claims.Scope != ScopeEnroll || user.Scope != ScopeEnroll || user.ID != "u1" {
+		t.Errorf("claims scope %q, user scope %q, user %q; want enroll, enroll, u1", claims.Scope, user.Scope, user.ID)
+	}
+	if _, _, err := f.v.Validate(ctx, enroll); !errors.Is(err, ErrEnrollmentRequired) {
+		t.Errorf("Validate(enroll) = %v; want ErrEnrollmentRequired", err)
+	}
+	if _, err := f.v.ValidateAccessToken(enroll); !errors.Is(err, ErrEnrollmentRequired) {
+		t.Errorf("ValidateAccessToken(enroll) = %v; want ErrEnrollmentRequired", err)
+	}
+
+	// A full session passes both, with no scope.
+	full := f.scopedToken(t, "", 3)
+	for name, validate := range map[string]func(context.Context, string) (*TokenClaims, *User, error){
+		"Validate": f.v.Validate, "ValidateAllowingEnrollment": f.v.ValidateAllowingEnrollment,
+	} {
+		_, user, err := validate(ctx, full)
+		if err != nil || user.Scope != "" {
+			t.Errorf("%s(full) = scope %v, %v; want an unscoped user", name, user, err)
+		}
+	}
+}
+
+// A signed-out enroll-only session is refused as signed out (401), not as
+// needing enrollment (403): the epoch is checked before the scope.
+func TestTokenValidator_EnrollScopeRevoked(t *testing.T) {
+	f := newValidatorFixture()
+	revoked := f.scopedToken(t, ScopeEnroll, 2)
+	if _, _, err := f.v.Validate(t.Context(), revoked); !errors.Is(err, ErrSessionRevoked) {
+		t.Errorf("Validate(revoked enroll) = %v; want ErrSessionRevoked", err)
+	}
+	if _, _, err := f.v.ValidateAllowingEnrollment(t.Context(), revoked); !errors.Is(err, ErrSessionRevoked) {
+		t.Errorf("ValidateAllowingEnrollment(revoked enroll) = %v; want ErrSessionRevoked", err)
+	}
+}
+
+// A scope this server does not know is refused by both, and never as a
+// full session.
+func TestTokenValidator_UnknownScope(t *testing.T) {
+	f := newValidatorFixture()
+	odd := f.scopedToken(t, "admin", 3)
+	for name, validate := range map[string]func(context.Context, string) (*TokenClaims, *User, error){
+		"Validate": f.v.Validate, "ValidateAllowingEnrollment": f.v.ValidateAllowingEnrollment,
+	} {
+		if _, _, err := validate(t.Context(), odd); err == nil || errors.Is(err, ErrEnrollmentRequired) {
+			t.Errorf("%s(unknown scope) = %v; want a refusal that is not ErrEnrollmentRequired", name, err)
+		}
+	}
+	if n := f.src.count(); n != 0 {
+		t.Errorf("%d epoch lookups for an unknown scope; want 0", n)
+	}
+}
+
+// A full session's token carries no scope claim, so tokens keep their old
+// shape; an enroll-only one does.
+func TestTokenValidator_ScopeClaimShape(t *testing.T) {
+	f := newValidatorFixture()
+	payload := func(tok string) string {
+		raw, err := base64.RawURLEncoding.DecodeString(strings.Split(tok, ".")[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	if p := payload(f.scopedToken(t, "", 3)); strings.Contains(p, `"scope"`) {
+		t.Errorf("full-session token payload %s carries a scope claim", p)
+	}
+	if p := payload(f.scopedToken(t, ScopeEnroll, 3)); !strings.Contains(p, `"scope":"enroll"`) {
+		t.Errorf("enroll-only token payload %s; want a scope claim of enroll", p)
+	}
+}

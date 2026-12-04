@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"slices"
 	"sync"
 )
 
@@ -88,6 +89,62 @@ func (m *MemoryUserStore) Delete(_ context.Context, id string) error {
 	delete(m.users, u.Username)
 	delete(m.byID, id)
 	return nil
+}
+
+// DeleteLeavingAnAdmin implements UserStore. The in-memory store knows no
+// passkeys, so an account can sign in when it holds a password.
+func (m *MemoryUserStore) DeleteLeavingAnAdmin(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.deleteLeavingAnAdminLocked(id, func(u UserRecord) bool { return u.PasswordPHC != nil })
+}
+
+// deleteLeavingAnAdminLocked deletes id unless LeavesNoAdmin refuses it,
+// with canSignIn deciding who can sign in; m.mu is held.
+func (m *MemoryUserStore) deleteLeavingAnAdminLocked(id string, canSignIn func(UserRecord) bool) error {
+	target, ok := m.byID[id]
+	if !ok {
+		return ErrUserNotFound
+	}
+	var others []UserRecord
+	for _, u := range m.byID {
+		if u.ID != id {
+			others = append(others, u)
+		}
+	}
+	if LeavesNoAdmin(target, others, canSignIn) {
+		return ErrLastAdmin
+	}
+	delete(m.users, target.Username)
+	delete(m.byID, id)
+	return nil
+}
+
+// DeleteLeavingAnAdminWith is DeleteLeavingAnAdmin with canSignIn deciding
+// who can sign in, for a store that also knows the accounts' passkeys.
+func (m *MemoryUserStore) DeleteLeavingAnAdminWith(id string, canSignIn func(UserRecord) bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.deleteLeavingAnAdminLocked(id, canSignIn)
+}
+
+// LeavesNoAdmin reports whether deleting target would leave no local admin
+// among others, or none able to sign in when target can (the UserStore
+// DeleteLeavingAnAdmin rule).
+func LeavesNoAdmin(target UserRecord, others []UserRecord, canSignIn func(UserRecord) bool) bool {
+	if !slices.Contains(target.Roles, "admin") {
+		return false
+	}
+	admins, able := 0, 0
+	for _, u := range others {
+		if slices.Contains(u.Roles, "admin") {
+			admins++
+			if canSignIn(u) {
+				able++
+			}
+		}
+	}
+	return admins == 0 || (canSignIn(target) && able == 0)
 }
 
 func (m *MemoryUserStore) UpdatePassword(_ context.Context, id, passwordPHC string) error {

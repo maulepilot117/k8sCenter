@@ -203,6 +203,9 @@ k8scenter/
 - **CSP headers, NetworkPolicy, Pod Security Standards (restricted profile).**
 - **Audit logging for all write operations.** PostgreSQL-backed, 90-day retention.
 - **Multi-cluster: admin role required for non-local clusters.** SSRF blocklist on registration + DNS re-resolution at connection time.
+- **Passkeys (local accounts) are off until `auth.passkeys.rpid` is set** to an HTTPS hostname. Every passkey is bound to that hostname, so changing it strands them (startup warning + `GET /users/passkey-health` banner); a locked-out admin is recovered with `kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name>`.
+- **Step-up for sensitive actions.** Secret reveal, pod exec, user management, own passkey changes, `PUT /settings` and cluster register/delete need a 10-minute identity confirmation per sign-in session (PostgreSQL `step_up_grants`); without one they answer 428 `reason: step_up_required`. Guard a new route with `s.requireStepUp`.
+- **Session epochs end sessions everywhere.** Every token path runs `auth.TokenValidator`, which refuses a local token below the account's session epoch or with an unknown scope. A change to how an account signs in must bump the epoch in its transaction (`bumpSessionEpochTx`) and call `InvalidateEpoch` after commit. Design, 428 contract, recovery and e2e shard: `docs/solutions/passkeys-and-step-up.md`.
 
 ---
 
@@ -231,6 +234,8 @@ All endpoints prefixed with `/api/v1`. Full list derivable from `backend/interna
 - Dashboard: `GET /cluster/dashboard-summary` (aggregated counts + utilization), `GET /cluster/dashboard-trends[?range=15m|1h|6h|24h]` (metric-card sparkline series incl. cluster network RX/TX Mbps; unknown/omitted range defaults to 1h; local cluster only)
 - Counts: `GET /resources/counts[?namespace=]` (batch resource counts from informer cache)
 - Multi-cluster: `GET/POST/DELETE /clusters`
+- Passkeys (only while `auth.passkeys.rpid` is set): public ceremonies `POST /auth/passkey/{login,enroll,setup}/{begin,finish}` (30/min per IP); own passkeys `GET /auth/me/passkeys`, `GET /auth/me/passkeys/accepted`, `POST /auth/me/passkeys/{begin,finish}`, `PATCH/DELETE /auth/me/passkeys/{id}`; admin `POST /users/{id}/enrollment-link`, `GET /users/{id}/passkeys`, `DELETE /users/{id}/passkeys[/{passkeyID}][?enrollmentLink=1]` (409 `last_admin_passkeys`). `GET /users` rows carry `signInMethod`, `passkeyCount`, `passkeyLastUsedAt`; `GET /users/passkey-health` is registered either way
+- Step-up: `GET/DELETE /auth/stepup`, `POST /auth/stepup/{password,oidc/start}`, `POST /auth/stepup/passkey/{begin,finish}`. Guarded routes answer 428 `{reason: step_up_required, extra: {methods, windowSeconds}}`; an enroll-only session (require-passkeys policy, `app_settings.require_passkeys`) answers 403 `reason: passkey_enrollment_required` outside its seven allowed routes. See `docs/solutions/passkeys-and-step-up.md`
 - WebSocket: `/ws/{resources,logs/:ns/:pod/:container,exec/:ns/:pod/:container,flows,logs-search}` — five channels, not six. `alerts` was listed here and is permitted by the frontend's WS allowlist, but `routes.go` has never mounted it and nothing in the frontend connects to it. The allowlist entry survives as a verbatim behaviour port (R6); U11's `websocket-channels.spec.ts` covers it as the allowlisted-but-unserved case so a future change has to decide which side is wrong.
 
 **Auth flow:** `POST /auth/login` → JWT access token + httpOnly refresh cookie → `POST /auth/refresh` on 401.

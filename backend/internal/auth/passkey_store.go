@@ -24,6 +24,10 @@ var (
 	ErrCeremonyNotFound   = errors.New("ceremony not found or expired")
 	ErrCeremonyInvalid    = errors.New("invalid ceremony")
 	ErrUserHandleInvalid  = errors.New("WebAuthn user handle must be 16-64 bytes")
+	// ErrLastAdminPasskeys refuses a revocation that would leave the only
+	// admin with no way to sign in, unless it issues an enrollment link
+	// (KTD17).
+	ErrLastAdminPasskeys = errors.New("revoking these passkeys would leave no admin able to sign in; issue an enrollment link with the revocation")
 )
 
 // PasskeyNameMaxLen is the longest passkey name, in characters.
@@ -236,6 +240,42 @@ type EnrollmentLinkStore interface {
 	// passkey, the redeemed link and the new epoch. A failed insert leaves
 	// the link unused.
 	RedeemEnrollmentLink(ctx context.Context, tokenHash []byte, cred PasskeyCredential) (PasskeyCredential, EnrollmentLink, int64, error)
+	// RevokePasskeys is an admin removing one or all of an account's
+	// passkeys (R19, KTD17), in one transaction under the last-admin lock:
+	// it deletes them, bumps the epoch so every session the account has
+	// ends, and issues rev.Link when set. Unlike DeletePasskey it may take
+	// the last passkey, since it is the recovery path; it refuses with
+	// ErrLastAdminPasskeys when that leaves the account, an admin, with no
+	// passkey and no password while no other local admin can sign in (has a
+	// password or a passkey), and no link is issued. A named passkey the
+	// account does not hold is ErrPasskeyNotFound.
+	RevokePasskeys(ctx context.Context, rev PasskeyRevocation) (PasskeyRevocationResult, error)
+}
+
+// PasskeyRevocation is what RevokePasskeys removes.
+type PasskeyRevocation struct {
+	UserID string
+	// PasskeyID names one passkey; empty revokes them all.
+	PasskeyID string
+	// Link, when set, is an enrollment link issued in the same transaction,
+	// so the account can register a new passkey.
+	Link *EnrollmentLinkRequest
+}
+
+// EnrollmentLinkRequest is a link to issue alongside another change.
+type EnrollmentLinkRequest struct {
+	TokenHash []byte
+	Purpose   EnrollmentLinkPurpose
+	IssuedBy  string
+}
+
+// PasskeyRevocationResult is what a revocation removed and issued.
+type PasskeyRevocationResult struct {
+	Revoked []PasskeyCredential
+	// Epoch is the account's session epoch after the bump.
+	Epoch int64
+	// Link is the issued link, when the revocation asked for one.
+	Link *EnrollmentLink
 }
 
 // ValidateEnrollmentLinkHash refuses a hash that is not 32 bytes (SHA-256).

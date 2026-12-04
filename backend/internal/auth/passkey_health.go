@@ -5,14 +5,49 @@ package auth
 // an account without a password can sign in only with a passkey. Changing or
 // clearing auth.passkeys.rpid therefore locks those users out. The backend
 // logs these conditions at startup; the admin user page (U16) shows the
-// same ones from the same function.
+// same ones from the same function, beside each account's sign-in method.
 
 import (
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
+
+// SignInMethod is how a local account signs in. It is derived from the
+// account's password and passkeys, never stored (KTD4).
+type SignInMethod string
+
+const (
+	SignInPassword SignInMethod = "password"
+	SignInPasskey  SignInMethod = "passkey"
+	// SignInAwaitingEnrollment is an account with neither: it waits for an
+	// enrollment link (or, while passkeys are off, a password reset).
+	SignInAwaitingEnrollment SignInMethod = "awaiting_enrollment"
+)
+
+// DeriveSignInMethod is KTD4's rule: passkeys present means passkey, no
+// password and no passkeys means awaiting enrollment, otherwise password.
+func DeriveSignInMethod(hasPassword bool, passkeys int) SignInMethod {
+	switch {
+	case passkeys > 0:
+		return SignInPasskey
+	case !hasPassword:
+		return SignInAwaitingEnrollment
+	default:
+		return SignInPassword
+	}
+}
+
+// PasskeyUsage is one account's passkeys at a glance, for the admin user
+// list.
+type PasskeyUsage struct {
+	Count int
+	// LastUsedAt is the latest sign-in or step-up with any of them; nil
+	// when none has been used.
+	LastUsedAt *time.Time
+}
 
 // PasskeyInventory is what the store holds that passkey health depends on.
 type PasskeyInventory struct {

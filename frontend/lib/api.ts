@@ -32,6 +32,26 @@ let accessToken: string | null = null;
 /** Track in-flight refresh to avoid concurrent refresh requests. */
 let refreshPromise: Promise<boolean> | null = null;
 
+/**
+ * The reason on the 403 an enroll-only session gets outside the few routes it
+ * may use (passkey plan KTD14): a password user signed in under the
+ * require-passkeys policy, who must register a passkey first.
+ */
+export const PASSKEY_ENROLLMENT_REQUIRED = "passkey_enrollment_required";
+
+/** Where an enroll-only session registers its first passkey. */
+export const PASSKEY_REQUIRED_PATH = "/passkey-required";
+
+/**
+ * Sends the browser to the required-enrollment page, unless it is already
+ * there or there is no page to send (tests, server rendering).
+ */
+export function goToPasskeyEnrollment(): void {
+  if (typeof globalThis.document === "undefined") return;
+  if (globalThis.location.pathname === PASSKEY_REQUIRED_PATH) return;
+  globalThis.location.href = PASSKEY_REQUIRED_PATH;
+}
+
 /** Optional callback invoked on 403 responses — used by auth.ts to refresh permissions. */
 let on403Callback: (() => void) | null = null;
 
@@ -367,6 +387,13 @@ async function send(
     } catch {
       // Response wasn't JSON
     }
+    // An enroll-only session reaching past enrollment goes to enrollment;
+    // refreshing permissions cannot help it.
+    const enrollmentRequired =
+      res.status === 403 &&
+      (errorBody?.error as { reason?: string } | undefined)?.reason ===
+        PASSKEY_ENROLLMENT_REQUIRED;
+    if (enrollmentRequired) goToPasskeyEnrollment();
     // On 403, notify auth layer to refresh permissions (self-correcting mechanism).
     //
     // Never for /v1/auth/* — the callback's own endpoint cannot be repaired by
@@ -375,7 +402,12 @@ async function send(
     // non-admin carrying a non-local X-Cluster-ID. Without this guard that is
     // a self-feeding loop: one unthrottled request per round-trip, forever,
     // against an endpoint with no rate limit.
-    if (res.status === 403 && on403Callback && !path.startsWith("/v1/auth/")) {
+    if (
+      res.status === 403 &&
+      !enrollmentRequired &&
+      on403Callback &&
+      !path.startsWith("/v1/auth/")
+    ) {
       on403Callback();
     }
     const err = new ApiError(

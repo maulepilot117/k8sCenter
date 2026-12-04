@@ -63,6 +63,10 @@ const (
 	// wsReasonSessionCheckUnavailable: the session epoch could not be read
 	// (database down); the client should retry rather than sign out.
 	wsReasonSessionCheckUnavailable = "session_check_unavailable"
+	// The token is an enroll-only session (passkey plan KTD14), which no
+	// WebSocket serves; the client should send the user to enrollment, not
+	// refresh and retry. Same value as the HTTP 403's reason.
+	wsReasonEnrollmentRequired = middleware.ReasonPasskeyEnrollmentRequired
 )
 
 // wsAuthAndUpgradeFor upgrades the connection, authenticates the first frame
@@ -114,6 +118,12 @@ func (s *Server) wsAuthAndUpgradeFor(w http.ResponseWriter, r *http.Request, rou
 	if errors.Is(err, auth.ErrSessionCheckUnavailable) {
 		conn.WriteJSON(map[string]any{"type": "error", "reason": wsReasonSessionCheckUnavailable,
 			"message": "session check unavailable, try again"})
+		conn.Close()
+		return nil, nil, nil
+	}
+	if errors.Is(err, auth.ErrEnrollmentRequired) {
+		conn.WriteJSON(map[string]any{"type": "error", "reason": wsReasonEnrollmentRequired,
+			"message": "register a passkey to continue"})
 		conn.Close()
 		return nil, nil, nil
 	}

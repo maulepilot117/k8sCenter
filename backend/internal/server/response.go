@@ -165,6 +165,11 @@ func (s *Server) issueSignInTokens(w http.ResponseWriter, user *auth.User, cooki
 // keyed to it (step-up grants), survives rotation. An empty sessionID
 // starts a new session with a fresh id.
 //
+// The session scope (passkey plan KTD14) is decided afresh for every token,
+// by sessionScope: a refresh downgrades a session minted before the
+// require-passkeys policy was turned on, and the tokens re-minted after an
+// enroll-only user's first passkey are a full session.
+//
 // The session epoch (passkey plan KTD6) is read for a local user's new
 // sign-in, uncached, so a sign-out that just happened elsewhere is not
 // missed. A refresh keeps the epoch its session was signed in at
@@ -188,6 +193,13 @@ func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookie
 		}
 	}
 	tokenUser.SessionID = sessionID
+	scopeCtx, cancel := context.WithTimeout(context.Background(), sessionScopeTimeout)
+	scope, err := s.sessionScope(scopeCtx, user)
+	cancel()
+	if err != nil {
+		return "", "", err
+	}
+	tokenUser.Scope = scope
 	accessToken, err := s.TokenManager.IssueAccessToken(&tokenUser)
 	if err != nil {
 		return "", "", err
@@ -227,4 +239,48 @@ func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookie
 	}
 
 	return accessToken, refreshToken, nil
+}
+
+// PasskeyPolicySource reads the require-passkeys policy (passkey plan
+// KTD14); *store.SettingsService implements it.
+type PasskeyPolicySource interface {
+	RequirePasskeys(ctx context.Context) (bool, error)
+}
+
+// passkeysOn reports whether passkeys are available on this server: the
+// operator configured them and the passkey service exists. Every passkey
+// decision (user creation, password resets, the require-passkeys policy,
+// session scopes, the providers metadata) asks this one question, so they
+// cannot disagree.
+func (s *Server) passkeysOn() bool {
+	return s.Passkeys != nil && s.Config.Auth.Passkeys.Available()
+}
+
+// sessionScopeTimeout bounds the policy and passkey reads for one token.
+const sessionScopeTimeout = 5 * time.Second
+
+// sessionScope is the scope of a session minted for user now (passkey plan
+// KTD14): enroll-only for a local account with no passkey, which signs in
+// with a password, while passkeys are available and the require-passkeys
+// policy is on; otherwise a full session. A read that fails is an error,
+// never a full session.
+func (s *Server) sessionScope(ctx context.Context, user *auth.User) (string, error) {
+	if user.Provider != "local" || s.PasskeyPolicy == nil || !s.passkeysOn() {
+		return "", nil
+	}
+	on, err := s.PasskeyPolicy.RequirePasskeys(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the require-passkeys policy: %w", err)
+	}
+	if !on {
+		return "", nil
+	}
+	creds, err := s.Passkeys.Passkeys(ctx, user.ID)
+	if err != nil {
+		return "", fmt.Errorf("listing the account's passkeys: %w", err)
+	}
+	if len(creds) > 0 {
+		return "", nil
+	}
+	return auth.ScopeEnroll, nil
 }

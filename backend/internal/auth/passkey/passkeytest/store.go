@@ -257,6 +257,73 @@ func (m *Store) ConsumeCeremony(_ context.Context, id string, kind auth.Ceremony
 	return c, nil
 }
 
+// RevokePasskeys removes one or all of the account's passkeys, bumps the
+// epoch and issues rev.Link, as in PostgreSQL: it may take the last passkey,
+// but not the only admin's last way to sign in unless a link is issued
+// (ErrLastAdminPasskeys).
+func (m *Store) RevokePasskeys(ctx context.Context, rev auth.PasskeyRevocation) (auth.PasskeyRevocationResult, error) {
+	var res auth.PasskeyRevocationResult
+	if m.users == nil {
+		return res, errors.New("passkeytest: RevokePasskeys needs a user store")
+	}
+	if rev.Link != nil {
+		if err := auth.ValidateEnrollmentLinkHash(rev.Link.TokenHash); err != nil {
+			return res, err
+		}
+		if rev.Link.Purpose.TTL() == 0 || rev.Link.IssuedBy == "" {
+			return res, errors.New("passkeytest: invalid enrollment link request")
+		}
+	}
+	rec, err := m.users.GetByID(ctx, rev.UserID)
+	if err != nil {
+		return res, auth.ErrUserNotFound
+	}
+	all, err := m.users.List(ctx)
+	if err != nil {
+		return res, err
+	}
+	m.mu.Lock()
+	// Another admin counts only while they can sign in.
+	otherAdmins := 0
+	for _, u := range all {
+		signsIn := (u.PasswordPHC != nil && *u.PasswordPHC != "") || len(m.passkeys[u.ID]) > 0
+		if u.ID != rev.UserID && slices.Contains(u.Roles, "admin") && signsIn {
+			otherAdmins++
+		}
+	}
+	list := slices.Clone(m.passkeys[rev.UserID])
+	var keep []auth.PasskeyCredential
+	if rev.PasskeyID == "" {
+		res.Revoked = list
+	} else {
+		at := slices.IndexFunc(list, func(c auth.PasskeyCredential) bool { return c.ID == rev.PasskeyID })
+		if at < 0 {
+			m.mu.Unlock()
+			return res, auth.ErrPasskeyNotFound
+		}
+		res.Revoked = []auth.PasskeyCredential{list[at]}
+		keep = slices.Delete(list, at, at+1)
+	}
+	noPassword := rec.PasswordPHC == nil || *rec.PasswordPHC == ""
+	if len(keep) == 0 && noPassword && slices.Contains(rec.Roles, "admin") && rev.Link == nil && otherAdmins == 0 {
+		m.mu.Unlock()
+		return res, auth.ErrLastAdminPasskeys
+	}
+	m.passkeys[rev.UserID] = keep
+	m.epochs[rev.UserID]++
+	res.Epoch = m.epochs[rev.UserID]
+	m.mu.Unlock()
+
+	if rev.Link != nil {
+		link, err := m.IssueEnrollmentLink(ctx, rev.UserID, rev.Link.TokenHash, rev.Link.Purpose, rev.Link.IssuedBy)
+		if err != nil {
+			return res, err
+		}
+		res.Link = &link
+	}
+	return res, nil
+}
+
 func (m *Store) IssueEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) (auth.EnrollmentLink, error) {
 	if err := auth.ValidateEnrollmentLinkHash(tokenHash); err != nil {
 		return auth.EnrollmentLink{}, err
@@ -376,6 +443,23 @@ func (p passwordRules) UpdatePassword(ctx context.Context, id, passwordPHC strin
 		return auth.ErrHasPasskeys
 	}
 	return p.MemoryUserStore.UpdatePassword(ctx, id, passwordPHC)
+}
+
+// DeleteLeavingAnAdmin counts an account able to sign in when it holds a
+// password or a passkey, as PostgreSQL does, and takes the passkeys lock
+// RevokePasskeys takes, so the two decide in turn. The account's passkeys
+// go with it, as PostgreSQL's foreign-key cascade removes them.
+func (p passwordRules) DeleteLeavingAnAdmin(_ context.Context, id string) error {
+	p.passkeys.mu.Lock()
+	defer p.passkeys.mu.Unlock()
+	err := p.DeleteLeavingAnAdminWith(id, func(u auth.UserRecord) bool {
+		return u.PasswordPHC != nil || len(p.passkeys.passkeys[u.ID]) > 0
+	})
+	if err != nil {
+		return err
+	}
+	delete(p.passkeys.passkeys, id)
+	return nil
 }
 
 func (p passwordRules) ResetPasswordRemovingPasskeys(ctx context.Context, id, passwordPHC string) (int, error) {

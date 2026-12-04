@@ -21,6 +21,7 @@ A web-based Kubernetes management platform that delivers vCenter-level functiona
 
 **Security & Governance**
 - RBAC-aware multi-tenancy with user impersonation (OIDC, LDAP, local accounts)
+- Passkey sign-in for local accounts, with one-time enrollment links, admin revoke, an optional require-passkeys policy, and step-up identity confirmation before Secret reveal, pod exec and account changes — see [Passkeys](#passkeys)
 - Policy engine integration — auto-detects Kyverno and/or OPA/Gatekeeper, compliance scoring with trend tracking
 - Security scanning — Trivy Operator + Kubescape (vulnerability reports, config audits, compliance frameworks)
 - Cert-manager integration — certificate inventory, issuer management, expiry dashboard, one-click renew/re-issue, proactive expiry notifications, per-cert / per-issuer warning + critical threshold overrides via annotation
@@ -236,6 +237,24 @@ helm install kubecenter ./helm/kubecenter \
   --set monitoring.deploy=true
 ```
 
+### Passkeys
+
+Passkeys are off until you name the hostname k8sCenter is served on. Browsers allow passkeys only on a DNS name over HTTPS, so an install reached by IP address or plain HTTP cannot use them.
+
+```bash
+helm upgrade kubecenter ./helm/kubecenter \
+  --reuse-values \
+  --set auth.passkeys.rpID=k8scenter.example.com
+```
+
+Origins default to `https://<rpID>`. Every passkey is bound to `rpID`: changing or removing it stops all of them working, and k8sCenter warns at startup and on the user list when that has happened. If an admin is locked out:
+
+```bash
+kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name>
+```
+
+It prints a one-hour enrollment link (or, with passkeys off, a one-time password) and ends the account's sessions. Configuration, the step-up contract for API clients and the design are in [docs/solutions/passkeys-and-step-up.md](docs/solutions/passkeys-and-step-up.md).
+
 ## Build
 
 ```bash
@@ -255,6 +274,7 @@ See the [wiki](https://github.com/maulepilot117/k8sCenter/wiki) for detailed doc
 - **[Architecture](https://github.com/maulepilot117/k8sCenter/wiki/Architecture)** — project structure, design decisions, package layout
 - **[Security](SECURITY.md)** — security model, vulnerability reporting
 - **[Rubrik operator guide](docs/rubrik-operator-guide.md)** — RSC service account, connection and cluster mapping, RBAC grants, egress
+- **[Passkeys and step-up](docs/solutions/passkeys-and-step-up.md)** — configuration, hostname changes, admin recovery, the 428 step-up contract for API clients
 
 ## Contributing
 

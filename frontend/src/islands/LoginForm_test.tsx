@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { apiGet, setAccessToken } from "@/lib/api.ts";
-import { logout } from "@/lib/auth.ts";
+import { apiGet, PASSKEY_REQUIRED_PATH, setAccessToken } from "@/lib/api.ts";
+import { fetchCurrentUser, logout, sessionIsEnrollOnly } from "@/lib/auth.ts";
 import {
   act,
   body,
@@ -433,4 +433,81 @@ test("an aborted autofill request is not a sign-in", async () => {
   abortConditional();
   expect(await pending).toBe(false);
   expect(calls.some((c) => c.url.includes("/auth/me"))).toBe(false);
+});
+
+// Under the require-passkeys policy (passkey plan KTD14) a password sign-in
+// is enroll-only: /auth/me says so, and the browser goes to the enrollment
+// page instead of the dashboard.
+test("an enroll-only password login goes to the enrollment page", async () => {
+  stubFetch((c) =>
+    c.url.endsWith("/auth/login")
+      ? data({ accessToken: "tok", expiresIn: 900 })
+      : data({
+          user: { id: "u2", username: "bob", roles: [] },
+          rbac: null,
+          scope: "enroll",
+        }),
+  );
+  render(<LoginForm />);
+  await signIn("bob", "hunter2");
+  expect(location.pathname).toBe(PASSKEY_REQUIRED_PATH);
+  expect(sessionIsEnrollOnly()).toBe(true);
+});
+
+// Every page loads the user; an enroll-only session loading it anywhere else
+// is sent to enrollment, and signing out forgets the scope.
+test("loading an enroll-only user away from enrollment goes to enrollment", async () => {
+  history.pushState({}, "", "/workloads/pods");
+  stubFetch(() =>
+    data({
+      user: { id: "u2", username: "bob", roles: [] },
+      rbac: null,
+      scope: "enroll",
+    }),
+  );
+  await act(async () => {
+    await fetchCurrentUser();
+  });
+  expect(location.pathname).toBe(PASSKEY_REQUIRED_PATH);
+  expect(sessionIsEnrollOnly()).toBe(true);
+
+  globalThis.fetch = (async () =>
+    data({})) as unknown as typeof globalThis.fetch;
+  await act(async () => {
+    await logout();
+  });
+  expect(sessionIsEnrollOnly()).toBe(false);
+});
+
+test("a full session loading the user stays where it is", async () => {
+  history.pushState({}, "", "/workloads/pods");
+  stubFetch(() =>
+    data({ user: { id: "u1", username: "admin", roles: [] }, rbac: null }),
+  );
+  await act(async () => {
+    await fetchCurrentUser();
+  });
+  expect(location.pathname).toBe("/workloads/pods");
+  expect(sessionIsEnrollOnly()).toBe(false);
+});
+
+test("a user load that fails forgets the enroll-only scope", async () => {
+  history.pushState({}, "", PASSKEY_REQUIRED_PATH);
+  stubFetch(() =>
+    data({
+      user: { id: "u2", username: "bob", roles: [] },
+      rbac: null,
+      scope: "enroll",
+    }),
+  );
+  await act(async () => {
+    await fetchCurrentUser();
+  });
+  expect(sessionIsEnrollOnly()).toBe(true);
+
+  stubFetch(() => failure(500, "down"));
+  await act(async () => {
+    await fetchCurrentUser();
+  });
+  expect(sessionIsEnrollOnly()).toBe(false);
 });

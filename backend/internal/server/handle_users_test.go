@@ -3,12 +3,15 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 	"github.com/kubecenter/kubecenter/internal/config"
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
@@ -194,6 +197,91 @@ func TestHandleDeleteUser_LastAdmin(t *testing.T) {
 	srv.Router.ServeHTTP(w, req)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for last admin self-delete, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// oidcAdminToken signs in an admin from an identity provider, with an open
+// step-up window. It is not a local account, so the last-admin guard never
+// counts it: deleting local admins as it is the case the guard exists for.
+func oidcAdminToken(t *testing.T, srv *Server) string {
+	t.Helper()
+	sid, err := auth.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := srv.TokenManager.IssueAccessToken(&auth.User{
+		ID: "oidc:idp:olga", Username: "olga", Provider: "oidc", Roles: []string{"admin"}, SessionID: sid,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantStepUp(t, srv, token)
+	return token
+}
+
+func deleteUser(srv *Server, token, id string) *httptest.ResponseRecorder {
+	return serve(srv, authedRequest(http.MethodDelete, "/api/v1/users/"+id, token, ""))
+}
+
+// The last local admin able to sign in stays: one with a password is kept
+// while the only other admin is awaiting enrollment, and the last admin by
+// role is kept whatever it holds.
+func TestHandleDeleteUser_KeepsAnAdminAbleToSignIn(t *testing.T) {
+	srv := testServer(t)
+	ctx := context.Background()
+	loginAdmin(t, srv)
+	olga := oidcAdminToken(t, srv)
+	admin, err := srv.LocalAuth.Store().GetByUsername(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.LocalAuth.Store().Create(ctx, auth.UserRecord{ID: "pending", Username: "pending", Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if w := deleteUser(srv, olga, admin.ID); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), auth.ErrLastAdmin.Error()) {
+		t.Errorf("deleting the last admin with a password = %d %s; want 409", w.Code, w.Body.String())
+	}
+	if w := deleteUser(srv, olga, "pending"); w.Code != http.StatusNoContent {
+		t.Errorf("deleting the admin awaiting enrollment = %d %s; want 204", w.Code, w.Body.String())
+	}
+	if w := deleteUser(srv, olga, admin.ID); w.Code != http.StatusConflict {
+		t.Errorf("deleting the only admin = %d %s; want 409", w.Code, w.Body.String())
+	}
+	if w := deleteUser(srv, olga, "missing"); w.Code != http.StatusNotFound {
+		t.Errorf("deleting a missing user = %d; want 404", w.Code)
+	}
+}
+
+// A passkey counts as a way in: an admin who signs in only with a passkey is
+// the last one able to sign in while the other admin awaits enrollment, and
+// a deleted account's passkeys go with it.
+func TestHandleDeleteUser_PasskeyAdminCounts(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	ctx := context.Background()
+	admin := signInAs(t, e.srv, "admin", "password1234")
+	grantStepUp(t, e.srv, admin)
+	decodeAdded(t, e.add(t, admin, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Laptop"))
+	if err := e.store.Users().Create(ctx, auth.UserRecord{ID: "pending", Username: "pending", Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	olga := oidcAdminToken(t, e.srv)
+
+	if w := deleteUser(e.srv, olga, e.adminID); w.Code != http.StatusConflict {
+		t.Errorf("deleting the only admin able to sign in, with a passkey = %d %s; want 409", w.Code, w.Body.String())
+	}
+	if w := deleteUser(e.srv, olga, "pending"); w.Code != http.StatusNoContent {
+		t.Errorf("deleting the admin awaiting enrollment = %d %s; want 204", w.Code, w.Body.String())
+	}
+
+	bob := signInAs(t, e.srv, "bob", "password5678")
+	grantStepUp(t, e.srv, bob)
+	decodeAdded(t, e.add(t, bob, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone"))
+	if w := deleteUser(e.srv, olga, e.bobID); w.Code != http.StatusNoContent {
+		t.Fatalf("deleting a viewer = %d %s; want 204", w.Code, w.Body.String())
+	}
+	if list, _ := e.store.ListPasskeys(ctx, e.bobID); len(list) != 0 {
+		t.Errorf("the deleted viewer's passkeys = %d; want gone", len(list))
 	}
 }
 
@@ -538,5 +626,214 @@ func TestHandleUpdateUserPassword_AccountWithPasskeys(t *testing.T) {
 	}
 	if !strings.Contains(detail, "removed 1 passkey(s)") {
 		t.Errorf("audit detail = %q; want it to count the removed passkey", detail)
+	}
+}
+
+// fakePasskeyAccounts is a PasskeyAccountSource with fixed answers.
+type fakePasskeyAccounts struct {
+	usage    map[string]auth.PasskeyUsage
+	usageErr error
+	inv      auth.PasskeyInventory
+	invErr   error
+}
+
+func (f *fakePasskeyAccounts) PasskeyUsage(context.Context) (map[string]auth.PasskeyUsage, error) {
+	return f.usage, f.usageErr
+}
+
+func (f *fakePasskeyAccounts) PasskeyInventory(context.Context) (auth.PasskeyInventory, error) {
+	return f.inv, f.invErr
+}
+
+// listedUserFields is the part of a user-list row that U16 adds.
+type listedUserFields struct {
+	Username          string     `json:"username"`
+	SignInMethod      string     `json:"signInMethod"`
+	PasskeyCount      *int       `json:"passkeyCount"`
+	PasskeyLastUsedAt *time.Time `json:"passkeyLastUsedAt"`
+}
+
+// listUsers lists users as an admin and returns the rows by username, and
+// the raw body.
+func listUsers(t *testing.T, srv *Server, token string) (map[string]listedUserFields, string) {
+	t.Helper()
+	w := serve(srv, authedRequest(http.MethodGet, "/api/v1/users", token, ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /users = %d %s; want 200", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data []listedUserFields `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	rows := map[string]listedUserFields{}
+	for _, u := range resp.Data {
+		rows[u.Username] = u
+	}
+	return rows, w.Body.String()
+}
+
+// Covers U16's user list: each account's sign-in method is derived (KTD4:
+// any passkey wins, no password and no passkey is awaiting enrollment),
+// with its passkey count and latest use.
+func TestHandleListUsers_SignInMethod(t *testing.T) {
+	srv := testServer(t)
+	token, _ := loginAdmin(t, srv)
+	ctx := context.Background()
+	both, err := srv.LocalAuth.CreateUser(ctx, "both", "password1234", []string{"viewer"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.LocalAuth.CreateUserWithoutPassword(ctx, "awaiting", []string{"viewer"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	passkeyOnly, err := srv.LocalAuth.CreateUserWithoutPassword(ctx, "passkeyonly", []string{"viewer"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastUsed := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	srv.PasskeyAccounts = &fakePasskeyAccounts{usage: map[string]auth.PasskeyUsage{
+		both.ID:        {Count: 1},
+		passkeyOnly.ID: {Count: 2, LastUsedAt: &lastUsed},
+	}}
+
+	rows, body := listUsers(t, srv, token)
+	for _, tc := range []struct {
+		user     string
+		method   string
+		count    int
+		lastUsed *time.Time
+	}{
+		{"admin", "password", 0, nil},
+		{"both", "passkey", 1, nil},
+		{"awaiting", "awaiting_enrollment", 0, nil},
+		{"passkeyonly", "passkey", 2, &lastUsed},
+	} {
+		got, ok := rows[tc.user]
+		switch {
+		case !ok:
+			t.Errorf("%s is not listed", tc.user)
+		case got.SignInMethod != tc.method:
+			t.Errorf("%s signInMethod = %q; want %q", tc.user, got.SignInMethod, tc.method)
+		case got.PasskeyCount == nil || *got.PasskeyCount != tc.count:
+			t.Errorf("%s passkeyCount = %v; want %d", tc.user, got.PasskeyCount, tc.count)
+		case (got.PasskeyLastUsedAt == nil) != (tc.lastUsed == nil),
+			tc.lastUsed != nil && !got.PasskeyLastUsedAt.Equal(*tc.lastUsed):
+			t.Errorf("%s passkeyLastUsedAt = %v; want %v", tc.user, got.PasskeyLastUsedAt, tc.lastUsed)
+		}
+	}
+	for _, leak := range []string{"argon2id", "passwordPHC", "password_phc"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("user list response contains %q: %s", leak, body)
+		}
+	}
+}
+
+// Covers U16's fallback: without passkey usage the list still answers,
+// with no sign-in method rather than a wrong one.
+func TestHandleListUsers_WithoutPasskeyUsage(t *testing.T) {
+	for name, source := range map[string]PasskeyAccountSource{
+		"no source":   nil,
+		"read failed": &fakePasskeyAccounts{usageErr: errors.New("database down")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := testServer(t)
+			token, _ := loginAdmin(t, srv)
+			srv.PasskeyAccounts = source
+			rows, body := listUsers(t, srv, token)
+			if _, ok := rows["admin"]; !ok {
+				t.Fatalf("admin is not listed: %s", body)
+			}
+			for _, field := range []string{"signInMethod", "passkeyCount", "passkeyLastUsedAt"} {
+				if strings.Contains(body, field) {
+					t.Errorf("user list carries %s without passkey usage: %s", field, body)
+				}
+			}
+		})
+	}
+}
+
+// Covers R3 for the user list's banner: the same check as startup, against
+// the current configuration, admin only.
+func TestHandlePasskeyHealth(t *testing.T) {
+	srv := testServer(t)
+	token, _ := loginAdmin(t, srv)
+	health := func() (int, map[string]json.RawMessage, string) {
+		t.Helper()
+		w := serve(srv, authedRequest(http.MethodGet, "/api/v1/users/passkey-health", token, ""))
+		var resp struct {
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return w.Code, resp.Data, w.Body.String()
+	}
+	field := func(data map[string]json.RawMessage, key string) string { return string(data[key]) }
+	warnings := func(data map[string]json.RawMessage) []string {
+		var out []string
+		_ = json.Unmarshal(data["warnings"], &out)
+		return out
+	}
+	configured := config.PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com"}}
+
+	if code, _, body := health(); code != http.StatusServiceUnavailable {
+		t.Errorf("without a source = %d %s; want 503", code, body)
+	}
+
+	source := &fakePasskeyAccounts{inv: auth.PasskeyInventory{
+		CredentialsByRPID:   map[string]int{"k8s.example.com": 1, "old.example.com": 2},
+		PasskeyOnlyAccounts: 3,
+	}}
+	srv.PasskeyAccounts = source
+
+	srv.Config.Auth.Passkeys = configured
+	code, data, body := health()
+	if code != http.StatusOK {
+		t.Fatalf("foreign RP ID = %d %s; want 200", code, body)
+	}
+	for key, want := range map[string]string{
+		"ok": "false", "foreignRpIds": `["old.example.com"]`, "foreignCredentials": "2", "strandedAccounts": "0",
+	} {
+		if got := field(data, key); got != want {
+			t.Errorf("foreign RP ID: %s = %s; want %s", key, got, want)
+		}
+	}
+	if w := warnings(data); len(w) != 1 || !strings.Contains(w[0], "old.example.com") {
+		t.Errorf("foreign RP ID warnings = %q; want one naming old.example.com", w)
+	}
+
+	srv.Config.Auth.Passkeys = config.PasskeysConfig{}
+	_, data, _ = health()
+	for key, want := range map[string]string{
+		"ok": "false", "foreignRpIds": "[]", "foreignCredentials": "0", "strandedAccounts": "3",
+	} {
+		if got := field(data, key); got != want {
+			t.Errorf("passkeys unavailable: %s = %s; want %s", key, got, want)
+		}
+	}
+	if w := warnings(data); len(w) != 1 || !strings.Contains(w[0], "3 local account(s)") {
+		t.Errorf("passkeys unavailable warnings = %q; want one naming the stranded accounts", w)
+	}
+
+	srv.Config.Auth.Passkeys = configured
+	source.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"k8s.example.com": 4}, PasskeyOnlyAccounts: 3}
+	_, data, _ = health()
+	for key, want := range map[string]string{"ok": "true", "warnings": "[]", "foreignRpIds": "[]"} {
+		if got := field(data, key); got != want {
+			t.Errorf("healthy: %s = %s; want %s", key, got, want)
+		}
+	}
+
+	source.invErr = errors.New("database down")
+	if code, _, body := health(); code != http.StatusServiceUnavailable {
+		t.Errorf("failed inventory read = %d %s; want 503", code, body)
+	}
+
+	if _, err := srv.LocalAuth.CreateUser(context.Background(), "viewer", "password1234", []string{"viewer"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	viewer := signInAs(t, srv, "viewer", "password1234")
+	if w := serve(srv, authedRequest(http.MethodGet, "/api/v1/users/passkey-health", viewer, "")); w.Code != http.StatusForbidden {
+		t.Errorf("viewer = %d; want 403", w.Code)
 	}
 }

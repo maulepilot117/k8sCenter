@@ -9,10 +9,16 @@ package server
 // sign-in behind its limiter and header checks, and is signed in. The token
 // travels in request bodies only, never in a URL path or query, so request
 // logs never hold it, and it never enters the audit log.
+//
+// An admin also sees a user's passkeys with GET /users/{id}/passkeys and
+// revokes them with DELETE /users/{id}/passkeys[/{passkeyID}] (R19, KTD17),
+// optionally issuing a link in the same request (?enrollmentLink=1): the way
+// back in for a user who lost every passkey (F5).
 
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -58,15 +64,21 @@ func (s *Server) issueEnrollmentLink(r *http.Request, caller *auth.User, id stri
 	if err != nil {
 		return enrollmentLinkIssued{}, err
 	}
+	return s.linkIssued(r, caller, token, link), nil
+}
+
+// linkIssued audits an issued link (never its token) and builds the URL
+// the admin hands over. The caller checked an origin is configured.
+func (s *Server) linkIssued(r *http.Request, caller *auth.User, token string, link auth.EnrollmentLink) enrollmentLinkIssued {
 	entry := s.newAuditEntry(r, caller.Username, audit.ActionEnrollmentLinkIssue, audit.ResultSuccess)
 	entry.ResourceKind = "User"
-	entry.ResourceName = id
+	entry.ResourceName = link.UserID
 	entry.Detail = "expires " + link.ExpiresAt.UTC().Format(time.RFC3339)
 	s.AuditLogger.Log(r.Context(), entry)
 	return enrollmentLinkIssued{
-		URL:       strings.TrimRight(origins[0], "/") + "/enroll#" + token,
+		URL:       strings.TrimRight(s.Config.Auth.Passkeys.Origins[0], "/") + "/enroll#" + token,
 		ExpiresAt: link.ExpiresAt,
-	}, nil
+	}
 }
 
 // handleIssueEnrollmentLink issues an enrollment link for a local account,
@@ -242,4 +254,131 @@ func (s *Server) refuseEnrollment(w http.ResponseWriter, r *http.Request, userna
 		s.AuditLogger.Log(r.Context(), entry)
 	}
 	writeJSON(w, status, api.Response{Error: &api.APIError{Code: status, Message: message}})
+}
+
+// handleListUserPasskeys lists a local account's passkeys for an admin, to
+// revoke one (R18, R19).
+func (s *Server) handleListUserPasskeys(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if _, err := s.LocalAuth.Store().GetByID(r.Context(), id); errors.Is(err, auth.ErrUserNotFound) {
+		writeJSON(w, http.StatusNotFound, api.Response{
+			Error: &api.APIError{Code: http.StatusNotFound, Message: "user not found"},
+		})
+		return
+	} else if err != nil {
+		s.Logger.Error("looking up a user for their passkeys", "error", err)
+		writeJSON(w, http.StatusInternalServerError, api.Response{
+			Error: &api.APIError{Code: http.StatusInternalServerError, Message: "failed to read the user"},
+		})
+		return
+	}
+	creds, err := s.Passkeys.Passkeys(r.Context(), id)
+	if err != nil {
+		s.Logger.Error("listing a user's passkeys", "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, api.Response{
+			Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: "could not read the user's passkeys; try again"},
+		})
+		return
+	}
+	out := make([]passkeySummary, 0, len(creds))
+	for _, c := range creds {
+		out = append(out, s.summarizePasskey(c))
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, api.Response{Data: out, Metadata: &api.Metadata{Total: len(out)}})
+}
+
+// passkeysRevoked answers a revocation.
+type passkeysRevoked struct {
+	Revoked        int                   `json:"revoked"`
+	EnrollmentLink *enrollmentLinkIssued `json:"enrollmentLink,omitempty"`
+}
+
+// reasonLastAdminPasskeys is the 409 reason for a revocation that would
+// leave no admin able to sign in; the client offers to issue a link with it.
+const reasonLastAdminPasskeys = "last_admin_passkeys"
+
+// handleRevokeUserPasskeys revokes one of a local account's passkeys, or all
+// of them on the route without a passkey id (R19, KTD17). The account's
+// sessions end and its owner is alerted about each passkey (R20, R21).
+// ?enrollmentLink=1 also issues a link in the same transaction, which is
+// what lets the last admin able to sign in be revoked. Admins revoke their
+// own passkeys from their account page, where the last one is kept (R8).
+func (s *Server) handleRevokeUserPasskeys(w http.ResponseWriter, r *http.Request) {
+	caller, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, api.Response{
+			Error: &api.APIError{Code: http.StatusUnauthorized, Message: "not authenticated"},
+		})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if caller.ID == id {
+		writeJSON(w, http.StatusConflict, api.Response{
+			Error: &api.APIError{Code: http.StatusConflict, Message: "manage your own passkeys from your account page"},
+		})
+		return
+	}
+	issuer := ""
+	if r.URL.Query().Get("enrollmentLink") == "1" {
+		if len(s.Config.Auth.Passkeys.Origins) == 0 {
+			writeJSON(w, http.StatusServiceUnavailable, api.Response{
+				Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: errNoEnrollOrigin.Error()},
+			})
+			return
+		}
+		issuer = caller.Username
+	}
+
+	rev, err := s.Passkeys.RevokePasskeys(r.Context(), id, chi.URLParam(r, "passkeyID"), issuer)
+	switch {
+	case errors.Is(err, auth.ErrUserNotFound):
+		writeJSON(w, http.StatusNotFound, api.Response{
+			Error: &api.APIError{Code: http.StatusNotFound, Message: "user not found"},
+		})
+		return
+	case errors.Is(err, auth.ErrPasskeyNotFound):
+		writeJSON(w, http.StatusNotFound, api.Response{
+			Error: &api.APIError{Code: http.StatusNotFound, Message: "passkey not found"},
+		})
+		return
+	case errors.Is(err, auth.ErrLastAdminPasskeys):
+		writeJSON(w, http.StatusConflict, api.Response{
+			Error: &api.APIError{Code: http.StatusConflict, Message: err.Error(), Reason: reasonLastAdminPasskeys},
+		})
+		return
+	case err != nil:
+		s.Logger.Error("revoking passkeys", "error", err)
+		writeJSON(w, http.StatusInternalServerError, api.Response{
+			Error: &api.APIError{Code: http.StatusInternalServerError, Message: "failed to revoke passkeys"},
+		})
+		return
+	}
+	// The account's tokens stop on their next request.
+	s.TokenValidator.InvalidateEpoch(id)
+
+	for _, c := range rev.Revoked {
+		entry := s.newAuditEntry(r, caller.Username, audit.ActionPasskeyRevoke, audit.ResultSuccess)
+		entry.ResourceKind = "Passkey"
+		entry.ResourceName = c.ID
+		entry.Detail = fmt.Sprintf("%q revoked from user %s", c.Name, id)
+		s.AuditLogger.Log(r.Context(), entry)
+		s.alertSecurity(r.Context(), id, notifications.SecurityPasskeyRemovedByAdmin, c.Name)
+	}
+	if len(rev.Revoked) == 0 {
+		// Nothing to revoke, but the account's sessions still ended.
+		entry := s.newAuditEntry(r, caller.Username, audit.ActionPasskeyRevoke, audit.ResultSuccess)
+		entry.ResourceKind = "User"
+		entry.ResourceName = id
+		entry.Detail = "no passkeys to revoke; the account's sessions ended"
+		s.AuditLogger.Log(r.Context(), entry)
+	}
+
+	out := passkeysRevoked{Revoked: len(rev.Revoked)}
+	if rev.Link != nil {
+		issued := s.linkIssued(r, caller, rev.LinkToken, *rev.Link)
+		out.EnrollmentLink = &issued
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusOK, api.Response{Data: out})
 }

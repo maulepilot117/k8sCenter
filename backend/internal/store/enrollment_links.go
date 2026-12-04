@@ -36,15 +36,8 @@ func scanEnrollmentLink(row pgx.Row) (auth.EnrollmentLink, error) {
 // stores the new one. The owner row is locked first (KTD20), so concurrent
 // issues for one account serialize and leave exactly one active link.
 func (s *PasskeyStore) IssueEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) (auth.EnrollmentLink, error) {
-	if err := auth.ValidateEnrollmentLinkHash(tokenHash); err != nil {
+	if err := validateEnrollmentLinkRequest(tokenHash, purpose, issuedBy); err != nil {
 		return auth.EnrollmentLink{}, err
-	}
-	ttl := purpose.TTL()
-	if ttl == 0 {
-		return auth.EnrollmentLink{}, fmt.Errorf("unknown enrollment link purpose %q", purpose)
-	}
-	if issuedBy == "" {
-		return auth.EnrollmentLink{}, errors.New("enrollment link has no issuer")
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -61,6 +54,35 @@ func (s *PasskeyStore) IssueEnrollmentLink(ctx context.Context, userID string, t
 	if err != nil {
 		return auth.EnrollmentLink{}, fmt.Errorf("locking user: %w", err)
 	}
+	link, err := insertEnrollmentLinkTx(ctx, tx, userID, tokenHash, purpose, issuedBy)
+	if err != nil {
+		return auth.EnrollmentLink{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return auth.EnrollmentLink{}, fmt.Errorf("committing link issue: %w", err)
+	}
+	return link, nil
+}
+
+// validateEnrollmentLinkRequest checks a link before any transaction opens.
+func validateEnrollmentLinkRequest(tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) error {
+	if err := auth.ValidateEnrollmentLinkHash(tokenHash); err != nil {
+		return err
+	}
+	if purpose.TTL() == 0 {
+		return fmt.Errorf("unknown enrollment link purpose %q", purpose)
+	}
+	if issuedBy == "" {
+		return errors.New("enrollment link has no issuer")
+	}
+	return nil
+}
+
+// insertEnrollmentLinkTx supersedes the account's unused links and stores a
+// new one with the purpose's TTL, in tx, which already holds the account's
+// row lock (KTD20). The request was validated by
+// validateEnrollmentLinkRequest.
+func insertEnrollmentLinkTx(ctx context.Context, tx pgx.Tx, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) (auth.EnrollmentLink, error) {
 	if _, err := tx.Exec(ctx, `
 UPDATE enrollment_links SET superseded_at = now()
  WHERE user_id = $1 AND used_at IS NULL AND superseded_at IS NULL`, userID); err != nil {
@@ -69,12 +91,9 @@ UPDATE enrollment_links SET superseded_at = now()
 	link, err := scanEnrollmentLink(tx.QueryRow(ctx, `
 INSERT INTO enrollment_links (token_hash, user_id, purpose, issued_by, expires_at)
 VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))
-RETURNING `+enrollmentLinkColumns, tokenHash, userID, string(purpose), issuedBy, ttl.Seconds()))
+RETURNING `+enrollmentLinkColumns, tokenHash, userID, string(purpose), issuedBy, purpose.TTL().Seconds()))
 	if err != nil {
 		return auth.EnrollmentLink{}, fmt.Errorf("inserting link: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return auth.EnrollmentLink{}, fmt.Errorf("committing link issue: %w", err)
 	}
 	return link, nil
 }

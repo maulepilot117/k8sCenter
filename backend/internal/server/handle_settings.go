@@ -206,6 +206,13 @@ func (s *Server) handleUpdateAppSettings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	if msg := passkeyPolicyRefusal(patch, s.passkeysOn()); msg != "" {
+		writeJSON(w, http.StatusBadRequest, api.Response{
+			Error: &api.APIError{Code: 400, Message: msg},
+		})
+		return
+	}
+
 	if err := s.SettingsService.Update(r.Context(), patch); err != nil {
 		s.Logger.Error("failed to update settings", "error", err)
 		writeJSON(w, http.StatusInternalServerError, api.Response{
@@ -216,7 +223,7 @@ func (s *Server) handleUpdateAppSettings(w http.ResponseWriter, r *http.Request)
 
 	entry := s.newAuditEntry(r, user.Username, audit.ActionUpdate, audit.ResultSuccess)
 	entry.ResourceKind = "Settings"
-	entry.Detail = "application settings updated"
+	entry.Detail = settingsAuditDetail(patch)
 	s.AuditLogger.Log(r.Context(), entry)
 
 	// If GitHub token was updated, reconfigure the commit enrichment client
@@ -244,4 +251,31 @@ func (s *Server) handleUpdateAppSettings(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, api.Response{
 		Data: store.MaskedSettings(settings),
 	})
+}
+
+// passkeyPolicyRefusal refuses a settings patch that turns the
+// require-passkeys policy on while passkeys are unavailable (R2, KTD14):
+// no one could enroll, so every password user would be stuck. Turning it
+// off is always allowed. A policy left on after passkeys are unconfigured
+// has no effect (sessionScope checks availability).
+func passkeyPolicyRefusal(patch store.AppSettings, passkeysAvailable bool) string {
+	if patch.RequirePasskeys != nil && *patch.RequirePasskeys && !passkeysAvailable {
+		return "passkeys are not configured on this installation, so they cannot be required"
+	}
+	return ""
+}
+
+// settingsAuditDetail is the audit detail of a settings update; a change
+// to the require-passkeys policy is named, since it decides how every
+// password user signs in.
+func settingsAuditDetail(patch store.AppSettings) string {
+	detail := "application settings updated"
+	if patch.RequirePasskeys != nil {
+		if *patch.RequirePasskeys {
+			detail += "; require-passkeys policy turned on"
+		} else {
+			detail += "; require-passkeys policy turned off"
+		}
+	}
+	return detail
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/server/middleware"
 	"github.com/kubecenter/kubecenter/pkg/api"
 	"k8s.io/apimachinery/pkg/labels"
 )
@@ -267,6 +268,31 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		user = &refreshed
 	}
 
+	// The mobile app cannot register a passkey, so under the
+	// require-passkeys policy its password session ends here with a reason
+	// it shows as "enroll on the web" (passkey plan KTD14). The web gets an
+	// enroll-only session instead (issueTokenPairAt).
+	if bodyMode {
+		switch scope, err := s.sessionScope(r.Context(), user); {
+		case err != nil:
+			s.Sessions.Restore(session)
+			s.Logger.Error("checking the require-passkeys policy on refresh", "error", err)
+			writeJSON(w, http.StatusServiceUnavailable, api.Response{
+				Error: &api.APIError{Code: 503, Message: "session check unavailable, try again"},
+			})
+			return
+		case scope == auth.ScopeEnroll:
+			entry := s.newAuditEntry(r, user.Username, audit.ActionRefresh, audit.ResultFailure)
+			entry.Detail = "mobile session ended: the account must register a passkey on the web"
+			s.AuditLogger.Log(r.Context(), entry)
+			writeJSON(w, http.StatusForbidden, api.Response{
+				Error: &api.APIError{Code: 403, Message: "register a passkey on the web to continue",
+					Reason: middleware.ReasonPasskeyEnrollmentRequired},
+			})
+			return
+		}
+	}
+
 	// In body-mode (mobile) we skip setting the cookie — the new refresh
 	// token is echoed in the JSON response. In cookie-mode (web) we keep
 	// the existing httpOnly cookie behaviour. The LDAP grace fallback
@@ -494,7 +520,7 @@ func (s *Server) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
 		Data: providers,
 		Metadata: authProvidersMetadata{
 			Total:             len(providers),
-			PasskeysAvailable: s.Config.Auth.Passkeys.Available(),
+			PasskeysAvailable: s.passkeysOn(),
 		},
 	})
 }
@@ -617,6 +643,15 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeJSON(w, http.StatusUnauthorized, api.Response{
 			Error: &api.APIError{Code: 401, Message: "not authenticated"},
+		})
+		return
+	}
+
+	// An enroll-only session (passkey plan KTD14) learns who it is and that
+	// it must register a passkey, and nothing about the cluster.
+	if user.Scope == auth.ScopeEnroll {
+		writeJSON(w, http.StatusOK, api.Response{
+			Data: map[string]any{"user": user, "rbac": nil, "scope": user.Scope},
 		})
 		return
 	}

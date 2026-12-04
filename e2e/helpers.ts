@@ -413,7 +413,7 @@ export async function postWithBackoff(
  * default 30s budget is not killed while it is waiting the window out. A test
  * that is never throttled keeps its normal timeout.
  */
-async function waitOutRateLimit(
+export async function waitOutRateLimit(
   page: Page,
   headers: Record<string, string>,
   attempt: number,

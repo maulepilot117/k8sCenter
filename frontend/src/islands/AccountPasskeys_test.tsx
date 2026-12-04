@@ -246,6 +246,20 @@ test('a failed availability check is an error, not "not set up"', async () => {
   expect(body().queryByRole("button", { name: "Add passkey" })).toBeNull();
 });
 
+test("nothing is offered until the install says it has passkeys", async () => {
+  installWebAuthn();
+  stubServer({
+    routes: {
+      "GET /api/v1/auth/providers": () =>
+        new Promise<Response>(() => {}) as unknown as Response,
+    },
+  });
+  await show();
+  body().getByText(/Loading passkeys/);
+  expect(body().queryByRole("button", { name: "Add passkey" })).toBeNull();
+  expect(body().queryByText("Phone")).toBeNull();
+});
+
 test("a list that cannot be loaded is an error", async () => {
   installWebAuthn();
   stubServer({
@@ -457,4 +471,113 @@ test("a removal the server refuses shows its message", async () => {
   await click("Remove");
   body().getByText(/this is your last passkey/);
   expect(signals.unknown).toEqual([]);
+});
+
+// The require-passkeys policy's enrollment page (R17, KTD14, AE5): an
+// enroll-only session is told why, can sign out, and goes to the dashboard
+// on the full session the server re-issues once its passkey is registered.
+async function showRequired() {
+  const view = render(<AccountPasskeys required />);
+  await settle();
+  return view;
+}
+
+test("the required page says why and offers sign-out; the account page does neither", async () => {
+  installWebAuthn();
+  stubServer({ list: () => [] });
+  const view = await showRequired();
+  body().getByText(/Your administrator requires a passkey/);
+  button("Sign out");
+  view.unmount();
+
+  stubServer({ list: () => [] });
+  await show();
+  expect(
+    body().queryByText(/Your administrator requires a passkey/),
+  ).toBeNull();
+  expect(body().queryByRole("button", { name: "Sign out" })).toBeNull();
+});
+
+test("registering the required passkey continues to the dashboard on the new session", async () => {
+  installWebAuthn();
+  history.pushState({}, "", "/passkey-required");
+  stubServer({ list: () => [] });
+  await showRequired();
+  await click("Add passkey");
+  // The same warning as the account page: the password stops working.
+  body().getByText(/turns off password sign-in/);
+  await click("Continue");
+  expect(signals.creates).toBe(1);
+  expect(getAccessToken()).toBe("next");
+  expect(location.pathname).toBe("/");
+  // The password manager learns the new passkey; the list is not reloaded.
+  expect(signals.accepted).toHaveLength(2);
+  expect(callsTo("GET", "/api/v1/auth/me/passkeys")).toHaveLength(1);
+});
+
+test("a dismissed prompt on the required page stays there", async () => {
+  installWebAuthn({
+    create: () => Promise.reject(new DOMException("no", "NotAllowedError")),
+  });
+  history.pushState({}, "", "/passkey-required");
+  stubServer({ list: () => [] });
+  await showRequired();
+  await click("Add passkey");
+  await click("Continue");
+  expect(location.pathname).toBe("/passkey-required");
+  expect(callsTo("POST", "/api/v1/auth/me/passkeys/finish")).toHaveLength(0);
+});
+
+test("signing out from the required page ends the session and goes to sign-in", async () => {
+  installWebAuthn();
+  history.pushState({}, "", "/passkey-required");
+  stubServer({ list: () => [] });
+  await showRequired();
+  await click("Sign out");
+  expect(callsTo("POST", "/api/v1/auth/logout")).toHaveLength(1);
+  expect(getAccessToken()).toBeNull();
+  expect(location.pathname).toBe("/login");
+});
+
+// The enrollment page is the only page an enroll-only session can use, so a
+// failed load, an install without passkeys and the wait for the list each
+// keep the way out; the account page shows them without it.
+test("the required page offers sign-out when it cannot show the passkeys", async () => {
+  installWebAuthn();
+  const pending = () => new Promise<Response>(() => {}) as unknown as Response;
+  for (const [what, opts] of [
+    [
+      /Could not load/,
+      {
+        routes: {
+          "GET /api/v1/auth/me/passkeys": () => failure(500, "Could not load"),
+        },
+      },
+    ],
+    [/not set up on this installation/, { available: false }],
+    [
+      /Loading passkeys/,
+      { routes: { "GET /api/v1/auth/me/passkeys": pending } },
+    ],
+  ] as const) {
+    stubServer(opts);
+    const required = await showRequired();
+    body().getByText(what);
+    button("Sign out");
+    required.unmount();
+
+    stubServer(opts);
+    const account = render(<AccountPasskeys />);
+    await settle();
+    body().getByText(what);
+    expect(body().queryByRole("button", { name: "Sign out" })).toBeNull();
+    account.unmount();
+  }
+
+  history.pushState({}, "", "/passkey-required");
+  stubServer({ available: false });
+  await showRequired();
+  await click("Sign out");
+  expect(callsTo("POST", "/api/v1/auth/logout")).toHaveLength(1);
+  expect(location.pathname).toBe("/login");
 });

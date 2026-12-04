@@ -54,12 +54,12 @@ package store
 // key is available. Two suites that write settings collide unconditionally,
 // and residue there is NOT harmless: it is visible to every later test.
 //
-// A suite that touches app_settings therefore MUST serialize against other
-// such suites and restore what it changed. Nothing in this harness enforces
-// that today because no suite writes settings; if one ever does, add a
-// helper that takes a session-scoped advisory lock
-// (SELECT pg_advisory_lock(hashtext('app_settings'))) released via t.Cleanup,
-// rather than widening this comment again.
+// A test that touches app_settings therefore MUST call lockAppSettings
+// first. It serializes the test against every other such test with a
+// session advisory lock (pg_advisory_lock(hashtext('app_settings'))) and
+// restores the row when the test ends, pass or fail. Only this package's
+// settings tests do; server and middleware tests inject a fake settings
+// source instead.
 
 import (
 	"context"
@@ -76,6 +76,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -214,6 +215,58 @@ func testDBWithOptions(t *testing.T, maxConns int32, configure func(*pgxpool.Con
 	t.Cleanup(pool.Close)
 
 	return pool
+}
+
+// lockAppSettings serializes t against every other test that writes the
+// app_settings singleton and restores the row when t ends, pass or fail (see
+// the header). The lock is held by a connection taken out of pool for the
+// whole test and closed at cleanup, so it is released with the session even
+// if the restore fails. The row is snapshotted whole, and the
+// require-passkeys policy is turned off so t starts from the default.
+func lockAppSettings(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	pooled, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquiring the app_settings lock connection: %v", err)
+	}
+	conn := pooled.Hijack()
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext('app_settings'))`); err != nil {
+		t.Fatalf("locking app_settings: %v", err)
+	}
+
+	var snapshot []byte
+	if err := conn.QueryRow(ctx, `SELECT to_jsonb(a) FROM app_settings a WHERE id = 1`).Scan(&snapshot); err != nil {
+		t.Fatalf("snapshotting app_settings: %v", err)
+	}
+	rows, err := conn.Query(ctx, `SELECT column_name FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'app_settings' AND column_name <> 'id'
+		ORDER BY ordinal_position`)
+	if err != nil {
+		t.Fatalf("listing app_settings columns: %v", err)
+	}
+	columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("listing app_settings columns: %v", err)
+	}
+	sets := make([]string, len(columns))
+	for i, c := range columns {
+		quoted := pgx.Identifier{c}.Sanitize()
+		sets[i] = quoted + " = r." + quoted
+	}
+	restore := "UPDATE app_settings SET " + strings.Join(sets, ", ") +
+		" FROM jsonb_populate_record(NULL::app_settings, $1::jsonb) r WHERE app_settings.id = 1"
+	// Registered after the close, so it runs before it.
+	t.Cleanup(func() {
+		if _, err := conn.Exec(context.Background(), restore, snapshot); err != nil {
+			t.Errorf("restoring app_settings: %v", err)
+		}
+	})
+
+	if _, err := conn.Exec(ctx, `UPDATE app_settings SET require_passkeys = false WHERE id = 1`); err != nil {
+		t.Fatalf("resetting the require-passkeys policy: %v", err)
+	}
 }
 
 // testOwnerID returns an identifier unique to the calling test invocation:

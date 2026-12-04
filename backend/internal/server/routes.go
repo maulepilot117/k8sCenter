@@ -314,12 +314,19 @@ func (s *Server) registerRoutes() {
 			ar.Route("/users", func(ur chi.Router) {
 				ur.Use(middleware.RequireAdmin)
 				ur.Get("/", s.handleListUsers)
+				// Passkey health for the user list's banner (R3): passkeys
+				// stranded by the configuration, so registered either way.
+				ur.Get("/passkey-health", s.handlePasskeyHealth)
 				// Account changes need a step-up window (R23).
 				ur.With(s.requireStepUp, middleware.RateLimit(s.RateLimiter)).Post("/", s.handleCreateUser)
 				ur.With(s.requireStepUp).Delete("/{id}", s.handleDeleteUser)
 				ur.With(s.requireStepUp).Put("/{id}/password", s.handleUpdateUserPassword)
 				if s.Passkeys != nil {
 					ur.With(s.requireStepUp).Post("/{id}/enrollment-link", s.handleIssueEnrollmentLink)
+					// Seeing and revoking a user's passkeys (R19, KTD17).
+					ur.Get("/{id}/passkeys", s.handleListUserPasskeys)
+					ur.With(s.requireStepUp).Delete("/{id}/passkeys", s.handleRevokeUserPasskeys)
+					ur.With(s.requireStepUp).Delete("/{id}/passkeys/{passkeyID}", s.handleRevokeUserPasskeys)
 				}
 			})
 

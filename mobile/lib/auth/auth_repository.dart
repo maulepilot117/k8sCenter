@@ -69,10 +69,26 @@ class AuthRepository extends Notifier<AuthState> {
         await store.writeRefreshToken(newRefresh);
       }
       await _hydrateUser();
-    } on DioException {
-      await store.deleteRefreshToken();
+    } on DioException catch (e) {
       ref.read(authTokenHolderProvider).clear();
-      state = const AuthUnauthenticated();
+      final apiError = ApiError.fromDio(e);
+      final status = e.response?.statusCode;
+      if (status != 401 && status != 403) {
+        // Transient: no response, or a 5xx such as the server's 503 when it
+        // cannot check the session (it keeps the session then). Keep the
+        // refresh token, as AuthInterceptor does, so the next start can
+        // retry rather than signing the user out over a momentary outage.
+        state = AuthUnauthenticated(errorMessage: apiError.message);
+        return;
+      }
+      await store.deleteRefreshToken();
+      // An expired session signs out quietly; one the require-passkeys
+      // policy ended says why (R17).
+      state = AuthUnauthenticated(
+        errorMessage: apiError.reason == passkeyEnrollmentRequiredReason
+            ? apiError.message
+            : null,
+      );
     }
   }
 
@@ -223,6 +239,17 @@ class AuthRepository extends Notifier<AuthState> {
     );
   }
 
+  /// Ends a signed-in session the server refused to refresh mid-use. The
+  /// [AuthInterceptor] has already cleared the tokens; this moves the app
+  /// to sign-in, showing [message] when the refusal carried one (an
+  /// enroll-only session under the require-passkeys policy, R17). Only an
+  /// [AuthAuthenticated] session is ended: a login, bootstrap or OIDC
+  /// exchange in flight settles its own state.
+  void sessionEnded({String? message}) {
+    if (state is! AuthAuthenticated) return;
+    state = AuthUnauthenticated(errorMessage: message);
+  }
+
   Future<void> _hydrateUser() async {
     final dio = ref.read(dioProvider);
     try {
@@ -230,6 +257,16 @@ class AuthRepository extends Notifier<AuthState> {
       final data = res.data?['data'] as Map<String, dynamic>?;
       final userJson = data?['user'] as Map<String, dynamic>?;
       final rbacJson = data?['rbac'] as Map<String, dynamic>?;
+      // A password sign-in under the require-passkeys policy gives an
+      // enroll-only session, which can only register a passkey. Mobile
+      // cannot (KTD18), so it is no session here; callers roll the tokens
+      // back on AuthUnauthenticated.
+      if (data?['scope'] == 'enroll') {
+        state = const AuthUnauthenticated(
+          errorMessage: passkeyEnrollmentRequiredMessage,
+        );
+        return;
+      }
       if (userJson == null) {
         state = const AuthUnauthenticated(
           errorMessage: '/auth/me missing user payload.',

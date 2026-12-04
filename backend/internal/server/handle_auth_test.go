@@ -724,22 +724,32 @@ func TestHandleAuthProviders_PasskeysAvailable(t *testing.T) {
 	srv := testServer(t)
 	srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: "localhost", Origins: []string{"http://localhost:5173"}}
 
-	w := httptest.NewRecorder()
-	srv.Router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
+	available := func() bool {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.Router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		var resp struct {
+			Metadata struct {
+				PasskeysAvailable bool `json:"passkeysAvailable"`
+			} `json:"metadata"`
+		}
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return resp.Metadata.PasskeysAvailable
 	}
 
-	var resp struct {
-		Metadata struct {
-			PasskeysAvailable bool `json:"passkeysAvailable"`
-		} `json:"metadata"`
+	// Configured but without a passkey service, the server has no passkey
+	// routes: the metadata must not tell clients to show passkey controls.
+	if available() {
+		t.Error("metadata.passkeysAvailable = true with no passkey service")
 	}
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if !resp.Metadata.PasskeysAvailable {
-		t.Error("metadata.passkeysAvailable = false with rpid configured")
+	srv.Passkeys = passkeyServiceOver(t, emptyStore())
+	if !available() {
+		t.Error("metadata.passkeysAvailable = false with rpid configured and the service running")
 	}
 }
 

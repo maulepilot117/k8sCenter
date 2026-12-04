@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/kubecenter/kubecenter/internal/store"
 )
 
 // TestHandleTestLDAPPlaintextGate exercises the P3-1 mirror gate on
@@ -112,5 +114,59 @@ func TestHandleTestLDAPPlaintextGate(t *testing.T) {
 				t.Fatalf("response leaked bindPassword: %s", body)
 			}
 		})
+	}
+}
+
+// Covers R2 and KTD14's guard: the require-passkeys policy cannot be turned
+// on while passkeys are unavailable; turning it off, or a patch that leaves
+// it out, is always allowed.
+func TestPasskeyPolicyRefusal(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name      string
+		patch     *bool
+		available bool
+		refused   bool
+	}{
+		{"turn on, passkeys unavailable", &on, false, true},
+		{"turn on, passkeys available", &on, true, false},
+		{"turn off, passkeys unavailable", &off, false, false},
+		{"turn off, passkeys available", &off, true, false},
+		{"left out, passkeys unavailable", nil, false, false},
+	} {
+		msg := passkeyPolicyRefusal(store.AppSettings{RequirePasskeys: tc.patch}, tc.available)
+		if (msg != "") != tc.refused {
+			t.Errorf("%s: refusal %q; want refused=%v", tc.name, msg, tc.refused)
+		}
+	}
+}
+
+// A change to the policy is named in the audit row.
+func TestSettingsAuditDetail(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		patch *bool
+		want  string
+	}{
+		{nil, "application settings updated"},
+		{&on, "application settings updated; require-passkeys policy turned on"},
+		{&off, "application settings updated; require-passkeys policy turned off"},
+	} {
+		if got := settingsAuditDetail(store.AppSettings{RequirePasskeys: tc.patch}); got != tc.want {
+			t.Errorf("settingsAuditDetail(%v) = %q; want %q", tc.patch, got, tc.want)
+		}
+	}
+}
+
+// Through the router: with passkeys unavailable, PUT /settings turning the
+// policy on is refused with 400 before the settings store is touched (this
+// server has none, so reaching it would fail with 500).
+func TestUpdateAppSettings_RefusesPolicyWithoutPasskeys(t *testing.T) {
+	srv := testServer(t)
+	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
+	w := serve(srv, authedRequest(http.MethodPut, "/api/v1/settings", token, `{"requirePasskeys":true}`))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "cannot be required") {
+		t.Errorf("PUT /settings turning the policy on without passkeys: %d %s; want 400", w.Code, w.Body.String())
 	}
 }

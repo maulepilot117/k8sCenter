@@ -54,6 +54,17 @@ imagePullSecrets: []
 auth:
   jwtSecret: "REPLACE_ME_JWT_SECRET_MIN_32_BYTES"
   setupToken: "REPLACE_ME_SETUP_TOKEN"
+  # Passkey sign-in stays off here: browsers allow passkeys only on a DNS
+  # name served over HTTPS, and this homelab is reached over plain HTTP on a
+  # LoadBalancer IP. To turn passkeys on, serve k8sCenter on a hostname with
+  # TLS (an HTTPS ingress), then set rpID to that hostname. Every passkey is
+  # bound to rpID: changing it later stops them all working (recover a
+  # locked-out admin with `kubectl exec deploy/<release>-backend --
+  # /kubecenter recover-admin --username <name>`). See
+  # docs/solutions/passkeys-and-step-up.md.
+  # passkeys:
+  #   rpID: "REPLACE_ME_HOSTNAME"            # e.g. k8scenter.home.example.com
+  #   origins: []                            # empty → https://<rpID>
 
 # Homelab consciously accepts the plaintext-exposure risk: service.type
 # below is LoadBalancer (no upstream TLS termination), backend.config.dev

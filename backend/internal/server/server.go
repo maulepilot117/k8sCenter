@@ -68,6 +68,15 @@ type Server struct {
 	// Passkeys verifies WebAuthn ceremonies. Nil while auth.passkeys is not
 	// configured, and then no passkey route is registered.
 	Passkeys *passkey.Service
+	// PasskeyPolicy reads the require-passkeys policy (passkey plan KTD14)
+	// for every token minted. Nil when there is no database, and then the
+	// policy is off.
+	PasskeyPolicy PasskeyPolicySource
+	// PasskeyAccounts reads every account's passkeys for the user list's
+	// sign-in method and the passkey health banner (passkey plan U16, R3).
+	// Set even while passkeys are unavailable, so passwordless accounts
+	// they strand still show. Nil when there is no database.
+	PasskeyAccounts PasskeyAccountSource
 	// ProviderNames names each passkey's provider from its AAGUID: C-MDS
 	// when fetched, else the built-in snapshot (KTD15). Never nil after New.
 	ProviderNames *passkey.ProviderNames
@@ -233,6 +242,10 @@ type Deps struct {
 	StepUpGrants auth.StepUpStore
 	// Passkeys is built only when auth.passkeys is configured.
 	Passkeys *passkey.Service
+	// PasskeyPolicy nil selects SettingsService (tests inject a fake).
+	PasskeyPolicy PasskeyPolicySource
+	// PasskeyAccounts is the PostgreSQL passkey store in production.
+	PasskeyAccounts PasskeyAccountSource
 	// ProviderNames is the resolver the C-MDS refresher updates. Nil
 	// selects the built-in snapshot alone (tests).
 	ProviderNames *passkey.ProviderNames
@@ -317,6 +330,8 @@ func New(deps Deps) *Server {
 		Sessions:             deps.Sessions,
 		StepUpGrants:         deps.StepUpGrants,
 		Passkeys:             deps.Passkeys,
+		PasskeyPolicy:        deps.PasskeyPolicy,
+		PasskeyAccounts:      deps.PasskeyAccounts,
 		ProviderNames:        deps.ProviderNames,
 		PasskeyRateLimiter:   deps.PasskeyRateLimiter,
 		RBACChecker:          deps.RBACChecker,
@@ -340,6 +355,10 @@ func New(deps Deps) *Server {
 	}
 	if s.TokenValidator == nil {
 		s.TokenValidator = auth.NewTokenValidator(s.TokenManager, nil)
+	}
+	// A nil *store.SettingsService must not become a non-nil interface.
+	if s.PasskeyPolicy == nil && deps.SettingsService != nil {
+		s.PasskeyPolicy = deps.SettingsService
 	}
 	if s.ProviderNames == nil {
 		s.ProviderNames = passkey.NewProviderNames()

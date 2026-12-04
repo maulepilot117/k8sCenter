@@ -440,12 +440,28 @@ func TestFinishOwnRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cred, _, err := f.svc.FinishOwnRegistration(ctx, own, f.userID, "s1", epoch, a.Create(t, creation), "Laptop")
+	cred, session, err := f.svc.FinishOwnRegistration(ctx, own, f.userID, "s1", epoch, a.Create(t, creation), "Laptop")
 	if err != nil || cred.UserID != f.userID || cred.Name != "Laptop" {
 		t.Fatalf("own ceremony = %+v, %v; want Laptop on %s", cred, err, f.userID)
 	}
 	if list, _ := f.store.ListPasskeys(ctx, "u2"); len(list) != 0 {
 		t.Errorf("bob holds %d passkeys; want 0", len(list))
+	}
+
+	// An admin revokes every passkey while another registration from the
+	// same session is in flight: it finishes refused, storing nothing.
+	creation, inFlight, err := f.svc.BeginRegistration(ctx, f.userID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: f.userID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.FinishOwnRegistration(ctx, inFlight, f.userID, "s1", session, a.Create(t, creation), "Phone"); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Errorf("registration finishing after a revoke-all = %v; want ErrSessionRevoked", err)
+	}
+	if list, _ := f.store.ListPasskeys(ctx, f.userID); len(list) != 0 {
+		t.Errorf("passkeys after the refused registration = %d; want 0", len(list))
 	}
 }
 

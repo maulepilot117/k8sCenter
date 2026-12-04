@@ -2,24 +2,19 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
-import { ApiError, api } from "@/lib/api.ts";
-import { useAuth } from "@/lib/auth.ts";
+import { ApiError, PASSKEY_REQUIRED_PATH } from "@/lib/api.ts";
+import { sessionIsEnrollOnly, useAuth } from "@/lib/auth.ts";
+import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
   abortConditional,
   conditionalAvailable,
   isPasskeyCancelled,
-  passkeysSupported,
 } from "@/lib/passkey.ts";
 import {
   MAX_PASSWORD_LENGTH,
   MAX_USERNAME_LENGTH,
 } from "@/lib/wizard-constants.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-
-/** /auth/providers' metadata: whether this install offers passkeys. */
-interface ProvidersMetadata {
-  passkeysAvailable?: boolean;
-}
 
 /** The message for a passkey sign-in that did not complete. */
 function passkeyError(err: unknown): string {
@@ -43,14 +38,15 @@ export default function LoginForm() {
   // Passkeys are offered only when the install has them (R2) and this
   // browser can use them here (a secure context with WebAuthn). Both are
   // known only in the browser, so the first render never offers them.
-  const [offerPasskeys, setOfferPasskeys] = useState(false);
+  const offerPasskeys =
+    usePasskeysAvailable({ inThisBrowser: true }).available === true;
   // Starts the autofill request again once something ended it (a button
   // ceremony aborts it; a picked passkey uses it up). Set while mounted on a
   // browser with passkey autofill, null otherwise.
   const restartAutofill = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (!IS_BROWSER || !passkeysSupported()) return;
+    if (!offerPasskeys) return;
     let active = true;
     // Saved passkeys appear in the username field's autofill (R4).
     async function startAutofill() {
@@ -71,10 +67,6 @@ export default function LoginForm() {
     }
     (async () => {
       try {
-        const res = await api<unknown>("/v1/auth/providers", { method: "GET" });
-        const meta = res.metadata as ProvidersMetadata | undefined;
-        if (!active || meta?.passkeysAvailable !== true) return;
-        setOfferPasskeys(true);
         if (!(await conditionalAvailable()) || !active) return;
       } catch (err) {
         console.info("passkey autofill unavailable:", err);
@@ -90,7 +82,7 @@ export default function LoginForm() {
       restartAutofill.current = null;
       abortConditional();
     };
-  }, [loginWithPasskeyAutofill]);
+  }, [offerPasskeys, loginWithPasskeyAutofill]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -101,7 +93,11 @@ export default function LoginForm() {
 
     try {
       await login(username, password);
-      globalThis.location.href = "/";
+      // Under the require-passkeys policy a password sign-in may only
+      // register a passkey (KTD14).
+      globalThis.location.href = sessionIsEnrollOnly()
+        ? PASSKEY_REQUIRED_PATH
+        : "/";
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {

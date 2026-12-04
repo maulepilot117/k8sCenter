@@ -71,3 +71,23 @@ func TestPasskeyHealthWarnings(t *testing.T) {
 		t.Errorf("stranded warning = %q; want the count and the empty setting", w)
 	}
 }
+
+// Covers KTD4's derivation: any passkey means passkey sign-in, whatever the
+// password; neither means awaiting enrollment.
+func TestDeriveSignInMethod(t *testing.T) {
+	for _, tc := range []struct {
+		hasPassword bool
+		passkeys    int
+		want        SignInMethod
+	}{
+		{true, 0, SignInPassword},
+		{false, 0, SignInAwaitingEnrollment},
+		{false, 1, SignInPasskey},
+		{false, 3, SignInPasskey},
+		{true, 2, SignInPasskey},
+	} {
+		if got := DeriveSignInMethod(tc.hasPassword, tc.passkeys); got != tc.want {
+			t.Errorf("DeriveSignInMethod(%v, %d) = %q; want %q", tc.hasPassword, tc.passkeys, got, tc.want)
+		}
+	}
+}

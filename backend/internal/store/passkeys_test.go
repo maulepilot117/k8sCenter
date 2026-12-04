@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -463,5 +464,512 @@ func TestPasskeyStore_PasskeyInventory(t *testing.T) {
 	}
 	if inv.PasskeyOnlyAccounts != 2 {
 		t.Errorf("PasskeyOnlyAccounts = %d; want 2", inv.PasskeyOnlyAccounts)
+	}
+}
+
+func sessionEpochOf(t *testing.T, users *UserStore, id string) int64 {
+	t.Helper()
+	epoch, err := users.SessionEpoch(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return epoch
+}
+
+// Covers R19 and KTD17 for an account that is not an admin: an admin
+// revokes one passkey, or all of them, the last included (it is the
+// recovery path), and every revocation ends the account's sessions.
+func TestPasskeyStore_RevokePasskeys(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s := NewUserStore(pool), NewPasskeyStore(pool)
+	id := newPasskeyUser(t, users, s)
+	other := newPasskeyUser(t, users, s)
+	a, _, err := s.AddPasskey(ctx, testPasskey(id, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := s.AddPasskey(ctx, testPasskey(id, "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, _, err := s.AddPasskey(ctx, testPasskey(other, "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, rev := range map[string]auth.PasskeyRevocation{
+		"another account's passkey": {UserID: id, PasskeyID: theirs.ID},
+		"a malformed id":            {UserID: id, PasskeyID: "not-a-uuid"},
+	} {
+		if _, err := s.RevokePasskeys(ctx, rev); !errors.Is(err, auth.ErrPasskeyNotFound) {
+			t.Errorf("revoking %s = %v; want ErrPasskeyNotFound", name, err)
+		}
+	}
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: id + "-missing"}); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("revoking a missing account's passkeys = %v; want ErrUserNotFound", err)
+	}
+
+	before := sessionEpochOf(t, users, id)
+	res, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: id, PasskeyID: b.ID})
+	if err != nil {
+		t.Fatalf("revoking one passkey: %v", err)
+	}
+	if len(res.Revoked) != 1 || res.Revoked[0].ID != b.ID || res.Epoch != before+1 || res.Link != nil {
+		t.Errorf("revoking one = %+v; want b revoked, epoch %d, no link", res, before+1)
+	}
+
+	// The last one goes too: unlike removing your own, revoking may.
+	res, err = s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: id})
+	if err != nil {
+		t.Fatalf("revoking all: %v", err)
+	}
+	if len(res.Revoked) != 1 || res.Revoked[0].ID != a.ID || res.Epoch != before+2 {
+		t.Errorf("revoking all = %+v; want a revoked, epoch %d", res, before+2)
+	}
+	if list, err := s.ListPasskeys(ctx, id); err != nil || len(list) != 0 {
+		t.Errorf("passkeys left = %d, %v; want 0", len(list), err)
+	}
+	if list, err := s.ListPasskeys(ctx, other); err != nil || len(list) != 1 {
+		t.Errorf("the other account's passkeys = %d, %v; want 1, untouched", len(list), err)
+	}
+
+	// Revoking all of none still ends the account's sessions.
+	if res, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: id}); err != nil || len(res.Revoked) != 0 || res.Epoch != before+3 {
+		t.Errorf("revoking all of none = %+v, %v; want nothing revoked, epoch %d", res, err, before+3)
+	}
+}
+
+// A signed-in user's own registration is fenced on the session's epoch: a
+// registration still in flight when an admin revokes every passkey must not
+// count as a first passkey and re-mint the session the revoke ended.
+func TestPasskeyStore_AddOwnPasskeyFencedOnSessionEpoch(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s := NewUserStore(pool), NewPasskeyStore(pool)
+	id := newPasskeyUser(t, users, s)
+
+	session := sessionEpochOf(t, users, id)
+	_, epoch, err := s.AddOwnPasskey(ctx, testPasskey(id, "a"), id+"-sid", session)
+	if err != nil {
+		t.Fatalf("AddOwnPasskey at the current epoch: %v", err)
+	}
+	if epoch != session+1 || !passwordIsNull(t, users, id) {
+		t.Errorf("first own passkey: epoch %d, password removed %v; want %d, true", epoch, passwordIsNull(t, users, id), session+1)
+	}
+
+	// The session that added it carries on at the new epoch; the admin
+	// revokes everything, ending it.
+	session = epoch
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: id}); err != nil {
+		t.Fatalf("revoking all: %v", err)
+	}
+	revoked := sessionEpochOf(t, users, id)
+
+	if _, _, err := s.AddOwnPasskey(ctx, testPasskey(id, "b"), id+"-sid", session); !errors.Is(err, auth.ErrSessionRevoked) {
+		t.Fatalf("add from the revoked session = %v; want ErrSessionRevoked", err)
+	}
+	if list, err := s.ListPasskeys(ctx, id); err != nil || len(list) != 0 {
+		t.Errorf("passkeys after the refused add = %d, %v; want 0", len(list), err)
+	}
+	if got := sessionEpochOf(t, users, id); got != revoked {
+		t.Errorf("epoch after the refused add = %d; want %d, unchanged", got, revoked)
+	}
+}
+
+// A revocation that issues a link supersedes the account's older link in
+// the same transaction; a link request that is invalid changes nothing.
+func TestPasskeyStore_RevokePasskeysIssuesLink(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s := NewUserStore(pool), NewPasskeyStore(pool)
+	id := newPasskeyUser(t, users, s)
+	if _, _, err := s.AddPasskey(ctx, testPasskey(id, "a")); err != nil {
+		t.Fatal(err)
+	}
+	older := testBytes(id, "older-link", 32)
+	if _, err := s.IssueEnrollmentLink(ctx, id, older, auth.LinkPurposeEnroll, "admin"); err != nil {
+		t.Fatal(err)
+	}
+
+	hash := testBytes(id, "bad-link", 32)
+	for name, bad := range map[string]*auth.EnrollmentLinkRequest{
+		"a short hash":       {TokenHash: []byte("short"), Purpose: auth.LinkPurposeRecovery, IssuedBy: "admin"},
+		"an unknown purpose": {TokenHash: hash, Purpose: "bogus", IssuedBy: "admin"},
+		"no issuer":          {TokenHash: hash, Purpose: auth.LinkPurposeRecovery},
+	} {
+		if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: id, Link: bad}); err == nil {
+			t.Errorf("revoking with %s succeeded", name)
+		}
+	}
+	if list, _ := s.ListPasskeys(ctx, id); len(list) != 1 {
+		t.Errorf("passkeys after refused revocations = %d; want 1, untouched", len(list))
+	}
+	if _, err := s.ActiveEnrollmentLink(ctx, hash); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("a refused revocation issued its link: %v", err)
+	}
+
+	newer := testBytes(id, "newer-link", 32)
+	res, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: id, Link: &auth.EnrollmentLinkRequest{
+		TokenHash: newer, Purpose: auth.LinkPurposeRecovery, IssuedBy: "admin",
+	}})
+	if err != nil {
+		t.Fatalf("revoking with a link: %v", err)
+	}
+	if res.Link == nil || res.Link.UserID != id || res.Link.Purpose != auth.LinkPurposeRecovery || res.Link.IssuedBy != "admin" {
+		t.Errorf("issued link = %+v; want a recovery link for the account by admin", res.Link)
+	}
+	if _, err := s.ActiveEnrollmentLink(ctx, newer); err != nil {
+		t.Errorf("the issued link is not active: %v", err)
+	}
+	if _, err := s.ActiveEnrollmentLink(ctx, older); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("the older link = %v; want superseded", err)
+	}
+}
+
+// scratchStores is a fresh, fully migrated database, for tests whose
+// subject is every admin in it.
+func scratchStores(t *testing.T) (*pgxpool.Pool, *UserStore, *PasskeyStore) {
+	t.Helper()
+	m, pool := migrationScratchDB(t)
+	if err := m.Up(); err != nil {
+		t.Fatalf("migrating the scratch database: %v", err)
+	}
+	return pool, NewUserStore(pool), NewPasskeyStore(pool)
+}
+
+// newAdmin creates an admin with a password and adds passkeys to it, which
+// turns the password off (KTD4).
+func newAdmin(t *testing.T, users *UserStore, s *PasskeyStore, id string, passkeys ...string) {
+	t.Helper()
+	ctx := t.Context()
+	phc := testPHC
+	if err := users.Create(ctx, auth.UserRecord{ID: id, Username: id, PasswordPHC: &phc, K8sUsername: id,
+		K8sGroups: []string{}, Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnsureUserHandle(ctx, id, testBytes(id, "handle", 32)); err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range passkeys {
+		if _, _, err := s.AddPasskey(ctx, testPasskey(id, label)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func mustOnlyPasskey(t *testing.T, s *PasskeyStore, id string) auth.PasskeyCredential {
+	t.Helper()
+	list, err := s.ListPasskeys(t.Context(), id)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("%s's passkeys = %d, %v; want 1", id, len(list), err)
+	}
+	return list[0]
+}
+
+// Covers KTD17: the revocation that would leave no admin able to sign in is
+// refused unless it issues a link, and then changes nothing. An admin whose
+// own passkeys are gone does not count as another admin, nor does one
+// awaiting enrollment.
+func TestPasskeyStore_RevokeLastAdmin(t *testing.T) {
+	_, users, s := scratchStores(t)
+	ctx := t.Context()
+	newAdmin(t, users, s, "alice", "a")
+	newAdmin(t, users, s, "bob", "b")
+	if err := users.Create(ctx, auth.UserRecord{ID: "carol", Username: "carol", K8sUsername: "carol",
+		K8sGroups: []string{}, Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// bob can still sign in, so alice's passkeys may go.
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: "alice"}); err != nil {
+		t.Fatalf("revoking an admin's passkeys while another admin can sign in: %v", err)
+	}
+
+	// Now bob is the only admin who can sign in.
+	before := sessionEpochOf(t, users, "bob")
+	for name, rev := range map[string]auth.PasskeyRevocation{
+		"all":               {UserID: "bob"},
+		"the last, by name": {UserID: "bob", PasskeyID: mustOnlyPasskey(t, s, "bob").ID},
+	} {
+		if _, err := s.RevokePasskeys(ctx, rev); !errors.Is(err, auth.ErrLastAdminPasskeys) {
+			t.Errorf("revoking %s of the last admin able to sign in = %v; want ErrLastAdminPasskeys", name, err)
+		}
+	}
+	if list, _ := s.ListPasskeys(ctx, "bob"); len(list) != 1 || sessionEpochOf(t, users, "bob") != before {
+		t.Errorf("after the refusals bob has %d passkeys at epoch %d; want 1 at %d, untouched",
+			len(list), sessionEpochOf(t, users, "bob"), before)
+	}
+
+	// With a link the account can enroll again, so it is allowed.
+	res, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: "bob", Link: &auth.EnrollmentLinkRequest{
+		TokenHash: testBytes("bob", "link", 32), Purpose: auth.LinkPurposeRecovery, IssuedBy: "alice",
+	}})
+	if err != nil || res.Link == nil || len(res.Revoked) != 1 {
+		t.Errorf("revoking the last admin's passkeys with a link = %+v, %v; want allowed with the link", res, err)
+	}
+}
+
+// An admin who signs in with a password is never refused: the revocation
+// leaves them a way in.
+func TestPasskeyStore_RevokeAdminWithPassword(t *testing.T) {
+	_, users, s := scratchStores(t)
+	newAdmin(t, users, s, "dave")
+	if _, err := s.RevokePasskeys(t.Context(), auth.PasskeyRevocation{UserID: "dave"}); err != nil {
+		t.Errorf("revoking all of a password admin's (no) passkeys: %v; want allowed", err)
+	}
+}
+
+// Two admins, each the other's only fellow admin able to sign in, revoked at
+// once: exactly one revocation succeeds. The rendezvous holds the first
+// one's admin count open until the second's runs; with the last-admin lock
+// the second waits and then sees the first's result, without it both count
+// each other and both succeed, locking every admin out.
+func TestPasskeyStore_ConcurrentLastAdminRevokes(t *testing.T) {
+	pool, users, setup := scratchStores(t)
+	newAdmin(t, users, setup, "erin", "e")
+	newAdmin(t, users, setup, "frank", "f")
+
+	rv := newIncidentLockRendezvous("= ANY(u.roles)")
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = rv
+	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(traced.Close)
+	s := NewPasskeyStore(traced)
+
+	var ok, refused atomic.Int32
+	var wg sync.WaitGroup
+	for _, id := range []string{"erin", "frank"} {
+		wg.Go(func() {
+			_, err := s.RevokePasskeys(t.Context(), auth.PasskeyRevocation{UserID: id})
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.Is(err, auth.ErrLastAdminPasskeys):
+				refused.Add(1)
+			default:
+				t.Errorf("concurrent revoke: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if ok.Load() != 1 || refused.Load() != 1 {
+		t.Errorf("concurrent revocations: %d succeeded and %d refused; want 1 and 1", ok.Load(), refused.Load())
+	}
+}
+
+// DeleteLeavingAnAdmin keeps a local admin, and one able to sign in: the last
+// admin by role is never deleted, nor the last admin able to sign in while
+// the others are only awaiting enrollment. Anyone else may go, and their
+// passkeys with them.
+func TestUserStore_DeleteLeavingAnAdmin(t *testing.T) {
+	pool, users, s := scratchStores(t)
+	ctx := t.Context()
+	newAdmin(t, users, s, "alice", "a")
+
+	if err := users.DeleteLeavingAnAdmin(ctx, "alice"); !errors.Is(err, auth.ErrLastAdmin) {
+		t.Fatalf("deleting the only admin = %v; want ErrLastAdmin", err)
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, "nobody"); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("deleting a missing account = %v; want ErrUserNotFound", err)
+	}
+
+	// bob holds the role but cannot sign in yet.
+	if err := users.Create(ctx, auth.UserRecord{ID: "bob", Username: "bob", K8sUsername: "bob",
+		K8sGroups: []string{}, Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, "alice"); !errors.Is(err, auth.ErrLastAdmin) {
+		t.Errorf("deleting the last admin able to sign in = %v; want ErrLastAdmin", err)
+	}
+
+	// A viewer goes, passkeys and all.
+	viewer := newPasskeyUser(t, users, s)
+	if _, _, err := s.AddPasskey(ctx, testPasskey(viewer, "v")); err != nil {
+		t.Fatal(err)
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, viewer); err != nil {
+		t.Fatalf("deleting a viewer: %v", err)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM webauthn_credentials WHERE user_id = $1`, viewer).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the viewer's passkeys = %d, %v; want gone", left, err)
+	}
+
+	// bob, who cannot sign in, may go while alice can.
+	if err := users.DeleteLeavingAnAdmin(ctx, "bob"); err != nil {
+		t.Errorf("deleting an admin awaiting enrollment: %v", err)
+	}
+	if _, err := users.GetByID(ctx, "alice"); err != nil {
+		t.Errorf("alice after the deletes: %v", err)
+	}
+}
+
+// Admins who cannot sign in yet: the last one by role stays, so
+// recover-admin has an account to recover; another may go, since deleting
+// it leaves no fewer admins able to sign in.
+func TestUserStore_DeleteAdminsAwaitingEnrollment(t *testing.T) {
+	_, users, _ := scratchStores(t)
+	ctx := t.Context()
+	for _, id := range []string{"zed", "yan"} {
+		if err := users.Create(ctx, auth.UserRecord{ID: id, Username: id, K8sUsername: id,
+			K8sGroups: []string{}, Roles: []string{"admin"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, "yan"); err != nil {
+		t.Fatalf("deleting one of two admins awaiting enrollment: %v", err)
+	}
+	if err := users.DeleteLeavingAnAdmin(ctx, "zed"); !errors.Is(err, auth.ErrLastAdmin) {
+		t.Errorf("deleting the only admin, awaiting enrollment = %v; want ErrLastAdmin", err)
+	}
+}
+
+// One admin's passkeys revoked while the other admin is deleted, at once:
+// each alone leaves an admin able to sign in, both together leave none.
+// Both take the last-admin lock, so the second waits for the first and is
+// refused. Without the lock in the delete, the rendezvous holds the first
+// admin count open until the second runs, both count the other, and both
+// succeed.
+func TestUserStore_DeleteAndRevokeTakeTurns(t *testing.T) {
+	pool, users, setup := scratchStores(t)
+	newAdmin(t, users, setup, "erin", "e")
+	newAdmin(t, users, setup, "frank", "f")
+
+	rv := newIncidentLockRendezvous("u.id <> $1 AND 'admin' = ANY(u.roles)")
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = rv
+	traced, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(traced.Close)
+	tracedUsers, tracedPasskeys := NewUserStore(traced), NewPasskeyStore(traced)
+
+	var ok, refused atomic.Int32
+	count := func(err error) {
+		switch {
+		case err == nil:
+			ok.Add(1)
+		case errors.Is(err, auth.ErrLastAdminPasskeys), errors.Is(err, auth.ErrLastAdmin):
+			refused.Add(1)
+		default:
+			t.Errorf("concurrent change: %v", err)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, err := tracedPasskeys.RevokePasskeys(t.Context(), auth.PasskeyRevocation{UserID: "erin"})
+		count(err)
+	})
+	wg.Go(func() { count(tracedUsers.DeleteLeavingAnAdmin(t.Context(), "frank")) })
+	wg.Wait()
+	if ok.Load() != 1 || refused.Load() != 1 {
+		t.Errorf("revoke and delete at once: %d succeeded and %d refused; want 1 and 1", ok.Load(), refused.Load())
+	}
+}
+
+// The guard is about the account left with no way in: revoking one of the
+// last admin's two passkeys is allowed, and a non-admin's passkeys may all go
+// even when no admin can sign in.
+func TestPasskeyStore_RevokeGuardScope(t *testing.T) {
+	_, users, s := scratchStores(t)
+	ctx := t.Context()
+	newAdmin(t, users, s, "henry", "h1", "h2")
+	first := mustPasskeys(t, s, "henry")[0]
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: "henry", PasskeyID: first.ID}); err != nil {
+		t.Errorf("revoking one of the last admin's two passkeys: %v; want allowed", err)
+	}
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: "henry"}); !errors.Is(err, auth.ErrLastAdminPasskeys) {
+		t.Errorf("revoking the last admin's remaining passkey = %v; want ErrLastAdminPasskeys", err)
+	}
+
+	// A viewer, while henry is the only admin able to sign in and is not
+	// the one being revoked: nothing about admins changes.
+	phc := testPHC
+	if err := users.Create(ctx, auth.UserRecord{ID: "gina", Username: "gina", PasswordPHC: &phc, K8sUsername: "gina",
+		K8sGroups: []string{}, Roles: []string{"viewer"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnsureUserHandle(ctx, "gina", testBytes("gina", "handle", 32)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddPasskey(ctx, testPasskey("gina", "g")); err != nil {
+		t.Fatal(err)
+	}
+	// henry is revoked with a link, so no admin can sign in at all.
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: "henry", Link: &auth.EnrollmentLinkRequest{
+		TokenHash: testBytes("henry", "link", 32), Purpose: auth.LinkPurposeRecovery, IssuedBy: "henry",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokePasskeys(ctx, auth.PasskeyRevocation{UserID: "gina"}); err != nil {
+		t.Errorf("revoking a viewer's passkeys while no admin can sign in: %v; want allowed", err)
+	}
+}
+
+func mustPasskeys(t *testing.T, s *PasskeyStore, id string) []auth.PasskeyCredential {
+	t.Helper()
+	list, err := s.ListPasskeys(t.Context(), id)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("%s's passkeys = %d, %v; want some", id, len(list), err)
+	}
+	return list
+}
+
+// Covers U16's user list: each account's passkey count and the latest use
+// of any of them; an account without passkeys is absent.
+func TestPasskeyStore_PasskeyUsage(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s := NewUserStore(pool), NewPasskeyStore(pool)
+	used, unused, none := newPasskeyUser(t, users, s), newPasskeyUser(t, users, s), newPasskeyUser(t, users, s)
+	a, _, err := s.AddPasskey(ctx, testPasskey(used, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := s.AddPasskey(ctx, testPasskey(used, "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddPasskey(ctx, testPasskey(unused, "c")); err != nil {
+		t.Fatal(err)
+	}
+	// a, then b a moment later: the latest use is b's.
+	for _, c := range []auth.PasskeyCredential{a, b} {
+		if err := s.RecordPasskeyUse(ctx, c.CredentialID, auth.PasskeyUse{SignCount: 1, BackupState: true, UserVerified: true}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var latest *time.Time
+	list, err := s.ListPasskeys(ctx, used)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list {
+		if c.ID == b.ID {
+			latest = c.LastUsedAt
+		}
+	}
+	if latest == nil {
+		t.Fatal("b has no last use")
+	}
+
+	usage, err := s.PasskeyUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := usage[used]; got.Count != 2 || got.LastUsedAt == nil || !got.LastUsedAt.Equal(*latest) {
+		t.Errorf("used account = %+v; want 2 passkeys last used %v", got, *latest)
+	}
+	if got, ok := usage[unused]; !ok || got.Count != 1 || got.LastUsedAt != nil {
+		t.Errorf("unused account = %+v, %v; want 1 passkey never used", got, ok)
+	}
+	if got, ok := usage[none]; ok {
+		t.Errorf("account without passkeys = %+v; want absent", got)
 	}
 }

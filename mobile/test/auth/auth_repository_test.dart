@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kubecenter/api/api_error.dart';
 import 'package:kubecenter/api/auth_token_holder.dart';
 import 'package:kubecenter/api/dio_client.dart';
 import 'package:kubecenter/auth/auth_repository.dart';
@@ -337,5 +338,209 @@ void main() {
     expect(providers.where((p) => p.isCredentialProvider), hasLength(2));
     expect(providers.where((p) => !p.isCredentialProvider).single.id,
         'oidc-google');
+  });
+
+  // Passkey plan U16 (R17, KTD18): under the require-passkeys policy a
+  // password sign-in gives an enroll-only session, which mobile cannot use,
+  // and body-mode refresh is refused with passkey_enrollment_required.
+  test(
+    'login: an enroll-only session is refused with the enroll-on-web message',
+    () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+
+      mock.onJson(
+        'POST',
+        '/api/v1/auth/login',
+        body: {
+          'data': {
+            'accessToken': 'enroll-access',
+            'refreshToken': 'enroll-refresh',
+            'expiresIn': 900,
+          },
+        },
+      );
+      mock.onJson(
+        'GET',
+        '/api/v1/auth/me',
+        body: {
+          'data': {
+            'user': {
+              'id': 'u2',
+              'username': 'bob',
+              'provider': 'local',
+              'roles': ['viewer'],
+            },
+            'rbac': null,
+            'scope': 'enroll',
+          },
+        },
+      );
+
+      await container
+          .read(authRepositoryProvider.notifier)
+          .login(username: 'bob', password: 'password1234');
+
+      final state = container.read(authRepositoryProvider);
+      expect(state, isA<AuthUnauthenticated>());
+      expect(
+        (state as AuthUnauthenticated).errorMessage,
+        passkeyEnrollmentRequiredMessage,
+      );
+      expect(container.read(authTokenHolderProvider).accessToken, isNull);
+      expect(
+        await container.read(secureTokenStoreProvider).readRefreshToken(),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'bootstrap: a refresh refused for passkey enrollment says why',
+    () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      await container
+          .read(secureTokenStoreProvider)
+          .writeRefreshToken('refresh-cold');
+
+      mock.on('POST', '/api/v1/auth/refresh', (_) {
+        return _json({
+          'error': {
+            'code': 403,
+            'message': 'register a passkey to continue',
+            'reason': 'passkey_enrollment_required',
+          },
+        }, status: 403);
+      });
+
+      await container.read(authRepositoryProvider.notifier).bootstrap();
+
+      final state = container.read(authRepositoryProvider);
+      expect(state, isA<AuthUnauthenticated>());
+      expect(
+        (state as AuthUnauthenticated).errorMessage,
+        passkeyEnrollmentRequiredMessage,
+      );
+      expect(
+        await container.read(secureTokenStoreProvider).readRefreshToken(),
+        isNull,
+      );
+    },
+  );
+
+  test('bootstrap: an expired session signs out without a message', () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+    await container
+        .read(secureTokenStoreProvider)
+        .writeRefreshToken('refresh-cold');
+
+    mock.on('POST', '/api/v1/auth/refresh', (_) {
+      return _json({
+        'error': {'code': 401, 'message': 'session expired'},
+      }, status: 401);
+    });
+
+    await container.read(authRepositoryProvider.notifier).bootstrap();
+
+    final state = container.read(authRepositoryProvider);
+    expect(state, isA<AuthUnauthenticated>());
+    expect((state as AuthUnauthenticated).errorMessage, isNull);
+  });
+
+  // The server answers 503 when it cannot check the session and keeps it;
+  // a connectivity blip gets no answer at all. Neither is a sign-out: the
+  // refresh token stays so the next start can retry.
+  for (final (name, fail) in [
+    (
+      'a 503 session check',
+      (MockDioAdapter mock) => mock.on('POST', '/api/v1/auth/refresh', (_) {
+            return _json({
+              'error': {'code': 503, 'message': 'session check unavailable, try again'},
+            }, status: 503);
+          }),
+    ),
+    (
+      'no response',
+      (MockDioAdapter mock) => mock.on('POST', '/api/v1/auth/refresh', (req) {
+            throw DioException(
+              requestOptions: req,
+              type: DioExceptionType.connectionTimeout,
+            );
+          }),
+    ),
+  ]) {
+    test('bootstrap: $name keeps the refresh token', () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      await container
+          .read(secureTokenStoreProvider)
+          .writeRefreshToken('refresh-cold');
+      fail(mock);
+
+      await container.read(authRepositoryProvider.notifier).bootstrap();
+
+      final state = container.read(authRepositoryProvider);
+      expect(state, isA<AuthUnauthenticated>());
+      expect((state as AuthUnauthenticated).errorMessage, isNotNull);
+      expect(
+        await container.read(secureTokenStoreProvider).readRefreshToken(),
+        'refresh-cold',
+      );
+    });
+  }
+
+  test('bootstrap: an expired session clears the refresh token', () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+    await container
+        .read(secureTokenStoreProvider)
+        .writeRefreshToken('refresh-cold');
+    mock.on('POST', '/api/v1/auth/refresh', (_) {
+      return _json({
+        'error': {'code': 401, 'message': 'session expired'},
+      }, status: 401);
+    });
+
+    await container.read(authRepositoryProvider.notifier).bootstrap();
+
+    expect(
+      await container.read(secureTokenStoreProvider).readRefreshToken(),
+      isNull,
+    );
+  });
+
+  // A session the interceptor saw refused mid-use ends only when signed in.
+  test('sessionEnded: ends a signed-in session and leaves others alone',
+      () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+    final repo = container.read(authRepositoryProvider.notifier);
+
+    repo.sessionEnded(message: 'ignored');
+    expect(container.read(authRepositoryProvider), isA<AuthInitializing>());
+
+    mock.onJson('GET', '/api/v1/auth/me', body: {
+      'data': {
+        'user': {
+          'id': 'u1',
+          'username': 'admin',
+          'provider': 'local',
+          'roles': ['admin'],
+        },
+        'rbac': <String, dynamic>{},
+      },
+    });
+    await repo.applyAuthTokens(accessToken: 'a', refreshToken: 'r');
+    expect(container.read(authRepositoryProvider), isA<AuthAuthenticated>());
+
+    repo.sessionEnded(message: passkeyEnrollmentRequiredMessage);
+    final state = container.read(authRepositoryProvider);
+    expect(state, isA<AuthUnauthenticated>());
+    expect(
+      (state as AuthUnauthenticated).errorMessage,
+      passkeyEnrollmentRequiredMessage,
+    );
   });
 }

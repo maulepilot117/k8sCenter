@@ -231,3 +231,258 @@ test("Create User opens the wizard", async () => {
   await settle();
   expect(body().getAllByText("Create User").length).toBeGreaterThan(1);
 });
+
+// ------------------------------------------------- passkeys (passkey plan U16)
+
+const LINK = "https://k8s.example.com/enroll#one-time-token";
+const EXPIRES = "2026-12-04T12:00:00Z";
+
+interface PasskeyWorld {
+  available?: boolean;
+  health?: { ok: boolean; warnings: string[] };
+  lastAdmin?: boolean;
+}
+
+/** A fetch for the passkey controls: three users (alice signed in with a
+ * password, bob with two passkeys, carol awaiting enrollment), the
+ * providers check, passkey health, bob's passkeys, link issue and revoke. */
+function passkeyFetch(world: PasskeyWorld = {}) {
+  const { available = true, health = { ok: true, warnings: [] } } = world;
+  const json = (payload: unknown, status = 200) =>
+    new Response(JSON.stringify(payload), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const method = init?.method ?? "GET";
+    const url = String(input);
+    calls.push({
+      method,
+      url,
+      body: typeof init?.body === "string" ? init.body : null,
+    });
+    if (url === "/api/v1/users") {
+      return json({
+        data: [
+          {
+            ...users[0],
+            signInMethod: "password",
+            passkeyCount: 0,
+            passkeyLastUsedAt: null,
+          },
+          {
+            ...users[1],
+            signInMethod: "passkey",
+            passkeyCount: 2,
+            passkeyLastUsedAt: "2026-12-01T09:00:00Z",
+          },
+          {
+            id: "u3",
+            username: "carol",
+            k8sUsername: "k-carol",
+            k8sGroups: [],
+            roles: ["viewer"],
+            signInMethod: "awaiting_enrollment",
+            passkeyCount: 0,
+            passkeyLastUsedAt: null,
+          },
+        ],
+      });
+    }
+    if (url === "/api/v1/auth/providers") {
+      return json({ data: [], metadata: { passkeysAvailable: available } });
+    }
+    if (url === "/api/v1/users/passkey-health") return json({ data: health });
+    if (url === "/api/v1/users/u2/passkeys" && method === "GET") {
+      return json({
+        data: [
+          {
+            id: "pk1",
+            name: "Laptop",
+            provider: "iCloud Keychain",
+            synced: true,
+            createdAt: "2026-11-01T00:00:00Z",
+            lastUsedAt: "2026-12-01T09:00:00Z",
+          },
+          {
+            id: "pk2",
+            name: "YubiKey",
+            provider: "Yubico",
+            synced: false,
+            createdAt: "2026-11-02T00:00:00Z",
+            lastUsedAt: null,
+          },
+        ],
+      });
+    }
+    if (url.endsWith("/enrollment-link") && method === "POST") {
+      return json({ data: { url: LINK, expiresAt: EXPIRES } }, 201);
+    }
+    if (method === "DELETE" && url.startsWith("/api/v1/users/u2/passkeys")) {
+      if (world.lastAdmin) {
+        return json(
+          {
+            error: {
+              code: 409,
+              message: "it would leave no admin able to sign in",
+              reason: "last_admin_passkeys",
+            },
+          },
+          409,
+        );
+      }
+      return json({
+        data: url.includes("enrollmentLink=1")
+          ? { revoked: 2, enrollmentLink: { url: LINK, expiresAt: EXPIRES } }
+          : { revoked: 1 },
+      });
+    }
+    return json({ data: {} });
+  }) as unknown as typeof globalThis.fetch;
+}
+
+const buttons = (name: string) => body().queryAllByRole("button", { name });
+
+async function openBobsPasskeys() {
+  render(<UserManager />);
+  await settle();
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Passkeys" }));
+  });
+  await settle();
+}
+
+test("with passkeys available each user shows how they sign in, and a passkey user gets no password change", async () => {
+  passkeyFetch();
+  render(<UserManager />);
+  await settle();
+  body().getByText("Sign-in");
+  body().getByText("Password");
+  body().getByText("Passkeys (2)");
+  body().getByText("Awaiting enrollment");
+  // Not for alice herself: she enrolls from her account page.
+  expect(buttons("Send enrollment link")).toHaveLength(2);
+  expect(buttons("Passkeys")).toHaveLength(1);
+  // alice and carol; bob signs in with a passkey (R14).
+  expect(buttons("Change Password")).toHaveLength(2);
+});
+
+test("AE4: with passkeys unavailable there is no sign-in column, link control or passkeys action", async () => {
+  passkeyFetch({ available: false });
+  render(<UserManager />);
+  await settle();
+  body().getByText("carol");
+  expect(body().queryByText("Sign-in")).toBeNull();
+  expect(body().queryByText("Awaiting enrollment")).toBeNull();
+  expect(buttons("Send enrollment link")).toHaveLength(0);
+  expect(buttons("Passkeys")).toHaveLength(0);
+  expect(buttons("Change Password")).toHaveLength(3);
+});
+
+test("Send enrollment link issues one and shows it to copy", async () => {
+  passkeyFetch();
+  render(<UserManager />);
+  await settle();
+  await act(async () => {
+    fireEvent.click(buttons("Send enrollment link")[1]);
+  });
+  await settle();
+  expect(writes().map((c) => `${c.method} ${c.url}`)).toEqual([
+    "POST /api/v1/users/u3/enrollment-link",
+  ]);
+  const shown = body().getByLabelText(
+    "Enrollment link for carol",
+  ) as HTMLInputElement;
+  expect(shown.value).toBe(LINK);
+  body().getByTestId("enrollment-link-dialog");
+});
+
+test("the passkeys dialog lists a user's passkeys and removes one after a confirm", async () => {
+  passkeyFetch();
+  await openBobsPasskeys();
+  body().getByText("Laptop");
+  body().getByText(/Yubico · this device only · never used/);
+  fireEvent.click(buttons("Remove")[0]);
+  body().getByText('Remove passkey "Laptop"');
+  await act(async () => {
+    fireEvent.click(buttons("Remove").slice(-1)[0]);
+  });
+  await settle();
+  expect(writes().map((c) => `${c.method} ${c.url}`)).toEqual([
+    "DELETE /api/v1/users/u2/passkeys/pk1",
+  ]);
+  expect(toasts.value.map((t) => t.message)).toContain(
+    'Removed passkey "Laptop"',
+  );
+  // The list refreshes so bob's count follows the change.
+  expect(calls.filter((c) => c.url === "/api/v1/users")).toHaveLength(2);
+  expect(body().queryByText('Remove passkey "Laptop"')).toBeNull();
+});
+
+async function removeAll() {
+  fireEvent.click(body().getByRole("button", { name: "Remove all passkeys" }));
+  fireEvent.input(body().getByPlaceholderText("bob"), {
+    target: { value: "bob" },
+  });
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Remove all" }));
+  });
+  await settle();
+}
+
+test("removing all passkeys issues a new enrollment link by default and shows it", async () => {
+  passkeyFetch();
+  await openBobsPasskeys();
+  await removeAll();
+  expect(writes().map((c) => `${c.method} ${c.url}`)).toEqual([
+    "DELETE /api/v1/users/u2/passkeys?enrollmentLink=1",
+  ]);
+  const shown = body().getByLabelText(
+    "Enrollment link for bob",
+  ) as HTMLInputElement;
+  expect(shown.value).toBe(LINK);
+});
+
+test("removing all passkeys without a link sends no link request", async () => {
+  passkeyFetch();
+  await openBobsPasskeys();
+  fireEvent.click(body().getByLabelText("Issue a new enrollment link with it"));
+  await removeAll();
+  expect(writes().map((c) => `${c.method} ${c.url}`)).toEqual([
+    "DELETE /api/v1/users/u2/passkeys",
+  ]);
+  expect(body().queryByLabelText("Enrollment link for bob")).toBeNull();
+});
+
+test("the last-admin refusal explains the way out", async () => {
+  passkeyFetch({ lastAdmin: true });
+  await openBobsPasskeys();
+  fireEvent.click(body().getByLabelText("Issue a new enrollment link with it"));
+  await removeAll();
+  body().getByText(/bob is the only admin who can sign in/);
+  expect(body().queryByLabelText("Enrollment link for bob")).toBeNull();
+});
+
+test("R3: the passkey health warnings show as a banner, even while passkeys are unavailable", async () => {
+  const warning =
+    "2 local account(s) have no password and can sign in only with a passkey.";
+  passkeyFetch({
+    available: false,
+    health: { ok: false, warnings: [warning] },
+  });
+  render(<UserManager />);
+  await settle();
+  body().getByText("Some passkeys cannot be used");
+  body().getByText(warning);
+});
+
+test("a healthy passkey configuration shows no banner", async () => {
+  passkeyFetch();
+  render(<UserManager />);
+  await settle();
+  body().getByText("carol");
+  expect(body().queryByText("Some passkeys cannot be used")).toBeNull();
+});
