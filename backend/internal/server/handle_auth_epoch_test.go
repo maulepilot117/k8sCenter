@@ -47,20 +47,54 @@ func (s *stubEpochs) set(id string, epoch int64, err error) {
 	s.epochs[id], s.err = epoch, err
 }
 
+// epochUsers is the epoch server's local user store. Like PostgreSQL's, it
+// reads the account's session epoch in the same read as its password hash.
+// afterRead, when set, runs once that read is done, standing in for a
+// change that commits while a password sign-in is in flight.
+type epochUsers struct {
+	*auth.MemoryUserStore
+	epochs    *stubEpochs
+	afterRead func(id string)
+}
+
+func (u *epochUsers) GetByUsername(ctx context.Context, username string) (*auth.UserRecord, error) {
+	rec, err := u.MemoryUserStore.GetByUsername(ctx, username)
+	if err != nil {
+		return nil, err
+	}
+	if rec.SessionEpoch, err = u.epochs.SessionEpoch(ctx, rec.ID); err != nil {
+		return nil, err
+	}
+	if u.afterRead != nil {
+		u.afterRead(rec.ID)
+	}
+	return rec, nil
+}
+
 // epochServer is testServer built, as in production, with an
-// epoch-checking validator in Deps (routes capture it when registered), and
-// one local admin at epoch 2.
+// epoch-checking validator in Deps (routes capture it when registered) whose
+// epochs the local user store reads too, and one local admin at epoch 2.
 func epochServer(t *testing.T) (*Server, *stubEpochs, string) {
+	srv, src, id, _ := epochServerWithUsers(t)
+	return srv, src, id
+}
+
+// epochServerWithUsers is epochServer that also returns its user store.
+func epochServerWithUsers(t *testing.T) (*Server, *stubEpochs, string, *epochUsers) {
 	t.Helper()
 	base := testServer(t)
 	src := &stubEpochs{epochs: map[string]int64{}}
+	users := &epochUsers{MemoryUserStore: auth.NewMemoryUserStore(), epochs: src}
+	localAuth := auth.NewLocalProvider(users, base.Logger)
+	registry := auth.NewProviderRegistry()
+	registry.RegisterCredential("local", "Local Accounts", localAuth)
 	srv := New(Deps{
 		Config:         base.Config,
 		Logger:         base.Logger,
 		TokenManager:   base.TokenManager,
 		TokenValidator: auth.NewTokenValidator(base.TokenManager, src),
-		LocalAuth:      base.LocalAuth,
-		AuthRegistry:   base.AuthRegistry,
+		LocalAuth:      localAuth,
+		AuthRegistry:   registry,
 		OIDCStateStore: base.OIDCStateStore,
 		Sessions:       base.Sessions,
 		AuditLogger:    base.AuditLogger,
@@ -72,7 +106,7 @@ func epochServer(t *testing.T) (*Server, *stubEpochs, string) {
 		t.Fatal(err)
 	}
 	src.set(u.ID, 2, nil)
-	return srv, src, u.ID
+	return srv, src, u.ID, users
 }
 
 // get calls an authenticated route with a bearer token.
@@ -212,6 +246,25 @@ func TestRefresh_MintsAtTheSessionEpoch(t *testing.T) {
 			t.Fatalf("refreshed token epoch = %d; want the session's 2", got)
 		}
 		rt = next
+	}
+}
+
+// A password sign-in starts its session at the epoch it read with the
+// password hash, so a change that ends the account's sessions after that
+// read, while the sign-in is in flight, ends the new session too.
+func TestSignIn_RacingChangeEndsNewSession(t *testing.T) {
+	srv, src, id, users := epochServerWithUsers(t)
+	users.afterRead = func(string) { src.set(id, 3, nil) }
+
+	access, rt := signIn(t, srv)
+	if got := tokenEpoch(t, srv, access); got != 2 {
+		t.Errorf("raced sign-in token epoch = %d; want 2, the epoch read with the hash", got)
+	}
+	if code := get(t, srv, "/api/v1/auth/stepup", access); code != http.StatusUnauthorized {
+		t.Errorf("/auth/stepup with the raced sign-in's token = %d; want 401", code)
+	}
+	if code, _, _ := refresh(t, srv, rt); code != http.StatusUnauthorized {
+		t.Errorf("refreshing the raced sign-in's session = %d; want 401", code)
 	}
 }
 

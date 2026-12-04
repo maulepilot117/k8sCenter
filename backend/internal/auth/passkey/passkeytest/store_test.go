@@ -193,6 +193,13 @@ func TestStore_UsersPasswordRules(t *testing.T) {
 	if e, _ := s.SessionEpoch(ctx, "alice"); e != before+1 {
 		t.Errorf("epoch after reset = %d; want %d", e, before+1)
 	}
+	// A password sign-in reads the epoch with the hash, as in PostgreSQL.
+	if rec, err := rules.GetByUsername(ctx, "alice"); err != nil || rec.SessionEpoch != before+1 {
+		t.Errorf("GetByUsername = %v, %v; want epoch %d", rec, err, before+1)
+	}
+	if _, err := rules.GetByUsername(ctx, "ghost"); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("GetByUsername of a missing account = %v; want ErrUserNotFound", err)
+	}
 	if _, err := rules.ResetPasswordRemovingPasskeys(ctx, "ghost", "phc"); !errors.Is(err, auth.ErrUserNotFound) {
 		t.Errorf("reset of a missing account = %v; want ErrUserNotFound", err)
 	}
