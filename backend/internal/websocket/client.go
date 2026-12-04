@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -28,10 +29,12 @@ type TokenValidator interface {
 
 // Client represents a single WebSocket connection.
 type Client struct {
-	hub            *Hub
-	conn           *websocket.Conn
-	send           chan []byte
-	user           *auth.User
+	hub  *Hub
+	conn *websocket.Conn
+	send chan []byte
+	// user is set once, by ReadPump after the auth message, and read by the
+	// hub's goroutine too: the hub registers a client before it authenticates.
+	user           atomic.Pointer[auth.User]
 	tokenValidator TokenValidator
 	logger         *slog.Logger
 }
@@ -48,8 +51,8 @@ func NewClient(hub *Hub, conn *websocket.Conn, tv TokenValidator, logger *slog.L
 }
 
 func (c *Client) username() string {
-	if c.user != nil {
-		return c.user.Username
+	if u := c.user.Load(); u != nil {
+		return u.Username
 	}
 	return "unauthenticated"
 }
@@ -158,7 +161,8 @@ func (c *Client) waitForAuth() bool {
 		return false
 	}
 
-	c.user = auth.UserFromClaims(claims)
+	user := auth.UserFromClaims(claims)
+	c.user.Store(user)
 
 	data := mustJSON(OutgoingMessage{Type: MsgTypeAuthOK})
 	c.conn.SetWriteDeadline(time.Now().Add(writeWait))
@@ -166,7 +170,7 @@ func (c *Client) waitForAuth() bool {
 		return false
 	}
 
-	c.logger.Info("websocket client authenticated", "user", c.user.Username)
+	c.logger.Info("websocket client authenticated", "user", user.Username)
 	return true
 }
 
@@ -181,6 +185,9 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 		c.sendError(msg.ID, 400, fmt.Sprintf("subscription to %q is not allowed", msg.Kind))
 		return
 	}
+
+	// Subscribe messages are read only after waitForAuth set the user.
+	user := c.user.Load()
 
 	// Normalize kind for informer matching (P1-069: e.g. "pvcs" → "persistentvolumeclaims")
 	normalizedKind := normalizeKind(msg.Kind)
@@ -200,8 +207,8 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 			allowed, err = c.hub.accessChecker.CanAccessGroupResource(
 				ctx,
 				k8s.LocalClusterID,
-				c.user.KubernetesUsername,
-				c.user.KubernetesGroups,
+				user.KubernetesUsername,
+				user.KubernetesGroups,
 				"list",
 				apiGroup,
 				normalizedKind,
@@ -211,8 +218,8 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 			allowed, err = c.hub.accessChecker.CanAccess(
 				ctx,
 				k8s.LocalClusterID,
-				c.user.KubernetesUsername,
-				c.user.KubernetesGroups,
+				user.KubernetesUsername,
+				user.KubernetesGroups,
 				"list",
 				normalizedKind,
 				msg.Namespace,
@@ -220,7 +227,7 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 		}
 		if err != nil {
 			c.logger.Error("RBAC check failed",
-				"error", err, "user", c.user.Username,
+				"error", err, "user", user.Username,
 				"kind", msg.Kind, "namespace", msg.Namespace)
 			c.sendError(msg.ID, 500, "RBAC check failed")
 			return
@@ -235,7 +242,7 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 	c.hub.subChanges <- subChange{client: c, key: key, add: true, id: msg.ID}
 
 	c.logger.Debug("subscription requested",
-		"user", c.user.Username, "id", msg.ID,
+		"user", user.Username, "id", msg.ID,
 		"kind", msg.Kind, "namespace", msg.Namespace)
 }
 

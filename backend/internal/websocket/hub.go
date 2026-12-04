@@ -318,7 +318,8 @@ func (h *Hub) revalidateSubscriptions(ctx context.Context) {
 			continue
 		}
 		for client := range subs {
-			if client.user == nil {
+			user := client.user.Load()
+			if user == nil {
 				continue
 			}
 			checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -332,8 +333,8 @@ func (h *Hub) revalidateSubscriptions(ctx context.Context) {
 				allowed, err = h.accessChecker.CanAccessGroupResource(
 					checkCtx,
 					k8s.LocalClusterID,
-					client.user.KubernetesUsername,
-					client.user.KubernetesGroups,
+					user.KubernetesUsername,
+					user.KubernetesGroups,
 					"list",
 					apiGroup,
 					key.Kind,
@@ -343,8 +344,8 @@ func (h *Hub) revalidateSubscriptions(ctx context.Context) {
 				allowed, err = h.accessChecker.CanAccess(
 					checkCtx,
 					k8s.LocalClusterID,
-					client.user.KubernetesUsername,
-					client.user.KubernetesGroups,
+					user.KubernetesUsername,
+					user.KubernetesGroups,
 					"list",
 					key.Kind,
 					key.Namespace,
