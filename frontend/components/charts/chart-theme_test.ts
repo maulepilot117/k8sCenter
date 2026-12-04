@@ -74,6 +74,50 @@ describe("timeTicks", () => {
   test("an empty range has no ticks", () => {
     expect(timeTicks(end, end, 4)).toEqual([]);
   });
+
+  // A day chart (the compliance trend) spans local midnights. With room for
+  // few labels the only step under the cap could land once or not at all.
+  test("a narrow day chart labels its two ends when no step fits twice", () => {
+    const start = new Date(2026, 10, 4).getTime();
+    const last = new Date(2026, 11, 3).getTime();
+    expect(timeTicks(start, last, 2)).toEqual([start, last]);
+  });
+
+  test("a day chart of 7, 30 or 90 days always has two labels, within the cap", () => {
+    for (const days of [7, 30, 90]) {
+      for (let i = 0; i < 366; i++) {
+        const last = new Date(2026, 0, 1 + i).getTime();
+        const start = new Date(2026, 0, 1 + i - (days - 1)).getTime();
+        for (const max of [2, 3, 4, 5, 8, 12]) {
+          const ticks = timeTicks(start, last, max);
+          const at = `${days} days to ${new Date(last).toDateString()}, ${max} labels`;
+          expect(ticks.length, at).toBeGreaterThanOrEqual(2);
+          expect(ticks.length, at).toBeLessThanOrEqual(max);
+          for (const t of ticks) {
+            expect(t, at).toBeGreaterThanOrEqual(start);
+            expect(t, at).toBeLessThanOrEqual(last);
+            expect(new Date(t).getHours(), at).toBe(0);
+          }
+        }
+      }
+    }
+  });
+
+  test("end labels of a range off midnight are its first and last midnights", () => {
+    // 4 Nov 02:37 to 10 Nov 14:37: only the 7-day step fits two labels, and
+    // it lands once.
+    expect(timeTicks(end - 6.5 * 24 * HOUR, end, 2)).toEqual([
+      new Date(2026, 10, 5).getTime(),
+      new Date(2026, 10, 10).getTime(),
+    ]);
+  });
+
+  test("a range holding one whole hour keeps that one label", () => {
+    const start = new Date(2026, 10, 10, 14, 5).getTime();
+    expect(timeTicks(start, start + 70 * MINUTE, 2)).toEqual([
+      new Date(2026, 10, 10, 15).getTime(),
+    ]);
+  });
 });
 
 describe("timeTickFormatter", () => {
