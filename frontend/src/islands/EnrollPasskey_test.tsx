@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { getAccessToken, setAccessToken } from "@/lib/api.ts";
 import {
+  act,
   body,
   fireEvent,
   render,
@@ -154,6 +155,104 @@ test("the token is read from the fragment, removed from the URL, and checked", a
   expect(calls[0].body).toEqual({ token: "tok-123" });
   body().getByRole("button", { name: "Create passkey" });
   body().getByText(/signs in with passkeys only/);
+});
+
+/** A server whose begin answers by the link's token; finish is refused. */
+function stubBeginByToken(
+  answers: Record<string, () => Response | Promise<Response>>,
+) {
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    calls.push({ url: String(input), body });
+    if (String(input).endsWith("/enroll/finish")) {
+      return failure(400, "the passkey could not be verified");
+    }
+    const answer = answers[body.token as string];
+    if (!answer) throw new Error(`unexpected ${String(input)}`);
+    return answer();
+  }) as unknown as typeof globalThis.fetch;
+}
+
+/** Opens a link over the page: only the fragment changes, nothing reloads. */
+async function openOver(fragment: string) {
+  history.pushState({}, "", `/enroll${fragment}`);
+  await act(async () => {
+    globalThis.dispatchEvent(new Event("hashchange"));
+  });
+  await settle();
+}
+
+test("a link opened over the page is read too, and removed from the URL", async () => {
+  installWebAuthn();
+  stubBeginByToken({
+    used: () => failure(400, LINK_INVALID),
+    fresh: () => data({ ceremonyId: "c1", options: CREATION }),
+  });
+  await open("#used");
+  body().getByText(/This enrollment link is invalid or has expired/);
+
+  await openOver("#fresh");
+  expect(location.hash).toBe("");
+  expect(calls.map((c) => c.body)).toEqual([
+    { token: "used" },
+    { token: "fresh" },
+  ]);
+  body().getByRole("button", { name: "Create passkey" });
+  expect(body().queryByText(/invalid or has expired/)).toBeNull();
+});
+
+test("an older link answering late does not replace the newer one", async () => {
+  installWebAuthn();
+  let answerOld: (res: Response) => void = () => {};
+  stubBeginByToken({
+    old: () => new Promise<Response>((resolve) => (answerOld = resolve)),
+    fresh: () => data({ ceremonyId: "c1", options: CREATION }),
+  });
+  await open("#old");
+  await openOver("#fresh");
+  body().getByRole("button", { name: "Create passkey" });
+
+  await act(async () => answerOld(failure(400, LINK_INVALID)));
+  await settle();
+  body().getByRole("button", { name: "Create passkey" });
+  expect(body().queryByText(/invalid or has expired/)).toBeNull();
+});
+
+test("the passkey is created for the newer link even when the older one answers late", async () => {
+  installWebAuthn();
+  let answerOld: (res: Response) => void = () => {};
+  stubBeginByToken({
+    old: () => new Promise<Response>((resolve) => (answerOld = resolve)),
+    fresh: () => data({ ceremonyId: "c-fresh", options: CREATION }),
+  });
+  await open("#old");
+  await openOver("#fresh");
+  await act(async () =>
+    answerOld(data({ ceremonyId: "c-old", options: CREATION })),
+  );
+  await settle();
+
+  await create();
+  const [finish] = calls.filter((c) => c.url.endsWith("/enroll/finish"));
+  expect(finish.body).toMatchObject({ token: "fresh", ceremonyId: "c-fresh" });
+});
+
+test("a newer link clears the message an attempt on the older one left", async () => {
+  installWebAuthn();
+  stubBeginByToken({
+    first: () => data({ ceremonyId: "c1", options: CREATION }),
+    second: () => data({ ceremonyId: "c2", options: CREATION }),
+  });
+  await open("#first");
+  await create();
+  body().getByText("the passkey could not be verified");
+
+  await openOver("#second");
+  body().getByRole("button", { name: "Create passkey" });
+  expect(body().queryByText("the passkey could not be verified")).toBeNull();
 });
 
 test("a link the server refuses says it is invalid", async () => {

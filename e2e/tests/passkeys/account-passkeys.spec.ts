@@ -68,8 +68,12 @@ test("AE2, AE10: the last passkey cannot be removed, and removing one ends the a
       page.getByRole("button", { name: `Remove ${SETUP_PASSKEY}` }),
     ).toBeDisabled();
 
-    // AE10: the other session ends on its next request.
-    await otherPage.reload();
+    // AE10: the other session ends on its next request. The page's own
+    // background requests can get there first and send it to sign-in, which
+    // aborts a reload already under way.
+    await otherPage.reload().catch((err: Error) => {
+      if (!/ERR_ABORTED|frame was detached/.test(err.message)) throw err;
+    });
     await otherPage.waitForURL(/\/login/);
   } finally {
     await other.close();
