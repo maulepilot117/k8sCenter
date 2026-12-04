@@ -174,6 +174,7 @@ func TestListMyPasskeys_UnreadableAndUnauthenticated(t *testing.T) {
 // uses) and bob (password5678).
 type passkeyEnroll struct {
 	srv     *Server
+	store   *passkeytest.Store
 	audit   *recordingAuditLogger
 	alerts  *alertRecorder
 	adminID string
@@ -218,7 +219,7 @@ func newPasskeyEnroll(t *testing.T) *passkeyEnroll {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &passkeyEnroll{srv: srv, audit: rec, alerts: alerts, adminID: admin.ID, bobID: bob.ID}
+	return &passkeyEnroll{srv: srv, store: store, audit: rec, alerts: alerts, adminID: admin.ID, bobID: bob.ID}
 }
 
 // loginAddr numbers passwordLogin's client addresses.
@@ -751,6 +752,38 @@ func TestRemovePasskey_EndsOtherSessions(t *testing.T) {
 	if len(audits) != 1 || audits[0].Result != audit.ResultSuccess || audits[0].User != "admin" ||
 		audits[0].ResourceName != phoneID || audits[0].Detail != "passkey: Phone" {
 		t.Errorf("passkey_remove audits = %+v; want one naming Phone", audits)
+	}
+}
+
+// A session the account has moved past cannot change its passkeys, even
+// while this process still holds the session's old epoch from cache (the
+// account's sessions were ended on another replica). Both the add and the
+// removal are refused with 401, change nothing and issue no tokens.
+func TestOwnPasskeyChanges_RefuseEndedSession(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	token, _, _ := e.enroll(t, "admin", "password1234", "Laptop")
+	phoneID := decodeAdded(t, e.add(t, token, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin), "Phone")).Passkey.ID
+	ceremony, creation := e.begin(t, token) // the validator now holds this epoch
+	if _, err := e.store.BumpSessionEpoch(context.Background(), e.adminID); err != nil {
+		t.Fatal(err)
+	}
+
+	added := e.finish(t, token, ceremony, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin).Create(t, creation), "Key")
+	removed := e.remove(token, phoneID)
+	for name, w := range map[string]*httptest.ResponseRecorder{"add": added, "remove": removed} {
+		if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "accessToken") || refreshCookie(w) != "" {
+			t.Errorf("%s from an ended session = %d %s; want 401 with no tokens", name, w.Code, w.Body.String())
+		}
+	}
+	if n := e.count(t, e.adminID); n != 2 {
+		t.Errorf("passkeys = %d; want the laptop and the phone, unchanged", n)
+	}
+	audits := e.passkeyAudits()
+	if last := audits[len(audits)-1]; last.Result != audit.ResultFailure || last.Detail != "session ended before the passkey was stored" {
+		t.Errorf("last passkey_add audit = %+v; want the refused add", last)
+	}
+	if got := e.auditsOf(audit.ActionPasskeyRemove); len(got) != 0 {
+		t.Errorf("passkey_remove audits = %+v; want none", got)
 	}
 }
 

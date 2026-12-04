@@ -135,11 +135,14 @@ func (s *Service) RenamePasskey(ctx context.Context, userID, id, name string) er
 	return s.store.RenamePasskey(ctx, userID, id, name)
 }
 
-// RemovePasskey removes one of userID's passkeys and returns it with the
-// account's session epoch afterwards, which the removal moved. A passkey
-// the account does not hold is auth.ErrPasskeyNotFound; its last passkey
-// is auth.ErrLastPasskey.
-func (s *Service) RemovePasskey(ctx context.Context, userID, id string) (auth.PasskeyCredential, int64, error) {
+// RemovePasskey removes one of userID's passkeys for the signed-in session
+// sessionID, at sessionEpoch, and returns it with the account's session
+// epoch afterwards, which the removal moved. A passkey the account does not
+// hold is auth.ErrPasskeyNotFound; its last passkey is auth.ErrLastPasskey.
+// When the account has moved past sessionEpoch the session has ended:
+// nothing is removed and the error is auth.ErrSessionRevoked. The removal
+// ends every other session's step-up grant and keeps sessionID's.
+func (s *Service) RemovePasskey(ctx context.Context, userID, id, sessionID string, sessionEpoch int64) (auth.PasskeyCredential, int64, error) {
 	creds, err := s.store.ListPasskeys(ctx, userID)
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
@@ -148,7 +151,7 @@ func (s *Service) RemovePasskey(ctx context.Context, userID, id string) (auth.Pa
 	if at < 0 {
 		return auth.PasskeyCredential{}, 0, auth.ErrPasskeyNotFound
 	}
-	epoch, err := s.store.DeletePasskey(ctx, userID, id)
+	epoch, err := s.store.DeleteOwnPasskey(ctx, userID, id, sessionID, sessionEpoch)
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
@@ -275,15 +278,27 @@ func (s *Service) FinishRegistration(ctx context.Context, ceremonyID string, res
 // passkey to their own account: the ceremony must have been begun for
 // userID, without an enrollment link. Any other ceremony is
 // ErrVerification, so a ceremony id taken from another account cannot add
-// a passkey to it.
-func (s *Service) FinishOwnRegistration(ctx context.Context, ceremonyID, userID string, response []byte, name string) (auth.PasskeyCredential, int64, error) {
-	return s.finishRegistration(ctx, ceremonyID, response, name, func(c auth.PasskeyCeremony) bool {
+// a passkey to it. sessionID and sessionEpoch are the requesting session's:
+// when the account has moved past sessionEpoch the session has ended, the
+// passkey is not stored and the error is auth.ErrSessionRevoked. A first
+// passkey ends every other session's step-up grant and keeps sessionID's.
+func (s *Service) FinishOwnRegistration(ctx context.Context, ceremonyID, userID, sessionID string, sessionEpoch int64, response []byte, name string) (auth.PasskeyCredential, int64, error) {
+	return s.finishRegistrationWith(ctx, ceremonyID, response, name, func(c auth.PasskeyCeremony) bool {
 		return c.UserID == userID && c.LinkTokenHash == nil
+	}, func(ctx context.Context, cred auth.PasskeyCredential) (auth.PasskeyCredential, int64, error) {
+		return s.store.AddOwnPasskey(ctx, cred, sessionID, sessionEpoch)
 	})
 }
 
 // finishRegistration finishes a registration ceremony that owner accepts.
 func (s *Service) finishRegistration(ctx context.Context, ceremonyID string, response []byte, name string, owner func(auth.PasskeyCeremony) bool) (auth.PasskeyCredential, int64, error) {
+	return s.finishRegistrationWith(ctx, ceremonyID, response, name, owner, s.store.AddPasskey)
+}
+
+// finishRegistrationWith is finishRegistration storing a passkey not begun
+// from an enrollment link through add.
+func (s *Service) finishRegistrationWith(ctx context.Context, ceremonyID string, response []byte, name string, owner func(auth.PasskeyCeremony) bool,
+	add func(context.Context, auth.PasskeyCredential) (auth.PasskeyCredential, int64, error)) (auth.PasskeyCredential, int64, error) {
 	if err := auth.ValidatePasskeyName(name); err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
@@ -311,7 +326,7 @@ func (s *Service) finishRegistration(ctx context.Context, ceremonyID string, res
 		saved, _, epoch, err := s.store.RedeemEnrollmentLink(ctx, c.LinkTokenHash, stored)
 		return saved, epoch, err
 	}
-	return s.store.AddPasskey(ctx, stored)
+	return add(ctx, stored)
 }
 
 // parseRegistration parses the browser's attestation response. Anything it
