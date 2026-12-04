@@ -2,24 +2,19 @@ import { type FormEvent, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
-import { ApiError, api, PASSKEY_REQUIRED_PATH } from "@/lib/api.ts";
+import { ApiError, PASSKEY_REQUIRED_PATH } from "@/lib/api.ts";
 import { sessionIsEnrollOnly, useAuth } from "@/lib/auth.ts";
+import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
   abortConditional,
   conditionalAvailable,
   isPasskeyCancelled,
-  passkeysSupported,
 } from "@/lib/passkey.ts";
 import {
   MAX_PASSWORD_LENGTH,
   MAX_USERNAME_LENGTH,
 } from "@/lib/wizard-constants.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-
-/** /auth/providers' metadata: whether this install offers passkeys. */
-interface ProvidersMetadata {
-  passkeysAvailable?: boolean;
-}
 
 /** The message for a passkey sign-in that did not complete. */
 function passkeyError(err: unknown): string {
@@ -43,24 +38,21 @@ export default function LoginForm() {
   // Passkeys are offered only when the install has them (R2) and this
   // browser can use them here (a secure context with WebAuthn). Both are
   // known only in the browser, so the first render never offers them.
-  const [offerPasskeys, setOfferPasskeys] = useState(false);
+  const offerPasskeys =
+    usePasskeysAvailable({ inThisBrowser: true }).available === true;
 
   useEffect(() => {
-    if (!IS_BROWSER || !passkeysSupported()) return;
+    if (!offerPasskeys) return;
     let active = true;
     (async () => {
       try {
-        const res = await api<unknown>("/v1/auth/providers", { method: "GET" });
-        const meta = res.metadata as ProvidersMetadata | undefined;
-        if (!active || meta?.passkeysAvailable !== true) return;
-        setOfferPasskeys(true);
         if (!(await conditionalAvailable()) || !active) return;
         // Saved passkeys appear in the username field's autofill (R4).
         if (await loginWithPasskeyAutofill()) globalThis.location.href = "/";
       } catch (err) {
         // A passkey picked from autofill that failed is worth a message;
-        // anything before the user picked one (the provider list, the
-        // ceremony's start) leaves the password form as it is.
+        // anything before the user picked one (the ceremony's start) leaves
+        // the password form as it is.
         if (active && err instanceof ApiError && err.status === 401) {
           setError(passkeyError(err));
         } else if (!isPasskeyCancelled(err)) {
@@ -72,7 +64,7 @@ export default function LoginForm() {
       active = false;
       abortConditional();
     };
-  }, [loginWithPasskeyAutofill]);
+  }, [offerPasskeys, loginWithPasskeyAutofill]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();

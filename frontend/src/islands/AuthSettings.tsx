@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/Input.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { api } from "@/lib/api.ts";
+import { passkeysAvailableFrom } from "@/lib/hooks/use-passkeys-available.ts";
 import type { ProviderInfo } from "@/lib/k8s-types.ts";
 import { PasskeyPolicyCard } from "@/src/components/PasskeyPolicyCard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
@@ -38,8 +39,8 @@ export default function AuthSettings() {
         method: "GET",
       });
       setProviders(res.data);
-      const meta = res.metadata as { passkeysAvailable?: boolean } | undefined;
-      setPasskeysAvailable(meta?.passkeysAvailable === true);
+      // The provider list carries the passkey flag, so one request serves both.
+      setPasskeysAvailable(passkeysAvailableFrom(res.metadata));
     } catch {
       // fail silently
     } finally {

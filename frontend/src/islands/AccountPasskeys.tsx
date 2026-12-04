@@ -5,6 +5,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { ApiError, api, apiPost, setAccessToken } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
+import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
   createPasskey,
   isPasskeyCancelled,
@@ -85,12 +86,14 @@ export default function AccountPasskeys({
 }) {
   const { user: userSignal, logout } = useAuth();
   const user = useSignalValue(userSignal);
-  const [available, setAvailable] = useState<boolean | null>(null);
+  const { available, error: checkFailure } = usePasskeysAvailable();
   const [supported, setSupported] = useState(false);
   const [passkeys, setPasskeys] = useState<PasskeySummary[] | null>(null);
   const [loadError, setLoadError] = useState("");
   // Kept apart from loadError: a list load that succeeds clears that one.
-  const [checkError, setCheckError] = useState("");
+  const checkError = checkFailure
+    ? message(checkFailure, "Could not check whether passkeys are available")
+    : "";
   const [error, setError] = useState("");
   const [newName, setNewName] = useState("My passkey");
   const [adding, setAdding] = useState(false);
@@ -112,16 +115,6 @@ export default function AccountPasskeys({
 
   useEffect(() => {
     setSupported(passkeysSupported());
-    api<unknown>("/v1/auth/providers")
-      .then((res) => {
-        const meta = res.metadata as { passkeysAvailable?: boolean };
-        setAvailable(meta?.passkeysAvailable === true);
-      })
-      .catch((err) =>
-        setCheckError(
-          message(err, "Could not check whether passkeys are available"),
-        ),
-      );
     void load();
     // A passkey removed elsewhere stops being offered (R9).
     void syncAcceptedPasskeys();

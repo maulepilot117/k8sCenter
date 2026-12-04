@@ -246,6 +246,20 @@ test('a failed availability check is an error, not "not set up"', async () => {
   expect(body().queryByRole("button", { name: "Add passkey" })).toBeNull();
 });
 
+test("nothing is offered until the install says it has passkeys", async () => {
+  installWebAuthn();
+  stubServer({
+    routes: {
+      "GET /api/v1/auth/providers": () =>
+        new Promise<Response>(() => {}) as unknown as Response,
+    },
+  });
+  await show();
+  body().getByText(/Loading passkeys/);
+  expect(body().queryByRole("button", { name: "Add passkey" })).toBeNull();
+  expect(body().queryByText("Phone")).toBeNull();
+});
+
 test("a list that cannot be loaded is an error", async () => {
   installWebAuthn();
   stubServer({
