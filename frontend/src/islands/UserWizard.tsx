@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
-import { api, apiPost } from "@/lib/api.ts";
+import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
+import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import type { EnrollmentLinkIssued } from "@/lib/user-types.ts";
 import { EnrollmentLink } from "@/src/components/EnrollmentLink.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
@@ -51,7 +52,7 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
   const [link, setLink] = useState<EnrollmentLinkIssued | null>(null);
   // Password sign-in until /auth/providers says passkeys are available; a
   // failed check keeps asking for a password, as before passkeys (AE4).
-  const [passkeys, setPasskeys] = useState(false);
+  const passkeys = usePasskeysAvailable().available === true;
   const [dirty, setDirty] = useState(false);
   const usernameRef = useRef<HTMLInputElement>(null);
   const formRef = useLatest(form);
@@ -60,20 +61,6 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
 
   useEffect(() => {
     usernameRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    api<unknown>("/v1/auth/providers")
-      .then((res) => {
-        const meta = res.metadata as { passkeysAvailable?: boolean };
-        if (!active || meta?.passkeysAvailable !== true) return;
-        setPasskeys(true);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
   }, []);
 
   useDirtyGuard(dirty);

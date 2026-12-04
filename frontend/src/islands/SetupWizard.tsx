@@ -1,16 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { AlertingFields } from "@/components/settings/AlertingFields.tsx";
 import { MonitoringFields } from "@/components/settings/MonitoringFields.tsx";
 import { settingsInputClass } from "@/components/settings/shared.ts";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import StepRail from "@/components/wizard/StepRail.tsx";
-import { ApiError, api, apiPut, setAccessToken } from "@/lib/api.ts";
+import { ApiError, apiPut, setAccessToken } from "@/lib/api.ts";
+import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
   createPasskey,
   isPasskeyCancelled,
   type PasskeyCeremony,
-  passkeysSupported,
   postPublic,
   type SessionTokens,
   syncAcceptedPasskeys,
@@ -41,7 +41,8 @@ export default function SetupWizard() {
   const [setupToken, setSetupToken] = useState("");
   // The first admin registers a passkey instead of a password when the
   // install offers passkeys and this browser can use them (R13, KTD19).
-  const [passkeyPath, setPasskeyPath] = useState(false);
+  const passkeyPath =
+    usePasskeysAvailable({ inThisBrowser: true }).available === true;
   const [passkeyName, setPasskeyName] = useState("My passkey");
 
   const [promUrl, setPromUrl] = useState("");
@@ -62,22 +63,6 @@ export default function SetupWizard() {
   // The alerting fields need an enabled value even though the wizard doesn't
   // show the toggle.
   const [alertEnabled, setAlertEnabled] = useState(true);
-
-  useEffect(() => {
-    if (!passkeysSupported()) return;
-    let active = true;
-    api<unknown>("/v1/auth/providers")
-      .then((res) => {
-        const meta = res.metadata as { passkeysAvailable?: boolean };
-        if (active && meta?.passkeysAvailable === true) setPasskeyPath(true);
-      })
-      .catch(() => {
-        // The password path stays.
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const createAdminWithPasskey = async () => {
     if (submitting.current) return; // guard against double-click

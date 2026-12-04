@@ -5,15 +5,9 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import type { Column, Row } from "@/components/ui/ResourceTable.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
-import {
-  ApiError,
-  api,
-  apiDelete,
-  apiGet,
-  apiPost,
-  apiPut,
-} from "@/lib/api.ts";
+import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
+import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import { STEP_UP_CANCELLED } from "@/lib/step-up.ts";
 import type { EnrollmentLinkIssued, LocalUser } from "@/lib/user-types.ts";
 import {
@@ -67,9 +61,6 @@ export default function UserManager() {
   const [actionLoading, setActionLoading, actionLoadingRef] =
     useStateRef(false);
   const [wizardOpen, setWizardOpen] = useState(false);
-  // Passkey controls appear only while passkeys are available (AE4); the
-  // health banner shows either way, since unavailability strands accounts.
-  const [passkeys, setPasskeys] = useState(false);
   const [health, setHealth] = useState<PasskeyHealth | null>(null);
 
   const fetchUsers = useCallback(async () => {
@@ -90,15 +81,14 @@ export default function UserManager() {
     fetchUsers();
   }, [fetchUsers]);
 
+  // Passkey controls appear only while passkeys are available (AE4); the
+  // health banner shows either way, since unavailability strands accounts.
+  // Called after the users effect so the list is asked for first.
+  const passkeys = usePasskeysAvailable().available === true;
+
   useEffect(() => {
     if (!IS_BROWSER) return;
     let active = true;
-    api<unknown>("/v1/auth/providers")
-      .then((res) => {
-        const meta = res.metadata as { passkeysAvailable?: boolean };
-        if (active) setPasskeys(meta?.passkeysAvailable === true);
-      })
-      .catch(() => {});
     apiGet<PasskeyHealth>("/v1/users/passkey-health")
       .then((res) => {
         if (active) setHealth(res.data);
