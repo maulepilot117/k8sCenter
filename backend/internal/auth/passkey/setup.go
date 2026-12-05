@@ -36,12 +36,16 @@ func (s *Service) BeginSetupRegistration(ctx context.Context, username string) (
 	if username == "" {
 		return nil, "", errors.New("setup registration has no username")
 	}
+	wa, _, err := s.relyingParty(ctx)
+	if err != nil {
+		return nil, "", err
+	}
 	handle := make([]byte, UserHandleLen)
 	if _, err := rand.Read(handle); err != nil {
 		return nil, "", fmt.Errorf("generating user handle: %w", err)
 	}
 	// Discoverable (resident key) like every registration: see New.
-	creation, session, err := s.wa.BeginRegistration(&waUser{handle: handle, name: username})
+	creation, session, err := wa.BeginRegistration(&waUser{handle: handle, name: username})
 	if err != nil {
 		return nil, "", fmt.Errorf("beginning setup registration: %w", err)
 	}
@@ -81,7 +85,7 @@ func (s *Service) FinishSetupRegistration(ctx context.Context, ceremonyID string
 	if err != nil {
 		return auth.PasskeyCredential{}, err
 	}
-	stored, err := s.verifyRegistration(&waUser{handle: setup.UserID, name: setup.Username}, setup.SessionData, parsed, name)
+	stored, err := s.verifyRegistration(ctx, &waUser{handle: setup.UserID, name: setup.Username}, setup.SessionData, parsed, name)
 	if err != nil {
 		return auth.PasskeyCredential{}, err
 	}

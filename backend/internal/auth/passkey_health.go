@@ -2,8 +2,9 @@ package auth
 
 // passkey_health.go — conditions that strand passkey users (passkey plan
 // U9, R3). Every passkey is bound to the RP ID it was registered under, and
-// an account without a password can sign in only with a passkey. Changing or
-// clearing auth.passkeys.rpid therefore locks those users out. The backend
+// an account without a password can sign in only with a passkey. Changing the
+// passkey hostname (Settings > Authentication, or the auth.passkeys.rpid
+// preset) therefore locks those users out. The backend
 // logs these conditions at startup; the admin user page (U16) shows the
 // same ones from the same function, beside each account's sign-in method.
 
@@ -23,7 +24,7 @@ const (
 	SignInPassword SignInMethod = "password"
 	SignInPasskey  SignInMethod = "passkey"
 	// SignInAwaitingEnrollment is an account with neither: it waits for an
-	// enrollment link (or, while passkeys are off, a password reset).
+	// enrollment link (or, before a passkey hostname is saved, a password reset).
 	SignInAwaitingEnrollment SignInMethod = "awaiting_enrollment"
 )
 
@@ -60,16 +61,16 @@ type PasskeyInventory struct {
 }
 
 // PasskeyHealth is what is wrong, if anything, between the stored passkeys
-// and the configuration.
+// and the passkey hostname in force.
 type PasskeyHealth struct {
-	// ForeignRPIDs are stored RP IDs other than the configured one, sorted;
-	// passkeys bound to them no longer work. Empty while passkeys are
-	// unavailable, which StrandedAccounts reports instead.
+	// ForeignRPIDs are stored RP IDs other than the hostname in force,
+	// sorted; passkeys bound to them no longer work. Empty before a hostname
+	// is saved, which StrandedAccounts reports instead.
 	ForeignRPIDs []string
 	// ForeignCredentials counts the passkeys bound to ForeignRPIDs.
 	ForeignCredentials int
-	// StrandedAccounts counts passwordless accounts while passkeys are
-	// unavailable: none of them can sign in.
+	// StrandedAccounts counts passwordless accounts while no hostname is in
+	// force: none of them can sign in.
 	StrandedAccounts int
 }
 
@@ -79,35 +80,36 @@ func (h PasskeyHealth) OK() bool {
 }
 
 // Warnings phrases each condition for the operator, naming the setting and
-// the way out.
-func (h PasskeyHealth) Warnings(configuredRPID string) []string {
+// the way out. rpID is the hostname in force.
+func (h PasskeyHealth) Warnings(rpID string) []string {
 	var out []string
 	if len(h.ForeignRPIDs) > 0 {
 		out = append(out, fmt.Sprintf(
-			"%d passkey(s) are registered for %s, but auth.passkeys.rpid is %q, so they no longer work. "+
-				"Set rpid back, or reset the affected users (admin password reset or recover-admin).",
-			h.ForeignCredentials, strings.Join(h.ForeignRPIDs, ", "), configuredRPID))
+			"%d passkey(s) are registered for %s, but the passkey hostname is %q, so they no longer work. "+
+				"Change the hostname back under Settings > Authentication (or auth.passkeys.rpid, when the deployment sets it), "+
+				"or reset the affected users (admin password reset or recover-admin).",
+			h.ForeignCredentials, strings.Join(h.ForeignRPIDs, ", "), rpID))
 	}
 	if h.StrandedAccounts > 0 {
 		out = append(out, fmt.Sprintf(
-			"%d local account(s) have no password and can sign in only with a passkey, but passkeys are not configured "+
-				"(auth.passkeys.rpid is empty). Set rpid to the hostname they registered on, or reset their passwords.",
+			"%d local account(s) have no password and can sign in only with a passkey, but no passkey hostname is saved. "+
+				"Save the hostname they registered on under Settings > Authentication, or reset their passwords.",
 			h.StrandedAccounts))
 	}
 	return out
 }
 
-// CheckPasskeyHealth compares inv with the configured RP ID. available is
-// whether passkeys are configured (config.PasskeysConfig.Available).
-func CheckPasskeyHealth(inv PasskeyInventory, configuredRPID string, available bool) PasskeyHealth {
+// CheckPasskeyHealth compares inv with rpID, the passkey hostname in force.
+// available is whether one is in force at all (passkey.Hostnames.Current).
+func CheckPasskeyHealth(inv PasskeyInventory, rpID string, available bool) PasskeyHealth {
 	var h PasskeyHealth
 	if !available {
 		h.StrandedAccounts = inv.PasskeyOnlyAccounts
 		return h
 	}
-	for _, rpID := range slices.Sorted(maps.Keys(inv.CredentialsByRPID)) {
-		if n := inv.CredentialsByRPID[rpID]; rpID != configuredRPID && n > 0 {
-			h.ForeignRPIDs = append(h.ForeignRPIDs, rpID)
+	for _, stored := range slices.Sorted(maps.Keys(inv.CredentialsByRPID)) {
+		if n := inv.CredentialsByRPID[stored]; stored != rpID && n > 0 {
+			h.ForeignRPIDs = append(h.ForeignRPIDs, stored)
 			h.ForeignCredentials += n
 		}
 	}

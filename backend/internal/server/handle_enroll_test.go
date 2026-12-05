@@ -16,16 +16,14 @@ import (
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
-	"github.com/kubecenter/kubecenter/internal/config"
 	"github.com/kubecenter/kubecenter/internal/notifications"
 )
 
-// newEnrollLinks is newPasskeyEnroll with passkeys configured, so links
-// can be issued, and the admin signed in with a step-up window.
+// newEnrollLinks is newPasskeyEnroll with the admin signed in with a
+// step-up window, so links can be issued.
 func newEnrollLinks(t *testing.T) (*passkeyEnroll, string) {
 	t.Helper()
 	e := newPasskeyEnroll(t)
-	e.srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: loginRPID, Origins: []string{loginOrigin}}
 	return e, signInAs(t, e.srv, "admin", "password1234")
 }
 
@@ -143,11 +141,17 @@ func TestIssueEnrollmentLink(t *testing.T) {
 	if w := e.issueLink(bob, e.adminID); w.Code != http.StatusForbidden {
 		t.Errorf("non-admin = %d; want 403", w.Code)
 	}
-	// A link needs an origin to point at.
-	e.srv.Config.Auth.Passkeys.Origins = nil
-	if w := e.issueLink(admin, e.bobID); w.Code != http.StatusServiceUnavailable {
-		t.Errorf("no configured origin = %d %s; want 503", w.Code, w.Body.String())
+	// A link needs a saved hostname to point at, and one that can be read.
+	bound := e.srv.Passkeys
+	e.srv.Passkeys = passkeysBoundTo("", nil, e.store)
+	if w := e.issueLink(admin, e.bobID); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "save the passkey hostname") {
+		t.Errorf("no saved hostname = %d %s; want 503 pointing at Settings", w.Code, w.Body.String())
 	}
+	e.srv.Passkeys = passkeysUnreadable(e.store)
+	if w := e.issueLink(admin, e.bobID); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "try again") {
+		t.Errorf("unreadable hostname = %d %s; want 503 asking to try again", w.Code, w.Body.String())
+	}
+	e.srv.Passkeys = bound
 	serve(e.srv, authedRequest(http.MethodDelete, "/api/v1/auth/stepup", admin, ""))
 	assertStepUpRequired(t, e.issueLink(admin, e.bobID), auth.StepUpMethodPassword)
 }
@@ -391,10 +395,20 @@ func TestCreateUser_PasskeysAvailable(t *testing.T) {
 	}
 }
 
-// Without passkeys a password is still required, and no link is issued.
+// Before a passkey hostname is saved a password is still required, since no
+// link could reach the account, and no link is issued. While the hostname
+// cannot be read, nothing is created on a guess.
 func TestCreateUser_PasskeysUnavailable(t *testing.T) {
-	e := newPasskeyEnroll(t)
-	admin := signInAs(t, e.srv, "admin", "password1234")
+	e, admin := newEnrollLinks(t)
+	e.srv.Passkeys = passkeysUnreadable(e.store)
+	if w := e.createUser(admin, `{"username":"carol","password":"password1234","roles":["viewer"]}`); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("create with the hostname unreadable = %d %s; want 503", w.Code, w.Body.String())
+	}
+	if _, err := e.srv.LocalAuth.Store().GetByUsername(context.Background(), "carol"); err == nil {
+		t.Error("carol was created while the passkey hostname could not be read")
+	}
+
+	e.srv.Passkeys = passkeysBoundTo("", nil, e.store)
 	if w := e.createUser(admin, `{"username":"carol","roles":["viewer"]}`); w.Code != http.StatusBadRequest ||
 		!strings.Contains(w.Body.String(), "password must be 8-128 characters") {
 		t.Errorf("no password without passkeys = %d %s; want 400", w.Code, w.Body.String())
@@ -415,26 +429,14 @@ func TestCreateUser_PasskeysUnavailable(t *testing.T) {
 // password, and the admin is told to issue a link for it.
 func TestCreateUser_LinkFailure(t *testing.T) {
 	e, admin := newEnrollLinks(t)
-	e.srv.Config.Auth.Passkeys.Origins = nil
+	// A hostname without an origin: no link can be built (only a test can
+	// put one in force; saving one is refused).
+	e.srv.Passkeys = passkeysBoundTo(loginRPID, nil, e.store)
 	w := e.createUser(admin, `{"username":"carol","roles":["viewer"]}`)
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "issue a new link") {
 		t.Errorf("create with no origin = %d %s; want 500 telling the admin to issue a link", w.Code, w.Body.String())
 	}
 	if rec, err := e.srv.LocalAuth.Store().GetByUsername(context.Background(), "carol"); err != nil || rec.PasswordPHC != nil {
 		t.Errorf("carol = %+v, %v; want her created without a password", rec, err)
-	}
-}
-
-// Passkeys configured without a passkey service (never wired so in main,
-// but possible in a misconfigured build) fall back to requiring a password
-// rather than creating an account no link can reach.
-func TestCreateUser_ConfigWithoutService(t *testing.T) {
-	srv := testServer(t)
-	token, _ := loginAdmin(t, srv)
-	grantStepUp(t, srv, token)
-	srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: loginRPID, Origins: []string{loginOrigin}}
-	w := serve(srv, authedRequest(http.MethodPost, "/api/v1/users", token, `{"username":"carol","roles":["viewer"]}`))
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "password must be 8-128 characters") {
-		t.Errorf("no password, no passkey service = %d %s; want 400", w.Code, w.Body.String())
 	}
 }

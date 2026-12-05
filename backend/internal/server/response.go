@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
+	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
 // dnsLabelRegex matches valid RFC 1123 DNS labels (used for namespace validation).
@@ -247,13 +250,43 @@ type PasskeyPolicySource interface {
 	RequirePasskeys(ctx context.Context) (bool, error)
 }
 
-// passkeysOn reports whether passkeys are available on this server: the
-// operator configured them and the passkey service exists. Every passkey
-// decision (user creation, password resets, the require-passkeys policy,
-// session scopes, the providers metadata) asks this one question, so they
-// cannot disagree.
-func (s *Server) passkeysOn() bool {
-	return s.Passkeys != nil && s.Config.Auth.Passkeys.Available()
+// passkeyHostname returns the relying party passkeys use right now: the
+// deployment preset, or the hostname an admin saved. It is
+// passkey.ErrNotConfigured while there is neither (or no passkey service);
+// any other error means the saved hostname could not be read.
+func (s *Server) passkeyHostname(ctx context.Context) (passkey.Config, error) {
+	if s.Passkeys == nil {
+		return passkey.Config{}, passkey.ErrNotConfigured
+	}
+	return s.Passkeys.Hostnames().Current(ctx)
+}
+
+// passkeysOn reports whether passkeys work on this server right now: a
+// hostname is in force. Passkeys are always on; only the hostname browsers
+// bind them to can be missing. Every passkey decision (user creation,
+// password resets, the require-passkeys policy, session scopes, step-up,
+// the providers metadata) asks this one question, so they cannot disagree.
+// An error means the saved hostname could not be read; callers that would
+// change an account on the answer refuse rather than guess.
+func (s *Server) passkeysOn(ctx context.Context) (bool, error) {
+	_, err := s.passkeyHostname(ctx)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, passkey.ErrNotConfigured):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// writePasskeysUnreadable answers 503 when whether passkeys are set up
+// could not be read. Nothing is changed on a guess.
+func (s *Server) writePasskeysUnreadable(w http.ResponseWriter, err error) {
+	s.Logger.Error("reading the passkey hostname", "error", err)
+	writeJSON(w, http.StatusServiceUnavailable, api.Response{
+		Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: "could not check whether passkeys are set up; try again"},
+	})
 }
 
 // sessionScopeTimeout bounds the policy and passkey reads for one token.
@@ -265,7 +298,7 @@ const sessionScopeTimeout = 5 * time.Second
 // policy is on; otherwise a full session. A read that fails is an error,
 // never a full session.
 func (s *Server) sessionScope(ctx context.Context, user *auth.User) (string, error) {
-	if user.Provider != "local" || s.PasskeyPolicy == nil || !s.passkeysOn() {
+	if user.Provider != "local" || s.PasskeyPolicy == nil || s.Passkeys == nil {
 		return "", nil
 	}
 	on, err := s.PasskeyPolicy.RequirePasskeys(ctx)
@@ -273,6 +306,15 @@ func (s *Server) sessionScope(ctx context.Context, user *auth.User) (string, err
 		return "", fmt.Errorf("reading the require-passkeys policy: %w", err)
 	}
 	if !on {
+		return "", nil
+	}
+	// A policy left on while no hostname is in force has no effect: no one
+	// could enroll.
+	available, err := s.passkeysOn(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the passkey hostname: %w", err)
+	}
+	if !available {
 		return "", nil
 	}
 	creds, err := s.Passkeys.Passkeys(ctx, user.ID)

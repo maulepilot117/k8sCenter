@@ -85,12 +85,15 @@ func (s *Server) registerRoutes() {
 			// client secret is returned. Shares the login rate-limit bucket.
 			ar.With(middleware.RateLimit(s.RateLimiter)).Get("/oidc/{providerID}/mobile-config", s.handleOIDCMobileConfig)
 
-			// Passkey sign-in (passkey plan U10), only while passkeys are
-			// configured. Its own per-IP limiter, counted before the header
-			// checks so refused requests still spend it (KTD10).
+			// Passkey sign-in (passkey plan U10). Its own per-IP limiter,
+			// counted before the header checks so refused requests still
+			// spend it (KTD10). Every ceremony answers 409
+			// passkeys_not_configured until a passkey hostname is in force.
+			// The passkey service is always wired in main; only handler tests
+			// build a server without one.
 			if s.Passkeys != nil {
 				ar.Route("/passkey", func(pr chi.Router) {
-					pr.Use(middleware.RateLimit(s.PasskeyRateLimiter), requirePasskeyRequest)
+					pr.Use(middleware.RateLimit(s.PasskeyRateLimiter), requirePasskeyRequest, s.requirePasskeyHostname)
 					pr.Post("/login/begin", s.handlePasskeyLoginBegin)
 					pr.Post("/login/finish", s.handlePasskeyLoginFinish)
 					// Redeeming an enrollment link (U19, KTD11).
@@ -133,30 +136,30 @@ func (s *Server) registerRoutes() {
 
 			ar.Get("/auth/me", s.handleAuthMe)
 			// The caller's own passkeys; empty for an account that is not
-			// local or while passkeys are not configured.
+			// local.
 			ar.Get("/auth/me/passkeys", s.handleListMyPasskeys)
 			if s.Passkeys != nil {
 				// Adding and removing a passkey change how the account signs
-				// in (R23); renaming does not.
-				ar.With(s.requireStepUp).Post("/auth/me/passkeys/begin", s.handleAddPasskeyBegin)
-				ar.With(s.requireStepUp).Post("/auth/me/passkeys/finish", s.handleAddPasskeyFinish)
+				// in (R23); renaming does not. Adding one, and what the
+				// browser needs to drop passkeys the server no longer has
+				// (R9), need a hostname in force.
+				ar.With(s.requirePasskeyHostname, s.requireStepUp).Post("/auth/me/passkeys/begin", s.handleAddPasskeyBegin)
+				ar.With(s.requirePasskeyHostname, s.requireStepUp).Post("/auth/me/passkeys/finish", s.handleAddPasskeyFinish)
 				ar.Patch("/auth/me/passkeys/{id}", s.handleRenamePasskey)
-				// What the browser needs to drop passkeys the server no
-				// longer has (R9).
-				ar.Get("/auth/me/passkeys/accepted", s.handleAcceptedPasskeys)
+				ar.With(s.requirePasskeyHostname).Get("/auth/me/passkeys/accepted", s.handleAcceptedPasskeys)
 				ar.With(s.requireStepUp).Delete("/auth/me/passkeys/{id}", s.handleRemovePasskey)
 			}
 			// Step-up window: status, early end, and opening one by
 			// re-entering a password (local, LDAP) or signing in at the
 			// IdP again (OIDC; finished by the OIDC callback above), or with
-			// a passkey while passkeys are configured.
+			// a passkey once a passkey hostname is in force.
 			ar.Get("/auth/stepup", s.handleStepUpStatus)
 			ar.Delete("/auth/stepup", s.handleStepUpEnd)
 			ar.Post("/auth/stepup/password", s.handleStepUpPassword)
 			ar.Post("/auth/stepup/oidc/start", s.handleStepUpOIDCStart)
 			if s.Passkeys != nil {
-				ar.Post("/auth/stepup/passkey/begin", s.handleStepUpPasskeyBegin)
-				ar.Post("/auth/stepup/passkey/finish", s.handleStepUpPasskeyFinish)
+				ar.With(s.requirePasskeyHostname).Post("/auth/stepup/passkey/begin", s.handleStepUpPasskeyBegin)
+				ar.With(s.requirePasskeyHostname).Post("/auth/stepup/passkey/finish", s.handleStepUpPasskeyFinish)
 			}
 			ar.Get("/cluster/info", s.handleClusterInfo)
 
@@ -315,7 +318,7 @@ func (s *Server) registerRoutes() {
 				ur.Use(middleware.RequireAdmin)
 				ur.Get("/", s.handleListUsers)
 				// Passkey health for the user list's banner (R3): passkeys
-				// stranded by the configuration, so registered either way.
+				// stranded by the hostname in force, or by there being none.
 				ur.Get("/passkey-health", s.handlePasskeyHealth)
 				// Account changes need a step-up window (R23).
 				ur.With(s.requireStepUp, middleware.RateLimit(s.RateLimiter)).Post("/", s.handleCreateUser)
@@ -338,6 +341,10 @@ func (s *Server) registerRoutes() {
 				sr.Use(middleware.RequireAdmin)
 				sr.Get("/", s.handleGetAppSettings)
 				sr.With(s.requireStepUp).Put("/", s.handleUpdateAppSettings)
+				// The hostname passkeys are bound to (Settings >
+				// Authentication). Changing it can strand passkeys.
+				sr.Get("/passkeys", s.handleGetPasskeyHostname)
+				sr.With(s.requireStepUp).Put("/passkeys", s.handleSavePasskeyHostname)
 			})
 
 			// Auth settings routes — admin only (prevents SSRF via test endpoints)

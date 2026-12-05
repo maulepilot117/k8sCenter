@@ -38,10 +38,14 @@ data:
   {{- end }}
   {{- end }}
   {{- with (.Values.auth.passkeys | default dict) }}
+  {{- /* Passkeys are always on. rpID only presets the hostname, which an
+  admin otherwise saves in Settings > Authentication; the other keys apply
+  either way. */}}
   {{- if .rpID }}
   # Passkeys are bound to this hostname: changing it invalidates every passkey.
   KUBECENTER_AUTH_PASSKEYS_RPID: {{ .rpID | quote }}
   KUBECENTER_AUTH_PASSKEYS_ORIGINS: {{ join "," (.origins | default (list (printf "https://%s" .rpID))) | quote }}
+  {{- end }}
   {{- if .displayName }}
   KUBECENTER_AUTH_PASSKEYS_DISPLAYNAME: {{ .displayName | quote }}
   {{- end }}
@@ -50,7 +54,6 @@ data:
   "" turns provider-name fetching off. */}}
   {{- if hasKey . "providerMetadataURL" }}
   KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL: {{ .providerMetadataURL | quote }}
-  {{- end }}
   {{- end }}
   {{- end }}
   {{- if .Values.cors.allowedOrigins }}

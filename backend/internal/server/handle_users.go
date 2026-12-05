@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
@@ -51,7 +52,11 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	// While passkeys are available a new user never gets a password: they
 	// are created without one and handed an enrollment link (R10). Otherwise
 	// a password is required.
-	passkeysOn := s.passkeysOn()
+	passkeysOn, readErr := s.passkeysOn(r.Context())
+	if readErr != nil {
+		s.writePasskeysUnreadable(w, readErr)
+		return
+	}
 	switch {
 	case passkeysOn && req.Password != "":
 		writeJSON(w, http.StatusBadRequest, api.Response{
@@ -282,11 +287,18 @@ func (s *Server) handlePasskeyHealth(w http.ResponseWriter, r *http.Request) {
 		unavailable()
 		return
 	}
-	pk := s.Config.Auth.Passkeys
-	h := auth.CheckPasskeyHealth(inv, pk.RPID, pk.Available())
+	// Checked against the hostname in force, preset or saved: a passkey
+	// bound to any other hostname cannot be used.
+	rp, err := s.passkeyHostname(r.Context())
+	if err != nil && !errors.Is(err, passkey.ErrNotConfigured) {
+		s.Logger.Error("reading the passkey hostname", "error", err)
+		unavailable()
+		return
+	}
+	h := auth.CheckPasskeyHealth(inv, rp.RPID, err == nil)
 	resp := passkeyHealthResponse{
 		OK:                 h.OK(),
-		Warnings:           h.Warnings(pk.RPID),
+		Warnings:           h.Warnings(rp.RPID),
 		ForeignRPIDs:       h.ForeignRPIDs,
 		ForeignCredentials: h.ForeignCredentials,
 		StrandedAccounts:   h.StrandedAccounts,
@@ -388,12 +400,18 @@ func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request
 	// an enrollment link, never a password (R16). Once they are unavailable
 	// its passkeys cannot be used, so the reset removes them and restores
 	// password sign-in (R15).
+	// Which path runs decides whether the account's passkeys are removed, so
+	// a hostname that cannot be read refuses the reset instead of guessing.
+	passkeysOn, err := s.passkeysOn(r.Context())
+	if err != nil {
+		s.writePasskeysUnreadable(w, err)
+		return
+	}
 	removedPasskeys := 0
-	var err error
 	// Removing passkeys bumps the session epoch; drop the cached one so the
 	// account's older sessions stop on their next request.
 	defer s.TokenValidator.InvalidateEpoch(id)
-	if s.passkeysOn() {
+	if passkeysOn {
 		err = s.LocalAuth.UpdatePassword(r.Context(), id, req.Password)
 	} else {
 		removedPasskeys, err = s.LocalAuth.ResetPasswordRemovingPasskeys(r.Context(), id, req.Password)

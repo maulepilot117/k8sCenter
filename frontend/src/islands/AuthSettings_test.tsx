@@ -195,6 +195,17 @@ function policyFetch(world: PolicyWorld = {}) {
         metadata: { passkeysAvailable: world.available ?? true },
       });
     }
+    if (url.endsWith("/v1/settings/passkeys")) {
+      const configured = world.available ?? true;
+      return reply({
+        data: {
+          rpId: configured ? "k8s.example.com" : "",
+          origins: configured ? ["https://k8s.example.com"] : [],
+          preset: false,
+          configured,
+        },
+      });
+    }
     if (url.endsWith("/v1/settings")) {
       if (method === "PUT") {
         if (world.refuse) {
@@ -254,7 +265,7 @@ test("turning the policy off saves at once", async () => {
 test("AE4: with passkeys unavailable there is no switch, only the reason", async () => {
   policyFetch({ available: false });
   await renderLoaded();
-  body().getByText(/Passkeys are not configured on this installation/);
+  body().getByText(/Passkeys are not set up yet, so they cannot be required/);
   expect(policy()).toBeNull();
 });
 
@@ -281,4 +292,177 @@ test("a failed policy read shows an error and no switch", async () => {
   await renderLoaded();
   body().getByText("Could not read the require-passkeys policy.");
   expect(policy()).toBeNull();
+});
+
+// ------------------------------------------------ passkey hostname (always on)
+
+interface HostnameWorld {
+  saved?: { rpId: string; origins: string[] };
+  preset?: boolean;
+  /** The first unconfirmed save would strand passkeys (409). */
+  strand?: boolean;
+  refuse?: string;
+  failLoad?: boolean;
+}
+
+/** A fetch for the hostname card: GET/PUT /v1/settings/passkeys, and
+ * providers whose passkey flag follows the saved hostname. */
+function hostnameFetch(world: HostnameWorld = {}) {
+  let saved = world.saved ?? null;
+  const reply = (payload: unknown, status = 200) =>
+    new Response(JSON.stringify(payload), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  const view = () => ({
+    rpId: saved?.rpId ?? "",
+    origins: saved?.origins ?? [],
+    preset: world.preset ?? false,
+    configured: saved !== null,
+  });
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const sent = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method, url, body: sent });
+    if (url.endsWith("/v1/auth/providers")) {
+      return reply({
+        data: providers,
+        metadata: { passkeysAvailable: saved !== null },
+      });
+    }
+    if (url.endsWith("/v1/settings/passkeys")) {
+      if (method === "GET") {
+        return world.failLoad
+          ? reply({ error: { code: 503, message: "down" } }, 503)
+          : reply({ data: view() });
+      }
+      if (world.refuse) {
+        return reply({ error: { code: 400, message: world.refuse } }, 400);
+      }
+      if (world.strand && !sent.confirmStrand) {
+        return reply(
+          {
+            error: {
+              code: 409,
+              message: "2 registered passkey(s) are bound to old.example.com",
+              reason: "passkeys_would_strand",
+              extra: { passkeys: 2, rpIds: ["old.example.com"] },
+            },
+          },
+          409,
+        );
+      }
+      saved = { rpId: sent.rpId, origins: sent.origins };
+      return reply({ data: view() });
+    }
+    if (url.endsWith("/v1/settings")) {
+      return reply({ data: { requirePasskeys: false } });
+    }
+    return reply({ data: {} });
+  }) as unknown as typeof globalThis.fetch;
+}
+
+const hostnamePuts = () =>
+  calls.filter(
+    (c) => c.method === "PUT" && c.url.endsWith("/settings/passkeys"),
+  );
+
+test("with no hostname saved, the form is prefilled from this page's address and saving turns passkeys on", async () => {
+  hostnameFetch();
+  await renderLoaded();
+  body().getByText(/Passkeys are on\. Confirm the hostname/);
+  expect(input("Hostname").value).toBe("localhost");
+  expect(
+    (body().getByLabelText("Addresses") as HTMLTextAreaElement).value,
+  ).toBe("http://localhost");
+  // The policy cannot be required yet.
+  body().getByText(/Passkeys are not set up yet, so they cannot be required/);
+
+  type(input("Hostname"), "k8s.example.com");
+  type(
+    body().getByLabelText("Addresses"),
+    "https://k8s.example.com\nhttps://alt.k8s.example.com",
+  );
+  await click(button("Save hostname"));
+  expect(hostnamePuts().map((c) => c.body)).toEqual([
+    {
+      rpId: "k8s.example.com",
+      origins: ["https://k8s.example.com", "https://alt.k8s.example.com"],
+      confirmStrand: false,
+    },
+  ]);
+  body().getByText("k8s.example.com");
+  expect(body().queryByLabelText("Hostname")).toBeNull();
+  // The policy card follows: passkeys now work.
+  expect(policy()?.checked).toBe(false);
+});
+
+test("a saved hostname is shown and can be changed, asking first when passkeys would stop working", async () => {
+  hostnameFetch({
+    saved: { rpId: "old.example.com", origins: ["https://old.example.com"] },
+    strand: true,
+  });
+  await renderLoaded();
+  body().getByText("old.example.com");
+  await click(button("Change"));
+  body().getByText(/stop working on a new one/);
+  expect(input("Hostname").value).toBe("old.example.com");
+
+  type(input("Hostname"), "k8s.example.com");
+  type(body().getByLabelText("Addresses"), "https://k8s.example.com");
+  await click(button("Save hostname"));
+  body().getByText(/2 registered passkey\(s\) are bound to old\.example\.com/);
+  await click(button("Save anyway"));
+  expect(hostnamePuts().map((c) => c.body?.confirmStrand)).toEqual([
+    false,
+    true,
+  ]);
+  body().getByText("k8s.example.com");
+});
+
+test("cancelling the strand warning saves nothing", async () => {
+  hostnameFetch({
+    saved: { rpId: "old.example.com", origins: ["https://old.example.com"] },
+    strand: true,
+  });
+  await renderLoaded();
+  await click(button("Change"));
+  type(input("Hostname"), "k8s.example.com");
+  type(body().getByLabelText("Addresses"), "https://k8s.example.com");
+  await click(button("Save hostname"));
+  // Two Cancel buttons: the dialog's comes last.
+  const cancels = body().getAllByRole("button", { name: "Cancel" });
+  await click(cancels[cancels.length - 1]);
+  expect(hostnamePuts()).toHaveLength(1);
+  expect(input("Hostname").value).toBe("k8s.example.com");
+});
+
+test("a refused hostname shows the server's reason and keeps the form", async () => {
+  hostnameFetch({ refuse: 'hostname "10.0.0.5" is an IP address' });
+  await renderLoaded();
+  type(input("Hostname"), "10.0.0.5");
+  await click(button("Save hostname"));
+  body().getByText('hostname "10.0.0.5" is an IP address');
+  expect(input("Hostname").value).toBe("10.0.0.5");
+});
+
+test("a preset hostname is read-only", async () => {
+  hostnameFetch({
+    saved: { rpId: "k8s.example.com", origins: ["https://k8s.example.com"] },
+    preset: true,
+  });
+  await renderLoaded();
+  body().getByText(/Set by the deployment/);
+  expect(body().queryByRole("button", { name: "Change" })).toBeNull();
+});
+
+test("a failed hostname read says so", async () => {
+  hostnameFetch({ failLoad: true });
+  await renderLoaded();
+  body().getByText("Could not read the passkey hostname.");
+  expect(body().queryByLabelText("Hostname")).toBeNull();
 });

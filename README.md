@@ -239,7 +239,9 @@ helm install kubecenter ./helm/kubecenter \
 
 ### Passkeys
 
-Passkeys are off until you name the hostname k8sCenter is served on. Browsers allow passkeys only on a DNS name over HTTPS, so an install reached by IP address or plain HTTP cannot use them.
+Passkeys are always on for local accounts. An admin confirms the hostname k8sCenter is served on under **Settings › Authentication** (prefilled from the address the page is on), and everyone can then register one. Browsers allow passkeys only on a DNS name over HTTPS, so on an install reached by IP address or plain HTTP that page explains why they cannot work there yet.
+
+A deployment can preset the hostname instead; a preset wins and shows read-only in Settings:
 
 ```bash
 helm upgrade kubecenter ./helm/kubecenter \
@@ -247,7 +249,7 @@ helm upgrade kubecenter ./helm/kubecenter \
   --set auth.passkeys.rpID=k8scenter.example.com
 ```
 
-Origins default to `https://<rpID>`. Every passkey is bound to `rpID`: changing or removing it stops all of them working, and k8sCenter warns at startup and on the user list when that has happened. If an admin is locked out:
+Origins default to `https://<rpID>`. Every passkey is bound to the hostname: changing it stops all of them working, so Settings asks first, and k8sCenter warns at startup and on the user list when that has happened. If an admin is locked out:
 
 ```bash
 kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name>

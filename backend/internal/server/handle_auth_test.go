@@ -722,7 +722,6 @@ func TestHandleAuthProviders(t *testing.T) {
 
 func TestHandleAuthProviders_PasskeysAvailable(t *testing.T) {
 	srv := testServer(t)
-	srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: "localhost", Origins: []string{"http://localhost:5173"}}
 
 	available := func() bool {
 		t.Helper()
@@ -742,14 +741,22 @@ func TestHandleAuthProviders_PasskeysAvailable(t *testing.T) {
 		return resp.Metadata.PasskeysAvailable
 	}
 
-	// Configured but without a passkey service, the server has no passkey
-	// routes: the metadata must not tell clients to show passkey controls.
+	// Passkey sign-in is offered only once a hostname is in force: clients
+	// must not show a control the browser would refuse.
 	if available() {
 		t.Error("metadata.passkeysAvailable = true with no passkey service")
 	}
-	srv.Passkeys = passkeyServiceOver(t, emptyStore())
+	srv.Passkeys = passkeysBoundTo("", nil, emptyStore())
+	if available() {
+		t.Error("metadata.passkeysAvailable = true before a hostname is saved")
+	}
+	srv.Passkeys = passkeysUnreadable(emptyStore())
+	if available() {
+		t.Error("metadata.passkeysAvailable = true when the saved hostname cannot be read")
+	}
+	srv.Passkeys = passkeysBoundTo("localhost", []string{"http://localhost:5173"}, emptyStore())
 	if !available() {
-		t.Error("metadata.passkeysAvailable = false with rpid configured and the service running")
+		t.Error("metadata.passkeysAvailable = false with a hostname in force")
 	}
 }
 

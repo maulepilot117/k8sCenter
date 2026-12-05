@@ -229,7 +229,7 @@ test("without passkeys on the install the page shows no passkey controls (R2)", 
   await show();
   expect(body().queryByRole("button", { name: "Add passkey" })).toBeNull();
   expect(body().queryByText("Phone")).toBeNull();
-  body().getByText("Passkeys are not set up on this installation.");
+  body().getByText(/Passkeys are not set up yet/);
   expect(body().queryByText(/Passkeys let you sign in/)).toBeNull();
 });
 
@@ -554,7 +554,7 @@ test("the required page offers sign-out when it cannot show the passkeys", async
         },
       },
     ],
-    [/not set up on this installation/, { available: false }],
+    [/Passkeys are not set up yet/, { available: false }],
     [
       /Loading passkeys/,
       { routes: { "GET /api/v1/auth/me/passkeys": pending } },

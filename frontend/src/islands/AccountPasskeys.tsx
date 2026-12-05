@@ -222,11 +222,12 @@ export default function AccountPasskeys({
     );
   }
   if (available === false) {
-    // Passkeys are not configured on this install (R2): no controls.
+    // No passkey hostname is saved yet (R2): no controls, and who can fix it.
     return (
       <div className="space-y-5">
         <p className="text-sm text-text-secondary">
-          Passkeys are not set up on this installation.
+          Passkeys are not set up yet: an administrator saves the passkey
+          hostname under Settings › Authentication.
         </p>
         {signOutRow}
       </div>

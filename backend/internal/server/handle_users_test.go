@@ -12,7 +12,6 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
-	"github.com/kubecenter/kubecenter/internal/config"
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
@@ -588,7 +587,6 @@ func TestHandleUpdateUserPassword_AccountWithPasskeys(t *testing.T) {
 		return serve(e.srv, authedRequest(http.MethodPut, "/api/v1/users/"+e.bobID+"/password", admin, `{"password":"newpassword1"}`))
 	}
 
-	e.srv.Config.Auth.Passkeys = config.PasskeysConfig{RPID: loginRPID, Origins: []string{loginOrigin}}
 	if w := reset(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "enrollment link") {
 		t.Fatalf("reset while passkeys are available = %d %s; want 409 pointing at an enrollment link", w.Code, w.Body.String())
 	}
@@ -602,7 +600,18 @@ func TestHandleUpdateUserPassword_AccountWithPasskeys(t *testing.T) {
 		t.Errorf("bob's session after a refused reset = %d; want 200", code)
 	}
 
-	e.srv.Config.Auth.Passkeys = config.PasskeysConfig{}
+	// A hostname that cannot be read is not "passkeys are not set up": the
+	// reset is refused rather than taking bob's passkeys on a guess.
+	bound := e.srv.Passkeys
+	e.srv.Passkeys = passkeysUnreadable(e.store)
+	if w := reset(); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("reset with the passkey hostname unreadable = %d %s; want 503", w.Code, w.Body.String())
+	}
+	if n := e.count(t, e.bobID); n != 1 {
+		t.Errorf("bob's passkeys after the 503 = %d; want 1", n)
+	}
+
+	e.srv.Passkeys = passkeysBoundTo("", nil, e.store)
 	if w := reset(); w.Code != http.StatusOK {
 		t.Fatalf("reset while passkeys are unavailable = %d %s; want 200", w.Code, w.Body.String())
 	}
@@ -612,6 +621,7 @@ func TestHandleUpdateUserPassword_AccountWithPasskeys(t *testing.T) {
 	if code := get(t, e.srv, "/api/v1/auth/stepup", bobsSession); code != http.StatusUnauthorized {
 		t.Errorf("bob's passkey session after the reset = %d; want 401", code)
 	}
+	e.srv.Passkeys = bound
 	if w := passkeySignIn.signIn(t, bobsKey); w.Code != http.StatusUnauthorized {
 		t.Errorf("sign-in with the removed passkey = %d; want 401", w.Code)
 	}
@@ -774,7 +784,7 @@ func TestHandlePasskeyHealth(t *testing.T) {
 		_ = json.Unmarshal(data["warnings"], &out)
 		return out
 	}
-	configured := config.PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com"}}
+	configured := passkeysBoundTo("k8s.example.com", []string{"https://k8s.example.com"}, emptyStore())
 
 	if code, _, body := health(); code != http.StatusServiceUnavailable {
 		t.Errorf("without a source = %d %s; want 503", code, body)
@@ -786,7 +796,7 @@ func TestHandlePasskeyHealth(t *testing.T) {
 	}}
 	srv.PasskeyAccounts = source
 
-	srv.Config.Auth.Passkeys = configured
+	srv.Passkeys = configured
 	code, data, body := health()
 	if code != http.StatusOK {
 		t.Fatalf("foreign RP ID = %d %s; want 200", code, body)
@@ -802,7 +812,7 @@ func TestHandlePasskeyHealth(t *testing.T) {
 		t.Errorf("foreign RP ID warnings = %q; want one naming old.example.com", w)
 	}
 
-	srv.Config.Auth.Passkeys = config.PasskeysConfig{}
+	srv.Passkeys = passkeysBoundTo("", nil, emptyStore())
 	_, data, _ = health()
 	for key, want := range map[string]string{
 		"ok": "false", "foreignRpIds": "[]", "foreignCredentials": "0", "strandedAccounts": "3",
@@ -815,7 +825,7 @@ func TestHandlePasskeyHealth(t *testing.T) {
 		t.Errorf("passkeys unavailable warnings = %q; want one naming the stranded accounts", w)
 	}
 
-	srv.Config.Auth.Passkeys = configured
+	srv.Passkeys = configured
 	source.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"k8s.example.com": 4}, PasskeyOnlyAccounts: 3}
 	_, data, _ = health()
 	for key, want := range map[string]string{"ok": "true", "warnings": "[]", "foreignRpIds": "[]"} {
@@ -823,6 +833,14 @@ func TestHandlePasskeyHealth(t *testing.T) {
 			t.Errorf("healthy: %s = %s; want %s", key, got, want)
 		}
 	}
+
+	// An unreadable hostname is not "not set up": reporting every passkey
+	// as foreign would be a false alarm.
+	srv.Passkeys = passkeysUnreadable(emptyStore())
+	if code, _, body := health(); code != http.StatusServiceUnavailable {
+		t.Errorf("unreadable hostname = %d %s; want 503", code, body)
+	}
+	srv.Passkeys = configured
 
 	source.invErr = errors.New("database down")
 	if code, _, body := health(); code != http.StatusServiceUnavailable {

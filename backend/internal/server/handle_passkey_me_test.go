@@ -20,6 +20,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 	"github.com/kubecenter/kubecenter/internal/notifications"
+	"github.com/kubecenter/kubecenter/internal/store"
 )
 
 // fixedPasskeyList is a passkey store whose accounts all hold creds.
@@ -49,6 +50,32 @@ func passkeyServiceOver[S interface {
 
 // emptyStore is the in-memory store a double wraps.
 func emptyStore() *passkeytest.Store { return passkeytest.NewStore(auth.NewMemoryUserStore()) }
+
+// passkeysBoundTo is a passkey service over store whose hostname in force
+// is rpID with origins. An empty rpID is an install where no admin has
+// saved a hostname yet, so passkeys are not set up.
+func passkeysBoundTo(rpID string, origins []string, store *passkeytest.Store) *passkey.Service {
+	preset := passkey.Config{RPID: rpID, Origins: origins, DisplayName: "k8sCenter"}
+	return passkey.NewWithHostnames(passkey.NewHostnames(preset, nil), store, store.Users())
+}
+
+// passkeysUnreadable is a passkey service whose saved hostname cannot be
+// read (the settings database is down), so no one can tell whether
+// passkeys are set up.
+func passkeysUnreadable(store *passkeytest.Store) *passkey.Service {
+	hosts := passkey.NewHostnames(passkey.Config{DisplayName: "k8sCenter"}, unreadableHostname{})
+	return passkey.NewWithHostnames(hosts, store, store.Users())
+}
+
+type unreadableHostname struct{}
+
+func (unreadableHostname) PasskeyHostname(context.Context) (store.PasskeyHostname, error) {
+	return store.PasskeyHostname{}, errors.New("database down")
+}
+
+func (unreadableHostname) SetPasskeyHostname(context.Context, store.PasskeyHostname) error {
+	return errors.New("database down")
+}
 
 func listMyPasskeys(srv *Server, token string) *httptest.ResponseRecorder {
 	return serve(srv, authedRequest(http.MethodGet, "/api/v1/auth/me/passkeys", token, ""))

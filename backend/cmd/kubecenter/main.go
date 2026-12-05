@@ -315,32 +315,33 @@ func main() {
 
 	// Passkey provider names (KTD15) come from FIDO C-MDS, cached in
 	// PostgreSQL and refreshed at most daily by one replica, with the
-	// snapshot built into the binary as the fallback. Only an install with
-	// passkeys fetches; GET /auth/me/passkeys reads providerNames.
+	// snapshot built into the binary as the fallback. Nothing is fetched
+	// until a passkey hostname is in force; GET /auth/me/passkeys reads
+	// providerNames.
 	providerNames := passkey.NewProviderNames()
 
+	// Passkeys are always on. The hostname browsers bind them to is the
+	// deployment preset (auth.passkeys.rpid) when set, else the one an admin
+	// saves under Settings > Authentication; until one is in force, passkey
+	// ceremonies answer 409 passkeys_not_configured.
+	pk := cfg.Auth.Passkeys
+	passkeyHosts := passkey.NewHostnames(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()},
+		settingsService)
+	passkeyService := passkey.NewWithHostnames(passkeyHosts, passkeyStore, userStore)
+	go passkey.NewProviderRefresher(providerNames, passkeyStore, pk.ProviderMetadataURL, logger).
+		FetchWhileConfigured(passkeyHosts).Run(ctx)
+
 	// Warn when stored passkeys or passwordless accounts are stranded by the
-	// passkey configuration (passkey plan R3): passkeys bound to another
-	// hostname, or accounts with no password while passkeys are off. A
+	// hostname in force (passkey plan R3): passkeys bound to another
+	// hostname, or accounts with no password while no hostname is set. A
 	// failed read is logged and startup continues.
 	if inv, err := passkeyStore.PasskeyInventory(ctx); err != nil {
-		logger.Warn("checking stored passkeys against the configuration", "error", err)
+		logger.Warn("checking stored passkeys against the passkey hostname", "error", err)
+	} else if rp, err := passkeyHosts.Current(ctx); err != nil && !errors.Is(err, passkey.ErrNotConfigured) {
+		logger.Warn("reading the passkey hostname", "error", err)
 	} else {
-		pk := cfg.Auth.Passkeys
-		for _, w := range auth.CheckPasskeyHealth(inv, pk.RPID, pk.Available()).Warnings(pk.RPID) {
+		for _, w := range auth.CheckPasskeyHealth(inv, rp.RPID, err == nil).Warnings(rp.RPID) {
 			logger.Warn(w)
-		}
-	}
-	// The passkey service exists only while passkeys are configured; without
-	// it the server registers no passkey route (passkey plan U10).
-	var passkeyService *passkey.Service
-	if pk := cfg.Auth.Passkeys; pk.Available() {
-		go passkey.NewProviderRefresher(providerNames, passkeyStore, pk.ProviderMetadataURL, logger).Run(ctx)
-		passkeyService, err = passkey.New(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()},
-			passkeyStore, userStore)
-		if err != nil {
-			logger.Error("configuring passkeys", "error", err)
-			os.Exit(1)
 		}
 	}
 	rbacChecker := auth.NewRBACChecker(k8sClient, logger)

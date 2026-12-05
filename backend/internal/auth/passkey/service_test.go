@@ -542,3 +542,71 @@ func TestRemovePasskey_ReadsBeforeDeleting(t *testing.T) {
 		t.Errorf("passkeys = %d; want both kept", len(list))
 	}
 }
+
+// With no hostname in force every ceremony is ErrNotConfigured. Saving one
+// puts passkeys to work without a new service, and a passkey registered on
+// it signs in; once the hostname changes, that passkey no longer verifies.
+func TestServiceFollowsTheSavedHostname(t *testing.T) {
+	ctx := context.Background()
+	users := auth.NewMemoryUserStore()
+	if err := users.Create(ctx, auth.UserRecord{ID: "u1", Username: "alice", K8sUsername: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	hosts := NewHostnames(Config{DisplayName: "k8sCenter"}, &fakeHostnameStore{})
+	svc := NewWithHostnames(hosts, passkeytest.NewStore(users), users)
+
+	if _, _, err := svc.BeginLogin(ctx); !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("BeginLogin before a hostname = %v; want ErrNotConfigured", err)
+	}
+	if _, _, err := svc.BeginRegistration(ctx, "u1", nil); !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("BeginRegistration before a hostname = %v; want ErrNotConfigured", err)
+	}
+	if _, _, err := svc.BeginSetupRegistration(ctx, "admin"); !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("BeginSetupRegistration before a hostname = %v; want ErrNotConfigured", err)
+	}
+	if _, err := svc.AcceptedCredentials(ctx, "u1"); !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("AcceptedCredentials before a hostname = %v; want ErrNotConfigured", err)
+	}
+
+	if _, err := hosts.Save(ctx, testRPID, []string{testOrigin}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	a := passkeytest.NewAuthenticator(t, testRPID, testOrigin)
+	creation, ceremony, err := svc.BeginRegistration(ctx, "u1", nil)
+	if err != nil {
+		t.Fatalf("BeginRegistration after a save: %v", err)
+	}
+	if creation.Response.RelyingParty.ID != testRPID {
+		t.Errorf("RP ID = %q; want the saved hostname %q", creation.Response.RelyingParty.ID, testRPID)
+	}
+	cred, _, err := svc.FinishRegistration(ctx, ceremony, a.Create(t, creation), "Laptop")
+	if err != nil {
+		t.Fatalf("FinishRegistration: %v", err)
+	}
+	if cred.RPID != testRPID {
+		t.Errorf("stored RP ID = %q; want %q", cred.RPID, testRPID)
+	}
+	assertion, ceremony, err := svc.BeginLogin(ctx)
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	if res, err := svc.FinishLogin(ctx, ceremony, a.Get(t, assertion)); err != nil || res.UserID != "u1" {
+		t.Fatalf("FinishLogin = %+v, %v; want u1", res, err)
+	}
+
+	// The browser keeps answering for the old hostname; the server now
+	// expects the new one.
+	if _, err := hosts.Save(ctx, "k8s.example.com", []string{"https://k8s.example.com"}); err != nil {
+		t.Fatalf("Save of a new hostname: %v", err)
+	}
+	assertion, ceremony, err = svc.BeginLogin(ctx)
+	if err != nil {
+		t.Fatalf("BeginLogin after the change: %v", err)
+	}
+	if assertion.Response.RelyingPartyID != "k8s.example.com" {
+		t.Errorf("RP ID after the change = %q; want k8s.example.com", assertion.Response.RelyingPartyID)
+	}
+	if _, err := svc.FinishLogin(ctx, ceremony, a.Get(t, assertion)); !errors.Is(err, ErrVerification) {
+		t.Errorf("FinishLogin with a passkey for the old hostname = %v; want ErrVerification", err)
+	}
+}

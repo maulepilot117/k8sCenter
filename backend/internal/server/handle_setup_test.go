@@ -16,7 +16,6 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
-	"github.com/kubecenter/kubecenter/internal/config"
 )
 
 // validSetupBody is a minimal valid setup payload used across the loopback gate tests.
@@ -208,7 +207,6 @@ func newPasskeySetup(t *testing.T) *passkeySetup {
 	}
 	rec := &recordingAuditLogger{}
 	base.Config.Auth.SetupToken = setupTokenValue
-	base.Config.Auth.Passkeys = config.PasskeysConfig{RPID: loginRPID, Origins: []string{loginOrigin}}
 	srv := New(Deps{
 		Config:         base.Config,
 		Logger:         base.Logger,
