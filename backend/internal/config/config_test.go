@@ -377,13 +377,13 @@ func TestValidatePasskeyHostname(t *testing.T) {
 }
 
 func TestPasskeysConfigFromEnv(t *testing.T) {
-	t.Run("unset leaves passkeys unavailable", func(t *testing.T) {
+	t.Run("unset presets no hostname", func(t *testing.T) {
 		cfg, err := Load("")
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
-		if cfg.Auth.Passkeys.Available() {
-			t.Error("Available() = true with no rpid configured")
+		if cfg.Auth.Passkeys.RPID != "" {
+			t.Errorf("RPID = %q with no rpid configured", cfg.Auth.Passkeys.RPID)
 		}
 		if got := cfg.Auth.Passkeys.RPDisplayName(); got != DefaultPasskeysDisplayName {
 			t.Errorf("RPDisplayName() = %q, want %q", got, DefaultPasskeysDisplayName)
@@ -420,8 +420,8 @@ func TestPasskeysConfigFromEnv(t *testing.T) {
 			t.Fatalf("Load: %v", err)
 		}
 		p := cfg.Auth.Passkeys
-		if !p.Available() || p.RPID != "k8s.example.com" {
-			t.Errorf("RPID = %q, Available() = %v", p.RPID, p.Available())
+		if p.RPID != "k8s.example.com" {
+			t.Errorf("RPID = %q", p.RPID)
 		}
 		want := []string{"https://k8s.example.com", "https://alt.k8s.example.com:8443"}
 		if strings.Join(p.Origins, " ") != strings.Join(want, " ") {

@@ -146,11 +146,6 @@ type PasskeysConfig struct {
 	ProviderMetadataURL string `koanf:"providermetadataurl"`
 }
 
-// Available reports whether the deployment presets the passkey hostname.
-// It does not say whether passkeys work: an admin-saved hostname counts too
-// (passkey.Hostnames.Current).
-func (p PasskeysConfig) Available() bool { return p.RPID != "" }
-
 // RPDisplayName returns DisplayName, or DefaultPasskeysDisplayName when unset.
 func (p PasskeysConfig) RPDisplayName() string {
 	if p.DisplayName == "" {
