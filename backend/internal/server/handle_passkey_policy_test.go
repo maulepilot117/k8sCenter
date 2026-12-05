@@ -51,7 +51,6 @@ type policyFixture struct {
 func newPolicyFixture(t *testing.T) *policyFixture {
 	t.Helper()
 	p := newPasskeyLogin(t, false)
-	p.srv.Config.Auth.Passkeys.RPID = loginRPID
 	policy := &fakePasskeyPolicy{}
 	p.srv.PasskeyPolicy = policy
 	bob, err := p.srv.LocalAuth.CreateUser(context.Background(), "bob", "password1234", []string{"admin"}, nil)
@@ -161,7 +160,7 @@ func TestPasskeyPolicy_FullSessionsOtherwise(t *testing.T) {
 		t.Errorf("passkey sign-in under the policy: scope %q; want a full session", got)
 	}
 
-	f.srv.Config.Auth.Passkeys.RPID = ""
+	f.srv.Passkeys = passkeysBoundTo("", nil, emptyStore())
 	if access, _ := signedIn(t, f.loginBob(t)); tokenScope(t, f.srv, access) != "" {
 		t.Error("password sign-in under the policy with passkeys unavailable is enroll-only")
 	}
@@ -253,6 +252,18 @@ func TestPasskeyPolicy_UnreadablePolicyFailsClosed(t *testing.T) {
 	f.policy.set(false, nil)
 	if code, _, _ := refresh(t, f.srv, token); code != http.StatusOK {
 		t.Errorf("retrying once the policy is readable: %d; want 200 (the session was kept)", code)
+	}
+
+	// The same holds with the policy on and the passkey hostname unreadable:
+	// whether bob must enroll cannot be told, so no session is minted.
+	_, token = signedIn(t, f.loginBob(t))
+	f.policy.set(true, nil)
+	f.srv.Passkeys = passkeysUnreadable(emptyStore())
+	if w := f.loginBob(t); w.Code != http.StatusInternalServerError {
+		t.Errorf("sign-in with the passkey hostname unreadable: %d %s; want 500", w.Code, w.Body.String())
+	}
+	if code, _, _ := refresh(t, f.srv, token); code != http.StatusServiceUnavailable {
+		t.Errorf("mobile refresh with the passkey hostname unreadable: %d; want 503", code)
 	}
 }
 
