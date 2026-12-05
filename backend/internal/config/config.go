@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -116,8 +117,10 @@ const DefaultPasskeysDisplayName = "k8sCenter"
 // Service, the source of passkey provider names (passkey plan KTD15).
 const DefaultPasskeysProviderMetadataURL = "https://c-mds.fidoalliance.org/"
 
-// PasskeysConfig is the one place passkey availability comes from: passkeys
-// are available exactly when RPID is set, never from request headers.
+// PasskeysConfig is the deployment's passkey settings. Passkeys are always
+// on; RPID, when set, presets the hostname they are bound to. Without it an
+// admin saves the hostname in Settings (passkey.Hostnames). Neither is ever
+// taken from request headers.
 //
 // Env vars: KUBECENTER_AUTH_PASSKEYS_RPID, KUBECENTER_AUTH_PASSKEYS_ORIGINS
 // (comma-separated), KUBECENTER_AUTH_PASSKEYS_DISPLAYNAME and
@@ -143,7 +146,9 @@ type PasskeysConfig struct {
 	ProviderMetadataURL string `koanf:"providermetadataurl"`
 }
 
-// Available reports whether passkeys are configured on this install.
+// Available reports whether the deployment presets the passkey hostname.
+// It does not say whether passkeys work: an admin-saved hostname counts too
+// (passkey.Hostnames.Current).
 func (p PasskeysConfig) Available() bool { return p.RPID != "" }
 
 // RPDisplayName returns DisplayName, or DefaultPasskeysDisplayName when unset.
@@ -167,20 +172,35 @@ func (p PasskeysConfig) validate() error {
 		}
 		return nil
 	}
-	rpID := p.RPID
+	if err := ValidatePasskeyHostname(p.RPID, p.Origins); err != nil {
+		return fmt.Errorf("auth.passkeys: %w", err)
+	}
+	return nil
+}
+
+// ValidatePasskeyHostname checks a passkey hostname and the browser origins
+// that may use it the way a browser will, whether the hostname comes from
+// auth.passkeys or was saved by an admin. rpID must be a lowercase DNS name
+// (not an IP address; "localhost" is accepted for development), and every
+// origin must be https:// (http:// only for localhost) on rpID or a
+// subdomain of it.
+func ValidatePasskeyHostname(rpID string, origins []string) error {
+	if rpID == "" {
+		return errors.New("the hostname is empty: give the hostname k8sCenter is served on, such as k8s.example.com")
+	}
 	if rpID != strings.ToLower(rpID) {
-		return fmt.Errorf("auth.passkeys.rpid %q must be lowercase", rpID)
+		return fmt.Errorf("hostname %q must be lowercase", rpID)
 	}
 	if strings.ContainsAny(rpID, ":/[]@ ") || strings.HasPrefix(rpID, ".") || strings.HasSuffix(rpID, ".") {
-		return fmt.Errorf("auth.passkeys.rpid %q must be a bare hostname such as k8s.example.com, with no scheme, port or path", rpID)
+		return fmt.Errorf("hostname %q must be a bare hostname such as k8s.example.com, with no scheme, port or path", rpID)
 	}
 	if net.ParseIP(rpID) != nil {
-		return fmt.Errorf("auth.passkeys.rpid %q is an IP address: passkeys need a hostname, so serve k8sCenter on a DNS name", rpID)
+		return fmt.Errorf("hostname %q is an IP address: browsers allow passkeys only on a DNS name, so serve k8sCenter on one", rpID)
 	}
-	if len(p.Origins) == 0 {
-		return fmt.Errorf("auth.passkeys.origins is empty: list the origin k8sCenter is served on, such as https://%s", rpID)
+	if len(origins) == 0 {
+		return fmt.Errorf("origins is empty: list the origin k8sCenter is served on, such as https://%s", rpID)
 	}
-	for _, origin := range p.Origins {
+	for _, origin := range origins {
 		if err := validatePasskeyOrigin(rpID, origin); err != nil {
 			return err
 		}
@@ -206,26 +226,26 @@ func validateProviderMetadataURL(raw string) error {
 func validatePasskeyOrigin(rpID, origin string) error {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("auth.passkeys.origins entry %q is not an origin such as https://%s", origin, rpID)
+		return fmt.Errorf("origin %q is not an origin such as https://%s", origin, rpID)
 	}
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(origin, "/") {
-		return fmt.Errorf("auth.passkeys.origins entry %q must be scheme://host[:port] with no path, trailing slash, query or credentials", origin)
+		return fmt.Errorf("origin %q must be scheme://host[:port] with no path, trailing slash, query or credentials", origin)
 	}
 	host := u.Hostname()
 	if origin != strings.ToLower(origin) {
-		return fmt.Errorf("auth.passkeys.origins entry %q must be lowercase", origin)
+		return fmt.Errorf("origin %q must be lowercase", origin)
 	}
 	switch u.Scheme {
 	case "https":
 	case "http":
 		if host != "localhost" {
-			return fmt.Errorf("auth.passkeys.origins entry %q uses http://: browsers allow passkeys only over https:// (http:// is accepted for localhost only)", origin)
+			return fmt.Errorf("origin %q uses http://: browsers allow passkeys only over https:// (http:// is accepted for localhost only)", origin)
 		}
 	default:
-		return fmt.Errorf("auth.passkeys.origins entry %q must use https://", origin)
+		return fmt.Errorf("origin %q must use https://", origin)
 	}
 	if host != rpID && !strings.HasSuffix(host, "."+rpID) {
-		return fmt.Errorf("auth.passkeys.origins entry %q is not on auth.passkeys.rpid %q: its host must be %s or a subdomain of it", origin, rpID, rpID)
+		return fmt.Errorf("origin %q is not on hostname %q: its host must be %s or a subdomain of it", origin, rpID, rpID)
 	}
 	return nil
 }

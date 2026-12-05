@@ -319,9 +319,9 @@ func TestPasskeysConfigValidate(t *testing.T) {
 		{name: "rp id with scheme refused", cfg: PasskeysConfig{RPID: "https://k8s.example.com", Origins: []string{"https://k8s.example.com"}}, wantErr: "bare hostname"},
 		{name: "rp id with port refused", cfg: PasskeysConfig{RPID: "k8s.example.com:443", Origins: []string{"https://k8s.example.com"}}, wantErr: "bare hostname"},
 		{name: "uppercase rp id refused", cfg: PasskeysConfig{RPID: "K8s.example.com", Origins: []string{"https://k8s.example.com"}}, wantErr: "lowercase"},
-		{name: "origin on another domain refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://evil.com"}}, wantErr: "is not on auth.passkeys.rpid"},
-		{name: "suffix that is not a subdomain refused", cfg: PasskeysConfig{RPID: "example.com", Origins: []string{"https://notexample.com"}}, wantErr: "is not on auth.passkeys.rpid"},
-		{name: "parent of rp id refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://example.com"}}, wantErr: "is not on auth.passkeys.rpid"},
+		{name: "origin on another domain refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://evil.com"}}, wantErr: "is not on hostname"},
+		{name: "suffix that is not a subdomain refused", cfg: PasskeysConfig{RPID: "example.com", Origins: []string{"https://notexample.com"}}, wantErr: "is not on hostname"},
+		{name: "parent of rp id refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://example.com"}}, wantErr: "is not on hostname"},
 		{name: "origin with path refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com/app"}}, wantErr: "no path"},
 		{name: "origin with trailing slash refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com/"}}, wantErr: "trailing slash"},
 		{name: "uppercase origin refused", cfg: PasskeysConfig{RPID: "k8s.example.com", Origins: []string{"https://K8S.example.com"}}, wantErr: "lowercase"},
@@ -351,6 +351,28 @@ func TestPasskeysConfigValidate(t *testing.T) {
 				t.Fatalf("validate() = %v, want error containing %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestValidatePasskeyHostname pins the check an admin-saved hostname goes
+// through: the same rules as auth.passkeys, worded without config keys, and
+// an empty hostname refused (the config block treats empty as "no preset").
+func TestValidatePasskeyHostname(t *testing.T) {
+	if err := ValidatePasskeyHostname("k8s.example.com", []string{"https://k8s.example.com"}); err != nil {
+		t.Errorf("a valid hostname: %v", err)
+	}
+	err := ValidatePasskeyHostname("", []string{"https://k8s.example.com"})
+	if err == nil || !strings.Contains(err.Error(), "hostname is empty") {
+		t.Errorf("an empty hostname = %v; want it refused", err)
+	}
+	err = ValidatePasskeyHostname("10.0.0.5", []string{"https://10.0.0.5"})
+	if err == nil || strings.Contains(err.Error(), "auth.passkeys") {
+		t.Errorf("an IP hostname = %v; want an error that names no config key", err)
+	}
+	// From the config block, the same error names where it came from.
+	err = PasskeysConfig{RPID: "10.0.0.5", Origins: []string{"https://10.0.0.5"}}.validate()
+	if err == nil || !strings.HasPrefix(err.Error(), "auth.passkeys: ") {
+		t.Errorf("validate() = %v; want an error prefixed with auth.passkeys", err)
 	}
 }
 
