@@ -13,8 +13,8 @@ interface PolicySettings {
 const SAVE_FAILED = "Could not change the require-passkeys policy";
 
 /**
- * The require-passkeys policy (passkey plan KTD14, R12). While passkeys are
- * unavailable there is no switch to turn it on (AE4; the server refuses
+ * The require-passkeys policy (passkey plan KTD14, R12). Until the passkey
+ * hostname is saved there is no switch to turn it on (AE4; the server refuses
  * that too), only an explanation, plus a way to turn off a policy left on
  * from before, which then has no effect. Turning it on asks first, since
  * it changes how every local password user signs in.
@@ -73,9 +73,8 @@ export function PasskeyPolicyCard({ available }: { available: boolean }) {
       <div className="flex flex-col gap-3">
         {!available && (
           <p className="text-sm text-text-muted">
-            Passkeys are not configured on this installation, so they cannot be
-            required. Set auth.passkeys.rpid to the hostname people use to reach
-            k8sCenter to turn them on.
+            Passkeys are not set up yet, so they cannot be required. Save the
+            passkey hostname above first.
           </p>
         )}
         {loadFailed && (
@@ -104,7 +103,7 @@ export function PasskeyPolicyCard({ available }: { available: boolean }) {
               <p className="mt-0.5 text-xs text-text-muted">
                 {available
                   ? "A local account without a passkey must register one before it can do anything else. OIDC and LDAP accounts are not affected."
-                  : "The policy is on but has no effect while passkeys are not configured. Turn it off, or configure passkeys."}
+                  : "The policy is on but has no effect until the passkey hostname is saved. Turn it off, or save the hostname above."}
               </p>
             </div>
           </div>
