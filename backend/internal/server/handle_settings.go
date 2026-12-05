@@ -206,7 +206,17 @@ func (s *Server) handleUpdateAppSettings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	if msg := passkeyPolicyRefusal(patch, s.passkeysOn()); msg != "" {
+	// Only turning the policy on depends on passkeys being set up, so only
+	// that patch reads the hostname.
+	passkeysAvailable := false
+	if patch.RequirePasskeys != nil && *patch.RequirePasskeys {
+		var err error
+		if passkeysAvailable, err = s.passkeysOn(r.Context()); err != nil {
+			s.writePasskeysUnreadable(w, err)
+			return
+		}
+	}
+	if msg := passkeyPolicyRefusal(patch, passkeysAvailable); msg != "" {
 		writeJSON(w, http.StatusBadRequest, api.Response{
 			Error: &api.APIError{Code: 400, Message: msg},
 		})
@@ -260,7 +270,7 @@ func (s *Server) handleUpdateAppSettings(w http.ResponseWriter, r *http.Request)
 // has no effect (sessionScope checks availability).
 func passkeyPolicyRefusal(patch store.AppSettings, passkeysAvailable bool) string {
 	if patch.RequirePasskeys != nil && *patch.RequirePasskeys && !passkeysAvailable {
-		return "passkeys are not configured on this installation, so they cannot be required"
+		return "passkeys are not set up yet, so they cannot be required: save the hostname under Settings > Authentication first"
 	}
 	return ""
 }
