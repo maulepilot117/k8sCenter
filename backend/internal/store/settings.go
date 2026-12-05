@@ -162,6 +162,43 @@ func (s *SettingsService) RequirePasskeys(ctx context.Context) (bool, error) {
 	return on, nil
 }
 
+// PasskeyHostname is the hostname passkeys are bound to and the browser
+// origins their ceremonies may come from, as an admin saved them (migration
+// 000039). An empty RPID means no admin has saved one. A deployment preset
+// (auth.passkeys.rpid) takes precedence over it; this store does not know
+// about the preset.
+type PasskeyHostname struct {
+	RPID    string
+	Origins []string
+}
+
+// PasskeyHostname reads the saved hostname. Like RequirePasskeys it reads
+// the row, not the per-replica cache, so a hostname saved through any
+// replica is seen.
+func (s *SettingsService) PasskeyHostname(ctx context.Context) (PasskeyHostname, error) {
+	var h PasskeyHostname
+	if err := s.pool.QueryRow(ctx,
+		`SELECT passkeys_rp_id, passkeys_origins FROM app_settings WHERE id = 1`).Scan(&h.RPID, &h.Origins); err != nil {
+		return PasskeyHostname{}, fmt.Errorf("reading the passkey hostname: %w", err)
+	}
+	return h, nil
+}
+
+// SetPasskeyHostname saves h. The caller validates it first; the store
+// only keeps it.
+func (s *SettingsService) SetPasskeyHostname(ctx context.Context, h PasskeyHostname) error {
+	origins := h.Origins
+	if origins == nil {
+		origins = []string{}
+	}
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE app_settings SET passkeys_rp_id = $1, passkeys_origins = $2, updated_at = NOW() WHERE id = 1`,
+		h.RPID, origins); err != nil {
+		return fmt.Errorf("saving the passkey hostname: %w", err)
+	}
+	return nil
+}
+
 // MaskedSettings returns settings with sensitive fields masked.
 func MaskedSettings(s *AppSettings) *AppSettings {
 	masked := *s

@@ -1257,3 +1257,36 @@ Rollback:
 
 Inspect:
     SELECT require_passkeys FROM app_settings WHERE id = 1;
+
+
+000039_passkey_hostname_setting (passkeys always on, 2026-12-04)
+------------------------------------------------------------------------
+
+Adds app_settings.passkeys_rp_id (TEXT NOT NULL DEFAULT '') and
+app_settings.passkeys_origins (TEXT[] NOT NULL DEFAULT '{}'): the hostname
+passkeys are bound to and the browser origins ceremonies may come from, as
+an admin saved them. Re-runnable (IF NOT EXISTS).
+
+What it is for:
+  Passkeys are always on. Browsers bind every passkey to a hostname, so the
+  server must know the one it is served on. A deployment can preset it with
+  auth.passkeys.rpid, which always wins and makes these columns unused.
+  Without a preset, an admin confirms the hostname under Settings >
+  Authentication (step-up guarded), and it is stored here. Until then,
+  passkey ceremonies answer "not configured" and the UI says how to set it
+  up. Read from the row (with a short per-replica cache), so every replica
+  picks up a change within seconds.
+
+Operator action: none. An install that already sets auth.passkeys.rpid
+behaves exactly as before.
+
+Lock impact: ADD COLUMN with a constant default is a catalog-only change on
+PostgreSQL 11+; app_settings has one row.
+
+Rollback:
+  The down file drops both columns. On an install without
+  auth.passkeys.rpid, passkeys stop working until the hostname is saved
+  again; saving the same hostname makes existing passkeys work again.
+
+Inspect:
+    SELECT passkeys_rp_id, passkeys_origins FROM app_settings WHERE id = 1;
