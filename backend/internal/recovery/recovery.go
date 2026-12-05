@@ -60,9 +60,10 @@ type Deps struct {
 	Users Users
 	// Local sets the one-time password.
 	Local *auth.LocalProvider
-	// Passkeys issues the recovery link; nil when passkeys are unavailable.
+	// Passkeys issues the recovery link; nil until a passkey hostname is in
+	// force (the deployment preset or the one an admin saved).
 	Passkeys *passkey.Service
-	// Origin is the configured origin the link points at.
+	// Origin is the hostname's origin the link points at.
 	Origin    string
 	Audit     AuditStore
 	ClusterID string
@@ -239,15 +240,25 @@ func Open(ctx context.Context, configPath string, logs io.Writer) (Deps, func(),
 		Audit:     audit.NewPostgresStore(db.Pool),
 		ClusterID: cfg.ClusterID,
 	}
-	if pk := cfg.Auth.Passkeys; pk.Available() {
-		d.Passkeys, err = passkey.New(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()},
-			appstore.NewPasskeyStore(db.Pool), users)
-		if err != nil {
-			db.Close()
-			return Deps{}, nil, fmt.Errorf("configuring passkeys: %w", err)
-		}
-		if len(pk.Origins) > 0 {
-			d.Origin = pk.Origins[0]
+	// Passkeys are always on: once a hostname is in force the account gets a
+	// recovery link, and before that a one-time password. A hostname that
+	// cannot be read stops recovery rather than guessing which.
+	pk := cfg.Auth.Passkeys
+	encKey := cfg.Database.EncryptionKey
+	if encKey == "" {
+		encKey = cfg.Auth.JWTSecret // the server's fallback too
+	}
+	hosts := passkey.NewHostnames(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()},
+		appstore.NewSettingsService(db.Pool, encKey))
+	switch rp, err := hosts.Current(ctx); {
+	case errors.Is(err, passkey.ErrNotConfigured):
+	case err != nil:
+		db.Close()
+		return Deps{}, nil, fmt.Errorf("reading the passkey hostname: %w", err)
+	default:
+		d.Passkeys = passkey.NewWithHostnames(hosts, appstore.NewPasskeyStore(db.Pool), users)
+		if len(rp.Origins) > 0 {
+			d.Origin = rp.Origins[0]
 		}
 	}
 	return d, db.Close, nil
