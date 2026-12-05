@@ -73,15 +73,6 @@ const IGNORE: RegExp[] = [
   // mounts nothing at it. Deleting this entry does not restore coverage of the
   // scoped route: that path carries a ${} and is skipped as dynamic either way.
   /^\/v1\/preferences\/layouts$/,
-  // Passkey routes the backend mounts only while passkeys are configured
-  // (passkey plan U10, R2): sign-in, enrollment links, setup, step-up, and
-  // adding a passkey or reading the accepted list. This suite's backend runs
-  // without passkeys, so they are absent here by design. The passkey shard
-  // (E2E_PASSKEYS, tests/passkeys/) runs against a backend that mounts them
-  // and calls each one in its flows. GET /v1/auth/me/passkeys is always
-  // mounted and stays checked here.
-  /^\/v1\/auth\/(passkey|stepup\/passkey)\//,
-  /^\/v1\/auth\/me\/passkeys\/(accepted|begin|finish)$/,
 ];
 
 // Directory names to skip during the scan: generated build output, vendored
