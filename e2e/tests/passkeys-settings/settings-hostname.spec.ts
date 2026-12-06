@@ -18,6 +18,11 @@ import {
  * password-based suite.
  */
 
+// One pass through a one-time install: the first attempt runs setup and the
+// first passkey takes the password away, so a retry can only fail on that
+// state, never show the original failure again.
+test.describe.configure({ retries: 0 });
+
 const ADMIN = "admin";
 const PASSWORD = "admin123-settings";
 const PASSKEY_NAME = "Settings laptop";
@@ -31,8 +36,7 @@ test("an admin saves the passkey hostname in Settings, then registers and signs 
     headers: { "X-Requested-With": "XMLHttpRequest" },
     failOnStatusCode: false,
   });
-  // 409 on a retry: the first attempt already created the admin.
-  expect([200, 201, 409]).toContain(init.status());
+  expect(init.ok()).toBe(true);
 
   await page.goto("/login");
   await page.getByLabel("Username").fill(ADMIN);
@@ -67,6 +71,11 @@ test("an admin saves the passkey hostname in Settings, then registers and signs 
   await page.goto("/account");
   await page.getByLabel("Passkey name").fill(PASSKEY_NAME);
   await page.getByRole("button", { name: "Add passkey" }).click();
+  // The account has a password: its first passkey replaces it, after asking.
+  await page
+    .getByRole("dialog", { name: "Switch to passkeys" })
+    .getByRole("button", { name: "Continue" })
+    .click();
   await expect(
     page.getByRole("button", { name: `Remove ${PASSKEY_NAME}` }),
   ).toBeVisible();
