@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { browserLimit, suggestion } from "./PasskeyHostnameCard.tsx";
+import {
+  browserLimit,
+  strandTitle,
+  suggestion,
+} from "./PasskeyHostnameCard.tsx";
 
 test("browsers refuse passkeys on an IP address or over plain HTTP, except on localhost", () => {
   expect(browserLimit("10.0.0.5", "https:")).toBe("ip");
@@ -27,4 +31,9 @@ test("the suggestion is this page's address, moved to https, and nothing for an 
     rpId: "",
     origins: "",
   });
+});
+
+test("the strand dialog says so when the admin's own passkeys stop working", () => {
+  expect(strandTitle(true)).toBe("This change stops your own passkeys working");
+  expect(strandTitle(false)).toBe("Change the passkey hostname");
 });

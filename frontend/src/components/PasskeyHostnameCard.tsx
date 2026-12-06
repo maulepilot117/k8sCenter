@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
-import { ApiError, api, apiGet } from "@/lib/api.ts";
+import { ApiError, api, apiGet, errorExtraFlag } from "@/lib/api.ts";
 import { STEP_UP_CANCELLED } from "@/lib/step-up.ts";
 
 /** GET/PUT /v1/settings/passkeys. */
@@ -54,6 +54,13 @@ export function suggestion(
 const SAVE_FAILED = "Could not save the passkey hostname";
 const STRAND_REASON = "passkeys_would_strand";
 
+/** The strand dialog's title: louder when the admin's own passkeys stop too. */
+export function strandTitle(includesYou: boolean): string {
+  return includesYou
+    ? "This change stops your own passkeys working"
+    : "Change the passkey hostname";
+}
+
 /**
  * The hostname passkeys are bound to (Settings > Authentication). Passkeys
  * are always on; until a hostname is saved no one can register one. The
@@ -81,6 +88,7 @@ export function PasskeyHostnameCard({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [strand, setStrand] = useState("");
+  const [strandSelf, setStrandSelf] = useState(false);
   const savingRef = useRef(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -142,6 +150,7 @@ export function PasskeyHostnameCard({
       setStrand("");
     } catch (err) {
       if (err instanceof ApiError && err.reason === STRAND_REASON) {
+        setStrandSelf(errorExtraFlag(err, "includesYou") === true);
         setStrand(
           err.detail ?? "Registered passkeys stop working on this hostname.",
         );
@@ -262,7 +271,7 @@ export function PasskeyHostnameCard({
       </div>
       {strand && (
         <ConfirmDialog
-          title="Change the passkey hostname"
+          title={strandTitle(strandSelf)}
           message={strand}
           confirmLabel="Save anyway"
           loading={saving}

@@ -47,7 +47,10 @@ hostname, and until one is in force nobody can register a passkey. The
 hostname comes from, in order:
 
 1. **A deployment preset**, `auth.passkeys.rpid` (below). It wins, and
-   Settings shows it read-only.
+   Settings shows it read-only. The backend copies it into the saved
+   hostname at startup (`Hostnames.RememberPreset`), so removing the preset
+   later keeps the same hostname in force instead of locking passkey-only
+   accounts out.
 2. **The hostname an admin saves** under Settings › Authentication, stored in
    `app_settings.passkeys_rp_id` / `passkeys_origins` (migration 000039) and
    read through a 5-second per-replica cache. The form is prefilled from the
@@ -57,8 +60,13 @@ hostname comes from, in order:
 API: `GET`/`PUT /api/v1/settings/passkeys` (admin, `PUT` needs step-up and is
 audited) carries `{rpId, origins, preset, configured}`. `PUT` answers 409
 `passkey_hostname_preset` over a preset, and 409 `passkeys_would_strand`
-(`extra.passkeys`, the count) when registered passkeys would stop working,
-until resent with `confirmStrand: true`. Until a hostname is in force every
+(`extra.passkeys`, the count; `extra.includesYou` when the caller's own
+passkeys are among them) when registered passkeys would stop working, until
+resent with `confirmStrand: true`. The hostname is validated first, so a typo
+answers 400, never the strand prompt. With a hostname in force only the
+passkeys bound to it count as newly stranded; ones an earlier change stranded
+do not ask again. A saved hostname can be changed but not cleared: passkeys
+have no off switch. Until a hostname is in force every
 passkey ceremony answers 409 `passkeys_not_configured`. If the hostname cannot
 be read, passkey routes answer 503 and nothing changes; the server never
 guesses.
@@ -97,6 +105,11 @@ two places:
 - **On the user list**, as a banner from `GET /api/v1/users/passkey-health`
   (admin): `{ok, warnings, foreignRpIds, foreignCredentials, strandedAccounts}`.
 
+An admin whose own passkeys all stop working keeps only the step-up window
+they saved with: within it they can register a passkey at the new address,
+and after it only `recover-admin` gets them back (setting the hostname back
+needs step-up too). The strand prompt says so (`includesYou`).
+
 The ways out: set the hostname back; or, for each affected user, issue an
 enrollment link (hostname in force) or reset their password (none in force);
 for a locked-out admin, use `recover-admin`.
@@ -126,7 +139,7 @@ These need an open step-up window:
 - User management: create, delete, set password, issue an enrollment link,
   revoke a user's passkeys
 - Adding or removing your own passkey
-- `PUT /settings`
+- `PUT /settings` and `PUT /settings/passkeys`
 - Registering or deleting a cluster (`POST /clusters`, `DELETE /clusters/{id}`)
 
 Without a window, an HTTP route answers **428** with:
