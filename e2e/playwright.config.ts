@@ -20,9 +20,17 @@ const afterMainSuite = process.env.E2E_SPLIT_PROJECTS
 // tests/passkeys/, whose setup registers the first admin with a passkey: it
 // needs a database no other run has set up (CI gives the shard its own job
 // and PostgreSQL; locally, point KUBECENTER_DATABASE_URL at an empty one).
-// Without it the backend keeps passkeys off, as the rest of the suite
-// expects (admin/admin123), and those specs are ignored.
-const passkeys = !!process.env.E2E_PASSKEYS;
+// Without it the backend has no passkey hostname, so passkeys stay unusable
+// as the rest of the suite expects (admin/admin123), and those specs are
+// ignored.
+//
+// E2E_PASSKEYS=settings is the other passkey shard: no hostname preset at
+// all, and ONLY tests/passkeys-settings/ runs, where an admin saves the
+// hostname under Settings > Authentication. Saving it turns passkeys on for
+// the whole backend, so it too needs a database of its own.
+const passkeysMode = process.env.E2E_PASSKEYS ?? "";
+const passkeysSettings = passkeysMode === "settings";
+const passkeys = !!passkeysMode && !passkeysSettings;
 const baseURL =
   process.env.BASE_URL ??
   (process.env.CI ? "http://localhost:8000" : "http://localhost:5173");
@@ -39,7 +47,9 @@ const passkeyEnv: Record<string, string> = passkeys
       // No provider-name download in a test run.
       KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL: "",
     }
-  : {};
+  : passkeysSettings
+    ? { KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL: "" }
+    : {};
 
 export default defineConfig({
   testDir: "./tests",
@@ -126,7 +136,16 @@ export default defineConfig({
       : []),
   ],
 
-  projects: passkeys
+  projects: passkeysSettings
+    ? [
+        {
+          // The hostname saved in Settings rather than preset; see above.
+          name: "passkeys-settings",
+          testDir: "./tests/passkeys-settings",
+          use: { ...devices["Desktop Chrome"] },
+        },
+      ]
+    : passkeys
     ? [
         {
           // Registers the first admin with a passkey through Chromium's
@@ -165,8 +184,9 @@ export default defineConfig({
       // spec in this project renders the shipped default and asserts where it
       // puts things.
       testIgnore: [
-        // The passkey shard's specs run only with E2E_PASSKEYS (above).
+        // The passkey shards' specs run only with E2E_PASSKEYS (above).
         /[\/]passkeys[\/]/,
+        /[\/]passkeys-settings[\/]/,
         /api-routes\.spec\.ts/,
         /dashboard-layout\.spec\.ts/,
         /discoverability\.spec\.ts/,

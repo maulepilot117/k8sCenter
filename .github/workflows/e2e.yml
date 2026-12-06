@@ -92,6 +92,13 @@ jobs:
             slug: passkeys
             passkeys: "1"
             args: --project=passkeys
+          # The other passkey path: no hostname preset, so an admin saves it
+          # under Settings > Authentication. Saving it turns passkeys on for
+          # the whole backend, so it gets a leg and database of its own too.
+          - name: passkeys (Settings hostname)
+            slug: passkeys-settings
+            passkeys: settings
+            args: --project=passkeys-settings
 
     services:
       postgres:
@@ -199,7 +206,7 @@ jobs:
           # implementation. Without this the spec silently falls back to a
           # source-level assertion.
           E2E_ALT_BASE_URL: "http://localhost:5173"
-          # Empty on every leg but `passkeys`.
+          # Empty on every leg but the two passkey legs (`1`, `settings`).
           E2E_PASSKEYS: ${{ matrix.passkeys }}
           # Through env, not interpolated into the script (actionlint/zizmor
           # template-injection rule). The matrix is the only thing that sets it.
