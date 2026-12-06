@@ -188,7 +188,9 @@ auth:
   passkeys:
     # Optional preset of the hostname, e.g. "k8scenter.example.com". When
     # set it wins over the one saved in Settings, which then shows it
-    # read-only. Empty → an admin saves it in Settings.
+    # read-only. Empty → an admin saves it in Settings. The backend copies a
+    # preset into Settings at startup, so removing it later keeps the same
+    # hostname in force; changing it is the WARNING above.
     rpID: ""
     # Browser origins sign-in may come from: https:// (http:// only for
     # localhost), on rpID or a subdomain of it, with no path or trailing

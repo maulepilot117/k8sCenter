@@ -327,6 +327,13 @@ func main() {
 	pk := cfg.Auth.Passkeys
 	passkeyHosts := passkey.NewHostnames(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()},
 		settingsService)
+	// A preset is remembered as the saved hostname, so removing it later
+	// keeps passkeys working instead of locking passwordless accounts out.
+	if wrote, err := passkeyHosts.RememberPreset(ctx); err != nil {
+		logger.Warn("remembering the preset passkey hostname", "error", err)
+	} else if wrote {
+		logger.Info("remembered the preset passkey hostname in settings", "rpId", pk.RPID)
+	}
 	passkeyService := passkey.NewWithHostnames(passkeyHosts, passkeyStore, userStore)
 	go passkey.NewProviderRefresher(providerNames, passkeyStore, pk.ProviderMetadataURL, logger).
 		FetchWhileConfigured(passkeyHosts).Run(ctx)

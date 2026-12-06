@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -108,6 +109,28 @@ func (h *Hostnames) Save(ctx context.Context, rpID string, origins []string) (Co
 		return Config{}, err
 	}
 	return h.remember(saved), nil
+}
+
+// RememberPreset copies a deployment preset into the saved hostname when the
+// two differ, so removing the preset later keeps the same hostname in force
+// rather than stranding every passkey and leaving passwordless accounts with
+// no way in. It reports whether it wrote anything; without a preset or a
+// settings store it does nothing.
+func (h *Hostnames) RememberPreset(ctx context.Context) (bool, error) {
+	if !h.Preset() || h.saved == nil {
+		return false, nil
+	}
+	got, err := h.saved.PasskeyHostname(ctx)
+	if err != nil {
+		return false, err
+	}
+	if got.RPID == h.preset.RPID && slices.Equal(got.Origins, h.preset.Origins) {
+		return false, nil
+	}
+	if err := h.saved.SetPasskeyHostname(ctx, store.PasskeyHostname{RPID: h.preset.RPID, Origins: h.preset.Origins}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // remember caches got as the relying party in force on this replica.

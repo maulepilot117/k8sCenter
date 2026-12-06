@@ -149,3 +149,36 @@ func TestHostnames_NoStore(t *testing.T) {
 		t.Error("Save() without a store succeeded")
 	}
 }
+
+// A preset is copied into the saved hostname at startup, so removing it
+// later keeps the same hostname in force instead of stranding every
+// passkey; an unchanged preset writes nothing.
+func TestHostnames_RememberPreset(t *testing.T) {
+	ctx := t.Context()
+	saved := &fakeHostnameStore{}
+	preset := Config{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com"}}
+	h, _ := newTestHostnames(preset, saved)
+	if wrote, err := h.RememberPreset(ctx); err != nil || !wrote {
+		t.Fatalf("RememberPreset() = %v, %v; want the preset written", wrote, err)
+	}
+	if saved.h.RPID != "k8s.example.com" || !slices.Equal(saved.h.Origins, preset.Origins) {
+		t.Errorf("saved hostname = %+v; want the preset", saved.h)
+	}
+	if wrote, err := h.RememberPreset(ctx); err != nil || wrote {
+		t.Errorf("RememberPreset() again = %v, %v; want nothing written", wrote, err)
+	}
+
+	// The preset is removed: the remembered hostname stays in force.
+	after, _ := newTestHostnames(Config{}, saved)
+	if got, err := after.Current(ctx); err != nil || got.RPID != "k8s.example.com" {
+		t.Errorf("Current() after removing the preset = %+v, %v; want k8s.example.com", got, err)
+	}
+	if wrote, err := after.RememberPreset(ctx); err != nil || wrote {
+		t.Errorf("RememberPreset() without a preset = %v, %v; want nothing written", wrote, err)
+	}
+
+	saved.readErr = errors.New("database down")
+	if _, err := h.RememberPreset(ctx); err == nil {
+		t.Error("RememberPreset() with the setting unreadable = nil; want the error")
+	}
+}
