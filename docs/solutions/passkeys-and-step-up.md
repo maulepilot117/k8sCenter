@@ -281,7 +281,11 @@ to the login page.
 - **E2E:** the passkey specs live in `e2e/tests/passkeys/` and run only with
   `E2E_PASSKEYS=1`, which starts the backend with the hostname preset to `localhost` and
   selects the `passkeys-setup` and `passkeys` projects. CI runs them as the
-  `passkeys` leg of the e2e `suite` matrix. The setup project registers the
+  `passkeys` leg of the e2e `suite` matrix. The hostname saved in Settings
+  (no preset) has its own leg, `passkeys-settings`: `E2E_PASSKEYS=settings`
+  starts the backend with no hostname and runs only
+  `e2e/tests/passkeys-settings/`, where the admin saves `localhost` in
+  Settings, registers a passkey and signs in with it. The setup project registers the
   first admin with a passkey through Chromium's CDP virtual authenticator
   (`virtual-authenticator.ts`) and saves it for the other specs. The normal
   suite excludes them.
