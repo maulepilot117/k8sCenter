@@ -58,6 +58,106 @@ func TestMigration000038_UpIsIdempotent(t *testing.T) {
 	}
 }
 
+// The admin-saved passkey hostname arrives empty on the singleton row, cannot
+// be NULL, and rolling back removes it.
+func TestMigration000039_RoundTrip(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	if err := m.Migrate(38); err != nil {
+		t.Fatalf("migrating to 000038: %v", err)
+	}
+	for _, c := range []string{"passkeys_rp_id", "passkeys_origins"} {
+		if columnExists(t, pool, "app_settings", c) {
+			t.Fatalf("%s exists before 000039", c)
+		}
+	}
+
+	if err := m.Migrate(39); err != nil {
+		t.Fatalf("migrating to 000039: %v", err)
+	}
+	var rpID *string
+	var origins []string
+	if err := pool.QueryRow(ctx, `SELECT passkeys_rp_id, passkeys_origins FROM app_settings WHERE id = 1`).Scan(&rpID, &origins); err != nil {
+		t.Fatalf("reading the hostname: %v", err)
+	}
+	if rpID == nil || *rpID != "" || origins == nil || len(origins) != 0 {
+		t.Errorf("after the up migration rp_id = %v, origins = %#v; want empty, not NULL", rpID, origins)
+	}
+	for _, c := range []string{"passkeys_rp_id", "passkeys_origins"} {
+		if _, err := pool.Exec(ctx, `UPDATE app_settings SET `+c+` = NULL WHERE id = 1`); !isPgError(err, "23502") {
+			t.Errorf("setting %s to NULL = %v; want a NOT NULL violation", c, err)
+		}
+	}
+
+	if err := m.Migrate(38); err != nil {
+		t.Fatalf("rolling back 000039: %v", err)
+	}
+	for _, c := range []string{"passkeys_rp_id", "passkeys_origins"} {
+		if columnExists(t, pool, "app_settings", c) {
+			t.Errorf("%s survived the down migration", c)
+		}
+	}
+	if err := m.Migrate(39); err != nil {
+		t.Fatalf("re-applying 000039: %v", err)
+	}
+}
+
+// Running the up file against a database already at 39 must not fail.
+func TestMigration000039_UpIsIdempotent(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	if err := m.Migrate(39); err != nil {
+		t.Fatalf("migrating to 000039: %v", err)
+	}
+	up, err := os.ReadFile("migrations/000039_passkey_hostname_setting.up.sql")
+	if err != nil {
+		t.Fatalf("reading the up file: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), string(up)); err != nil {
+		t.Errorf("re-running 000039 up on a database at 39: %v", err)
+	}
+}
+
+// A hostname saved through one replica's service is read by another's, and
+// saving with no origins stores an empty list rather than failing on NULL.
+func TestSettingsService_PasskeyHostname(t *testing.T) {
+	pool := testDB(t)
+	lockAppSettings(t, pool)
+	ctx := t.Context()
+	this := NewSettingsService(pool, "")
+	other := NewSettingsService(pool, "")
+
+	read := func(svc *SettingsService) PasskeyHostname {
+		t.Helper()
+		h, err := svc.PasskeyHostname(ctx)
+		if err != nil {
+			t.Fatalf("PasskeyHostname: %v", err)
+		}
+		return h
+	}
+
+	if err := other.SetPasskeyHostname(ctx, PasskeyHostname{RPID: "k8s.example.com", Origins: []string{"https://k8s.example.com"}}); err != nil {
+		t.Fatalf("saving the hostname: %v", err)
+	}
+	if got := read(this); got.RPID != "k8s.example.com" || len(got.Origins) != 1 || got.Origins[0] != "https://k8s.example.com" {
+		t.Errorf("PasskeyHostname() = %+v; want the hostname saved through the other service", got)
+	}
+
+	// A settings patch leaves the hostname alone.
+	if err := this.Update(ctx, AppSettings{MonitoringNamespace: new("e2e-monitoring")}); err != nil {
+		t.Fatalf("patching another setting: %v", err)
+	}
+	if got := read(other); got.RPID != "k8s.example.com" {
+		t.Errorf("a settings patch changed the hostname to %q", got.RPID)
+	}
+
+	if err := this.SetPasskeyHostname(ctx, PasskeyHostname{}); err != nil {
+		t.Fatalf("clearing the hostname: %v", err)
+	}
+	if got := read(other); got.RPID != "" || len(got.Origins) != 0 {
+		t.Errorf("PasskeyHostname() after clearing = %+v; want empty", got)
+	}
+}
+
 // Covers U15 (KTD14): the policy is patched like every other setting, and
 // RequirePasskeys sees a change made through another replica's service,
 // whose cached settings this one never refreshes.

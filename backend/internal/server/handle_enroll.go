@@ -16,6 +16,7 @@ package server
 // back in for a user who lost every passkey (F5).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,36 +48,56 @@ var enrollLinkInvalid = api.Response{Error: &api.APIError{
 	Message: "this enrollment link is invalid or has expired; ask an administrator for a new one",
 }}
 
-// errNoEnrollOrigin refuses a link while no origin is configured for it to
-// point at.
-var errNoEnrollOrigin = errors.New("passkeys are not configured")
+var (
+	// errNoEnrollOrigin refuses a link while no passkey hostname is in force
+	// for it to point at.
+	errNoEnrollOrigin = errors.New("passkeys are not set up yet: save the passkey hostname under Settings > Authentication first")
+	// errEnrollOriginUnreadable wraps a failed read of the saved hostname.
+	errEnrollOriginUnreadable = errors.New("reading the passkey hostname")
+)
+
+// enrollOrigin is the origin an enrollment link points at: the first origin
+// of the hostname in force. It is errNoEnrollOrigin before a hostname is
+// saved and wraps errEnrollOriginUnreadable when it cannot be read.
+func (s *Server) enrollOrigin(ctx context.Context) (string, error) {
+	rp, err := s.passkeyHostname(ctx)
+	switch {
+	case errors.Is(err, passkey.ErrNotConfigured):
+		return "", errNoEnrollOrigin
+	case err != nil:
+		return "", fmt.Errorf("%w: %w", errEnrollOriginUnreadable, err)
+	case len(rp.Origins) == 0:
+		return "", errNoEnrollOrigin
+	}
+	return rp.Origins[0], nil
+}
 
 // issueEnrollmentLink issues an enrollment link for account id on caller's
 // behalf, superseding the account's earlier one, and audits the issue
 // (never the token). The caller sets Cache-Control: no-store on the
 // response that carries the link.
 func (s *Server) issueEnrollmentLink(r *http.Request, caller *auth.User, id string) (enrollmentLinkIssued, error) {
-	origins := s.Config.Auth.Passkeys.Origins
-	if len(origins) == 0 {
-		return enrollmentLinkIssued{}, errNoEnrollOrigin
+	origin, err := s.enrollOrigin(r.Context())
+	if err != nil {
+		return enrollmentLinkIssued{}, err
 	}
 	token, link, err := s.Passkeys.IssueEnrollmentLink(r.Context(), id, auth.LinkPurposeEnroll, caller.Username)
 	if err != nil {
 		return enrollmentLinkIssued{}, err
 	}
-	return s.linkIssued(r, caller, token, link), nil
+	return s.linkIssued(r, caller, origin, token, link), nil
 }
 
-// linkIssued audits an issued link (never its token) and builds the URL
-// the admin hands over. The caller checked an origin is configured.
-func (s *Server) linkIssued(r *http.Request, caller *auth.User, token string, link auth.EnrollmentLink) enrollmentLinkIssued {
+// linkIssued audits an issued link (never its token) and builds the URL,
+// at origin, that the admin hands over.
+func (s *Server) linkIssued(r *http.Request, caller *auth.User, origin, token string, link auth.EnrollmentLink) enrollmentLinkIssued {
 	entry := s.newAuditEntry(r, caller.Username, audit.ActionEnrollmentLinkIssue, audit.ResultSuccess)
 	entry.ResourceKind = "User"
 	entry.ResourceName = link.UserID
 	entry.Detail = "expires " + link.ExpiresAt.UTC().Format(time.RFC3339)
 	s.AuditLogger.Log(r.Context(), entry)
 	return enrollmentLinkIssued{
-		URL:       strings.TrimRight(s.Config.Auth.Passkeys.Origins[0], "/") + "/enroll#" + token,
+		URL:       strings.TrimRight(origin, "/") + "/enroll#" + token,
 		ExpiresAt: link.ExpiresAt,
 	}
 }
@@ -98,6 +119,9 @@ func (s *Server) handleIssueEnrollmentLink(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, api.Response{
 			Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: err.Error()},
 		})
+		return
+	case errors.Is(err, errEnrollOriginUnreadable):
+		s.writePasskeysUnreadable(w, err)
 		return
 	case errors.Is(err, auth.ErrUserNotFound):
 		writeJSON(w, http.StatusNotFound, api.Response{
@@ -319,11 +343,17 @@ func (s *Server) handleRevokeUserPasskeys(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	issuer := ""
+	issuer, origin := "", ""
 	if r.URL.Query().Get("enrollmentLink") == "1" {
-		if len(s.Config.Auth.Passkeys.Origins) == 0 {
+		var err error
+		origin, err = s.enrollOrigin(r.Context())
+		switch {
+		case errors.Is(err, errEnrollOriginUnreadable):
+			s.writePasskeysUnreadable(w, err)
+			return
+		case err != nil:
 			writeJSON(w, http.StatusServiceUnavailable, api.Response{
-				Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: errNoEnrollOrigin.Error()},
+				Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: err.Error()},
 			})
 			return
 		}
@@ -376,7 +406,7 @@ func (s *Server) handleRevokeUserPasskeys(w http.ResponseWriter, r *http.Request
 
 	out := passkeysRevoked{Revoked: len(rev.Revoked)}
 	if rev.Link != nil {
-		issued := s.linkIssued(r, caller, rev.LinkToken, *rev.Link)
+		issued := s.linkIssued(r, caller, origin, rev.LinkToken, *rev.Link)
 		out.EnrollmentLink = &issued
 		w.Header().Set("Cache-Control", "no-store")
 	}

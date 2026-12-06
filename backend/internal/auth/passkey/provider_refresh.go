@@ -55,6 +55,9 @@ type ProviderRefresher struct {
 	url    string
 	client *http.Client
 	logger *slog.Logger
+	// hosts, when set, holds fetching off until a passkey hostname is in
+	// force, so an install that has not set passkeys up never contacts C-MDS.
+	hosts *Hostnames
 
 	// failing is the last fetch failure logged, so a lasting outage logs one
 	// warning rather than one per attempt. Only Run's goroutine touches it.
@@ -84,6 +87,13 @@ func NewProviderRefresher(names *ProviderNames, store ProviderMetadataStore, met
 			},
 		},
 	}
+}
+
+// FetchWhileConfigured holds fetching off while hosts has no hostname in
+// force; stored copies are still installed. It returns r.
+func (r *ProviderRefresher) FetchWhileConfigured(hosts *Hostnames) *ProviderRefresher {
+	r.hosts = hosts
+	return r
 }
 
 // Run ticks at once, so a new replica shows cached names without waiting,
@@ -118,6 +128,13 @@ func (r *ProviderRefresher) Tick(ctx context.Context) error {
 	}
 	if r.url == "" {
 		return nil
+	}
+	if r.hosts != nil {
+		if _, err := r.hosts.Current(ctx); errors.Is(err, ErrNotConfigured) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 	}
 	serial, claimed, err := r.store.ClaimProviderMetadataRefresh(ctx, ProviderRetryAfter)
 	if err != nil || !claimed {

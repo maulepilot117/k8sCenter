@@ -67,7 +67,7 @@ func TestPasskeyHealthWarnings(t *testing.T) {
 
 	h = CheckPasskeyHealth(PasskeyInventory{PasskeyOnlyAccounts: 4}, "", false)
 	w = h.Warnings("")
-	if len(w) != 1 || !strings.Contains(w[0], "4 local account(s)") || !strings.Contains(w[0], "auth.passkeys.rpid is empty") {
+	if len(w) != 1 || !strings.Contains(w[0], "4 local account(s)") || !strings.Contains(w[0], "no passkey hostname is saved") {
 		t.Errorf("stranded warning = %q; want the count and the empty setting", w)
 	}
 }

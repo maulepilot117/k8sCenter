@@ -180,6 +180,17 @@ k8scenter/
 
 ## Architecture Principles
 
+### No default-off feature gates
+
+A shipped feature is on. Never hide a feature behind a config value, Helm value or flag that defaults to off, and never make "set this value" the way to turn it on (this was called out on the Rubrik backup provider, then repeated on passkeys).
+
+- If a feature needs install-specific input (a hostname, an endpoint, a credential), ship it on and ask for that input in the UI: an admin enters it under Settings, prefilled where the browser or cluster can supply it, guarded and audited like other settings. Until it is given, the feature says what is missing and where to give it, rather than vanishing.
+- A Helm or config value may *preset* that input. A preset wins and shows read-only in the UI; it is never the only way in.
+- When the environment cannot support the feature (an IP address, plain HTTP, a missing CRD), keep it visible and explain the limit. Hiding it reads as "this product cannot do that".
+- What stays legitimate: a security control that narrows exposure (e.g. `networkPolicy.egress.allowPasskeyMetadataEgress`), optional subcharts the operator deploys (`monitoring.deploy`, `postgresql.enabled`), and CRD discovery of third-party operators. None of these hides a k8sCenter feature.
+
+The passkey hostname (`PasskeyHostnameCard`, `GET/PUT /settings/passkeys`, `passkey.Hostnames`) is the reference implementation.
+
 ### Backend (Go)
 - **All k8s API calls use user impersonation.** Never use the service account's own permissions. ClusterRouter handles multi-cluster routing via X-Cluster-ID header.
 - **Informers for read (local cluster only), direct API calls for write.** Remote clusters always use direct API calls, not informers.
@@ -203,7 +214,7 @@ k8scenter/
 - **CSP headers, NetworkPolicy, Pod Security Standards (restricted profile).**
 - **Audit logging for all write operations.** PostgreSQL-backed, 90-day retention.
 - **Multi-cluster: admin role required for non-local clusters.** SSRF blocklist on registration + DNS re-resolution at connection time.
-- **Passkeys (local accounts) are off until `auth.passkeys.rpid` is set** to an HTTPS hostname. Every passkey is bound to that hostname, so changing it strands them (startup warning + `GET /users/passkey-health` banner); a locked-out admin is recovered with `kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name>`.
+- **Passkeys (local accounts) are always on.** An admin confirms the HTTPS hostname under Settings › Authentication (`GET/PUT /settings/passkeys`, step-up, stored in `app_settings`); `auth.passkeys.rpid` optionally presets it and wins. Until a hostname is in force the ceremonies answer 409 `passkeys_not_configured`; an unreadable hostname answers 503, never a guess. Every passkey is bound to that hostname, so changing it strands them (Settings asks first with 409 `passkeys_would_strand`; startup warning + `GET /users/passkey-health` banner); a locked-out admin is recovered with `kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name>`.
 - **Step-up for sensitive actions.** Secret reveal, pod exec, user management, own passkey changes, `PUT /settings` and cluster register/delete need a 10-minute identity confirmation per sign-in session (PostgreSQL `step_up_grants`); without one they answer 428 `reason: step_up_required`. Guard a new route with `s.requireStepUp`.
 - **Session epochs end sessions everywhere.** Every token path runs `auth.TokenValidator`, which refuses a local token below the account's session epoch or with an unknown scope. A change to how an account signs in must bump the epoch in its transaction (`bumpSessionEpochTx`) and call `InvalidateEpoch` after commit. Design, 428 contract, recovery and e2e shard: `docs/solutions/passkeys-and-step-up.md`.
 
@@ -234,7 +245,7 @@ All endpoints prefixed with `/api/v1`. Full list derivable from `backend/interna
 - Dashboard: `GET /cluster/dashboard-summary` (aggregated counts + utilization), `GET /cluster/dashboard-trends[?range=15m|1h|6h|24h]` (metric-card sparkline series incl. cluster network RX/TX Mbps; unknown/omitted range defaults to 1h; local cluster only)
 - Counts: `GET /resources/counts[?namespace=]` (batch resource counts from informer cache)
 - Multi-cluster: `GET/POST/DELETE /clusters`
-- Passkeys (only while `auth.passkeys.rpid` is set): public ceremonies `POST /auth/passkey/{login,enroll,setup}/{begin,finish}` (30/min per IP); own passkeys `GET /auth/me/passkeys`, `GET /auth/me/passkeys/accepted`, `POST /auth/me/passkeys/{begin,finish}`, `PATCH/DELETE /auth/me/passkeys/{id}`; admin `POST /users/{id}/enrollment-link`, `GET /users/{id}/passkeys`, `DELETE /users/{id}/passkeys[/{passkeyID}][?enrollmentLink=1]` (409 `last_admin_passkeys`). `GET /users` rows carry `signInMethod`, `passkeyCount`, `passkeyLastUsedAt`; `GET /users/passkey-health` is registered either way
+- Passkeys (always mounted; ceremonies answer 409 `passkeys_not_configured` until a hostname is in force): hostname `GET/PUT /settings/passkeys` (admin, `PUT` step-up, 409 `passkey_hostname_preset` / `passkeys_would_strand`); public ceremonies `POST /auth/passkey/{login,enroll,setup}/{begin,finish}` (30/min per IP); own passkeys `GET /auth/me/passkeys`, `GET /auth/me/passkeys/accepted`, `POST /auth/me/passkeys/{begin,finish}`, `PATCH/DELETE /auth/me/passkeys/{id}`; admin `POST /users/{id}/enrollment-link`, `GET /users/{id}/passkeys`, `DELETE /users/{id}/passkeys[/{passkeyID}][?enrollmentLink=1]` (409 `last_admin_passkeys`). `GET /users` rows carry `signInMethod`, `passkeyCount`, `passkeyLastUsedAt`; `GET /users/passkey-health`
 - Step-up: `GET/DELETE /auth/stepup`, `POST /auth/stepup/{password,oidc/start}`, `POST /auth/stepup/passkey/{begin,finish}`. Guarded routes answer 428 `{reason: step_up_required, extra: {methods, windowSeconds}}`; an enroll-only session (require-passkeys policy, `app_settings.require_passkeys`) answers 403 `reason: passkey_enrollment_required` outside its seven allowed routes. See `docs/solutions/passkeys-and-step-up.md`
 - WebSocket: `/ws/{resources,logs/:ns/:pod/:container,exec/:ns/:pod/:container,flows,logs-search}` — five channels, not six. `alerts` was listed here and is permitted by the frontend's WS allowlist, but `routes.go` has never mounted it and nothing in the frontend connects to it. The allowlist entry survives as a verbatim behaviour port (R6); U11's `websocket-channels.spec.ts` covers it as the allowlisted-but-unserved case so a future change has to decide which side is wrong.
 
@@ -403,6 +414,7 @@ When compacting this conversation, always preserve:
 - Active phase + which units have shipped vs are pending (see "Build Progress" / "Phase 14" below)
 - Annotation contracts from Key Conventions (cert-manager + ESO threshold keys, ClusterSecretStore propagation rule)
 - Agent Directives 1–10 (Pre-Work, Code Quality, Context Management, Edit Safety) and the Model Routing block
+- The "No default-off feature gates" rule (Architecture Principles): ship features on, ask for install-specific input in Settings, a config value only presets it
 - The GitNexus "Always Do" / "Never Do" rules (impact before editing, detect_changes before committing, UNKNOWN risk is unresolved)
 - The current task's modified file paths and any in-flight test results / verification command output
 - User preferences expressed in this session (e.g., scope confirmations, explicit "skip X" decisions)

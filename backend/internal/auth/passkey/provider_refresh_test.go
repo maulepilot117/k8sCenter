@@ -243,6 +243,38 @@ func TestProviderRefresher_RecoveryIsLogged(t *testing.T) {
 	}
 }
 
+// Until a passkey hostname is in force nothing is fetched, though stored
+// copies are still installed; once one is saved, the next tick fetches.
+func TestProviderRefresher_FetchesOnlyOncePasskeysAreSetUp(t *testing.T) {
+	srv := newMetadataServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, metadataDoc(85, "Fetched Manager"))
+	})
+	store := &fakeMetadataStore{serial: 80, names: map[string]string{fetchedAAGUID: "From Another Replica"}}
+	saved := &fakeHostnameStore{}
+	r, names, _ := newTestRefresher(store, srv.URL+"/")
+	r.FetchWhileConfigured(NewHostnames(Config{DisplayName: "k8sCenter"}, saved))
+
+	if err := r.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(srv.requests()); n != 0 || store.leased {
+		t.Errorf("%d requests (lease claimed %v) before a hostname was saved; want none", n, store.leased)
+	}
+	if got := names.Name(aaguidBytes(t, fetchedAAGUID)); got != "From Another Replica" {
+		t.Errorf("name = %q; want the stored copy installed", got)
+	}
+
+	if _, err := r.hosts.Save(t.Context(), "k8s.example.com", []string{"https://k8s.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(srv.requests()); n != 1 {
+		t.Errorf("%d requests once a hostname was saved; want 1", n)
+	}
+}
+
 // With fetching off, a copy another replica stored is still installed.
 func TestProviderRefresher_DisabledStillSyncs(t *testing.T) {
 	store := &fakeMetadataStore{serial: 90, names: map[string]string{fetchedAAGUID: "From Another Replica"}}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 	"github.com/kubecenter/kubecenter/internal/notifications"
 )
@@ -198,15 +199,20 @@ func TestRevokeUserPasskeys_LastAdmin(t *testing.T) {
 		t.Errorf("the admin's passkeys after the refusal = %d; want 1", n)
 	}
 
-	// A link needs an origin to point at, checked before anything changes.
-	origins := e.srv.Config.Auth.Passkeys.Origins
-	e.srv.Config.Auth.Passkeys.Origins = nil
-	if w := revokeUserPasskeys(e.srv, root, e.adminID, "", "?enrollmentLink=1"); w.Code != http.StatusServiceUnavailable {
-		t.Errorf("a link without a configured origin = %d %s; want 503", w.Code, w.Body.String())
+	// A link needs a hostname to point at, checked before anything changes.
+	bound := e.srv.Passkeys
+	for name, svc := range map[string]*passkey.Service{
+		"no saved hostname":   passkeysBoundTo("", nil, e.store),
+		"unreadable hostname": passkeysUnreadable(e.store),
+	} {
+		e.srv.Passkeys = svc
+		if w := revokeUserPasskeys(e.srv, root, e.adminID, "", "?enrollmentLink=1"); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("a link with %s = %d %s; want 503", name, w.Code, w.Body.String())
+		}
 	}
-	e.srv.Config.Auth.Passkeys.Origins = origins
+	e.srv.Passkeys = bound
 	if n := e.count(t, e.adminID); n != 1 {
-		t.Errorf("the admin's passkeys after the 503 = %d; want 1", n)
+		t.Errorf("the admin's passkeys after the 503s = %d; want 1", n)
 	}
 
 	w = revokeUserPasskeys(e.srv, root, e.adminID, "", "?enrollmentLink=1")

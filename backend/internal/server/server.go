@@ -65,8 +65,9 @@ type Server struct {
 	// Never nil after New: a Server built without one (tests) gets an
 	// in-memory store.
 	StepUpGrants auth.StepUpStore
-	// Passkeys verifies WebAuthn ceremonies. Nil while auth.passkeys is not
-	// configured, and then no passkey route is registered.
+	// Passkeys verifies WebAuthn ceremonies against the passkey hostname in
+	// force. Always set in main; nil only in handler tests, which then get
+	// no passkey routes.
 	Passkeys *passkey.Service
 	// PasskeyPolicy reads the require-passkeys policy (passkey plan KTD14)
 	// for every token minted. Nil when there is no database, and then the
@@ -240,7 +241,7 @@ type Deps struct {
 	// StepUpGrants is the PostgreSQL grant store in production. Nil
 	// selects an in-memory store (tests).
 	StepUpGrants auth.StepUpStore
-	// Passkeys is built only when auth.passkeys is configured.
+	// Passkeys is always built in main (passkeys are always on).
 	Passkeys *passkey.Service
 	// PasskeyPolicy nil selects SettingsService (tests inject a fake).
 	PasskeyPolicy PasskeyPolicySource

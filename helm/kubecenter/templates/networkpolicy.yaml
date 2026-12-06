@@ -227,7 +227,7 @@ spec:
           protocol: TCP
     {{- end }}
     {{- end }}
-    {{- if and $apiCIDRs $egress.allowPasskeyMetadataEgress $passkeys.rpID $passkeyMetadataURL }}
+    {{- if and $apiCIDRs $egress.allowPasskeyMetadataEgress $passkeyMetadataURL }}
     # --- Passkey provider names (FIDO C-MDS, at most daily). Opt-in: the
     # service is behind a CDN, so 443 opens to any public address. Without
     # kubernetesApiCIDRs the API-server rule above already allows 443. ---

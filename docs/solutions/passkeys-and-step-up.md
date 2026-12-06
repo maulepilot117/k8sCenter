@@ -1,7 +1,7 @@
 ---
 title: Passkeys and step-up — configuration, recovery, the 428 contract, and the session design behind them
 date: 2026-12-03
-last_updated: 2026-12-03
+last_updated: 2026-12-05
 category: docs/solutions
 module: backend/internal/auth
 problem_type: convention
@@ -10,7 +10,7 @@ severity: high
 related_components: [api_layer, database, frontend, mobile, testing_framework]
 tags: [passkeys, webauthn, step-up, session-epoch, enrollment-link, require-passkeys, recover-admin, e2e]
 applies_when:
-  - "Configuring auth.passkeys, or changing the hostname k8sCenter is served on"
+  - "Setting the passkey hostname (Settings or auth.passkeys), or changing the hostname k8sCenter is served on"
   - "Adding an endpoint or WebSocket that should need a fresh identity confirmation"
   - "Writing an API client (mobile, scripts) that calls a guarded endpoint"
   - "Changing anything that ends a local user's sessions, or adding a new kind of access token"
@@ -29,7 +29,7 @@ decision (KTD) and acceptance (AE) numbers below refer to it.
 
 - **Passkey sign-in for local accounts** (WebAuthn, discoverable credentials).
   OIDC and LDAP users get passkeys from their identity provider instead.
-- **Passkey-only accounts.** While passkeys are available, a new user has no
+- **Passkey-only accounts.** Once a passkey hostname is in force, a new user has no
   password: an admin hands them a one-time enrollment link. An account never
   holds both a password and passkeys; the first passkey turns the password off.
 - **Step-up.** Sensitive actions need the session to confirm its identity again
@@ -42,7 +42,36 @@ decision (KTD) and acceptance (AE) numbers below refer to it.
 
 ## Configuring passkeys
 
-Passkeys are off until `auth.passkeys.rpid` is set.
+Passkeys are always on; there is no switch. Every passkey is bound to one
+hostname, and until one is in force nobody can register a passkey. The
+hostname comes from, in order:
+
+1. **A deployment preset**, `auth.passkeys.rpid` (below). It wins, and
+   Settings shows it read-only. The backend copies it into the saved
+   hostname at startup (`Hostnames.RememberPreset`), so removing the preset
+   later keeps the same hostname in force instead of locking passkey-only
+   accounts out.
+2. **The hostname an admin saves** under Settings › Authentication, stored in
+   `app_settings.passkeys_rp_id` / `passkeys_origins` (migration 000039) and
+   read through a 5-second per-replica cache. The form is prefilled from the
+   address the page is on and explains when a browser would refuse passkeys
+   there (an IP address or plain HTTP).
+
+API: `GET`/`PUT /api/v1/settings/passkeys` (admin, `PUT` needs step-up and is
+audited) carries `{rpId, origins, preset, configured}`. `PUT` answers 409
+`passkey_hostname_preset` over a preset, and 409 `passkeys_would_strand`
+(`extra.passkeys`, the count; `extra.includesYou` when the caller's own
+passkeys are among them) when registered passkeys would stop working, until
+resent with `confirmStrand: true`. The hostname is validated first, so a typo
+answers 400, never the strand prompt. With a hostname in force only the
+passkeys bound to it count as newly stranded; ones an earlier change stranded
+do not ask again. A saved hostname can be changed but not cleared: passkeys
+have no off switch. Until a hostname is in force every
+passkey ceremony answers 409 `passkeys_not_configured`. If the hostname cannot
+be read, passkey routes answer 503 and nothing changes; the server never
+guesses.
+
+The deployment settings, all optional:
 
 | Setting (koanf) | Env var | Helm value | Meaning |
 |---|---|---|---|
@@ -58,25 +87,32 @@ Startup refuses a block a browser would refuse:
 - Each origin must be `https://` (`http://` only for localhost), with no path,
   and its host must be `rpid` or a subdomain of it.
 - `origins` without `rpid` is an error.
+- A hostname saved in Settings passes the same checks.
 
 **Browsers allow passkeys only on a hostname served over HTTPS.** An install
 reached by IP address or plain HTTP (the homelab example's LoadBalancer) cannot
-use passkeys until it is served on a DNS name with TLS.
+use passkeys until it is served on a DNS name with TLS; Settings says so.
 
 ### Changing the hostname strands passkeys (R3)
 
-Every passkey is bound to the `rpid` it was registered under. Changing or
-removing `rpid` stops all of them working, and a passkey-only account then has
-no way to sign in. k8sCenter warns in two places:
+Every passkey is bound to the hostname it was registered under. Changing the
+hostname stops all of them working, and a passkey-only account then has no way
+to sign in. Settings asks before saving such a change, and k8sCenter warns in
+two places:
 
 - **At startup**, in the backend log: passkeys registered for another hostname,
-  or passwordless accounts while passkeys are off.
+  or passwordless accounts while no hostname is in force.
 - **On the user list**, as a banner from `GET /api/v1/users/passkey-health`
   (admin): `{ok, warnings, foreignRpIds, foreignCredentials, strandedAccounts}`.
 
-The ways out: set `rpid` back; or, for each affected user, issue an enrollment
-link (passkeys available) or reset their password (passkeys off); for a
-locked-out admin, use `recover-admin`.
+An admin whose own passkeys all stop working keeps only the step-up window
+they saved with: within it they can register a passkey at the new address,
+and after it only `recover-admin` gets them back (setting the hostname back
+needs step-up too). The strand prompt says so (`includesYou`).
+
+The ways out: set the hostname back; or, for each affected user, issue an
+enrollment link (hostname in force) or reset their password (none in force);
+for a locked-out admin, use `recover-admin`.
 
 ## Recovering a locked-out admin (R14)
 
@@ -85,7 +121,8 @@ kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <n
 ```
 
 - Only an account with the admin role can be recovered.
-- With passkeys available, it prints a one-hour enrollment link. Otherwise it
+- With a hostname in force (preset or saved), it prints a one-hour enrollment
+  link. If the saved hostname cannot be read it stops with an error. Otherwise it
   deletes the account's passkeys and prints a one-time password, which stays
   valid until an admin resets it.
 - Every session the account had ends. The run is audited as `system:recovery`.
@@ -102,7 +139,7 @@ These need an open step-up window:
 - User management: create, delete, set password, issue an enrollment link,
   revoke a user's passkeys
 - Adding or removing your own passkey
-- `PUT /settings`
+- `PUT /settings` and `PUT /settings/passkeys`
 - Registering or deleting a cluster (`POST /clusters`, `DELETE /clusters/{id}`)
 
 Without a window, an HTTP route answers **428** with:
@@ -214,8 +251,8 @@ signed out and says to enroll on the web first; body-mode refresh under the
 policy answers the same 403.
 
 The policy is read from the row on every token minted, not from the settings
-cache, which is per replica. Turning it on is refused while passkeys are
-unavailable.
+cache, which is per replica. Turning it on is refused while no passkey
+hostname is in force.
 
 **A session check that cannot be read fails closed and keeps the session.** If
 the policy row or the account's passkey list cannot be read, no token is
@@ -242,7 +279,7 @@ to the login page.
 - **Backend:** store tests need `KUBECENTER_TEST_DATABASE_URL`; last-admin tests
   use fresh scratch databases, because the guard's subject is every admin.
 - **E2E:** the passkey specs live in `e2e/tests/passkeys/` and run only with
-  `E2E_PASSKEYS=1`, which starts the backend with passkeys on `localhost` and
+  `E2E_PASSKEYS=1`, which starts the backend with the hostname preset to `localhost` and
   selects the `passkeys-setup` and `passkeys` projects. CI runs them as the
   `passkeys` leg of the e2e `suite` matrix. The setup project registers the
   first admin with a passkey through Chromium's CDP virtual authenticator

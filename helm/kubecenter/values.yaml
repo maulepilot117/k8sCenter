@@ -176,15 +176,21 @@ auth:
   #   groupNameAttr: "cn"
   #   usernameMapAttr: "sAMAccountName"
   #   groupsPrefix: "ldap:"
-  # Passkey (WebAuthn) sign-in for local users. Off while rpID is empty.
-  # Browsers allow passkeys only on a hostname served over HTTPS, so set
-  # rpID to the hostname k8sCenter is served on (not an IP address).
+  # Passkey (WebAuthn) sign-in for local users. Always on: an admin confirms
+  # the hostname under Settings > Authentication, and everyone can then
+  # register a passkey. Browsers allow passkeys only on a hostname served
+  # over HTTPS, so an install reached by IP address or plain HTTP shows why
+  # there instead.
   #
-  # WARNING: every passkey is bound to rpID. Changing or removing it stops
-  # every registered passkey from working, and passkey-only accounts can then
-  # sign in only after an admin issues a new enrollment link.
+  # WARNING: every passkey is bound to the hostname. Changing it stops every
+  # registered passkey from working, and passkey-only accounts can then sign
+  # in only after an admin issues a new enrollment link.
   passkeys:
-    # Hostname k8sCenter is served on, e.g. "k8scenter.example.com".
+    # Optional preset of the hostname, e.g. "k8scenter.example.com". When
+    # set it wins over the one saved in Settings, which then shows it
+    # read-only. Empty → an admin saves it in Settings. The backend copies a
+    # preset into Settings at startup, so removing it later keeps the same
+    # hostname in force; changing it is the WARNING above.
     rpID: ""
     # Browser origins sign-in may come from: https:// (http:// only for
     # localhost), on rpID or a subdomain of it, with no path or trailing
@@ -354,7 +360,7 @@ networkPolicy:
     # - 10.20.30.0/24
     # Let the backend reach auth.passkeys.providerMetadataURL on 443 at any
     # public address. Only matters when kubernetesApiCIDRs is set (otherwise
-    # 443 is already open) and passkeys are configured. The FIDO service
+    # 443 is already open). The FIDO service
     # sits behind a CDN whose addresses change, so it cannot be listed by
     # CIDR; this opens 443 to 0.0.0.0/0 minus the blocked ranges. Leave it
     # false to keep egress narrow: passkeys then show built-in names.

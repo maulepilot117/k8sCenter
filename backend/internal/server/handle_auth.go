@@ -510,9 +510,16 @@ type authProvidersMetadata struct {
 }
 
 // handleAuthProviders returns the configured auth providers and whether
-// passkeys are available on this install.
+// passkeys work on this install right now (a hostname is in force). The
+// sign-in page must load even when the saved hostname cannot be read, so a
+// failed read is logged and reported as unavailable: the password form
+// still works.
 func (s *Server) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
 	providers := s.AuthRegistry.ListProviders()
+	passkeysAvailable, err := s.passkeysOn(r.Context())
+	if err != nil {
+		s.Logger.Warn("reading the passkey hostname for the providers list", "error", err)
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Data     []auth.ProviderInfo   `json:"data"`
 		Metadata authProvidersMetadata `json:"metadata"`
@@ -520,7 +527,7 @@ func (s *Server) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
 		Data: providers,
 		Metadata: authProvidersMetadata{
 			Total:             len(providers),
-			PasskeysAvailable: s.passkeysOn(),
+			PasskeysAvailable: passkeysAvailable,
 		},
 	})
 }

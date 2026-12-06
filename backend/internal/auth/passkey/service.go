@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -54,12 +55,23 @@ type Config struct {
 	DisplayName string
 }
 
-// Service begins and finishes WebAuthn ceremonies.
+// Service begins and finishes WebAuthn ceremonies. Its relying party comes
+// from Hostnames on every ceremony, so a hostname an admin saves is in
+// force without a restart; a ceremony with no hostname in force is
+// ErrNotConfigured.
 type Service struct {
-	wa    *webauthn.WebAuthn
-	rpID  string
+	hosts *Hostnames
 	store passkeyStore
 	users auth.UserStore
+
+	mu sync.Mutex
+	rp relyingParty // the last relying party built, reused while unchanged
+}
+
+// relyingParty is a go-webauthn instance and the Config it was built from.
+type relyingParty struct {
+	cfg Config
+	wa  *webauthn.WebAuthn
 }
 
 // passkeyStore is everything the service needs from the store. Sign-in
@@ -70,9 +82,54 @@ type passkeyStore interface {
 	auth.SessionEpochSource
 }
 
-// New builds a service for cfg. The configuration was validated at startup
-// (config.PasskeysConfig); New fails only if go-webauthn refuses it.
+// New builds a service fixed to cfg, as a deployment preset. The
+// configuration was validated at startup (config.PasskeysConfig); New fails
+// only if go-webauthn refuses it.
 func New(cfg Config, store passkeyStore, users auth.UserStore) (*Service, error) {
+	wa, err := newWebAuthn(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s := NewWithHostnames(NewHostnames(cfg, nil), store, users)
+	s.rp = relyingParty{cfg: cfg, wa: wa}
+	return s, nil
+}
+
+// NewWithHostnames builds a service whose relying party hosts resolves on
+// each ceremony.
+func NewWithHostnames(hosts *Hostnames, store passkeyStore, users auth.UserStore) *Service {
+	return &Service{hosts: hosts, store: store, users: users}
+}
+
+// Hostnames is where the service's relying party comes from.
+func (s *Service) Hostnames() *Hostnames { return s.hosts }
+
+// relyingParty returns the go-webauthn instance for the hostname in force,
+// building a new one only when the hostname, origins or display name
+// changed. A ceremony begun under one hostname and finished under another
+// fails verification.
+func (s *Service) relyingParty(ctx context.Context) (*webauthn.WebAuthn, string, error) {
+	cfg, err := s.hosts.Current(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rp.wa != nil && s.rp.cfg.RPID == cfg.RPID && s.rp.cfg.DisplayName == cfg.DisplayName && slices.Equal(s.rp.cfg.Origins, cfg.Origins) {
+		return s.rp.wa, cfg.RPID, nil
+	}
+	wa, err := newWebAuthn(cfg)
+	if err != nil {
+		return nil, "", err
+	}
+	s.rp = relyingParty{cfg: cfg, wa: wa}
+	return wa, cfg.RPID, nil
+}
+
+// newWebAuthn builds go-webauthn for cfg: discoverable credentials with
+// user verification, no attestation, and ceremonies that expire with their
+// stored session (auth.CeremonyTTL).
+func newWebAuthn(cfg Config) (*webauthn.WebAuthn, error) {
 	wa, err := webauthn.New(&webauthn.Config{
 		RPID:                  cfg.RPID,
 		RPDisplayName:         cfg.DisplayName,
@@ -91,7 +148,7 @@ func New(cfg Config, store passkeyStore, users auth.UserStore) (*Service, error)
 	if err != nil {
 		return nil, fmt.Errorf("configuring WebAuthn: %w", err)
 	}
-	return &Service{wa: wa, rpID: cfg.RPID, store: store, users: users}, nil
+	return wa, nil
 }
 
 // Accepted is what a browser needs to drop passkeys the server no longer
@@ -107,7 +164,11 @@ type Accepted struct {
 // AcceptedCredentials returns userID's Accepted. An account without
 // passkeys has no handle and no ids.
 func (s *Service) AcceptedCredentials(ctx context.Context, userID string) (Accepted, error) {
-	out := Accepted{RPID: s.rpID}
+	_, rpID, err := s.relyingParty(ctx)
+	if err != nil {
+		return Accepted{}, err
+	}
+	out := Accepted{RPID: rpID}
 	stored, err := s.store.ListPasskeys(ctx, userID)
 	if err != nil || len(stored) == 0 {
 		return out, err
@@ -286,11 +347,15 @@ func (s *Service) consume(ctx context.Context, id string, kind auth.CeremonyKind
 // The account's existing passkeys are excluded, so one authenticator cannot
 // register twice.
 func (s *Service) BeginRegistration(ctx context.Context, userID string, linkHash []byte) (*protocol.CredentialCreation, string, error) {
+	wa, _, err := s.relyingParty(ctx)
+	if err != nil {
+		return nil, "", err
+	}
 	u, err := s.loadUser(ctx, userID)
 	if err != nil {
 		return nil, "", err
 	}
-	creation, session, err := s.wa.BeginRegistration(u,
+	creation, session, err := wa.BeginRegistration(u,
 		webauthn.WithExclusions(webauthn.Credentials(u.creds).CredentialDescriptors()),
 	)
 	if err != nil {
@@ -354,7 +419,7 @@ func (s *Service) finishRegistrationWith(ctx context.Context, ceremonyID string,
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
-	stored, err := s.verifyRegistration(u, session, parsed, name)
+	stored, err := s.verifyRegistration(ctx, u, session, parsed, name)
 	if err != nil {
 		return auth.PasskeyCredential{}, 0, err
 	}
@@ -379,8 +444,12 @@ func parseRegistration(response []byte) (*protocol.ParsedCredentialCreationData,
 // verifyRegistration checks an attestation response against its ceremony's
 // session for u and returns the passkey to store as name. Its UserID is
 // left for the caller. Any check that fails is ErrVerification.
-func (s *Service) verifyRegistration(u *waUser, session webauthn.SessionData, parsed *protocol.ParsedCredentialCreationData, name string) (auth.PasskeyCredential, error) {
-	cred, err := s.wa.CreateCredential(u, session, parsed)
+func (s *Service) verifyRegistration(ctx context.Context, u *waUser, session webauthn.SessionData, parsed *protocol.ParsedCredentialCreationData, name string) (auth.PasskeyCredential, error) {
+	wa, rpID, err := s.relyingParty(ctx)
+	if err != nil {
+		return auth.PasskeyCredential{}, err
+	}
+	cred, err := wa.CreateCredential(u, session, parsed)
 	if err != nil {
 		return auth.PasskeyCredential{}, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
@@ -390,7 +459,7 @@ func (s *Service) verifyRegistration(u *waUser, session webauthn.SessionData, pa
 	return auth.PasskeyCredential{
 		CredentialID:      cred.ID,
 		PublicKey:         cred.PublicKey,
-		RPID:              s.rpID,
+		RPID:              rpID,
 		AttestationFormat: cred.AttestationFormat,
 		AAGUID:            normalizeAAGUID(cred.Authenticator.AAGUID),
 		SignCount:         cred.Authenticator.SignCount,
@@ -420,7 +489,11 @@ type LoginResult struct {
 // BeginLogin starts a discoverable passkey sign-in: the browser offers any
 // passkey for this site, and the response names its account.
 func (s *Service) BeginLogin(ctx context.Context) (*protocol.CredentialAssertion, string, error) {
-	assertion, session, err := s.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+	wa, _, err := s.relyingParty(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	assertion, session, err := wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, "", fmt.Errorf("beginning sign-in: %w", err)
 	}
@@ -434,6 +507,10 @@ func (s *Service) BeginLogin(ctx context.Context) (*protocol.CredentialAssertion
 // FinishLogin verifies a discoverable sign-in and returns the account it
 // belongs to.
 func (s *Service) FinishLogin(ctx context.Context, ceremonyID string, response []byte) (LoginResult, error) {
+	wa, _, err := s.relyingParty(ctx)
+	if err != nil {
+		return LoginResult{}, err
+	}
 	_, session, err := s.consume(ctx, ceremonyID, auth.CeremonyLogin)
 	if err != nil {
 		return LoginResult{}, err
@@ -459,7 +536,7 @@ func (s *Service) FinishLogin(ctx context.Context, ceremonyID string, response [
 		}
 		return s.loadUser(ctx, userID)
 	}
-	_, cred, err := s.wa.ValidatePasskeyLogin(handler, session, parsed)
+	_, cred, err := wa.ValidatePasskeyLogin(handler, session, parsed)
 	if epochErr != nil {
 		return LoginResult{}, fmt.Errorf("reading session epoch: %w", epochErr)
 	}
@@ -474,6 +551,10 @@ func (s *Service) FinishLogin(ctx context.Context, ceremonyID string, response [
 // BeginStepUp starts a passkey re-verification for userID's sign-in session
 // sessionID, offering only that account's passkeys.
 func (s *Service) BeginStepUp(ctx context.Context, userID, sessionID string) (*protocol.CredentialAssertion, string, error) {
+	wa, _, err := s.relyingParty(ctx)
+	if err != nil {
+		return nil, "", err
+	}
 	u, err := s.loadUser(ctx, userID)
 	if err != nil {
 		return nil, "", err
@@ -481,7 +562,7 @@ func (s *Service) BeginStepUp(ctx context.Context, userID, sessionID string) (*p
 	if len(u.creds) == 0 {
 		return nil, "", auth.ErrPasskeyNotFound
 	}
-	assertion, session, err := s.wa.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationRequired))
+	assertion, session, err := wa.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, "", fmt.Errorf("beginning step-up: %w", err)
 	}
@@ -495,6 +576,10 @@ func (s *Service) BeginStepUp(ctx context.Context, userID, sessionID string) (*p
 // FinishStepUp verifies a step-up assertion. The ceremony must have been
 // begun by the same account and sign-in session that finishes it.
 func (s *Service) FinishStepUp(ctx context.Context, ceremonyID, userID, sessionID string, response []byte) (LoginResult, error) {
+	wa, _, err := s.relyingParty(ctx)
+	if err != nil {
+		return LoginResult{}, err
+	}
 	c, session, err := s.consume(ctx, ceremonyID, auth.CeremonyStepUp)
 	if err != nil {
 		return LoginResult{}, err
@@ -510,7 +595,7 @@ func (s *Service) FinishStepUp(ctx context.Context, ceremonyID, userID, sessionI
 	if err != nil {
 		return LoginResult{}, err
 	}
-	cred, err := s.wa.ValidateLogin(u, session, parsed)
+	cred, err := wa.ValidateLogin(u, session, parsed)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("%w: %w", ErrVerification, err)
 	}
