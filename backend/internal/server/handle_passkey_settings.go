@@ -11,15 +11,18 @@ package server
 // on any hostname but its own.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey"
+	"github.com/kubecenter/kubecenter/internal/config"
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
@@ -130,7 +133,16 @@ func (s *Server) handleSavePasskeyHostname(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	inv, err := s.PasskeyAccounts.PasskeyInventory(r.Context())
+	// Check the hostname the way a browser will before anything else, so a
+	// typo answers 400 rather than a confirmation it could never pass.
+	if err := config.ValidatePasskeyHostname(req.RPID, req.Origins); err != nil {
+		writeJSON(w, http.StatusBadRequest, api.Response{
+			Error: &api.APIError{Code: http.StatusBadRequest, Message: fmt.Errorf("%w: %w", passkey.ErrInvalidHostname, err).Error()},
+		})
+		return
+	}
+
+	stranded, strandedRPIDs, err := s.passkeysStrandedBy(r.Context(), req.RPID)
 	if err != nil {
 		s.Logger.Error("reading stored passkeys before a hostname change", "error", err)
 		writeJSON(w, http.StatusServiceUnavailable, api.Response{
@@ -138,33 +150,33 @@ func (s *Server) handleSavePasskeyHostname(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	// Passkeys bound to any other hostname stop working on this one.
-	after := auth.CheckPasskeyHealth(inv, req.RPID, true)
-	stranded, strandedRPIDs := after.ForeignCredentials, after.ForeignRPIDs
 	if stranded > 0 && !req.ConfirmStrand {
+		// A caller whose own passkeys all stop working keeps the current
+		// identity confirmation only until it expires: say so, since the
+		// way back after that is the recover-admin command.
+		includesYou, err := s.callerPasskeysStranded(r.Context(), caller.ID, req.RPID, strandedRPIDs)
+		if err != nil {
+			s.Logger.Error("reading the caller's passkeys before a hostname change", "error", err)
+			writeJSON(w, http.StatusServiceUnavailable, api.Response{
+				Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: "could not check the registered passkeys; try again"},
+			})
+			return
+		}
+		msg := fmt.Sprintf("%d registered passkey(s) are bound to %s and stop working on %q", stranded, strings.Join(strandedRPIDs, ", "), req.RPID)
+		if includesYou {
+			msg += fmt.Sprintf("; yours are among them, so register a passkey at https://%s before your identity confirmation expires, or only the recover-admin command will let you back in", req.RPID)
+		}
 		writeJSON(w, http.StatusConflict, api.Response{Error: &api.APIError{
-			Code: http.StatusConflict,
-			Message: fmt.Sprintf("%d registered passkey(s) are bound to %s and stop working on %q; confirm to save anyway",
-				stranded, strings.Join(strandedRPIDs, ", "), req.RPID),
-			Reason: reasonPasskeysWouldStrand,
-			Extra:  map[string]any{"passkeys": stranded, "rpIds": strandedRPIDs},
+			Code:    http.StatusConflict,
+			Message: msg + "; confirm to save anyway",
+			Reason:  reasonPasskeysWouldStrand,
+			Extra:   map[string]any{"passkeys": stranded, "rpIds": strandedRPIDs, "includesYou": includesYou},
 		}})
 		return
 	}
 
 	rp, err := hosts.Save(r.Context(), req.RPID, req.Origins)
-	switch {
-	case errors.Is(err, passkey.ErrInvalidHostname):
-		writeJSON(w, http.StatusBadRequest, api.Response{
-			Error: &api.APIError{Code: http.StatusBadRequest, Message: err.Error()},
-		})
-		return
-	case errors.Is(err, passkey.ErrHostnamePreset):
-		writeJSON(w, http.StatusConflict, api.Response{
-			Error: &api.APIError{Code: http.StatusConflict, Message: err.Error(), Reason: reasonPasskeyHostnamePreset},
-		})
-		return
-	case err != nil:
+	if err != nil {
 		s.Logger.Error("saving the passkey hostname", "error", err)
 		writeJSON(w, http.StatusInternalServerError, api.Response{
 			Error: &api.APIError{Code: http.StatusInternalServerError, Message: "failed to save the passkey hostname"},
@@ -180,4 +192,46 @@ func (s *Server) handleSavePasskeyHostname(w http.ResponseWriter, r *http.Reques
 	}
 	s.AuditLogger.Log(r.Context(), entry)
 	writeJSON(w, http.StatusOK, api.Response{Data: s.passkeyHostnameView(rp)})
+}
+
+// passkeysStrandedBy counts the registered passkeys that stop working when
+// rpID replaces the hostname in force, and the hostnames they are bound to.
+// With a hostname in force only the passkeys bound to it are newly lost:
+// those bound elsewhere stopped working at an earlier change. Before any
+// hostname is in force every passkey not bound to rpID is counted.
+func (s *Server) passkeysStrandedBy(ctx context.Context, rpID string) (int, []string, error) {
+	current, err := s.passkeyHostname(ctx)
+	if err != nil && !errors.Is(err, passkey.ErrNotConfigured) {
+		return 0, nil, err
+	}
+	inv, err := s.PasskeyAccounts.PasskeyInventory(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	if current.RPID == "" {
+		h := auth.CheckPasskeyHealth(inv, rpID, true)
+		return h.ForeignCredentials, h.ForeignRPIDs, nil
+	}
+	if n := inv.CredentialsByRPID[current.RPID]; current.RPID != rpID && n > 0 {
+		return n, []string{current.RPID}, nil
+	}
+	return 0, nil, nil
+}
+
+// callerPasskeysStranded reports whether userID holds passkeys bound to a
+// hostname in stranded and none bound to rpID, so the change leaves them
+// no passkey that works.
+func (s *Server) callerPasskeysStranded(ctx context.Context, userID, rpID string, stranded []string) (bool, error) {
+	creds, err := s.Passkeys.Passkeys(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	losing := false
+	for _, c := range creds {
+		if c.RPID == rpID {
+			return false, nil
+		}
+		losing = losing || slices.Contains(stranded, c.RPID)
+	}
+	return losing, nil
 }

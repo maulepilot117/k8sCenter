@@ -13,6 +13,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 	"github.com/kubecenter/kubecenter/internal/store"
 )
 
@@ -245,5 +246,89 @@ func TestPasskeyCeremonies_NeedAHostname(t *testing.T) {
 	p.srv.Passkeys = bound
 	if w := p.post("/login/begin", []byte(`{}`), nil); w.Code != http.StatusOK {
 		t.Errorf("sign-in with a hostname in force = %d %s; want 200", w.Code, w.Body.String())
+	}
+}
+
+// A hostname the browser would refuse answers 400 before the stranding
+// check, so a typo never asks the admin to confirm stranding passkeys.
+func TestPasskeyHostname_ValidatesBeforeStrandCheck(t *testing.T) {
+	h := newHostnameSettings(t)
+	h.accounts.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"old.example.com": 2}}
+	if w := h.save(`{"rpId":"10.0.0.5","origins":["https://10.0.0.5"]}`); w.Code != http.StatusBadRequest {
+		t.Errorf("invalid hostname with passkeys stored = %d %s; want 400", w.Code, w.Body.String())
+	}
+}
+
+// With a hostname in force, only the passkeys bound to it are newly
+// stranded: passkeys an earlier change already stranded do not ask again,
+// so editing the origins of the same hostname saves without confirming.
+func TestPasskeyHostname_StrandCountsOnlyTheHostnameInForce(t *testing.T) {
+	h := newHostnameSettings(t)
+	h.accounts.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"old.example.com": 2, "k8s.example.com": 1}}
+	if w := h.save(`{"rpId":"k8s.example.com","origins":["https://k8s.example.com"],"confirmStrand":true}`); w.Code != http.StatusOK {
+		t.Fatalf("first save = %d %s; want 200", w.Code, w.Body.String())
+	}
+
+	sameHost := `{"rpId":"k8s.example.com","origins":["https://k8s.example.com","https://alt.k8s.example.com"]}`
+	if w := h.save(sameHost); w.Code != http.StatusOK {
+		t.Errorf("origins-only save = %d %s; want 200 without confirming", w.Code, w.Body.String())
+	}
+
+	w := h.save(`{"rpId":"new.example.com","origins":["https://new.example.com"]}`)
+	var resp struct {
+		Error struct {
+			Reason string         `json:"reason"`
+			Extra  map[string]any `json:"extra"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	rpIDs, _ := resp.Error.Extra["rpIds"].([]any)
+	if w.Code != http.StatusConflict || resp.Error.Extra["passkeys"] != float64(1) || len(rpIDs) != 1 || rpIDs[0] != "k8s.example.com" {
+		t.Errorf("moving off the hostname in force = %d %s; want 409 for the 1 passkey on k8s.example.com", w.Code, w.Body.String())
+	}
+}
+
+// The stranding 409 says when the admin's own passkeys stop working, and
+// not when they hold one on the new hostname too.
+func TestPasskeyHostname_StrandSaysWhenItIncludesYou(t *testing.T) {
+	h := newHostnameSettings(t)
+	if w := h.save(exampleHostname); w.Code != http.StatusOK {
+		t.Fatalf("first save = %d %s; want 200", w.Code, w.Body.String())
+	}
+	admin, err := h.srv.LocalAuth.Store().GetByUsername(t.Context(), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkStore := passkeytest.NewStore(nil)
+	h.srv.Passkeys = passkey.NewWithHostnames(passkey.NewHostnames(passkey.Config{DisplayName: "k8sCenter"}, h.saved), pkStore, pkStore.Users())
+	if _, _, err := pkStore.AddPasskey(t.Context(), auth.PasskeyCredential{UserID: admin.ID, CredentialID: []byte("old"), RPID: "k8s.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	h.accounts.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"k8s.example.com": 1}}
+
+	move := `{"rpId":"new.example.com","origins":["https://new.example.com"]}`
+	includesYou := func() (any, string) {
+		w := h.save(move)
+		var resp struct {
+			Error struct {
+				Message string         `json:"message"`
+				Extra   map[string]any `json:"extra"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("stranding save = %d %s; want 409", w.Code, w.Body.String())
+		}
+		return resp.Error.Extra["includesYou"], resp.Error.Message
+	}
+	if got, msg := includesYou(); got != true || !strings.Contains(msg, "recover-admin") {
+		t.Errorf("includesYou = %v, message %q; want true and the way back named", got, msg)
+	}
+
+	if _, _, err := pkStore.AddPasskey(t.Context(), auth.PasskeyCredential{UserID: admin.ID, CredentialID: []byte("new"), RPID: "new.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := includesYou(); got != false {
+		t.Errorf("includesYou with a passkey on the new hostname = %v; want false", got)
 	}
 }
