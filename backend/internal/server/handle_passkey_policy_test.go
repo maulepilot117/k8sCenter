@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
 	"github.com/kubecenter/kubecenter/internal/store"
@@ -264,6 +265,40 @@ func TestPasskeyPolicy_UnreadablePolicyFailsClosed(t *testing.T) {
 	}
 	if code, _, _ := refresh(t, f.srv, token); code != http.StatusServiceUnavailable {
 		t.Errorf("mobile refresh with the passkey hostname unreadable: %d; want 503", code)
+	}
+}
+
+// A saved hostname that fails validation (edited outside k8sCenter) is in
+// force nowhere. Passkey ceremonies still refuse it with 503, but the policy
+// has no effect, as with no hostname: a password sign-in (such as one with
+// recover-admin's one-time password) gets a full session, and step-up
+// offers the password, so an admin can reach Settings and correct it.
+func TestPasskeyPolicy_InvalidSavedHostnameHasNoEffect(t *testing.T) {
+	f := newPolicyFixture(t)
+	f.policy.set(true, nil)
+	pkStore := emptyStore()
+	invalid := &memHostname{h: store.PasskeyHostname{RPID: "10.0.0.5", Origins: []string{"https://10.0.0.5"}}}
+	f.srv.Passkeys = passkey.NewWithHostnames(passkey.NewHostnames(passkey.Config{DisplayName: "k8sCenter"}, invalid), pkStore, pkStore.Users())
+
+	if w := f.post("/login/begin", nil, nil); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("passkey sign-in with an invalid saved hostname = %d %s; want 503", w.Code, w.Body.String())
+	}
+	access, _ := signedIn(t, f.loginBob(t))
+	if got := tokenScope(t, f.srv, access); got != "" {
+		t.Errorf("password sign-in under the policy with an invalid saved hostname: scope %q; want a full session", got)
+	}
+	// carol holds a passkey, so with a hostname in force she could step up
+	// only with it.
+	if err := pkStore.Users().Create(t.Context(), auth.UserRecord{ID: "carol-id", Username: "carol", Roles: []string{"admin"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkStore.AddPasskey(t.Context(), auth.PasskeyCredential{UserID: "carol-id", CredentialID: []byte("carol"), RPID: "10.0.0.5"}); err != nil {
+		t.Fatal(err)
+	}
+	carol := &auth.User{ID: "carol-id", Username: "carol", Provider: "local"}
+	methods, err := f.srv.stepUpMethods(t.Context(), carol)
+	if err != nil || len(methods) != 1 || methods[0] != auth.StepUpMethodPassword {
+		t.Errorf("step-up methods for a passkey account with an invalid saved hostname = %v, %v; want the password", methods, err)
 	}
 }
 

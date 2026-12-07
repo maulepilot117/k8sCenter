@@ -351,6 +351,37 @@ func TestPasskeyHostname_InvalidSavedHostnameCanBeCorrected(t *testing.T) {
 	}
 }
 
+// A local admin who has not confirmed their identity yet can still correct
+// an invalid saved hostname: no passkey can verify against it, so step-up
+// offers the password, as with no hostname saved.
+func TestPasskeyHostname_InvalidSavedHostnameCorrectedAfterPasswordStepUp(t *testing.T) {
+	srv := testServer(t)
+	saved := &memHostname{h: store.PasskeyHostname{RPID: "10.0.0.5", Origins: []string{"https://10.0.0.5"}}}
+	pkStore := emptyStore()
+	srv.Passkeys = passkey.NewWithHostnames(passkey.NewHostnames(passkey.Config{DisplayName: "k8sCenter"}, saved), pkStore, pkStore.Users())
+	srv.PasskeyAccounts = &fakePasskeyAccounts{inv: auth.PasskeyInventory{CredentialsByRPID: map[string]int{}}}
+	token, _ := loginAdmin(t, srv)
+	save := func() *httptest.ResponseRecorder {
+		return serve(srv, authedRequest(http.MethodPut, "/api/v1/settings/passkeys", token, exampleHostname))
+	}
+
+	w := save()
+	var refused stepUpError
+	if w.Code != http.StatusPreconditionRequired || json.Unmarshal(w.Body.Bytes(), &refused) != nil ||
+		len(refused.Error.Extra.Methods) != 1 || refused.Error.Extra.Methods[0] != auth.StepUpMethodPassword {
+		t.Fatalf("saving without a step-up = %d %s; want 428 offering the password", w.Code, w.Body.String())
+	}
+	if w := postStepUpPassword(srv, token, `{"password":"password1234"}`); w.Code != http.StatusOK {
+		t.Fatalf("password step-up = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if w := save(); w.Code != http.StatusOK {
+		t.Fatalf("correcting it = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if got := saved.h.RPID; got != "k8s.example.com" {
+		t.Errorf("stored hostname = %q; want the correction saved", got)
+	}
+}
+
 // Saving origins that leave out the address the admin is on asks first:
 // passkeys would not work there.
 func TestPasskeyHostname_UnlistedPageOriginNeedsConfirmation(t *testing.T) {

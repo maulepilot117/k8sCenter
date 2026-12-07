@@ -264,10 +264,11 @@ func (s *Server) passkeyHostname(ctx context.Context) (passkey.Config, error) {
 // passkeysOn reports whether passkeys work on this server right now: a
 // hostname is in force. Passkeys are always on; only the hostname browsers
 // bind them to can be missing. Every passkey decision (user creation,
-// password resets, the require-passkeys policy, session scopes, step-up,
-// the providers metadata) asks this one question, so they cannot disagree.
-// An error means the saved hostname could not be read; callers that would
-// change an account on the answer refuse rather than guess.
+// password resets, the require-passkeys policy, the providers metadata, and
+// through passkeysInForce session scopes and step-up) asks this one
+// question, so they cannot disagree. An error means the saved hostname could
+// not be read or is invalid; callers that would change an account on the
+// answer refuse rather than guess.
 func (s *Server) passkeysOn(ctx context.Context) (bool, error) {
 	_, err := s.passkeyHostname(ctx)
 	switch {
@@ -278,6 +279,24 @@ func (s *Server) passkeysOn(ctx context.Context) (bool, error) {
 	default:
 		return false, err
 	}
+}
+
+// passkeysInForce is passkeysOn for the two decisions that only ask whether
+// a passkey could verify right now: which methods a step-up offers and
+// whether a session is enroll-only. A saved hostname that fails validation
+// (edited outside k8sCenter) is in force nowhere, so it answers false, as no
+// hostname does: a local admin then steps up with a password and gets a full
+// session, so the hostname can be corrected under Settings and recover-admin's
+// one-time password signs in. Ceremonies still refuse it with 503, and the
+// decisions that change an account (password resets, user creation) keep
+// passkeysOn, which refuses rather than guess.
+func (s *Server) passkeysInForce(ctx context.Context) (bool, error) {
+	on, err := s.passkeysOn(ctx)
+	if errors.Is(err, passkey.ErrSavedHostnameInvalid) {
+		s.Logger.Warn("passkeys are off: the saved passkey hostname is not valid; correct it under Settings > Authentication", "error", err)
+		return false, nil
+	}
+	return on, err
 }
 
 // writePasskeysUnreadable answers 503 when whether passkeys are set up
@@ -308,9 +327,9 @@ func (s *Server) sessionScope(ctx context.Context, user *auth.User) (string, err
 	if !on {
 		return "", nil
 	}
-	// A policy left on while no hostname is in force has no effect: no one
-	// could enroll.
-	available, err := s.passkeysOn(ctx)
+	// A policy left on while no hostname is in force (none saved, or the
+	// saved one is invalid) has no effect: no one could enroll.
+	available, err := s.passkeysInForce(ctx)
 	if err != nil {
 		return "", fmt.Errorf("reading the passkey hostname: %w", err)
 	}
