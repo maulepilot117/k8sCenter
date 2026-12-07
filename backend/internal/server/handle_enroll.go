@@ -116,9 +116,7 @@ func (s *Server) handleIssueEnrollmentLink(w http.ResponseWriter, r *http.Reques
 	issued, err := s.issueEnrollmentLink(r, caller, chi.URLParam(r, "id"))
 	switch {
 	case errors.Is(err, errNoEnrollOrigin):
-		writeJSON(w, http.StatusServiceUnavailable, api.Response{
-			Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: err.Error()},
-		})
+		writePasskeysNotConfigured(w, err.Error())
 		return
 	case errors.Is(err, errEnrollOriginUnreadable):
 		s.writePasskeysUnreadable(w, err)
@@ -348,13 +346,11 @@ func (s *Server) handleRevokeUserPasskeys(w http.ResponseWriter, r *http.Request
 		var err error
 		origin, err = s.enrollOrigin(r.Context())
 		switch {
-		case errors.Is(err, errEnrollOriginUnreadable):
-			s.writePasskeysUnreadable(w, err)
+		case errors.Is(err, errNoEnrollOrigin):
+			writePasskeysNotConfigured(w, err.Error())
 			return
 		case err != nil:
-			writeJSON(w, http.StatusServiceUnavailable, api.Response{
-				Error: &api.APIError{Code: http.StatusServiceUnavailable, Message: err.Error()},
-			})
+			s.writePasskeysUnreadable(w, err)
 			return
 		}
 		issuer = caller.Username

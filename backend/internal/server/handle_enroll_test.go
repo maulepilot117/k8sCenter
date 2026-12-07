@@ -144,8 +144,10 @@ func TestIssueEnrollmentLink(t *testing.T) {
 	// A link needs a saved hostname to point at, and one that can be read.
 	bound := e.srv.Passkeys
 	e.srv.Passkeys = passkeysBoundTo("", nil, e.store)
-	if w := e.issueLink(admin, e.bobID); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "save the passkey hostname") {
-		t.Errorf("no saved hostname = %d %s; want 503 pointing at Settings", w.Code, w.Body.String())
+	if w := e.issueLink(admin, e.bobID); w.Code != http.StatusConflict ||
+		!strings.Contains(w.Body.String(), `"reason":"`+reasonPasskeysNotConfigured+`"`) ||
+		!strings.Contains(w.Body.String(), "save the passkey hostname") {
+		t.Errorf("no saved hostname = %d %s; want 409 %s pointing at Settings", w.Code, w.Body.String(), reasonPasskeysNotConfigured)
 	}
 	e.srv.Passkeys = passkeysUnreadable(e.store)
 	if w := e.issueLink(admin, e.bobID); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "try again") {

@@ -53,15 +53,23 @@ func (s *Server) requirePasskeyHostname(next http.Handler) http.Handler {
 			return
 		}
 		if !on {
-			writeJSON(w, http.StatusConflict, api.Response{Error: &api.APIError{
-				Code:    http.StatusConflict,
-				Message: "passkeys are not set up yet: an administrator saves the passkey hostname under Settings > Authentication",
-				Reason:  reasonPasskeysNotConfigured,
-			}})
+			writePasskeysNotConfigured(w, "passkeys are not set up yet: an administrator saves the passkey hostname under Settings > Authentication")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// writePasskeysNotConfigured answers 409 passkeys_not_configured: no
+// hostname is in force yet. Every route that needs one answers this, and
+// writePasskeysUnreadable (503) when it cannot be read, so a client tells
+// "set it up" from "try again" by the reason alone.
+func writePasskeysNotConfigured(w http.ResponseWriter, message string) {
+	writeJSON(w, http.StatusConflict, api.Response{Error: &api.APIError{
+		Code:    http.StatusConflict,
+		Message: message,
+		Reason:  reasonPasskeysNotConfigured,
+	}})
 }
 
 // passkeyHostnameView is the passkey hostname as Settings > Authentication
