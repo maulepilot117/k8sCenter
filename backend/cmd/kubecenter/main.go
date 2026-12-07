@@ -227,10 +227,7 @@ func main() {
 			dbPing = db.Ping
 			dbPool = db.Pool
 			userStore = appstore.NewUserStore(db.Pool)
-			encKey := cfg.Database.EncryptionKey
-			if encKey == "" {
-				encKey = cfg.Auth.JWTSecret // fall back to JWT secret as encryption key
-			}
+			encKey := cfg.DataEncryptionKey()
 			settingsService = appstore.NewSettingsService(db.Pool, encKey)
 			clusterStore = appstore.NewClusterStore(db.Pool, encKey)
 			// Metrics binding tokens use the same master secret as cluster
@@ -442,10 +439,7 @@ func main() {
 	// Multi-cluster routing — always construct (nil store = local-only fallback).
 	// Built before the feature handlers below so each can route per-request
 	// calls to the selected cluster (R-8).
-	dbEncKey := cfg.Database.EncryptionKey
-	if dbEncKey == "" {
-		dbEncKey = cfg.Auth.JWTSecret
-	}
+	dbEncKey := cfg.DataEncryptionKey()
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
 	clusterRouter.StartCacheSweeper(ctx)
 	// F#9 — wire the multi-cluster router into AccessChecker so SARs against

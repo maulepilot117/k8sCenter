@@ -95,7 +95,7 @@ func newFixture(t *testing.T, passkeysAvailable bool) *fixture {
 		rootID: root.ID, bobID: bob.ID,
 	}
 	if passkeysAvailable {
-		f.deps.Passkeys, f.deps.Origin = svc, testOrigin+"/"
+		f.deps.Passkeys, f.deps.Origin, f.deps.HostnameSource = svc, testOrigin+"/", SourceSettings
 	}
 	return f
 }
@@ -153,7 +153,7 @@ func TestRecover_IssuesLink(t *testing.T) {
 	}
 	before := f.epoch(t, f.rootID)
 
-	res, err := Recover(ctx, f.deps, "root")
+	res, err := Recover(ctx, f.deps, "root", Options{})
 	if err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -170,10 +170,14 @@ func TestRecover_IssuesLink(t *testing.T) {
 	if _, _, err := f.svc.BeginEnrollment(ctx, earlier); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
 		t.Errorf("the earlier link = %v; want it superseded", err)
 	}
+	if res.Origin != testOrigin || res.HostnameSource != SourceSettings {
+		t.Errorf("link origin %q from %q; want %s, %s", res.Origin, res.HostnameSource, testOrigin, SourceSettings)
+	}
 	e := f.onlyAudit(t)
-	if e.Result != audit.ResultSuccess || e.ResourceName != "root" || !strings.Contains(e.Detail, "recovery link issued") ||
+	if e.Result != audit.ResultSuccess || e.ResourceName != "root" ||
+		!strings.Contains(e.Detail, "recovery link issued on "+testOrigin+" (hostname "+SourceSettings+")") ||
 		strings.Contains(e.Detail, token) {
-		t.Errorf("audit row = %+v; want a success naming the link but not its token", e)
+		t.Errorf("audit row = %+v; want a success naming the link's origin and hostname source but not its token", e)
 	}
 
 	creation, id, err := f.svc.BeginEnrollment(ctx, token)
@@ -194,7 +198,7 @@ func TestRecover_SetsOneTimePassword(t *testing.T) {
 	f.addPasskey(t, f.rootID)
 	before := f.epoch(t, f.rootID)
 
-	res, err := Recover(ctx, f.deps, "root")
+	res, err := Recover(ctx, f.deps, "root", Options{})
 	if err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -217,9 +221,32 @@ func TestRecover_SetsOneTimePassword(t *testing.T) {
 	}
 
 	// Two runs give two passwords; only the latest works.
-	again, err := Recover(ctx, f.deps, "root")
+	again, err := Recover(ctx, f.deps, "root", Options{})
 	if err != nil || again.Password == res.Password || f.signsIn("root", res.Password) || !f.signsIn("root", again.Password) {
 		t.Errorf("second recovery = %+v, %v; want a new password replacing the first", again, err)
+	}
+}
+
+// --one-time-password sets a password even while passkeys work, for an
+// operator who does not trust the hostname a link would point at: no link
+// is issued, the passkeys go, and the audit row says it was asked for.
+func TestRecover_ForcedOneTimePassword(t *testing.T) {
+	f := newFixture(t, true)
+	ctx := context.Background()
+	f.addPasskey(t, f.rootID)
+
+	res, err := Recover(ctx, f.deps, "root", Options{OneTimePassword: true})
+	if err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	if res.Link != "" || len(res.Password) != 24 || res.PasskeysRemoved != 1 {
+		t.Fatalf("result = %+v; want a password replacing one passkey and no link", res)
+	}
+	if !f.signsIn("root", res.Password) {
+		t.Error("root cannot sign in with the one-time password")
+	}
+	if e := f.onlyAudit(t); e.Detail != "one-time password set; 1 passkeys removed; asked for with --one-time-password" {
+		t.Errorf("audit detail = %q; want it to say the password was asked for", e.Detail)
 	}
 }
 
@@ -229,7 +256,7 @@ func TestRecover_Refusals(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, false)
 	before := f.epoch(t, f.bobID)
-	if _, err := Recover(ctx, f.deps, "bob"); !errors.Is(err, ErrNotAdmin) {
+	if _, err := Recover(ctx, f.deps, "bob", Options{}); !errors.Is(err, ErrNotAdmin) {
 		t.Errorf("recovering bob = %v; want ErrNotAdmin", err)
 	}
 	if f.epoch(t, f.bobID) != before || !f.signsIn("bob", "password5678") {
@@ -240,7 +267,7 @@ func TestRecover_Refusals(t *testing.T) {
 	}
 
 	f = newFixture(t, false)
-	if _, err := Recover(ctx, f.deps, "nobody"); err == nil || !strings.Contains(err.Error(), `no local account is named "nobody"`) {
+	if _, err := Recover(ctx, f.deps, "nobody", Options{}); err == nil || !strings.Contains(err.Error(), `no local account is named "nobody"`) {
 		t.Errorf("recovering nobody = %v; want no such account", err)
 	}
 	if e := f.onlyAudit(t); e.Result != audit.ResultFailure {
@@ -250,7 +277,7 @@ func TestRecover_Refusals(t *testing.T) {
 	f = newFixture(t, true)
 	f.deps.Origin = ""
 	before = f.epoch(t, f.rootID)
-	if _, err := Recover(ctx, f.deps, "root"); err == nil {
+	if _, err := Recover(ctx, f.deps, "root", Options{}); err == nil {
 		t.Error("issued a link with no origin to point at")
 	}
 	if f.epoch(t, f.rootID) != before {
@@ -263,22 +290,24 @@ func TestRecover_AuditFailureShowsNothing(t *testing.T) {
 	for _, available := range []bool{true, false} {
 		f := newFixture(t, available)
 		f.audit.err = errors.New("database unavailable")
-		res, err := Recover(context.Background(), f.deps, "root")
+		res, err := Recover(context.Background(), f.deps, "root", Options{})
 		if err == nil || res != (Result{}) {
 			t.Errorf("passkeys %v: Recover = %+v, %v; want an error and no credential", available, res, err)
 		}
 	}
 }
 
-// opener returns an Opener that hands out d, or err.
-func opener(d Deps, err error) (Opener, *bool) {
-	released := new(bool)
-	return func(context.Context, string, io.Writer) (Deps, func(), error) {
+// opener returns an Opener that hands out d, or err, and the options it
+// was opened with.
+func opener(d Deps, err error) (Opener, *bool, *Options) {
+	released, got := new(bool), new(Options)
+	return func(_ context.Context, _ string, opts Options, _ io.Writer) (Deps, func(), error) {
+		*got = opts
 		if err != nil {
 			return Deps{}, nil, err
 		}
 		return d, func() { *released = true }, nil
-	}, released
+	}, released, got
 }
 
 // The command prints the credential with its warning to stdout only, exits
@@ -286,7 +315,7 @@ func opener(d Deps, err error) (Opener, *bool) {
 func TestRun(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, true)
-	open, released := opener(f.deps, nil)
+	open, released, opened := opener(f.deps, nil)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--username", "root"}, &stdout, &stderr, open); code != 0 {
 		t.Fatalf("exit = %d, stderr %q; want 0", code, stderr.String())
@@ -297,11 +326,32 @@ func TestRun(t *testing.T) {
 	if !strings.Contains(out, "WARNING: what follows is a credential") || token == "" {
 		t.Errorf("stdout = %q; want the warning and the link", out)
 	}
+	// Where the link points, and why, so a lookalike is caught before the
+	// link is handed over.
+	if !strings.Contains(out, "The link is on "+testOrigin+", the passkey hostname "+SourceSettings+".") ||
+		!strings.Contains(out, "run "+Command+" again with --one-time-password") {
+		t.Errorf("stdout = %q; want the link's origin, where its hostname came from and the way out", out)
+	}
 	if strings.Contains(stderr.String(), token) {
 		t.Errorf("stderr %q carries the token", stderr.String())
 	}
 	if !*released {
 		t.Error("the database was not released")
+	}
+	if opened.OneTimePassword {
+		t.Error("opened for a one-time password without --one-time-password")
+	}
+
+	// --one-time-password reaches both the opener (so it skips the
+	// hostname) and the recovery (so it sets a password, not a link).
+	f = newFixture(t, true)
+	open, _, opened = opener(f.deps, nil)
+	stdout.Reset()
+	if code := run(ctx, []string{"--username", "root", "--one-time-password"}, &stdout, &stderr, open); code != 0 {
+		t.Fatalf("--one-time-password: exit = %d, stderr %q; want 0", code, stderr.String())
+	}
+	if !opened.OneTimePassword || !strings.Contains(stdout.String(), "One-time password:") || strings.Contains(stdout.String(), "/enroll#") {
+		t.Errorf("--one-time-password: opened with %+v, stdout %q; want a password and no link", *opened, stdout.String())
 	}
 
 	for name, tc := range map[string]struct {
@@ -315,7 +365,7 @@ func TestRun(t *testing.T) {
 		"not an admin":   {[]string{"--username", "bob"}, nil, 1},
 		"cannot open":    {[]string{"--username", "root"}, errors.New("no database"), 1},
 	} {
-		open, _ := opener(newFixture(t, false).deps, tc.err)
+		open, _, _ := opener(newFixture(t, false).deps, tc.err)
 		var stdout, stderr bytes.Buffer
 		if code := run(ctx, tc.args, &stdout, &stderr, open); code != tc.want || stdout.Len() != 0 {
 			t.Errorf("%s: exit %d, stdout %q; want %d and nothing printed", name, code, stdout.String(), tc.want)
