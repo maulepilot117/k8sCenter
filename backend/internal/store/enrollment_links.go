@@ -83,10 +83,8 @@ func validateEnrollmentLinkRequest(tokenHash []byte, purpose auth.EnrollmentLink
 // row lock (KTD20). The request was validated by
 // validateEnrollmentLinkRequest.
 func insertEnrollmentLinkTx(ctx context.Context, tx pgx.Tx, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) (auth.EnrollmentLink, error) {
-	if _, err := tx.Exec(ctx, `
-UPDATE enrollment_links SET superseded_at = now()
- WHERE user_id = $1 AND used_at IS NULL AND superseded_at IS NULL`, userID); err != nil {
-		return auth.EnrollmentLink{}, fmt.Errorf("superseding links: %w", err)
+	if _, err := supersedeEnrollmentLinksTx(ctx, tx, userID); err != nil {
+		return auth.EnrollmentLink{}, err
 	}
 	link, err := scanEnrollmentLink(tx.QueryRow(ctx, `
 INSERT INTO enrollment_links (token_hash, user_id, purpose, issued_by, expires_at)
@@ -96,6 +94,49 @@ RETURNING `+enrollmentLinkColumns, tokenHash, userID, string(purpose), issuedBy,
 		return auth.EnrollmentLink{}, fmt.Errorf("inserting link: %w", err)
 	}
 	return link, nil
+}
+
+// supersedeEnrollmentLinksTx ends the account's unused links in tx, which
+// already holds the account's row lock (KTD20), and returns how many it
+// ended.
+func supersedeEnrollmentLinksTx(ctx context.Context, tx pgx.Tx, userID string) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+UPDATE enrollment_links SET superseded_at = now()
+ WHERE user_id = $1 AND used_at IS NULL AND superseded_at IS NULL`, userID)
+	if err != nil {
+		return 0, fmt.Errorf("superseding links: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// SupersedeEnrollmentLinks ends the account's unused links without issuing
+// a new one, and returns how many it ended (recover-admin
+// --one-time-password, so a link printed by an earlier run stops working).
+// It locks the owner row like a redemption does (KTD20), so a redemption
+// in flight either finishes first or finds the link superseded.
+func (s *PasskeyStore) SupersedeEnrollmentLinks(ctx context.Context, userID string) (int64, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("beginning link supersede: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var locked string
+	err = tx.QueryRow(ctx, `SELECT id FROM local_users WHERE id = $1 FOR UPDATE`, userID).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, auth.ErrUserNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("locking user: %w", err)
+	}
+	n, err := supersedeEnrollmentLinksTx(ctx, tx, userID)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("committing link supersede: %w", err)
+	}
+	return n, nil
 }
 
 // ActiveEnrollmentLink returns the link if it can still be redeemed.

@@ -8,10 +8,13 @@
 // the passkey hostname, and the output says where that hostname came from
 // (the deployment or Settings) so a lookalike is caught before the link is
 // handed over. Otherwise, or with --one-time-password, their passkeys are
-// deleted and they get a one-time password, which stays valid until an
-// admin resets it. --one-time-password does not read the hostname at all,
-// so it works when the saved one is wrong or unreadable. Either way every session the
-// account had ends, and the run is audited as system:recovery. The command
+// deleted, their unused enrollment links stop working, and they get a
+// one-time password, which stays valid until an admin resets it.
+// --one-time-password does not read the hostname at all, so it works when
+// the saved one is wrong or unreadable; it also turns the require-passkeys
+// policy off, since under it a password signs in only to enroll a passkey,
+// and the admin could not correct the hostname. Either way every session
+// the account had ends, and the run is audited as system:recovery. The command
 // loads the configuration and PostgreSQL only: no Kubernetes client,
 // informers or server.
 package recovery
@@ -59,6 +62,19 @@ type AuditStore interface {
 	Insert(ctx context.Context, e audit.Entry) error
 }
 
+// Links is what a one-time password needs of the enrollment link store.
+type Links interface {
+	// SupersedeEnrollmentLinks ends the account's unused links and returns
+	// how many it ended.
+	SupersedeEnrollmentLinks(ctx context.Context, userID string) (int64, error)
+}
+
+// Policy is the require-passkeys policy (passkey plan KTD14).
+type Policy interface {
+	RequirePasskeys(ctx context.Context) (bool, error)
+	Update(ctx context.Context, patch appstore.AppSettings) error
+}
+
 // Deps is what Recover acts through; Run builds it from the configuration.
 type Deps struct {
 	Users Users
@@ -72,8 +88,13 @@ type Deps struct {
 	// HostnameSource says where the hostname came from: SourcePreset or
 	// SourceSettings.
 	HostnameSource string
-	Audit          AuditStore
-	ClusterID      string
+	// Links ends the account's unused enrollment links when it gets a
+	// one-time password.
+	Links Links
+	// Policy is turned off by --one-time-password.
+	Policy    Policy
+	Audit     AuditStore
+	ClusterID string
 }
 
 // Where the passkey hostname a recovery link uses came from.
@@ -102,6 +123,11 @@ type Result struct {
 	Password       string
 	// PasskeysRemoved counts the passkeys the password replaced.
 	PasskeysRemoved int
+	// LinksEnded counts the unused enrollment links the password ended.
+	LinksEnded int64
+	// PolicyTurnedOff is set when --one-time-password turned the
+	// require-passkeys policy off.
+	PolicyTurnedOff bool
 }
 
 // Recover issues a recovery credential for the admin named username and
@@ -166,14 +192,51 @@ func recoverAdmin(ctx context.Context, d Deps, username string, opts Options) (R
 		if err != nil {
 			return Result{}, "", err
 		}
+		// Under the require-passkeys policy the password would sign in only
+		// to enroll a passkey, which is what the operator chose not to
+		// rely on, and that session cannot correct the hostname. Turning
+		// the policy off comes first, so a failure leaves the account as it
+		// was.
+		if opts.OneTimePassword {
+			on, err := d.Policy.RequirePasskeys(ctx)
+			if err != nil {
+				return Result{}, "", fmt.Errorf("reading the require-passkeys policy: %w", err)
+			}
+			if on {
+				off := false
+				if err := d.Policy.Update(ctx, appstore.AppSettings{RequirePasskeys: &off}); err != nil {
+					return Result{}, "", fmt.Errorf("turning the require-passkeys policy off: %w (it may be off already; check Settings > Authentication)", err)
+				}
+				res.PolicyTurnedOff = true
+			}
+		}
+		// failed names what this run already changed, for the audit row.
+		failed := func(format string, err error) (Result, string, error) {
+			if res.PolicyTurnedOff {
+				err = fmt.Errorf("%w (the require-passkeys policy was already turned off)", err)
+			}
+			return Result{}, "", fmt.Errorf(format, err)
+		}
+		// A link printed by an earlier run, on a hostname the operator may
+		// not trust, must not outlive the password that replaced it.
+		ended, err := d.Links.SupersedeEnrollmentLinks(ctx, rec.ID)
+		if err != nil {
+			return failed("ending the account's enrollment links: %w", err)
+		}
 		removed, err := d.Local.ResetPasswordRemovingPasskeys(ctx, rec.ID, password)
 		if err != nil {
-			return Result{}, "", fmt.Errorf("setting the one-time password: %w", err)
+			return failed("setting the one-time password: %w", err)
 		}
-		res.Password, res.PasskeysRemoved = password, removed
+		res.Password, res.PasskeysRemoved, res.LinksEnded = password, removed, ended
 		detail = fmt.Sprintf("one-time password set; %d passkeys removed", removed)
+		if ended > 0 {
+			detail += fmt.Sprintf("; %d unused enrollment links ended", ended)
+		}
 		if opts.OneTimePassword {
 			detail += "; asked for with --one-time-password"
+		}
+		if res.PolicyTurnedOff {
+			detail += "; require-passkeys policy turned off"
 		}
 	}
 	// A link does not end the account's sessions on its own, and a password
@@ -216,6 +279,14 @@ func Write(w io.Writer, res Result) {
 	fmt.Fprintln(w, res.Password)
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "It stays valid until an admin resets it from the Users page. %d passkeys were removed; every session the account had has ended.\n", res.PasskeysRemoved)
+	if res.LinksEnded > 0 {
+		fmt.Fprintf(w, "%d unused enrollment links for the account no longer work.\n", res.LinksEnded)
+	}
+	if res.PolicyTurnedOff {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "The require-passkeys policy was on. It is now off, so this password signs in to a full session.")
+		fmt.Fprintln(w, "Correct the passkey hostname under Settings > Authentication, then turn the policy back on there.")
+	}
 }
 
 // Opener builds a recovery's dependencies from the configuration file at
@@ -275,9 +346,13 @@ func Open(ctx context.Context, configPath string, opts Options, logs io.Writer) 
 		return Deps{}, nil, fmt.Errorf("connecting to the database: %w", err)
 	}
 	users := appstore.NewUserStore(db.Pool)
+	settings := appstore.NewSettingsService(db.Pool, cfg.DataEncryptionKey())
+	passkeys := appstore.NewPasskeyStore(db.Pool)
 	d := Deps{
 		Users:     users,
 		Local:     auth.NewLocalProvider(users, logger),
+		Links:     passkeys,
+		Policy:    settings,
 		Audit:     audit.NewPostgresStore(db.Pool),
 		ClusterID: cfg.ClusterID,
 	}
@@ -291,15 +366,14 @@ func Open(ctx context.Context, configPath string, opts Options, logs io.Writer) 
 	// cannot be read stops recovery rather than guessing which; the error
 	// names --one-time-password as the way past it.
 	pk := cfg.Auth.Passkeys
-	hosts := passkey.NewHostnames(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()},
-		appstore.NewSettingsService(db.Pool, cfg.DataEncryptionKey()))
+	hosts := passkey.NewHostnames(passkey.Config{RPID: pk.RPID, Origins: pk.Origins, DisplayName: pk.RPDisplayName()}, settings)
 	switch rp, err := hosts.Current(ctx); {
 	case errors.Is(err, passkey.ErrNotConfigured):
 	case err != nil:
 		db.Close()
 		return Deps{}, nil, fmt.Errorf("reading the passkey hostname: %w (run again with --one-time-password to recover without it)", err)
 	default:
-		d.Passkeys = passkey.NewWithHostnames(hosts, appstore.NewPasskeyStore(db.Pool), users)
+		d.Passkeys = passkey.NewWithHostnames(hosts, passkeys, users)
 		d.HostnameSource = SourceSettings
 		if hosts.Preset() {
 			d.HostnameSource = SourcePreset

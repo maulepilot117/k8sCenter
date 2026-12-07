@@ -108,6 +108,43 @@ func TestEnrollmentLinks_IssueSupersedes(t *testing.T) {
 	}
 }
 
+// recover-admin --one-time-password ends the account's open link without
+// issuing another; a redeemed link stays redeemed and is not counted.
+func TestEnrollmentLinks_SupersedeWithoutIssue(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	users, s := NewUserStore(pool), NewPasskeyStore(pool)
+	id := newPasskeyUser(t, users, s)
+	used, open := testBytes(id, "used", 32), testBytes(id, "open", 32)
+
+	if _, err := s.IssueEnrollmentLink(ctx, id, used, auth.LinkPurposeEnroll, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.RedeemEnrollmentLink(ctx, used, testPasskey(id, "via-used")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IssueEnrollmentLink(ctx, id, open, auth.LinkPurposeRecovery, "system:recovery"); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.SupersedeEnrollmentLinks(ctx, id)
+	if err != nil || n != 1 {
+		t.Fatalf("SupersedeEnrollmentLinks = %d, %v; want 1, nil", n, err)
+	}
+	if _, err := s.ActiveEnrollmentLink(ctx, open); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("superseded link active = %v, want ErrEnrollmentLinkInvalid", err)
+	}
+	if _, _, _, err := s.RedeemEnrollmentLink(ctx, open, testPasskey(id, "via-open")); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("redeeming superseded link = %v, want ErrEnrollmentLinkInvalid", err)
+	}
+	if n, err := s.SupersedeEnrollmentLinks(ctx, id); err != nil || n != 0 {
+		t.Errorf("second SupersedeEnrollmentLinks = %d, %v; want 0, nil", n, err)
+	}
+	if _, err := s.SupersedeEnrollmentLinks(ctx, "no-such-user"); !errors.Is(err, auth.ErrUserNotFound) {
+		t.Errorf("unknown account = %v, want ErrUserNotFound", err)
+	}
+}
+
 // An expired, unused link cannot be used and is superseded by the next issue.
 func TestEnrollmentLinks_Expired(t *testing.T) {
 	pool := testDB(t)

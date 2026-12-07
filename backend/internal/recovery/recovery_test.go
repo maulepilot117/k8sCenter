@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey"
 	"github.com/kubecenter/kubecenter/internal/auth/passkey/passkeytest"
+	appstore "github.com/kubecenter/kubecenter/internal/store"
 )
 
 const (
@@ -41,6 +43,34 @@ func (a *recordingAudit) Insert(_ context.Context, e audit.Entry) error {
 	return nil
 }
 
+// fakePolicy is the require-passkeys policy; readErr and updateErr fail
+// those calls.
+type fakePolicy struct {
+	on                 bool
+	readErr, updateErr error
+	updates            []appstore.AppSettings
+}
+
+func (p *fakePolicy) RequirePasskeys(context.Context) (bool, error) { return p.on, p.readErr }
+
+func (p *fakePolicy) Update(_ context.Context, patch appstore.AppSettings) error {
+	p.updates = append(p.updates, patch)
+	if p.updateErr != nil {
+		return p.updateErr
+	}
+	if patch.RequirePasskeys != nil {
+		p.on = *patch.RequirePasskeys
+	}
+	return nil
+}
+
+// failingLinks refuses to end links.
+type failingLinks struct{}
+
+func (failingLinks) SupersedeEnrollmentLinks(context.Context, string) (int64, error) {
+	return 0, errors.New("database unavailable")
+}
+
 // testUsers is the user store with PostgreSQL's password rules, plus the
 // passkey store's session epochs.
 type testUsers struct {
@@ -61,6 +91,7 @@ func (u testUsers) BumpSessionEpoch(ctx context.Context, id string) (int64, erro
 type fixture struct {
 	deps   Deps
 	audit  *recordingAudit
+	policy *fakePolicy
 	store  *passkeytest.Store
 	local  *auth.LocalProvider
 	svc    *passkey.Service
@@ -87,10 +118,11 @@ func newFixture(t *testing.T, passkeysAvailable bool) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := &recordingAudit{}
+	rec, policy := &recordingAudit{}, &fakePolicy{}
 	f := &fixture{
-		deps:  Deps{Users: testUsers{store.Users(), store}, Local: local, Audit: rec, ClusterID: "local"},
-		audit: rec, store: store, local: local, svc: svc,
+		deps: Deps{Users: testUsers{store.Users(), store}, Local: local, Links: store, Policy: policy,
+			Audit: rec, ClusterID: "local"},
+		audit: rec, policy: policy, store: store, local: local, svc: svc,
 		signer: passkeytest.NewAuthenticator(t, testRPID, testOrigin),
 		rootID: root.ID, bobID: bob.ID,
 	}
@@ -250,6 +282,121 @@ func TestRecover_ForcedOneTimePassword(t *testing.T) {
 	}
 }
 
+// A one-time password ends the account's unused enrollment links, so a link
+// an earlier run printed, on a hostname the operator distrusts, stops
+// working.
+func TestRecover_OneTimePasswordEndsLinks(t *testing.T) {
+	for _, opts := range []Options{{OneTimePassword: true}, {}} {
+		f := newFixture(t, opts.OneTimePassword)
+		ctx := context.Background()
+		earlier, _, err := f.svc.IssueEnrollmentLink(ctx, f.rootID, auth.LinkPurposeRecovery, Actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := Recover(ctx, f.deps, "root", opts)
+		if err != nil {
+			t.Fatalf("%+v: Recover: %v", opts, err)
+		}
+		if res.Password == "" || res.LinksEnded != 1 {
+			t.Errorf("%+v: result = %+v; want a password that ended one link", opts, res)
+		}
+		if _, _, err := f.svc.BeginEnrollment(ctx, earlier); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+			t.Errorf("%+v: the earlier link = %v; want it ended", opts, err)
+		}
+		if e := f.onlyAudit(t); !strings.Contains(e.Detail, "; 1 unused enrollment links ended") {
+			t.Errorf("%+v: audit detail = %q; want the ended link counted", opts, e.Detail)
+		}
+	}
+}
+
+// Under the require-passkeys policy a password signs in only to enroll a
+// passkey, and that session cannot correct the hostname, so
+// --one-time-password turns the policy off and says so.
+func TestRecover_ForcedOneTimePasswordTurnsPolicyOff(t *testing.T) {
+	f := newFixture(t, true)
+	f.policy.on = true
+	res, err := Recover(context.Background(), f.deps, "root", Options{OneTimePassword: true})
+	if err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	if !res.PolicyTurnedOff || f.policy.on {
+		t.Errorf("result = %+v, policy on = %v; want the policy turned off", res, f.policy.on)
+	}
+	off := false
+	if p := f.policy.updates; len(p) != 1 || !reflect.DeepEqual(p[0], appstore.AppSettings{RequirePasskeys: &off}) {
+		t.Errorf("policy updates = %+v; want one patch that turns only the policy off", p)
+	}
+	if e := f.onlyAudit(t); !strings.HasSuffix(e.Detail, "; asked for with --one-time-password; require-passkeys policy turned off") {
+		t.Errorf("audit detail = %q; want it to name the policy change", e.Detail)
+	}
+	var b bytes.Buffer
+	Write(&b, res)
+	if !strings.Contains(b.String(), "The require-passkeys policy was on. It is now off") ||
+		!strings.Contains(b.String(), "turn the policy back on there") {
+		t.Errorf("output %q; want the policy change and how to undo it", b.String())
+	}
+
+	// A policy already off is left alone, and so is the policy when the
+	// password was not asked for (no hostname is in force, so it has no
+	// effect).
+	for name, tc := range map[string]struct {
+		on, available bool
+		opts          Options
+	}{
+		"already off":   {false, true, Options{OneTimePassword: true}},
+		"not asked for": {true, false, Options{}},
+	} {
+		f := newFixture(t, tc.available)
+		f.policy.on = tc.on
+		res, err := Recover(context.Background(), f.deps, "root", tc.opts)
+		if err != nil || res.PolicyTurnedOff || len(f.policy.updates) != 0 || f.policy.on != tc.on {
+			t.Errorf("%s: Recover = %+v, %v, updates %+v; want the policy untouched", name, res, err, f.policy.updates)
+		}
+		if strings.Contains(f.onlyAudit(t).Detail, "policy") {
+			t.Errorf("%s: audit detail %q names the policy", name, f.audit.entries[0].Detail)
+		}
+	}
+}
+
+// When the policy cannot be read or turned off, no password is set; when a
+// later step fails after the policy went off, the error and the audit row
+// say it went off.
+func TestRecover_ForcedOneTimePasswordFailures(t *testing.T) {
+	ctx := context.Background()
+	for name, set := range map[string]func(*fixture){
+		"read fails":   func(f *fixture) { f.policy.readErr = errors.New("database unavailable") },
+		"update fails": func(f *fixture) { f.policy.on, f.policy.updateErr = true, errors.New("database unavailable") },
+	} {
+		f := newFixture(t, true)
+		set(f)
+		before := f.epoch(t, f.rootID)
+		if _, err := Recover(ctx, f.deps, "root", Options{OneTimePassword: true}); err == nil || !strings.Contains(err.Error(), "require-passkeys policy") {
+			t.Errorf("%s: Recover = %v; want a policy error", name, err)
+		}
+		if !f.signsIn("root", "password1234") || f.epoch(t, f.rootID) != before {
+			t.Errorf("%s: a failed recovery changed root's account", name)
+		}
+		if e := f.onlyAudit(t); e.Result != audit.ResultFailure {
+			t.Errorf("%s: audit row = %+v; want a failure", name, e)
+		}
+	}
+
+	f := newFixture(t, true)
+	f.policy.on = true
+	f.deps.Links = failingLinks{}
+	_, err := Recover(ctx, f.deps, "root", Options{OneTimePassword: true})
+	if err == nil || !strings.Contains(err.Error(), "the require-passkeys policy was already turned off") {
+		t.Errorf("Recover = %v; want an error saying the policy went off", err)
+	}
+	if !f.signsIn("root", "password1234") {
+		t.Error("root's password changed though the links could not be ended")
+	}
+	if e := f.onlyAudit(t); e.Result != audit.ResultFailure || !strings.Contains(e.Detail, "already turned off") {
+		t.Errorf("audit row = %+v; want a failure that records the policy change", e)
+	}
+}
+
 // An account that is not an admin, or does not exist, is refused with no
 // change and a failure row. So is a link with nowhere to point.
 func TestRecover_Refusals(t *testing.T) {
@@ -376,8 +523,8 @@ func TestRun(t *testing.T) {
 // The password form of the output warns too and names what was removed.
 func TestWrite_Password(t *testing.T) {
 	var b bytes.Buffer
-	Write(&b, Result{Username: "root", Password: "pw-123456789", PasskeysRemoved: 2})
-	for _, want := range []string{`credential for the admin account "root"`, "One-time password:\npw-123456789\n", "2 passkeys were removed"} {
+	Write(&b, Result{Username: "root", Password: "pw-123456789", PasskeysRemoved: 2, LinksEnded: 1})
+	for _, want := range []string{`credential for the admin account "root"`, "One-time password:\npw-123456789\n", "2 passkeys were removed", "1 unused enrollment links for the account no longer work"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("output %q lacks %q", b.String(), want)
 		}
