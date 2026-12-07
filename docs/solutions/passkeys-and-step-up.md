@@ -82,8 +82,12 @@ A saved row that fails validation (edited in the database, or refused by a
 stricter check in a newer version) is never in force: ceremonies answer 503.
 `GET` still answers 200 with the stored values, `configured: false` and
 `invalid` set to the reason, and the card opens prefilled with them so an
-admin corrects it there rather than in SQL. A read that started before a save
-never caches the hostname that save replaced.
+admin corrects it there rather than in SQL. While the row is invalid,
+passkeys count as off for sign-in and step-up: password users step up with
+their password (so the admin can save the correction), and the
+require-passkeys policy has no effect. A passkey-only admin has no password
+to fall back on and needs `recover-admin --one-time-password`. A read that
+started before a save never caches the hostname that save replaced.
 
 The deployment settings, all optional:
 
@@ -110,10 +114,13 @@ use passkeys until it is served on a DNS name with TLS; Settings says so.
 **Rolling back past migration 000039** is refused while a hostname is saved:
 the release before it reads the hostname only from `auth.passkeys.rpID`, so
 it would treat passkeys as off, and a password reset there removes the
-account's passkeys (R15). Set `auth.passkeys.rpID`/`origins` to the saved
-values, clear the row, then roll back; the steps, and how to clear the dirty
-version a refused run leaves, are in `backend/internal/store/migrations/NOTES.txt`
-(000039).
+account's passkeys (R15). Scale the backend to zero first: every start
+applies pending migrations, and a start with `auth.passkeys.rpID` set copies
+it back into the row. Then clear the row, run the down by hand, check
+`schema_migrations` reads `38 | f`, and upgrade to the older image with
+`auth.passkeys.rpID`/`origins` set to the saved values in the same
+`helm upgrade`. The steps, and how to clear the dirty version a refused run
+leaves, are in `backend/internal/store/migrations/NOTES.txt` (000039).
 
 ### Changing the hostname strands passkeys (R3)
 
@@ -154,7 +161,13 @@ kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <n
   resets it.
 - `--one-time-password` takes the password path even while passkeys work,
   and does not read the hostname at all. Use it when the origin printed is
-  not the address people use, or when the saved hostname is broken.
+  not the address people use, or when the saved hostname is broken. If the
+  require-passkeys policy is on, it turns it off first and says so (under
+  the policy the password would sign in only to enroll a passkey, and that
+  session cannot correct the hostname); turn it back on in Settings once the
+  hostname is right.
+- Any one-time password ends the account's unused enrollment links, so a
+  link printed by an earlier run stops working.
 - Every session the account had ends. The run is audited as `system:recovery`.
 - It needs only the configuration and PostgreSQL: no Kubernetes client or
   server. Running pods notice the ended sessions within 15 seconds

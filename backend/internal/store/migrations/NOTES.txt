@@ -1293,13 +1293,22 @@ Rollback:
 
   To roll back:
     1. Read the saved hostname (Inspect, below).
-    2. Set the Helm values auth.passkeys.rpID and auth.passkeys.origins to
-       exactly those values, so the older release keeps every passkey
-       working. Skip this only if no passkeys are registered.
-    3. Clear the row:
+    2. Scale the backend to zero and keep it there until step 7:
+         kubectl scale deploy/<release>-backend --replicas=0
+       Every backend start (and every recover-admin run) applies pending
+       migrations, so a pod on this release would put 000039 straight back
+       after the down. A pod started with auth.passkeys.rpid set also copies
+       it into this row at startup, undoing step 4.
+    3. Note the values for the older release: auth.passkeys.rpID and
+       auth.passkeys.origins must be exactly the saved hostname and origins,
+       so that release keeps every passkey working. Skip this only if no
+       passkeys are registered. Do not apply them to this release: they take
+       effect on the older image only (step 7), and on this one they would be
+       copied back into the row.
+    4. Clear the row:
          UPDATE app_settings SET passkeys_rp_id = '', passkeys_origins = '{}'
          WHERE id = 1;
-    4. If the down migration was already refused, correct the version
+    5. If the down migration was already refused, correct the version
        first. The schema is untouched (the refusal comes before any DROP,
        in the same implicit transaction), but golang-migrate records the
        attempt before it runs, so schema_migrations is left at version 38
@@ -1309,8 +1318,16 @@ Rollback:
          migrate -path <migrations> -database <url> force 39
        or, equivalently:
          UPDATE schema_migrations SET version = 39, dirty = false;
-    5. Run the down migration again. It drops both columns, and is
-       harmless to re-run once they are gone.
+    6. Run the down migration by hand:
+         migrate -path <migrations> -database <url> down 1
+       It drops both columns, and is harmless to re-run once they are gone.
+       Then check the version it left:
+         SELECT version, dirty FROM schema_migrations;
+       It must read 38 | f. A dirty row means the down did not finish:
+       read the error, fix its cause, and repeat from step 5.
+    7. Upgrade to the older release with the values from step 3 in the same
+       helm upgrade (image and auth.passkeys.rpID / origins together), which
+       scales the backend back up.
 
 Inspect:
     SELECT passkeys_rp_id, passkeys_origins FROM app_settings WHERE id = 1;
