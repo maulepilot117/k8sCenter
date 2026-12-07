@@ -16,11 +16,20 @@ type fakeHostnameStore struct {
 	h       store.PasskeyHostname
 	reads   int
 	readErr error
+	// duringRead runs after the row is read and before it is returned, as a
+	// save through another request would in between.
+	duringRead func()
 }
 
 func (f *fakeHostnameStore) PasskeyHostname(context.Context) (store.PasskeyHostname, error) {
 	f.reads++
-	return f.h, f.readErr
+	got := f.h
+	if f.duringRead != nil {
+		hook := f.duringRead
+		f.duringRead = nil
+		hook()
+	}
+	return got, f.readErr
 }
 
 func (f *fakeHostnameStore) SetPasskeyHostname(_ context.Context, h store.PasskeyHostname) error {
@@ -180,5 +189,45 @@ func TestHostnames_RememberPreset(t *testing.T) {
 	saved.readErr = errors.New("database down")
 	if _, err := h.RememberPreset(ctx); err == nil {
 		t.Error("RememberPreset() with the setting unreadable = nil; want the error")
+	}
+}
+
+// A saved row that fails validation is ErrSavedHostnameInvalid, never a
+// relying party, and Saved still shows what is stored so Settings can
+// offer to correct it.
+func TestHostnames_InvalidSavedHostname(t *testing.T) {
+	ctx := t.Context()
+	bad := store.PasskeyHostname{RPID: "10.0.0.5", Origins: []string{"https://10.0.0.5"}}
+	h, _ := newTestHostnames(Config{}, &fakeHostnameStore{h: bad})
+	if _, err := h.Current(ctx); !errors.Is(err, ErrSavedHostnameInvalid) {
+		t.Fatalf("Current() = %v; want ErrSavedHostnameInvalid", err)
+	}
+	if got, err := h.Saved(ctx); err != nil || got.RPID != "10.0.0.5" {
+		t.Errorf("Saved() = %+v, %v; want the stored row", got, err)
+	}
+	if _, err := h.Save(ctx, "k8s.example.com", []string{"https://k8s.example.com"}); err != nil {
+		t.Fatalf("Save over an invalid row: %v", err)
+	}
+	if got, err := h.Current(ctx); err != nil || got.RPID != "k8s.example.com" {
+		t.Errorf("Current() after the correction = %+v, %v; want k8s.example.com", got, err)
+	}
+}
+
+// A read that started before a save does not cache the hostname the save
+// replaced: the saved one stays in force at once.
+func TestHostnames_ReadRacingASaveDoesNotCacheTheOldHostname(t *testing.T) {
+	ctx := t.Context()
+	saved := &fakeHostnameStore{h: store.PasskeyHostname{RPID: "old.example.com", Origins: []string{"https://old.example.com"}}}
+	h, _ := newTestHostnames(Config{}, saved)
+	saved.duringRead = func() {
+		if _, err := h.Save(ctx, "new.example.com", []string{"https://new.example.com"}); err != nil {
+			t.Errorf("Save: %v", err)
+		}
+	}
+	if got, err := h.Current(ctx); err != nil || got.RPID != "old.example.com" {
+		t.Fatalf("racing Current() = %+v, %v; want the row it read", got, err)
+	}
+	if got, err := h.Current(ctx); err != nil || got.RPID != "new.example.com" {
+		t.Errorf("Current() after the save = %+v, %v; want new.example.com", got, err)
 	}
 }

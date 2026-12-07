@@ -21,6 +21,10 @@ var (
 	ErrHostnamePreset = errors.New("the passkey hostname is set by the deployment (auth.passkeys.rpid)")
 	// ErrInvalidHostname wraps the reason a hostname or origin was refused.
 	ErrInvalidHostname = errors.New("invalid passkey hostname")
+	// ErrSavedHostnameInvalid is a saved hostname that fails validation (the
+	// row was edited outside k8sCenter). Ceremonies refuse it as unreadable;
+	// Settings shows it and lets an admin save a corrected one.
+	ErrSavedHostnameInvalid = errors.New("the saved passkey hostname is not valid")
 )
 
 // HostnameCacheTTL is how long a replica keeps the saved hostname before
@@ -47,6 +51,9 @@ type Hostnames struct {
 	mu       sync.Mutex
 	cached   Config
 	cachedAt time.Time
+	// saves counts Save calls, so a read that started before a save never
+	// caches the hostname the save replaced.
+	saves uint64
 }
 
 // NewHostnames resolves against preset, whose RPID is empty when the
@@ -75,6 +82,7 @@ func (h *Hostnames) Current(ctx context.Context) (Config, error) {
 		h.mu.Unlock()
 		return configured(cfg)
 	}
+	saves := h.saves
 	h.mu.Unlock()
 
 	got, err := h.saved.PasskeyHostname(ctx)
@@ -83,11 +91,26 @@ func (h *Hostnames) Current(ctx context.Context) (Config, error) {
 	}
 	if got.RPID != "" {
 		if err := config.ValidatePasskeyHostname(got.RPID, got.Origins); err != nil {
-			return Config{}, fmt.Errorf("the saved passkey hostname: %w", err)
+			return Config{}, fmt.Errorf("%w: %w", ErrSavedHostnameInvalid, err)
 		}
 	}
-	cfg := h.remember(got)
+	cfg := h.config(got)
+	h.mu.Lock()
+	if h.saves == saves {
+		h.cached, h.cachedAt = cfg, h.now()
+	}
+	h.mu.Unlock()
 	return configured(cfg)
+}
+
+// Saved returns the hostname as stored, valid or not, for Settings to show
+// when Current reports ErrSavedHostnameInvalid. It is empty with a preset or
+// without a settings store.
+func (h *Hostnames) Saved(ctx context.Context) (store.PasskeyHostname, error) {
+	if h.Preset() || h.saved == nil {
+		return store.PasskeyHostname{}, nil
+	}
+	return h.saved.PasskeyHostname(ctx)
 }
 
 // Save checks rpID and origins the way a browser will and stores them as
@@ -108,7 +131,12 @@ func (h *Hostnames) Save(ctx context.Context, rpID string, origins []string) (Co
 	if err := h.saved.SetPasskeyHostname(ctx, saved); err != nil {
 		return Config{}, err
 	}
-	return h.remember(saved), nil
+	cfg := h.config(saved)
+	h.mu.Lock()
+	h.saves++
+	h.cached, h.cachedAt = cfg, h.now()
+	h.mu.Unlock()
+	return cfg, nil
 }
 
 // RememberPreset copies a deployment preset into the saved hostname when the
@@ -133,13 +161,9 @@ func (h *Hostnames) RememberPreset(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// remember caches got as the relying party in force on this replica.
-func (h *Hostnames) remember(got store.PasskeyHostname) Config {
-	cfg := Config{RPID: got.RPID, Origins: got.Origins, DisplayName: h.preset.DisplayName}
-	h.mu.Lock()
-	h.cached, h.cachedAt = cfg, h.now()
-	h.mu.Unlock()
-	return cfg
+// config is got as a relying party, with the deployment's display name.
+func (h *Hostnames) config(got store.PasskeyHostname) Config {
+	return Config{RPID: got.RPID, Origins: got.Origins, DisplayName: h.preset.DisplayName}
 }
 
 func configured(cfg Config) (Config, error) {
