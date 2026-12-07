@@ -1284,9 +1284,33 @@ Lock impact: ADD COLUMN with a constant default is a catalog-only change on
 PostgreSQL 11+; app_settings has one row.
 
 Rollback:
-  The down file drops both columns. On an install without
-  auth.passkeys.rpid, passkeys stop working until the hostname is saved
-  again; saving the same hostname makes existing passkeys work again.
+  The down file refuses while a hostname is saved, naming it. The release
+  before 000039 reads the hostname only from auth.passkeys.rpid; without it
+  that release treats passkeys as off, passkey sign-in stops, and resetting
+  a password there removes the account's passkeys (R15). An install that
+  ever had auth.passkeys.rpid set has it copied into this row at startup
+  (Hostnames.RememberPreset), so it is refused too until cleared.
+
+  To roll back:
+    1. Read the saved hostname (Inspect, below).
+    2. Set the Helm values auth.passkeys.rpID and auth.passkeys.origins to
+       exactly those values, so the older release keeps every passkey
+       working. Skip this only if no passkeys are registered.
+    3. Clear the row:
+         UPDATE app_settings SET passkeys_rp_id = '', passkeys_origins = '{}'
+         WHERE id = 1;
+    4. If the down migration was already refused, correct the version
+       first. The schema is untouched (the refusal comes before any DROP,
+       in the same implicit transaction), but golang-migrate records the
+       attempt before it runs, so schema_migrations is left at version 38
+       with dirty = true while the schema is really still at 39. The
+       backend refuses to start on a dirty version and will crash-loop
+       until it is corrected:
+         migrate -path <migrations> -database <url> force 39
+       or, equivalently:
+         UPDATE schema_migrations SET version = 39, dirty = false;
+    5. Run the down migration again. It drops both columns, and is
+       harmless to re-run once they are gone.
 
 Inspect:
     SELECT passkeys_rp_id, passkeys_origins FROM app_settings WHERE id = 1;

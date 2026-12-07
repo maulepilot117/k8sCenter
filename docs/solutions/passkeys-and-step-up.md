@@ -107,6 +107,14 @@ Startup refuses a block a browser would refuse:
 reached by IP address or plain HTTP (the homelab example's LoadBalancer) cannot
 use passkeys until it is served on a DNS name with TLS; Settings says so.
 
+**Rolling back past migration 000039** is refused while a hostname is saved:
+the release before it reads the hostname only from `auth.passkeys.rpID`, so
+it would treat passkeys as off, and a password reset there removes the
+account's passkeys (R15). Set `auth.passkeys.rpID`/`origins` to the saved
+values, clear the row, then roll back; the steps, and how to clear the dirty
+version a refused run leaves, are in `backend/internal/store/migrations/NOTES.txt`
+(000039).
+
 ### Changing the hostname strands passkeys (R3)
 
 Every passkey is bound to the hostname it was registered under. Changing the
@@ -131,14 +139,22 @@ for a locked-out admin, use `recover-admin`.
 ## Recovering a locked-out admin (R14)
 
 ```sh
-kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name>
+kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name> [--one-time-password]
 ```
 
 - Only an account with the admin role can be recovered.
 - With a hostname in force (preset or saved), it prints a one-hour enrollment
-  link. If the saved hostname cannot be read it stops with an error. Otherwise it
-  deletes the account's passkeys and prints a one-time password, which stays
-  valid until an admin resets it.
+  link, the origin it is on, and where the hostname came from (set by the
+  deployment, or saved by an admin in Settings); the audit row records both.
+  A saved hostname is whatever an admin typed, so check the origin before
+  handing the link over: a lookalike name sends the account's new passkey to
+  the wrong site. If the saved hostname cannot be read it stops with an
+  error that names `--one-time-password`. Otherwise it deletes the account's
+  passkeys and prints a one-time password, which stays valid until an admin
+  resets it.
+- `--one-time-password` takes the password path even while passkeys work,
+  and does not read the hostname at all. Use it when the origin printed is
+  not the address people use, or when the saved hostname is broken.
 - Every session the account had ends. The run is audited as `system:recovery`.
 - It needs only the configuration and PostgreSQL: no Kubernetes client or
   server. Running pods notice the ended sessions within 15 seconds
@@ -238,7 +254,9 @@ unique index). Opening it registers a passkey without signing in first. Links
 come from user creation, `POST /users/{id}/enrollment-link`, revoking all
 passkeys with `?enrollmentLink=1`, and `recover-admin`. The URL is
 `<first origin>/enroll#<token>`: the token is in the fragment, so it never
-reaches a server log.
+reaches a server log. With no hostname in force, issuing a link (on its own
+or with a revoke) answers 409 `passkeys_not_configured` like every passkey
+ceremony, and 503 only when the hostname cannot be read.
 
 ### The last admin who can sign in (KTD17)
 
