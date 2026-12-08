@@ -303,12 +303,15 @@ interface HostnameWorld {
   strand?: boolean;
   refuse?: string;
   failLoad?: boolean;
+  /** The saved hostname fails validation: GET reports why until a save. */
+  invalid?: string;
 }
 
 /** A fetch for the hostname card: GET/PUT /v1/settings/passkeys, and
  * providers whose passkey flag follows the saved hostname. */
 function hostnameFetch(world: HostnameWorld = {}) {
   let saved = world.saved ?? null;
+  let invalid = world.invalid;
   const reply = (payload: unknown, status = 200) =>
     new Response(JSON.stringify(payload), {
       status,
@@ -318,7 +321,8 @@ function hostnameFetch(world: HostnameWorld = {}) {
     rpId: saved?.rpId ?? "",
     origins: saved?.origins ?? [],
     preset: world.preset ?? false,
-    configured: saved !== null,
+    configured: saved !== null && invalid === undefined,
+    invalid,
   });
   globalThis.fetch = (async (
     input: string | URL | Request,
@@ -343,6 +347,24 @@ function hostnameFetch(world: HostnameWorld = {}) {
       if (world.refuse) {
         return reply({ error: { code: 400, message: world.refuse } }, 400);
       }
+      // As the backend: saving from an address the list leaves out asks.
+      if (
+        sent.pageOrigin &&
+        !sent.origins.includes(sent.pageOrigin) &&
+        !sent.confirmOrigin
+      ) {
+        return reply(
+          {
+            error: {
+              code: 409,
+              message: `you are saving this from ${sent.pageOrigin}, which is not one of the addresses listed`,
+              reason: "passkey_origin_unlisted",
+              extra: { origin: sent.pageOrigin },
+            },
+          },
+          409,
+        );
+      }
       if (world.strand && !sent.confirmStrand) {
         return reply(
           {
@@ -357,6 +379,7 @@ function hostnameFetch(world: HostnameWorld = {}) {
         );
       }
       saved = { rpId: sent.rpId, origins: sent.origins };
+      invalid = undefined;
       return reply({ data: view() });
     }
     if (url.endsWith("/v1/settings")) {
@@ -382,20 +405,17 @@ test("with no hostname saved, the form is prefilled from this page's address and
   // The policy cannot be required yet.
   body().getByText(/Passkeys are not set up yet, so they cannot be required/);
 
-  type(input("Hostname"), "k8s.example.com");
-  type(
-    body().getByLabelText("Addresses"),
-    "https://k8s.example.com\nhttps://alt.k8s.example.com",
-  );
   await click(button("Save hostname"));
   expect(hostnamePuts().map((c) => c.body)).toEqual([
     {
-      rpId: "k8s.example.com",
-      origins: ["https://k8s.example.com", "https://alt.k8s.example.com"],
+      rpId: "localhost",
+      origins: ["http://localhost"],
+      pageOrigin: "http://localhost",
       confirmStrand: false,
+      confirmOrigin: false,
     },
   ]);
-  body().getByText("k8s.example.com");
+  body().getByText(/Passkeys are bound to/);
   expect(body().queryByLabelText("Hostname")).toBeNull();
   // The policy card follows: passkeys now work.
   expect(policy()?.checked).toBe(false);
@@ -413,7 +433,11 @@ test("a saved hostname is shown and can be changed, asking first when passkeys w
   expect(input("Hostname").value).toBe("old.example.com");
 
   type(input("Hostname"), "k8s.example.com");
-  type(body().getByLabelText("Addresses"), "https://k8s.example.com");
+  // Keeps this page's address, so only the strand question is asked.
+  type(
+    body().getByLabelText("Addresses"),
+    "https://k8s.example.com\nhttp://localhost",
+  );
   await click(button("Save hostname"));
   body().getByText(/2 registered passkey\(s\) are bound to old\.example\.com/);
   await click(button("Save anyway"));
@@ -424,7 +448,7 @@ test("a saved hostname is shown and can be changed, asking first when passkeys w
   body().getByText("k8s.example.com");
 });
 
-test("cancelling the strand warning saves nothing", async () => {
+test("saving a list without this page's address asks, and that answer holds through the strand question", async () => {
   hostnameFetch({
     saved: { rpId: "old.example.com", origins: ["https://old.example.com"] },
     strand: true,
@@ -433,6 +457,59 @@ test("cancelling the strand warning saves nothing", async () => {
   await click(button("Change"));
   type(input("Hostname"), "k8s.example.com");
   type(body().getByLabelText("Addresses"), "https://k8s.example.com");
+  await click(button("Save hostname"));
+  body().getByText("Passkeys will not work at this address");
+  body().getByText(/you are saving this from http:\/\/localhost/);
+  await click(button("Save anyway"));
+  body().getByText(/2 registered passkey\(s\) are bound to old\.example\.com/);
+  await click(button("Save anyway"));
+  expect(
+    hostnamePuts().map((c) => [c.body?.confirmOrigin, c.body?.confirmStrand]),
+  ).toEqual([
+    [false, false],
+    [true, false],
+    [true, true],
+  ]);
+  body().getByText("k8s.example.com");
+
+  // A new save starts with nothing confirmed.
+  await click(button("Change"));
+  await click(button("Save hostname"));
+  expect(hostnamePuts()[3].body?.confirmOrigin).toBe(false);
+});
+
+test("a saved hostname that fails validation opens with the stored values and the reason", async () => {
+  hostnameFetch({
+    saved: { rpId: "k8s example", origins: ["https://k8s example"] },
+    invalid:
+      'the saved passkey hostname is not valid: hostname "k8s example" is not a DNS name',
+  });
+  await renderLoaded();
+  body().getByText(/Passkeys are not working: the saved passkey hostname/);
+  expect(input("Hostname").value).toBe("k8s example");
+  expect(
+    (body().getByLabelText("Addresses") as HTMLTextAreaElement).value,
+  ).toBe("https://k8s example");
+
+  type(input("Hostname"), "localhost");
+  type(body().getByLabelText("Addresses"), "http://localhost");
+  await click(button("Save hostname"));
+  body().getByText(/Passkeys are bound to/);
+  expect(body().queryByText(/Passkeys are not working/)).toBeNull();
+});
+
+test("cancelling the strand warning saves nothing", async () => {
+  hostnameFetch({
+    saved: { rpId: "old.example.com", origins: ["https://old.example.com"] },
+    strand: true,
+  });
+  await renderLoaded();
+  await click(button("Change"));
+  type(input("Hostname"), "k8s.example.com");
+  type(
+    body().getByLabelText("Addresses"),
+    "https://k8s.example.com\nhttp://localhost",
+  );
   await click(button("Save hostname"));
   // Two Cancel buttons: the dialog's comes last.
   const cancels = body().getAllByRole("button", { name: "Cancel" });

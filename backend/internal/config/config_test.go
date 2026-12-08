@@ -480,3 +480,17 @@ func TestIsListKey(t *testing.T) {
 		}
 	}
 }
+
+// database.encryptionkey wins; without it the JWT secret is the key, as it
+// always was.
+func TestDataEncryptionKey(t *testing.T) {
+	c := &Config{}
+	c.Auth.JWTSecret = "jwt-secret"
+	if got := c.DataEncryptionKey(); got != "jwt-secret" {
+		t.Errorf("without an encryption key = %q; want the JWT secret", got)
+	}
+	c.Database.EncryptionKey = "enc-key"
+	if got := c.DataEncryptionKey(); got != "enc-key" {
+		t.Errorf("with an encryption key = %q; want it", got)
+	}
+}

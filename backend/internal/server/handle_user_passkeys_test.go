@@ -201,18 +201,26 @@ func TestRevokeUserPasskeys_LastAdmin(t *testing.T) {
 
 	// A link needs a hostname to point at, checked before anything changes.
 	bound := e.srv.Passkeys
-	for name, svc := range map[string]*passkey.Service{
-		"no saved hostname":   passkeysBoundTo("", nil, e.store),
-		"unreadable hostname": passkeysUnreadable(e.store),
+	// The refusals match every other passkey route: 409
+	// passkeys_not_configured before a hostname is saved, 503 while it cannot
+	// be read.
+	for name, tc := range map[string]struct {
+		svc    *passkey.Service
+		code   int
+		reason string
+	}{
+		"no saved hostname":   {passkeysBoundTo("", nil, e.store), http.StatusConflict, reasonPasskeysNotConfigured},
+		"unreadable hostname": {passkeysUnreadable(e.store), http.StatusServiceUnavailable, ""},
 	} {
-		e.srv.Passkeys = svc
-		if w := revokeUserPasskeys(e.srv, root, e.adminID, "", "?enrollmentLink=1"); w.Code != http.StatusServiceUnavailable {
-			t.Errorf("a link with %s = %d %s; want 503", name, w.Code, w.Body.String())
+		e.srv.Passkeys = tc.svc
+		w := revokeUserPasskeys(e.srv, root, e.adminID, "", "?enrollmentLink=1")
+		if w.Code != tc.code || (tc.reason != "" && !strings.Contains(w.Body.String(), `"reason":"`+tc.reason+`"`)) {
+			t.Errorf("a link with %s = %d %s; want %d %s", name, w.Code, w.Body.String(), tc.code, tc.reason)
 		}
 	}
 	e.srv.Passkeys = bound
 	if n := e.count(t, e.adminID); n != 1 {
-		t.Errorf("the admin's passkeys after the 503s = %d; want 1", n)
+		t.Errorf("the admin's passkeys after the refusals = %d; want 1", n)
 	}
 
 	w = revokeUserPasskeys(e.srv, root, e.adminID, "", "?enrollmentLink=1")

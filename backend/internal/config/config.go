@@ -565,3 +565,15 @@ func (c *Config) SlogLevel() slog.Level {
 		return slog.LevelInfo
 	}
 }
+
+// DataEncryptionKey is the master secret for what PostgreSQL holds
+// encrypted (cluster credentials, metrics and logs tokens, settings
+// secrets): database.encryptionkey, or the JWT secret when that is unset.
+// The server and recover-admin must agree on it, or one cannot read what
+// the other wrote.
+func (c *Config) DataEncryptionKey() string {
+	if c.Database.EncryptionKey != "" {
+		return c.Database.EncryptionKey
+	}
+	return c.Auth.JWTSecret
+}

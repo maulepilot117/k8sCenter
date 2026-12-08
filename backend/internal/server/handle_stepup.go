@@ -28,15 +28,15 @@ const stepUpRequiredReason = "step_up_required"
 // account's strongest credential, chosen here and never by the client. OIDC
 // users sign in at their IdP again; a local user with a passkey uses it and
 // nothing weaker; other local users and LDAP users re-enter their password.
-// Passkeys count only while a hostname is in force: without one no passkey
-// can verify. An error means the hostname or the account's passkeys could
-// not be read.
+// Passkeys count only while a hostname is in force: without one (none
+// saved, or the saved one is invalid) no passkey can verify. An error means
+// the hostname or the account's passkeys could not be read.
 func (s *Server) stepUpMethods(ctx context.Context, u *auth.User) ([]string, error) {
 	switch {
 	case u.Provider == "oidc":
 		return []string{auth.StepUpMethodOIDC}, nil
 	case u.Provider == "local" && s.Passkeys != nil:
-		available, err := s.passkeysOn(ctx)
+		available, err := s.passkeysInForce(ctx)
 		if err != nil {
 			return nil, err
 		}

@@ -352,6 +352,26 @@ func (m *Store) IssueEnrollmentLink(ctx context.Context, userID string, tokenHas
 	return l, nil
 }
 
+// SupersedeEnrollmentLinks ends the account's open links, as the
+// PostgreSQL store does, and returns how many it ended.
+func (m *Store) SupersedeEnrollmentLinks(ctx context.Context, userID string) (int64, error) {
+	if m.users != nil {
+		if _, err := m.users.GetByID(ctx, userID); err != nil {
+			return 0, auth.ErrUserNotFound
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for hash, l := range m.links {
+		if l.UserID == userID {
+			delete(m.links, hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
 // activeLink returns the link while it can be redeemed. Called with m.mu
 // held.
 func (m *Store) activeLink(tokenHash []byte) (auth.EnrollmentLink, bool) {

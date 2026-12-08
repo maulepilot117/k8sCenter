@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -89,6 +90,27 @@ func TestMigration000039_RoundTrip(t *testing.T) {
 		}
 	}
 
+	// A saved hostname refuses the rollback: the release before 000039 would
+	// treat passkeys as off and strip them on a password reset. The refusal
+	// names the hostname and the way through, and changes nothing.
+	if _, err := pool.Exec(ctx, `UPDATE app_settings SET passkeys_rp_id = 'k8s.example.com',
+		passkeys_origins = '{https://k8s.example.com}' WHERE id = 1`); err != nil {
+		t.Fatalf("saving a hostname: %v", err)
+	}
+	err := m.Migrate(38)
+	if err == nil || !strings.Contains(err.Error(), "k8s.example.com") || !strings.Contains(err.Error(), "auth.passkeys.rpid") {
+		t.Fatalf("rolling back 000039 with a saved hostname = %v; want a refusal naming it and auth.passkeys.rpid", err)
+	}
+	if !columnExists(t, pool, "app_settings", "passkeys_rp_id") || !columnExists(t, pool, "app_settings", "passkeys_origins") {
+		t.Fatal("the refused rollback dropped a column; forcing the version would hide a half-applied schema")
+	}
+	if err := m.Force(39); err != nil {
+		t.Fatalf("clearing the dirty version after the expected refusal: %v", err)
+	}
+	// Cleared as NOTES.txt says, the rollback goes through.
+	if _, err := pool.Exec(ctx, `UPDATE app_settings SET passkeys_rp_id = '', passkeys_origins = '{}' WHERE id = 1`); err != nil {
+		t.Fatalf("clearing the hostname: %v", err)
+	}
 	if err := m.Migrate(38); err != nil {
 		t.Fatalf("rolling back 000039: %v", err)
 	}
@@ -96,6 +118,14 @@ func TestMigration000039_RoundTrip(t *testing.T) {
 		if columnExists(t, pool, "app_settings", c) {
 			t.Errorf("%s survived the down migration", c)
 		}
+	}
+	// Re-running the down file once the columns are gone is harmless.
+	down, err := os.ReadFile("migrations/000039_passkey_hostname_setting.down.sql")
+	if err != nil {
+		t.Fatalf("reading the down file: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(down)); err != nil {
+		t.Errorf("re-running 000039 down on a database at 38: %v", err)
 	}
 	if err := m.Migrate(39); err != nil {
 		t.Fatalf("re-applying 000039: %v", err)

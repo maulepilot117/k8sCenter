@@ -15,6 +15,11 @@ export interface PasskeyHostname {
   preset: boolean;
   /** A hostname is in force, so passkeys work. */
   configured: boolean;
+  /**
+   * Why the saved hostname fails validation (it was edited outside
+   * k8sCenter). rpId and origins are then the stored values, not in force.
+   */
+  invalid?: string;
 }
 
 /** Why a browser would refuse passkeys at the address this page is on. */
@@ -52,13 +57,57 @@ export function suggestion(
 }
 
 const SAVE_FAILED = "Could not save the passkey hostname";
-const STRAND_REASON = "passkeys_would_strand";
+
+/** The confirmations a save can need, by the 409 reason that asks for each. */
+const CONFIRM_REASONS = {
+  passkeys_would_strand: "strand",
+  passkey_origin_unlisted: "origin",
+} as const;
+
+export type Confirmation =
+  (typeof CONFIRM_REASONS)[keyof typeof CONFIRM_REASONS];
+
+/** The confirmation an error asks for, or null when it asks for none. */
+export function confirmationFor(
+  reason: string | undefined,
+): Confirmation | null {
+  return reason && Object.hasOwn(CONFIRM_REASONS, reason)
+    ? CONFIRM_REASONS[reason as keyof typeof CONFIRM_REASONS]
+    : null;
+}
+
+/**
+ * The PUT body. pageOrigin is the address the admin saves from, so the
+ * backend can ask before saving a list that leaves it out. Confirmations
+ * already given stay set when a later one is asked for.
+ */
+export function saveRequest(
+  rpId: string,
+  origins: string,
+  pageOrigin: string,
+  confirmed: ReadonlySet<Confirmation>,
+) {
+  return {
+    rpId: rpId.trim(),
+    origins: origins.split(/[\s,]+/).filter(Boolean),
+    pageOrigin,
+    confirmStrand: confirmed.has("strand"),
+    confirmOrigin: confirmed.has("origin"),
+  };
+}
 
 /** The strand dialog's title: louder when the admin's own passkeys stop too. */
 export function strandTitle(includesYou: boolean): string {
   return includesYou
     ? "This change stops your own passkeys working"
     : "Change the passkey hostname";
+}
+
+/** The dialog for a confirmation the backend asked for. */
+export function confirmTitle(kind: Confirmation, includesYou: boolean): string {
+  return kind === "origin"
+    ? "Passkeys will not work at this address"
+    : strandTitle(includesYou);
 }
 
 /**
@@ -87,8 +136,12 @@ export function PasskeyHostnameCard({
   const [origins, setOrigins] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [strand, setStrand] = useState("");
-  const [strandSelf, setStrandSelf] = useState(false);
+  const [ask, setAsk] = useState<{
+    kind: Confirmation;
+    message: string;
+    includesYou: boolean;
+  } | null>(null);
+  const confirmedRef = useRef(new Set<Confirmation>());
   const savingRef = useRef(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -105,8 +158,11 @@ export function PasskeyHostnameCard({
         setView(res.data);
         onChangeRef.current?.(res.data.configured);
         if (!res.data.configured && !res.data.preset) {
-          setRpId(here.rpId);
-          setOrigins(here.origins);
+          // A saved hostname that fails validation is corrected from what
+          // is stored, not replaced by this page's address.
+          const stored = res.data.invalid !== undefined;
+          setRpId(stored ? res.data.rpId : here.rpId);
+          setOrigins(stored ? res.data.origins.join("\n") : here.origins);
           setEditing(true);
         }
       })
@@ -128,36 +184,50 @@ export function PasskeyHostnameCard({
     setEditing(true);
   }
 
-  async function save(confirmStrand: boolean) {
+  /**
+   * Saves the form. A fresh save (no argument) starts with nothing
+   * confirmed; confirming a dialog resends with that confirmation added to
+   * those already given, so the strand and unlisted-address questions can
+   * each be answered once, in either order.
+   */
+  async function save(confirm?: Confirmation) {
     if (savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     setError("");
+    const confirmed = confirm
+      ? new Set([...confirmedRef.current, confirm])
+      : new Set<Confirmation>();
+    confirmedRef.current = confirmed;
     try {
       const res = await api<PasskeyHostname>("/v1/settings/passkeys", {
         method: "PUT",
-        body: JSON.stringify({
-          rpId: rpId.trim(),
-          origins: origins.split(/[\s,]+/).filter(Boolean),
-          confirmStrand,
-        }),
+        body: JSON.stringify(
+          saveRequest(rpId, origins, window.location.origin, confirmed),
+        ),
       });
       if (res.data) {
         setView(res.data);
         onChangeRef.current?.(res.data.configured);
       }
       setEditing(false);
-      setStrand("");
+      setAsk(null);
     } catch (err) {
-      if (err instanceof ApiError && err.reason === STRAND_REASON) {
-        setStrandSelf(errorExtraFlag(err, "includesYou") === true);
-        setStrand(
-          err.detail ?? "Registered passkeys stop working on this hostname.",
-        );
+      const kind = err instanceof ApiError ? confirmationFor(err.reason) : null;
+      if (kind && err instanceof ApiError) {
+        setAsk({
+          kind,
+          message:
+            err.detail ??
+            (kind === "origin"
+              ? "The addresses listed leave out the one you are using."
+              : "Registered passkeys stop working on this hostname."),
+          includesYou: errorExtraFlag(err, "includesYou") === true,
+        });
       } else if (
         !(err instanceof ApiError && err.reason === STEP_UP_CANCELLED)
       ) {
-        setStrand("");
+        setAsk(null);
         setError(
           err instanceof ApiError ? (err.detail ?? SAVE_FAILED) : SAVE_FAILED,
         );
@@ -203,6 +273,12 @@ export function PasskeyHostnameCard({
                 ? "Every passkey is bound to the hostname it was registered on: passkeys registered on the current hostname stop working on a new one."
                 : "Passkeys are on. Confirm the hostname people use to reach k8sCenter, and everyone can register one: every passkey is bound to it."}
             </p>
+            {view.invalid !== undefined && (
+              <Alert>
+                Passkeys are not working: {view.invalid}. It is shown below as
+                stored; correct it and save.
+              </Alert>
+            )}
             {limit?.kind === "ip" && (
               <Alert variant="info">
                 You are reaching k8sCenter at {limit.host}, an IP address.
@@ -249,7 +325,7 @@ export function PasskeyHostnameCard({
                 type="button"
                 loading={saving}
                 disabled={!rpId.trim() || !origins.trim()}
-                onClick={() => void save(false)}
+                onClick={() => void save()}
               >
                 Save hostname
               </Button>
@@ -269,14 +345,14 @@ export function PasskeyHostnameCard({
           </>
         )}
       </div>
-      {strand && (
+      {ask && (
         <ConfirmDialog
-          title={strandTitle(strandSelf)}
-          message={strand}
+          title={confirmTitle(ask.kind, ask.includesYou)}
+          message={ask.message}
           confirmLabel="Save anyway"
           loading={saving}
-          onConfirm={() => void save(true)}
-          onCancel={() => setStrand("")}
+          onConfirm={() => void save(ask.kind)}
+          onCancel={() => setAsk(null)}
         />
       )}
     </WidgetShell>

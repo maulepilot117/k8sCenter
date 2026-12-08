@@ -117,26 +117,22 @@ func TestHandleTestLDAPPlaintextGate(t *testing.T) {
 	}
 }
 
-// Covers R2 and KTD14's guard: the require-passkeys policy cannot be turned
-// on while passkeys are unavailable; turning it off, or a patch that leaves
-// it out, is always allowed.
-func TestPasskeyPolicyRefusal(t *testing.T) {
+// Covers R2 and KTD14's guard: only turning the require-passkeys policy on
+// needs passkeys set up (refused through the router below); turning it off,
+// or a patch that leaves it out, never reads the hostname.
+func TestTurnsPasskeyPolicyOn(t *testing.T) {
 	on, off := true, false
 	for _, tc := range []struct {
-		name      string
-		patch     *bool
-		available bool
-		refused   bool
+		name  string
+		patch *bool
+		want  bool
 	}{
-		{"turn on, passkeys unavailable", &on, false, true},
-		{"turn on, passkeys available", &on, true, false},
-		{"turn off, passkeys unavailable", &off, false, false},
-		{"turn off, passkeys available", &off, true, false},
-		{"left out, passkeys unavailable", nil, false, false},
+		{"turn on", &on, true},
+		{"turn off", &off, false},
+		{"left out", nil, false},
 	} {
-		msg := passkeyPolicyRefusal(store.AppSettings{RequirePasskeys: tc.patch}, tc.available)
-		if (msg != "") != tc.refused {
-			t.Errorf("%s: refusal %q; want refused=%v", tc.name, msg, tc.refused)
+		if got := turnsPasskeyPolicyOn(store.AppSettings{RequirePasskeys: tc.patch}); got != tc.want {
+			t.Errorf("%s: turnsPasskeyPolicyOn = %v; want %v", tc.name, got, tc.want)
 		}
 	}
 }

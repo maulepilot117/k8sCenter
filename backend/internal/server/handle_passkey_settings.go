@@ -36,6 +36,10 @@ const (
 	// reasonPasskeysWouldStrand is the 409 reason for a hostname change that
 	// would stop registered passkeys working, sent without confirmStrand.
 	reasonPasskeysWouldStrand = "passkeys_would_strand"
+	// reasonPasskeyOriginUnlisted is the 409 reason for a hostname whose
+	// origins leave out the address the admin is saving it from, sent
+	// without confirmOrigin: passkeys would not work there.
+	reasonPasskeyOriginUnlisted = "passkey_origin_unlisted"
 )
 
 // requirePasskeyHostname refuses a passkey ceremony until a hostname is in
@@ -49,15 +53,23 @@ func (s *Server) requirePasskeyHostname(next http.Handler) http.Handler {
 			return
 		}
 		if !on {
-			writeJSON(w, http.StatusConflict, api.Response{Error: &api.APIError{
-				Code:    http.StatusConflict,
-				Message: "passkeys are not set up yet: an administrator saves the passkey hostname under Settings > Authentication",
-				Reason:  reasonPasskeysNotConfigured,
-			}})
+			writePasskeysNotConfigured(w, "passkeys are not set up yet: an administrator saves the passkey hostname under Settings > Authentication")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// writePasskeysNotConfigured answers 409 passkeys_not_configured: no
+// hostname is in force yet. Every route that needs one answers this, and
+// writePasskeysUnreadable (503) when it cannot be read, so a client tells
+// "set it up" from "try again" by the reason alone.
+func writePasskeysNotConfigured(w http.ResponseWriter, message string) {
+	writeJSON(w, http.StatusConflict, api.Response{Error: &api.APIError{
+		Code:    http.StatusConflict,
+		Message: message,
+		Reason:  reasonPasskeysNotConfigured,
+	}})
 }
 
 // passkeyHostnameView is the passkey hostname as Settings > Authentication
@@ -70,6 +82,10 @@ type passkeyHostnameView struct {
 	Preset bool `json:"preset"`
 	// Configured is whether a hostname is in force, so passkeys work.
 	Configured bool `json:"configured"`
+	// Invalid is why the saved hostname fails validation (it was edited
+	// outside k8sCenter); RPID and Origins then show what is stored, and
+	// saving a corrected one replaces it. Empty when it is valid.
+	Invalid string `json:"invalid,omitempty"`
 }
 
 func (s *Server) passkeyHostnameView(rp passkey.Config) passkeyHostnameView {
@@ -85,10 +101,24 @@ func (s *Server) passkeyHostnameView(rp passkey.Config) passkeyHostnameView {
 	}
 }
 
-// handleGetPasskeyHostname answers GET /settings/passkeys.
+// handleGetPasskeyHostname answers GET /settings/passkeys. A saved hostname
+// that fails validation is shown with the reason, so an admin can correct
+// it here rather than in the database; it is never in force.
 func (s *Server) handleGetPasskeyHostname(w http.ResponseWriter, r *http.Request) {
 	rp, err := s.passkeyHostname(r.Context())
-	if err != nil && !errors.Is(err, passkey.ErrNotConfigured) {
+	switch {
+	case errors.Is(err, passkey.ErrSavedHostnameInvalid):
+		saved, readErr := s.Passkeys.Hostnames().Saved(r.Context())
+		if readErr != nil {
+			s.writePasskeysUnreadable(w, readErr)
+			return
+		}
+		view := s.passkeyHostnameView(passkey.Config{RPID: saved.RPID, Origins: saved.Origins})
+		view.Configured = false
+		view.Invalid = err.Error()
+		writeJSON(w, http.StatusOK, api.Response{Data: view})
+		return
+	case err != nil && !errors.Is(err, passkey.ErrNotConfigured):
 		s.writePasskeysUnreadable(w, err)
 		return
 	}
@@ -102,6 +132,11 @@ type savePasskeyHostnameRequest struct {
 	// ConfirmStrand accepts that passkeys registered on other hostnames stop
 	// working.
 	ConfirmStrand bool `json:"confirmStrand"`
+	// PageOrigin is the address the admin is saving from. When Origins
+	// leaves it out, passkeys will not work there, which needs
+	// ConfirmOrigin. Empty skips the check (scripts).
+	PageOrigin    string `json:"pageOrigin"`
+	ConfirmOrigin bool   `json:"confirmOrigin"`
 }
 
 // handleSavePasskeyHostname answers PUT /settings/passkeys: it checks the
@@ -139,6 +174,17 @@ func (s *Server) handleSavePasskeyHostname(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, api.Response{
 			Error: &api.APIError{Code: http.StatusBadRequest, Message: fmt.Errorf("%w: %w", passkey.ErrInvalidHostname, err).Error()},
 		})
+		return
+	}
+
+	if req.PageOrigin != "" && !slices.Contains(req.Origins, req.PageOrigin) && !req.ConfirmOrigin {
+		writeJSON(w, http.StatusConflict, api.Response{Error: &api.APIError{
+			Code: http.StatusConflict,
+			Message: fmt.Sprintf("you are saving this from %s, which is not one of the addresses listed, so passkeys will not work there; confirm to save anyway",
+				req.PageOrigin),
+			Reason: reasonPasskeyOriginUnlisted,
+			Extra:  map[string]any{"origin": req.PageOrigin},
+		}})
 		return
 	}
 
@@ -200,8 +246,10 @@ func (s *Server) handleSavePasskeyHostname(w http.ResponseWriter, r *http.Reques
 // those bound elsewhere stopped working at an earlier change. Before any
 // hostname is in force every passkey not bound to rpID is counted.
 func (s *Server) passkeysStrandedBy(ctx context.Context, rpID string) (int, []string, error) {
+	// An invalid saved hostname is in force nowhere, so every passkey not
+	// bound to rpID counts, as before any hostname.
 	current, err := s.passkeyHostname(ctx)
-	if err != nil && !errors.Is(err, passkey.ErrNotConfigured) {
+	if err != nil && !errors.Is(err, passkey.ErrNotConfigured) && !errors.Is(err, passkey.ErrSavedHostnameInvalid) {
 		return 0, nil, err
 	}
 	inv, err := s.PasskeyAccounts.PasskeyInventory(ctx)

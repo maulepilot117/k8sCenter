@@ -206,21 +206,23 @@ func (s *Server) handleUpdateAppSettings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Only turning the policy on depends on passkeys being set up, so only
-	// that patch reads the hostname.
-	passkeysAvailable := false
-	if patch.RequirePasskeys != nil && *patch.RequirePasskeys {
-		var err error
-		if passkeysAvailable, err = s.passkeysOn(r.Context()); err != nil {
+	// Turning the require-passkeys policy on while passkeys are not set up
+	// is refused (R2, KTD14): no one could enroll, so every password user
+	// would be stuck. Only that patch depends on passkeys, so only it reads
+	// the hostname. A policy left on after passkeys stop working has no
+	// effect (sessionScope checks availability).
+	if turnsPasskeyPolicyOn(patch) {
+		available, err := s.passkeysOn(r.Context())
+		if err != nil {
 			s.writePasskeysUnreadable(w, err)
 			return
 		}
-	}
-	if msg := passkeyPolicyRefusal(patch, passkeysAvailable); msg != "" {
-		writeJSON(w, http.StatusBadRequest, api.Response{
-			Error: &api.APIError{Code: 400, Message: msg},
-		})
-		return
+		if !available {
+			writeJSON(w, http.StatusBadRequest, api.Response{
+				Error: &api.APIError{Code: 400, Message: "passkeys are not set up yet, so they cannot be required: save the hostname under Settings > Authentication first"},
+			})
+			return
+		}
 	}
 
 	if err := s.SettingsService.Update(r.Context(), patch); err != nil {
@@ -263,16 +265,11 @@ func (s *Server) handleUpdateAppSettings(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// passkeyPolicyRefusal refuses a settings patch that turns the
-// require-passkeys policy on while passkeys are unavailable (R2, KTD14):
-// no one could enroll, so every password user would be stuck. Turning it
-// off is always allowed. A policy left on after passkeys are unconfigured
-// has no effect (sessionScope checks availability).
-func passkeyPolicyRefusal(patch store.AppSettings, passkeysAvailable bool) string {
-	if patch.RequirePasskeys != nil && *patch.RequirePasskeys && !passkeysAvailable {
-		return "passkeys are not set up yet, so they cannot be required: save the hostname under Settings > Authentication first"
-	}
-	return ""
+// turnsPasskeyPolicyOn reports whether patch turns the require-passkeys
+// policy on, the one change that needs passkeys set up. Turning it off, or
+// a patch that leaves it out, never does.
+func turnsPasskeyPolicyOn(patch store.AppSettings) bool {
+	return patch.RequirePasskeys != nil && *patch.RequirePasskeys
 }
 
 // settingsAuditDetail is the audit detail of a settings update; a change

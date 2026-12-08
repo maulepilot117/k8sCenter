@@ -62,14 +62,32 @@ audited) carries `{rpId, origins, preset, configured}`. `PUT` answers 409
 `passkey_hostname_preset` over a preset, and 409 `passkeys_would_strand`
 (`extra.passkeys`, the count; `extra.includesYou` when the caller's own
 passkeys are among them) when registered passkeys would stop working, until
-resent with `confirmStrand: true`. The hostname is validated first, so a typo
-answers 400, never the strand prompt. With a hostname in force only the
+resent with `confirmStrand: true`. The web form also sends `pageOrigin`, the
+address it is saved from; when the submitted origins leave that address out,
+`PUT` answers 409 `passkey_origin_unlisted` (`extra.origin`) until resent with
+`confirmOrigin: true`, so an edit cannot quietly drop the address people use.
+It is a confirmation, not a refusal: an admin on an IP address or plain HTTP
+must still be able to save the real DNS name. An empty `pageOrigin` (scripts)
+skips the check. The card keeps confirmations already given when it resends,
+so the two questions are each asked once. The hostname is validated first, so
+a typo answers 400, never a confirmation. With a hostname in force only the
 passkeys bound to it count as newly stranded; ones an earlier change stranded
 do not ask again. A saved hostname can be changed but not cleared: passkeys
 have no off switch. Until a hostname is in force every
 passkey ceremony answers 409 `passkeys_not_configured`. If the hostname cannot
 be read, passkey routes answer 503 and nothing changes; the server never
 guesses.
+
+A saved row that fails validation (edited in the database, or refused by a
+stricter check in a newer version) is never in force: ceremonies answer 503.
+`GET` still answers 200 with the stored values, `configured: false` and
+`invalid` set to the reason, and the card opens prefilled with them so an
+admin corrects it there rather than in SQL. While the row is invalid,
+passkeys count as off for sign-in and step-up: password users step up with
+their password (so the admin can save the correction), and the
+require-passkeys policy has no effect. A passkey-only admin has no password
+to fall back on and needs `recover-admin --one-time-password`. A read that
+started before a save never caches the hostname that save replaced.
 
 The deployment settings, all optional:
 
@@ -92,6 +110,17 @@ Startup refuses a block a browser would refuse:
 **Browsers allow passkeys only on a hostname served over HTTPS.** An install
 reached by IP address or plain HTTP (the homelab example's LoadBalancer) cannot
 use passkeys until it is served on a DNS name with TLS; Settings says so.
+
+**Rolling back past migration 000039** is refused while a hostname is saved:
+the release before it reads the hostname only from `auth.passkeys.rpID`, so
+it would treat passkeys as off, and a password reset there removes the
+account's passkeys (R15). Scale the backend to zero first: every start
+applies pending migrations, and a start with `auth.passkeys.rpID` set copies
+it back into the row. Then clear the row, run the down by hand, check
+`schema_migrations` reads `38 | f`, and upgrade to the older image with
+`auth.passkeys.rpID`/`origins` set to the saved values in the same
+`helm upgrade`. The steps, and how to clear the dirty version a refused run
+leaves, are in `backend/internal/store/migrations/NOTES.txt` (000039).
 
 ### Changing the hostname strands passkeys (R3)
 
@@ -117,14 +146,28 @@ for a locked-out admin, use `recover-admin`.
 ## Recovering a locked-out admin (R14)
 
 ```sh
-kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name>
+kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <name> [--one-time-password]
 ```
 
 - Only an account with the admin role can be recovered.
 - With a hostname in force (preset or saved), it prints a one-hour enrollment
-  link. If the saved hostname cannot be read it stops with an error. Otherwise it
-  deletes the account's passkeys and prints a one-time password, which stays
-  valid until an admin resets it.
+  link, the origin it is on, and where the hostname came from (set by the
+  deployment, or saved by an admin in Settings); the audit row records both.
+  A saved hostname is whatever an admin typed, so check the origin before
+  handing the link over: a lookalike name sends the account's new passkey to
+  the wrong site. If the saved hostname cannot be read it stops with an
+  error that names `--one-time-password`. Otherwise it deletes the account's
+  passkeys and prints a one-time password, which stays valid until an admin
+  resets it.
+- `--one-time-password` takes the password path even while passkeys work,
+  and does not read the hostname at all. Use it when the origin printed is
+  not the address people use, or when the saved hostname is broken. If the
+  require-passkeys policy is on, it turns it off first and says so (under
+  the policy the password would sign in only to enroll a passkey, and that
+  session cannot correct the hostname); turn it back on in Settings once the
+  hostname is right.
+- Any one-time password ends the account's unused enrollment links, so a
+  link printed by an earlier run stops working.
 - Every session the account had ends. The run is audited as `system:recovery`.
 - It needs only the configuration and PostgreSQL: no Kubernetes client or
   server. Running pods notice the ended sessions within 15 seconds
@@ -224,7 +267,9 @@ unique index). Opening it registers a passkey without signing in first. Links
 come from user creation, `POST /users/{id}/enrollment-link`, revoking all
 passkeys with `?enrollmentLink=1`, and `recover-admin`. The URL is
 `<first origin>/enroll#<token>`: the token is in the fragment, so it never
-reaches a server log.
+reaches a server log. With no hostname in force, issuing a link (on its own
+or with a revoke) answers 409 `passkeys_not_configured` like every passkey
+ceremony, and 503 only when the hostname cannot be read.
 
 ### The last admin who can sign in (KTD17)
 
