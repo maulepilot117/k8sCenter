@@ -152,7 +152,11 @@ func Recover(ctx context.Context, d Deps, username string, opts Options) (Result
 			return Result{}, fmt.Errorf("%w (and writing the audit row failed: %w)", err, aerr)
 		}
 		// The credential is never shown, so it cannot be used; running the
-		// command again replaces it.
+		// command again replaces it. The policy stays off, and a second run
+		// finds it off, so only this error can say it was turned off.
+		if res.PolicyTurnedOff {
+			return Result{}, fmt.Errorf("writing the audit row failed, so nothing is shown; the require-passkeys policy was turned off and stays off (turn it back on under Settings > Authentication once the hostname is correct); run the command again: %w", aerr)
+		}
 		return Result{}, fmt.Errorf("writing the audit row failed, so nothing is shown; run the command again: %w", aerr)
 	}
 	return res, err
@@ -173,6 +177,18 @@ func recoverAdmin(ctx context.Context, d Deps, username string, opts Options) (R
 
 	res := Result{Username: rec.Username}
 	var detail string
+	// failed names what this run already changed, for the error and the
+	// audit row: a later step can fail after the policy went off or the
+	// credential was set, and a second run would not see those changes.
+	failed := func(format string, err error) (Result, string, error) {
+		switch {
+		case detail != "":
+			err = fmt.Errorf("%w (already done: %s)", err, detail)
+		case res.PolicyTurnedOff:
+			err = fmt.Errorf("%w (the require-passkeys policy was already turned off)", err)
+		}
+		return Result{}, "", fmt.Errorf(format, err)
+	}
 	if d.Passkeys != nil && !opts.OneTimePassword {
 		if d.Origin == "" {
 			return Result{}, "", errors.New("passkeys have no origin configured for the link to point at")
@@ -195,8 +211,9 @@ func recoverAdmin(ctx context.Context, d Deps, username string, opts Options) (R
 		// Under the require-passkeys policy the password would sign in only
 		// to enroll a passkey, which is what the operator chose not to
 		// rely on, and that session cannot correct the hostname. Turning
-		// the policy off comes first, so a failure leaves the account as it
-		// was.
+		// the policy off comes first, so a failure to turn it off leaves
+		// the account as it was; a later failure leaves the policy off and
+		// says so.
 		if opts.OneTimePassword {
 			on, err := d.Policy.RequirePasskeys(ctx)
 			if err != nil {
@@ -209,13 +226,6 @@ func recoverAdmin(ctx context.Context, d Deps, username string, opts Options) (R
 				}
 				res.PolicyTurnedOff = true
 			}
-		}
-		// failed names what this run already changed, for the audit row.
-		failed := func(format string, err error) (Result, string, error) {
-			if res.PolicyTurnedOff {
-				err = fmt.Errorf("%w (the require-passkeys policy was already turned off)", err)
-			}
-			return Result{}, "", fmt.Errorf(format, err)
 		}
 		// A link printed by an earlier run, on a hostname the operator may
 		// not trust, must not outlive the password that replaced it.
@@ -242,7 +252,7 @@ func recoverAdmin(ctx context.Context, d Deps, username string, opts Options) (R
 	// A link does not end the account's sessions on its own, and a password
 	// reset only does when it removed passkeys; recovery always does.
 	if _, err := d.Users.BumpSessionEpoch(ctx, rec.ID); err != nil {
-		return Result{}, "", fmt.Errorf("ending the account's sessions: %w", err)
+		return failed("ending the account's sessions: %w", err)
 	}
 	return res, detail, nil
 }

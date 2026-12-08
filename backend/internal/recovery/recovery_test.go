@@ -395,6 +395,47 @@ func TestRecover_ForcedOneTimePasswordFailures(t *testing.T) {
 	if e := f.onlyAudit(t); e.Result != audit.ResultFailure || !strings.Contains(e.Detail, "already turned off") {
 		t.Errorf("audit row = %+v; want a failure that records the policy change", e)
 	}
+
+	// Ending the sessions fails after the password was set and the policy
+	// went off: the error and the failure row say both happened.
+	f = newFixture(t, true)
+	f.policy.on = true
+	f.deps.Users = failingEpochUsers{f.deps.Users.(testUsers)}
+	_, err = Recover(ctx, f.deps, "root", Options{OneTimePassword: true})
+	if err == nil || !strings.Contains(err.Error(), "ending the account's sessions") ||
+		!strings.Contains(err.Error(), "already done: one-time password set") ||
+		!strings.Contains(err.Error(), "require-passkeys policy turned off") {
+		t.Errorf("Recover = %v; want an epoch error naming the password and the policy change", err)
+	}
+	if e := f.onlyAudit(t); e.Result != audit.ResultFailure || !strings.Contains(e.Detail, "require-passkeys policy turned off") {
+		t.Errorf("audit row = %+v; want a failure that records the policy change", e)
+	}
+
+	// The audit row cannot be written after the policy went off. A second
+	// run finds the policy off and would not mention it, so this error must.
+	f = newFixture(t, true)
+	f.policy.on = true
+	f.audit.err = errors.New("database unavailable")
+	_, err = Recover(ctx, f.deps, "root", Options{OneTimePassword: true})
+	if err == nil || !strings.Contains(err.Error(), "require-passkeys policy was turned off and stays off") {
+		t.Errorf("Recover = %v; want the audit failure to say the policy went off", err)
+	}
+	if f.policy.on {
+		t.Error("policy is on; want it off")
+	}
+	// Without a policy change the same failure does not mention one.
+	f = newFixture(t, true)
+	f.audit.err = errors.New("database unavailable")
+	if _, err := Recover(ctx, f.deps, "root", Options{OneTimePassword: true}); err == nil || strings.Contains(err.Error(), "policy") {
+		t.Errorf("Recover = %v; want an audit failure that names no policy change", err)
+	}
+}
+
+// failingEpochUsers cannot end an account's sessions.
+type failingEpochUsers struct{ testUsers }
+
+func (failingEpochUsers) BumpSessionEpoch(context.Context, string) (int64, error) {
+	return 0, errors.New("database unavailable")
 }
 
 // An account that is not an admin, or does not exist, is refused with no
