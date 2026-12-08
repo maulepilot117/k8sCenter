@@ -91,6 +91,8 @@ spec:
     # When $apiCIDRs is configured (typical: cluster control-plane VIP or
     # the API service CIDR), restrict to those CIDRs. Otherwise fall back
     # to port-only (still blocking link-local/metadata via `except`).
+    # Cilium ignores ipBlock for node and API-server addresses by default;
+    # the <fullname>-backend-apiserver CiliumNetworkPolicy below covers it.
     {{- if $apiCIDRs }}
     - to:
         {{- range $apiCIDRs }}
@@ -172,6 +174,32 @@ spec:
               app.kubernetes.io/name: grafana
       ports:
         - port: 3000
+          protocol: TCP
+    # --- In-cluster Loki ---
+    # The backend discovers Loki by Service name (internal/loki): the
+    # single-binary and read Services listen on 3100, and the loki-gateway
+    # Service's port 80 lands on the gateway pod's 8080. Every pod in the
+    # grafana/loki chart carries app.kubernetes.io/name: loki.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: loki
+      ports:
+        - port: 3100
+          protocol: TCP
+        - port: 8080
+          protocol: TCP
+    # --- Cilium Hubble Relay (network flows view) ---
+    # Discovered as the hubble-relay Service (internal/networking); its pod
+    # serves gRPC on 4245. The label only exists on Cilium clusters.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: hubble-relay
+      ports:
+        - port: 4245
           protocol: TCP
     {{- if $monitorCIDRs }}
     # --- External monitoring endpoints (operator-configured) ---
@@ -410,5 +438,37 @@ spec:
             - port: "8080"
               protocol: TCP
             {{- end }}
+{{- end }}
+{{- if .Capabilities.APIVersions.Has "cilium.io/v2/CiliumNetworkPolicy" }}
+---
+# By default Cilium's CIDR selectors, NetworkPolicy ipBlock included, never
+# match cluster nodes or the API server: they carry the reserved
+# `kube-apiserver`/`host`/`remote-node` identities, not `world`. On a cluster
+# whose API server runs on its own nodes (k3s, kubeadm) the ipBlock API rule
+# in the backend policy above therefore matches nothing, and the backend
+# loses the API entirely. The `kube-apiserver` entity is exactly the API
+# server, so this is narrower than that rule, not wider. Rendered whenever
+# the cluster serves the CiliumNetworkPolicy API, gateway or not.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "kubecenter.fullname" . }}-backend-apiserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "kubecenter.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: backend
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
 {{- end }}
 {{- end }}

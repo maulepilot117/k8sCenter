@@ -12,6 +12,25 @@ correlate findings back to the audit reports under `docs/security/`.
 
 ---
 
+## Network policies on Cilium (2026-12)
+
+### Fixed
+
+- **Enabling `networkPolicy.enabled` on Cilium cut the backend off from the
+  Kubernetes API.** Cilium's CIDR selectors, NetworkPolicy `ipBlock` included,
+  never match cluster nodes or the API server unless the cluster sets
+  `policyCIDRMatchMode: nodes`, so the backend's `0.0.0.0/0` API rule matched
+  nothing where the API server runs on the cluster's own nodes (k3s, kubeadm).
+  The chart now renders a `<fullname>-backend-apiserver` CiliumNetworkPolicy
+  allowing the `kube-apiserver` entity on 443 and 6443 whenever the cluster
+  serves `cilium.io/v2`.
+- **Log search and the network flows view were blocked by the backend
+  policy on every CNI.** Backend egress now allows Loki pods
+  (`app.kubernetes.io/name: loki`, ports 3100 and 8080) and Hubble Relay
+  (`k8s-app: hubble-relay`, port 4245).
+
+---
+
 ## HTTPS through Gateway API (2026-12)
 
 ### Added
