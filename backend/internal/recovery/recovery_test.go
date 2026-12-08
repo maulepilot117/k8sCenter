@@ -431,6 +431,47 @@ func TestRecover_ForcedOneTimePasswordFailures(t *testing.T) {
 	}
 }
 
+// Setting the password fails after the policy went off and the unused
+// links ended: the password, the sessions and the passkeys stay as they
+// were, the links stay ended, and the error and the failure row say the
+// policy went off.
+func TestRecover_PasswordResetFailsAfterPolicyAndLinks(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, true)
+	f.policy.on = true
+	earlier, _, err := f.svc.IssueEnrollmentLink(ctx, f.rootID, auth.LinkPurposeRecovery, Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.deps.Local = auth.NewLocalProvider(failingResetStore{f.store.Users()}, slog.New(slog.DiscardHandler))
+	before := f.epoch(t, f.rootID)
+
+	_, err = Recover(ctx, f.deps, "root", Options{OneTimePassword: true})
+	if err == nil || !strings.Contains(err.Error(), "setting the one-time password") ||
+		!strings.Contains(err.Error(), "the require-passkeys policy was already turned off") {
+		t.Errorf("Recover = %v; want a password error saying the policy went off", err)
+	}
+	if f.policy.on {
+		t.Error("policy is on; want it left off")
+	}
+	if !f.signsIn("root", "password1234") || f.epoch(t, f.rootID) != before {
+		t.Error("a failed password reset changed root's password or ended its sessions")
+	}
+	if _, _, err := f.svc.BeginEnrollment(ctx, earlier); !errors.Is(err, auth.ErrEnrollmentLinkInvalid) {
+		t.Errorf("the earlier link = %v; want it ended before the reset failed", err)
+	}
+	if e := f.onlyAudit(t); e.Result != audit.ResultFailure || !strings.Contains(e.Detail, "already turned off") {
+		t.Errorf("audit row = %+v; want a failure that records the policy change", e)
+	}
+}
+
+// failingResetStore cannot set a password.
+type failingResetStore struct{ auth.UserStore }
+
+func (failingResetStore) ResetPasswordRemovingPasskeys(context.Context, string, string) (int, error) {
+	return 0, errors.New("database unavailable")
+}
+
 // failingEpochUsers cannot end an account's sessions.
 type failingEpochUsers struct{ testUsers }
 
