@@ -351,6 +351,120 @@ func TestPasskeyHostname_InvalidSavedHostnameCanBeCorrected(t *testing.T) {
 	}
 }
 
+// An invalid saved hostname is in force nowhere, so correcting it strands
+// every passkey not bound to the new hostname, the ones bound to the
+// invalid hostname included, as before any hostname was saved.
+func TestPasskeyHostname_CorrectingInvalidHostnameCountsEveryOtherPasskey(t *testing.T) {
+	h := newHostnameSettings(t)
+	h.saved.h = store.PasskeyHostname{RPID: "10.0.0.5", Origins: []string{"https://10.0.0.5"}}
+	h.accounts.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"old.example.com": 2, "10.0.0.5": 1, "k8s.example.com": 1}}
+
+	w := h.save(exampleHostname)
+	var resp struct {
+		Error struct {
+			Reason string         `json:"reason"`
+			Extra  map[string]any `json:"extra"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if w.Code != http.StatusConflict || resp.Error.Reason != reasonPasskeysWouldStrand || resp.Error.Extra["passkeys"] != float64(3) {
+		t.Fatalf("correcting with passkeys stored = %d %s; want 409 %s for 3 passkeys", w.Code, w.Body.String(), reasonPasskeysWouldStrand)
+	}
+	if got := h.saved.h.RPID; got != "10.0.0.5" {
+		t.Errorf("stored hostname = %q; want the invalid one kept until confirmed", got)
+	}
+	if w := h.save(`{"rpId":"k8s.example.com","origins":["https://k8s.example.com"],"confirmStrand":true}`); w.Code != http.StatusOK {
+		t.Fatalf("confirmed correction = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if v := h.view(t); !v.Configured || v.Invalid != "" || v.RPID != "k8s.example.com" {
+		t.Errorf("after the correction = %+v; want k8s.example.com in force", v)
+	}
+}
+
+// flakyHostname is a saved hostname whose reads start failing once fail
+// is set and ok reads have been used up.
+type flakyHostname struct {
+	memHostname
+	fail  bool
+	ok    int
+	reads int
+}
+
+func (f *flakyHostname) PasskeyHostname(ctx context.Context) (store.PasskeyHostname, error) {
+	f.mu.Lock()
+	f.reads++
+	failing := f.fail && f.ok == 0
+	if f.fail && f.ok > 0 {
+		f.ok--
+	}
+	f.mu.Unlock()
+	if failing {
+		return store.PasskeyHostname{}, errors.New("database down")
+	}
+	return f.memHostname.PasskeyHostname(ctx)
+}
+
+// When the hostname reads as invalid and the second read, for the stored
+// values to show, fails, Settings answers 503 rather than a view without
+// them.
+func TestPasskeyHostname_InvalidHostnameUnreadableOnSecondRead(t *testing.T) {
+	h := newHostnameSettings(t)
+	flaky := &flakyHostname{memHostname: memHostname{h: store.PasskeyHostname{RPID: "10.0.0.5", Origins: []string{"https://10.0.0.5"}}}}
+	pkStore := emptyStore()
+	h.srv.Passkeys = passkey.NewWithHostnames(passkey.NewHostnames(passkey.Config{DisplayName: "k8sCenter"}, flaky), pkStore, pkStore.Users())
+
+	flaky.mu.Lock()
+	flaky.fail, flaky.ok, flaky.reads = true, 1, 0
+	flaky.mu.Unlock()
+	w := serve(h.srv, authedRequest(http.MethodGet, "/api/v1/settings/passkeys", h.admin, ""))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("GET with the stored values unreadable = %d %s; want 503", w.Code, w.Body.String())
+	}
+	if flaky.reads != 2 {
+		t.Errorf("hostname reads = %d; want 2 (the invalid row, then the failed read of its values)", flaky.reads)
+	}
+}
+
+// A save that needs both confirmations asks about the page's address
+// first and the stranded passkeys second, and saves only with both.
+func TestPasskeyHostname_OriginConfirmComesBeforeStrandConfirm(t *testing.T) {
+	h := newHostnameSettings(t)
+	h.accounts.inv = auth.PasskeyInventory{CredentialsByRPID: map[string]int{"old.example.com": 2}}
+	base := `{"rpId":"k8s.example.com","origins":["https://k8s.example.com"],"pageOrigin":"http://10.0.0.5:30080"`
+	reason := func(w *httptest.ResponseRecorder) string {
+		var resp struct {
+			Error struct {
+				Reason string `json:"reason"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return resp.Error.Reason
+	}
+
+	for name, tc := range map[string]struct {
+		extra string
+		want  string
+	}{
+		"neither":           {``, reasonPasskeyOriginUnlisted},
+		"strand confirmed":  {`,"confirmStrand":true`, reasonPasskeyOriginUnlisted},
+		"address confirmed": {`,"confirmOrigin":true`, reasonPasskeysWouldStrand},
+	} {
+		w := h.save(base + tc.extra + `}`)
+		if w.Code != http.StatusConflict || reason(w) != tc.want {
+			t.Errorf("%s = %d %s; want 409 %s", name, w.Code, w.Body.String(), tc.want)
+		}
+	}
+	if v := h.view(t); v.Configured {
+		t.Errorf("after the refusals = %+v; want nothing saved", v)
+	}
+	if w := h.save(base + `,"confirmOrigin":true,"confirmStrand":true}`); w.Code != http.StatusOK {
+		t.Fatalf("both confirmed = %d %s; want 200", w.Code, w.Body.String())
+	}
+	if v := h.view(t); !v.Configured || v.RPID != "k8s.example.com" {
+		t.Errorf("after saving = %+v; want k8s.example.com in force", v)
+	}
+}
+
 // A local admin who has not confirmed their identity yet can still correct
 // an invalid saved hostname: no passkey can verify against it, so step-up
 // offers the password, as with no hostname saved.
