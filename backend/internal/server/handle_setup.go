@@ -341,6 +341,7 @@ func (s *Server) refuseSetupPasskey(w http.ResponseWriter, r *http.Request, user
 		status, message = http.StatusBadRequest, auth.ErrPasskeyNameInvalid.Error()
 	case errors.Is(err, passkey.ErrVerification):
 		status, message = http.StatusBadRequest, "the passkey could not be verified"
+		s.logPasskeyRefusal(r, "setup", username, err)
 		entry := s.newAuditEntry(r, username, audit.ActionSetup, audit.ResultFailure)
 		entry.Detail = "passkey registration failed"
 		s.AuditLogger.Log(r.Context(), entry)
