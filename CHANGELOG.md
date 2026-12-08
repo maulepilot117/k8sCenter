@@ -25,10 +25,15 @@ correlate findings back to the audit reports under `docs/security/`.
   plaintext listener. Put cert-manager's gateway-shim annotations in
   `gateway.annotations` to have the certificate issued. Pin the address with
   `gateway.addresses`. With `create: false` the route attaches to an existing
-  Gateway through `gateway.parentRefs` instead, and that listener must serve
-  HTTPS. The chart refuses to render a missing host, a host with a scheme,
-  port, path or wildcard, a created Gateway without `className`, and
-  `create: false` without `parentRefs`.
+  Gateway through `gateway.parentRefs` instead. The chart cannot see whether
+  those listeners serve HTTPS, so each entry must name its listener
+  (`sectionName`) and `gateway.parentListenersTerminateTLS: true` must
+  confirm they terminate TLS, or `security.insecureExposureAcknowledged`
+  must accept plaintext. The chart also refuses to render a missing host, a
+  host with a scheme, port, path or wildcard, a created Gateway without
+  `className`, `create: false` without `parentRefs`, and
+  `backend.config.dev: true` with the gateway enabled unless the insecure
+  exposure is acknowledged (dev mode accepts WebSockets from any origin).
 - **Mobile Universal Links over the Gateway.** With `gateway.enabled`,
   `mobile.universalLinkDomain` no longer needs `ingress.tls`: a second
   HTTPRoute serves the two `.well-known` paths. When the chart creates the

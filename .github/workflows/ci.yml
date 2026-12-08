@@ -363,6 +363,30 @@ jobs:
           echo "$kinds" | grep -qE '^ *2 kind: HTTPRoute$'
           echo "$kinds" | grep -qE '^ *1 kind: CiliumNetworkPolicy$'
 
+      # The two paths that could expose k8sCenter unsafely through a Gateway
+      # must refuse to render without the P2-8 acknowledgement: attaching to
+      # listeners the chart cannot inspect, and dev mode (any WebSocket
+      # origin) behind a reachable Gateway.
+      - name: helm template — Gateway API refusals
+        run: |
+          refuses() {
+            if out=$(helm template kubecenter helm/kubecenter "$@" 2>&1); then
+              echo "expected a refusal for: $*"; exit 1
+            fi
+            echo "$out" | grep -q "P2-8" || { echo "refused for another reason: $out"; exit 1; }
+          }
+          refuses --set gateway.enabled=true --set gateway.host=test.example.com \
+            --set gateway.create=false --set 'gateway.parentRefs[0].name=shared' \
+            --set 'gateway.parentRefs[0].sectionName=http'
+          refuses --set gateway.enabled=true --set gateway.host=test.example.com \
+            --set gateway.className=cilium --set backend.config.dev=true \
+            --set backend.config.devInClusterAllow=true
+          helm template kubecenter helm/kubecenter --set gateway.enabled=true \
+            --set gateway.host=test.example.com --set gateway.create=false \
+            --set 'gateway.parentRefs[0].name=shared' \
+            --set 'gateway.parentRefs[0].sectionName=https' \
+            --set gateway.parentListenersTerminateTLS=true > /dev/null
+
   # Fills the cache the Backend job restores: the same -race -cover objects
   # its `go test` compiles, the plain objects `go vet` and `go build` need,
   # and the module cache. Runs on main only (push, schedule, dispatch), where

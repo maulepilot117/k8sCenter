@@ -106,6 +106,7 @@ entry with a non-empty secretName. */}}
 {{- end }}
 {{- end }}
 {{- $devMode := and .Values.backend (and .Values.backend.config (eq (toString .Values.backend.config.dev) "true")) }}
+{{- $gatewayOn := (.Values.gateway | default dict).enabled | default false }}
 
 {{- if and $ingressOn (not $ingressHasTLS) -}}
 {{- if not $ackInsecure -}}
@@ -119,10 +120,13 @@ entry with a non-empty secretName. */}}
 {{- end -}}
 {{- end -}}
 
+{{- /* A Gateway is externally reachable even though it serves HTTPS: dev
+mode accepts WebSockets from every origin, so a dev backend behind it can be
+driven from any website the signed-in user visits. */}}
 {{- if $devMode -}}
-{{- if or (eq $svcType "LoadBalancer") (eq $svcType "NodePort") (and $ingressOn (not $ingressHasTLS)) -}}
+{{- if or (eq $svcType "LoadBalancer") (eq $svcType "NodePort") (and $ingressOn (not $ingressHasTLS)) $gatewayOn -}}
 {{- if not $ackInsecure -}}
-{{- fail "backend.config.dev=true combined with an externally-reachable service (LoadBalancer/NodePort, or ingress without TLS) — dev mode relaxes cookie Secure flags and rate limits. Use dev mode only with service.type=ClusterIP and no public ingress, or set security.insecureExposureAcknowledged=true to accept the risk. Finding P2-8." -}}
+{{- fail "backend.config.dev=true combined with an externally-reachable service (LoadBalancer/NodePort, ingress without TLS, or gateway.enabled) — dev mode relaxes cookie Secure flags, the WebSocket origin check and rate limits. Use dev mode only with service.type=ClusterIP and no public ingress or gateway, or set security.insecureExposureAcknowledged=true to accept the risk. Finding P2-8." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -132,7 +136,15 @@ gateway.yaml renders only an HTTPS listener, so a Gateway the chart owns
 is TLS by construction. What can go wrong is a half-filled block: no host
 renders a route that matches nothing useful and a CORS origin of
 "https://"; no className renders a Gateway the API server rejects; and
-create=false with no parentRefs renders a route attached to nothing. */}}
+create=false with no parentRefs renders a route attached to nothing.
+
+Attach mode is the one path to plaintext: the chart cannot see whether an
+existing listener serves HTTPS (lookup is empty under helm template and
+GitOps renders). So each parentRef must name its listener (without
+sectionName a route attaches to every listener on that Gateway, an HTTP
+one included), and the operator must attest those listeners terminate TLS
+with gateway.parentListenersTerminateTLS, or accept plaintext through the
+P2-8 acknowledgement. */}}
 {{- $gateway := .Values.gateway | default dict }}
 {{- if $gateway.enabled -}}
 {{- if not $gateway.host -}}
@@ -147,9 +159,17 @@ create=false with no parentRefs renders a route attached to nothing. */}}
 {{- if and (not $gateway.create) (not $gateway.parentRefs) -}}
 {{- fail "gateway.create=false but gateway.parentRefs is empty — name the existing Gateway (and its HTTPS listener as sectionName) the route should attach to." -}}
 {{- end -}}
+{{- if not $gateway.create -}}
 {{- range $gateway.parentRefs }}
 {{- if not .name -}}
 {{- fail "every gateway.parentRefs entry needs a name." -}}
+{{- end -}}
+{{- if not .sectionName -}}
+{{- fail (printf "gateway.parentRefs entry %q has no sectionName — name the HTTPS listener to attach to; without one the route attaches to every listener on that Gateway, a plaintext one included." .name) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (or (eq (toString $gateway.parentListenersTerminateTLS) "true") $ackInsecure) -}}
+{{- fail "gateway.create=false attaches to listeners the chart cannot inspect — set gateway.parentListenersTerminateTLS=true to confirm every listener in gateway.parentRefs serves HTTPS, or set security.insecureExposureAcknowledged=true to accept plaintext exposure. Finding P2-8." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

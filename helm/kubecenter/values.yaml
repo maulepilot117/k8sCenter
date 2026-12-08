@@ -108,8 +108,10 @@ ingress:
 # tls.secretName. The chart never renders a plaintext listener. Put
 # cert-manager's gateway-shim annotations in `annotations` and cert-manager
 # fills that Secret. With create=false the route attaches to an existing
-# Gateway through parentRefs instead, and that listener must serve HTTPS:
-# the chart cannot check it, and cookies are marked Secure outside dev mode.
+# Gateway through parentRefs instead. The chart cannot see whether those
+# listeners serve HTTPS, so each parentRef must name its listener
+# (sectionName) and parentListenersTerminateTLS must confirm they do; without
+# that the chart refuses to render unless security.insecureExposureAcknowledged.
 #
 # When cors.allowedOrigins is empty the chart sets it to https://<host>, so
 # the backend's WebSocket origin check accepts the browser.
@@ -133,11 +135,14 @@ gateway:
   infrastructure: {}
   tls:
     secretName: ""          # defaults to <fullname>-tls
-  # Used only when create=false: the Gateway listener(s) to attach to.
+  # Used only when create=false: the Gateway listener(s) to attach to. Each
+  # entry needs a sectionName naming an HTTPS listener.
   parentRefs: []
   # - name: shared-gateway
   #   namespace: gateway-system
   #   sectionName: https
+  # create=false only: confirms every listener in parentRefs terminates TLS.
+  parentListenersTerminateTLS: false
   route:
     annotations: {}
 

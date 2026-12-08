@@ -123,6 +123,7 @@
             "required": ["name"]
           }
         },
+        "parentListenersTerminateTLS": { "type": "boolean" },
         "route": {
           "type": "object",
           "properties": {
