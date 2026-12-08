@@ -58,6 +58,15 @@ func (s *Server) accountThrottle(w http.ResponseWriter, r *http.Request, purpose
 // once. Audit finding P2-3 (2026-05-22).
 const ldapGracePeriod = 5 * time.Minute
 
+// RefreshTokenRate is how many POST /auth/refresh requests one IP may make a
+// minute. Refresh has its own bucket because it is not a guessing target: it
+// succeeds only with a valid, server-stored refresh token that rotates on use.
+// It still needs a generous ceiling because the web client keeps its access
+// token in memory and refreshes on every full page load. On the 5-a-minute
+// sign-in bucket, the sixth page in a minute signed the user out, and every
+// browser behind the frontend proxy shares one IP.
+const RefreshTokenRate = 120
+
 // handleLogin authenticates a user via credential-based providers (local, LDAP).
 // The optional "provider" field in the request body selects which provider to use (default: "local").
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

@@ -387,6 +387,11 @@ func main() {
 	passkeyRateLimiter := middleware.NewRateLimiterWithRate(server.PasskeyCeremonyRate, time.Minute)
 	passkeyRateLimiter.StartCleanup(ctx)
 	passkeyRateLimiter.SetAuditLogger(auditLogger)
+	// Token refresh gets its own per-IP bucket: the web client refreshes on
+	// every full page load, which the sign-in bucket cannot absorb.
+	refreshRateLimiter := middleware.NewRateLimiterWithRate(server.RefreshTokenRate, time.Minute)
+	refreshRateLimiter.StartCleanup(ctx)
+	refreshRateLimiter.SetAuditLogger(auditLogger)
 	yamlRateLimiter := middleware.NewRateLimiterWithRate(yamlRateLimit(cfg.Dev))
 	yamlRateLimiter.StartCleanup(ctx)
 	yamlRateLimiter.SetAuditLogger(auditLogger)
@@ -1269,6 +1274,7 @@ func main() {
 		PasskeyAccounts:        passkeyStore,
 		ProviderNames:          providerNames,
 		PasskeyRateLimiter:     passkeyRateLimiter,
+		RefreshRateLimiter:     refreshRateLimiter,
 		RBACChecker:            rbacChecker,
 		AuditLogger:            auditLogger,
 		ClusterStore:           clusterStore,

@@ -437,6 +437,50 @@ func TestHandleRefresh_NoCookie(t *testing.T) {
 	}
 }
 
+// Refresh has its own RefreshTokenRate bucket per IP, apart from the
+// 5-a-minute sign-in bucket. The web client refreshes on every full page load,
+// so on the shared bucket the sixth page in a minute signed the user out.
+func TestHandleRefresh_OwnRateLimit(t *testing.T) {
+	srv := testServer(t)
+	post := func(path, body string) int {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		w := httptest.NewRecorder()
+		srv.Router.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	// Page loads well past the sign-in limit do not spend the sign-in bucket.
+	for i := range 10 {
+		if code := post("/api/v1/auth/refresh", ""); code != http.StatusUnauthorized {
+			t.Fatalf("refresh %d: status = %d; want 401", i+1, code)
+		}
+	}
+	if code := post("/api/v1/auth/login", `{"username":"admin","password":"wrong-password"}`); code == http.StatusTooManyRequests {
+		t.Fatal("refreshes spent the sign-in bucket")
+	}
+
+	// An exhausted sign-in bucket does not stop refresh.
+	for range 5 {
+		post("/api/v1/auth/login", `{"username":"nobody","password":"wrong-password"}`)
+	}
+	if code := post("/api/v1/auth/login", `{"username":"nobody","password":"wrong-password"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("sign-in bucket: status = %d; want 429 once exhausted", code)
+	}
+	if code := post("/api/v1/auth/refresh", ""); code == http.StatusTooManyRequests {
+		t.Fatal("an exhausted sign-in bucket blocked refresh")
+	}
+
+	// Refresh still has a ceiling of its own.
+	for i := 11; i < RefreshTokenRate; i++ {
+		post("/api/v1/auth/refresh", "")
+	}
+	if code := post("/api/v1/auth/refresh", ""); code != http.StatusTooManyRequests {
+		t.Fatalf("refresh %d: status = %d; want 429", RefreshTokenRate+1, code)
+	}
+}
+
 // TestHandleRefresh_BodyMode covers the mobile flow: no cookie present, the
 // raw refresh token arrives in the JSON body, and the response echoes the
 // rotated refresh token back so the mobile client can persist it.

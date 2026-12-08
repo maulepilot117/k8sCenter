@@ -85,7 +85,12 @@ type Server struct {
 	// ceremonies (KTD10): 30 a minute, separate from the 5-a-minute sign-in
 	// bucket, because the browser's conditional UI begins a ceremony on
 	// every visit to the sign-in page. Never nil after New.
-	PasskeyRateLimiter     *middleware.RateLimiter
+	PasskeyRateLimiter *middleware.RateLimiter
+	// RefreshRateLimiter is the per-IP limiter on POST /auth/refresh:
+	// RefreshTokenRate a minute, separate from the 5-a-minute sign-in
+	// bucket, because the web client holds its access token in memory and
+	// so refreshes on every full page load. Never nil after New.
+	RefreshRateLimiter     *middleware.RateLimiter
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger
 	ClusterStore           *store.ClusterStore
@@ -251,7 +256,9 @@ type Deps struct {
 	// selects the built-in snapshot alone (tests).
 	ProviderNames *passkey.ProviderNames
 	// PasskeyRateLimiter nil selects a fresh 30-a-minute limiter (tests).
-	PasskeyRateLimiter     *middleware.RateLimiter
+	PasskeyRateLimiter *middleware.RateLimiter
+	// RefreshRateLimiter nil selects a fresh RefreshTokenRate limiter (tests).
+	RefreshRateLimiter     *middleware.RateLimiter
 	RBACChecker            *auth.RBACChecker
 	AuditLogger            audit.Logger
 	ClusterStore           *store.ClusterStore
@@ -335,6 +342,7 @@ func New(deps Deps) *Server {
 		PasskeyAccounts:      deps.PasskeyAccounts,
 		ProviderNames:        deps.ProviderNames,
 		PasskeyRateLimiter:   deps.PasskeyRateLimiter,
+		RefreshRateLimiter:   deps.RefreshRateLimiter,
 		RBACChecker:          deps.RBACChecker,
 		AuditLogger:          deps.AuditLogger,
 		ClusterStore:         deps.ClusterStore,
@@ -366,6 +374,9 @@ func New(deps Deps) *Server {
 	}
 	if s.PasskeyRateLimiter == nil {
 		s.PasskeyRateLimiter = middleware.NewRateLimiterWithRate(PasskeyCeremonyRate, time.Minute)
+	}
+	if s.RefreshRateLimiter == nil {
+		s.RefreshRateLimiter = middleware.NewRateLimiterWithRate(RefreshTokenRate, time.Minute)
 	}
 
 	// One metrics resolver serves the monitoring handler, the dashboard
