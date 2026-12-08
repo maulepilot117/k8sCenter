@@ -30,13 +30,15 @@ type Discoverer struct {
 }
 
 // NewDiscoverer creates a new Gateway API discoverer.
+//
+// The cached status starts with a zero LastChecked, so the first Status call
+// probes the cluster. Stamping it at construction made an unprobed "not
+// available" status look fresh, and the Gateway API page reported nothing
+// detected for the first staleDuration after every backend start.
 func NewDiscoverer(k8sClient *k8s.ClientFactory, logger *slog.Logger) *Discoverer {
 	return &Discoverer{
 		k8sClient: k8sClient,
 		logger:    logger,
-		status: GatewayAPIStatus{
-			LastChecked: time.Now().UTC(),
-		},
 	}
 }
 

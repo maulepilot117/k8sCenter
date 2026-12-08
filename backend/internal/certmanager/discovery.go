@@ -7,6 +7,8 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/kubecenter/kubecenter/internal/k8s"
 )
@@ -23,16 +25,22 @@ type Discoverer struct {
 
 	mu     sync.RWMutex
 	status CertManagerStatus
+
+	// clientsetOverride is a test-only seam; production leaves it nil and
+	// probes through the ClientFactory.
+	clientsetOverride kubernetes.Interface
 }
 
 // NewDiscoverer creates a new cert-manager discoverer.
+//
+// The cached status starts with a zero LastChecked, so the first Status call
+// probes the cluster. Stamping it at construction made an unprobed "not
+// detected" status look fresh: for the first staleDuration after every backend
+// start the certificates pages and the expiry poller saw no cert-manager.
 func NewDiscoverer(k8sClient *k8s.ClientFactory, logger *slog.Logger) *Discoverer {
 	return &Discoverer{
 		k8sClient: k8sClient,
 		logger:    logger,
-		status: CertManagerStatus{
-			LastChecked: time.Now().UTC(),
-		},
 	}
 }
 
@@ -56,8 +64,7 @@ func (d *Discoverer) Probe(ctx context.Context) CertManagerStatus {
 	defer d.mu.Unlock()
 
 	now := time.Now().UTC()
-	// nolint:cluster-routing local path: the Discoverer answers for the local cluster only; remote presence comes from k8s.Presence (remote.go).
-	disco := d.k8sClient.DiscoveryClient()
+	disco := d.discovery()
 
 	status := CertManagerStatus{
 		LastChecked: now,
@@ -89,8 +96,7 @@ func (d *Discoverer) Probe(ctx context.Context) CertManagerStatus {
 	status.Detected = true
 
 	// Probe the cert-manager namespace for deployment and version
-	// nolint:cluster-routing local path: the namespace and version probe describes the local installation only.
-	cs := d.k8sClient.BaseClientset()
+	cs := d.baseClientset()
 	deps, err := cs.AppsV1().Deployments(certManagerNS).List(ctx, metav1.ListOptions{
 		LabelSelector: "app.kubernetes.io/name=cert-manager",
 	})
@@ -123,4 +129,20 @@ func (d *Discoverer) Probe(ctx context.Context) CertManagerStatus {
 // IsAvailable returns true if cert-manager was detected.
 func (d *Discoverer) IsAvailable(ctx context.Context) bool {
 	return d.Status(ctx).Detected
+}
+
+func (d *Discoverer) discovery() discovery.DiscoveryInterface {
+	if d.clientsetOverride != nil {
+		return d.clientsetOverride.Discovery()
+	}
+	// nolint:cluster-routing local path: the Discoverer answers for the local cluster only; remote presence comes from k8s.Presence (remote.go).
+	return d.k8sClient.DiscoveryClient()
+}
+
+func (d *Discoverer) baseClientset() kubernetes.Interface {
+	if d.clientsetOverride != nil {
+		return d.clientsetOverride
+	}
+	// nolint:cluster-routing local path: the namespace and version probe describes the local installation only.
+	return d.k8sClient.BaseClientset()
 }
