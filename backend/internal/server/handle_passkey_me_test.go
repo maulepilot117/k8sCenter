@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -376,6 +378,34 @@ func TestAddPasskey_NeedsStepUp(t *testing.T) {
 	}
 	if n := e.count(t, e.adminID); n != 0 {
 		t.Errorf("passkeys after refused requests = %d; want 0", n)
+	}
+}
+
+// A passkey that fails verification is answered with the one message, and
+// the server log says which check failed and for whom: here, a page served
+// from an origin the hostname does not list.
+func TestAddPasskey_VerificationFailureLogsTheReason(t *testing.T) {
+	e := newPasskeyEnroll(t)
+	var logs bytes.Buffer
+	e.srv.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	token, _ := signIn(t, e.srv)
+	grantStepUp(t, e.srv, token)
+
+	w := e.add(t, token, passkeytest.NewAuthenticator(t, loginRPID, "https://elsewhere.example.com"), "Laptop")
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "the passkey could not be verified") || strings.Contains(w.Body.String(), "elsewhere") {
+		t.Errorf("add from another origin = %d %s; want 400 naming no reason", w.Code, w.Body.String())
+	}
+	var line struct {
+		Level, Msg, Ceremony, User, Reason string
+	}
+	for l := range strings.Lines(logs.String()) {
+		if strings.Contains(l, "passkey verification failed") {
+			_ = json.Unmarshal([]byte(l), &line)
+		}
+	}
+	if line.Level != "WARN" || line.Ceremony != "registration" || line.User != "admin" ||
+		!strings.Contains(line.Reason, loginOrigin) || !strings.Contains(line.Reason, "https://elsewhere.example.com") {
+		t.Errorf("log line = %+v; want a warning for admin's registration naming both origins\n%s", line, logs.String())
 	}
 }
 

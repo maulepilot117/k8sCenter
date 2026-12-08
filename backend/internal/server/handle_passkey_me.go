@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -257,6 +258,7 @@ func (s *Server) refusePasskeyAdd(w http.ResponseWriter, r *http.Request, user *
 		status, message = http.StatusBadRequest, auth.ErrPasskeyNameInvalid.Error()
 	case errors.Is(err, passkey.ErrVerification):
 		status, message, detail = http.StatusBadRequest, "the passkey could not be verified", "passkey registration failed"
+		s.logPasskeyRefusal(r, "registration", user.Username, err)
 	case errors.Is(err, auth.ErrDuplicatePasskey):
 		status, message, detail = http.StatusConflict, "this passkey is already registered", "passkey already registered"
 	case errors.Is(err, auth.ErrSessionRevoked):
@@ -272,6 +274,15 @@ func (s *Server) refusePasskeyAdd(w http.ResponseWriter, r *http.Request, user *
 		s.AuditLogger.Log(r.Context(), entry)
 	}
 	writeJSON(w, status, api.Response{Error: &api.APIError{Code: status, Message: message}})
+}
+
+// logPasskeyRefusal records which check a passkey ceremony failed. The
+// response and the audit row name no reason (passkey.ErrVerification), so
+// this line is where an operator learns that an authenticator skipped user
+// verification or a page was served from an unlisted origin.
+func (s *Server) logPasskeyRefusal(r *http.Request, ceremony, username string, err error) {
+	s.Logger.Warn("passkey verification failed", "ceremony", ceremony, "user", username,
+		"reason", passkey.VerificationReason(err), "requestID", chimw.GetReqID(r.Context()))
 }
 
 // handleRenamePasskey renames one of the caller's passkeys.
