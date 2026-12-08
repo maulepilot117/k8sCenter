@@ -361,7 +361,24 @@ jobs:
           echo "$kinds"
           echo "$kinds" | grep -qE '^ *1 kind: Gateway$'
           echo "$kinds" | grep -qE '^ *2 kind: HTTPRoute$'
-          echo "$kinds" | grep -qE '^ *1 kind: CiliumNetworkPolicy$'
+          echo "$kinds" | grep -qE '^ *2 kind: CiliumNetworkPolicy$'
+
+      # Cilium's CIDR selectors never match the API server by default, so the
+      # backend reaches it only through the kube-apiserver entity policy; and
+      # log search and network flows need the Loki and Hubble Relay rules.
+      # Without any of these, enabling network policies breaks the backend.
+      - name: helm template — backend egress on Cilium
+        run: |
+          out=$(helm template kubecenter helm/kubecenter \
+            --api-versions cilium.io/v2/CiliumNetworkPolicy)
+          echo "$out" | grep -qE '^kind: CiliumNetworkPolicy$'
+          echo "$out" | grep -qE '^  name: kubecenter-backend-apiserver$'
+          echo "$out" | grep -qE '^        - kube-apiserver$'
+          echo "$out" | grep -qE '^              app.kubernetes.io/name: loki$'
+          echo "$out" | grep -qE '^              k8s-app: hubble-relay$'
+          if helm template kubecenter helm/kubecenter | grep -q '^kind: CiliumNetworkPolicy$'; then
+            echo 'CiliumNetworkPolicy rendered without the Cilium API'; exit 1
+          fi
 
       # The two paths that could expose k8sCenter unsafely through a Gateway
       # must refuse to render without the P2-8 acknowledgement: attaching to

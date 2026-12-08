@@ -365,8 +365,10 @@ networkPolicy:
   ingressNamespace: "ingress-nginx"
   # Backend egress tuning (P2-7 of the 2026-05-22 security audit). The
   # default rules restrict egress to kube-dns, in-cluster PostgreSQL +
-  # Prometheus + Grafana pods (by standard label conventions), and any
-  # IP route that's NOT link-local/metadata (169.254.0.0/16). Tune the
+  # Prometheus + Grafana + Loki + Hubble Relay pods (by standard label
+  # conventions), and any IP route that's NOT link-local/metadata
+  # (169.254.0.0/16). On Cilium, where ipBlock never matches the API
+  # server, a CiliumNetworkPolicy allows the kube-apiserver entity. Tune the
   # knobs below when your cluster diverges from these defaults — for
   # example, an out-of-cluster Postgres needs its CIDR in
   # extraAllowedCIDRs, and a private monitoring stack needs its CIDR in
