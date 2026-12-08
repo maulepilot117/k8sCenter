@@ -61,8 +61,10 @@ spec:
       ports:
         - port: {{ .Values.backend.port }}
           protocol: TCP
-    {{- if .Values.ingress.enabled }}
-    # Allow traffic from ingress controller namespace only
+    {{- if or .Values.ingress.enabled (and .Values.gateway.enabled (not .Values.frontend.enabled)) }}
+    # Allow traffic from the ingress controller (or Gateway data plane)
+    # namespace only. A Gateway routes to the backend only when the
+    # frontend is disabled.
     - from:
         - namespaceSelector:
             matchLabels:
@@ -262,8 +264,8 @@ spec:
         - port: 5432
           protocol: TCP
     {{- end }}
----
 {{- if .Values.frontend.enabled }}
+---
 # Frontend NetworkPolicy: allow ingress from ingress controller, egress only to backend + DNS
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -319,8 +321,8 @@ spec:
         - port: {{ .Values.backend.port }}
           protocol: TCP
 {{- end }}
----
 {{- if .Values.mobile.universalLinkDomain }}
+---
 # Well-known NetworkPolicy: gated on mobile.universalLinkDomain since
 # the well-known Pod (Apple AASA + Android assetlinks.json) only renders
 # when Universal Links are enabled. Allow ingress from the ingress
@@ -343,7 +345,7 @@ spec:
     - Ingress
     - Egress
   ingress:
-    {{- if .Values.ingress.enabled }}
+    {{- if or .Values.ingress.enabled .Values.gateway.enabled }}
     - from:
         - namespaceSelector:
             matchLabels:
@@ -366,5 +368,47 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
+{{- end }}
+{{- if and .Values.gateway.enabled (.Capabilities.APIVersions.Has "cilium.io/v2/CiliumNetworkPolicy") }}
+---
+# Cilium's Gateway API implementation proxies through its per-node Envoy,
+# and traffic leaving that proxy carries Cilium's reserved `ingress`
+# identity, which no NetworkPolicy namespace or pod selector matches. Without
+# this the policies above drop every request the Gateway forwards. Cilium
+# allows what either policy kind allows, so this only adds the Gateway's
+# path to the pods its routes send traffic to. Rendered when the cluster
+# serves the CiliumNetworkPolicy API; other Gateway implementations run their
+# data plane as pods, which networkPolicy.ingressNamespace admits.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "kubecenter.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "kubecenter.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - {{ ternary "frontend" "backend" .Values.frontend.enabled }}
+          {{- if .Values.mobile.universalLinkDomain }}
+          - well-known
+          {{- end }}
+  {{- $routedPort := toString (ternary .Values.frontend.port .Values.backend.port .Values.frontend.enabled) }}
+  ingress:
+    - fromEntities:
+        - ingress
+      toPorts:
+        - ports:
+            - port: {{ $routedPort | quote }}
+              protocol: TCP
+            {{- if and .Values.mobile.universalLinkDomain (ne $routedPort "8080") }}
+            - port: "8080"
+              protocol: TCP
+            {{- end }}
 {{- end }}
 {{- end }}

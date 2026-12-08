@@ -1,0 +1,78 @@
+{{- include "kubecenter.validatePlaceholders" . }}
+{{- if .Values.gateway.enabled }}
+{{- $gw := .Values.gateway }}
+{{- $gwName := include "kubecenter.fullname" . }}
+{{- if $gw.create }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $gwName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+  {{- with $gw.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  gatewayClassName: {{ $gw.className }}
+  {{- with $gw.infrastructure }}
+  infrastructure:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $gw.addresses }}
+  addresses:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  listeners:
+    # HTTPS only: the chart never renders a plaintext listener (P2-8).
+    - name: https
+      port: 443
+      protocol: HTTPS
+      hostname: {{ $gw.host | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: {{ $gw.tls.secretName | default (printf "%s-tls" $gwName) }}
+---
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $gwName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+  {{- with $gw.route.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- include "kubecenter.gatewayParentRefs" . | trim | nindent 4 }}
+  hostnames:
+    - {{ $gw.host | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - group: ""
+          kind: Service
+          {{- if .Values.frontend.enabled }}
+          name: {{ include "kubecenter.frontendFullname" . }}
+          port: {{ .Values.service.frontendPort }}
+          {{- else }}
+          name: {{ $gwName }}-backend
+          port: {{ .Values.service.port }}
+          {{- end }}
+          # Gateway API defaults weight to 1; set it so GitOps tools that diff
+          # against the live object (ArgoCD) see no drift.
+          weight: 1
+{{- end }}

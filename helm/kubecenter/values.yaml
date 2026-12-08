@@ -97,6 +97,55 @@ ingress:
   #   hosts:
   #     - k8scenter.local
 
+# -- Gateway API (an alternative to ingress)
+#
+# Serves k8sCenter over HTTPS through a Gateway API implementation (Cilium,
+# Envoy Gateway, Istio, ...). Renders an HTTPRoute for `host` that sends
+# every path to the frontend, which proxies /api and /ws to the backend.
+#
+# With create=true the chart also renders a Gateway owned by this release,
+# with a single HTTPS listener for `host` that terminates TLS from
+# tls.secretName. The chart never renders a plaintext listener. Put
+# cert-manager's gateway-shim annotations in `annotations` and cert-manager
+# fills that Secret. With create=false the route attaches to an existing
+# Gateway through parentRefs instead. The chart cannot see whether those
+# listeners serve HTTPS, so each parentRef must name its listener
+# (sectionName) and parentListenersTerminateTLS must confirm they do; without
+# that the chart refuses to render unless security.insecureExposureAcknowledged.
+#
+# When cors.allowedOrigins is empty the chart sets it to https://<host>, so
+# the backend's WebSocket origin check accepts the browser.
+gateway:
+  enabled: false
+  host: ""                  # e.g. k8scenter.example.com
+  create: true
+  className: ""             # GatewayClass, e.g. cilium (required when create=true)
+  annotations: {}
+  # Example for cert-manager's gateway-shim with a step-ca StepClusterIssuer:
+  #   cert-manager.io/issuer: step-ca
+  #   cert-manager.io/issuer-kind: StepClusterIssuer
+  #   cert-manager.io/issuer-group: certmanager.step.sm
+  # Static addresses for the Gateway (spec.addresses). Cilium supports the
+  # IPAddress type through LB-IPAM.
+  addresses: []
+  # - type: IPAddress
+  #   value: 10.0.0.10
+  # spec.infrastructure: labels and annotations the implementation copies to
+  # the resources it creates for the Gateway (e.g. its LoadBalancer Service).
+  infrastructure: {}
+  tls:
+    secretName: ""          # defaults to <fullname>-tls
+  # Used only when create=false: the Gateway listener(s) to attach to. Each
+  # entry needs a sectionName naming an HTTPS listener.
+  parentRefs: []
+  # - name: shared-gateway
+  #   namespace: gateway-system
+  #   sectionName: https
+  # create=false only: confirms every listener in parentRefs terminates TLS.
+  parentListenersTerminateTLS: false
+  route:
+    annotations: {}
+
 # -- Authentication
 auth:
   # JWT signing secret. Auto-generated on first install if empty.
@@ -302,12 +351,18 @@ monitoring:
 
 # -- CORS
 cors:
-  allowedOrigins: []     # Auto-set from ingress host if empty
+  allowedOrigins: []     # Empty: https://<gateway.host> when the gateway is enabled, else https://<host> for each ingress host covered by ingress.tls
 
 # -- Network Policy
 networkPolicy:
   enabled: true
-  ingressNamespace: "ingress-nginx"   # Namespace of the ingress controller (for backend ingress rule)
+  # Namespace whose pods may reach the pods an Ingress or Gateway routes to:
+  # the ingress controller, or a Gateway implementation whose data plane runs
+  # as pods (e.g. envoy-gateway-system). Cilium's Gateway runs in its agents'
+  # Envoy instead, which no namespace selector matches, so the chart also
+  # renders a CiliumNetworkPolicy when gateway.enabled and the cluster serves
+  # cilium.io/v2.
+  ingressNamespace: "ingress-nginx"
   # Backend egress tuning (P2-7 of the 2026-05-22 security audit). The
   # default rules restrict egress to kube-dns, in-cluster PostgreSQL +
   # Prometheus + Grafana pods (by standard label conventions), and any

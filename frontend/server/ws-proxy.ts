@@ -15,8 +15,12 @@ import { checkWsPath, remapCloseCode } from "./ws-allowlist.ts";
  * messages until memory runs out.
  *
  * Every route, exec included, authenticates in-band with its first message,
- * so the bridge forwards no credential and opens every backend leg without
- * headers.
+ * so the bridge forwards no credential. The one header it does carry to the
+ * backend leg is the browser's `Origin`: outside dev mode the backend refuses
+ * a WebSocket with no Origin, and checks the one it gets against
+ * `cors.allowedOrigins` (its cross-site WebSocket defence). Bun's WebSocket
+ * client sends no Origin of its own, so without this every bridged socket was
+ * refused with 403 on a non-dev install.
  */
 
 export const MAX_QUEUE_MESSAGES = 32;
@@ -33,6 +37,17 @@ export const KEEPALIVE_PING_MS = 20_000;
 
 const OPEN = 1;
 const CONNECTING = 0;
+
+/**
+ * Bun's WebSocket client accepts `{ headers }` as its second argument, which
+ * is how the bridge sets Origin on the backend leg. The DOM lib type the
+ * frontend compiles against only knows `protocols` there, so this names the
+ * constructor Bun actually provides.
+ */
+const BunWebSocket = WebSocket as unknown as new (
+  url: string,
+  init: { headers: Record<string, string> },
+) => WebSocket;
 
 export function getBackendUrl(): string {
   return process.env.BACKEND_URL ?? "http://localhost:8080";
@@ -194,6 +209,7 @@ export function attachWsProxy(
         try {
           bridgeConnection(clientWs, check.path, {
             backendUrl: options.backendUrl ?? getBackendUrl(),
+            origin: req.headers.origin,
             maxQueueMessages: options.maxQueueMessages ?? MAX_QUEUE_MESSAGES,
             maxQueueBytes: options.maxQueueBytes ?? MAX_QUEUE_BYTES,
             handshakeTimeoutMs:
@@ -231,6 +247,8 @@ function asSendable(data: string | Buffer): string | Uint8Array<ArrayBuffer> {
 
 interface BridgeOptions {
   backendUrl: string;
+  /** The browser's Origin header, relayed so the backend can check it. */
+  origin: string | undefined;
   maxQueueMessages: number;
   maxQueueBytes: number;
   handshakeTimeoutMs: number;
@@ -247,8 +265,13 @@ function bridgeConnection(
   const backendUrl = `${wsProto}//${target.host}/api/${path}`;
 
   // Every route authenticates in-band via the first queued message, so the
-  // backend leg carries no credential of its own.
-  const backendSocket = new WebSocket(backendUrl);
+  // backend leg carries no credential of its own. It carries the browser's
+  // Origin, unchanged, so the backend's origin check sees the real caller; a
+  // request with no Origin is relayed without one, and the backend refuses it
+  // outside dev mode.
+  const backendSocket = opts.origin
+    ? new BunWebSocket(backendUrl, { headers: { Origin: opts.origin } })
+    : new WebSocket(backendUrl);
   backendSocket.binaryType = "arraybuffer";
 
   let queue: Array<string | Buffer> = [];

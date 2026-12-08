@@ -33,6 +33,7 @@ afterEach(() => {
 interface StubBackend {
   port: number;
   receivedAuth: (string | undefined)[];
+  receivedOrigin: (string | undefined)[];
   upgradeAttempts: number;
   close: () => void;
 }
@@ -42,6 +43,7 @@ function startStubBackend(
 ): Promise<StubBackend> {
   return new Promise((resolvePromise) => {
     const receivedAuth: (string | undefined)[] = [];
+    const receivedOrigin: (string | undefined)[] = [];
     let upgradeAttempts = 0;
     const server = createServer();
     const wss = new WebSocketServer({ noServer: true });
@@ -51,6 +53,7 @@ function startStubBackend(
       if (opts.neverAccept) return; // simulate a hung handshake
 
       receivedAuth.push(req.headers.authorization);
+      receivedOrigin.push(req.headers.origin);
 
       wss.handleUpgrade(req, socket, head, (ws) => {
         if (opts.killAfterOpen) {
@@ -69,6 +72,7 @@ function startStubBackend(
       resolvePromise({
         port,
         receivedAuth,
+        receivedOrigin,
         get upgradeAttempts() {
           return upgradeAttempts;
         },
@@ -583,6 +587,45 @@ test("non-exec routes carry no Authorization header even when the client's reque
   });
   await new Promise((res) => setTimeout(res, 50));
   expect(backend.receivedAuth).toEqual([undefined]);
+});
+
+// --- Origin relay ---
+//
+// Outside dev mode the backend refuses a WebSocket that carries no Origin and
+// checks the one it gets against cors.allowedOrigins. Bun's WebSocket client
+// sends none of its own, so the bridge relays the browser's.
+
+test("the browser's Origin reaches the backend unchanged", async () => {
+  const backend = await startStubBackend();
+  cleanups.push(backend.close);
+  const { server, port } = await startProxy(backend.port);
+  cleanups.push(() => server.close());
+
+  const { statusLine, socket } = await rawUpgradeRequest(
+    port,
+    "/ws/v1/ws/resources",
+    { Origin: "https://k8scenter.example.com" },
+  );
+  cleanups.push(() => socket.destroy());
+  expect(statusLine).toContain("101");
+  await new Promise((res) => setTimeout(res, 50));
+  expect(backend.receivedOrigin).toEqual(["https://k8scenter.example.com"]);
+});
+
+test("a request with no Origin is relayed without one", async () => {
+  const backend = await startStubBackend();
+  cleanups.push(backend.close);
+  const { server, port } = await startProxy(backend.port);
+  cleanups.push(() => server.close());
+
+  const { statusLine, socket } = await rawUpgradeRequest(
+    port,
+    "/ws/v1/ws/resources",
+  );
+  cleanups.push(() => socket.destroy());
+  expect(statusLine).toContain("101");
+  await new Promise((res) => setTimeout(res, 50));
+  expect(backend.receivedOrigin).toEqual([undefined]);
 });
 
 // --- shared-server coexistence (the dev HMR collision) ---

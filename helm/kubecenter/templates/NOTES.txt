@@ -5,11 +5,20 @@ KubeCenter has been installed.
 
 To access the UI:
 
-{{- if .Values.ingress.enabled }}
+{{- if .Values.gateway.enabled }}
+  https://{{ .Values.gateway.host }}
+{{- if .Values.gateway.create }}
+
+  The Gateway {{ include "kubecenter.fullname" . }} terminates TLS with the Secret
+  {{ .Values.gateway.tls.secretName | default (printf "%s-tls" (include "kubecenter.fullname" .)) }}. Check that it is programmed and has an address:
+    kubectl --namespace {{ .Release.Namespace }} get gateway,httproute
+  Point DNS for {{ .Values.gateway.host }} at that address.
+{{- end }}
+{{- else if .Values.ingress.enabled }}
   https://{{ (index .Values.ingress.hosts 0).host | default "<ingress-host>" }}
 {{- else }}
-  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "kubecenter.fullname" . }}-frontend 8080:80
-  Then open http://localhost:8080
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "kubecenter.frontendFullname" . }} 8000:{{ .Values.service.frontendPort }}
+  Then open http://localhost:8000
 {{- end }}
 
 {{- if .Values.monitoring.grafana.apiToken }}

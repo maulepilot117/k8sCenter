@@ -12,6 +12,73 @@ correlate findings back to the audit reports under `docs/security/`.
 
 ---
 
+## HTTPS through Gateway API (2026-12)
+
+### Added
+
+- **`gateway` chart values: serve k8sCenter over HTTPS through Gateway API**
+  (Cilium, Envoy Gateway, Istio and others). `gateway.enabled` renders an
+  HTTPRoute for `gateway.host` that sends every path to the frontend. With
+  `gateway.create` (the default) the chart also renders a Gateway of
+  `gateway.className` with one HTTPS listener for that host, terminating TLS
+  from `gateway.tls.secretName` (default `<fullname>-tls`). It never renders a
+  plaintext listener. Put cert-manager's gateway-shim annotations in
+  `gateway.annotations` to have the certificate issued. Pin the address with
+  `gateway.addresses`. With `create: false` the route attaches to an existing
+  Gateway through `gateway.parentRefs` instead. The chart cannot see whether
+  those listeners serve HTTPS, so each entry must name its listener
+  (`sectionName`) and `gateway.parentListenersTerminateTLS: true` must
+  confirm they terminate TLS, or `security.insecureExposureAcknowledged`
+  must accept plaintext. The chart also refuses to render a missing host, a
+  host with a scheme, port, path or wildcard, a created Gateway without
+  `className`, `create: false` without `parentRefs`, and
+  `backend.config.dev: true` with the gateway enabled unless the insecure
+  exposure is acknowledged (dev mode accepts WebSockets from any origin).
+- **Mobile Universal Links over the Gateway.** With `gateway.enabled`,
+  `mobile.universalLinkDomain` no longer needs `ingress.tls`: a second
+  HTTPRoute serves the two `.well-known` paths. When the chart creates the
+  Gateway, `universalLinkDomain` must equal `gateway.host`.
+- **CiliumNetworkPolicy for Cilium's Gateway.** Cilium forwards Gateway
+  traffic from its agents' Envoy under the reserved `ingress` identity, which
+  no NetworkPolicy selector matches, so with `networkPolicy.enabled` every
+  forwarded request would be dropped. When `gateway.enabled` and the cluster
+  serves `cilium.io/v2`, the chart adds `<fullname>-gateway`, which admits that
+  identity to the routed pods' ports only. Gateways whose data plane runs as
+  pods are admitted through `networkPolicy.ingressNamespace`, as an ingress
+  controller is.
+
+### Fixed
+
+- **WebSockets through the frontend were refused outside dev mode.** The
+  frontend's WebSocket bridge opened its backend connection without an
+  `Origin` header (Bun's client sends none), and with `backend.config.dev`
+  false the backend refuses a WebSocket without one. Live resource updates,
+  log tails and terminals all failed with 403. The bridge now relays the
+  browser's `Origin` unchanged, and the backend checks it against
+  `cors.allowedOrigins` as before.
+- **`cors.allowedOrigins` is now filled in when empty**, as its comment in
+  `values.yaml` always said. It becomes `https://<gateway.host>` when the
+  gateway is enabled, plus `https://<host>` for each host covered by
+  `ingress.tls`. Origins you set yourself still win. Without this, a non-dev
+  install had no allowed origin and refused every browser WebSocket.
+- **NOTES.txt port-forward hint** used `8080:80`; the frontend Service
+  listens on `service.frontendPort` (8000).
+
+### Upgrade notes
+
+- **Moving an install from LoadBalancer IPs to the Gateway:** set
+  `service.type: ClusterIP` and `security.insecureExposureAcknowledged: false`
+  with the gateway enabled. To keep an existing DNS record, put the frontend's
+  old LoadBalancer address in `gateway.addresses`. The Service releases the
+  address in the same sync that creates the Gateway, so the Gateway can take a
+  minute to get it. Once `backend.config.dev` is false, the auth endpoints
+  allow 5 requests per minute per IP (60 in dev mode).
+- **Passkeys** need a hostname served over HTTPS: save `gateway.host` under
+  Settings › Authentication after the switch, or preset `auth.passkeys.rpID`.
+  `values-homelab.yaml.example` now shows this setup.
+
+---
+
 ## Passkey configuration and env list fix (2026-12)
 
 ### Added
