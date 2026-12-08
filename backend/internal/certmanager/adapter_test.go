@@ -37,9 +37,7 @@ func newTestHandler(ac *resources.AccessChecker) *Handler {
 // newUnavailableDiscoverer returns a Discoverer that reports cert-manager as
 // not installed (Detected=false).
 func newUnavailableDiscoverer() *Discoverer {
-	d := NewDiscoverer(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	// Leave d.status at zero value — Detected=false, IsAvailable returns false.
-	return d
+	return seededDiscoverer(false)
 }
 
 // seedCache writes a warm, non-expired cachedData into h directly, bypassing
