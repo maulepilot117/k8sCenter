@@ -30,8 +30,11 @@ backend:
     # most recent \`v*\` tag from the GHCR package page.
     tag: REPLACE_ME_BACKEND_TAG  # e.g. v0.42.0 or sha-abc1234
     pullPolicy: Always
+  # dev stays false: served over HTTPS (gateway below), so session cookies
+  # keep their Secure flag and WebSockets are checked against the origin
+  # https://<gateway.host>. Dev mode would relax both, and the auth rate limit.
   config:
-    dev: true  # relaxes rate limiting to 60 req/min for homelab
+    dev: false
 
 frontend:
   image:
@@ -54,11 +57,10 @@ imagePullSecrets: []
 auth:
   jwtSecret: "REPLACE_ME_JWT_SECRET_MIN_32_BYTES"
   setupToken: "REPLACE_ME_SETUP_TOKEN"
-  # Passkeys are always on, but browsers allow them only on a DNS name
-  # served over HTTPS, and this homelab is reached over plain HTTP on a
-  # LoadBalancer IP; Settings > Authentication says so. Serve k8sCenter on a
-  # hostname with TLS (an HTTPS ingress), then save that hostname there, or
-  # preset it here with rpID (a preset wins and is read-only in Settings).
+  # Passkeys are always on, and browsers allow them only on a DNS name served
+  # over HTTPS: the gateway below provides one. After the first sign-in, save
+  # gateway.host under Settings > Authentication, or preset it here with rpID
+  # (a preset wins and is read-only in Settings).
   # Every passkey is bound to the hostname: changing it later stops them all
   # working (recover a locked-out admin with `kubectl exec
   # deploy/<release>-backend -- /kubecenter recover-admin --username
@@ -67,21 +69,38 @@ auth:
   #   rpID: "REPLACE_ME_HOSTNAME"            # e.g. k8scenter.home.example.com
   #   origins: []                            # empty → https://<rpID>
 
-# Homelab consciously accepts the plaintext-exposure risk: service.type
-# below is LoadBalancer (no upstream TLS termination), backend.config.dev
-# is true (relaxed rate limits + non-Secure cookies), and the LAN is
-# treated as a trust boundary. Set to false and add an HTTPS ingress for
-# anything that leaves the homelab.
+# The only way in is HTTPS through the gateway below: the Services stay
+# ClusterIP and nothing is exposed in plaintext, so no acknowledgement is
+# needed.
 security:
-  insecureExposureAcknowledged: true
+  insecureExposureAcknowledged: false
 
 service:
-  type: LoadBalancer
+  type: ClusterIP
   port: 8080
   frontendPort: 8000
 
 ingress:
   enabled: false
+
+# HTTPS through Gateway API, with Cilium as the GatewayClass and certificates
+# from cert-manager's gateway-shim: the annotations make cert-manager issue
+# the Gateway's certificate into <fullname>-tls. These name a step-ca
+# StepClusterIssuer; use your own issuer's name, kind and group (for a plain
+# ClusterIssuer, only cert-manager.io/cluster-issuer: <name>).
+gateway:
+  enabled: true
+  host: k8scenter.home.example.com   # your HTTPS hostname; point DNS at the Gateway's address
+  className: cilium
+  annotations:
+    cert-manager.io/issuer: step-ca
+    cert-manager.io/issuer-kind: StepClusterIssuer
+    cert-manager.io/issuer-group: certmanager.step.sm
+  # Optional: pin the Gateway's LoadBalancer address (Cilium LB-IPAM) so DNS
+  # never has to change.
+  # addresses:
+  #   - type: IPAddress
+  #     value: 10.0.0.10
 
 networkPolicy:
   enabled: false  # Disabled — Cilium NP port-filtering blocks cross-namespace gRPC (Hubble Relay)

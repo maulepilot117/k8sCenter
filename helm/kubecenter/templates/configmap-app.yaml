@@ -56,8 +56,25 @@ data:
   KUBECENTER_AUTH_PASSKEYS_PROVIDERMETADATAURL: {{ .providerMetadataURL | quote }}
   {{- end }}
   {{- end }}
-  {{- if .Values.cors.allowedOrigins }}
-  KUBECENTER_CORS_ALLOWEDORIGINS: {{ join "," .Values.cors.allowedOrigins | quote }}
+  {{- /* Outside dev mode the backend accepts a WebSocket only from an origin
+  in this list, so an HTTPS exposure the chart renders supplies its own
+  origin when the operator gives none. A plaintext ingress host is left out
+  on purpose: only TLS-covered hosts become origins. */}}
+  {{- $origins := .Values.cors.allowedOrigins | default list }}
+  {{- if not $origins }}
+  {{- if .Values.gateway.enabled }}
+  {{- $origins = append $origins (printf "https://%s" .Values.gateway.host) }}
+  {{- end }}
+  {{- if .Values.ingress.enabled }}
+  {{- range .Values.ingress.tls }}
+  {{- range .hosts }}
+  {{- $origins = append $origins (printf "https://%s" .) }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- if $origins }}
+  KUBECENTER_CORS_ALLOWEDORIGINS: {{ join "," (uniq $origins) | quote }}
   {{- end }}
   {{- if .Values.ciliumAgent.execEnabled }}
   KUBECENTER_CILIUMAGENT_EXECENABLED: "true"

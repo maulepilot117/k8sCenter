@@ -49,9 +49,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
-Service account name
-*/}}
-{{/*
 Frontend fullname
 */}}
 {{- define "kubecenter.frontendFullname" -}}
@@ -66,5 +63,34 @@ Service account name
 {{- default (include "kubecenter.fullname" .) .Values.serviceAccount.name }}
 {{- else }}
 {{- default "default" .Values.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
+{{/*
+Gateway API parentRefs for the chart's HTTPRoutes: the release's own Gateway
+(its HTTPS listener) when gateway.create, else gateway.parentRefs. Shared by
+gateway.yaml and well-known.yaml so both routes attach to the same listener.
+*/}}
+{{- define "kubecenter.gatewayParentRefs" -}}
+{{- if .Values.gateway.create }}
+- group: gateway.networking.k8s.io
+  kind: Gateway
+  name: {{ include "kubecenter.fullname" . }}
+  sectionName: https
+{{- else }}
+{{- range .Values.gateway.parentRefs }}
+- group: {{ .group | default "gateway.networking.k8s.io" }}
+  kind: {{ .kind | default "Gateway" }}
+  name: {{ .name }}
+  {{- with .namespace }}
+  namespace: {{ . }}
+  {{- end }}
+  {{- with .sectionName }}
+  sectionName: {{ . }}
+  {{- end }}
+  {{- with .port }}
+  port: {{ . }}
+  {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

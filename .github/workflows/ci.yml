@@ -343,6 +343,26 @@ jobs:
       - name: helm template — defaults
         run: helm template kubecenter helm/kubecenter > /dev/null
 
+      # Gateway API exposure with Universal Links, rendered as if the cluster
+      # serves Cilium's API so the CiliumNetworkPolicy branch renders too. A
+      # broken document separator silently drops a resource rather than
+      # failing the render, so the kinds are asserted, not just rendered.
+      - name: helm template — Gateway API
+        run: |
+          kinds=$(helm template kubecenter helm/kubecenter \
+            --api-versions cilium.io/v2/CiliumNetworkPolicy \
+            --set gateway.enabled=true \
+            --set gateway.host=test.example.com \
+            --set gateway.className=cilium \
+            --set mobile.universalLinkDomain=test.example.com \
+            --set mobile.iosTeamId=ABCDE12345 \
+            --set mobile.androidSha256CertFingerprint=AB:CD:EF \
+            | grep -E '^kind: (Gateway|HTTPRoute|CiliumNetworkPolicy)$' | sort | uniq -c)
+          echo "$kinds"
+          echo "$kinds" | grep -qE '^ *1 kind: Gateway$'
+          echo "$kinds" | grep -qE '^ *2 kind: HTTPRoute$'
+          echo "$kinds" | grep -qE '^ *1 kind: CiliumNetworkPolicy$'
+
   # Fills the cache the Backend job restores: the same -race -cover objects
   # its `go test` compiles, the plain objects `go vet` and `go build` need,
   # and the module cache. Runs on main only (push, schedule, dispatch), where

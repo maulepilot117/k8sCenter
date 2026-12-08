@@ -127,6 +127,33 @@ entry with a non-empty secretName. */}}
 {{- end -}}
 {{- end -}}
 
+{{- /* ── Gateway API exposure ───────────────────────────────────────
+gateway.yaml renders only an HTTPS listener, so a Gateway the chart owns
+is TLS by construction. What can go wrong is a half-filled block: no host
+renders a route that matches nothing useful and a CORS origin of
+"https://"; no className renders a Gateway the API server rejects; and
+create=false with no parentRefs renders a route attached to nothing. */}}
+{{- $gateway := .Values.gateway | default dict }}
+{{- if $gateway.enabled -}}
+{{- if not $gateway.host -}}
+{{- fail "gateway.enabled=true but gateway.host is empty — set it to the hostname k8sCenter is served on (e.g. k8scenter.example.com)." -}}
+{{- end -}}
+{{- if or (contains "/" $gateway.host) (contains ":" $gateway.host) (contains "*" $gateway.host) -}}
+{{- fail (printf "gateway.host must be one bare hostname, got %q — drop any scheme, port, path or wildcard (it also becomes the CORS origin https://<host>)." $gateway.host) -}}
+{{- end -}}
+{{- if and $gateway.create (not $gateway.className) -}}
+{{- fail "gateway.create=true but gateway.className is empty — name the GatewayClass that should run the Gateway (e.g. cilium), or set create=false and attach to an existing Gateway with gateway.parentRefs." -}}
+{{- end -}}
+{{- if and (not $gateway.create) (not $gateway.parentRefs) -}}
+{{- fail "gateway.create=false but gateway.parentRefs is empty — name the existing Gateway (and its HTTPS listener as sectionName) the route should attach to." -}}
+{{- end -}}
+{{- range $gateway.parentRefs }}
+{{- if not .name -}}
+{{- fail "every gateway.parentRefs entry needs a name." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* ── Passkey origins (passkey plan U7, KTD2) ──────────────────────
 Browsers refuse WebAuthn on a plain-HTTP origin other than localhost, so a
 non-HTTPS origin would render a chart whose passkey ceremonies all fail.
