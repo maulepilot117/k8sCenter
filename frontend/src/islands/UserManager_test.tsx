@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { setAccessToken } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
+import { setStepUpHandler } from "@/lib/step-up.ts";
 import { toasts } from "@/src/lib/toast-store.ts";
 import {
   act,
@@ -143,6 +144,41 @@ test("a failed delete puts the row back and reports the error", async () => {
   await settle();
   body().getByText("k-bob");
   expect(toasts.value.some((t) => t.type === "error")).toBe(true);
+});
+
+test("a cancelled identity confirmation puts the row back without an error", async () => {
+  const previous = setStepUpHandler(() => Promise.resolve("cancelled"));
+  const fetchWrites = globalThis.fetch;
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    if ((init?.method ?? "GET") === "GET") return fetchWrites(input, init);
+    calls.push({ method: init?.method ?? "", url: String(input), body: null });
+    return new Response(
+      JSON.stringify({
+        error: {
+          code: 428,
+          message: "confirm your identity to continue",
+          reason: "step_up_required",
+          extra: { methods: ["password"], windowSeconds: 600 },
+        },
+      }),
+      { status: 428, headers: { "Content-Type": "application/json" } },
+    );
+  }) as unknown as typeof globalThis.fetch;
+  try {
+    render(<UserManager />);
+    await settle();
+    await confirmDelete("bob");
+    await settle();
+    body().getByText("k-bob");
+    expect(toasts.value).toEqual([]);
+    // The confirm dialog stays open, ready for another try.
+    body().getByPlaceholderText("bob");
+  } finally {
+    setStepUpHandler(previous);
+  }
 });
 
 test("a second confirm while the delete is in flight sends nothing", async () => {
