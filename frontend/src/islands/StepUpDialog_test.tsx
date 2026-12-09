@@ -192,6 +192,27 @@ test("Cancel answers cancelled", async () => {
   expect(dialog()).toBeNull();
 });
 
+test("Enter in the password field confirms, never cancels", async () => {
+  // Pressing Enter in a field clicks the form's default button: its first
+  // submit button. An untyped Cancel ahead of Confirm used to be that button,
+  // so Enter cancelled the confirmation and sent nothing.
+  respond = () => status(true);
+  render(<StepUpDialog />);
+  const { outcome } = await ask(passwordChallenge);
+  typePassword("hunter22");
+
+  const form = body().getByLabelText("Password").closest("form");
+  const defaultButton = Array.from(form?.elements ?? []).find(
+    (el) => (el as HTMLButtonElement).type === "submit",
+  ) as HTMLButtonElement;
+  expect(defaultButton.textContent).toBe("Confirm");
+  fireEvent.click(defaultButton);
+  await settle();
+
+  expect(await outcome).toBe("granted");
+  expect(calls.map((c) => c.url)).toEqual(["/api/v1/auth/stepup/password"]);
+});
+
 test("Escape cancels this dialog without reaching the dialog underneath", async () => {
   let underneath = 0;
   const onUnderneath = (e: KeyboardEvent) => {

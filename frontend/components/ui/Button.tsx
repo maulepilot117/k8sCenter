@@ -39,7 +39,13 @@ const sizeClasses: Record<ButtonSize, string> = {
   lg: "px-6 py-3 text-base",
 };
 
+/**
+ * A Button is type="button" unless it says otherwise. HTML's default is
+ * "submit", so an untyped Cancel inside a form became the form's default
+ * button: pressing Enter in a field clicked Cancel instead of submitting.
+ */
 export function Button({
+  type = "button",
   variant = "primary",
   size = "md",
   loading = false,
@@ -58,6 +64,7 @@ export function Button({
   return (
     <button
       {...props}
+      type={type}
       disabled={disabled || loading}
       className={`inline-flex cursor-pointer items-center justify-center font-medium rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-brand/50 disabled:cursor-not-allowed disabled:opacity-50 ${
         sizeClasses[size]

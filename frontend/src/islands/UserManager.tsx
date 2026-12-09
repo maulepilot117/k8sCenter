@@ -132,6 +132,9 @@ export default function UserManager() {
     } catch (err) {
       // Restore on failure
       setUsers(prev);
+      // A cancelled identity confirmation is the user's choice, not a
+      // failure; the confirm dialog stays open to try again.
+      if (err instanceof ApiError && err.reason === STEP_UP_CANCELLED) return;
       const msg = err instanceof Error ? err.message : "Delete failed";
       showToast(msg, "error");
     } finally {
@@ -147,6 +150,7 @@ export default function UserManager() {
       showToast(`Password updated for "${user.username}"`, "success");
       setDialog({ kind: "idle" });
     } catch (err) {
+      if (err instanceof ApiError && err.reason === STEP_UP_CANCELLED) return;
       const msg = err instanceof Error ? err.message : "Update failed";
       showToast(msg, "error");
     } finally {
