@@ -299,6 +299,154 @@ test("credentials are sent in the toJSON form, built by hand when missing", () =
   });
 });
 
+test("a toJSON form that is already base64url text is sent unchanged", () => {
+  // Chrome's own passkeys: every binary field is text, so nothing moves.
+  const registration = {
+    id: "AQ",
+    rawId: "AQ",
+    type: "public-key",
+    authenticatorAttachment: "platform",
+    clientExtensionResults: { credProps: { rk: true } },
+    response: {
+      clientDataJSON: "Ag",
+      attestationObject: "Aw",
+      authenticatorData: "BA",
+      publicKey: "BQ",
+      publicKeyAlgorithm: -7,
+      transports: ["internal"],
+    },
+  };
+  const assertion = {
+    id: "AQ",
+    rawId: "AQ",
+    type: "public-key",
+    clientExtensionResults: {},
+    response: {
+      clientDataJSON: "Ag",
+      authenticatorData: "BA",
+      signature: "BQ",
+      userHandle: null,
+    },
+  };
+  for (const json of [registration, assertion]) {
+    const cred = {
+      ...credential("AQ"),
+      toJSON: () => structuredClone(json),
+    } as BrowserCredential;
+    expect(credentialJSON(cred)).toEqual(json);
+  }
+});
+
+test("a toJSON form with raw bytes is sent as base64url text", () => {
+  // A password manager that creates the passkey can hand back its own
+  // credential, whose toJSON() leaves binary fields as bytes.
+  const cred = {
+    id: "AQ",
+    rawId: new Uint8Array([1]).buffer,
+    type: "public-key",
+    response: { clientDataJSON: new Uint8Array([2]).buffer },
+    toJSON: () => ({
+      id: "AQ",
+      rawId: new Uint8Array([1]).buffer,
+      type: "public-key",
+      response: {
+        clientDataJSON: new Uint8Array([9, 2, 9]).subarray(1, 2),
+        attestationObject: [3],
+        authenticatorData: new DataView(new Uint8Array([4]).buffer),
+        publicKey: "+/8=",
+        transports: ["internal"],
+      },
+    }),
+  } as BrowserCredential;
+  expect(credentialJSON(cred)).toEqual({
+    id: "AQ",
+    rawId: "AQ",
+    type: "public-key",
+    response: {
+      clientDataJSON: "Ag",
+      attestationObject: "Aw",
+      authenticatorData: "BA",
+      publicKey: "-_8",
+      transports: ["internal"],
+    },
+  });
+});
+
+test("an unreadable toJSON field is read again from the credential", () => {
+  const unreadable = { length: 1 };
+  const json = () => ({
+    id: "AQ",
+    rawId: unreadable,
+    type: "public-key",
+    response: {
+      clientDataJSON: unreadable,
+      attestationObject: unreadable,
+      authenticatorData: unreadable,
+      publicKey: unreadable,
+    },
+  });
+  const bytes = (b: number) => new Uint8Array([b]).buffer;
+  const withGetters = {
+    id: "AQ",
+    rawId: bytes(1),
+    type: "public-key",
+    response: {
+      clientDataJSON: bytes(2),
+      attestationObject: bytes(3),
+      getAuthenticatorData: () => bytes(4),
+      getPublicKey: () => bytes(5),
+    },
+    toJSON: json,
+  } as BrowserCredential;
+  expect(credentialJSON(withGetters)).toEqual({
+    id: "AQ",
+    rawId: "AQ",
+    type: "public-key",
+    response: {
+      clientDataJSON: "Ag",
+      attestationObject: "Aw",
+      authenticatorData: "BA",
+      publicKey: "BQ",
+    },
+  });
+
+  // Without the getters, the two registration fields the server never
+  // checks are left out rather than sent unreadable.
+  const withoutGetters = {
+    ...withGetters,
+    response: { clientDataJSON: bytes(2), attestationObject: bytes(3) },
+  } as BrowserCredential;
+  expect(credentialJSON(withoutGetters)).toEqual({
+    id: "AQ",
+    rawId: "AQ",
+    type: "public-key",
+    response: { clientDataJSON: "Ag", attestationObject: "Aw" },
+  });
+
+  // A sign-in's signature is checked, so an unreadable one is sent as it
+  // came for the server to refuse, never dropped.
+  const signIn = {
+    id: "AQ",
+    rawId: bytes(1),
+    type: "public-key",
+    response: { clientDataJSON: bytes(2), authenticatorData: bytes(4) },
+    toJSON: () => ({
+      id: "AQ",
+      rawId: "AQ",
+      type: "public-key",
+      response: {
+        clientDataJSON: "Ag",
+        authenticatorData: "BA",
+        signature: unreadable,
+      },
+    }),
+  } as BrowserCredential;
+  expect(
+    (credentialJSON(signIn) as { response: Record<string, unknown> }).response
+      .signature,
+  ).toEqual(unreadable);
+});
+
 test("a dismissed or aborted ceremony is a cancellation", () => {
   expect(isPasskeyCancelled(new DOMException("x", "NotAllowedError"))).toBe(
     true,
