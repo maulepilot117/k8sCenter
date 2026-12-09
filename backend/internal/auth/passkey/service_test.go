@@ -610,3 +610,27 @@ func TestServiceFollowsTheSavedHostname(t *testing.T) {
 		t.Errorf("FinishLogin with a passkey for the old hostname = %v; want ErrVerification", err)
 	}
 }
+
+// A failed verification's reason carries go-webauthn's debug information,
+// which its Error method leaves out: here, the origin it expected and the
+// one the browser reported. An error without it is reported as it is.
+func TestVerificationReasonNamesTheFailedCheck(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	a := passkeytest.NewAuthenticator(t, testRPID, "https://elsewhere.example.com")
+	creation, ceremony, err := f.svc.BeginRegistration(ctx, f.userID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = f.svc.FinishRegistration(ctx, ceremony, a.Create(t, creation), "Laptop")
+	if !errors.Is(err, ErrVerification) {
+		t.Fatalf("FinishRegistration from another origin = %v; want ErrVerification", err)
+	}
+	reason := VerificationReason(err)
+	if !strings.HasPrefix(reason, err.Error()) || !strings.Contains(reason, testOrigin) || !strings.Contains(reason, "https://elsewhere.example.com") {
+		t.Errorf("reason = %q; want %q followed by both origins", reason, err.Error())
+	}
+	if got := VerificationReason(ErrVerification); got != ErrVerification.Error() {
+		t.Errorf("reason for a bare ErrVerification = %q; want %q", got, ErrVerification.Error())
+	}
+}

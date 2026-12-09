@@ -265,6 +265,7 @@ func (s *Server) refuseEnrollment(w http.ResponseWriter, r *http.Request, userna
 		status, message = http.StatusBadRequest, auth.ErrPasskeyNameInvalid.Error()
 	case errors.Is(err, passkey.ErrVerification):
 		status, message, detail = http.StatusBadRequest, "the passkey could not be verified", "passkey registration failed"
+		s.logPasskeyRefusal(r, "enrollment", username, err)
 	case errors.Is(err, auth.ErrDuplicatePasskey):
 		status, message, detail = http.StatusConflict, "this passkey is already registered", "passkey already registered"
 	default:

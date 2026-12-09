@@ -136,7 +136,9 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		if errors.Is(err, passkey.ErrCloneDetected) {
 			detail = "passkey: signature counter went backwards on a device-bound passkey; the key may have been copied"
 		}
-		s.auditPasskeyLoginFailure(r, res.UserID, detail)
+		username := s.localUsername(res.UserID)
+		s.logPasskeyRefusal(r, "sign-in", username, err)
+		s.auditPasskeyLoginFailure(r, username, detail)
 		writeJSON(w, http.StatusUnauthorized, passkeySignInFailed)
 		return
 	}
@@ -144,7 +146,7 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 	user, err := s.AuthRegistry.GetUserByID("local", res.UserID)
 	if err != nil {
 		// The account was deleted after the ceremony verified.
-		s.auditPasskeyLoginFailure(r, res.UserID, "passkey: account no longer exists")
+		s.auditPasskeyLoginFailure(r, "", "passkey: account no longer exists")
 		writeJSON(w, http.StatusUnauthorized, passkeySignInFailed)
 		return
 	}
@@ -175,14 +177,21 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 
 // auditPasskeyLoginFailure records a failed passkey sign-in. The account is
 // named when verification got far enough to know it, and is blank otherwise.
-func (s *Server) auditPasskeyLoginFailure(r *http.Request, userID, detail string) {
-	username := ""
-	if userID != "" {
-		if u, err := s.AuthRegistry.GetUserByID("local", userID); err == nil {
-			username = u.Username
-		}
-	}
+func (s *Server) auditPasskeyLoginFailure(r *http.Request, username, detail string) {
 	entry := s.newAuditEntry(r, username, audit.ActionLogin, audit.ResultFailure)
 	entry.Detail = detail
 	s.AuditLogger.Log(r.Context(), entry)
+}
+
+// localUsername names the local account userID, or is empty when there is
+// none: a passkey the server does not know names no account.
+func (s *Server) localUsername(userID string) string {
+	if userID == "" {
+		return ""
+	}
+	u, err := s.AuthRegistry.GetUserByID("local", userID)
+	if err != nil {
+		return ""
+	}
+	return u.Username
 }

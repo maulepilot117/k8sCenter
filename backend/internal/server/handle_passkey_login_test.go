@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -367,5 +368,50 @@ func TestPasskeyLogin_AbsentWithoutPasskeys(t *testing.T) {
 		if w.Code != http.StatusNotFound {
 			t.Errorf("%s: status = %d; want 404", path, w.Code)
 		}
+	}
+}
+
+// passkeyRefusal is the warning logPasskeyRefusal writes.
+type passkeyRefusal struct {
+	Level, Ceremony, User, Reason string
+}
+
+// logRefusals sends srv's log to a buffer and returns a reader for the last
+// "passkey verification failed" line written to it.
+func logRefusals(srv *Server) func() passkeyRefusal {
+	var logs bytes.Buffer
+	srv.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	return func() passkeyRefusal {
+		var line passkeyRefusal
+		for l := range strings.Lines(logs.String()) {
+			if strings.Contains(l, "passkey verification failed") {
+				_ = json.Unmarshal([]byte(l), &line)
+			}
+		}
+		return line
+	}
+}
+
+// wrongOrigin is p's authenticator answering from a page the hostname does
+// not list.
+func (p *passkeyLogin) wrongOrigin() *passkeytest.Authenticator {
+	other := *p.signer
+	other.Origin = "https://elsewhere.example.com"
+	return &other
+}
+
+// A failed passkey sign-in answers with the one body and logs which check
+// failed. The origin is checked before the passkey is matched to an
+// account, so this one names none, as its audit row does not.
+func TestPasskeyLogin_VerificationFailureLogsTheReason(t *testing.T) {
+	p := newPasskeyLogin(t, false)
+	last := logRefusals(p.srv)
+
+	if w := p.signIn(t, p.wrongOrigin()); w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "elsewhere") {
+		t.Errorf("sign-in from another origin = %d %s; want 401 naming no reason", w.Code, w.Body.String())
+	}
+	if line := last(); line.Level != "WARN" || line.Ceremony != "sign-in" || line.User != "" ||
+		!strings.Contains(line.Reason, loginOrigin) || !strings.Contains(line.Reason, "https://elsewhere.example.com") {
+		t.Errorf("log line = %+v; want a warning for a sign-in naming both origins and no account", line)
 	}
 }

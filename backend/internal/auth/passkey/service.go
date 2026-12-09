@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -47,6 +48,21 @@ var (
 	// (KTD16). It wraps ErrVerification; the caller audits it.
 	ErrCloneDetected = fmt.Errorf("%w: signature counter went backwards on a device-bound passkey", ErrVerification)
 )
+
+// VerificationReason says why err, an ErrVerification, failed, for the
+// operator's log and never a response: callers still answer every reason
+// with one body. go-webauthn keeps the useful part, such as "User
+// verification required but flag not set by authenticator" or the origin it
+// expected and the one it received, in the error's debug information, which
+// its Error method leaves out.
+func VerificationReason(err error) string {
+	reason := err.Error()
+	var pe *protocol.Error
+	if errors.As(err, &pe) && pe.DevInfo != "" {
+		reason += " (" + strings.TrimSpace(pe.DevInfo) + ")"
+	}
+	return reason
+}
 
 // Config is the relying party the service verifies against (KTD2).
 type Config struct {

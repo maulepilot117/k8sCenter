@@ -99,6 +99,7 @@ func (s *Server) handleStepUpPasskeyFinish(w http.ResponseWriter, r *http.Reques
 		if errors.Is(err, passkey.ErrCloneDetected) {
 			detail = "passkey re-verification failed: signature counter went backwards on a device-bound passkey; the key may have been copied"
 		}
+		s.logPasskeyRefusal(r, "step-up", user.Username, err)
 		s.auditStepUpFailure(r, user.Username, detail)
 		// 403, not 401, as for a wrong password: the caller is signed in.
 		writeJSON(w, http.StatusForbidden, api.Response{

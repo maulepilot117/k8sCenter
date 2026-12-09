@@ -282,3 +282,20 @@ func TestWSExec_StepUpMethodsFromStore(t *testing.T) {
 		t.Errorf("built %d executors; want 0", n)
 	}
 }
+
+// A failed passkey step-up answers with the one body and logs which check
+// failed for the signed-in account.
+func TestStepUpPasskey_VerificationFailureLogsTheReason(t *testing.T) {
+	p := newPasskeyLogin(t, false)
+	token := passkeyAccessToken(t, p)
+	last := logRefusals(p.srv)
+
+	id, assertion := stepUpBegin(t, p, token)
+	if w := stepUpFinish(t, p, token, id, p.wrongOrigin().Get(t, assertion)); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "elsewhere") {
+		t.Errorf("step-up from another origin = %d %s; want 403 naming no reason", w.Code, w.Body.String())
+	}
+	if line := last(); line.Level != "WARN" || line.Ceremony != "step-up" || line.User != "alice" ||
+		!strings.Contains(line.Reason, loginOrigin) || !strings.Contains(line.Reason, "https://elsewhere.example.com") {
+		t.Errorf("log line = %+v; want a warning for alice's step-up naming both origins", line)
+	}
+}
