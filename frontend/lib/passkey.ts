@@ -29,6 +29,8 @@ export interface BrowserCredential {
     attestationObject?: ArrayBuffer;
     getTransports?: () => string[];
     authenticatorData?: ArrayBuffer;
+    getAuthenticatorData?: () => ArrayBuffer;
+    getPublicKey?: () => ArrayBuffer | null;
     signature?: ArrayBuffer;
     userHandle?: ArrayBuffer | null;
   };
@@ -144,9 +146,117 @@ export function requestOptions(
   };
 }
 
+/**
+ * The response fields go-webauthn decodes as base64url text. One that holds
+ * anything else fails the whole ceremony with "expected a JSON string".
+ */
+const RESPONSE_BYTES = [
+  "clientDataJSON",
+  "attestationObject",
+  "authenticatorData",
+  "publicKey",
+  "signature",
+  "userHandle",
+] as const;
+type ResponseBytes = (typeof RESPONSE_BYTES)[number];
+
+/**
+ * Registration fields go-webauthn decodes but never checks (it reads the
+ * attestation object instead), so one that cannot be read is left out
+ * rather than sent unreadable.
+ */
+const UNCHECKED_REGISTRATION_BYTES = new Set<ResponseBytes>([
+  "authenticatorData",
+  "publicKey",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isByte(value: unknown): boolean {
+  return (
+    Number.isInteger(value) &&
+    (value as number) >= 0 &&
+    (value as number) <= 255
+  );
+}
+
+/**
+ * value as base64url text: a string as given (standard base64 rewritten to
+ * the URL alphabet), bytes encoded, or undefined when it holds neither.
+ */
+function asBase64url(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  }
+  if (ArrayBuffer.isView(value)) {
+    return bytesToBase64url(
+      new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+    );
+  }
+  // Checked by tag, not instanceof: an extension's buffer may come from
+  // another realm.
+  if (Object.prototype.toString.call(value) === "[object ArrayBuffer]") {
+    return bytesToBase64url(new Uint8Array(value as ArrayBuffer));
+  }
+  if (Array.isArray(value) && value.every(isByte)) {
+    return bytesToBase64url(new Uint8Array(value));
+  }
+  return undefined;
+}
+
+/** The bytes behind a response field, read from the credential itself. */
+function rawResponseBytes(cred: BrowserCredential, field: ResponseBytes) {
+  const r = cred.response;
+  try {
+    if (field === "publicKey") return r.getPublicKey?.();
+    if (field === "authenticatorData") {
+      return r.authenticatorData ?? r.getAuthenticatorData?.();
+    }
+    return r[field];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The browser's toJSON() form with every binary field as base64url text.
+ * Chrome's own passkeys already send that; a password manager that creates
+ * the passkey can hand back raw bytes instead. A field that is not text is
+ * encoded, or read again from the credential when it holds no bytes either.
+ */
+function normalizeCredentialJSON(
+  json: unknown,
+  cred: BrowserCredential,
+): unknown {
+  if (!isRecord(json)) return json;
+  const out: Record<string, unknown> = { ...json };
+  if (out.rawId != null) {
+    out.rawId = asBase64url(out.rawId) ?? asBase64url(cred.rawId) ?? out.rawId;
+  }
+  if (!isRecord(out.response)) return out;
+  const response: Record<string, unknown> = { ...out.response };
+  const registration = response.attestationObject != null;
+  for (const field of RESPONSE_BYTES) {
+    if (response[field] == null) continue;
+    const text =
+      asBase64url(response[field]) ??
+      asBase64url(rawResponseBytes(cred, field));
+    if (text !== undefined) response[field] = text;
+    else if (registration && UNCHECKED_REGISTRATION_BYTES.has(field)) {
+      delete response[field];
+    }
+  }
+  out.response = response;
+  return out;
+}
+
 /** The credential in the JSON form the server reads. */
 export function credentialJSON(cred: BrowserCredential): unknown {
-  if (typeof cred.toJSON === "function") return cred.toJSON();
+  if (typeof cred.toJSON === "function") {
+    return normalizeCredentialJSON(cred.toJSON(), cred);
+  }
   const r = cred.response;
   const response = r.attestationObject
     ? {
