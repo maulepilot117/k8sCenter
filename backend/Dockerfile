@@ -1,8 +1,9 @@
 # P2-11 (2026-05-22 audit): pin an exact patch release so stdlib fixes land
 # deterministically; a floating minor tag would lag the patch on hosts with
-# cached layers. 1.27.3 and later clear the release Trivy gate's stdlib HIGHs
-# (CVE-2026-97031, CVE-2026-78667, CVE-2026-78669, CVE-2026-111943).
-FROM golang:1.27.4-alpine AS builder
+# cached layers. 1.27.5 and later clear the release Trivy gate's stdlib HIGHs
+# (1.27.5: CVE-2026-97044, -97047, -97048, -97049, -97053; earlier
+# patches: CVE-2026-97031, CVE-2026-78667, CVE-2026-78669, CVE-2026-111943).
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /build
 

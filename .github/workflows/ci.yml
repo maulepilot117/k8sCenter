@@ -113,7 +113,7 @@ jobs:
           # security fixes land deterministically — a floating prefix
           # would lag the patch on CI runners cached from an earlier
           # release. Keep in step with go.mod and backend/Dockerfile.
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           # Off: setup-go keys its cache on go.sum alone and never replaces
           # it, and the copy on `main` was saved by CodeQL's or the fuzz
           # job's build, which has no -race objects in it. Every PR
@@ -425,7 +425,7 @@ jobs:
         id: setup-go
         with:
           # Keep in step with the Backend job.
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
 
       # Keep this step identical to the one in the Backend job.
