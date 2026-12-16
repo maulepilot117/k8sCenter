@@ -31,6 +31,8 @@ interface Call {
 }
 
 let calls: Call[] = [];
+/** What /v1/velero/status answers; a test may replace it before render. */
+let veleroStatus: Record<string, unknown> = {};
 let logged: string[] = [];
 const realConsole = { ...console };
 
@@ -44,6 +46,13 @@ function json(data: unknown, status = 200): Response {
 beforeEach(() => {
   calls = [];
   logged = [];
+  veleroStatus = {
+    detected: true,
+    bslCount: 1,
+    vslCount: 0,
+    nodeAgent: true,
+    lastChecked: "",
+  };
   for (const level of ["log", "info", "warn", "error", "debug"] as const) {
     console[level] = (...args: unknown[]) => {
       logged.push(args.map(String).join(" "));
@@ -63,6 +72,7 @@ beforeEach(() => {
         })),
       );
     }
+    if (url.endsWith("/v1/velero/status")) return json(veleroStatus);
     if (url.endsWith("/v1/velero/locations")) {
       return json({
         backupStorageLocations: [
@@ -268,7 +278,9 @@ test("VeleroBackup: the preview carries the typed name, selected namespaces, sto
   fireEvent.change(body().getByLabelText("Retention (TTL)"), {
     target: { value: "168h" },
   });
-  click(body().getByLabelText("Snapshot persistent volumes"));
+  fireEvent.change(body().getByLabelText("Volume data"), {
+    target: { value: "none" },
+  });
   await next();
   const sent = await sentTo("/v1/wizards/velero-backup/preview");
   expect(sent.name).toBe("typed-backup");
@@ -276,6 +288,65 @@ test("VeleroBackup: the preview carries the typed name, selected namespaces, sto
   expect(sent.excludedNamespaces).toBeUndefined();
   expect(sent.storageLocation).toBe("gcs-alt");
   expect(sent.ttl).toBe("168h");
+  expect(sent.snapshotVolumes).toBe(false);
+  expect(sent.defaultVolumesToFsBackup).toBe(false);
+});
+
+// ------------------------------------------------- Velero volume data method
+
+// A cluster with node-agent and no snapshot location can only save volume
+// data by file-system backup. Snapshots alone saved nothing there, silently.
+test("VeleroBackup: with node-agent running, volume data defaults to file-system backup", async () => {
+  render(<VeleroBackupWizard onClose={() => {}} />);
+  await waitFor(() => expect(callTo("/v1/velero/status")).toBeDefined());
+  type(body().getByPlaceholderText("my-backup"), "fs-default");
+  await next();
+  const sent = await sentTo("/v1/wizards/velero-backup/preview");
+  expect(sent.defaultVolumesToFsBackup).toBe(true);
+  expect(sent.snapshotVolumes).toBe(false);
+});
+
+test("VeleroBackup: with a snapshot location and no node-agent, volume data defaults to snapshots", async () => {
+  veleroStatus = { ...veleroStatus, nodeAgent: false, vslCount: 1 };
+  render(<VeleroBackupWizard onClose={() => {}} />);
+  await waitFor(() =>
+    expect(
+      (body().getByLabelText("Volume data") as HTMLSelectElement).value,
+    ).toBe("snapshot"),
+  );
+  type(body().getByPlaceholderText("my-backup"), "snap-default");
+  await next();
+  const sent = await sentTo("/v1/wizards/velero-backup/preview");
+  expect(sent.snapshotVolumes).toBe(true);
+  expect(sent.defaultVolumesToFsBackup).toBe(false);
+});
+
+test("VeleroBackup: choosing snapshots with no snapshot location warns that no volume data is saved", async () => {
+  render(<VeleroBackupWizard onClose={() => {}} />);
+  await waitFor(() => expect(callTo("/v1/velero/status")).toBeDefined());
+  fireEvent.change(body().getByLabelText("Volume data"), {
+    target: { value: "snapshot" },
+  });
+  await waitFor(() =>
+    body().getByText(/no volume snapshot location/i, { exact: false }),
+  );
+});
+
+test("VeleroBackup: file-system backup without a ready node-agent warns", async () => {
+  veleroStatus = { ...veleroStatus, nodeAgent: false };
+  render(<VeleroBackupWizard onClose={() => {}} />);
+  await waitFor(() =>
+    body().getByText(/node-agent is not running/i, { exact: false }),
+  );
+});
+
+test("VeleroSchedule: with node-agent running, the schedule's backups use file-system backup", async () => {
+  render(<VeleroScheduleWizard onClose={() => {}} />);
+  await waitFor(() => expect(callTo("/v1/velero/status")).toBeDefined());
+  type(body().getByLabelText(/Schedule Name/), "nightly");
+  await next();
+  const sent = await sentTo("/v1/wizards/velero-schedule/preview");
+  expect(sent.defaultVolumesToFsBackup).toBe(true);
   expect(sent.snapshotVolumes).toBe(false);
 });
 

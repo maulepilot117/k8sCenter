@@ -8,6 +8,7 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 const (
@@ -130,6 +131,9 @@ func (d *Discoverer) Probe(ctx context.Context) VeleroStatus {
 		status.VSLCount = len(vslList.Items)
 	}
 
+	nodeAgent := nodeAgentPresent(ctx, cs, veleroNamespace)
+	status.NodeAgent = &nodeAgent
+
 	d.status = status
 	d.logger.Info("Velero discovery completed",
 		"detected", status.Detected,
@@ -137,7 +141,25 @@ func (d *Discoverer) Probe(ctx context.Context) VeleroStatus {
 		"version", status.Version,
 		"bslCount", status.BSLCount,
 		"vslCount", status.VSLCount,
+		"nodeAgent", nodeAgent,
 	)
 
 	return status
+}
+
+// nodeAgentDaemonSets are the names Velero's file-system backup agent runs
+// under: node-agent since Velero 1.10, restic before it.
+var nodeAgentDaemonSets = []string{"node-agent", "restic"}
+
+// nodeAgentPresent reports whether a node-agent DaemonSet in namespace has at
+// least one ready pod. Without one, defaultVolumesToFsBackup has nothing to
+// copy volume data with.
+func nodeAgentPresent(ctx context.Context, cs kubernetes.Interface, namespace string) bool {
+	for _, name := range nodeAgentDaemonSets {
+		ds, err := cs.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err == nil && ds.Status.NumberReady > 0 {
+			return true
+		}
+	}
+	return false
 }

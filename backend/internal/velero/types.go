@@ -36,11 +36,16 @@ var (
 
 // VeleroStatus is returned by GET /velero/status
 type VeleroStatus struct {
-	Detected    bool      `json:"detected"`
-	Namespace   string    `json:"namespace,omitempty"`
-	Version     string    `json:"version,omitempty"`
-	BSLCount    int       `json:"bslCount"`
-	VSLCount    int       `json:"vslCount"`
+	Detected  bool   `json:"detected"`
+	Namespace string `json:"namespace,omitempty"`
+	Version   string `json:"version,omitempty"`
+	BSLCount  int    `json:"bslCount"`
+	VSLCount  int    `json:"vslCount"`
+	// NodeAgent reports whether Velero's node-agent DaemonSet runs with at
+	// least one ready pod, which file-system volume backup needs. Nil when
+	// it could not be told (a remote cluster), so a client never reads an
+	// unknown as "absent".
+	NodeAgent   *bool     `json:"nodeAgent,omitempty"`
 	LastChecked time.Time `json:"lastChecked"`
 	// Reason explains a remote cluster's Detected false: discovery_missing
 	// when Velero is not installed there, or why it could not be told
@@ -55,22 +60,25 @@ type Backup struct {
 	Namespace string `json:"namespace"`
 	// UID is metadata.uid. It binds assurance evidence to this object, so a
 	// deleted-and-recreated backup of the same name is a different backup.
-	UID                string            `json:"uid"`
-	Phase              string            `json:"phase"`
-	IncludedNamespaces []string          `json:"includedNamespaces"`
-	ExcludedNamespaces []string          `json:"excludedNamespaces"`
-	StorageLocation    string            `json:"storageLocation"`
-	TTL                string            `json:"ttl"`
-	StartTime          *time.Time        `json:"startTime,omitempty"`
-	CompletionTime     *time.Time        `json:"completionTime,omitempty"`
-	Expiration         *time.Time        `json:"expiration,omitempty"`
-	ItemsBackedUp      int               `json:"itemsBackedUp"`
-	TotalItems         int               `json:"totalItems"`
-	Warnings           int               `json:"warnings"`
-	Errors             int               `json:"errors"`
-	ScheduleName       string            `json:"scheduleName,omitempty"`
-	SnapshotVolumes    bool              `json:"snapshotVolumes"`
-	Labels             map[string]string `json:"labels,omitempty"`
+	UID                string     `json:"uid"`
+	Phase              string     `json:"phase"`
+	IncludedNamespaces []string   `json:"includedNamespaces"`
+	ExcludedNamespaces []string   `json:"excludedNamespaces"`
+	StorageLocation    string     `json:"storageLocation"`
+	TTL                string     `json:"ttl"`
+	StartTime          *time.Time `json:"startTime,omitempty"`
+	CompletionTime     *time.Time `json:"completionTime,omitempty"`
+	Expiration         *time.Time `json:"expiration,omitempty"`
+	ItemsBackedUp      int        `json:"itemsBackedUp"`
+	TotalItems         int        `json:"totalItems"`
+	Warnings           int        `json:"warnings"`
+	Errors             int        `json:"errors"`
+	ScheduleName       string     `json:"scheduleName,omitempty"`
+	SnapshotVolumes    bool       `json:"snapshotVolumes"`
+	// DefaultVolumesToFsBackup is spec.defaultVolumesToFsBackup: volume data
+	// is copied by node-agent rather than snapshotted.
+	DefaultVolumesToFsBackup bool              `json:"defaultVolumesToFsBackup"`
+	Labels                   map[string]string `json:"labels,omitempty"`
 
 	// created is the object's creationTimestamp, which orders a schedule's
 	// runs. Not serialized.
@@ -111,6 +119,10 @@ type Schedule struct {
 	IncludedNamespaces []string   `json:"includedNamespaces"`
 	TTL                string     `json:"ttl"`
 	StorageLocation    string     `json:"storageLocation"`
+	// SnapshotVolumes and DefaultVolumesToFsBackup are the template's volume
+	// data settings, so a schedule that saves no volume data can be seen.
+	SnapshotVolumes          *bool `json:"snapshotVolumes,omitempty"`
+	DefaultVolumesToFsBackup bool  `json:"defaultVolumesToFsBackup"`
 	// LastBackupPhase is the phase of the schedule's newest Backup and
 	// LastBackupOutcome what that phase means. Both are empty when the
 	// schedule has no backup or the user cannot list backups. LastBackup

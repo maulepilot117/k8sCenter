@@ -153,10 +153,10 @@ test.describe("Velero backup wizard", () => {
     );
   });
 
-  test("shows the snapshot volumes checkbox, checked by default", async ({
-    page,
-  }) => {
-    await expect(page.getByLabel("Snapshot persistent volumes")).toBeChecked();
+  test("offers the three volume data methods", async ({ page }) => {
+    const select = page.getByLabel("Volume data");
+    await expect(select).toBeVisible();
+    await expect(select.locator("option")).toHaveCount(3);
   });
 
   test("Cancel returns to the page the wizard was opened from", async ({

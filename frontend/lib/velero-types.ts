@@ -5,6 +5,11 @@ export interface VeleroStatus {
   version?: string;
   bslCount: number;
   vslCount: number;
+  /**
+   * Whether Velero's node-agent DaemonSet has a ready pod, which file-system
+   * volume backup needs. Absent when it could not be told (remote clusters).
+   */
+  nodeAgent?: boolean;
   lastChecked: string;
 }
 
@@ -20,6 +25,8 @@ export interface Backup {
   storageLocation?: string;
   ttl?: string;
   snapshotVolumes: boolean;
+  /** spec.defaultVolumesToFsBackup: node-agent copies the volume data. */
+  defaultVolumesToFsBackup?: boolean;
   startTime?: string;
   completionTime?: string;
   expiration?: string;
@@ -67,6 +74,9 @@ export interface Schedule {
   includedNamespaces?: string[];
   storageLocation?: string;
   ttl?: string;
+  /** The template's volume data settings; absent snapshotVolumes = unset. */
+  snapshotVolumes?: boolean;
+  defaultVolumesToFsBackup?: boolean;
   lastBackup?: string;
   /** Phase of the schedule's newest Backup; absent when it has none. */
   lastBackupPhase?: string;
@@ -152,6 +162,7 @@ export interface BackupInput {
   storageLocation?: string;
   ttl?: string;
   snapshotVolumes?: boolean;
+  defaultVolumesToFsBackup?: boolean;
   labels?: Record<string, string>;
 }
 
@@ -176,4 +187,5 @@ export interface ScheduleInput {
   storageLocation?: string;
   ttl?: string;
   snapshotVolumes?: boolean;
+  defaultVolumesToFsBackup?: boolean;
 }

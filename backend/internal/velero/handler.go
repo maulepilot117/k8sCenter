@@ -420,14 +420,18 @@ func (h *Handler) HandleCreateBackup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var input struct {
-		Name               string            `json:"name"`
-		Namespace          string            `json:"namespace"`
-		IncludedNamespaces []string          `json:"includedNamespaces"`
-		ExcludedNamespaces []string          `json:"excludedNamespaces"`
-		StorageLocation    string            `json:"storageLocation"`
-		TTL                string            `json:"ttl"`
-		SnapshotVolumes    *bool             `json:"snapshotVolumes"`
-		Labels             map[string]string `json:"labels"`
+		Name               string   `json:"name"`
+		Namespace          string   `json:"namespace"`
+		IncludedNamespaces []string `json:"includedNamespaces"`
+		ExcludedNamespaces []string `json:"excludedNamespaces"`
+		StorageLocation    string   `json:"storageLocation"`
+		TTL                string   `json:"ttl"`
+		SnapshotVolumes    *bool    `json:"snapshotVolumes"`
+		// DefaultVolumesToFsBackup copies volume data with node-agent. On a
+		// cluster with no snapshot provider it is the only way volume data
+		// is saved: snapshotVolumes alone is skipped without a warning.
+		DefaultVolumesToFsBackup *bool             `json:"defaultVolumesToFsBackup"`
+		Labels                   map[string]string `json:"labels"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid request body", err.Error())
@@ -472,6 +476,9 @@ func (h *Handler) HandleCreateBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	if input.SnapshotVolumes != nil {
 		spec["snapshotVolumes"] = *input.SnapshotVolumes
+	}
+	if input.DefaultVolumesToFsBackup != nil {
+		spec["defaultVolumesToFsBackup"] = *input.DefaultVolumesToFsBackup
 	}
 
 	obj := &unstructured.Unstructured{
@@ -882,15 +889,16 @@ func (h *Handler) HandleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var input struct {
-		Name               string   `json:"name"`
-		Namespace          string   `json:"namespace"`
-		Schedule           string   `json:"schedule"`
-		IncludedNamespaces []string `json:"includedNamespaces"`
-		ExcludedNamespaces []string `json:"excludedNamespaces"`
-		StorageLocation    string   `json:"storageLocation"`
-		TTL                string   `json:"ttl"`
-		SnapshotVolumes    *bool    `json:"snapshotVolumes"`
-		Paused             bool     `json:"paused"`
+		Name                     string   `json:"name"`
+		Namespace                string   `json:"namespace"`
+		Schedule                 string   `json:"schedule"`
+		IncludedNamespaces       []string `json:"includedNamespaces"`
+		ExcludedNamespaces       []string `json:"excludedNamespaces"`
+		StorageLocation          string   `json:"storageLocation"`
+		TTL                      string   `json:"ttl"`
+		SnapshotVolumes          *bool    `json:"snapshotVolumes"`
+		DefaultVolumesToFsBackup *bool    `json:"defaultVolumesToFsBackup"`
+		Paused                   bool     `json:"paused"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid request body", err.Error())
@@ -946,6 +954,9 @@ func (h *Handler) HandleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if input.SnapshotVolumes != nil {
 		template["snapshotVolumes"] = *input.SnapshotVolumes
 	}
+	if input.DefaultVolumesToFsBackup != nil {
+		template["defaultVolumesToFsBackup"] = *input.DefaultVolumesToFsBackup
+	}
 
 	obj := &unstructured.Unstructured{
 		Object: map[string]any{
@@ -990,6 +1001,10 @@ func (h *Handler) HandleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		Paused   *bool  `json:"paused"`
 		Schedule string `json:"schedule"`
 		TTL      string `json:"ttl"`
+		// The volume data settings, so a schedule that saves no volume data
+		// can be fixed in place rather than deleted and re-created.
+		SnapshotVolumes          *bool `json:"snapshotVolumes"`
+		DefaultVolumesToFsBackup *bool `json:"defaultVolumesToFsBackup"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid request body", err.Error())
@@ -1024,12 +1039,20 @@ func (h *Handler) HandleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		spec["schedule"] = input.Schedule
 	}
-	if input.TTL != "" {
+	if input.TTL != "" || input.SnapshotVolumes != nil || input.DefaultVolumesToFsBackup != nil {
 		template, _, _ := unstructured.NestedMap(spec, "template")
 		if template == nil {
 			template = map[string]any{}
 		}
-		template["ttl"] = input.TTL
+		if input.TTL != "" {
+			template["ttl"] = input.TTL
+		}
+		if input.SnapshotVolumes != nil {
+			template["snapshotVolumes"] = *input.SnapshotVolumes
+		}
+		if input.DefaultVolumesToFsBackup != nil {
+			template["defaultVolumesToFsBackup"] = *input.DefaultVolumesToFsBackup
+		}
 		spec["template"] = template
 	}
 
@@ -1400,6 +1423,7 @@ func parseBackup(obj *unstructured.Unstructured) Backup {
 		backup.StorageLocation, _, _ = unstructured.NestedString(spec, "storageLocation")
 		backup.TTL, _, _ = unstructured.NestedString(spec, "ttl")
 		backup.SnapshotVolumes, _, _ = unstructured.NestedBool(spec, "snapshotVolumes")
+		backup.DefaultVolumesToFsBackup, _, _ = unstructured.NestedBool(spec, "defaultVolumesToFsBackup")
 	}
 
 	// Status fields
@@ -1478,6 +1502,10 @@ func parseSchedule(obj *unstructured.Unstructured) Schedule {
 			schedule.IncludedNamespaces = getStringSlice(template, "includedNamespaces")
 			schedule.TTL, _, _ = unstructured.NestedString(template, "ttl")
 			schedule.StorageLocation, _, _ = unstructured.NestedString(template, "storageLocation")
+			if sv, found, _ := unstructured.NestedBool(template, "snapshotVolumes"); found {
+				schedule.SnapshotVolumes = &sv
+			}
+			schedule.DefaultVolumesToFsBackup, _, _ = unstructured.NestedBool(template, "defaultVolumesToFsBackup")
 		}
 	}
 

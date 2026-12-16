@@ -4,6 +4,12 @@ import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import type { BackupStorageLocation } from "@/lib/velero-types.ts";
 import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import {
+  useVolumeDataDefault,
+  VolumeDataField,
+  type VolumeDataMethod,
+  volumeDataFields,
+} from "@/src/components/velero/VolumeDataField.tsx";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
@@ -16,7 +22,7 @@ interface BackupFormState {
   excludedNamespaces: string[];
   storageLocation: string;
   ttl: string;
-  snapshotVolumes: boolean;
+  volumeData: VolumeDataMethod;
 }
 
 const STEPS: WizardStep[] = [
@@ -54,7 +60,7 @@ function initialState(): BackupFormState {
     excludedNamespaces: [],
     storageLocation: "",
     ttl: "",
-    snapshotVolumes: true,
+    volumeData: "fs-backup",
   };
 }
 
@@ -72,6 +78,9 @@ export default function VeleroBackupWizard({ onClose }: Props) {
 
   const [namespaceList] = useNamespaces();
   const [bsls, setBsls] = useState<BackupStorageLocation[]>([]);
+  const volume = useVolumeDataDefault((m) =>
+    setForm((prev) => ({ ...prev, volumeData: m })),
+  );
 
   const [previewYaml, setPreviewYaml] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -133,7 +142,7 @@ export default function VeleroBackupWizard({ onClose }: Props) {
           f.excludedNamespaces.length > 0 ? f.excludedNamespaces : undefined,
         storageLocation: f.storageLocation || undefined,
         ttl: f.ttl || undefined,
-        snapshotVolumes: f.snapshotVolumes,
+        ...volumeDataFields(f.volumeData),
       };
       const resp = await apiPost<{ yaml: string }>(
         "/v1/wizards/velero-backup/preview",
@@ -301,24 +310,15 @@ export default function VeleroBackupWizard({ onClose }: Props) {
             </select>
           </div>
 
-          {/* Snapshot Volumes */}
-          <div className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              id="snapshotVolumes"
-              checked={form.snapshotVolumes}
-              onChange={(e) =>
-                updateField("snapshotVolumes", e.currentTarget.checked)
-              }
-              className="rounded border-border-primary"
-            />
-            <label
-              htmlFor="snapshotVolumes"
-              className="text-sm font-medium text-text-primary"
-            >
-              Snapshot persistent volumes
-            </label>
-          </div>
+          <VolumeDataField
+            id="velero-backup-volume-data"
+            value={form.volumeData}
+            status={volume.status}
+            onChange={(m) => {
+              volume.touch();
+              updateField("volumeData", m);
+            }}
+          />
         </div>
       )}
 

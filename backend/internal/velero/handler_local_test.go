@@ -401,3 +401,73 @@ func TestLocal_ErroredNamespaceCheckKeepsAllowedItems(t *testing.T) {
 		t.Errorf("backups = %v denied=%v, want [in-team] and no denial", names, got.denied())
 	}
 }
+
+// File-system backup is the only way volume data leaves a cluster that has no
+// snapshot provider. The create paths must carry defaultVolumesToFsBackup into
+// the stored object, or Velero skips every volume with no warning.
+func TestLocal_CreateBackupCarriesFsBackup(t *testing.T) {
+	hs := newLocalHarness(t)
+
+	rr := do(t, localCluster, http.MethodPost, hs.h.HandleCreateBackup, nil,
+		`{"name":"b1","snapshotVolumes":false,"defaultVolumesToFsBackup":true}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	if !decode[Backup](t, rr).DefaultVolumesToFsBackup {
+		t.Error("response defaultVolumesToFsBackup = false, want true")
+	}
+	stored, err := hs.localDyn().Tracker().Get(BackupGVR, veleroNamespace, "b1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, found, _ := unstructured.NestedBool(stored.(*unstructured.Unstructured).Object, "spec", "defaultVolumesToFsBackup")
+	if !found || !fs {
+		t.Errorf("stored spec.defaultVolumesToFsBackup = %v (found %v), want true", fs, found)
+	}
+}
+
+func TestLocal_CreateScheduleCarriesFsBackup(t *testing.T) {
+	hs := newLocalHarness(t)
+
+	rr := do(t, localCluster, http.MethodPost, hs.h.HandleCreateSchedule, nil,
+		`{"name":"nightly","schedule":"0 3 * * *","defaultVolumesToFsBackup":true}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	if !decode[Schedule](t, rr).DefaultVolumesToFsBackup {
+		t.Error("response defaultVolumesToFsBackup = false, want true")
+	}
+	stored, err := hs.localDyn().Tracker().Get(ScheduleGVR, veleroNamespace, "nightly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, found, _ := unstructured.NestedBool(stored.(*unstructured.Unstructured).Object, "spec", "template", "defaultVolumesToFsBackup")
+	if !found || !fs {
+		t.Errorf("stored spec.template.defaultVolumesToFsBackup = %v (found %v), want true", fs, found)
+	}
+}
+
+// An existing schedule that skips volume data must be fixable in place: the
+// update path sets the flag and keeps the rest of the template.
+func TestLocal_UpdateScheduleSetsFsBackup(t *testing.T) {
+	hs := newLocalHarness(t)
+	if rr := do(t, localCluster, http.MethodPost, hs.h.HandleCreateSchedule, nil,
+		`{"name":"nightly","schedule":"0 3 * * *","ttl":"720h0m0s","snapshotVolumes":true}`); rr.Code != http.StatusOK {
+		t.Fatalf("create status %d: %s", rr.Code, rr.Body.String())
+	}
+
+	rr := do(t, localCluster, http.MethodPut, hs.h.HandleUpdateSchedule,
+		map[string]string{"namespace": veleroNamespace, "name": "nightly"},
+		`{"defaultVolumesToFsBackup":true,"snapshotVolumes":false}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("update status %d: %s", rr.Code, rr.Body.String())
+	}
+	stored, err := hs.localDyn().Tracker().Get(ScheduleGVR, veleroNamespace, "nightly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl, _, _ := unstructured.NestedMap(stored.(*unstructured.Unstructured).Object, "spec", "template")
+	if tmpl["defaultVolumesToFsBackup"] != true || tmpl["snapshotVolumes"] != false || tmpl["ttl"] != "720h0m0s" {
+		t.Errorf("template = %v, want fs backup on, snapshots off, ttl kept", tmpl)
+	}
+}
