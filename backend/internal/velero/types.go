@@ -43,8 +43,9 @@ type VeleroStatus struct {
 	VSLCount  int    `json:"vslCount"`
 	// NodeAgent reports whether Velero's node-agent DaemonSet runs with at
 	// least one ready pod, which file-system volume backup needs. Nil when
-	// it could not be told (a remote cluster), so a client never reads an
-	// unknown as "absent".
+	// it could not be told (a remote cluster, Velero not found in the probed
+	// namespace, or a failed lookup), so a client never reads an unknown as
+	// "absent".
 	NodeAgent   *bool     `json:"nodeAgent,omitempty"`
 	LastChecked time.Time `json:"lastChecked"`
 	// Reason explains a remote cluster's Detected false: discovery_missing

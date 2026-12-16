@@ -171,10 +171,13 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
   const goNext = useCallback(async () => {
     if (currentStep === 0) {
       if (!validate()) return;
+      // The preview fixes the volume data method; a status answer arriving
+      // later must not change the form behind the reviewed YAML.
+      volume.touch();
       await fetchPreview();
     }
     setCurrentStep((s) => s + 1);
-  }, [currentStep, validate, fetchPreview]);
+  }, [currentStep, validate, fetchPreview, volume.touch]);
 
   const goBack = useCallback(() => {
     setCurrentStep((s) => s - 1);
@@ -368,6 +371,7 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
             id="velero-schedule-volume-data"
             value={form.volumeData}
             status={volume.status}
+            statusFailed={volume.statusFailed}
             onChange={(m) => {
               volume.touch();
               updateField("volumeData", m);
