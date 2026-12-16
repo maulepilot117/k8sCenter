@@ -4,6 +4,12 @@ import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import type { BackupStorageLocation } from "@/lib/velero-types.ts";
 import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import {
+  useVolumeDataDefault,
+  VolumeDataField,
+  type VolumeDataMethod,
+  volumeDataFields,
+} from "@/src/components/velero/VolumeDataField.tsx";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
@@ -17,7 +23,7 @@ interface ScheduleFormState {
   excludedNamespaces: string[];
   storageLocation: string;
   ttl: string;
-  snapshotVolumes: boolean;
+  volumeData: VolumeDataMethod;
   paused: boolean;
 }
 
@@ -51,7 +57,7 @@ function initialState(): ScheduleFormState {
     excludedNamespaces: [],
     storageLocation: "",
     ttl: "720h", // 30 days default
-    snapshotVolumes: true,
+    volumeData: "fs-backup",
     paused: false,
   };
 }
@@ -70,6 +76,9 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
 
   const [namespaceList] = useNamespaces();
   const [bsls, setBsls] = useState<BackupStorageLocation[]>([]);
+  const volume = useVolumeDataDefault((m) =>
+    setForm((prev) => ({ ...prev, volumeData: m })),
+  );
 
   const [previewYaml, setPreviewYaml] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -143,7 +152,7 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
           f.excludedNamespaces.length > 0 ? f.excludedNamespaces : undefined,
         storageLocation: f.storageLocation || undefined,
         ttl: f.ttl || undefined,
-        snapshotVolumes: f.snapshotVolumes,
+        ...volumeDataFields(f.volumeData),
         paused: f.paused || undefined,
       };
       const resp = await apiPost<{ yaml: string }>(
@@ -162,10 +171,13 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
   const goNext = useCallback(async () => {
     if (currentStep === 0) {
       if (!validate()) return;
+      // The preview fixes the volume data method; a status answer arriving
+      // later must not change the form behind the reviewed YAML.
+      volume.touch();
       await fetchPreview();
     }
     setCurrentStep((s) => s + 1);
-  }, [currentStep, validate, fetchPreview]);
+  }, [currentStep, validate, fetchPreview, volume.touch]);
 
   const goBack = useCallback(() => {
     setCurrentStep((s) => s - 1);
@@ -355,25 +367,18 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
             </select>
           </div>
 
-          {/* Checkboxes */}
+          <VolumeDataField
+            id="velero-schedule-volume-data"
+            value={form.volumeData}
+            status={volume.status}
+            statusFailed={volume.statusFailed}
+            onChange={(m) => {
+              volume.touch();
+              updateField("volumeData", m);
+            }}
+          />
+
           <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                id="snapshotVolumes"
-                checked={form.snapshotVolumes}
-                onChange={(e) =>
-                  updateField("snapshotVolumes", e.currentTarget.checked)
-                }
-                className="rounded border-border-primary"
-              />
-              <label
-                htmlFor="snapshotVolumes"
-                className="text-sm font-medium text-text-primary"
-              >
-                Snapshot persistent volumes
-              </label>
-            </div>
             <div className="flex items-center gap-2">
               <input
                 type="checkbox"

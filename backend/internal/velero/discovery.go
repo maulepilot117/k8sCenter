@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/k8s"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 const (
@@ -130,6 +132,13 @@ func (d *Discoverer) Probe(ctx context.Context) VeleroStatus {
 		status.VSLCount = len(vslList.Items)
 	}
 
+	// node-agent runs beside the Velero server. When the server was not
+	// found in veleroNamespace, an absent DaemonSet there proves nothing, so
+	// readiness stays unknown rather than "not running".
+	if status.Namespace != "" {
+		status.NodeAgent = nodeAgentPresent(ctx, cs, status.Namespace)
+	}
+
 	d.status = status
 	d.logger.Info("Velero discovery completed",
 		"detected", status.Detected,
@@ -137,7 +146,51 @@ func (d *Discoverer) Probe(ctx context.Context) VeleroStatus {
 		"version", status.Version,
 		"bslCount", status.BSLCount,
 		"vslCount", status.VSLCount,
+		"nodeAgent", fmtNodeAgent(status.NodeAgent),
 	)
 
 	return status
+}
+
+// nodeAgentDaemonSets are the names Velero's file-system backup agent runs
+// under: node-agent since Velero 1.10, restic before it.
+var nodeAgentDaemonSets = []string{"node-agent", "restic"}
+
+// nodeAgentPresent reports whether a node-agent DaemonSet in namespace has at
+// least one ready pod. Without one, defaultVolumesToFsBackup has nothing to
+// copy volume data with.
+//
+// The answer is true when a candidate DaemonSet has a ready pod, false only
+// when every candidate is definitely not found or has no ready pod, and nil
+// (unknown) when a lookup failed for another reason, such as a denied or
+// timed-out request. A failed lookup must never read as "not running".
+func nodeAgentPresent(ctx context.Context, cs kubernetes.Interface, namespace string) *bool {
+	unknown := false
+	for _, name := range nodeAgentDaemonSets {
+		ds, err := cs.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case err == nil && ds.Status.NumberReady > 0:
+			present := true
+			return &present
+		case err != nil && !apierrors.IsNotFound(err):
+			unknown = true
+		}
+	}
+	if unknown {
+		return nil
+	}
+	absent := false
+	return &absent
+}
+
+// fmtNodeAgent renders a NodeAgent value for logs, where nil means unknown.
+func fmtNodeAgent(b *bool) string {
+	switch {
+	case b == nil:
+		return "unknown"
+	case *b:
+		return "ready"
+	default:
+		return "absent"
+	}
 }

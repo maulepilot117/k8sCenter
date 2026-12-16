@@ -11,14 +11,16 @@ import (
 
 // VeleroBackupInput represents the wizard form data for creating a Velero Backup.
 type VeleroBackupInput struct {
-	Name               string            `json:"name"`
-	Namespace          string            `json:"namespace"`
-	IncludedNamespaces []string          `json:"includedNamespaces,omitempty"`
-	ExcludedNamespaces []string          `json:"excludedNamespaces,omitempty"`
-	StorageLocation    string            `json:"storageLocation,omitempty"`
-	TTL                string            `json:"ttl,omitempty"`
-	SnapshotVolumes    *bool             `json:"snapshotVolumes,omitempty"`
-	Labels             map[string]string `json:"labels,omitempty"`
+	Name               string   `json:"name"`
+	Namespace          string   `json:"namespace"`
+	IncludedNamespaces []string `json:"includedNamespaces,omitempty"`
+	ExcludedNamespaces []string `json:"excludedNamespaces,omitempty"`
+	StorageLocation    string   `json:"storageLocation,omitempty"`
+	TTL                string   `json:"ttl,omitempty"`
+	SnapshotVolumes    *bool    `json:"snapshotVolumes,omitempty"`
+	// DefaultVolumesToFsBackup copies volume data with Velero's node-agent.
+	DefaultVolumesToFsBackup *bool             `json:"defaultVolumesToFsBackup,omitempty"`
+	Labels                   map[string]string `json:"labels,omitempty"`
 }
 
 // Validate checks the VeleroBackupInput and returns field-level errors.
@@ -72,6 +74,9 @@ func (v *VeleroBackupInput) ToBackup() *unstructured.Unstructured {
 	}
 	if v.SnapshotVolumes != nil {
 		spec["snapshotVolumes"] = *v.SnapshotVolumes
+	}
+	if v.DefaultVolumesToFsBackup != nil {
+		spec["defaultVolumesToFsBackup"] = *v.DefaultVolumesToFsBackup
 	}
 
 	metadata := map[string]any{
@@ -197,6 +202,8 @@ type VeleroScheduleInput struct {
 	StorageLocation    string   `json:"storageLocation,omitempty"`
 	TTL                string   `json:"ttl,omitempty"`
 	SnapshotVolumes    *bool    `json:"snapshotVolumes,omitempty"`
+	// DefaultVolumesToFsBackup copies volume data with Velero's node-agent.
+	DefaultVolumesToFsBackup *bool `json:"defaultVolumesToFsBackup,omitempty"`
 }
 
 // parseScheduleCron parses a Velero schedule expression without reaching the
@@ -252,6 +259,9 @@ func (v *VeleroScheduleInput) ToSchedule() *unstructured.Unstructured {
 	}
 	if v.SnapshotVolumes != nil {
 		template["snapshotVolumes"] = *v.SnapshotVolumes
+	}
+	if v.DefaultVolumesToFsBackup != nil {
+		template["defaultVolumesToFsBackup"] = *v.DefaultVolumesToFsBackup
 	}
 
 	spec := map[string]any{
