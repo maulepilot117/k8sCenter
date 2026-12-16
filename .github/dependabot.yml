@@ -70,6 +70,13 @@ updates:
     labels:
       - dependencies
       - frontend
+    # astro check refuses TypeScript 7 ("install TypeScript 6 instead"), so
+    # a TS 7 bump fails `bun run check` (#827). Drop this once the Astro
+    # toolchain supports TypeScript 7.
+    ignore:
+      - dependency-name: typescript
+        versions:
+          - ">= 7.0.0"
 
   - package-ecosystem: docker
     directory: /backend
