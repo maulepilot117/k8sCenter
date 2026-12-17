@@ -188,11 +188,25 @@ describe("memory-tile", () => {
   test("shows the trend delta once trends land", () => {
     seed("dashboard-summary", summary());
     const { container } = mount("memory-tile");
-    expect(container.textContent).not.toContain("▲");
+    expect(container.textContent).not.toContain("+");
     act(() => {
       seed("dashboard-trends", { memory: [50, 60], pods: [], cpu: [] });
     });
-    expect(container.textContent).toContain("▲20%");
+    expect(container.textContent).toContain("+20%");
+    // No step from an older backend: the change is shown without a baseline.
+    expect(container.textContent).not.toContain("vs");
+  });
+
+  test("names what the delta compares against", () => {
+    seed("dashboard-summary", summary());
+    seed("dashboard-trends", {
+      memory: [60, 50],
+      pods: [],
+      cpu: [],
+      step: "2m0s",
+    });
+    const { container } = mount("memory-tile");
+    expect(container.textContent).toContain("\u221217% vs 2m ago");
   });
 });
 
@@ -264,14 +278,14 @@ describe("resource-utilization", () => {
   test("renders the card title and legend", () => {
     seed("dashboard-trends", { cpu: [10, 20, 30], memory: [30, 40, 50] });
     const { container } = mount("resource-utilization");
-    expect(container.textContent).toContain("Resource Utilization");
+    expect(container.textContent).toContain("Resource utilization");
     expect(container.textContent).toContain("CPU");
     expect(container.textContent).toContain("Memory");
   });
 
   test("still renders its card without any trends", () => {
     const { container } = mount("resource-utilization");
-    expect(container.textContent).toContain("Resource Utilization");
+    expect(container.textContent).toContain("Resource utilization");
   });
 
   test("hands the response's window to the chart", () => {

@@ -19,7 +19,7 @@ function RecentEvents() {
 
   return (
     <WidgetShell
-      title="Recent Events"
+      title="Recent events"
       action={
         events.length > 0 ? (
           <a
@@ -76,19 +76,22 @@ function RecentEvents() {
                 style={{
                   display: "flex",
                   alignItems: "flex-start",
-                  gap: "10px",
-                  padding: "7px 8px",
+                  gap: "8px",
+                  padding: "8px",
                   borderRadius: "var(--radius-sm)",
                 }}
               >
                 <span
                   style={{
-                    width: "7px",
-                    height: "7px",
+                    width: "8px",
+                    height: "8px",
                     borderRadius: "50%",
                     marginTop: "4px",
                     flexShrink: 0,
-                    background: isWarning ? "var(--warning)" : "var(--accent)",
+                    // Only a Warning earns colour; Normal events are routine.
+                    background: isWarning
+                      ? "var(--warning)"
+                      : "var(--text-muted)",
                   }}
                 />
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -105,9 +108,9 @@ function RecentEvents() {
                     {resourceLabel && (
                       <span
                         style={{
-                          color: "var(--accent)",
-                          fontFamily: "var(--font-mono, monospace)",
-                          fontSize: "11px",
+                          // Not accent: this text is not a link.
+                          color: "var(--text-primary)",
+                          fontFamily: "var(--font-mono)",
                         }}
                       >
                         {resourceLabel}
@@ -118,10 +121,10 @@ function RecentEvents() {
                   </div>
                   <div
                     style={{
-                      fontSize: "10px",
+                      fontSize: "11px",
                       color: "var(--text-muted)",
                       marginTop: "2px",
-                      fontFamily: "var(--font-mono, monospace)",
+                      fontFamily: "var(--font-mono)",
                     }}
                   >
                     {[evt.source?.component, evt.involvedObject?.namespace]
@@ -133,7 +136,8 @@ function RecentEvents() {
                   style={{
                     fontSize: "11px",
                     color: "var(--text-muted)",
-                    fontFamily: "var(--font-mono, monospace)",
+                    fontFamily: "var(--font-mono)",
+                    fontVariantNumeric: "tabular-nums",
                     whiteSpace: "nowrap",
                     marginTop: "1px",
                   }}
@@ -153,7 +157,7 @@ function RecentEvents() {
 
 registerWidget({
   id: "recent-events",
-  title: "Recent Events",
+  title: "Recent events",
   family: "reliability",
   scopes: ["overview"],
   sources: ["recent-events"],

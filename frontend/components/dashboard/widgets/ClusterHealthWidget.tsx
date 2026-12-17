@@ -97,7 +97,7 @@ function ClusterHealth({ mode }: WidgetProps) {
   const healthStatus = health?.status ?? "unknown";
   const healthColor = healthStatusColor(healthStatus);
   const healthLabel =
-    healthStatus === "unknown" ? "UNKNOWN" : healthStatus.toUpperCase();
+    healthStatus.charAt(0).toUpperCase() + healthStatus.slice(1);
   const unscoredReason = healthUnscoredReason(s);
 
   // `pods.failed` comes from the same pod list the `pods` signal reads
@@ -117,13 +117,17 @@ function ClusterHealth({ mode }: WidgetProps) {
   });
 
   return (
-    <WidgetShell title="Cluster Health">
+    <WidgetShell title="Cluster health">
       <div
         style={{
           display: "flex",
           alignItems: "center",
+          alignContent: "center",
           gap: "24px",
           flexWrap: "wrap",
+          // Centred in the cell: top-aligned, a tall cell left an empty band
+          // under the checklist.
+          minHeight: "100%",
         }}
       >
         {/* Gauge ring, or the reason there is none. Same footprint either
@@ -133,7 +137,7 @@ function ClusterHealth({ mode }: WidgetProps) {
             <Gauge
               value={health?.score ?? 0}
               name="Cluster health"
-              size={140}
+              size={160}
               thickness={12}
               color={healthColor}
               label={formatHealthScore(s)}
@@ -144,8 +148,8 @@ function ClusterHealth({ mode }: WidgetProps) {
               data-testid="health-unscored"
               title={unscoredReason}
               style={{
-                width: "140px",
-                height: "140px",
+                width: "160px",
+                height: "160px",
                 display: "flex",
                 flexDirection: "column",
                 alignItems: "center",
@@ -157,8 +161,9 @@ function ClusterHealth({ mode }: WidgetProps) {
             >
               <span
                 style={{
-                  fontSize: "30px",
-                  fontWeight: 750,
+                  fontSize: "32px",
+                  fontWeight: 500,
+                  fontFamily: "var(--font-mono)",
                   color: "var(--text-primary)",
                 }}
               >
@@ -166,10 +171,8 @@ function ClusterHealth({ mode }: WidgetProps) {
               </span>
               <span
                 style={{
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.05em",
+                  fontSize: "12px",
+                  fontWeight: 500,
                 }}
               >
                 Not scored
@@ -216,7 +219,7 @@ function ClusterHealth({ mode }: WidgetProps) {
 
 registerWidget({
   id: "cluster-health",
-  title: "Cluster Health",
+  title: "Cluster health",
   family: "cluster",
   scopes: ["overview"],
   // Summary only. Declaring cluster-info gated the card on an endpoint whose

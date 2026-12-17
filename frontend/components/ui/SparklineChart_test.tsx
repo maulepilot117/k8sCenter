@@ -66,7 +66,7 @@ test("the server renders the frame box and no svg", () => {
   expect(html).not.toContain("<svg");
 });
 
-test("the network tile names its receive and transmit rows and draws them in two colours", async () => {
+test("the network tile names its receive and transmit rows and draws both in graphite", async () => {
   const { getByRole } = render(
     <NetworkTile
       rxP95={4}
@@ -81,8 +81,10 @@ test("the network tile names its receive and transmit rows and draws them in two
     row.querySelector(".recharts-area-curve")?.getAttribute("stroke");
   const rx = getByRole("img", { name: "Network receive, latest 3" });
   const tx = getByRole("img", { name: "Network transmit, latest 5" });
-  expect(stroke(rx)).toBe("var(--accent)");
-  expect(stroke(tx)).toBe("var(--accent-secondary)");
+  // The rows' labels tell RX from TX; colour on the overview is kept for the
+  // health gauge.
+  expect(stroke(rx)).toBe("var(--text-muted)");
+  expect(stroke(tx)).toBe("var(--text-muted)");
 });
 
 test("a metric tile names its sparkline for the tile label, even with one sample", async () => {

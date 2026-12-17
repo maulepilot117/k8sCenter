@@ -22,7 +22,7 @@ const ROW_STYLE = {
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  padding: "7px 0",
+  padding: "8px 0",
   borderBottom: "1px solid var(--glass-border)",
   fontSize: "13px",
 };
@@ -34,8 +34,8 @@ export function CheckItem({ label, value, status, href }: CheckItemProps) {
       <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
         <span
           style={{
-            width: "7px",
-            height: "7px",
+            width: "8px",
+            height: "8px",
             borderRadius: "50%",
             background: color,
             flexShrink: 0,
@@ -43,7 +43,18 @@ export function CheckItem({ label, value, status, href }: CheckItemProps) {
         />
         <span style={{ color: "var(--text-secondary)" }}>{label}</span>
       </div>
-      <span style={{ fontWeight: 600, color }}>{value}</span>
+      {/* The dot carries the status; a passing figure drops the green so a
+          clean checklist reads calm. */}
+      <span
+        style={{
+          fontFamily: "var(--font-mono)",
+          fontVariantNumeric: "tabular-nums",
+          // A pass reads as plain text; a skipped check stays muted.
+          color: status === "success" ? "var(--text-primary)" : color,
+        }}
+      >
+        {value}
+      </span>
     </>
   );
 

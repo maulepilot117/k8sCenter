@@ -404,14 +404,23 @@ function GridItem({
             // --text-muted does not have it on these cards; --text-secondary
             // is the same token the resize grip settled on for the same test.
             color: "var(--text-secondary)",
-            fontSize: "14px",
-            lineHeight: 1,
           }}
         >
           {/* The glyph is decoration: the button's accessible name already
-              says what it removes, and a multiplication sign read aloud
-              beside that name is noise. */}
-          <span aria-hidden="true">✕</span>
+              says what it removes. Drawn as a line icon, like the app's other
+              inline icons, rather than a typographic multiplication sign. */}
+          <svg
+            aria-hidden="true"
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          >
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
         </button>
       )}
       {arrangeable && (

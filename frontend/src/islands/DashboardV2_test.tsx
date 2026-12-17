@@ -231,7 +231,7 @@ test("renders the stored layout's widgets with their data", async () => {
   expect(cell("a")?.textContent).toBe("a:kind");
   expect(cell("b")?.textContent).toBe("b:kind");
   expect(cells()).toHaveLength(2);
-  expect(body().getByText("Cluster Overview")).toBeTruthy();
+  expect(body().getByText("Cluster overview")).toBeTruthy();
 });
 
 test("a source resolving after mount updates the widget", async () => {

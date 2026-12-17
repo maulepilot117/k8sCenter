@@ -1029,19 +1029,19 @@ test.describe("Dashboard grid keyboard", () => {
     await widget(page, "d-active-alerts").focus();
     await expect(widget(page, "d-active-alerts")).toHaveAttribute(
       "aria-label",
-      /^Active Alerts, column 10 of 12, row \d+, 3 wide, 5 tall$/,
+      /^Active alerts, column 10 of 12, row \d+, 3 wide, 5 tall$/,
     );
 
     await page.keyboard.press("ArrowLeft");
 
     await expect(widget(page, "d-active-alerts")).toHaveAttribute(
       "aria-label",
-      /^Active Alerts, column 9 of 12,/,
+      /^Active alerts, column 9 of 12,/,
     );
     // The name alone is not enough: a label that changes under an element that
     // already has focus is not reliably re-read.
     await expect(page.getByTestId("grid-announcement")).toHaveText(
-      /^Active Alerts, column 9 of 12,/,
+      /^Active alerts, column 9 of 12,/,
     );
   });
 

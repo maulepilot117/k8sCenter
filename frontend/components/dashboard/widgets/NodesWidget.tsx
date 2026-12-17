@@ -72,7 +72,9 @@ function Nodes() {
             style={{
               fontSize: "12px",
               color:
-                nodesReady === nodeCount ? "var(--success)" : "var(--warning)",
+                nodesReady === nodeCount
+                  ? "var(--text-muted)"
+                  : "var(--warning)",
             }}
           >
             {nodesReady} ready
@@ -102,7 +104,7 @@ function Nodes() {
             value={cpuPct}
             max={100}
             suffix={`${cpuPct}%`}
-            color="var(--accent)"
+            color="var(--text-secondary)"
           />
           <SectionBar
             label="Memory"
@@ -110,7 +112,7 @@ function Nodes() {
             value={memPct}
             max={100}
             suffix={`${memPct}%`}
-            color="var(--accent-secondary)"
+            color="var(--text-secondary)"
           />
           <SectionBar
             label="Pods"
@@ -118,7 +120,7 @@ function Nodes() {
             value={podCount}
             max={Math.max(podCount, 440)}
             suffix={String(podCount)}
-            color="var(--success)"
+            color="var(--text-secondary)"
           />
           {/* Node readiness bar */}
           <BarRow

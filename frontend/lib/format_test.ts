@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { durationShort, formatMbps, lastDelta, percentile } from "./format.ts";
+import {
+  deltaBaseline,
+  durationShort,
+  formatMbps,
+  lastDelta,
+  parseGoDuration,
+  percentile,
+} from "./format.ts";
 
 // --- percentile ---
 
@@ -141,4 +148,21 @@ test("durationShort: steps through seconds, minutes, hours and days", () => {
   expect(durationShort(60_000)).toBe("1m");
   expect(durationShort(90 * 60_000)).toBe("1h");
   expect(durationShort(36 * 3_600_000)).toBe("1d");
+});
+
+// --- parseGoDuration / deltaBaseline ---
+
+test("parseGoDuration reads the trend endpoint's step shapes", () => {
+  expect(parseGoDuration("30s")).toBe(30_000);
+  expect(parseGoDuration("2m0s")).toBe(120_000);
+  expect(parseGoDuration("1h0m0s")).toBe(3_600_000);
+  expect(parseGoDuration(undefined)).toBeNull();
+  expect(parseGoDuration("0s")).toBeNull();
+  expect(parseGoDuration("soon")).toBeNull();
+});
+
+test("deltaBaseline names the step, or nothing when it is unknown", () => {
+  expect(deltaBaseline("2m0s")).toBe("vs 2m ago");
+  expect(deltaBaseline("48m0s")).toBe("vs 48m ago");
+  expect(deltaBaseline(undefined)).toBeNull();
 });
