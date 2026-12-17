@@ -10,7 +10,7 @@ import { deltaBaseline, lastDelta } from "@/lib/format.ts";
 
 /**
  * Cluster memory utilisation. Follows CpuTileWidget exactly; only the label,
- * source field, series and spark colour differ.
+ * source field and series differ.
  */
 function MemoryTile() {
   const s = useSourceState<DashboardSummary>("dashboard-summary").data;
