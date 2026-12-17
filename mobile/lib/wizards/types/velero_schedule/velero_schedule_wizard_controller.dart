@@ -11,7 +11,8 @@
 //     excludedNamespaces?,
 //     storageLocation?,
 //     ttl?,
-//     snapshotVolumes?,
+//     snapshotVolumes,          // both always sent; set from
+//     defaultVolumesToFsBackup, // the form's VolumeDataMethod
 //   }
 //
 // The backend flattens the embedded Backup template into spec.template
@@ -22,6 +23,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../widgets/duration_input.dart';
+import '../../widgets/volume_data_field.dart';
 import '../../wizard_controller.dart';
 import '../../wizard_step.dart';
 
@@ -42,7 +44,8 @@ class VeleroScheduleForm {
     this.excludedNamespaces = const <String>{},
     this.storageLocation = '',
     this.ttl = '',
-    this.snapshotVolumes = true,
+    this.volumeData = VolumeDataMethod.fsBackup,
+    this.volumeDataSettled = false,
   });
 
   final String name;
@@ -53,7 +56,12 @@ class VeleroScheduleForm {
   final Set<String> excludedNamespaces;
   final String storageLocation;
   final String ttl;
-  final bool snapshotVolumes;
+
+  /// How volume data is saved. See [VolumeDataDefaulting].
+  final VolumeDataMethod volumeData;
+
+  /// The user picked [volumeData], or the preview was generated from it.
+  final bool volumeDataSettled;
 
   VeleroScheduleForm copyWith({
     String? name,
@@ -64,7 +72,8 @@ class VeleroScheduleForm {
     Set<String>? excludedNamespaces,
     String? storageLocation,
     String? ttl,
-    bool? snapshotVolumes,
+    VolumeDataMethod? volumeData,
+    bool? volumeDataSettled,
   }) =>
       VeleroScheduleForm(
         name: name ?? this.name,
@@ -75,12 +84,14 @@ class VeleroScheduleForm {
         excludedNamespaces: excludedNamespaces ?? this.excludedNamespaces,
         storageLocation: storageLocation ?? this.storageLocation,
         ttl: ttl ?? this.ttl,
-        snapshotVolumes: snapshotVolumes ?? this.snapshotVolumes,
+        volumeData: volumeData ?? this.volumeData,
+        volumeDataSettled: volumeDataSettled ?? this.volumeDataSettled,
       );
 }
 
 class VeleroScheduleWizardController
-    extends WizardController<VeleroScheduleForm> {
+    extends WizardController<VeleroScheduleForm>
+    with VolumeDataDefaulting<VeleroScheduleForm> {
   @override
   String get wizardType => 'velero-schedule';
 
@@ -95,7 +106,7 @@ class VeleroScheduleWizardController
         ),
         WizardStep(
           title: 'Backup template',
-          description: 'Scope, retention, snapshots',
+          description: 'Scope, retention, volume data',
         ),
         WizardStep(
           title: 'Review',
@@ -105,6 +116,17 @@ class VeleroScheduleWizardController
 
   @override
   VeleroScheduleForm buildInitialForm() => const VeleroScheduleForm();
+
+  @override
+  bool volumeDataSettledOf(VeleroScheduleForm form) => form.volumeDataSettled;
+
+  @override
+  VeleroScheduleForm withVolumeData(
+    VeleroScheduleForm form, {
+    VolumeDataMethod? method,
+    bool? settled,
+  }) =>
+      form.copyWith(volumeData: method, volumeDataSettled: settled);
 
   @override
   Map<String, dynamic> toPreviewBody(VeleroScheduleForm form) {
@@ -126,7 +148,9 @@ class VeleroScheduleWizardController
     if (form.ttl.trim().isNotEmpty) {
       body['ttl'] = form.ttl.trim();
     }
-    body['snapshotVolumes'] = form.snapshotVolumes;
+    // Always emit both volume fields so the YAML preview never depends on
+    // a backend default.
+    body.addAll(volumeDataFields(form.volumeData));
     return body;
   }
 
@@ -143,6 +167,7 @@ class VeleroScheduleWizardController
       case 'storageLocation':
       case 'ttl':
       case 'snapshotVolumes':
+      case 'defaultVolumesToFsBackup':
         return 1;
     }
     return null;
