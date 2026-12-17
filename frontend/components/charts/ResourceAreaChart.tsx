@@ -1,7 +1,7 @@
 import { useId, useMemo } from "react";
 import { Area, AreaChart } from "recharts";
 import type { TrendSeries } from "@/lib/dashboard/wire-types.ts";
-import { isFiniteNumber } from "@/lib/format.ts";
+import { isFiniteNumber, parseGoDuration } from "@/lib/format.ts";
 import { ChartTooltip, TimeXAxis, ValueYAxis } from "./ChartAxes.tsx";
 import ChartFrame from "./ChartFrame.tsx";
 import { AXIS_CHART_PROPS, HOUR, MINUTE } from "./chart-theme.ts";
@@ -15,17 +15,6 @@ const DEFAULT_GRID = { windowMs: HOUR, stepMs: 2 * MINUTE };
 const CHART_HEIGHT = 128;
 
 const EMPTY_MESSAGE = "Trend data unavailable (Prometheus not connected)";
-
-function parseGoDuration(value: string | undefined): number | null {
-  if (!value) return null;
-  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(value);
-  if (!match || !(match[1] || match[2] || match[3])) return null;
-  const ms =
-    Number(match[1] ?? 0) * HOUR +
-    Number(match[2] ?? 0) * MINUTE +
-    Number(match[3] ?? 0) * 1000;
-  return ms > 0 ? ms : null;
-}
 
 /**
  * The window and sample spacing from the response's Go durations. Both must

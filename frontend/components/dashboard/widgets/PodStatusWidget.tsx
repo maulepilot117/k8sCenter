@@ -27,7 +27,7 @@ function PodStatus() {
   const donutSegments = podStatusSegments(podRunning, podPending, podFailed);
 
   return (
-    <WidgetShell title="Pod Status">
+    <WidgetShell title="Pod status">
       <div
         style={{
           display: "flex",
@@ -51,7 +51,9 @@ function PodStatus() {
               <span
                 style={{
                   fontSize: "22px",
-                  fontWeight: 750,
+                  fontWeight: 500,
+                  fontFamily: "var(--font-mono)",
+                  fontVariantNumeric: "tabular-nums",
                   color: "var(--text-primary)",
                   lineHeight: 1,
                 }}
@@ -60,7 +62,7 @@ function PodStatus() {
               </span>
               <span
                 style={{
-                  fontSize: "10px",
+                  fontSize: "11px",
                   color: "var(--text-muted)",
                   marginTop: "2px",
                 }}
@@ -114,9 +116,9 @@ function PodStatus() {
               <span
                 style={{
                   fontSize: "13px",
-                  fontWeight: 600,
                   color: "var(--text-primary)",
-                  fontFamily: "var(--font-mono, monospace)",
+                  fontFamily: "var(--font-mono)",
+                  fontVariantNumeric: "tabular-nums",
                 }}
               >
                 {value}
@@ -131,7 +133,7 @@ function PodStatus() {
 
 registerWidget({
   id: "pod-status",
-  title: "Pod Status",
+  title: "Pod status",
   family: "workloads",
   scopes: ["overview"],
   sources: ["dashboard-summary"],

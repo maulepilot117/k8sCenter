@@ -64,7 +64,7 @@ function ResourceUtilization() {
 
   return (
     <WidgetShell
-      title="Resource Utilization"
+      title="Resource utilization"
       action={
         <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
           <LegendKey color="var(--accent)" label="CPU" />
@@ -85,7 +85,7 @@ function ResourceUtilization() {
 
 registerWidget({
   id: "resource-utilization",
-  title: "Resource Utilization",
+  title: "Resource utilization",
   family: "cluster",
   scopes: ["overview"],
   sources: ["dashboard-trends"],

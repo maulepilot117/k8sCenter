@@ -23,14 +23,15 @@ function ActiveAlerts() {
 
   return (
     <WidgetShell
-      title="Active Alerts"
+      title="Active alerts"
       action={
         activeAlerts > 0 ? (
           <span
             style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              padding: "3px 8px",
+              fontSize: "12px",
+              fontWeight: 500,
+              fontVariantNumeric: "tabular-nums",
+              padding: "2px 8px",
               borderRadius: "10px",
               background:
                 criticalAlerts > 0 ? "var(--error-dim)" : "var(--warning-dim)",
@@ -61,7 +62,7 @@ function ActiveAlerts() {
             viewBox="0 0 24 24"
             fill="none"
             stroke="var(--success)"
-            strokeWidth="2"
+            strokeWidth="1.5"
           >
             <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
             <polyline points="22 4 12 14.01 9 11.01" />
@@ -77,15 +78,15 @@ function ActiveAlerts() {
                 display: "flex",
                 alignItems: "center",
                 gap: "8px",
-                padding: "7px 0",
+                padding: "8px 0",
                 borderBottom: "1px solid var(--glass-border)",
-                marginBottom: "6px",
+                marginBottom: "8px",
               }}
             >
               <span
                 style={{
-                  width: "7px",
-                  height: "7px",
+                  width: "8px",
+                  height: "8px",
                   borderRadius: "50%",
                   background: "var(--error)",
                   flexShrink: 0,
@@ -95,7 +96,7 @@ function ActiveAlerts() {
                 style={{
                   fontSize: "13px",
                   color: "var(--error)",
-                  fontWeight: 600,
+                  fontVariantNumeric: "tabular-nums",
                 }}
               >
                 {criticalAlerts} critical
@@ -137,7 +138,7 @@ function ActiveAlerts() {
 
 registerWidget({
   id: "active-alerts",
-  title: "Active Alerts",
+  title: "Active alerts",
   family: "reliability",
   scopes: ["overview"],
   sources: ["dashboard-summary"],
