@@ -98,6 +98,30 @@ export function lastDelta(
   return Math.round(((last - prev) / prev) * 100);
 }
 
+/**
+ * Milliseconds in a Go duration of the shape the trends endpoint sends
+ * ("2m0s", "1h0m0s", "30s"), or null when it is absent, unparseable or zero.
+ */
+export function parseGoDuration(value: string | undefined): number | null {
+  if (!value) return null;
+  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(value);
+  if (!match || !(match[1] || match[2] || match[3])) return null;
+  const ms =
+    Number(match[1] ?? 0) * 3_600_000 +
+    Number(match[2] ?? 0) * 60_000 +
+    Number(match[3] ?? 0) * 1000;
+  return ms > 0 ? ms : null;
+}
+
+/**
+ * What a `lastDelta` compares against, in words: "vs 2m ago" for a 2m step.
+ * Null when the step is unknown, so a tile says nothing rather than a guess.
+ */
+export function deltaBaseline(step: string | undefined): string | null {
+  const ms = parseGoDuration(step);
+  return ms === null ? null : `vs ${durationShort(ms)} ago`;
+}
+
 /** True for a finite number; false for null, undefined, NaN and ±Infinity. */
 export function isFiniteNumber(v: number | null | undefined): v is number {
   return typeof v === "number" && Number.isFinite(v);

@@ -6,7 +6,7 @@ import type {
   DashboardSummary,
   DashboardTrends,
 } from "@/lib/dashboard/wire-types.ts";
-import { lastDelta } from "@/lib/format.ts";
+import { deltaBaseline, lastDelta } from "@/lib/format.ts";
 
 /**
  * Cluster memory utilisation. Follows CpuTileWidget exactly; only the label,
@@ -26,9 +26,7 @@ function MemoryTile() {
       title={withheld ?? undefined}
       delta={lastDelta(t?.memory)}
       sparkData={t?.memory}
-      // var(--accent-secondary), matching the live call site. The plan says
-      // var(--info); using it would have silently recoloured the tile.
-      sparkColor="var(--accent-secondary)"
+      deltaBaseline={deltaBaseline(t?.step)}
       href="/cluster/nodes"
     />
   );

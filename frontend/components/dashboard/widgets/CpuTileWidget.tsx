@@ -6,7 +6,7 @@ import type {
   DashboardSummary,
   DashboardTrends,
 } from "@/lib/dashboard/wire-types.ts";
-import { lastDelta } from "@/lib/format.ts";
+import { deltaBaseline, lastDelta } from "@/lib/format.ts";
 
 /**
  * Cluster CPU utilisation, as a headline percentage with a sparkline.
@@ -31,7 +31,7 @@ function CpuTile() {
       title={withheld ?? undefined}
       delta={lastDelta(t?.cpu)}
       sparkData={t?.cpu}
-      sparkColor="var(--accent)"
+      deltaBaseline={deltaBaseline(t?.step)}
       href="/cluster/nodes"
     />
   );

@@ -188,11 +188,25 @@ describe("memory-tile", () => {
   test("shows the trend delta once trends land", () => {
     seed("dashboard-summary", summary());
     const { container } = mount("memory-tile");
-    expect(container.textContent).not.toContain("▲");
+    expect(container.textContent).not.toContain("+");
     act(() => {
       seed("dashboard-trends", { memory: [50, 60], pods: [], cpu: [] });
     });
-    expect(container.textContent).toContain("▲20%");
+    expect(container.textContent).toContain("+20%");
+    // No step from an older backend: the change is shown without a baseline.
+    expect(container.textContent).not.toContain("vs");
+  });
+
+  test("names what the delta compares against", () => {
+    seed("dashboard-summary", summary());
+    seed("dashboard-trends", {
+      memory: [60, 50],
+      pods: [],
+      cpu: [],
+      step: "2m0s",
+    });
+    const { container } = mount("memory-tile");
+    expect(container.textContent).toContain("\u221217% vs 2m ago");
   });
 });
 

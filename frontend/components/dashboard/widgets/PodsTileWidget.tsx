@@ -5,7 +5,7 @@ import type {
   DashboardSummary,
   DashboardTrends,
 } from "@/lib/dashboard/wire-types.ts";
-import { lastDelta } from "@/lib/format.ts";
+import { deltaBaseline, lastDelta } from "@/lib/format.ts";
 
 /**
  * Pod count, with the running count as its unit line.
@@ -25,7 +25,7 @@ function PodsTile() {
       unit={s ? `/${s.pods.running} running` : ""}
       delta={lastDelta(t?.pods)}
       sparkData={t?.pods}
-      sparkColor="var(--success)"
+      deltaBaseline={deltaBaseline(t?.step)}
       href="/workloads/pods"
     />
   );
