@@ -65,7 +65,7 @@ export default function WidgetShell({
             alignItems: "center",
             justifyContent: "space-between",
             gap: "12px",
-            marginBottom: "14px",
+            marginBottom: "12px",
             flexShrink: 0,
           }}
         >
@@ -74,7 +74,7 @@ export default function WidgetShell({
               style={{
                 margin: 0,
                 fontSize: "14px",
-                fontWeight: 650,
+                fontWeight: 500,
                 color: "var(--text-primary)",
               }}
             >

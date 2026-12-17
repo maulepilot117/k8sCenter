@@ -16,20 +16,16 @@ export interface NetworkTileProps {
 }
 
 function Row({
-  arrow,
   label,
   name,
   value,
   data,
-  color,
 }: {
-  arrow: string;
   label: string;
   /** Full name of the series, read out with its latest value. */
   name: string;
   value: number;
   data?: ReadonlyArray<number | null> | null;
-  color: string;
 }) {
   return (
     <div
@@ -41,25 +37,21 @@ function Row({
     >
       <span
         style={{
-          fontSize: "11px",
-          fontWeight: 600,
+          fontSize: "12px",
+          fontFamily: "var(--font-mono)",
           color: "var(--text-muted)",
-          minWidth: "38px",
-          display: "flex",
-          alignItems: "center",
-          gap: "3px",
+          minWidth: "24px",
         }}
       >
-        <span style={{ color }}>{arrow}</span>
         {label}
       </span>
       <span
         style={{
           fontSize: "20px",
-          fontWeight: 700,
-          letterSpacing: "-0.02em",
+          fontWeight: 500,
           color: "var(--text-primary)",
-          fontFamily: "var(--font-sans)",
+          fontFamily: "var(--font-mono)",
+          fontVariantNumeric: "tabular-nums",
           minWidth: "42px",
           textAlign: "right",
         }}
@@ -68,16 +60,20 @@ function Row({
       </span>
       <span
         style={{
-          fontSize: "11px",
+          fontSize: "12px",
           color: "var(--text-muted)",
-          fontWeight: 500,
         }}
       >
         Mbps
       </span>
       <div style={{ flex: 1, minWidth: 0 }}>
         {data && data.length >= 1 && (
-          <SparklineChart data={data} color={color} name={name} height={22} />
+          <SparklineChart
+            data={data}
+            color="var(--text-muted)"
+            name={name}
+            height={24}
+          />
         )}
       </div>
     </div>
@@ -105,24 +101,23 @@ export function NetworkTile({
           display: "flex",
           alignItems: "flex-start",
           justifyContent: "space-between",
+          gap: "8px",
           marginBottom: "8px",
         }}
       >
         <span
           style={{
-            fontSize: "11px",
-            fontWeight: 600,
-            textTransform: "uppercase",
-            letterSpacing: "0.08em",
-            color: "var(--text-muted)",
+            fontSize: "13px",
+            fontWeight: 500,
+            color: "var(--text-secondary)",
           }}
         >
           Network I/O
         </span>
         <span
           style={{
-            fontSize: "11px",
-            fontWeight: 500,
+            fontSize: "12px",
+            fontFamily: "var(--font-mono)",
             color: "var(--text-muted)",
           }}
         >
@@ -130,22 +125,8 @@ export function NetworkTile({
         </span>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-        <Row
-          arrow="▼"
-          label="RX"
-          name="Network receive"
-          value={rxP95}
-          data={rxData}
-          color="var(--accent)"
-        />
-        <Row
-          arrow="▲"
-          label="TX"
-          name="Network transmit"
-          value={txP95}
-          data={txData}
-          color="var(--accent-secondary)"
-        />
+        <Row label="RX" name="Network receive" value={rxP95} data={rxData} />
+        <Row label="TX" name="Network transmit" value={txP95} data={txData} />
       </div>
     </WidgetShell>
   );

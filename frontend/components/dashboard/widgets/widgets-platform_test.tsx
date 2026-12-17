@@ -187,7 +187,7 @@ describe("cluster-health", () => {
     show("cluster-health");
     const t = text();
     expect(t).toContain("87");
-    expect(t).toContain("HEALTHY");
+    expect(t).toContain("Healthy");
     expect(t).toContain("2 / 3");
     expect(t).toContain("Failed pods");
     expect(t).toContain("4");
@@ -222,7 +222,7 @@ describe("cluster-health", () => {
     const t = text();
     expect(t).toContain("1 / 5");
     expect(t).toContain("41");
-    expect(t).toContain("CRITICAL");
+    expect(t).toContain("Critical");
     expect(t).not.toContain("2 / 3");
   });
 });

@@ -9,7 +9,7 @@ interface GaugeProps {
   track?: string;
   /** big center text, e.g. "98%" */
   label?: string;
-  /** small caption under the label, e.g. "HEALTHY" */
+  /** small caption under the label, e.g. "Healthy" */
   sublabel?: string;
   /** What the gauge measures, e.g. "Cluster health"; leads the accessible label. */
   name?: string;
@@ -44,9 +44,11 @@ export default function Gauge({
       {label && (
         <span
           style={{
-            fontSize: "30px",
-            fontWeight: 750,
-            letterSpacing: "-0.02em",
+            fontSize: "32px",
+            fontWeight: 500,
+            letterSpacing: "-0.01em",
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
             color: "var(--text-primary)",
           }}
         >
@@ -56,11 +58,9 @@ export default function Gauge({
       {sublabel && (
         <span
           style={{
-            fontSize: "11px",
-            fontWeight: 600,
+            fontSize: "12px",
+            fontWeight: 500,
             color,
-            textTransform: "uppercase",
-            letterSpacing: "0.05em",
           }}
         >
           {sublabel}

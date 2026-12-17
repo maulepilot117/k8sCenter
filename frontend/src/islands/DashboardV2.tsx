@@ -998,12 +998,12 @@ export default function DashboardV2() {
             style={{
               margin: 0,
               fontSize: "24px",
-              fontWeight: 700,
-              letterSpacing: "-0.02em",
+              fontWeight: 500,
+              letterSpacing: "-0.01em",
               color: "var(--text-primary)",
             }}
           >
-            Cluster Overview
+            Cluster overview
           </h1>
           {headerReady ? (
             <div
@@ -1082,8 +1082,8 @@ export default function DashboardV2() {
               gap: "2px",
               background: "var(--glass-surface)",
               border: "1px solid var(--glass-border)",
-              borderRadius: "8px",
-              padding: "3px",
+              borderRadius: "10px",
+              padding: "2px",
             }}
           >
             {TIME_RANGES.map((r) => (
@@ -1093,17 +1093,29 @@ export default function DashboardV2() {
                 onClick={() => {
                   setTimeRange(r);
                 }}
+                aria-pressed={timeRange === r}
+                // A surface step, not an accent fill: the range is a filter,
+                // and accent on the overview is kept for what the data says.
                 style={{
-                  padding: "5px 12px",
-                  borderRadius: "6px",
+                  padding: "4px 12px",
+                  borderRadius: "8px",
                   border: "none",
                   cursor: "pointer",
                   fontSize: "12px",
                   fontWeight: 500,
-                  background: timeRange === r ? "var(--accent)" : "transparent",
+                  fontFamily: "var(--font-mono)",
+                  background:
+                    timeRange === r ? "var(--bg-elevated)" : "transparent",
+                  boxShadow:
+                    timeRange === r
+                      ? "inset 0 0 0 1px var(--glass-border)"
+                      : "none",
                   color:
-                    timeRange === r ? "var(--bg-base)" : "var(--text-muted)",
-                  transition: "background 0.15s, color 0.15s",
+                    timeRange === r
+                      ? "var(--text-primary)"
+                      : "var(--text-muted)",
+                  transition:
+                    "background-color 0.15s, color 0.15s, box-shadow 0.15s",
                 }}
               >
                 {r}
