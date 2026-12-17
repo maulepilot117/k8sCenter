@@ -127,7 +127,7 @@ String? volumeDataWarning(
 /// Adopt-once defaulting for a wizard whose form carries a
 /// [VolumeDataMethod]. The form starts on file-system backup and adopts
 /// the cluster's default when `/v1/velero/status` answers, until the user
-/// picks a method or leaves the last form step for the preview. After
+/// picks a method or a preview is built from the form ([beforePreview]). After
 /// either, the method is settled: a late status never changes it, so the
 /// form always matches the YAML the user reviews.
 mixin VolumeDataDefaulting<TForm> on WizardController<TForm> {
@@ -167,14 +167,15 @@ mixin VolumeDataDefaulting<TForm> on WizardController<TForm> {
   void setVolumeData(VolumeDataMethod method) =>
       updateForm((f) => withVolumeData(f, method: method, settled: true));
 
-  /// Settles the method when leaving the last form step for the preview.
+  /// Settles the method when a preview is really about to be built: after
+  /// local validation passed, so a Continue that fails validation leaves
+  /// it open to a late status (the web's validate-then-touch order).
   @override
-  Future<void> next() {
-    final toPreview = state.currentStep == steps.length - 2;
-    if (toPreview && !volumeDataSettledOf(state.form)) {
+  void beforePreview() {
+    super.beforePreview();
+    if (!volumeDataSettledOf(state.form)) {
       state = state.copyWith(form: withVolumeData(state.form, settled: true));
     }
-    return super.next();
   }
 }
 

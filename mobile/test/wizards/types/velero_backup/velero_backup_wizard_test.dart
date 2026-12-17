@@ -263,6 +263,42 @@ void main() {
       },
     );
 
+    test(
+      'a Continue that fails validation leaves the method open to a late '
+      'status',
+      () async {
+        final status = Completer<VeleroVolumeStatus>();
+        final (:container, :mock) = _makeContainer(status: () => status.future);
+        addTearDown(container.dispose);
+        final sub = _keepAlive(container);
+        addTearDown(sub.close);
+
+        final notifier = container.read(
+          veleroBackupWizardProvider(_key).notifier,
+        );
+        // No name: validateLocally fails and no preview is requested.
+        await notifier.next();
+        expect(
+          container.read(veleroBackupWizardProvider(_key)).stepErrors[0],
+          contains('name'),
+        );
+        expect(mock.requests.where((r) => r.path.endsWith('/preview')), isEmpty);
+
+        status.complete(
+          const VeleroVolumeStatus(
+            detected: true,
+            vslCount: 1,
+            nodeAgent: false,
+          ),
+        );
+        await pumpEventQueue();
+
+        final form = container.read(veleroBackupWizardProvider(_key)).form;
+        expect(form.volumeData, VolumeDataMethod.snapshot);
+        expect(form.volumeDataSettled, false);
+      },
+    );
+
     test('a failed status read keeps file-system backup', () async {
       final (:container, mock: _) = _makeContainer(
         status: () async => throw StateError('boom'),
@@ -333,6 +369,56 @@ void main() {
       final s = VeleroVolumeStatus.fromJson({'detected': true, 'vslCount': 3});
       expect(s.nodeAgent, isNull);
       expect(s.vslCount, 3);
+    });
+  });
+
+  // The real provider, not an override: the request must be pinned to the
+  // wizard's cluster so a cluster switch cannot retarget the default.
+  group('veleroVolumeStatusProvider', () {
+    test('pins the status request to the given cluster', () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      mock.onJson(
+        'GET',
+        '/api/v1/velero/status',
+        body: {
+          'data': {'detected': true, 'vslCount': 2, 'nodeAgent': true},
+        },
+      );
+      final sub = container.listen(
+        veleroVolumeStatusProvider('remote-1'),
+        (_, _) {},
+      );
+      addTearDown(sub.close);
+
+      final status = await container.read(
+        veleroVolumeStatusProvider('remote-1').future,
+      );
+
+      expect(status.detected, true);
+      expect(status.vslCount, 2);
+      expect(status.nodeAgent, true);
+      final req = mock.requests.singleWhere(
+        (r) => r.path == '/api/v1/velero/status',
+      );
+      expect(req.method, 'GET');
+      expect(req.headers['X-Cluster-ID'], 'remote-1');
+    });
+
+    test('a response without data is an error, not an empty status', () async {
+      final (:container, :mock) = _makeContainer();
+      addTearDown(container.dispose);
+      mock.onJson('GET', '/api/v1/velero/status', body: {'metadata': <String, Object>{}});
+      final sub = container.listen(
+        veleroVolumeStatusProvider('local'),
+        (_, _) {},
+      );
+      addTearDown(sub.close);
+
+      await expectLater(
+        container.read(veleroVolumeStatusProvider('local').future),
+        throwsA(isA<StateError>()),
+      );
     });
   });
 }

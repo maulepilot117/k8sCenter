@@ -43,6 +43,7 @@
 //     a Retry that immediately re-fails.
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show protected;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_error.dart';
@@ -374,8 +375,16 @@ abstract class WizardController<TForm>
   /// operator wants to retry from the Review step (e.g., transient 5xx).
   Future<void> retryPreview() => _runPreview();
 
+  /// Runs just before a preview request is built from [state.form], once
+  /// local validation has passed and the cluster pin holds. A subclass or
+  /// mixin may adjust the form here (synchronously) so the preview, and so
+  /// the YAML the operator reviews, reflects it. No-op by default.
+  @protected
+  void beforePreview() {}
+
   Future<void> _runPreview() async {
     if (!_clusterStillPinned()) return;
+    beforePreview();
     final dispatchId = ++_dispatchId;
     _safeSet(state.copyWith(
       status: WizardStatus.previewing,
