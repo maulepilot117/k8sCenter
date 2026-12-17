@@ -10,6 +10,7 @@ import '../../../cluster/cluster_provider.dart';
 import '../../widgets/duration_input.dart';
 import '../../widgets/multi_namespace_picker.dart';
 import '../../widgets/section_header.dart';
+import '../../widgets/volume_data_field.dart';
 import '../../widgets/wizard_review_body.dart';
 import '../../widgets/wizard_screen_scaffold.dart';
 import '../../widgets/wizard_unrouted_banner.dart';
@@ -185,15 +186,11 @@ class _TemplateStep extends ConsumerWidget {
           onChanged: (v) => controller
               .updateForm((f) => f.copyWith(storageLocation: v.trim())),
         ),
-        const SizedBox(height: 8),
-        SwitchListTile(
-          title: const Text('Snapshot volumes'),
-          subtitle: const Text(
-              'Capture PV snapshots via the configured snapshotter'),
-          value: state.form.snapshotVolumes,
-          contentPadding: EdgeInsets.zero,
-          onChanged: (v) =>
-              controller.updateForm((f) => f.copyWith(snapshotVolumes: v)),
+        const SizedBox(height: 16),
+        VolumeDataField(
+          clusterId: wizardKey.clusterId,
+          value: state.form.volumeData,
+          onChanged: controller.setVolumeData,
         ),
       ],
     );

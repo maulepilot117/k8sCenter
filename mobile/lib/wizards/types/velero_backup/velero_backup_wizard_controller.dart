@@ -9,7 +9,8 @@
 //     excludedNamespaces?: [],
 //     storageLocation?: string,
 //     ttl?: string,               // Velero duration (e.g. "168h")
-//     snapshotVolumes?: bool,
+//     snapshotVolumes: bool,          // both always sent; set from
+//     defaultVolumesToFsBackup: bool, // the form's VolumeDataMethod
 //     labels?: Map<String,String>,
 //   }
 //
@@ -20,6 +21,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../widgets/duration_input.dart';
+import '../../widgets/volume_data_field.dart';
 import '../../wizard_controller.dart';
 import '../../wizard_step.dart';
 
@@ -32,7 +34,8 @@ class VeleroBackupForm {
     this.includeClusterResources = false,
     this.storageLocation = '',
     this.ttl = '',
-    this.snapshotVolumes = true,
+    this.volumeData = VolumeDataMethod.fsBackup,
+    this.volumeDataSettled = false,
   });
 
   final String name;
@@ -45,7 +48,11 @@ class VeleroBackupForm {
   /// Velero duration string. Empty → omit the field (Velero default).
   final String ttl;
 
-  final bool snapshotVolumes;
+  /// How volume data is saved. See [VolumeDataDefaulting].
+  final VolumeDataMethod volumeData;
+
+  /// The user picked [volumeData], or the preview was generated from it.
+  final bool volumeDataSettled;
 
   VeleroBackupForm copyWith({
     String? name,
@@ -55,7 +62,8 @@ class VeleroBackupForm {
     bool? includeClusterResources,
     String? storageLocation,
     String? ttl,
-    bool? snapshotVolumes,
+    VolumeDataMethod? volumeData,
+    bool? volumeDataSettled,
   }) =>
       VeleroBackupForm(
         name: name ?? this.name,
@@ -66,12 +74,14 @@ class VeleroBackupForm {
             includeClusterResources ?? this.includeClusterResources,
         storageLocation: storageLocation ?? this.storageLocation,
         ttl: ttl ?? this.ttl,
-        snapshotVolumes: snapshotVolumes ?? this.snapshotVolumes,
+        volumeData: volumeData ?? this.volumeData,
+        volumeDataSettled: volumeDataSettled ?? this.volumeDataSettled,
       );
 }
 
 class VeleroBackupWizardController
-    extends WizardController<VeleroBackupForm> {
+    extends WizardController<VeleroBackupForm>
+    with VolumeDataDefaulting<VeleroBackupForm> {
   @override
   String get wizardType => 'velero-backup';
 
@@ -94,6 +104,17 @@ class VeleroBackupWizardController
   VeleroBackupForm buildInitialForm() => const VeleroBackupForm();
 
   @override
+  bool volumeDataSettledOf(VeleroBackupForm form) => form.volumeDataSettled;
+
+  @override
+  VeleroBackupForm withVolumeData(
+    VeleroBackupForm form, {
+    VolumeDataMethod? method,
+    bool? settled,
+  }) =>
+      form.copyWith(volumeData: method, volumeDataSettled: settled);
+
+  @override
   Map<String, dynamic> toPreviewBody(VeleroBackupForm form) {
     final body = <String, dynamic>{
       'name': form.name,
@@ -111,10 +132,9 @@ class VeleroBackupWizardController
     if (form.ttl.trim().isNotEmpty) {
       body['ttl'] = form.ttl.trim();
     }
-    // Always emit snapshotVolumes — toggling it explicitly in the form
-    // is the operator's intent. Backend treats `null` as default-true,
-    // but sending the bool keeps the YAML preview deterministic.
-    body['snapshotVolumes'] = form.snapshotVolumes;
+    // Always emit both volume fields so the YAML preview never depends on
+    // a backend default.
+    body.addAll(volumeDataFields(form.volumeData));
     return body;
   }
 
@@ -126,7 +146,8 @@ class VeleroBackupWizardController
         fieldPath == 'excludedNamespaces' ||
         fieldPath == 'storageLocation' ||
         fieldPath == 'ttl' ||
-        fieldPath == 'snapshotVolumes') {
+        fieldPath == 'snapshotVolumes' ||
+        fieldPath == 'defaultVolumesToFsBackup') {
       return 0;
     }
     return null;
