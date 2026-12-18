@@ -33,7 +33,7 @@ Operator action required:
        ORDER BY name;
 
   - For each flagged row, either:
-      (a) Provide a CA certificate via re-registration / credential update
+      (a) Provide a CA certificate via re-registration
           and then explicitly toggle `allow_insecure_tls = false`; or
       (b) Accept the insecure flag explicitly. SECURITY CAVEAT: bearer
           tokens traverse an unverified TLS connection — only appropriate

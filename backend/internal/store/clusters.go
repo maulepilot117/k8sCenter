@@ -116,38 +116,6 @@ func (s *ClusterStore) Create(ctx context.Context, c ClusterRecord) error {
 	return nil
 }
 
-// UpdateCredentials updates a cluster's connection credentials (encrypts before storing).
-//
-// F#19 (security audit 2026-05-22) — allowInsecureTLS is part of the
-// credential set: if an admin rotates the bearer token while removing the
-// CA, the new credentials must carry the explicit insecure opt-in or the
-// router will refuse to build a client at next request time. Forgetting to
-// thread the flag here previously left the old DB value in place, silently
-// re-enabling whatever the original registration chose. The bool is now
-// mandatory on the function signature so callers can't accidentally drop it.
-func (s *ClusterStore) UpdateCredentials(ctx context.Context, id string, apiServerURL string, caData, authData []byte, allowInsecureTLS bool) error {
-	encAuthData, err := Encrypt(authData, s.encryptionKey)
-	if err != nil {
-		return fmt.Errorf("encrypting auth data: %w", err)
-	}
-	var encCAData []byte
-	if len(caData) > 0 {
-		encCAData, err = Encrypt(caData, s.encryptionKey)
-		if err != nil {
-			return fmt.Errorf("encrypting CA data: %w", err)
-		}
-	}
-
-	_, err = s.pool.Exec(ctx, `
-		UPDATE clusters SET api_server_url = $2, ca_data = $3, auth_data = $4,
-		       allow_insecure_tls = $5, updated_at = NOW()
-		WHERE id = $1`, id, apiServerURL, encCAData, encAuthData, allowInsecureTLS)
-	if err != nil {
-		return fmt.Errorf("updating cluster credentials: %w", err)
-	}
-	return nil
-}
-
 // UpdateStatus updates a cluster's health status.
 func (s *ClusterStore) UpdateStatus(ctx context.Context, id, status, message, k8sVersion string, nodeCount int) error {
 	_, err := s.pool.Exec(ctx, `
