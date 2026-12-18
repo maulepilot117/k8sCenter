@@ -718,6 +718,10 @@ func (s *NotificationService) sendDigests(ctx context.Context) {
 			_ = s.store.UpdateChannelError(ctx, ch.ID, err.Error())
 		}
 	}
+	// Reload the channels so the next digest starts from the last_sent_at
+	// just written; the cached copy otherwise kept the old one and every
+	// digest resent everything since it.
+	s.refreshCache(ctx)
 }
 
 // suppressResourceFieldsBySource lists sources whose notifications must have
@@ -823,7 +827,18 @@ func renderDigestEmail(notifications []Notification) (string, error) {
 
 // --- Retention ---
 
+// runRetention prunes once at start, then daily: pods restart on every
+// deploy, so a prune that only ran 24h after start never ran.
 func (s *NotificationService) runRetention(ctx context.Context) {
+	prune := func(ctx context.Context) {
+		count, err := s.store.PruneOlderThan(ctx, 90*24*time.Hour)
+		if err != nil {
+			s.logger.Error("prune notifications", "error", err)
+		} else if count > 0 {
+			s.logger.Info("pruned old notifications", "count", count)
+		}
+	}
+	recoverutil.Tick(ctx, s.logger, "notifications retention prune", prune)
 	ticker := time.NewTicker(24 * time.Hour)
 	defer ticker.Stop()
 	for {
@@ -831,14 +846,7 @@ func (s *NotificationService) runRetention(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			recoverutil.Tick(ctx, s.logger, "notifications retention prune", func(ctx context.Context) {
-				count, err := s.store.PruneOlderThan(ctx, 90*24*time.Hour)
-				if err != nil {
-					s.logger.Error("prune notifications", "error", err)
-				} else if count > 0 {
-					s.logger.Info("pruned old notifications", "count", count)
-				}
-			})
+			recoverutil.Tick(ctx, s.logger, "notifications retention prune", prune)
 		}
 	}
 }

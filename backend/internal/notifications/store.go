@@ -596,8 +596,11 @@ func (s *Store) scanChannelFrom(sc channelScanner) (Channel, error) {
 	return ch, nil
 }
 
+// updated_by and last_error are nullable (a channel never edited, or one
+// whose last send succeeded) but scan into strings, and pgx refuses NULL
+// there, which failed the whole list and left dispatch with no channels.
 const channelColumns = `id, name, type, config, created_by, created_at,
-	updated_at, updated_by, last_sent_at, last_error, last_error_at`
+	updated_at, COALESCE(updated_by, ''), last_sent_at, COALESCE(last_error, ''), last_error_at`
 
 // ListChannels returns all notification channels.
 func (s *Store) ListChannels(ctx context.Context) ([]Channel, error) {
@@ -730,7 +733,7 @@ func severitiesToStrings(severities []Severity) []string {
 func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.id, r.name, r.source_filter, r.severity_filter, r.channel_id,
-		       c.name, r.enabled, r.created_by, r.created_at, r.updated_at, r.updated_by
+		       c.name, r.enabled, r.created_by, r.created_at, r.updated_at, COALESCE(r.updated_by, '')
 		FROM nc_rules r
 		INNER JOIN nc_channels c ON c.id = r.channel_id
 		ORDER BY r.created_at`)
