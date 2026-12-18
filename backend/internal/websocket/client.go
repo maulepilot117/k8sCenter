@@ -33,9 +33,12 @@ type TokenValidator interface {
 
 // SessionEpochRecheckInterval is how often an open socket re-checks its
 // local user's session epoch (passkey plan KTD21), so a passkey change or a
-// sign-out everywhere stops its events within one interval. A variable so
-// tests can shorten it.
-var SessionEpochRecheckInterval = 30 * time.Second
+// sign-out everywhere stops its events within one interval. Atomic
+// nanoseconds so a test can shorten it while an earlier test's socket
+// goroutine may still be reading it.
+var SessionEpochRecheckInterval atomic.Int64
+
+func init() { SessionEpochRecheckInterval.Store(int64(30 * time.Second)) }
 
 // Close codes the resource socket sends. closeInvalidToken is permanent:
 // the web client does not reconnect. CloseTryAgainLater (1013) is not, so a
@@ -238,7 +241,7 @@ func (c *Client) watchSessionEpoch(ctx context.Context) {
 	if user == nil || user.Provider != "local" {
 		return
 	}
-	ticker := time.NewTicker(SessionEpochRecheckInterval)
+	ticker := time.NewTicker(time.Duration(SessionEpochRecheckInterval.Load()))
 	defer ticker.Stop()
 	for {
 		select {
