@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 )
@@ -55,4 +57,22 @@ func TestPostgresLogger_ImplementsLogger(t *testing.T) {
 
 func TestSlogLogger_ImplementsLogger(t *testing.T) {
 	var _ Logger = (*SlogLogger)(nil)
+}
+
+// An entry logged without a timestamp is stamped before it is stored, so it
+// is not written as year 1 and swept by the next retention run.
+func TestPostgresLogger_StampsMissingTimestamp(t *testing.T) {
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	l := &PostgresLogger{slog: NewSlogLogger(quiet), logger: quiet, entryCh: make(chan Entry, 2)}
+	before := time.Now()
+	_ = l.Log(t.Context(), Entry{Action: "x"})
+	set := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	_ = l.Log(t.Context(), Entry{Action: "y", Timestamp: set})
+
+	if got := (<-l.entryCh).Timestamp; got.Before(before) {
+		t.Errorf("zero timestamp stored as %v; want now", got)
+	}
+	if got := (<-l.entryCh).Timestamp; !got.Equal(set) {
+		t.Errorf("set timestamp stored as %v; want %v unchanged", got, set)
+	}
 }

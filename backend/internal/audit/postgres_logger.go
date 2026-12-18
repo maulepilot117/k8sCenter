@@ -122,6 +122,12 @@ func isRetryable(err error) bool {
 // Log writes an audit entry to slog immediately and queues it for async PostgreSQL persistence.
 // This method never blocks on database I/O.
 func (l *PostgresLogger) Log(ctx context.Context, e Entry) error {
+	// An entry built without a timestamp would be stored as year 1, sort to
+	// the last page and be deleted by the next retention sweep.
+	if e.Timestamp.IsZero() {
+		e.Timestamp = time.Now().UTC()
+	}
+
 	// Always write to slog immediately (structured log output for aggregators)
 	l.slog.Log(ctx, e)
 

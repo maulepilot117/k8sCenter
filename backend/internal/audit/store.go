@@ -119,16 +119,35 @@ func (s *PostgresStore) Query(ctx context.Context, params QueryParams) ([]Entry,
 	return entries, total, rows.Err()
 }
 
-// Cleanup deletes audit entries older than the given number of days.
-// Returns the number of deleted rows. Rejects retentionDays < 1.
+// cleanupBatchSize is the number of rows one Cleanup statement deletes, so a
+// months-long backlog never holds one long transaction.
+const cleanupBatchSize = 5000
+
+// cleanupTimeout bounds one whole Cleanup run.
+const cleanupTimeout = 5 * time.Minute
+
+// Cleanup deletes audit entries older than the given number of days, in
+// batches. Returns the number of deleted rows. Rejects retentionDays < 1.
 func (s *PostgresStore) Cleanup(ctx context.Context, retentionDays int) (int64, error) {
 	if retentionDays < 1 {
 		return 0, fmt.Errorf("retentionDays must be >= 1, got %d", retentionDays)
 	}
+	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
-	result, err := s.pool.Exec(ctx, `DELETE FROM audit_logs WHERE timestamp < $1`, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("cleaning up audit entries: %w", err)
+	var total int64
+	for {
+		result, err := s.pool.Exec(ctx,
+			`DELETE FROM audit_logs WHERE id IN (
+			     SELECT id FROM audit_logs WHERE timestamp < $1 ORDER BY timestamp LIMIT $2)`,
+			cutoff, cleanupBatchSize)
+		if err != nil {
+			return total, fmt.Errorf("cleaning up audit entries: %w", err)
+		}
+		n := result.RowsAffected()
+		total += n
+		if n < cleanupBatchSize {
+			return total, nil
+		}
 	}
-	return result.RowsAffected(), nil
 }
