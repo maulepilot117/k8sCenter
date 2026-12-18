@@ -408,7 +408,7 @@ func (s *Server) handleUpdateUserPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 	removedPasskeys := 0
-	// Removing passkeys bumps the session epoch; drop the cached one so the
+	// Setting a password bumps the session epoch; drop the cached one so the
 	// account's older sessions stop on their next request.
 	defer s.TokenValidator.InvalidateEpoch(id)
 	if passkeysOn {

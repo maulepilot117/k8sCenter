@@ -6,6 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	discoveryv1listers "k8s.io/client-go/listers/discovery/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 // silentLogger returns a slog.Logger that discards output for tests.
@@ -33,7 +38,7 @@ func runWith(mw func(http.Handler) http.Handler, req *http.Request) string {
 // fail-closed default: zero configured CIDRs means NO peer is trusted,
 // so X-Forwarded-For / X-Real-IP are ignored regardless of source.
 func TestTrustedProxy_EmptyCIDR_NeverRewrites(t *testing.T) {
-	mw := TrustedProxy(nil, silentLogger())
+	mw := TrustedProxy(nil, nil, silentLogger())
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "203.0.113.5:54321" // arbitrary public peer
@@ -48,7 +53,7 @@ func TestTrustedProxy_EmptyCIDR_NeverRewrites(t *testing.T) {
 // TestTrustedProxy_TrustedPeer_HonorsHeader is the happy path: a peer
 // inside the trusted CIDR can rewrite r.RemoteAddr.
 func TestTrustedProxy_TrustedPeer_HonorsHeader(t *testing.T) {
-	mw := TrustedProxy([]string{"10.0.0.0/8"}, silentLogger())
+	mw := TrustedProxy([]string{"10.0.0.0/8"}, nil, silentLogger())
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "10.1.2.3:443" // inside trusted CIDR
@@ -63,7 +68,7 @@ func TestTrustedProxy_TrustedPeer_HonorsHeader(t *testing.T) {
 // boundary: a peer OUTSIDE the trusted CIDR cannot pin the rewrite
 // target, no matter what header they send.
 func TestTrustedProxy_UntrustedPeer_IgnoresHeader(t *testing.T) {
-	mw := TrustedProxy([]string{"10.0.0.0/8"}, silentLogger())
+	mw := TrustedProxy([]string{"10.0.0.0/8"}, nil, silentLogger())
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "203.0.113.5:54321" // outside trusted CIDR
@@ -79,7 +84,7 @@ func TestTrustedProxy_UntrustedPeer_IgnoresHeader(t *testing.T) {
 // headers are present — matches chi-RealIP precedence so downstream
 // rate-limit semantics are stable.
 func TestTrustedProxy_XRealIP_BeatsXFF(t *testing.T) {
-	mw := TrustedProxy([]string{"10.0.0.0/8"}, silentLogger())
+	mw := TrustedProxy([]string{"10.0.0.0/8"}, nil, silentLogger())
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "10.1.2.3:443"
@@ -95,7 +100,7 @@ func TestTrustedProxy_XRealIP_BeatsXFF(t *testing.T) {
 // balancer + reverse proxy chain produces "client, proxy1, proxy2".
 // The leftmost entry is the closest-to-client hop and the one we want.
 func TestTrustedProxy_XFF_LeftmostHop(t *testing.T) {
-	mw := TrustedProxy([]string{"10.0.0.0/8"}, silentLogger())
+	mw := TrustedProxy([]string{"10.0.0.0/8"}, nil, silentLogger())
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "10.1.2.3:443"
@@ -111,7 +116,7 @@ func TestTrustedProxy_XFF_LeftmostHop(t *testing.T) {
 // this guard, downstream rate-limit buckets would be keyed on arbitrary
 // non-IP strings.
 func TestTrustedProxy_MalformedHeader_LeavesRemoteAddr(t *testing.T) {
-	mw := TrustedProxy([]string{"10.0.0.0/8"}, silentLogger())
+	mw := TrustedProxy([]string{"10.0.0.0/8"}, nil, silentLogger())
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "10.1.2.3:443"
@@ -128,7 +133,7 @@ func TestTrustedProxy_MalformedHeader_LeavesRemoteAddr(t *testing.T) {
 // process, it just doesn't get added to the trust set. (The dropped
 // entry IS logged via the supplied slog.Logger.)
 func TestTrustedProxy_BadCIDR_DroppedSilently(t *testing.T) {
-	mw := TrustedProxy([]string{"definitely-not-a-cidr", "10.0.0.0/8", ""}, silentLogger())
+	mw := TrustedProxy([]string{"definitely-not-a-cidr", "10.0.0.0/8", ""}, nil, silentLogger())
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "10.1.2.3:443"
@@ -143,7 +148,7 @@ func TestTrustedProxy_BadCIDR_DroppedSilently(t *testing.T) {
 // forwarded-header. The bracketed-port form for IPv6 RemoteAddr
 // ([::1]:port) is the standard net/http shape.
 func TestTrustedProxy_IPv6(t *testing.T) {
-	mw := TrustedProxy([]string{"2001:db8::/32"}, silentLogger())
+	mw := TrustedProxy([]string{"2001:db8::/32"}, nil, silentLogger())
 
 	t.Run("trusted v6 peer rewrites", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -180,7 +185,7 @@ func TestTrustedProxy_IPv6(t *testing.T) {
 // coexist in the same trusted set — a deployment behind both an IPv4
 // and IPv6 load balancer needs both to work.
 func TestTrustedProxy_MixedV4V6CIDRs(t *testing.T) {
-	mw := TrustedProxy([]string{"10.0.0.0/8", "2001:db8::/32"}, silentLogger())
+	mw := TrustedProxy([]string{"10.0.0.0/8", "2001:db8::/32"}, nil, silentLogger())
 
 	t.Run("v4 hop", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -206,7 +211,7 @@ func TestTrustedProxy_MixedV4V6CIDRs(t *testing.T) {
 // This pins the behaviour so a refactor doesn't silently break
 // loopback handling on dual-stack stacks.
 func TestTrustedProxy_IPv4MappedV6(t *testing.T) {
-	mw := TrustedProxy([]string{"127.0.0.0/8"}, silentLogger())
+	mw := TrustedProxy([]string{"127.0.0.0/8"}, nil, silentLogger())
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "[::ffff:127.0.0.1]:443"
@@ -214,5 +219,53 @@ func TestTrustedProxy_IPv4MappedV6(t *testing.T) {
 
 	if got := runWith(mw, req); got != "198.51.100.7" {
 		t.Fatalf("v4-mapped-v6 loopback should match 127.0.0.0/8, got %q", got)
+	}
+}
+
+// The frontend BFF's pods are trusted by their live Service endpoints, with
+// no CIDR configured; any other peer, and every peer before the informer
+// has the slice, is not.
+func TestTrustedProxy_ServicePeers(t *testing.T) {
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	lister := discoveryv1listers.NewEndpointSliceLister(indexer).EndpointSlices("kc")
+	mw := TrustedProxy(nil, ServicePeers(lister, "kc-frontend"), silentLogger())
+
+	call := func(peer string) string {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = peer
+		req.Header.Set("X-Real-IP", "198.51.100.7")
+		return runWith(mw, req)
+	}
+
+	if got := call("10.42.1.5:40000"); got != "10.42.1.5:40000" {
+		t.Errorf("before the slice is known = %q; want the socket peer (fail closed)", got)
+	}
+
+	slice := func(ns, svc string, addrs ...string) *discoveryv1.EndpointSlice {
+		return &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: svc + "-abc", Labels: map[string]string{discoveryv1.LabelServiceName: svc}},
+			Endpoints:  []discoveryv1.Endpoint{{Addresses: addrs}},
+		}
+	}
+	for _, s := range []*discoveryv1.EndpointSlice{
+		slice("kc", "kc-frontend", "10.42.1.5"),
+		slice("kc", "kc-other", "10.42.1.6"),
+		slice("elsewhere", "kc-frontend", "10.42.1.7"),
+	} {
+		if err := indexer.Add(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := call("10.42.1.5:40000"); got != "198.51.100.7" {
+		t.Errorf("frontend pod = %q; want its X-Real-IP", got)
+	}
+	for _, peer := range []string{"10.42.1.6:40000", "10.42.1.7:40000", "203.0.113.5:40000"} {
+		if got := call(peer); got != peer {
+			t.Errorf("peer %s = %q; want the socket peer", peer, got)
+		}
+	}
+	if ServicePeers(nil, "kc-frontend") != nil || ServicePeers(lister, "") != nil {
+		t.Error("ServicePeers without a lister or name should be nil")
 	}
 }

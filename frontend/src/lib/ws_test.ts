@@ -153,3 +153,31 @@ test("a socket opened during the startup refresh authenticates once it lands", a
   await new Promise((r) => setTimeout(r, 0));
   expect(sock.sent).toEqual([{ type: "auth", token: "fresh-token" }]);
 });
+
+test("after a reconnect each subscription refetches what the gap missed", () => {
+  setAccessToken("t");
+  const events: string[] = [];
+  subscribe("a", "pods", "default", (type) => events.push(type));
+  const authOk = (sock: FakeSocket) => {
+    sock.readyState = FakeSocket.OPEN;
+    sock.onopen?.();
+    sock.onmessage?.({ data: JSON.stringify({ type: "auth_ok" }) });
+  };
+
+  const [first] = FakeSocket.instances;
+  authOk(first);
+  expect(events).toEqual([]);
+
+  // Token expiry: the server closes 4002, a reconnectable code.
+  first.readyState = FakeSocket.CLOSED;
+  first.onclose?.({ code: 4002 });
+  subscribe("b", "pods", "default", noop); // opens the next socket now
+  const second = FakeSocket.instances[1];
+  authOk(second);
+  expect(events).toEqual(["RESYNC"]);
+  expect(second.sent.filter((m) => m.type === "subscribe")).toHaveLength(2);
+
+  // A later auth_ok on the same socket is not a reconnect.
+  second.onmessage?.({ data: JSON.stringify({ type: "auth_ok" }) });
+  expect(events).toEqual(["RESYNC"]);
+});

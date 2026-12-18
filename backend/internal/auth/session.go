@@ -117,6 +117,24 @@ func (s *SessionStore) Restore(session *RefreshSession) {
 	s.sessions.Store(session.Token, *session)
 }
 
+// CapExpiry lowers a stored session's expiry to notAfter when it is later.
+// The refresh handler uses it to keep an OIDC sign-in session's 1h cap
+// absolute across rotation. CompareAndSwap keeps it from resurrecting a
+// token that was rotated or revoked in between.
+func (s *SessionStore) CapExpiry(token string, notAfter time.Time) {
+	val, ok := s.sessions.Load(token)
+	if !ok {
+		return
+	}
+	session := val.(RefreshSession)
+	if !session.ExpiresAt.After(notAfter) {
+		return
+	}
+	capped := session
+	capped.ExpiresAt = notAfter
+	s.sessions.CompareAndSwap(token, session, capped)
+}
+
 // Revoke deletes a refresh token (e.g., on logout).
 func (s *SessionStore) Revoke(token string) {
 	s.sessions.Delete(token)

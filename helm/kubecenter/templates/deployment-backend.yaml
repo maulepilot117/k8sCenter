@@ -89,6 +89,12 @@ spec:
             - name: GOMEMLIMIT
               value: {{ .Values.backend.goMemLimit | quote }}
             {{- end }}
+            {{- if .Values.frontend.enabled }}
+            # The BFF relays the browser's IP in X-Real-IP; the backend trusts
+            # it only from this Service's live pod IPs.
+            - name: KUBECENTER_SERVER_FRONTENDSERVICE
+              value: {{ printf "%s/%s" .Release.Namespace (include "kubecenter.frontendFullname" .) | quote }}
+            {{- end }}
             # Secrets — always from the app Secret
             - name: KUBECENTER_AUTH_JWTSECRET
               valueFrom:

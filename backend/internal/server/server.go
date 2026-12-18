@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -619,7 +621,15 @@ func New(deps Deps) *Server {
 	// `chimw.RealIP` blanket call.
 	s.Router.Use(chimw.RequestID)
 	s.Router.Use(middleware.CaptureSocketPeer)
-	s.Router.Use(middleware.TrustedProxy(deps.Config.Server.TrustedProxyCIDRs, deps.Logger))
+	//
+	// The frontend BFF's own pods are trusted too, by their live IPs: the
+	// BFF relays the browser's address in X-Real-IP, so without this every
+	// browser shared the BFF pod's rate-limit bucket.
+	var frontendPeers func(net.IP) bool
+	if ns, name, ok := strings.Cut(deps.Config.Server.FrontendService, "/"); ok && deps.Informers != nil {
+		frontendPeers = middleware.ServicePeers(deps.Informers.EndpointSlices().EndpointSlices(ns), name)
+	}
+	s.Router.Use(middleware.TrustedProxy(deps.Config.Server.TrustedProxyCIDRs, frontendPeers, deps.Logger))
 	s.Router.Use(slogMiddleware(deps.Logger))
 	s.Router.Use(chimw.Recoverer)
 	s.Router.Use(chimw.CleanPath)

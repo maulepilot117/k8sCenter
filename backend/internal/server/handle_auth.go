@@ -325,6 +325,12 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// An OIDC refresh never asks the IdP, so the 1h cap must count from
+	// sign-in, not from this refresh: the successor inherits the rotated
+	// session's expiry. LDAP revalidates on every refresh and may slide.
+	if session.Provider == "oidc" {
+		s.Sessions.CapExpiry(newRefreshToken, session.ExpiresAt)
+	}
 
 	// A routine refresh is not audited: the client refreshes on every page
 	// load and every 15 minutes, which buried the audit log in "refresh"

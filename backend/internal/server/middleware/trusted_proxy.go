@@ -5,6 +5,10 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	discoveryv1listers "k8s.io/client-go/listers/discovery/v1"
 )
 
 // TrustedProxy returns a middleware that rewrites r.RemoteAddr from
@@ -37,7 +41,11 @@ import (
 //   - IPv6 zone identifiers ([fe80::1%eth0]:port) are stripped from
 //     the peer address before CIDR matching; net.ParseIP ignores the
 //     zone and returns the unzoned address.
-func TrustedProxy(cidrs []string, logger *slog.Logger) func(http.Handler) http.Handler {
+//   - trustPeer, when non-nil, trusts a peer the CIDRs do not cover. The
+//     server passes the frontend BFF's live pod IPs, so the browser's IP
+//     the BFF relays in X-Real-IP keys the rate limits without trusting a
+//     whole pod range.
+func TrustedProxy(cidrs []string, trustPeer func(net.IP) bool, logger *slog.Logger) func(http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -83,12 +91,12 @@ func TrustedProxy(cidrs []string, logger *slog.Logger) func(http.Handler) http.H
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if len(trusted) == 0 {
+			if len(trusted) == 0 && trustPeer == nil {
 				next.ServeHTTP(w, r)
 				return
 			}
 			peer := socketPeerIP(r.RemoteAddr)
-			if peer == nil || !ipInAny(peer, trusted) {
+			if peer == nil || (!ipInAny(peer, trusted) && (trustPeer == nil || !trustPeer(peer))) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -147,4 +155,32 @@ func ipInAny(ip net.IP, nets []*net.IPNet) bool {
 		}
 	}
 	return false
+}
+
+// ServicePeers returns a TrustedProxy trustPeer func that matches the
+// addresses of the pods behind one Service, read from an EndpointSlice
+// lister scoped to its namespace. Every address counts, ready or not: they
+// are all that Service's pods. Nil when there is no lister or name, and an
+// unsynced or failing lister matches nothing, so both fail closed.
+func ServicePeers(lister discoveryv1listers.EndpointSliceNamespaceLister, service string) func(net.IP) bool {
+	if lister == nil || service == "" {
+		return nil
+	}
+	selector := labels.SelectorFromSet(labels.Set{discoveryv1.LabelServiceName: service})
+	return func(ip net.IP) bool {
+		slices, err := lister.List(selector)
+		if err != nil {
+			return false
+		}
+		for _, slice := range slices {
+			for _, ep := range slice.Endpoints {
+				for _, addr := range ep.Addresses {
+					if ip.Equal(net.ParseIP(addr)) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
 }

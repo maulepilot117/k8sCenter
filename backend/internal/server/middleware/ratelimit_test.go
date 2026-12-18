@@ -39,7 +39,7 @@ func TestRateLimiter_AllowsWithinLimit(t *testing.T) {
 	rl := NewRateLimiter()
 
 	for i := 0; i < 5; i++ {
-		allowed, _ := rl.Check("192.168.1.1")
+		allowed, _ := rl.CheckKey("192.168.1.1")
 		if !allowed {
 			t.Errorf("request %d should be allowed", i+1)
 		}
@@ -51,11 +51,11 @@ func TestRateLimiter_BlocksOverLimit(t *testing.T) {
 
 	// Use up the limit
 	for i := 0; i < 5; i++ {
-		rl.Check("192.168.1.1")
+		rl.CheckKey("192.168.1.1")
 	}
 
 	// 6th request should be blocked
-	allowed, _ := rl.Check("192.168.1.1")
+	allowed, _ := rl.CheckKey("192.168.1.1")
 	if allowed {
 		t.Error("6th request should be rate limited")
 	}
@@ -66,15 +66,15 @@ func TestRateLimiter_DifferentIPsIndependent(t *testing.T) {
 
 	// Exhaust IP 1
 	for i := 0; i < 5; i++ {
-		rl.Check("192.168.1.1")
+		rl.CheckKey("192.168.1.1")
 	}
-	allowed, _ := rl.Check("192.168.1.1")
+	allowed, _ := rl.CheckKey("192.168.1.1")
 	if allowed {
 		t.Error("IP 1 should be rate limited")
 	}
 
 	// IP 2 should still be allowed
-	allowed, _ = rl.Check("192.168.1.2")
+	allowed, _ = rl.CheckKey("192.168.1.2")
 	if !allowed {
 		t.Error("IP 2 should not be rate limited")
 	}
@@ -85,10 +85,10 @@ func TestRateLimiter_RetryAfter(t *testing.T) {
 
 	// Exhaust the limit
 	for i := 0; i < 6; i++ {
-		rl.Check("192.168.1.1")
+		rl.CheckKey("192.168.1.1")
 	}
 
-	_, retryAfter := rl.Check("192.168.1.1")
+	_, retryAfter := rl.CheckKey("192.168.1.1")
 	if retryAfter <= 0 || retryAfter > 61 {
 		t.Errorf("expected retry after between 1 and 61 seconds, got %d", retryAfter)
 	}
@@ -97,7 +97,7 @@ func TestRateLimiter_RetryAfter(t *testing.T) {
 func TestRateLimiter_RetryAfter_UnknownIP(t *testing.T) {
 	rl := NewRateLimiter()
 
-	allowed, retryAfter := rl.Check("unknown-ip")
+	allowed, retryAfter := rl.CheckKey("unknown-ip")
 	if !allowed {
 		t.Error("unknown IP should be allowed")
 	}
@@ -135,43 +135,19 @@ func TestRateLimiter_CheckKey_NamespaceIsolation(t *testing.T) {
 	}
 }
 
-// TestRateLimiter_CheckKey_BackCompat — Check(ip) and CheckKey(ip)
-// share the bucket so the existing IP-throttle middleware (which still
-// calls Check) and the new account-throttle handler code (which calls
-// CheckKey) interact correctly when wiring overlaps.
-func TestRateLimiter_CheckKey_BackCompat(t *testing.T) {
-	rl := NewRateLimiterWithRate(2, time.Minute)
-
-	// CheckKey via the new name eats 1 token.
-	if allowed, _ := rl.CheckKey("10.0.0.1"); !allowed {
-		t.Fatal("first CheckKey call should be allowed")
-	}
-	// Check via the legacy alias eats the second token.
-	if allowed, _ := rl.Check("10.0.0.1"); !allowed {
-		t.Fatal("second Check call should be allowed")
-	}
-	// Third should be blocked regardless of which alias is used.
-	if allowed, _ := rl.Check("10.0.0.1"); allowed {
-		t.Fatal("third call should be rate limited (Check)")
-	}
-	if allowed, _ := rl.CheckKey("10.0.0.1"); allowed {
-		t.Fatal("third call should still be rate limited via CheckKey alias")
-	}
-}
-
 func TestRateLimiterWithRate_CustomLimit(t *testing.T) {
 	rl := NewRateLimiterWithRate(30, time.Minute)
 
 	// All 30 requests should be allowed
 	for i := 0; i < 30; i++ {
-		allowed, _ := rl.Check("192.168.1.1")
+		allowed, _ := rl.CheckKey("192.168.1.1")
 		if !allowed {
 			t.Errorf("request %d should be allowed with rate 30", i+1)
 		}
 	}
 
 	// 31st request should be blocked
-	allowed, retryAfter := rl.Check("192.168.1.1")
+	allowed, retryAfter := rl.CheckKey("192.168.1.1")
 	if allowed {
 		t.Error("31st request should be rate limited with rate 30")
 	}

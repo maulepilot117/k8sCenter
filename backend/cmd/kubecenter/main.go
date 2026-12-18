@@ -246,8 +246,18 @@ func main() {
 				logger.Error("failed to register local cluster", "error", err)
 			}
 
-			// Start retention cleanup goroutine
-			go func() {
+			// Audit retention: one sweep at start, then daily. Pods restart on
+			// every deploy, so a sweep that only ran 24h after start never ran.
+			go recoverutil.Safe(logger, "audit retention", func() {
+				sweep := func(ctx context.Context) {
+					deleted, err := pgLogger.Cleanup(ctx, cfg.Audit.RetentionDays)
+					if err != nil {
+						logger.Error("audit cleanup failed", "error", err)
+					} else if deleted > 0 {
+						logger.Info("audit cleanup completed", "deleted", deleted)
+					}
+				}
+				recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
 				ticker := time.NewTicker(24 * time.Hour)
 				defer ticker.Stop()
 				for {
@@ -255,15 +265,10 @@ func main() {
 					case <-ctx.Done():
 						return
 					case <-ticker.C:
-						deleted, err := pgLogger.Cleanup(ctx, cfg.Audit.RetentionDays)
-						if err != nil {
-							logger.Error("audit cleanup failed", "error", err)
-						} else if deleted > 0 {
-							logger.Info("audit cleanup completed", "deleted", deleted)
-						}
+						recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
 					}
 				}
-			}()
+			})
 
 			// Close database on shutdown
 			defer db.Close()

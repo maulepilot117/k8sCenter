@@ -3,7 +3,7 @@
  * WebSocket client with auth, subscribe/unsubscribe, and reconnect with backoff.
  */
 
-import { getAccessToken, readyAccessToken, setAccessToken } from "@/lib/api.ts";
+import { getAccessToken, readyAccessToken, refreshSession } from "@/lib/api.ts";
 import { signal } from "@/src/lib/signals.ts";
 
 export type WSStatus = "connecting" | "connected" | "disconnected";
@@ -40,6 +40,8 @@ let reconnectAttempt = 0;
 let reconnectTimer: number | null = null;
 const subscriptions = new Map<string, Subscription>();
 let authenticated = false;
+/** Set by a close; the next auth_ok must refetch what the gap missed. */
+let missedEvents = false;
 
 /** Cancellation token for in-flight reconnect attempts (todo-213). */
 let reconnectCancelToken = { canceled: false };
@@ -128,6 +130,7 @@ export function connectWS(): void {
     if (ws !== sock) return;
     ws = null;
     authenticated = false;
+    missedEvents = true;
     wsStatus.value = "disconnected";
 
     // Do not reconnect on permanent auth failures
@@ -161,10 +164,13 @@ function handleMessage(msg: {
       authenticated = true;
       wsStatus.value = "connected";
       reconnectAttempt = 0;
-      // Re-subscribe all active subscriptions
+      // Re-subscribe all active subscriptions. The hub sends no snapshot, so
+      // after a reconnect each one refetches over REST what the gap missed.
       for (const sub of subscriptions.values()) {
         sendSubscribe(sub);
+        if (missedEvents) sub.onEvent(EVENT_RESYNC, null);
       }
+      missedEvents = false;
       break;
 
     case MSG_EVENT:
@@ -215,28 +221,6 @@ function sendSubscribe(sub: Subscription): void {
   }
 }
 
-/**
- * Refresh the access token before a WS reconnect attempt.
- * The previous token may have expired during the disconnect period.
- */
-async function refreshTokenForWS(): Promise<void> {
-  try {
-    const res = await fetch("/api/v1/auth/refresh", {
-      method: "POST",
-      credentials: "include",
-      headers: { "X-Requested-With": "XMLHttpRequest" },
-    });
-    if (res.ok) {
-      const body = await res.json();
-      if (body.data?.accessToken) {
-        setAccessToken(body.data.accessToken);
-      }
-    }
-  } catch {
-    // Token refresh failed — connectWS will proceed and fail on auth
-  }
-}
-
 function scheduleReconnect(): void {
   if (reconnectTimer !== null) return;
 
@@ -256,8 +240,10 @@ function scheduleReconnect(): void {
   reconnectTimer = globalThis.setTimeout(async () => {
     reconnectTimer = null;
     if (token.canceled) return;
-    // Refresh token before reconnecting (may have expired during disconnect)
-    await refreshTokenForWS();
+    // Refresh before reconnecting: the token may have expired (the server
+    // closes 4002 when it does). The shared single-flight refresh, because
+    // refresh tokens are single-use and an API call may be refreshing too.
+    await refreshSession();
     if (token.canceled) return;
     connectWS();
   }, delay) as unknown as number;
@@ -301,6 +287,7 @@ export function disconnectWS(): void {
     reconnectTimer = null;
   }
   reconnectAttempt = 0;
+  missedEvents = false;
   subscriptions.clear();
   if (ws) {
     ws.close();

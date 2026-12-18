@@ -33,14 +33,22 @@ type TokenValidator interface {
 
 // SessionEpochRecheckInterval is how often an open socket re-checks its
 // local user's session epoch (passkey plan KTD21), so a passkey change or a
-// sign-out everywhere stops its events within one interval. A variable so
-// tests can shorten it.
-var SessionEpochRecheckInterval = 30 * time.Second
+// sign-out everywhere stops its events within one interval. Atomic
+// nanoseconds so a test can shorten it while an earlier test's socket
+// goroutine may still be reading it.
+var SessionEpochRecheckInterval atomic.Int64
+
+func init() { SessionEpochRecheckInterval.Store(int64(30 * time.Second)) }
 
 // Close codes the resource socket sends. closeInvalidToken is permanent:
 // the web client does not reconnect. CloseTryAgainLater (1013) is not, so a
 // database blip while the epoch is read does not stop live updates.
 const closeInvalidToken = 4001
+
+// closeTokenExpired ends a socket whose access token expired. It is not one
+// of the client's auth-failure codes, so the client refreshes its token and
+// reconnects; a revoked user's refresh fails and that reconnect gets 4001.
+const closeTokenExpired = 4002
 
 // Client represents a single WebSocket connection.
 type Client struct {
@@ -49,7 +57,10 @@ type Client struct {
 	send chan []byte
 	// user is set once, by ReadPump after the auth message, and read by the
 	// hub's goroutine too: the hub registers a client before it authenticates.
-	user           atomic.Pointer[auth.User]
+	user atomic.Pointer[auth.User]
+	// expiresAt is the expiry of the token the socket authenticated with,
+	// set by waitForAuth and read only by ReadPump's goroutine.
+	expiresAt      time.Time
 	tokenValidator TokenValidator
 	logger         *slog.Logger
 }
@@ -96,6 +107,9 @@ func (c *Client) ReadPump() {
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	defer stopWatch()
 	go recoverutil.Safe(c.logger, "ws resources session epoch", func() { c.watchSessionEpoch(watchCtx) })
+	if !c.expiresAt.IsZero() {
+		go recoverutil.Safe(c.logger, "ws resources token expiry", func() { c.closeAtExpiry(watchCtx, c.expiresAt) })
+	}
 
 	c.conn.SetReadDeadline(time.Now().Add(pongWait))
 
@@ -186,6 +200,9 @@ func (c *Client) waitForAuth() bool {
 
 	user := auth.UserFromClaims(claims)
 	c.user.Store(user)
+	if claims.ExpiresAt != nil {
+		c.expiresAt = claims.ExpiresAt.Time
+	}
 
 	data := mustJSON(OutgoingMessage{Type: MsgTypeAuthOK})
 	c.conn.SetWriteDeadline(time.Now().Add(writeWait))
@@ -195,6 +212,22 @@ func (c *Client) waitForAuth() bool {
 
 	c.logger.Info("websocket client authenticated", "user", user.Username)
 	return true
+}
+
+// closeAtExpiry closes the socket when the token it authenticated with
+// expires. Its roles and groups are frozen in that token, and the epoch
+// watch covers local accounts only, so without this an LDAP or OIDC user
+// removed from a group kept receiving events for as long as the tab stayed
+// open (#608 KTD11, as the other streams). It stops when ctx ends.
+func (c *Client) closeAtExpiry(ctx context.Context, expiresAt time.Time) {
+	timer := time.NewTimer(time.Until(expiresAt))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+		c.sendCloseError(closeTokenExpired, "token expired")
+		c.conn.Close()
+	}
 }
 
 // watchSessionEpoch closes the socket once its local user's session epoch
@@ -208,7 +241,7 @@ func (c *Client) watchSessionEpoch(ctx context.Context) {
 	if user == nil || user.Provider != "local" {
 		return
 	}
-	ticker := time.NewTicker(SessionEpochRecheckInterval)
+	ticker := time.NewTicker(time.Duration(SessionEpochRecheckInterval.Load()))
 	defer ticker.Stop()
 	for {
 		select {

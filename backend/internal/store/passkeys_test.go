@@ -35,7 +35,9 @@ func testBytes(owner, label string, n int) []byte {
 func newPasskeyUser(t *testing.T, users *UserStore, s *PasskeyStore) string {
 	t.Helper()
 	id := newTestLocalUser(t, users)
-	if err := users.UpdatePassword(t.Context(), id, testPHC); err != nil {
+	// Raw SQL, not UpdatePassword: setting a password bumps the session
+	// epoch, and these tests count epochs from 0.
+	if _, err := users.pool.Exec(t.Context(), `UPDATE local_users SET password_phc = $2 WHERE id = $1`, id, testPHC); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.EnsureUserHandle(t.Context(), id, testBytes(id, "handle", 32)); err != nil {

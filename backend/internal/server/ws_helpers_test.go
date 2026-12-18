@@ -507,9 +507,8 @@ func TestWSResources_SessionEpoch(t *testing.T) {
 // leaves it open, and within one re-check of the epoch moving it closes
 // with 4001.
 func TestWSResources_OpenSocketEndsWhenSessionEpochMoves(t *testing.T) {
-	prev := ws.SessionEpochRecheckInterval
-	ws.SessionEpochRecheckInterval = 20 * time.Millisecond
-	t.Cleanup(func() { ws.SessionEpochRecheckInterval = prev })
+	prev := ws.SessionEpochRecheckInterval.Swap(int64(20 * time.Millisecond))
+	t.Cleanup(func() { ws.SessionEpochRecheckInterval.Store(prev) })
 	srv, src, url := resourcesSocket(t)
 
 	conn, _, err := websocket.DefaultDialer.Dial(url, http.Header{"Origin": {"http://localhost"}})

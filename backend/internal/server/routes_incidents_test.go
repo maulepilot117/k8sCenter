@@ -189,10 +189,10 @@ func TestRoutes_IncidentsRateLimitedPerUserWithOwnBucket(t *testing.T) {
 	if code := changesSend(srv, other, http.MethodGet, path, false); code != http.StatusServiceUnavailable {
 		t.Fatalf("other user: status %d, want 503 (own budget)", code)
 	}
-	if allowed, _ := srv.YAMLRateLimiter.Check("192.0.2.1"); !allowed {
+	if allowed, _ := srv.YAMLRateLimiter.CheckKey("192.0.2.1"); !allowed {
 		t.Fatal("incident reads consumed the YAML rate-limit bucket")
 	}
-	if allowed, _ := srv.ChangesRateLimiter.Check("changes:user:local:u1"); !allowed {
+	if allowed, _ := srv.ChangesRateLimiter.CheckKey("changes:user:local:u1"); !allowed {
 		t.Fatal("incident reads consumed the changes rate-limit bucket")
 	}
 }

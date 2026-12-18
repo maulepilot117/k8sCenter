@@ -1,10 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
-import type { IncomingHttpHeaders, OutgoingHttpHeaders } from "node:http";
+import type {
+  IncomingHttpHeaders,
+  IncomingMessage,
+  OutgoingHttpHeaders,
+} from "node:http";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import {
   type ApiProxyOptions,
+  clientIp,
   handleApiProxy,
   isOIDCRedirectPath,
+  isPrivateAddress,
   isValidBackendPath,
   PROXY_TIMEOUT_MS,
 } from "./api-proxy.ts";
@@ -138,6 +144,53 @@ test("a header outside the forward allowlist is not sent to the backend", async 
 
   expect(seenHeaders.authorization).toBe("Bearer secret-token");
   expect(seenHeaders["x-not-allowlisted"]).toBeUndefined();
+});
+
+test("the browser's IP reaches the backend as X-Real-IP, never the client's own", async () => {
+  const seen: (string | string[] | undefined)[] = [];
+  const backend = await startStubBackend((req, res) => {
+    seen.push(req.headers["x-real-ip"]);
+    res.end("ok");
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+
+  // Behind an ingress: the right-most X-Forwarded-For entry, which the
+  // ingress appended, not the client-written left-most one or X-Real-IP.
+  await fetch(`${proxy.url}/api/v1/pods`, {
+    headers: {
+      "x-forwarded-for": "203.0.113.9, 198.51.100.7",
+      "x-real-ip": "6.6.6.6",
+    },
+  });
+  // No proxy in front: the socket peer.
+  await fetch(`${proxy.url}/api/v1/pods`);
+
+  expect(seen[0]).toBe("198.51.100.7");
+  expect(seen[1]).toMatch(/127\.0\.0\.1$/);
+});
+
+test("X-Forwarded-For counts only when a private hop sent it", () => {
+  const req = (peer: string, xff?: string) =>
+    ({
+      socket: { remoteAddress: peer },
+      headers: xff ? { "x-forwarded-for": xff } : {},
+    }) as unknown as IncomingMessage;
+
+  // A public peer is the browser itself: its header is its own choice.
+  expect(clientIp(req("203.0.113.50", "1.2.3.4"))).toBe("203.0.113.50");
+  // An ingress pod appended the last entry.
+  expect(clientIp(req("10.42.0.7", "1.2.3.4, 198.51.100.7"))).toBe(
+    "198.51.100.7",
+  );
+  expect(clientIp(req("::ffff:192.168.1.4", "198.51.100.7"))).toBe(
+    "198.51.100.7",
+  );
+  expect(clientIp(req("fd00::1", "198.51.100.7"))).toBe("198.51.100.7");
+  expect(clientIp(req("10.42.0.7"))).toBe("10.42.0.7");
+  expect(isPrivateAddress("172.32.0.1")).toBe(false);
+  expect(isPrivateAddress("100.64.0.1")).toBe(true);
 });
 
 test("a forwarded header arriving with unexpected casing is still matched by the allowlist", async () => {

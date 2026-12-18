@@ -27,6 +27,49 @@ export const FORWARD_HEADERS = [
   "cookie",
 ];
 
+/**
+ * The browser's IP, relayed to the backend as X-Real-IP so its per-IP rate
+ * limits and audit SourceIP see the user rather than this pod. The backend
+ * honours it only from this Service's pods. The client's own X-Real-IP is
+ * never forwarded (it is not in FORWARD_HEADERS).
+ *
+ * The right-most X-Forwarded-For entry is the address the ingress (or
+ * Gateway) appended for its own peer, so a client cannot choose it. That
+ * holds only when a proxy did the appending, so the header is read only
+ * when the socket peer is a loopback or private address (a cluster hop);
+ * a public peer is the client itself and its header is ignored.
+ * shortcut: a NodePort or LoadBalancer that source-NATs to a node IP, or a
+ * client on the cluster's private network, still looks like a hop and can
+ * choose its rate-limit bucket and audit SourceIP; the per-account login
+ * throttle still applies. Name the proxy's addresses explicitly if such
+ * installs matter.
+ */
+export function clientIp(req: IncomingMessage): string | undefined {
+  const peer = req.socket.remoteAddress;
+  if (!peer || !isPrivateAddress(peer)) return peer || undefined;
+  const xff = req.headers["x-forwarded-for"];
+  const joined = Array.isArray(xff) ? xff.join(",") : xff;
+  return joined?.split(",").at(-1)?.trim() || peer;
+}
+
+/** Loopback, RFC 1918, CGNAT (100.64/10), link-local and IPv6 ULA. */
+export function isPrivateAddress(ip: string): boolean {
+  const v4 = ip.toLowerCase().replace(/^::ffff:/, "");
+  const m = v4.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    return (
+      a === 10 ||
+      a === 127 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254)
+    );
+  }
+  return v4 === "::1" || /^f[cd]/.test(v4) || /^fe[89ab]/.test(v4);
+}
+
 /** Hop-by-hop headers to strip from backend responses. */
 export const HOP_BY_HOP_HEADERS = [
   "connection",
@@ -129,6 +172,8 @@ export async function handleApiProxy(
       headers.set(name, value.join(", "));
     }
   }
+  const ip = clientIp(req);
+  if (ip) headers.set("x-real-ip", ip);
 
   // OIDC callback paths return HTTP 302 redirects that the browser must
   // follow directly. redirect: "manual" prevents fetch() from following

@@ -256,12 +256,19 @@ func TestUserStore_PasswordAndPasskeysNeverCoexist(t *testing.T) {
 		t.Errorf("epoch after removing passkeys = %d, want %d", got, epoch+1)
 	}
 
-	// With no passkeys to remove, the reset leaves the epoch alone.
+	// With no passkeys to remove, a reset still ends the old sessions: they
+	// may have signed in with the leaked password being replaced.
 	if removed, err := users.ResetPasswordRemovingPasskeys(ctx, id, testPHC); err != nil || removed != 0 {
 		t.Errorf("second reset = %d, %v; want 0 removed", removed, err)
 	}
-	if got, _ := users.SessionEpoch(ctx, id); got != epoch+1 {
-		t.Errorf("epoch after a reset that removed nothing = %d, want %d", got, epoch+1)
+	if got, _ := users.SessionEpoch(ctx, id); got != epoch+2 {
+		t.Errorf("epoch after a reset that removed nothing = %d, want %d", got, epoch+2)
+	}
+	if err := users.UpdatePassword(ctx, id, testPHC); err != nil {
+		t.Fatalf("UpdatePassword: %v", err)
+	}
+	if got, _ := users.SessionEpoch(ctx, id); got != epoch+3 {
+		t.Errorf("epoch after UpdatePassword = %d, want %d", got, epoch+3)
 	}
 	if _, err := users.ResetPasswordRemovingPasskeys(ctx, id+"-missing", testPHC); !errors.Is(err, auth.ErrUserNotFound) {
 		t.Errorf("reset for a missing user = %v, want ErrUserNotFound", err)

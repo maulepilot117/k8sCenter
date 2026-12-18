@@ -69,8 +69,7 @@ type ClusterRouter struct {
 
 	// F#8 (round-3) — eviction callbacks. Subsystems that maintain their
 	// own per-cluster cache (e.g. certmanager.Handler.remoteCache) register
-	// a hook here so EvictCluster propagates to them on cluster deletion
-	// or credential update. Without this, the cert-manager remote cache
+	// a hook here so EvictCluster propagates to them on cluster deletion. Without this, the cert-manager remote cache
 	// would keep serving stale data for up to the next cacheTTL window
 	// even after the cluster is gone from the registry, which means a
 	// re-registered cluster ID could briefly leak the previous tenant's
@@ -238,7 +237,7 @@ type TargetSchema struct {
 	// BUILT. If a cluster row is replaced under the same id without an
 	// EvictCluster call, Generation can lag reality by up to one cache TTL
 	// (clientCacheTTL). Staleness is handled by EvictCluster, which
-	// ClusterRouter callers invoke on cluster deletion and credential update.
+	// ClusterRouter callers invoke on cluster deletion.
 	Generation string
 	IsLocal    bool
 	Discovery  discovery.DiscoveryInterface
@@ -483,7 +482,7 @@ func normalizedClusterID(clusterID string) string {
 }
 
 // EvictCluster removes all cached clients for a cluster (call on cluster
-// deletion or credential update). F#8 (round-3) — also invokes every
+// deletion). F#8 (round-3) — also invokes every
 // registered RegisterEvictHook callback so subsystems that hold their own
 // per-cluster caches (cert-manager remote cache, future ESO/policy caches)
 // drop their entries in the same operation.
@@ -519,7 +518,7 @@ func (cr *ClusterRouter) EvictCluster(clusterID string) {
 
 // RegisterEvictHook subscribes a callback to EvictCluster. Used by
 // subsystems (cert-manager, ESO, policy) that maintain their own
-// per-cluster caches so a cluster deletion or credential update wipes
+// per-cluster caches so a cluster deletion wipes
 // every layer in one operation. Wiring lives in main.go — keeping the
 // hook list inside ClusterRouter avoids cyclic imports between k8s and
 // the downstream cache holders. F#8.

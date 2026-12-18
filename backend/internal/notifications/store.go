@@ -596,8 +596,11 @@ func (s *Store) scanChannelFrom(sc channelScanner) (Channel, error) {
 	return ch, nil
 }
 
+// updated_by and last_error are nullable (a channel never edited, or one
+// whose last send succeeded) but scan into strings, and pgx refuses NULL
+// there, which failed the whole list and left dispatch with no channels.
 const channelColumns = `id, name, type, config, created_by, created_at,
-	updated_at, updated_by, last_sent_at, last_error, last_error_at`
+	updated_at, COALESCE(updated_by, ''), last_sent_at, COALESCE(last_error, ''), last_error_at`
 
 // ListChannels returns all notification channels.
 func (s *Store) ListChannels(ctx context.Context) ([]Channel, error) {
@@ -697,9 +700,12 @@ func (s *Store) UpdateChannelError(ctx context.Context, id, errMsg string) error
 }
 
 // UpdateChannelLastSent updates the last_sent_at timestamp and clears errors for digest tracking.
-func (s *Store) UpdateChannelLastSent(ctx context.Context, id string) error {
+// UpdateChannelLastSent records a successful digest. at is the created_at of
+// the newest notification it carried, so the next digest starts after it and
+// a row inserted while this one was being built is not skipped.
+func (s *Store) UpdateChannelLastSent(ctx context.Context, id string, at time.Time) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE nc_channels SET last_sent_at = now(), last_error = NULL, last_error_at = NULL WHERE id = $1`, id)
+		UPDATE nc_channels SET last_sent_at = $2, last_error = NULL, last_error_at = NULL WHERE id = $1`, id, at)
 	if err != nil {
 		return fmt.Errorf("update channel last sent: %w", err)
 	}
@@ -730,7 +736,7 @@ func severitiesToStrings(severities []Severity) []string {
 func (s *Store) ListRules(ctx context.Context) ([]Rule, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.id, r.name, r.source_filter, r.severity_filter, r.channel_id,
-		       c.name, r.enabled, r.created_by, r.created_at, r.updated_at, r.updated_by
+		       c.name, r.enabled, r.created_by, r.created_at, r.updated_at, COALESCE(r.updated_by, '')
 		FROM nc_rules r
 		INNER JOIN nc_channels c ON c.id = r.channel_id
 		ORDER BY r.created_at`)

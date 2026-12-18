@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { type WebSocket as ServerClientSocket, WebSocketServer } from "ws";
+import { clientIp } from "./api-proxy.ts";
 import { rawHeaderLines } from "./headers.ts";
 import { checkWsPath, remapCloseCode } from "./ws-allowlist.ts";
 
@@ -27,6 +28,17 @@ export const MAX_QUEUE_MESSAGES = 32;
 export const MAX_QUEUE_BYTES = 256 * 1024;
 export const HANDSHAKE_TIMEOUT_MS = 10_000;
 export const IDLE_TIMEOUT_MS = 60_000;
+/**
+ * Largest single message a browser may send. `ws` buffers a frame whole, before
+ * any auth, and its default is 100 MiB, so a few frames could OOM the pod.
+ * Browsers only send subscribe frames and terminal keystrokes.
+ */
+export const MAX_PAYLOAD_BYTES = 1024 * 1024;
+/**
+ * Backend data queued for a browser that does not read it (a busy log tail
+ * to a stalled tab). Past this the bridge closes instead of growing memory.
+ */
+export const MAX_CLIENT_BUFFERED_BYTES = 8 * 1024 * 1024;
 /**
  * How often the bridge pings the browser to prove the connection is alive.
  *
@@ -160,7 +172,10 @@ export function attachWsProxy(
   options: AttachWsProxyOptions = {},
 ): void {
   const ownUnmatchedPaths = options.ownUnmatchedPaths ?? true;
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_PAYLOAD_BYTES,
+  });
 
   httpServer.on(
     "upgrade",
@@ -210,6 +225,7 @@ export function attachWsProxy(
           bridgeConnection(clientWs, check.path, {
             backendUrl: options.backendUrl ?? getBackendUrl(),
             origin: req.headers.origin,
+            clientIp: clientIp(req),
             maxQueueMessages: options.maxQueueMessages ?? MAX_QUEUE_MESSAGES,
             maxQueueBytes: options.maxQueueBytes ?? MAX_QUEUE_BYTES,
             handshakeTimeoutMs:
@@ -249,6 +265,8 @@ interface BridgeOptions {
   backendUrl: string;
   /** The browser's Origin header, relayed so the backend can check it. */
   origin: string | undefined;
+  /** The browser's IP, relayed as X-Real-IP. */
+  clientIp: string | undefined;
   maxQueueMessages: number;
   maxQueueBytes: number;
   handshakeTimeoutMs: number;
@@ -269,9 +287,11 @@ function bridgeConnection(
   // Origin, unchanged, so the backend's origin check sees the real caller; a
   // request with no Origin is relayed without one, and the backend refuses it
   // outside dev mode.
-  const backendSocket = opts.origin
-    ? new BunWebSocket(backendUrl, { headers: { Origin: opts.origin } })
-    : new WebSocket(backendUrl);
+  // It also carries the browser's IP as X-Real-IP (see clientIp).
+  const headers: Record<string, string> = {};
+  if (opts.origin) headers.Origin = opts.origin;
+  if (opts.clientIp) headers["X-Real-IP"] = opts.clientIp;
+  const backendSocket = new BunWebSocket(backendUrl, { headers });
   backendSocket.binaryType = "arraybuffer";
 
   let queue: Array<string | Buffer> = [];
@@ -422,6 +442,10 @@ function bridgeConnection(
     if (closed) return;
     resetIdle();
     if (clientWs.readyState !== OPEN) return;
+    if (clientWs.bufferedAmount > MAX_CLIENT_BUFFERED_BYTES) {
+      closeBoth(1008, "client too slow");
+      return;
+    }
     const payload =
       typeof event.data === "string"
         ? event.data
