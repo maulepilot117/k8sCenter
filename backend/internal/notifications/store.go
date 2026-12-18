@@ -700,9 +700,12 @@ func (s *Store) UpdateChannelError(ctx context.Context, id, errMsg string) error
 }
 
 // UpdateChannelLastSent updates the last_sent_at timestamp and clears errors for digest tracking.
-func (s *Store) UpdateChannelLastSent(ctx context.Context, id string) error {
+// UpdateChannelLastSent records a successful digest. at is the created_at of
+// the newest notification it carried, so the next digest starts after it and
+// a row inserted while this one was being built is not skipped.
+func (s *Store) UpdateChannelLastSent(ctx context.Context, id string, at time.Time) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE nc_channels SET last_sent_at = now(), last_error = NULL, last_error_at = NULL WHERE id = $1`, id)
+		UPDATE nc_channels SET last_sent_at = $2, last_error = NULL, last_error_at = NULL WHERE id = $1`, id, at)
 	if err != nil {
 		return fmt.Errorf("update channel last sent: %w", err)
 	}

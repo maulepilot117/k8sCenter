@@ -2,9 +2,11 @@ package notifications
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // recordingSender records digest bodies queued for one recipient.
@@ -12,10 +14,14 @@ type recordingSender struct {
 	to     string
 	mu     sync.Mutex
 	bodies []string
+	fail   error // returned, without recording, while set
 }
 
 func (r *recordingSender) SMTPConfigured() bool { return true }
 func (r *recordingSender) QueueEmail(to []string, _, body string) error {
+	if r.fail != nil {
+		return r.fail
+	}
 	for _, addr := range to {
 		if addr == r.to {
 			r.mu.Lock()
@@ -70,6 +76,37 @@ func TestSendDigests_StartsFromTheLastDigest(t *testing.T) {
 	}
 }
 
+// A digest whose email could not be queued leaves the cursor where it was,
+// so the next digest still carries what the failed one held.
+func TestSendDigests_FailedQueueIsRetried(t *testing.T) {
+	st := NewStore(testNotifStore(t).pool, "digest-test-master-secret")
+	ctx := t.Context()
+	to := uniqueName(t) + "@example.com"
+	id, err := st.CreateChannel(ctx, Channel{
+		Name: uniqueName(t), Type: ChannelEmail,
+		Config: ChannelConfig{"recipients": []any{to}}, CreatedBy: "test",
+	})
+	if err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	t.Cleanup(func() { _ = st.DeleteChannel(context.Background(), id) })
+
+	sender := &recordingSender{to: to, fail: errors.New("queue full")}
+	svc := NewService(st, nil, sender, nil, quietLogger())
+	svc.refreshCache(ctx)
+
+	lost := baseNotification(t)
+	lost.Title = "lost-" + lost.ResourceName
+	mustInsert(t, st, lost)
+	svc.sendDigests(ctx)
+
+	sender.fail = nil
+	svc.sendDigests(ctx)
+	if len(sender.bodies) != 1 || !strings.Contains(sender.bodies[0], lost.Title) {
+		t.Fatalf("retry digest = %v; want one carrying %q", sender.bodies, lost.Title)
+	}
+}
+
 // A channel or rule nobody has edited has NULL updated_by, and a channel
 // whose last send succeeded has NULL last_error. Listing must still work:
 // refreshCache gave up on the first scan error, leaving dispatch with no
@@ -88,7 +125,7 @@ func TestListChannelsAndRules_NullableColumns(t *testing.T) {
 	if _, err := st.CreateRule(ctx, Rule{Name: uniqueName(t), ChannelID: chID, Enabled: true, CreatedBy: "test"}); err != nil {
 		t.Fatalf("CreateRule: %v", err)
 	}
-	if err := st.UpdateChannelLastSent(ctx, chID); err != nil {
+	if err := st.UpdateChannelLastSent(ctx, chID, time.Now()); err != nil {
 		t.Fatalf("UpdateChannelLastSent: %v", err)
 	}
 

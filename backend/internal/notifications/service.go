@@ -685,14 +685,12 @@ func (s *NotificationService) sendDigests(ctx context.Context) {
 			continue
 		}
 
-		// Always advance last_sent_at (even on empty digest to prevent accumulation)
-		if err := s.store.UpdateChannelLastSent(ctx, ch.ID); err != nil {
-			s.logger.Error("update last_sent_at", "channel", ch.Name, "error", err)
-		}
-
 		if len(notifications) == 0 {
 			continue
 		}
+		// Newest first (ORDER BY created_at DESC): the cursor moves here, and
+		// only once the email is queued, so a failed send is retried.
+		newest := notifications[0].CreatedAt
 
 		// Strip resource identity from sources flagged for cross-tenant
 		// suppression (currently ESO). SuppressResourceFields on the runtime
@@ -716,6 +714,10 @@ func (s *NotificationService) sendDigests(ctx context.Context) {
 		if err := s.emailSender.QueueEmail(recipients, subject, htmlBody); err != nil {
 			s.logger.Error("queue digest email", "channel", ch.Name, "error", err)
 			_ = s.store.UpdateChannelError(ctx, ch.ID, err.Error())
+			continue
+		}
+		if err := s.store.UpdateChannelLastSent(ctx, ch.ID, newest); err != nil {
+			s.logger.Error("update last_sent_at", "channel", ch.Name, "error", err)
 		}
 	}
 	// Reload the channels so the next digest starts from the last_sent_at
