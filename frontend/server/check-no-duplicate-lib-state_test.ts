@@ -104,14 +104,12 @@ test("forkedTwins walks every FORKED_ROOT, not just lib", () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** The real tree still has its lib twins, and the exemptions still hold. */
-test("the real tree's known twins and exemptions are unchanged", () => {
+/** The real tree still has its lib twins. */
+test("the real tree's known twins are unchanged", () => {
   const twins = forkedTwins();
   expect(twins.has("lib/cluster.ts")).toBe(true);
   expect(twins.has("lib/ws.ts")).toBe(true);
   expect(twins.has("lib/namespace.ts")).toBe(true);
-  // Type-only and frozen-data twins are exempt by explicit name.
-  expect(twins.has("lib/eso-types.ts")).toBe(false);
 });
 
 // --- valueImportsOf: the shapes the first version could not see ---

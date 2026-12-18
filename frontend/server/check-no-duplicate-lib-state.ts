@@ -41,9 +41,8 @@
  * deduplicates two similar modules is not a property to depend on for
  * correctness — `namespace.ts` is the case that proved it.
  *
- * Pure data and type-only modules are exempt: duplicating a lookup table costs
- * bytes, not correctness. The exemption is by explicit name, not by heuristic,
- * so adding one is a decision somebody makes on purpose.
+ * There are no exemptions: a twin, even of pure data, is deleted and its
+ * importers pointed at the `@/lib` copy.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -67,15 +66,6 @@ const FRONTEND_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
  * one `existsSync` and it is the shape of the next fork.
  */
 export const FORKED_ROOTS = ["lib", "islands", "components"] as const;
-
-/**
- * Forked twins that hold no module-scope state — types and frozen data.
- * A second copy of these wastes bytes and cannot change behaviour.
- */
-const STATELESS_TWINS: ReadonlySet<string> = new Set([
-  "lib/eso-types.ts",
-  "lib/eso-yaml-templates.ts",
-]);
 
 export interface DuplicateFinding {
   /** Repo-relative path of the old-tree module that exists in two live copies. */
@@ -169,7 +159,6 @@ export function forkedTwins(frontendDir: string = FRONTEND_DIR): Set<string> {
       const oldFile = join(frontendDir, root, suffix);
       if (!existsSync(oldFile)) continue;
       const key = relative(frontendDir, oldFile).split("\\").join("/");
-      if (STATELESS_TWINS.has(key)) continue;
       twins.add(key);
     }
   }

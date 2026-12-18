@@ -1,4 +1,12 @@
 ---
+import {
+  isTemplateOnlyProvider,
+  type TemplateOnlyProvider,
+} from "@/lib/eso-types.ts";
+import {
+  ESO_YAML_TEMPLATES,
+  type ESOTemplate,
+} from "@/lib/eso-yaml-templates.ts";
 import SecretStoreFromTemplateEditor from "../../../islands/SecretStoreFromTemplateEditor.tsx";
 // Outlier (U8 unit brief): real server-side data shaping — narrows the
 // `?template=` query param to a TemplateOnlyProvider at the boundary, or (no
@@ -11,14 +19,6 @@ import SecretStoreFromTemplateEditor from "../../../islands/SecretStoreFromTempl
 // graceful "unknown key" case, where `provider` narrows to null and the
 // editor renders with no pre-selected provider).
 import ChromeLayout from "../../../layouts/ChromeLayout.astro";
-import {
-  isTemplateOnlyProvider,
-  type TemplateOnlyProvider,
-} from "../../../lib/eso-types.ts";
-import {
-  ESO_YAML_TEMPLATES,
-  type ESOTemplate,
-} from "../../../lib/eso-yaml-templates.ts";
 
 const templateParam = Astro.url.searchParams.get("template");
 
