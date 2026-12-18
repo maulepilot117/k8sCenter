@@ -320,6 +320,13 @@ type ServerConfig struct {
 	// behaviour, but narrower mis-scoping (e.g. /8) is silent — operator
 	// must scope this correctly per deployment.
 	TrustedProxyCIDRs []string `koanf:"trustedproxycidrs"`
+	// FrontendService is the frontend BFF's Service as "namespace/name".
+	// The Helm chart sets it (KUBECENTER_SERVER_FRONTENDSERVICE). The
+	// backend trusts X-Real-IP only from that Service's live pod IPs, read
+	// from the local EndpointSlice informer, so the browser's IP the BFF
+	// relays keys the rate limits without trusting a whole pod range.
+	// Empty: no frontend pod is trusted.
+	FrontendService string `koanf:"frontendservice"`
 }
 
 type LogConfig struct {
