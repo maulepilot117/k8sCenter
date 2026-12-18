@@ -219,7 +219,7 @@ func TestRoutes_ChangesRateLimitedWithOwnBucket(t *testing.T) {
 
 	// httptest requests carry RemoteAddr 192.0.2.1:1234; the YAML bucket (budget
 	// 1) must still have its whole budget, so its first check is allowed.
-	if allowed, _ := yamlLimiter.Check("192.0.2.1"); !allowed {
+	if allowed, _ := yamlLimiter.CheckKey("192.0.2.1"); !allowed {
 		t.Fatal("receipt polling consumed the YAML rate-limit bucket")
 	}
 }
@@ -329,7 +329,7 @@ func TestRoutes_ChangesUnwiredLimiterNeverUsesYAMLBucket(t *testing.T) {
 			t.Fatalf("poll %d: status %d, want 503", i+1, code)
 		}
 	}
-	if allowed, _ := yamlLimiter.Check("192.0.2.1"); !allowed {
+	if allowed, _ := yamlLimiter.CheckKey("192.0.2.1"); !allowed {
 		t.Fatal("unwired /changes limiter consumed the YAML bucket")
 	}
 }
