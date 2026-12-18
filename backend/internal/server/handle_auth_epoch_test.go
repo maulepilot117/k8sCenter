@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
@@ -312,6 +313,41 @@ func TestRefresh_NonLocalSessionsSkipTheEpoch(t *testing.T) {
 	}
 	if src.lookups != before {
 		t.Errorf("an OIDC sign-in or refresh read a session epoch")
+	}
+}
+
+// An OIDC refresh never asks the IdP, so its 1h cap counts from sign-in: a
+// successor keeps the first session's expiry instead of sliding it forward.
+func TestRefresh_OIDCCapIsAbsolute(t *testing.T) {
+	srv, _, _ := epochServer(t)
+	user := &auth.User{ID: "oidc-sub", Username: "olivia", Provider: "oidc"}
+	_, rt, err := srv.issueTokenPair(httptest.NewRecorder(), user, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiryOf := func() time.Time {
+		t.Helper()
+		var got []time.Time
+		srv.Sessions.RangeSessions(func(s auth.RefreshSession) bool {
+			got = append(got, s.ExpiresAt)
+			return true
+		})
+		if len(got) != 1 {
+			t.Fatalf("stored sessions = %d; want 1", len(got))
+		}
+		return got[0]
+	}
+	first := expiryOf()
+	for range 2 {
+		time.Sleep(2 * time.Millisecond) // a sliding expiry would move
+		code, _, next := refresh(t, srv, rt)
+		if code != http.StatusOK || next == "" {
+			t.Fatalf("OIDC refresh = %d, token %q; want 200 and a successor", code, next)
+		}
+		rt = next
+		if got := expiryOf(); !got.Equal(first) {
+			t.Fatalf("successor expiry = %v; want the sign-in expiry %v", got, first)
+		}
 	}
 }
 
