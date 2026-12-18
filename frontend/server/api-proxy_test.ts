@@ -140,6 +140,31 @@ test("a header outside the forward allowlist is not sent to the backend", async 
   expect(seenHeaders["x-not-allowlisted"]).toBeUndefined();
 });
 
+test("the browser's IP reaches the backend as X-Real-IP, never the client's own", async () => {
+  const seen: (string | string[] | undefined)[] = [];
+  const backend = await startStubBackend((req, res) => {
+    seen.push(req.headers["x-real-ip"]);
+    res.end("ok");
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+
+  // Behind an ingress: the right-most X-Forwarded-For entry, which the
+  // ingress appended, not the client-written left-most one or X-Real-IP.
+  await fetch(`${proxy.url}/api/v1/pods`, {
+    headers: {
+      "x-forwarded-for": "203.0.113.9, 198.51.100.7",
+      "x-real-ip": "6.6.6.6",
+    },
+  });
+  // No proxy in front: the socket peer.
+  await fetch(`${proxy.url}/api/v1/pods`);
+
+  expect(seen[0]).toBe("198.51.100.7");
+  expect(seen[1]).toMatch(/127\.0\.0\.1$/);
+});
+
 test("a forwarded header arriving with unexpected casing is still matched by the allowlist", async () => {
   let seenHeaders: IncomingHttpHeaders = {};
   const backend = await startStubBackend((req, res) => {

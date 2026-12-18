@@ -27,6 +27,26 @@ export const FORWARD_HEADERS = [
   "cookie",
 ];
 
+/**
+ * The browser's IP, relayed to the backend as X-Real-IP so its per-IP rate
+ * limits and audit SourceIP see the user rather than this pod. The backend
+ * honours it only from this Service's pods. The client's own X-Real-IP is
+ * never forwarded (it is not in FORWARD_HEADERS).
+ *
+ * The right-most X-Forwarded-For entry is the address the ingress (or
+ * Gateway) appended for its own peer, so a client cannot choose it.
+ * shortcut: with no appending proxy in front (port-forward, NodePort), a
+ * client-sent X-Forwarded-For picks its own rate-limit bucket; the
+ * per-account login throttle still applies. Read the socket instead if such
+ * installs matter.
+ */
+export function clientIp(req: IncomingMessage): string | undefined {
+  const xff = req.headers["x-forwarded-for"];
+  const joined = Array.isArray(xff) ? xff.join(",") : xff;
+  const last = joined?.split(",").at(-1)?.trim();
+  return last || req.socket.remoteAddress || undefined;
+}
+
 /** Hop-by-hop headers to strip from backend responses. */
 export const HOP_BY_HOP_HEADERS = [
   "connection",
@@ -129,6 +149,8 @@ export async function handleApiProxy(
       headers.set(name, value.join(", "));
     }
   }
+  const ip = clientIp(req);
+  if (ip) headers.set("x-real-ip", ip);
 
   // OIDC callback paths return HTTP 302 redirects that the browser must
   // follow directly. redirect: "manual" prevents fetch() from following

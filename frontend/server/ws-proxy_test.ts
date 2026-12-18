@@ -35,6 +35,7 @@ interface StubBackend {
   port: number;
   receivedAuth: (string | undefined)[];
   receivedOrigin: (string | undefined)[];
+  receivedRealIp: (string | string[] | undefined)[];
   upgradeAttempts: number;
   close: () => void;
 }
@@ -45,6 +46,7 @@ function startStubBackend(
   return new Promise((resolvePromise) => {
     const receivedAuth: (string | undefined)[] = [];
     const receivedOrigin: (string | undefined)[] = [];
+    const receivedRealIp: (string | string[] | undefined)[] = [];
     let upgradeAttempts = 0;
     const server = createServer();
     const wss = new WebSocketServer({ noServer: true });
@@ -55,6 +57,7 @@ function startStubBackend(
 
       receivedAuth.push(req.headers.authorization);
       receivedOrigin.push(req.headers.origin);
+      receivedRealIp.push(req.headers["x-real-ip"]);
 
       wss.handleUpgrade(req, socket, head, (ws) => {
         if (opts.killAfterOpen) {
@@ -74,6 +77,7 @@ function startStubBackend(
         port,
         receivedAuth,
         receivedOrigin,
+        receivedRealIp,
         get upgradeAttempts() {
           return upgradeAttempts;
         },
@@ -633,6 +637,23 @@ test("the browser's Origin reaches the backend unchanged", async () => {
   expect(statusLine).toContain("101");
   await new Promise((res) => setTimeout(res, 50));
   expect(backend.receivedOrigin).toEqual(["https://k8scenter.example.com"]);
+});
+
+test("the browser's IP reaches the backend as X-Real-IP, and a client-sent one does not", async () => {
+  const backend = await startStubBackend();
+  cleanups.push(backend.close);
+  const { server, port } = await startProxy(backend.port);
+  cleanups.push(() => server.close());
+
+  const { statusLine, socket } = await rawUpgradeRequest(
+    port,
+    "/ws/v1/ws/resources",
+    { "X-Forwarded-For": "203.0.113.9, 198.51.100.7", "X-Real-IP": "6.6.6.6" },
+  );
+  cleanups.push(() => socket.destroy());
+  expect(statusLine).toContain("101");
+  await new Promise((res) => setTimeout(res, 50));
+  expect(backend.receivedRealIp).toEqual(["198.51.100.7"]);
 });
 
 test("a request with no Origin is relayed without one", async () => {
