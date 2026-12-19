@@ -141,3 +141,12 @@ func TestSafeHTTPTransport_NotNil(t *testing.T) {
 		t.Fatal("SafeHTTPTransport returned transport with nil DialContext — dial-time SSRF check would be bypassed")
 	}
 }
+
+// The strict transport must not route through an environment proxy: the
+// dialer would then vet the proxy's address instead of the target's.
+func TestStrictHTTPTransport_IgnoresEnvironmentProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+	if StrictHTTPTransport().Proxy != nil {
+		t.Fatal("StrictHTTPTransport uses a proxy; want direct dials only")
+	}
+}

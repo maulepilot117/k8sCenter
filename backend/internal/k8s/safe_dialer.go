@@ -129,8 +129,16 @@ func SafeHTTPTransport() *http.Transport {
 // StrictDialContext (also blocks RFC1918). Use for HTTP clients that
 // talk to URLs which must resolve outside the cluster — currently
 // only the remote cluster API server reached via cluster_router.
+//
+// It ignores HTTPS_PROXY: through a proxy the dialer would check the
+// proxy's address, not the target's, so a name resolving to an internal
+// address would get through (NewRemoteRESTConfig turns the proxy off for
+// the same reason). A caller that must use a proxy sets Proxy itself and
+// checks both hops, as the Rubrik client does.
 func StrictHTTPTransport() *http.Transport {
-	return transportWithDial(StrictDialContext)
+	t := transportWithDial(StrictDialContext)
+	t.Proxy = nil
+	return t
 }
 
 func transportWithDial(dial func(context.Context, string, string) (net.Conn, error)) *http.Transport {
