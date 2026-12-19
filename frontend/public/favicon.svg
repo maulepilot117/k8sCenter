@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" fill="none">
+  <!-- Same mark as the IconRail logo; #43b0ff is the liquid-glass accent. -->
+  <path d="M14 2L3 8.5V19.5L14 26L25 19.5V8.5L14 2Z" stroke="#43b0ff" stroke-width="1.5"/>
+  <circle cx="14" cy="14" r="4" fill="#43b0ff" opacity="0.8"/>
+  <circle cx="14" cy="6" r="1.5" fill="#43b0ff"/>
+  <circle cx="7" cy="18" r="1.5" fill="#43b0ff"/>
+  <circle cx="21" cy="18" r="1.5" fill="#43b0ff"/>
+</svg>

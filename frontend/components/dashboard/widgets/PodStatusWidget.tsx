@@ -6,7 +6,7 @@ import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { DashboardSummary } from "@/lib/dashboard/wire-types.ts";
 
 /**
- * Pod status: a phase donut with the total in its hole, beside a three-row
+ * Pod status: a phase donut with the total in its hole, beside a four-row
  * legend.
  *
  * Lifted from the pre-registry DashboardV2 card, including the guard fix that
@@ -20,11 +20,17 @@ function PodStatus() {
   const podRunning = s?.pods.running ?? 0;
   const podPending = s?.pods.pending ?? 0;
   const podFailed = s?.pods.failed ?? 0;
+  const podSucceeded = s?.pods.succeeded ?? 0;
 
   // Segment derivation lives in lib/dashboard/pod-status.ts so the guard it
   // carries is unit-tested. It has already regressed into a user-visible bug
   // once, and this repo has no component test harness.
-  const donutSegments = podStatusSegments(podRunning, podPending, podFailed);
+  const donutSegments = podStatusSegments(
+    podRunning,
+    podPending,
+    podFailed,
+    podSucceeded,
+  );
 
   return (
     <WidgetShell title="Pod status">
@@ -85,6 +91,11 @@ function PodStatus() {
             { label: "Running", value: podRunning, color: "var(--success)" },
             { label: "Pending", value: podPending, color: "var(--warning)" },
             { label: "Failed", value: podFailed, color: "var(--error)" },
+            {
+              label: "Completed",
+              value: podSucceeded,
+              color: "var(--text-muted)",
+            },
           ].map(({ label, value, color }) => (
             <div
               key={label}

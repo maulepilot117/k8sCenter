@@ -20,7 +20,14 @@ export interface ClusterInfoData {
 
 export interface DashboardSummary {
   nodes: { total: number; ready: number };
-  pods: { total: number; running: number; pending: number; failed: number };
+  pods: {
+    total: number;
+    running: number;
+    pending: number;
+    failed: number;
+    // Optional: older backends and existing fixtures omit it.
+    succeeded?: number;
+  };
   alerts: { active: number; critical: number };
   cpu: {
     percentage: number;

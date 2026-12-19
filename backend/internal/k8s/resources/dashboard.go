@@ -43,6 +43,9 @@ type PodSummary struct {
 	Running int `json:"running"`
 	Pending int `json:"pending"`
 	Failed  int `json:"failed"`
+	// Succeeded is completed Job/CronJob pods. omitempty keeps the zero case
+	// byte-identical to the pre-existing response (see the pre-U10 golden).
+	Succeeded int `json:"succeeded,omitempty"`
 }
 
 // ServiceCount contains the total number of services.
@@ -322,6 +325,8 @@ func aggregateCounts(nodes []*corev1.Node, pods []*corev1.Pod, serviceCount int)
 			ps.Pending++
 		case corev1.PodFailed:
 			ps.Failed++
+		case corev1.PodSucceeded:
+			ps.Succeeded++
 		}
 	}
 

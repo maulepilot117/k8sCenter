@@ -10,6 +10,7 @@ test("podStatusSegments: real counts produce the three plotted phases in order",
     { value: 5, color: "var(--success)", label: "Running" },
     { value: 2, color: "var(--warning)", label: "Pending" },
     { value: 1, color: "var(--error)", label: "Failed" },
+    { value: 0, color: "var(--text-muted)", label: "Completed" },
   ]);
 });
 
@@ -33,16 +34,28 @@ test("podStatusSegments: a single non-zero phase still plots all three", () => {
     { value: 7, color: "var(--success)", label: "Running" },
     { value: 0, color: "var(--warning)", label: "Pending" },
     { value: 0, color: "var(--error)", label: "Failed" },
+    { value: 0, color: "var(--text-muted)", label: "Completed" },
   ]);
   expect(podStatusSegments(0, 0, 3)).toEqual([
     { value: 0, color: "var(--success)", label: "Running" },
     { value: 0, color: "var(--warning)", label: "Pending" },
     { value: 3, color: "var(--error)", label: "Failed" },
+    { value: 0, color: "var(--text-muted)", label: "Completed" },
+  ]);
+});
+
+test("podStatusSegments: only completed pods still plot real segments", () => {
+  // A cluster of finished Jobs is not empty: it must not get the placeholder.
+  expect(podStatusSegments(0, 0, 0, 4)).toEqual([
+    { value: 0, color: "var(--success)", label: "Running" },
+    { value: 0, color: "var(--warning)", label: "Pending" },
+    { value: 0, color: "var(--error)", label: "Failed" },
+    { value: 4, color: "var(--text-muted)", label: "Completed" },
   ]);
 });
 
 test("podStatusSegments: the guard sums the plotted phases, not the total", () => {
-  // A cluster whose pods are all Succeeded or Unknown has a non-zero
+  // A cluster whose pods are all Unknown has a non-zero
   // pods.total but zero in every phase this donut plots. Guarding on the total
   // would send it down the real-segments branch and back into the red ring.
   expect(podStatusSegments(0, 0, 0)).toHaveLength(1);
