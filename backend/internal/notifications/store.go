@@ -456,15 +456,29 @@ func (s *Store) RubrikFeedNamespaces(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// PruneOlderThan deletes notifications older than the given duration. Returns count deleted.
+// pruneBatchSize bounds one prune DELETE, so a backlog (first run after an
+// upgrade, or a long outage) never holds locks on millions of rows at once.
+var pruneBatchSize int64 = 5000
+
+// PruneOlderThan deletes notifications older than the given duration, in
+// batches. Returns count deleted.
 func (s *Store) PruneOlderThan(ctx context.Context, age time.Duration) (int64, error) {
-	tag, err := s.pool.Exec(ctx,
-		"DELETE FROM nc_notifications WHERE created_at < now() - $1::interval",
-		fmt.Sprintf("%d seconds", int(age.Seconds())))
-	if err != nil {
-		return 0, fmt.Errorf("prune notifications: %w", err)
+	cutoff := time.Now().Add(-age)
+	var total int64
+	for {
+		tag, err := s.pool.Exec(ctx,
+			`DELETE FROM nc_notifications WHERE id IN (
+			     SELECT id FROM nc_notifications WHERE created_at < $1 ORDER BY created_at LIMIT $2)`,
+			cutoff, pruneBatchSize)
+		if err != nil {
+			return total, fmt.Errorf("prune notifications: %w", err)
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < pruneBatchSize {
+			return total, nil
+		}
 	}
-	return tag.RowsAffected(), nil
 }
 
 // RecentBySource returns the most-recent persisted notification per
