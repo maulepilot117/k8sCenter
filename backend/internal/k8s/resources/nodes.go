@@ -108,11 +108,7 @@ func (h *Handler) HandleDrainNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid drain request body", "")
 		return
 	}
-	timeout := time.Duration(req.TimeoutSeconds) * time.Second
-	if timeout <= 0 {
-		timeout = defaultDrainTimeout
-	}
-	timeout = min(timeout, maxDrainTimeout)
+	timeout := drainTimeout(req.TimeoutSeconds)
 
 	clusterID := middleware.ClusterIDFromContext(r.Context())
 	taskID, created := h.TaskManager.CreateIfNoActive("drain", clusterID, name, "", user.Username)
@@ -311,19 +307,35 @@ func isDaemonSetPod(pod *corev1.Pod) bool {
 	return false
 }
 
+// drainTimeout turns the request's seconds into the drain's bound: the
+// default when unset, at most maxDrainTimeout. It clamps before converting so
+// a huge value cannot overflow into a short timeout.
+func drainTimeout(seconds int) time.Duration {
+	if seconds <= 0 {
+		return defaultDrainTimeout
+	}
+	return time.Duration(min(seconds, int(maxDrainTimeout/time.Second))) * time.Second
+}
+
 // evictPod evicts pod, retrying while a PodDisruptionBudget refuses it
-// (429) until ctx ends. A pod already gone counts as evicted.
+// (429) until ctx ends. A pod already gone counts as evicted. The UID
+// precondition stops a retry from evicting a same-named replacement (a
+// StatefulSet pod recreated elsewhere); the API answers that with 409.
 func evictPod(ctx context.Context, cs kubernetes.Interface, pod *corev1.Pod) error {
+	uid := pod.UID
 	eviction := &policyv1.Eviction{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      pod.Name,
 			Namespace: pod.Namespace,
 		},
+		DeleteOptions: &metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: &uid},
+		},
 	}
 	for {
 		err := cs.CoreV1().Pods(pod.Namespace).EvictV1(ctx, eviction)
 		switch {
-		case err == nil, apierrors.IsNotFound(err):
+		case err == nil, apierrors.IsNotFound(err), apierrors.IsConflict(err):
 			return nil
 		case !apierrors.IsTooManyRequests(err):
 			return err

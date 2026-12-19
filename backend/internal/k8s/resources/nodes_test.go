@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -461,6 +462,47 @@ func TestEvictPod_RetriesDisruptionBudgetRefusal(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Errorf("eviction attempts = %d; want 3", calls)
+	}
+}
+
+// A retry must not evict a same-named replacement: the eviction carries the
+// original pod's UID, and the API's 409 for a UID mismatch means it is gone.
+func TestEvictPod_PinsTheUIDAndTreatsAMismatchAsGone(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	var sent *policyv1.Eviction
+	cs.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		sent = a.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+		return true, nil, apierrors.NewConflict(corev1.Resource("pods"), "web", nil)
+	})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "ns", UID: "uid-1"}}
+	if err := evictPod(t.Context(), cs, pod); err != nil {
+		t.Fatalf("evictPod: %v; want a UID mismatch to count as evicted", err)
+	}
+	if sent == nil || sent.DeleteOptions == nil || sent.DeleteOptions.Preconditions == nil ||
+		sent.DeleteOptions.Preconditions.UID == nil || *sent.DeleteOptions.Preconditions.UID != "uid-1" {
+		t.Fatalf("eviction = %+v; want a UID precondition of uid-1", sent)
+	}
+}
+
+func TestDrainTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		seconds int
+		want    time.Duration
+	}{
+		{0, defaultDrainTimeout},
+		{-5, defaultDrainTimeout},
+		{60, time.Minute},
+		{1800, maxDrainTimeout},
+		{1801, maxDrainTimeout},
+		// Multiplied first, this wraps to a negative or tiny duration.
+		{1 << 62, maxDrainTimeout},
+	} {
+		if got := drainTimeout(tc.seconds); got != tc.want {
+			t.Errorf("drainTimeout(%d) = %v; want %v", tc.seconds, got, tc.want)
+		}
 	}
 }
 

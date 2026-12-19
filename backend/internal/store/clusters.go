@@ -94,7 +94,6 @@ func (s *ClusterStore) Get(ctx context.Context, id string) (*ClusterRecord, erro
 	return &c, nil
 }
 
-// Create inserts a new cluster with encrypted credentials.
 // ErrClusterNameTaken is returned by Create when another cluster already has
 // the name.
 var ErrClusterNameTaken = errors.New("a cluster with this name is already registered")
@@ -102,6 +101,7 @@ var ErrClusterNameTaken = errors.New("a cluster with this name is already regist
 // ErrClusterNotFound is returned by Delete when no remote cluster has the id.
 var ErrClusterNotFound = errors.New("cluster not found or is the local cluster")
 
+// Create inserts a new cluster with encrypted credentials.
 func (s *ClusterStore) Create(ctx context.Context, c ClusterRecord) error {
 	encAuthData, err := Encrypt(c.AuthData, s.encryptionKey)
 	if err != nil {
