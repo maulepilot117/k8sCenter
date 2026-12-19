@@ -63,8 +63,14 @@ test("getActiveDomain: Storage's /cluster pages and a PV detail -> storage", () 
 });
 
 test("getActiveDomain: /cluster pages no section lists -> overview", () => {
-  expect(getActiveDomain("/cluster/nodes")).toBe("overview");
   expect(getActiveDomain("/cluster/namespaces")).toBe("overview");
+});
+
+// Nodes has its own rail entry, so the list and a node detail light it up.
+test("getActiveDomain: /cluster/nodes and a node detail -> nodes", () => {
+  expect(getActiveDomain("/cluster/nodes")).toBe("nodes");
+  expect(getActiveDomain("/cluster/nodes/worker-1")).toBe("nodes");
+  expect(getActiveDomain("/cluster/nodesx")).toBe("overview");
 });
 
 // Every menu entry must keep its own menu open, wherever its URL lives.
