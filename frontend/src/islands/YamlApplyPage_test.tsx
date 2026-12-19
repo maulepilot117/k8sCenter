@@ -11,8 +11,8 @@ import { act, render, setupDom } from "@/src/test-utils/render.tsx";
  * and api() with fetch routed by URL, so the assertions cover the wiring the
  * hook-level tests cannot see.
  *
- * The editor island loads Monaco from a CDN, which a test cannot do; it is
- * replaced by a plain textarea that honours the same value/onChange contract.
+ * The editor island is replaced by a plain textarea that honours the same
+ * value/onChange contract, so the test can type into it directly.
  */
 const realYamlEditor = { ...(await import("./YamlEditor.tsx")) };
 mock.module("./YamlEditor.tsx", () => ({

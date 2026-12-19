@@ -8,8 +8,8 @@ import { act, fireEvent, render, setupDom } from "@/src/test-utils/render.tsx";
  * is mounted into a happy-dom document with fetch stubbed, so what is asserted
  * is what an operator would see after pressing Validate.
  *
- * The editor island loads Monaco from a CDN, which a test cannot do; it is
- * replaced by a plain textarea that honours the same value/onChange contract.
+ * The editor island is replaced by a plain textarea that honours the same
+ * value/onChange contract, so the test can type into it directly.
  */
 const realYamlEditor = { ...(await import("./YamlEditor.tsx")) };
 mock.module("./YamlEditor.tsx", () => ({

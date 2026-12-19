@@ -7,7 +7,7 @@ A web-based Kubernetes management platform that delivers vCenter-level functiona
 **Cluster Management**
 - Resource detail views with tabbed interface (Overview, YAML, Events, Metrics) for 37 resource types
 - GUI-driven wizards for deployments, services, storage (CSI), networking (CNI), namespaces, and policy creation (17 wizard types)
-- YAML apply with Monaco editor, server-side apply, validation, diff, and multi-document support
+- YAML apply with a CodeMirror editor, server-side apply, validation, diff, and multi-document support
 - Real-time WebSocket-powered live updates across resources, alerts, and network flows
 - Resource action buttons (scale, restart, delete, suspend, trigger) with type-to-confirm for destructive actions
 - Pod management: logs, exec terminal, resource metrics
