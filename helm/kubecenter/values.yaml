@@ -1,7 +1,10 @@
 # k8sCenter Helm Chart Values
 # See values.schema.json for validation rules.
 
-replicaCount: 1  # Safe to increase with PostgreSQL (no single-writer constraint)
+# Must stay 1: refresh sessions, OIDC state, alerts and cluster client caches
+# live in each backend process, and the daily digest and ESO orphan reaper run
+# on every replica. The chart refuses a higher value (templates/_validate.tpl).
+replicaCount: 1
 
 nameOverride: ""
 fullnameOverride: ""

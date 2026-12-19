@@ -25,7 +25,8 @@ export async function getAuthHeaders(
 }
 
 /**
- * localStorage key the app restores its cluster target from. Mirrors
+ * Storage key the app restores its cluster target from: the tab's
+ * sessionStorage first, else localStorage (readStartupTarget). Mirrors
  * TARGET_KEY in frontend/src/lib/cluster.ts (readPersistedTarget /
  * persistTarget); update both together if that storage contract changes.
  *
@@ -59,8 +60,13 @@ export async function seedClusterTarget(
 ): Promise<void> {
   // Serialized into the browser: it cannot close over this module, so the
   // key and value travel as arguments.
+  // The app reads the tab's sessionStorage first and seeds a new tab from
+  // localStorage, so set both.
   await target.addInitScript(
-    ([key, value]: [string, string]) => localStorage.setItem(key, value),
+    ([key, value]: [string, string]) => {
+      localStorage.setItem(key, value);
+      sessionStorage.setItem(key, value);
+    },
     [CLUSTER_TARGET_KEY, clusterTargetValue(clusterId)] as [string, string],
   );
 }
@@ -74,7 +80,10 @@ export async function setClusterTarget(
   clusterId: string,
 ): Promise<void> {
   await page.evaluate(
-    ([key, value]: [string, string]) => localStorage.setItem(key, value),
+    ([key, value]: [string, string]) => {
+      localStorage.setItem(key, value);
+      sessionStorage.setItem(key, value);
+    },
     [CLUSTER_TARGET_KEY, clusterTargetValue(clusterId)] as [string, string],
   );
 }

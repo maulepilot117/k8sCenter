@@ -189,4 +189,9 @@ shape, origin on the RP ID). */}}
 {{- end -}}
 {{- end }}
 
+{{- /* ── Replicas ─────────────────────────────────────────────────────── */}}
+{{- if gt (int .Values.replicaCount) 1 -}}
+{{- fail "replicaCount must be 1: the backend keeps sessions, OIDC state, alerts and cluster client caches in memory, and runs the digest and ESO orphan reaper on every replica, so a second replica breaks sign-in and duplicates work." -}}
+{{- end -}}
+
 {{- end -}}
