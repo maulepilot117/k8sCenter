@@ -258,6 +258,16 @@ kubectl exec deploy/<release>-backend -- /kubecenter recover-admin --username <n
 
 It prints a one-hour enrollment link (or, with passkeys off, a one-time password) and ends the account's sessions. Configuration, the step-up contract for API clients and the design are in [docs/solutions/passkeys-and-step-up.md](docs/solutions/passkeys-and-step-up.md).
 
+### Client addresses behind a proxy
+
+Sign-in rate limits and the audit log record each browser's address. Behind an ingress or load balancer only that proxy knows it, so k8sCenter believes the `X-Forwarded-For` a proxy sends only from the address ranges an admin lists under **Settings › Authentication › Client address proxies**. Until a list is saved, any private address counts as a proxy, which is fine behind an in-cluster ingress but lets a client choose its own address behind a NodePort or LoadBalancer that rewrites the source to a node IP. A deployment can preset the list, which then shows read-only:
+
+```bash
+helm upgrade kubecenter ./helm/kubecenter \
+  --reuse-values \
+  --set 'backend.config.clientIPProxyCIDRs={10.42.5.0/24}'
+```
+
 ## Build
 
 ```bash
