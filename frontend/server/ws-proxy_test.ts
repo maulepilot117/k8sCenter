@@ -551,27 +551,19 @@ test("a browser that stops reading is disconnected once the backlog passes the c
   }
   expect(backend.closeCodes).toHaveLength(1);
 
-  // Drain what the browser was sent: it must hold a 1008 close frame
-  // (opcode 0x88, then the payload length, then the code 0x03F0).
-  const reason = "client too slow";
-  const closeFrame = Buffer.from([0x88, 2 + reason.length, 0x03, 0xf0]);
-  // The kernel may hold megabytes, so scan each chunk with a few carried-over
-  // bytes rather than re-copying and re-scanning everything read so far.
-  const sawClose = await new Promise<boolean>((res) => {
-    let tail = Buffer.alloc(0);
+  // The bridge drops the stalled browser's connection outright, freeing the
+  // backlog now rather than after a close handshake it cannot answer.
+  const dropped = await new Promise<boolean>((res) => {
     const timer = setTimeout(() => res(false), 10_000);
-    socket.on("data", (c: Buffer) => {
-      const window = Buffer.concat([tail, c]);
-      if (window.includes(closeFrame)) {
-        clearTimeout(timer);
-        res(true);
-        return;
-      }
-      tail = window.subarray(window.length - (closeFrame.length - 1));
+    socket.on("data", () => {});
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      clearTimeout(timer);
+      res(true);
     });
     socket.resume();
   });
-  expect(sawClose).toBe(true);
+  expect(dropped).toBe(true);
 }, 20_000);
 
 // --- exec authenticates in-band (KTD2) ---

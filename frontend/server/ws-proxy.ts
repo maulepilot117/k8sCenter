@@ -448,6 +448,9 @@ function bridgeConnection(
     if (clientWs.readyState !== OPEN) return;
     if (clientWs.bufferedAmount > opts.maxClientBufferedBytes) {
       closeBoth(1008, "client too slow");
+      // A tab that stopped reading cannot take the close frame either, and
+      // close() would hold the backlog until its handshake times out.
+      clientWs.terminate();
       return;
     }
     const payload =
