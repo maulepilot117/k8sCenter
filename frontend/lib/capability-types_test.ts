@@ -93,6 +93,7 @@ test("CAPABILITY_OPERATION_IDS matches the expected literal set (self-consistenc
     "eso.metrics",
     "eso.read",
     "eso.write",
+    "extensions.read",
     "flows.stream",
     "flux.notifications",
     "gateway.read",

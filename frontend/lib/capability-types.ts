@@ -94,6 +94,7 @@ export const CAPABILITY_OPERATION_IDS = [
   "velero.assurance",
   "changes.receipts",
   "incidents.capture",
+  "extensions.read",
   "monitoring.query",
   "dashboard.trends",
   "rubrik.protection",

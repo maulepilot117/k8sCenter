@@ -726,6 +726,18 @@ var capabilityOperations = []capabilityOp{
 		AuthVerb: "get", AuthGroup: "", AuthResource: "pods",
 	},
 	{
+		// The Extensions pages read the local cluster's CRD discovery and
+		// resolve instances against the local schema, so a remote selection
+		// is refused: k8s/resources/crd_handler.go RequireLocalCluster,
+		// mounted on every /extensions route, answers 501
+		// remote_extensions_unsupported. CRD listing is SAR-checked per CRD
+		// at cluster level; listing CRDs themselves stands in for that.
+		ID: "extensions.read", Label: "Custom resources (Extensions)",
+		LocalSupported: true, RemoteSupported: false,
+		AuthVerb: "list", AuthGroup: "apiextensions.k8s.io", AuthResource: "customresourcedefinitions",
+		ClusterScoped: true,
+	},
+	{
 		// Remote since #608 PR 4a, with a per-cluster metrics binding
 		// (PUT /clusters/{id}/metrics). monitoring/handler.go resolves the
 		// Prometheus per request through ClientResolver.PrometheusFor: the

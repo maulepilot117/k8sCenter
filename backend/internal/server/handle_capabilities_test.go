@@ -287,6 +287,7 @@ var (
 		"eso.history", "eso.metrics",
 		"velero.assurance",
 		"incidents.capture",
+		"extensions.read",
 	}
 )
 
@@ -1387,6 +1388,7 @@ func TestCapabilityOperations_ScopePinned(t *testing.T) {
 		"cluster.info":      true,
 		"node.drain":        true,
 		"storage.classes":   true,
+		"extensions.read":   true,
 	}
 
 	seen := map[string]bool{}
