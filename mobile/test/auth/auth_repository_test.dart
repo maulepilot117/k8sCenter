@@ -304,6 +304,11 @@ void main() {
     await container.read(authRepositoryProvider.notifier).logout();
     expect(container.read(authRepositoryProvider), isA<AuthUnauthenticated>());
     expect(container.read(authTokenHolderProvider).accessToken, isNull);
+    // No cookie on mobile: the backend ends the session from the body.
+    final logoutReq = mock.requests.lastWhere(
+      (r) => r.path.endsWith('/api/v1/auth/logout'),
+    );
+    expect(logoutReq.data, {'refreshToken': 'refresh-x'});
     expect(
       await container.read(secureTokenStoreProvider).readRefreshToken(),
       isNull,

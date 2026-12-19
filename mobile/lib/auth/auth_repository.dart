@@ -167,13 +167,24 @@ class AuthRepository extends Notifier<AuthState> {
     }
 
     final dio = ref.read(dioProvider);
+    final store = ref.read(secureTokenStoreProvider);
+    // The app has no cookie, so the backend can only end this session when
+    // the refresh token travels in the body. A failed read must not stop
+    // the local sign-out below.
+    String? refreshToken;
     try {
-      await dio.post<void>('/api/v1/auth/logout');
+      refreshToken = await store.readRefreshToken();
+    } catch (_) {}
+    try {
+      await dio.post<void>(
+        '/api/v1/auth/logout',
+        data: refreshToken == null ? null : {'refreshToken': refreshToken},
+      );
     } on DioException {
       // Best-effort — proceed to clear local state.
     }
     ref.read(authTokenHolderProvider).clear();
-    await ref.read(secureTokenStoreProvider).deleteRefreshToken();
+    await store.deleteRefreshToken();
     state = const AuthUnauthenticated();
   }
 

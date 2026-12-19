@@ -492,28 +492,57 @@ func (s *Server) writeLDAPRefreshFailure(w http.ResponseWriter, r *http.Request,
 	})
 }
 
-// handleLogout invalidates the user's refresh token.
+// handleLogout invalidates the caller's refresh token: the refresh_token
+// cookie (web) or, without one, the "refreshToken" body field (mobile, which
+// has no cookie). The route runs outside the auth middleware, so the audit
+// row names the user the ended session belonged to.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	cookie, err := r.Cookie("refresh_token")
-	if err == nil {
+	var token string
+	if cookie, err := r.Cookie("refresh_token"); err == nil {
+		token = cookie.Value
+	} else {
+		var body struct {
+			RefreshToken string `json:"refreshToken"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodySize)
+		_ = json.NewDecoder(r.Body).Decode(&body) // no body: nothing to end
+		token = body.RefreshToken
+	}
+
+	username := ""
+	if token != "" {
 		// Rotate removes the refresh session (as Revoke would) and hands
 		// back its session id, so the session's step-up window ends too.
-		if session, rerr := s.Sessions.Rotate(cookie.Value); rerr == nil && session.SessionID != "" {
-			if gerr := s.StepUpGrants.Revoke(r.Context(), session.SessionID); gerr != nil {
-				s.Logger.Error("ending step-up window on logout", "error", gerr)
+		if session, err := s.Sessions.Rotate(token); err == nil {
+			if session.SessionID != "" {
+				if gerr := s.StepUpGrants.Revoke(r.Context(), session.SessionID); gerr != nil {
+					s.Logger.Error("ending step-up window on logout", "error", gerr)
+				}
 			}
+			username = s.sessionUsername(session)
 		}
 	}
 
 	s.setRefreshCookie(w, "", -1)
 	s.setGrafanaProxyCookie(w, "", -1)
 
-	user, ok := auth.UserFromContext(r.Context())
-	if ok {
-		s.AuditLogger.Log(r.Context(), s.newAuditEntry(r, user.Username, audit.ActionLogout, audit.ResultSuccess))
+	if username != "" {
+		s.AuditLogger.Log(r.Context(), s.newAuditEntry(r, username, audit.ActionLogout, audit.ResultSuccess))
 	}
 
 	writeJSON(w, http.StatusOK, api.Response{Data: map[string]string{"status": "logged out"}})
+}
+
+// sessionUsername is the username of a refresh session's user, or "" when
+// it can no longer be resolved.
+func (s *Server) sessionUsername(session *auth.RefreshSession) string {
+	if session.CachedUser != nil {
+		return session.CachedUser.Username
+	}
+	if u, err := s.AuthRegistry.GetUserByID(session.Provider, session.UserID); err == nil {
+		return u.Username
+	}
+	return ""
 }
 
 // authProvidersMetadata is the metadata of GET /auth/providers. It carries
