@@ -1257,3 +1257,31 @@ func publicTables(t *testing.T, pool *pgxpool.Pool) []string {
 	}
 	return out
 }
+
+// TestMigration000040_RoundTrip checks that the retention index for
+// change_receipts appears on the way up and is gone on the way down.
+func TestMigration000040_RoundTrip(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	const idx = "idx_change_receipts_created_at"
+	if err := m.Migrate(39); err != nil {
+		t.Fatalf("migrating to 000039: %v", err)
+	}
+	if indexExists(t, pool, idx) {
+		t.Fatalf("%s exists before 000040", idx)
+	}
+	if err := m.Migrate(40); err != nil {
+		t.Fatalf("migrating to 000040: %v", err)
+	}
+	if !indexExists(t, pool, idx) {
+		t.Fatalf("%s missing after 000040", idx)
+	}
+	if err := m.Migrate(39); err != nil {
+		t.Fatalf("rolling back 000040: %v", err)
+	}
+	if indexExists(t, pool, idx) {
+		t.Fatalf("%s survived the rollback", idx)
+	}
+	if err := m.Migrate(40); err != nil {
+		t.Fatalf("re-applying 000040: %v", err)
+	}
+}
