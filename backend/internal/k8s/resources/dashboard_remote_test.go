@@ -161,9 +161,7 @@ func TestAggregateCounts_Pure(t *testing.T) {
 			pods:     []*corev1.Pod{runningPod("default", "p1"), runningPod("default", "p2"), pending, failed, succeeded},
 			services: 3,
 			wantN:    NodeSummary{Total: 4, Ready: 2},
-			// Succeeded counts toward Total but no phase bucket — unchanged
-			// from the pre-extraction switch.
-			wantP: PodSummary{Total: 5, Running: 2, Pending: 1, Failed: 1},
+			wantP: PodSummary{Total: 5, Running: 2, Pending: 1, Failed: 1, Succeeded: 1},
 			wantS: ServiceCount{Total: 3},
 		},
 	}
