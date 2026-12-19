@@ -596,6 +596,7 @@ func (s *Server) registerExtensionRoutes(ar chi.Router) {
 	}
 
 	ar.Route("/extensions", func(er chi.Router) {
+		er.Use(h.RequireLocalCluster)
 		// CRD discovery endpoints (read-only)
 		er.Get("/crds", h.HandleListCRDs)
 		er.Get("/crds/counts", h.HandleCRDCounts)

@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -41,6 +42,24 @@ type GenericCRDHandler struct {
 	AccessChecker *AccessChecker
 	AuditLogger   audit.Logger
 	Logger        *slog.Logger
+}
+
+// RequireLocalCluster answers 501 remote_extensions_unsupported for a
+// non-local cluster selection. Discovery is the local cluster's CRD
+// inventory, so on a remote selection these routes listed the local CRDs
+// under the remote's name and resolved every instance call against the
+// local schema. shortcut: refuses remote outright; resolve through
+// ClusterRouter.TargetSchemaFor when remote custom resources are wanted.
+func (h *GenericCRDHandler) RequireLocalCluster(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !k8s.IsLocalClusterID(middleware.ClusterIDFromContext(r.Context())) {
+			httputil.WriteErrorWithReason(w, http.StatusNotImplemented,
+				"custom resources are available for the local cluster only",
+				"remote_extensions_unsupported", nil)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // HandleListCRDs returns CRDs grouped by API group, filtered by per-user RBAC.
