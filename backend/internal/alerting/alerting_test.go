@@ -449,3 +449,21 @@ func TestSMTPConfigured_NilReceiver(t *testing.T) {
 		t.Fatal("nil notifier QueueEmail must return an error")
 	}
 }
+
+// Any signed-in user may subscribe to the "alerts" WebSocket kind, so the
+// broadcast must not carry what GET /alerts filters by namespace.
+func TestAlertBroadcastCarriesOnlyTheFingerprint(t *testing.T) {
+	got, err := json.Marshal(alertBroadcast(AlertEvent{
+		Fingerprint: "abc",
+		AlertName:   "KubePodCrashLooping",
+		Namespace:   "team-b",
+		Labels:      map[string]string{"namespace": "team-b", "pod": "secret-pod"},
+		Annotations: map[string]string{"summary": "team-b pod crashing"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"fingerprint":"abc"}` {
+		t.Fatalf("broadcast = %s, want only the fingerprint", got)
+	}
+}

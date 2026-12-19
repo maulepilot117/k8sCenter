@@ -127,8 +127,8 @@ const rbacRevalidateInterval = 5 * time.Minute
 
 // alwaysAllowKinds are subscription kinds that bypass RBAC revalidation.
 // These are not Kubernetes resources — JWT auth alone is sufficient.
-// "notifications" broadcasts stripped payloads (no resource fields);
-// full details are fetched via the REST API which enforces RBAC.
+// Both broadcast stripped payloads with no namespace or resource fields;
+// full details are fetched via the REST API, which enforces RBAC.
 var alwaysAllowKinds = map[string]bool{
 	"alerts":        true,
 	"notifications": true,

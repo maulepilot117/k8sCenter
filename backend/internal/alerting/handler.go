@@ -133,13 +133,7 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if h.Hub != nil {
-			h.Hub.HandleEvent(
-				eventType,
-				"alerts",
-				action.Alert.Labels["namespace"],
-				action.Alert.Labels["alertname"],
-				action.Event,
-			)
+			h.Hub.HandleEvent(eventType, "alerts", "", action.Event.Fingerprint, alertBroadcast(action.Event))
 		}
 
 		if h.Notifier != nil {
@@ -685,4 +679,11 @@ func writeK8sError(w http.ResponseWriter, err error, action string) {
 	default:
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to "+action, err.Error())
 	}
+}
+
+// alertBroadcast is the WebSocket payload for an alert event. Any signed-in
+// user may subscribe to "alerts", so it carries only the fingerprint: the
+// client refetches GET /alerts, which filters by readable namespace.
+func alertBroadcast(e AlertEvent) map[string]string {
+	return map[string]string{"fingerprint": e.Fingerprint}
 }

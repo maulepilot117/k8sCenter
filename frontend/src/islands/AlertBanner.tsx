@@ -2,12 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiGet } from "@/lib/api.ts";
 import type { AlertEvent } from "@/lib/k8s-types.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
-import {
-  EVENT_ADDED,
-  EVENT_DELETED,
-  EVENT_RESYNC,
-  subscribe,
-} from "@/src/lib/ws.ts";
+import { subscribe } from "@/src/lib/ws.ts";
 
 export default function AlertBanner() {
   const isClient = useIsClient();
@@ -28,35 +23,10 @@ export default function AlertBanner() {
     // Fetch initial state via REST
     fetchAlerts();
 
-    // Subscribe to real-time alert events via WebSocket.
-    //"alerts" is in alwaysAllowKinds — JWT auth only, no RBAC check.
-    const unsubscribe = subscribe(
-      "alertbanner",
-      "alerts",
-      "", // all namespaces
-      (eventType, object) => {
-        if (eventType === EVENT_RESYNC) {
-          fetchAlerts();
-          return;
-        }
-
-        const alert = object as AlertEvent;
-        if (!alert?.fingerprint) return;
-
-        if (eventType === EVENT_ADDED) {
-          // Add if not already present (deduplicate by fingerprint)
-          setAlerts((prev) =>
-            prev.some((a) => a.fingerprint === alert.fingerprint)
-              ? prev
-              : [...prev, alert],
-          );
-        } else if (eventType === EVENT_DELETED) {
-          // Remove resolved alert
-          setAlerts((prev) =>
-            prev.filter((a) => a.fingerprint !== alert.fingerprint),
-          );
-        }
-      },
+    // Any signed-in user may subscribe to "alerts", so the socket only says
+    // that something changed; the REST list is filtered by readable namespace.
+    const unsubscribe = subscribe("alertbanner", "alerts", "", () =>
+      fetchAlerts(),
     );
 
     return unsubscribe;
