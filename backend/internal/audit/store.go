@@ -87,10 +87,12 @@ func (s *PostgresStore) Query(ctx context.Context, params QueryParams) ([]Entry,
 		return nil, 0, fmt.Errorf("counting audit entries: %w", err)
 	}
 
-	// Get paginated results (newest first)
+	// Get paginated results (newest first). id breaks timestamp ties, so rows
+	// written in the same instant keep one order and no page repeats or
+	// skips one.
 	dataQuery := fmt.Sprintf(
 		`SELECT timestamp, cluster_id, "user", source_ip, action, resource_kind, resource_namespace, resource_name, result, detail
-		 FROM audit_logs %s ORDER BY timestamp DESC LIMIT $%d OFFSET $%d`,
+		 FROM audit_logs %s ORDER BY timestamp DESC, id DESC LIMIT $%d OFFSET $%d`,
 		whereClause, argIdx, argIdx+1,
 	)
 	dataArgs := make([]any, 0, len(args)+2)

@@ -2,6 +2,7 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -190,13 +191,35 @@ func (h *Handler) HandleCreateResource(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusMethodNotAllowed, adapter.DisplayName()+" is read-only", "")
 			return
 		}
-		h.auditWrite(r, user, audit.ActionCreate, adapter.DisplayName(), ns, "", audit.ResultFailure)
+		h.auditWrite(r, user, audit.ActionCreate, adapter.DisplayName(), ns, createdName(nil, body), audit.ResultFailure)
 		mapK8sError(w, err, "create", adapter.DisplayName(), ns, "")
 		return
 	}
 
-	h.auditWrite(r, user, audit.ActionCreate, adapter.DisplayName(), ns, "", audit.ResultSuccess)
+	h.auditWrite(r, user, audit.ActionCreate, adapter.DisplayName(), ns, createdName(result, body), audit.ResultSuccess)
 	writeCreated(w, result)
+}
+
+// createdName names a created object for its audit row: the server's answer
+// when there is one (it resolves generateName), else the request's own
+// metadata.name, else its generateName prefix.
+func createdName(result any, body []byte) string {
+	if obj, ok := result.(metav1.Object); ok && obj.GetName() != "" {
+		return obj.GetName()
+	}
+	var req struct {
+		Metadata struct {
+			Name         string `json:"name"`
+			GenerateName string `json:"generateName"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return ""
+	}
+	if req.Metadata.Name != "" {
+		return req.Metadata.Name
+	}
+	return req.Metadata.GenerateName
 }
 
 // HandleUpdateResource handles PUT /api/v1/resources/{kind}/{namespace}/{name}
