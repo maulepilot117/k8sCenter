@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -274,5 +275,47 @@ func TestLockAppSettings_RestoresAfterAnAbortedTest(t *testing.T) {
 
 	if after := snapshot(); !bytes.Equal(before, after) {
 		t.Errorf("app_settings after the aborted test = %s; want %s", after, before)
+	}
+}
+
+// The client IP proxy list arrives empty, cannot be NULL, round-trips
+// through the store, and rolling back removes it.
+func TestMigration000041_ClientIPProxies(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	if err := m.Migrate(40); err != nil {
+		t.Fatalf("migrating to 000040: %v", err)
+	}
+	if columnExists(t, pool, "app_settings", "client_ip_proxy_cidrs") {
+		t.Fatal("client_ip_proxy_cidrs exists before 000041")
+	}
+	if err := m.Migrate(41); err != nil {
+		t.Fatalf("migrating to 000041: %v", err)
+	}
+
+	s := NewSettingsService(pool, "")
+	got, err := s.ClientIPProxies(ctx)
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("after the up migration = %#v, %v; want an empty list", got, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE app_settings SET client_ip_proxy_cidrs = NULL WHERE id = 1`); !isPgError(err, "23502") {
+		t.Errorf("setting it to NULL = %v; want a NOT NULL violation", err)
+	}
+	want := []string{"10.0.5.0/24", "fd00::/64"}
+	if err := s.SetClientIPProxies(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ClientIPProxies(ctx); err != nil || !slices.Equal(got, want) {
+		t.Errorf("read back %#v, %v; want %#v", got, err, want)
+	}
+	if err := s.SetClientIPProxies(ctx, nil); err != nil {
+		t.Fatalf("clearing the list: %v", err)
+	}
+
+	if err := m.Migrate(40); err != nil {
+		t.Fatalf("rolling back 000041: %v", err)
+	}
+	if columnExists(t, pool, "app_settings", "client_ip_proxy_cidrs") {
+		t.Error("client_ip_proxy_cidrs survived the rollback")
 	}
 }
