@@ -846,6 +846,10 @@ var cgnatNet = &net.IPNet{
 var (
 	nat64Net     = &net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)}
 	sixToFourNet = &net.IPNet{IP: net.ParseIP("2002::"), Mask: net.CIDRMask(16, 128)}
+	// nat64LocalNet is the RFC 8215 local-use NAT64 prefix. Where its IPv4
+	// address sits depends on a prefix length the operator chose, so it
+	// cannot be decoded and both checks refuse it outright.
+	nat64LocalNet = &net.IPNet{IP: net.ParseIP("64:ff9b:1::"), Mask: net.CIDRMask(48, 128)}
 )
 
 // unwrapIPv4 returns the IPv4 address a NAT64 or 6to4 address delivers to,
@@ -951,6 +955,9 @@ func ValidateRemoteURLContext(ctx context.Context, apiServerURL string) error {
 // inputs that must not resolve to anything cluster-internal.
 func checkIPNotPrivate(ip net.IP) error {
 	ip = unwrapIPv4(ip)
+	if nat64LocalNet.Contains(ip) {
+		return fmt.Errorf("URL resolves to local-use NAT64 address %s", ip)
+	}
 	if ip.IsLoopback() {
 		return fmt.Errorf("URL resolves to loopback address %s", ip)
 	}
@@ -985,6 +992,9 @@ func checkIPNotPrivate(ip net.IP) error {
 // looser check via SafeDialContext.
 func checkIPAlwaysBad(ip net.IP) error {
 	ip = unwrapIPv4(ip)
+	if nat64LocalNet.Contains(ip) {
+		return fmt.Errorf("URL resolves to local-use NAT64 address %s", ip)
+	}
 	if ip.IsLoopback() {
 		return fmt.Errorf("URL resolves to loopback address %s", ip)
 	}

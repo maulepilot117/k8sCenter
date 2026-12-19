@@ -241,16 +241,22 @@ func TestTrustedProxy_ServicePeers(t *testing.T) {
 		t.Errorf("before the slice is known = %q; want the socket peer (fail closed)", got)
 	}
 
-	slice := func(ns, svc string, addrs ...string) *discoveryv1.EndpointSlice {
+	slice := func(ns, svc, managedBy string, addrs ...string) *discoveryv1.EndpointSlice {
 		return &discoveryv1.EndpointSlice{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: svc + "-abc", Labels: map[string]string{discoveryv1.LabelServiceName: svc}},
-			Endpoints:  []discoveryv1.Endpoint{{Addresses: addrs}},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: svc + "-" + managedBy, Labels: map[string]string{
+				discoveryv1.LabelServiceName: svc,
+				discoveryv1.LabelManagedBy:   managedBy,
+			}},
+			Endpoints: []discoveryv1.Endpoint{{Addresses: addrs}},
 		}
 	}
+	const controller = "endpointslice-controller.k8s.io"
 	for _, s := range []*discoveryv1.EndpointSlice{
-		slice("kc", "kc-frontend", "10.42.1.5"),
-		slice("kc", "kc-other", "10.42.1.6"),
-		slice("elsewhere", "kc-frontend", "10.42.1.7"),
+		slice("kc", "kc-frontend", controller, "10.42.1.5"),
+		slice("kc", "kc-other", controller, "10.42.1.6"),
+		slice("elsewhere", "kc-frontend", controller, "10.42.1.7"),
+		// A hand-made slice naming the frontend Service is not trusted.
+		slice("kc", "kc-frontend", "someone-else", "10.42.1.8"),
 	} {
 		if err := indexer.Add(s); err != nil {
 			t.Fatal(err)
@@ -260,7 +266,7 @@ func TestTrustedProxy_ServicePeers(t *testing.T) {
 	if got := call("10.42.1.5:40000"); got != "198.51.100.7" {
 		t.Errorf("frontend pod = %q; want its X-Real-IP", got)
 	}
-	for _, peer := range []string{"10.42.1.6:40000", "10.42.1.7:40000", "203.0.113.5:40000"} {
+	for _, peer := range []string{"10.42.1.6:40000", "10.42.1.7:40000", "10.42.1.8:40000", "203.0.113.5:40000"} {
 		if got := call(peer); got != peer {
 			t.Errorf("peer %s = %q; want the socket peer", peer, got)
 		}
