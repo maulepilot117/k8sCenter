@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -133,10 +134,13 @@ func (s *SettingsService) refresh(ctx context.Context) (*AppSettings, error) {
 		return nil, fmt.Errorf("reading settings: %w", err)
 	}
 
-	// Decrypt GitHub token if present
+	// Decrypt GitHub token if present. A failure leaves it unset, which
+	// reads as "no token": say why, or the token just seems to vanish.
 	if len(tokenEnc) > 0 && s.encKey != "" {
 		decrypted, err := Decrypt(tokenEnc, s.encKey)
-		if err == nil {
+		if err != nil {
+			slog.Warn("stored GitHub token cannot be decrypted; treating it as unset (was the encryption key or JWT secret changed?)", "error", err)
+		} else {
 			str := string(decrypted)
 			settings.GitHubToken = &str
 		}

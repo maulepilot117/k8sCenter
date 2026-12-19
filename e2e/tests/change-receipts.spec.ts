@@ -5,9 +5,11 @@ import {
   bearerHeaders,
   createSecondUser,
   e2eName,
+  fillYamlEditor,
   getAuthHeaders,
   type SecondUser,
   withCleanup,
+  yamlEditorText,
 } from "../helpers.ts";
 
 /**
@@ -111,16 +113,8 @@ async function trackedApply(
 }
 
 async function openYamlApply(page: Page, path = PAGE): Promise<void> {
-  // Block the Monaco CDN so the plain textarea fallback renders.
-  await page.route("**/esm.sh/monaco-editor**", (route) => route.abort());
   await page.goto(path);
   await expect(page.getByRole("heading", { name: "YAML Apply" })).toBeVisible();
-}
-
-async function fillYaml(page: Page, yaml: string): Promise<void> {
-  const textarea = page.locator("textarea");
-  await textarea.fill(yaml);
-  await expect(textarea).toHaveValue(yaml);
 }
 
 /** The YAML Apply page's error banner (validate, apply or refusal errors). */
@@ -280,7 +274,7 @@ test.describe("Change receipts (live)", () => {
     try {
       await openYamlApply(page);
       await expectTrackingOn(page);
-      await fillYaml(
+      await fillYamlEditor(
         page,
         [configMap(ok1), configMap(ok2), configMap(bad, missingNs)].join("\n---\n"),
       );
@@ -319,7 +313,7 @@ test.describe("Change receipts (live)", () => {
     try {
       await openYamlApply(page);
       await expectTrackingOn(page);
-      await fillYaml(page, configMap(name));
+      await fillYamlEditor(page, configMap(name));
       await validate(page);
       const record = await applyAndAwaitRecord(page);
       // The apply response carries the stored verification state, which is
@@ -389,7 +383,6 @@ test.describe("Change receipts (live)", () => {
       );
       expect(state).toBe("partial");
 
-      await page.route("**/esm.sh/monaco-editor**", (route) => route.abort());
       await page.goto(`/changes/${operationId}`);
       await page.getByRole("link", { name: "Retry failed objects" }).click();
 
@@ -398,13 +391,13 @@ test.describe("Change receipts (live)", () => {
       );
       await expect(page.getByText(`Repairing change ${operationId.slice(0, 8)}.`)).toBeVisible();
       // Nothing came from the receipt: the editor still holds the placeholder.
-      await expect(page.locator("textarea")).toHaveValue(/^# Paste or type/);
+      await expect.poll(() => yamlEditorText(page)).toMatch(/^# Paste or type/);
       await expect(page.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
 
       // The operator supplies current content; it is applied as a NEW change
       // that only links back to the original.
       await expectTrackingOn(page);
-      await fillYaml(page, configMap(retry));
+      await fillYamlEditor(page, configMap(retry));
       await validate(page);
       const record = await applyAndAwaitRecord(page);
       await record.getByRole("link", { name: /View change receipt/ }).click();
@@ -452,7 +445,7 @@ test.describe("Change receipts (live)", () => {
     // answer is "no controller"; the confirmed-owner copy is covered by the
     // stubbed test below.
     await openYamlApply(page);
-    await fillYaml(page, configMap(e2eName("cm")));
+    await fillYamlEditor(page, configMap(e2eName("cm")));
     await validate(page);
     const list = await ownershipList(page);
     await expect(list.getByRole("listitem")).toHaveCount(1);
@@ -534,7 +527,7 @@ test.describe("Change receipts (stubbed states)", () => {
       });
     });
     await openYamlApply(page);
-    await fillYaml(page, configMap(e2eName("cm")));
+    await fillYamlEditor(page, configMap(e2eName("cm")));
     await validate(page);
 
     await expect(
@@ -590,7 +583,7 @@ test.describe("Change receipts (stubbed states)", () => {
       });
     });
     await openYamlApply(page);
-    await fillYaml(page, [configMap(a), configMap(b)].join("\n---\n"));
+    await fillYamlEditor(page, [configMap(a), configMap(b)].join("\n---\n"));
     await validate(page);
 
     const items = page
@@ -636,7 +629,7 @@ test.describe("Change receipts (stubbed states)", () => {
       }),
     );
     await openYamlApply(page);
-    await fillYaml(page, configMap(e2eName("cm")));
+    await fillYamlEditor(page, configMap(e2eName("cm")));
     await validate(page);
     const record = await applyAndAwaitRecord(page);
     await expect(record.getByText("Outcome unknown", { exact: true })).toBeVisible();

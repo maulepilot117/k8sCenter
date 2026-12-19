@@ -84,3 +84,22 @@ func TestGetResource_RemoteServesTypeMeta(t *testing.T) {
 		t.Errorf("served apiVersion=%q kind=%q, want apps/v1 Deployment", tm.APIVersion, tm.Kind)
 	}
 }
+
+func TestCreatedName(t *testing.T) {
+	created := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "web-x7k2p"}}
+	for _, tc := range []struct {
+		name   string
+		result any
+		body   string
+		want   string
+	}{
+		{"server answer wins", created, `{"metadata":{"generateName":"web-"}}`, "web-x7k2p"},
+		{"request name on failure", nil, `{"metadata":{"name":"web"}}`, "web"},
+		{"generateName prefix on failure", nil, `{"metadata":{"generateName":"web-"}}`, "web-"},
+		{"unparseable body", nil, `not json`, ""},
+	} {
+		if got := createdName(tc.result, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: createdName = %q; want %q", tc.name, got, tc.want)
+		}
+	}
+}

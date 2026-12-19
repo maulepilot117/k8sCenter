@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
+	"github.com/kubecenter/kubecenter/internal/recoverutil"
 )
 
 // AccessChecker verifies RBAC permissions for WebSocket subscriptions.
@@ -53,6 +57,13 @@ type Hub struct {
 	unregister chan *Client
 	events     chan ResourceEvent
 	subChanges chan subChange
+	// revoked carries a finished revalidation's results back to Run. The
+	// checks themselves run off the loop: a slow API server must not stall
+	// event fan-out or connects (see startRevalidation).
+	revoked      chan []revocation
+	revalidating bool
+	// revalidateEvery is how often subscriptions are re-checked.
+	revalidateEvery time.Duration
 
 	accessChecker AccessChecker
 	logger        *slog.Logger
@@ -66,15 +77,17 @@ func (h *Hub) ClientCount() int32 {
 // NewHub creates a new Hub.
 func NewHub(logger *slog.Logger, accessChecker AccessChecker) *Hub {
 	return &Hub{
-		clients:       make(map[*Client]bool),
-		subscriptions: make(map[subKey]map[*Client]string),
-		clientSubs:    make(map[*Client]map[string]subKey),
-		register:      make(chan *Client),
-		unregister:    make(chan *Client),
-		events:        make(chan ResourceEvent, 1024),
-		subChanges:    make(chan subChange, 256),
-		accessChecker: accessChecker,
-		logger:        logger,
+		clients:         make(map[*Client]bool),
+		subscriptions:   make(map[subKey]map[*Client]string),
+		clientSubs:      make(map[*Client]map[string]subKey),
+		register:        make(chan *Client),
+		unregister:      make(chan *Client),
+		events:          make(chan ResourceEvent, 1024),
+		subChanges:      make(chan subChange, 256),
+		revoked:         make(chan []revocation, 1),
+		accessChecker:   accessChecker,
+		revalidateEvery: rbacRevalidateInterval,
+		logger:          logger,
 	}
 }
 
@@ -114,8 +127,8 @@ const rbacRevalidateInterval = 5 * time.Minute
 
 // alwaysAllowKinds are subscription kinds that bypass RBAC revalidation.
 // These are not Kubernetes resources — JWT auth alone is sufficient.
-// "notifications" broadcasts stripped payloads (no resource fields);
-// full details are fetched via the REST API which enforces RBAC.
+// Both broadcast stripped payloads with no namespace or resource fields;
+// full details are fetched via the REST API, which enforces RBAC.
 var alwaysAllowKinds = map[string]bool{
 	"alerts":        true,
 	"notifications": true,
@@ -126,7 +139,7 @@ func (h *Hub) Run(ctx context.Context) {
 	h.logger.Info("websocket hub started")
 	defer h.logger.Info("websocket hub stopped")
 
-	rbacTicker := time.NewTicker(rbacRevalidateInterval)
+	rbacTicker := time.NewTicker(h.revalidateEvery)
 	defer rbacTicker.Stop()
 
 	for {
@@ -136,7 +149,11 @@ func (h *Hub) Run(ctx context.Context) {
 			return
 
 		case <-rbacTicker.C:
-			h.revalidateSubscriptions(ctx)
+			h.startRevalidation(ctx)
+
+		case rs := <-h.revoked:
+			h.revalidating = false
+			h.applyRevocations(rs)
 
 		case client := <-h.register:
 			h.clients[client] = true
@@ -299,72 +316,140 @@ func (h *Hub) broadcastEvent(event ResourceEvent) {
 	}
 }
 
-// revalidateSubscriptions re-checks RBAC for all active subscriptions and removes
-// any where the user no longer has access (P2-082).
-func (h *Hub) revalidateSubscriptions(ctx context.Context) {
-	if h.accessChecker == nil {
+// revalidationTarget is one subscription key held by one client, with the
+// identity it was granted to.
+type revalidationTarget struct {
+	key    subKey
+	client *Client
+	user   *auth.User
+}
+
+// revocation is a subscription key a client may no longer list.
+type revocation struct {
+	key    subKey
+	client *Client
+}
+
+// revalidationWorkers bounds the access checks one revalidation runs at once.
+const revalidationWorkers = 8
+
+// startRevalidation re-checks RBAC for active subscriptions and revokes any
+// the user may no longer list (P2-082). It snapshots the subscriptions on
+// the Run goroutine and checks them on another, which hands the revocations
+// back through h.revoked. A tick while one is still running is skipped.
+func (h *Hub) startRevalidation(ctx context.Context) {
+	if h.accessChecker == nil || h.revalidating {
 		return
 	}
-
-	type removal struct {
-		key    subKey
-		client *Client
+	targets := h.revalidationTargets()
+	if len(targets) == 0 {
+		return
 	}
-	var removals []removal
+	h.revalidating = true
+	go func() {
+		var rs []revocation
+		recoverutil.Safe(h.logger, "websocket rbac revalidation", func() {
+			rs = h.checkTargets(ctx, targets)
+		})
+		select {
+		case h.revoked <- rs:
+		case <-ctx.Done():
+		}
+	}()
+}
 
+// revalidationTargets lists every (key, client) subscription with a
+// Kubernetes resource behind it. Called on the Run goroutine.
+func (h *Hub) revalidationTargets() []revalidationTarget {
+	var out []revalidationTarget
 	for key, subs := range h.subscriptions {
 		// Skip RBAC revalidation for kinds without a k8s resource counterpart
 		if alwaysAllowKinds[key.Kind] {
 			continue
 		}
 		for client := range subs {
-			user := client.user.Load()
-			if user == nil {
-				continue
-			}
-			checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			var allowed bool
-			var err error
-			// WebSocket fan-out is local-cluster only — informers don't run on
-			// remote clusters. F#20 — pull the canonical local-cluster string
-			// from k8s.LocalClusterID so this stays in lockstep with
-			// counts.go and client.go cache keys.
-			if apiGroup := crdAPIGroup(key.Kind); apiGroup != "" {
-				allowed, err = h.accessChecker.CanAccessGroupResource(
-					checkCtx,
-					k8s.LocalClusterID,
-					user.KubernetesUsername,
-					user.KubernetesGroups,
-					"list",
-					apiGroup,
-					key.Kind,
-					key.Namespace,
-				)
-			} else {
-				allowed, err = h.accessChecker.CanAccess(
-					checkCtx,
-					k8s.LocalClusterID,
-					user.KubernetesUsername,
-					user.KubernetesGroups,
-					"list",
-					key.Kind,
-					key.Namespace,
-				)
-			}
-			cancel()
-			if err != nil {
-				h.logger.Warn("RBAC revalidation failed, keeping subscription",
-					"error", err, "user", client.username(),
-					"kind", key.Kind, "namespace", key.Namespace)
-				continue
-			}
-			if !allowed {
-				removals = append(removals, removal{key: key, client: client})
+			if user := client.user.Load(); user != nil {
+				out = append(out, revalidationTarget{key: key, client: client, user: user})
 			}
 		}
 	}
+	return out
+}
 
-	for _, r := range removals {
+// checkTargets asks the access checker about each target, once per
+// (identity, key), with at most revalidationWorkers checks in flight. A check
+// that errors keeps the subscription. Safe off the Run goroutine: it reads
+// only its arguments.
+func (h *Hub) checkTargets(ctx context.Context, targets []revalidationTarget) []revocation {
+	type question struct {
+		identity string
+		key      subKey
+	}
+	byQuestion := map[question][]revalidationTarget{}
+	for _, t := range targets {
+		q := question{t.user.KubernetesUsername + "\x00" + strings.Join(t.user.KubernetesGroups, "\x00"), t.key}
+		byQuestion[q] = append(byQuestion[q], t)
+	}
+
+	var (
+		mu  sync.Mutex
+		out []revocation
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, revalidationWorkers)
+	)
+	for _, group := range byQuestion {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			recoverutil.Safe(h.logger, "websocket rbac check", func() {
+				if !h.stillAllowed(ctx, group[0]) {
+					mu.Lock()
+					for _, t := range group {
+						out = append(out, revocation{key: t.key, client: t.client})
+					}
+					mu.Unlock()
+				}
+			})
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// stillAllowed reports whether t's user may still list t's key. An error
+// answers true: a failed check keeps the subscription.
+func (h *Hub) stillAllowed(ctx context.Context, t revalidationTarget) bool {
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var allowed bool
+	var err error
+	// WebSocket fan-out is local-cluster only — informers don't run on
+	// remote clusters. F#20 — pull the canonical local-cluster string
+	// from k8s.LocalClusterID so this stays in lockstep with
+	// counts.go and client.go cache keys.
+	if apiGroup := crdAPIGroup(t.key.Kind); apiGroup != "" {
+		allowed, err = h.accessChecker.CanAccessGroupResource(checkCtx, k8s.LocalClusterID,
+			t.user.KubernetesUsername, t.user.KubernetesGroups, "list", apiGroup, t.key.Kind, t.key.Namespace)
+	} else {
+		allowed, err = h.accessChecker.CanAccess(checkCtx, k8s.LocalClusterID,
+			t.user.KubernetesUsername, t.user.KubernetesGroups, "list", t.key.Kind, t.key.Namespace)
+	}
+	if err != nil {
+		h.logger.Warn("RBAC revalidation failed, keeping subscription",
+			"error", err, "user", t.client.username(),
+			"kind", t.key.Kind, "namespace", t.key.Namespace)
+		return true
+	}
+	return allowed
+}
+
+// applyRevocations removes each revoked key from its client and tells it.
+// Called on the Run goroutine; a client gone since the snapshot holds no
+// subscriptions and is skipped.
+func (h *Hub) applyRevocations(rs []revocation) {
+	for _, r := range rs {
 		for subID, key := range h.clientSubs[r.client] {
 			if key != r.key {
 				continue

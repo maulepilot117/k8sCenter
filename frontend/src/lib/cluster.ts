@@ -2,7 +2,7 @@
  * Active-cluster state and the switch protocol every cluster-aware consumer
  * builds on (U11a).
  *
- * Client-only in effect — the localStorage side effects are gated behind
+ * Client-only in effect — the storage side effects are gated behind
  * IS_BROWSER, and the pure helpers below are exported so they can be tested
  * without a DOM.
  *
@@ -169,22 +169,46 @@ export function persistTarget(
   }
 }
 
-function browserStorage(): Storage | null {
+/**
+ * The target a page load starts on. The tab's own storage wins, so a switch
+ * in another tab never retargets this one on its next page load (each page
+ * load re-runs this module). A tab that has not chosen yet starts from the
+ * shared storage, which holds the last selection made in any tab.
+ */
+export function readStartupTarget(
+  tab: Pick<Storage, "getItem"> | null | undefined,
+  shared: Pick<Storage, "getItem"> | null | undefined,
+): { clusterId: string; generation: string } {
+  let tabHasTarget = false;
+  try {
+    tabHasTarget = !!tab?.getItem(TARGET_KEY);
+  } catch {
+    tabHasTarget = false;
+  }
+  return readPersistedTarget(tabHasTarget ? tab : shared);
+}
+
+function browserStorage(
+  kind: "sessionStorage" | "localStorage",
+): Storage | null {
   if (!IS_BROWSER) return null;
-  // Reaching for `localStorage` can throw outright — Safari private browsing
+  // Reaching for either store can throw outright — Safari private browsing
   // and blocked-site-data profiles reject the accessor rather than handing
   // back an empty store — and this runs at module import, where a throw takes
   // the whole island down.
   let store: Storage | null = null;
   try {
-    store = localStorage;
+    store = globalThis[kind];
   } catch {
     store = null;
   }
   return store;
 }
 
-const restored = readPersistedTarget(browserStorage());
+const restored = readStartupTarget(
+  browserStorage("sessionStorage"),
+  browserStorage("localStorage"),
+);
 
 /**
  * Currently selected cluster ID. Every API call sends this as X-Cluster-ID
@@ -204,14 +228,14 @@ export const selectedClusterGeneration = signal(restored.generation);
  */
 export const clusterEpoch = signal(0);
 
-// Persist selection changes so a reload restores the same target.
+// Persist selection changes: per tab, so this tab's reloads and page loads
+// keep its target, and shared, so a new tab starts on the latest choice.
 if (IS_BROWSER) {
   effect(() => {
-    persistTarget(
-      browserStorage(),
-      selectedCluster.value,
-      selectedClusterGeneration.value,
-    );
+    const id = selectedCluster.value;
+    const gen = selectedClusterGeneration.value;
+    persistTarget(browserStorage("sessionStorage"), id, gen);
+    persistTarget(browserStorage("localStorage"), id, gen);
   });
 }
 

@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -92,6 +94,13 @@ func (s *ClusterStore) Get(ctx context.Context, id string) (*ClusterRecord, erro
 	return &c, nil
 }
 
+// ErrClusterNameTaken is returned by Create when another cluster already has
+// the name.
+var ErrClusterNameTaken = errors.New("a cluster with this name is already registered")
+
+// ErrClusterNotFound is returned by Delete when no remote cluster has the id.
+var ErrClusterNotFound = errors.New("cluster not found or is the local cluster")
+
 // Create inserts a new cluster with encrypted credentials.
 func (s *ClusterStore) Create(ctx context.Context, c ClusterRecord) error {
 	encAuthData, err := Encrypt(c.AuthData, s.encryptionKey)
@@ -111,6 +120,10 @@ func (s *ClusterStore) Create(ctx context.Context, c ClusterRecord) error {
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		c.ID, c.Name, c.DisplayName, c.APIServerURL, encCAData, c.AuthType, encAuthData, c.IsLocal, c.AllowInsecureTLS)
 	if err != nil {
+		// The id is a fresh random value, so name is the unique key a clash hits.
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == pgUniqueViolation {
+			return ErrClusterNameTaken
+		}
 		return fmt.Errorf("creating cluster: %w", err)
 	}
 	return nil
@@ -143,7 +156,7 @@ func (s *ClusterStore) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("deleting cluster: %w", err)
 	}
 	if result.RowsAffected() == 0 {
-		return fmt.Errorf("cluster not found or is the local cluster")
+		return ErrClusterNotFound
 	}
 	for _, table := range []string{"compliance_snapshots", "compliance_snapshot_gaps"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE cluster_id = $1`, id); err != nil {

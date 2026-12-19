@@ -41,6 +41,9 @@ type ListOptions struct {
 	Until     time.Time
 	Limit     int
 	Continue  string // opaque cursor (base64-encoded "receivedAtNanos:id")
+	// Visible reports whether the caller may see an event in this namespace;
+	// nil sees all. Applied before paging so a page is never short.
+	Visible func(namespace string) bool
 }
 
 // Store is the interface for alert persistence.
@@ -160,6 +163,9 @@ func (s *MemoryStore) List(_ context.Context, opts ListOptions) ([]AlertEvent, s
 		}
 
 		// Apply filters
+		if opts.Visible != nil && !opts.Visible(event.Namespace) {
+			continue
+		}
 		if opts.Namespace != "" && event.Namespace != opts.Namespace {
 			continue
 		}

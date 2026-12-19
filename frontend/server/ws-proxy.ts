@@ -146,6 +146,7 @@ export interface AttachWsProxyOptions {
   maxQueueBytes?: number;
   handshakeTimeoutMs?: number;
   idleTimeoutMs?: number;
+  maxClientBufferedBytes?: number;
   /**
    * Whether this listener may reject upgrades for paths outside `/ws/`.
    *
@@ -231,6 +232,8 @@ export function attachWsProxy(
             handshakeTimeoutMs:
               options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS,
             idleTimeoutMs: options.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
+            maxClientBufferedBytes:
+              options.maxClientBufferedBytes ?? MAX_CLIENT_BUFFERED_BYTES,
           });
         } catch (err) {
           console.error("[ws-proxy] failed to bridge upgrade:", err);
@@ -271,6 +274,7 @@ interface BridgeOptions {
   maxQueueBytes: number;
   handshakeTimeoutMs: number;
   idleTimeoutMs: number;
+  maxClientBufferedBytes: number;
 }
 
 function bridgeConnection(
@@ -442,8 +446,11 @@ function bridgeConnection(
     if (closed) return;
     resetIdle();
     if (clientWs.readyState !== OPEN) return;
-    if (clientWs.bufferedAmount > MAX_CLIENT_BUFFERED_BYTES) {
+    if (clientWs.bufferedAmount > opts.maxClientBufferedBytes) {
       closeBoth(1008, "client too slow");
+      // A tab that stopped reading cannot take the close frame either, and
+      // close() would hold the backlog until its handshake times out.
+      clientWs.terminate();
       return;
     }
     const payload =

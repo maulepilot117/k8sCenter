@@ -1,5 +1,6 @@
-import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { setAccessToken } from "@/lib/api.ts";
+import { stubCodeMirror } from "@/src/test-utils/codemirror-stub.tsx";
 import {
   act,
   body,
@@ -13,27 +14,16 @@ import {
 const bunFetch = globalThis.fetch;
 setupDom({ browser: true });
 
-// The review step's editor loads Monaco from a CDN. Serve a stand-in that
-// records what the editor was handed, so a test can read the text the review
-// step shows and whether it is editable.
-const MONACO_CDN =
-  "https://esm.sh/monaco-editor@0.52.2/esm/vs/editor/editor.api.js";
-const editors: { value: string; readOnly: boolean }[] = [];
-mock.module(MONACO_CDN, () => ({
-  editor: {
-    create: (_el: HTMLElement, opts: { value: string; readOnly: boolean }) => {
-      editors.push({ value: opts.value, readOnly: opts.readOnly });
-      return {
-        onDidChangeModelContent: () => {},
-        getValue: () => "",
-        getModel: () => null,
-        updateOptions: () => {},
-        dispose: () => {},
-      };
-    },
-    setModelMarkers: () => {},
-  },
-}));
+// The review step's editor is a textarea here (see codemirror-stub.tsx), so
+// a test can read the text it shows and whether it is editable.
+const restoreEditor = await stubCodeMirror();
+
+/** The review step's YAML editor. */
+function shownYaml(): HTMLTextAreaElement | null {
+  return [...document.querySelectorAll("textarea")].find((t) =>
+    t.value.startsWith("kind:"),
+  ) as HTMLTextAreaElement | null;
+}
 
 const { default: SecretWizard } = await import("./SecretWizard.tsx");
 const { default: ExternalSecretWizard } = await import(
@@ -67,7 +57,6 @@ function secretYaml(req: Record<string, unknown> | null): string {
 
 beforeEach(() => {
   calls = [];
-  editors.length = 0;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     const raw = typeof init?.body === "string" ? init.body : "";
@@ -115,10 +104,7 @@ afterEach(() => {
 
 afterAll(() => {
   globalThis.fetch = bunFetch;
-  // The real editor module cannot be captured (it is a network import), so
-  // leave an empty one: a later load fails and falls back to a textarea, as
-  // it does with no network.
-  mock.module(MONACO_CDN, () => ({}));
+  restoreEditor();
 });
 
 /** Types into a text-like field the way a keystroke does. */
@@ -223,8 +209,8 @@ test("Secret: the review shows the mask, is read-only, and applies the real YAML
     await next();
     await previewBody("secret");
 
-    await waitFor(() => expect(editors.length).toBeGreaterThan(0));
-    const shown = editors[editors.length - 1];
+    await waitFor(() => expect(shownYaml()).not.toBeNull());
+    const shown = shownYaml() as HTMLTextAreaElement;
     expect(shown.value).not.toContain(secret);
     expect(shown.value).toContain("API_TOKEN: ••••••••");
     expect(shown.readOnly).toBe(true);

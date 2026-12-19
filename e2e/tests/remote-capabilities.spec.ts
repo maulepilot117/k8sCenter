@@ -244,7 +244,6 @@ test.describe.serial("Remote cluster capabilities", () => {
     // And the YAML page, opened on the remote cluster, says so before the
     // operator types anything: no "not supported" notice for Apply.
     await seedClusterTarget(page, REMOTE!);
-    await page.route("**/esm.sh/monaco-editor**", (route) => route.abort());
     await page.goto("/tools/yaml-apply");
     await expect(page.getByRole("heading", { name: "YAML Apply" })).toBeVisible();
     await expect(page.getByText(/does not support Apply YAML/i)).toHaveCount(0);

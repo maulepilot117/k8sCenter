@@ -25,7 +25,8 @@ export async function getAuthHeaders(
 }
 
 /**
- * localStorage key the app restores its cluster target from. Mirrors
+ * Storage key the app restores its cluster target from: the tab's
+ * sessionStorage first, else localStorage (readStartupTarget). Mirrors
  * TARGET_KEY in frontend/src/lib/cluster.ts (readPersistedTarget /
  * persistTarget); update both together if that storage contract changes.
  *
@@ -59,8 +60,13 @@ export async function seedClusterTarget(
 ): Promise<void> {
   // Serialized into the browser: it cannot close over this module, so the
   // key and value travel as arguments.
+  // The app reads the tab's sessionStorage first and seeds a new tab from
+  // localStorage, so set both.
   await target.addInitScript(
-    ([key, value]: [string, string]) => localStorage.setItem(key, value),
+    ([key, value]: [string, string]) => {
+      localStorage.setItem(key, value);
+      sessionStorage.setItem(key, value);
+    },
     [CLUSTER_TARGET_KEY, clusterTargetValue(clusterId)] as [string, string],
   );
 }
@@ -74,7 +80,10 @@ export async function setClusterTarget(
   clusterId: string,
 ): Promise<void> {
   await page.evaluate(
-    ([key, value]: [string, string]) => localStorage.setItem(key, value),
+    ([key, value]: [string, string]) => {
+      localStorage.setItem(key, value);
+      sessionStorage.setItem(key, value);
+    },
     [CLUSTER_TARGET_KEY, clusterTargetValue(clusterId)] as [string, string],
   );
 }
@@ -1060,4 +1069,27 @@ export class PageErrorWatcher {
     );
     return `${entries.length} page error(s) during the test:\n${lines.join("\n")}`;
   }
+}
+
+/**
+ * Replaces the YAML editor's text the way a paste does. A paste lands
+ * verbatim; typed newlines would pick up the editor's auto-indent.
+ */
+export async function fillYamlEditor(page: Page, text: string): Promise<void> {
+  const content = page.locator(".cm-content");
+  await content.click();
+  await content.press("ControlOrMeta+a");
+  await content.evaluate((el, value) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", value);
+    el.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+  }, text);
+  await expect.poll(() => yamlEditorText(page)).toBe(text);
+}
+
+/** The YAML editor's text, one rendered line per line (short documents only). */
+export async function yamlEditorText(page: Page): Promise<string> {
+  return (await page.locator(".cm-line").allTextContents()).join("\n");
 }

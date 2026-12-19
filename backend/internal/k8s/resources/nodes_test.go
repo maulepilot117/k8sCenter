@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -45,19 +48,24 @@ func (a *recordingAudit) snapshot() []audit.Entry {
 	return append([]audit.Entry(nil), a.entries...)
 }
 
-// drainObjects returns a node plus two pods scheduled on it.
+// drainObjects returns a node plus two ReplicaSet pods scheduled on it.
 func drainObjects() []runtime.Object {
 	return []runtime.Object{
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: drainNode}},
 		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "default", OwnerReferences: ownedBy("ReplicaSet")},
 			Spec:       corev1.PodSpec{NodeName: drainNode},
 		},
 		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "web-2", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: "web-2", Namespace: "default", OwnerReferences: ownedBy("ReplicaSet")},
 			Spec:       corev1.PodSpec{NodeName: drainNode},
 		},
 	}
+}
+
+func ownedBy(kind string) []metav1.OwnerReference {
+	yes := true
+	return []metav1.OwnerReference{{Kind: kind, Name: "owner", Controller: &yes}}
 }
 
 // remoteDrainHandler builds a Handler whose local informer clientset holds a
@@ -348,5 +356,174 @@ func TestDrain_ClusterRemovedDuringClientResolutionStopsDrain(t *testing.T) {
 		if a.GetVerb() == "patch" || a.GetSubresource() == "eviction" {
 			t.Errorf("drain acted on a removed cluster: %s %s", a.GetVerb(), a.GetResource().Resource)
 		}
+	}
+}
+
+func TestPlanDrain(t *testing.T) {
+	pod := func(name string, owner string, emptyDir bool, phase corev1.PodPhase) corev1.Pod {
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"}, Status: corev1.PodStatus{Phase: phase}}
+		if owner != "" {
+			p.OwnerReferences = ownedBy(owner)
+		}
+		if emptyDir {
+			p.Spec.Volumes = []corev1.Volume{{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+		}
+		return p
+	}
+	mirror := pod("mirror", "", false, corev1.PodRunning)
+	mirror.Annotations = map[string]string{"kubernetes.io/config.mirror": "x"}
+	pods := []corev1.Pod{
+		pod("web", "ReplicaSet", false, corev1.PodRunning),
+		pod("cache", "ReplicaSet", true, corev1.PodRunning),
+		pod("bare", "", false, corev1.PodRunning),
+		pod("agent", "DaemonSet", false, corev1.PodRunning),
+		pod("done", "", true, corev1.PodSucceeded),
+		mirror,
+	}
+
+	for _, tc := range []struct {
+		name        string
+		req         DrainRequest
+		wantEvict   []string
+		wantBlocked []string
+	}{
+		{"defaults block emptyDir and unowned", DrainRequest{IgnoreDaemonSets: true},
+			[]string{"web", "done"}, []string{"cache", "bare"}},
+		{"flags allow them", DrainRequest{IgnoreDaemonSets: true, DeleteEmptyDirData: true, Force: true},
+			[]string{"web", "cache", "bare", "done"}, nil},
+		{"daemonset pods block unless ignored", DrainRequest{DeleteEmptyDirData: true, Force: true},
+			[]string{"web", "cache", "bare", "done"}, []string{"agent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evict, blocked := planDrain(pods, tc.req)
+			var gotEvict, gotBlocked []string
+			for _, p := range evict {
+				gotEvict = append(gotEvict, p.Name)
+			}
+			for _, b := range blocked {
+				gotBlocked = append(gotBlocked, strings.TrimPrefix(strings.SplitN(b, ":", 2)[0], "ns/"))
+			}
+			if strings.Join(gotEvict, ",") != strings.Join(tc.wantEvict, ",") {
+				t.Errorf("evict = %v; want %v", gotEvict, tc.wantEvict)
+			}
+			if strings.Join(gotBlocked, ",") != strings.Join(tc.wantBlocked, ",") {
+				t.Errorf("blocked = %v; want %v", gotBlocked, tc.wantBlocked)
+			}
+		})
+	}
+}
+
+// A blocked pod fails the drain before any eviction, and the audit row says
+// it failed rather than recording success when the drain started.
+func TestDrain_BlockedPodFailsBeforeEvictingAndIsAuditedAsFailure(t *testing.T) {
+	h, _, remote, rec := remoteDrainHandler(t)
+	bare := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "bare", Namespace: "default"},
+		Spec:       corev1.PodSpec{NodeName: drainNode},
+	}
+	if err := remote.Tracker().Add(bare); err != nil {
+		t.Fatal(err)
+	}
+
+	task := waitTerminal(t, h.TaskManager, startDrain(t, h, remoteTestClusterID))
+	if task.Status != TaskStatusFailed || !strings.Contains(task.Message, "default/bare") {
+		t.Fatalf("drain = %s %q; want failed naming default/bare", task.Status, task.Message)
+	}
+	if n := countEvictions(remote); n != 0 {
+		t.Errorf("evictions = %d; want none", n)
+	}
+	entries := rec.snapshot()
+	if len(entries) != 1 || entries[0].Result != audit.ResultFailure {
+		t.Errorf("audit = %+v; want one failure", entries)
+	}
+}
+
+// An eviction a PodDisruptionBudget refuses (429) is retried, not fatal.
+func TestEvictPod_RetriesDisruptionBudgetRefusal(t *testing.T) {
+	prev := evictRetryInterval
+	evictRetryInterval = time.Millisecond
+	t.Cleanup(func() { evictRetryInterval = prev })
+
+	cs := fake.NewSimpleClientset()
+	calls := 0
+	cs.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		calls++
+		if calls < 3 {
+			return true, nil, apierrors.NewTooManyRequests("budget", 1)
+		}
+		return true, nil, nil
+	})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "ns"}}
+	if err := evictPod(t.Context(), cs, pod); err != nil {
+		t.Fatalf("evictPod: %v", err)
+	}
+	if calls != 3 {
+		t.Errorf("eviction attempts = %d; want 3", calls)
+	}
+}
+
+// A retry must not evict a same-named replacement: the eviction carries the
+// original pod's UID, and the API's 409 for a UID mismatch means it is gone.
+func TestEvictPod_PinsTheUIDAndTreatsAMismatchAsGone(t *testing.T) {
+	cs := fake.NewSimpleClientset()
+	var sent *policyv1.Eviction
+	cs.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		sent = a.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+		return true, nil, apierrors.NewConflict(corev1.Resource("pods"), "web", nil)
+	})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "ns", UID: "uid-1"}}
+	if err := evictPod(t.Context(), cs, pod); err != nil {
+		t.Fatalf("evictPod: %v; want a UID mismatch to count as evicted", err)
+	}
+	if sent == nil || sent.DeleteOptions == nil || sent.DeleteOptions.Preconditions == nil ||
+		sent.DeleteOptions.Preconditions.UID == nil || *sent.DeleteOptions.Preconditions.UID != "uid-1" {
+		t.Fatalf("eviction = %+v; want a UID precondition of uid-1", sent)
+	}
+}
+
+func TestDrainTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		seconds int
+		want    time.Duration
+	}{
+		{0, defaultDrainTimeout},
+		{-5, defaultDrainTimeout},
+		{60, time.Minute},
+		{1800, maxDrainTimeout},
+		{1801, maxDrainTimeout},
+		// Multiplied first, this wraps to a negative or tiny duration.
+		{1 << 62, maxDrainTimeout},
+	} {
+		if got := drainTimeout(tc.seconds); got != tc.want {
+			t.Errorf("drainTimeout(%d) = %v; want %v", tc.seconds, got, tc.want)
+		}
+	}
+}
+
+// The timeout field is seconds: 300 is five minutes, not 300ns.
+func TestDrain_TimeoutIsSeconds(t *testing.T) {
+	h, _, _, _ := remoteDrainHandler(t)
+	req, cancel := drainRequest(remoteTestClusterID)
+	defer cancel()
+	req.Body = io.NopCloser(strings.NewReader(`{"timeout":300}`))
+	rr := httptest.NewRecorder()
+	h.HandleDrainNode(rr, req)
+	task := waitTerminal(t, h.TaskManager, func() string {
+		var resp struct {
+			Data struct {
+				TaskID string `json:"taskID"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+		return resp.Data.TaskID
+	}())
+	if task.Status != TaskStatusComplete {
+		t.Fatalf("drain = %s %q; want complete", task.Status, task.Message)
 	}
 }

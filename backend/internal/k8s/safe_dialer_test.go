@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"context"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +140,36 @@ func TestSafeHTTPTransport_NotNil(t *testing.T) {
 	}
 	if tr.DialContext == nil {
 		t.Fatal("SafeHTTPTransport returned transport with nil DialContext — dial-time SSRF check would be bypassed")
+	}
+}
+
+// The strict transport must not route through an environment proxy: the
+// dialer would then vet the proxy's address instead of the target's.
+func TestStrictHTTPTransport_IgnoresEnvironmentProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+	if StrictHTTPTransport().Proxy != nil {
+		t.Fatal("StrictHTTPTransport uses a proxy; want direct dials only")
+	}
+}
+
+// checkIPAlwaysBad guards SafeDialContext, so it must judge an IPv6 address
+// that wraps an IPv4 one (NAT64, 6to4) by the address inside: a relay would
+// deliver 64:ff9b::a9fe:a9fe to the metadata service at 169.254.169.254.
+func TestCheckIPAlwaysBad_UnwrapsEmbeddedIPv4(t *testing.T) {
+	for _, tc := range []struct {
+		ip      string
+		blocked bool
+	}{
+		{"64:ff9b::a9fe:a9fe", true}, // NAT64 -> 169.254.169.254
+		{"64:ff9b::7f00:1", true},    // NAT64 -> 127.0.0.1
+		{"2002:a9fe:a9fe::1", true},  // 6to4 -> 169.254.169.254
+		{"2002:6440:1::1", true},     // 6to4 -> 100.64.0.1 (CGNAT)
+		{"64:ff9b::808:808", false},  // NAT64 -> 8.8.8.8
+		{"64:ff9b::a00:1", false},    // NAT64 -> 10.0.0.1, RFC1918 is allowed here
+	} {
+		err := checkIPAlwaysBad(net.ParseIP(tc.ip))
+		if (err != nil) != tc.blocked {
+			t.Errorf("checkIPAlwaysBad(%s) = %v; want blocked=%v", tc.ip, err, tc.blocked)
+		}
 	}
 }

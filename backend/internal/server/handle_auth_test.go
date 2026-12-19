@@ -688,6 +688,48 @@ func TestHandleRefresh_CookieResponseHasNoRefreshToken(t *testing.T) {
 
 // --- Logout Tests ---
 
+// Mobile has no cookie: its logout sends the refresh token in the body. That
+// token must stop working, and the logout is audited under its user even
+// though the route runs without the auth middleware.
+func TestHandleLogout_BodyModeEndsSessionAndAudits(t *testing.T) {
+	srv := testServer(t)
+	_, cookies := loginAdmin(t, srv)
+	rec := &recordingAuditLogger{}
+	srv.AuditLogger = rec
+	var refreshToken string
+	for _, c := range cookies {
+		if c.Name == "refresh_token" {
+			refreshToken = c.Value
+		}
+	}
+
+	post := func(path string) int {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"refreshToken":"`+refreshToken+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		w := httptest.NewRecorder()
+		srv.Router.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := post("/api/v1/auth/logout"); code != http.StatusOK {
+		t.Fatalf("logout = %d; want 200", code)
+	}
+	if code := post("/api/v1/auth/refresh"); code != http.StatusUnauthorized {
+		t.Fatalf("refresh after logout = %d; want 401", code)
+	}
+
+	var logouts []audit.Entry
+	for _, e := range rec.snapshot() {
+		if e.Action == audit.ActionLogout {
+			logouts = append(logouts, e)
+		}
+	}
+	if len(logouts) != 1 || logouts[0].User != "admin" || logouts[0].Result != audit.ResultSuccess {
+		t.Fatalf("logout audit = %+v; want one success for admin", logouts)
+	}
+}
+
+
 func TestHandleLogout(t *testing.T) {
 	srv := testServer(t)
 	token, cookies := loginAdmin(t, srv)

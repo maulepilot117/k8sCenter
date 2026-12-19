@@ -116,18 +116,23 @@ test("uses the singular for one alert and omits chips for other severities", asy
   expect(body().queryByText(/critical|warning/)).toBeNull();
 });
 
-test("socket events add an alert once per fingerprint and remove resolved ones", async () => {
+test("a socket event reloads the filtered list instead of trusting the payload", async () => {
   stubAlerts([alert("a", "warning")]);
   render(<AlertBanner />);
   await settle();
   expect(body().getByText("1 active alert")).toBeTruthy();
 
-  await act(async () => pushAlertEvent("ADDED", alert("b", "critical")));
-  await act(async () => pushAlertEvent("ADDED", alert("b", "critical")));
+  // The server's filtered list now holds a second alert; the event names only
+  // a fingerprint, as the broadcast does.
+  stubAlerts([alert("a", "warning"), alert("b", "critical")]);
+  await act(async () => pushAlertEvent("ADDED", { fingerprint: "b" }));
+  await settle();
   expect(body().getByText("2 active alerts")).toBeTruthy();
   expect(body().getByText("1 critical")).toBeTruthy();
 
-  await act(async () => pushAlertEvent("DELETED", alert("a", "warning")));
+  stubAlerts([alert("b", "critical")]);
+  await act(async () => pushAlertEvent("DELETED", { fingerprint: "a" }));
+  await settle();
   expect(body().getByText("1 active alert")).toBeTruthy();
   expect(body().queryByText(/warning/)).toBeNull();
 });

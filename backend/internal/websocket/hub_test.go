@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -443,7 +445,7 @@ func TestHub_RevocationRemovesEveryIDOnTheKeyAndFreesTheCap(t *testing.T) {
 	expect(t, c, MsgTypeSubscribed, "kept")
 
 	checker.deny = true
-	hub.revalidateSubscriptions(context.Background())
+	hub.applyRevocations(hub.checkTargets(context.Background(), hub.revalidationTargets()))
 
 	revoked := map[string]bool{}
 	for range 2 {
@@ -462,5 +464,62 @@ func TestHub_RevocationRemovesEveryIDOnTheKeyAndFreesTheCap(t *testing.T) {
 	}
 	if _, ok := hub.subscriptions[key]; ok {
 		t.Fatal("revoked key is still indexed")
+	}
+}
+
+// gatedChecker allows everyone until armed. Once armed, alice's checks block
+// until release is closed and then deny her; everyone else stays allowed.
+type gatedChecker struct {
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (g *gatedChecker) check(user string) (bool, error) {
+	if !g.armed.Load() || user != "alice" {
+		return true, nil
+	}
+	g.once.Do(func() { close(g.entered) })
+	<-g.release
+	return false, nil
+}
+
+func (g *gatedChecker) CanAccess(_ context.Context, _, user string, _ []string, _, _, _ string) (bool, error) {
+	return g.check(user)
+}
+
+func (g *gatedChecker) CanAccessGroupResource(_ context.Context, _, user string, _ []string, _, _, _, _ string) (bool, error) {
+	return g.check(user)
+}
+
+// A slow access check must not stall the hub: while one is stuck, events
+// still fan out, and its revocation lands once it answers.
+func TestHub_RevalidationRunsOffTheLoop(t *testing.T) {
+	checker := &gatedChecker{entered: make(chan struct{}), release: make(chan struct{})}
+	hub := NewHub(testHub().logger, checker)
+	hub.revalidateEvery = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go hub.Run(ctx)
+
+	control := watcher(t, hub)
+	alice := connect(t, hub, "alice")
+	sub(alice, "a", "pods", "default")
+	expect(t, alice, MsgTypeSubscribed, "a")
+
+	checker.armed.Store(true)
+	select {
+	case <-checker.entered:
+	case <-time.After(frameWait):
+		t.Fatal("revalidation never checked alice")
+	}
+
+	emit(t, hub, control)
+	expect(t, alice, MsgTypeEvent, "a")
+
+	close(checker.release)
+	if f := next(t, alice); f.Type != MsgTypeError || f.Code != 403 || f.ID != "a" {
+		t.Fatalf("got %+v, want a 403 revoking a", f)
 	}
 }

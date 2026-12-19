@@ -17,6 +17,7 @@ import {
   LOCAL_GENERATION,
   persistTarget,
   readPersistedTarget,
+  readStartupTarget,
   selectedCluster,
   selectedClusterGeneration,
   switchCluster,
@@ -344,6 +345,45 @@ test("selectedCluster survives a reload via localStorage", () => {
     clusterId: "cluster-a",
     generation: "gen-a",
   });
+});
+
+test("a switch in another tab does not retarget this tab's next page load", () => {
+  // Every page load re-runs the module and re-reads storage. Reading only the
+  // shared store moved tab A onto whatever tab B last chose, so a delete in
+  // tab A could hit the other cluster.
+  const fake = () => {
+    const store = new Map<string, string>();
+    return {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+  };
+  const shared = fake();
+  const tabA = fake();
+  const tabB = fake();
+
+  persistTarget(tabA, "prod", "gen-prod");
+  persistTarget(shared, "prod", "gen-prod");
+  // Tab B is new: it starts on the last choice, then switches to staging.
+  expect(readStartupTarget(tabB, shared).clusterId).toBe("prod");
+  persistTarget(tabB, "staging", "gen-staging");
+  persistTarget(shared, "staging", "gen-staging");
+
+  expect(readStartupTarget(tabA, shared)).toEqual({
+    clusterId: "prod",
+    generation: "gen-prod",
+  });
+  // A tab opened after both starts on the latest choice.
+  expect(readStartupTarget(fake(), shared).clusterId).toBe("staging");
+  // A tab store that cannot be read falls back to the shared one.
+  const broken = {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  expect(readStartupTarget(broken, shared).clusterId).toBe("staging");
 });
 
 test("a legacy id with no generation is restored under the unknown sentinel", () => {

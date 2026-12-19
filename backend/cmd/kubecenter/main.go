@@ -450,6 +450,9 @@ func main() {
 	// Built before the feature handlers below so each can route per-request
 	// calls to the selected cluster (R-8).
 	dbEncKey := cfg.DataEncryptionKey()
+	if cfg.Database.URL != "" && cfg.Database.EncryptionKey == "" {
+		logger.Warn("database.encryptionkey is unset, so stored credentials are encrypted with the JWT secret: rotating that secret makes remote clusters and stored tokens unreadable. Set KUBECENTER_DATABASE_ENCRYPTIONKEY to the current JWT secret to keep them, then rotate freely")
+	}
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
 	clusterRouter.StartCacheSweeper(ctx)
 	// F#9 — wire the multi-cluster router into AccessChecker so SARs against
@@ -566,6 +569,9 @@ func main() {
 		Logger:       logger,
 		ClusterID:    cfg.ClusterID,
 		WebhookToken: cfg.Alerting.WebhookToken,
+		ReadableNamespaces: func(ctx context.Context, u *auth.User) ([]string, bool, error) {
+			return auth.ReadableNamespaces(ctx, rbacChecker, informerMgr.Namespaces(), u)
+		},
 	}
 	alertHandler.SetEnabled(cfg.Alerting.Enabled)
 	alertHandler.SetConfig(cfg.Alerting)

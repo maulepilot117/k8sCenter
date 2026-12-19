@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -256,6 +257,12 @@ func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.ClusterStore.Create(r.Context(), record); err != nil {
+		if errors.Is(err, store.ErrClusterNameTaken) {
+			writeJSON(w, http.StatusConflict, api.Response{
+				Error: &api.APIError{Code: 409, Message: "a cluster named " + req.Name + " is already registered"},
+			})
+			return
+		}
 		s.Logger.Error("failed to create cluster", "error", err)
 		writeJSON(w, http.StatusInternalServerError, api.Response{
 			Error: &api.APIError{Code: 500, Message: "failed to register cluster"},
@@ -293,9 +300,16 @@ func (s *Server) handleDeleteCluster(w http.ResponseWriter, r *http.Request) {
 
 	id := chi.URLParam(r, "clusterID")
 	if err := s.ClusterStore.Delete(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrClusterNotFound) {
+			writeJSON(w, http.StatusNotFound, api.Response{
+				Error: &api.APIError{Code: 404, Message: "cluster not found or cannot be deleted"},
+			})
+			return
+		}
 		// Don't leak internal database errors
-		writeJSON(w, http.StatusBadRequest, api.Response{
-			Error: &api.APIError{Code: 400, Message: "cluster not found or cannot be deleted"},
+		s.Logger.Error("failed to delete cluster", "clusterID", id, "error", err)
+		writeJSON(w, http.StatusInternalServerError, api.Response{
+			Error: &api.APIError{Code: 500, Message: "failed to delete cluster"},
 		})
 		return
 	}
