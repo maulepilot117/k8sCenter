@@ -9,6 +9,7 @@ import {
   handleWsHttpRequest,
   IDLE_TIMEOUT_MS,
   KEEPALIVE_PING_MS,
+  MAX_CLIENT_BUFFERED_BYTES,
   MAX_PAYLOAD_BYTES,
   MAX_QUEUE_BYTES,
   MAX_QUEUE_MESSAGES,
@@ -23,6 +24,7 @@ test("default limits match the spec exactly", () => {
   expect(MAX_QUEUE_BYTES).toBe(256 * 1024);
   expect(HANDSHAKE_TIMEOUT_MS).toBe(10_000);
   expect(IDLE_TIMEOUT_MS).toBe(60_000);
+  expect(MAX_CLIENT_BUFFERED_BYTES).toBe(8 * 1024 * 1024);
 });
 
 type Cleanup = () => void;
@@ -36,17 +38,23 @@ interface StubBackend {
   receivedAuth: (string | undefined)[];
   receivedOrigin: (string | undefined)[];
   receivedRealIp: (string | string[] | undefined)[];
+  closeCodes: number[];
   upgradeAttempts: number;
   close: () => void;
 }
 
 function startStubBackend(
-  opts: { neverAccept?: boolean; killAfterOpen?: boolean } = {},
+  opts: {
+    neverAccept?: boolean;
+    killAfterOpen?: boolean;
+    flood?: boolean;
+  } = {},
 ): Promise<StubBackend> {
   return new Promise((resolvePromise) => {
     const receivedAuth: (string | undefined)[] = [];
     const receivedOrigin: (string | undefined)[] = [];
     const receivedRealIp: (string | string[] | undefined)[] = [];
+    const closeCodes: number[] = [];
     let upgradeAttempts = 0;
     const server = createServer();
     const wss = new WebSocketServer({ noServer: true });
@@ -64,6 +72,15 @@ function startStubBackend(
           ws.terminate(); // abrupt close -> observed by the client as code 1006
           return;
         }
+        if (opts.flood) {
+          // Sends 64 KiB frames until the bridge closes on us.
+          const chunk = Buffer.alloc(64 * 1024, 0x61);
+          const timer = setInterval(() => ws.send(chunk), 1);
+          ws.on("close", (code) => {
+            clearInterval(timer);
+            closeCodes.push(code);
+          });
+        }
         ws.on("message", (data, isBinary) => {
           ws.send(data, { binary: isBinary });
         });
@@ -78,6 +95,7 @@ function startStubBackend(
         receivedAuth,
         receivedOrigin,
         receivedRealIp,
+        closeCodes,
         get upgradeAttempts() {
           return upgradeAttempts;
         },
@@ -94,6 +112,7 @@ function startProxy(
     maxQueueBytes: number;
     handshakeTimeoutMs: number;
     idleTimeoutMs: number;
+    maxClientBufferedBytes: number;
     ownUnmatchedPaths: boolean;
   }> = {},
 ): Promise<{ server: Server; port: number }> {
@@ -508,6 +527,47 @@ test("a connection whose peer stops answering is reaped at the idle bound", asyn
   });
 
   expect(closedByServer).toBe(true);
+});
+
+test("a browser that stops reading is disconnected once the backlog passes the cap", async () => {
+  const backend = await startStubBackend({ flood: true });
+  cleanups.push(backend.close);
+  const { server, port } = await startProxy(backend.port, {
+    maxClientBufferedBytes: 256 * 1024,
+  });
+  cleanups.push(() => server.close());
+
+  const { socket, statusLine } = await rawUpgradeRequest(
+    port,
+    "/ws/v1/ws/resources",
+  );
+  cleanups.push(() => socket.destroy());
+  expect(statusLine).toContain("101");
+  socket.pause(); // the stalled tab: nothing is read from here on
+
+  const deadline = Date.now() + 5_000;
+  while (backend.closeCodes.length === 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  expect(backend.closeCodes).toHaveLength(1);
+
+  // Drain what the browser was sent: it must hold a 1008 close frame
+  // (opcode 0x88, then the payload length, then the code 0x03F0).
+  const reason = "client too slow";
+  const closeFrame = Buffer.from([0x88, 2 + reason.length, 0x03, 0xf0]);
+  const received = await new Promise<Buffer>((res) => {
+    let all = Buffer.alloc(0);
+    const timer = setTimeout(() => res(all), 3_000);
+    socket.on("data", (c: Buffer) => {
+      all = Buffer.concat([all, c]);
+      if (all.includes(closeFrame)) {
+        clearTimeout(timer);
+        res(all);
+      }
+    });
+    socket.resume();
+  });
+  expect(received.includes(closeFrame)).toBe(true);
 });
 
 // --- exec authenticates in-band (KTD2) ---
