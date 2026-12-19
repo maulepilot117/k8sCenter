@@ -75,6 +75,14 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
+// idSeq is the sequence number inside an "alert-N" id, the order events were
+// recorded in. Comparing the ids as text would put alert-10 before alert-9
+// and skip events that share a timestamp when paging. An unparsable id is 0.
+func idSeq(id string) int64 {
+	n, _ := strconv.ParseInt(strings.TrimPrefix(id, "alert-"), 10, 64)
+	return n
+}
+
 // Record stores a new alert event in both active and history.
 func (s *MemoryStore) Record(_ context.Context, event AlertEvent) error {
 	s.mu.Lock()
@@ -157,7 +165,7 @@ func (s *MemoryStore) List(_ context.Context, opts ListOptions) ([]AlertEvent, s
 			if event.ReceivedAt.After(cursorTime) {
 				continue
 			}
-			if event.ReceivedAt.Equal(cursorTime) && (cursorID == "" || event.ID >= cursorID) {
+			if event.ReceivedAt.Equal(cursorTime) && (cursorID == "" || idSeq(event.ID) >= idSeq(cursorID)) {
 				continue
 			}
 		}
