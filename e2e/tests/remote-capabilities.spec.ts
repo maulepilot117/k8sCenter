@@ -236,6 +236,8 @@ test.describe.serial("Remote cluster capabilities", () => {
       "eso.metrics",
       "velero.assurance",
       "incidents.capture",
+      // The CRD pages read the local discovery; /extensions answers 501.
+      "extensions.read",
     ]) {
       expect(byId.get(id)?.platformSupported, id).toBe(false);
       expect(byId.get(id)?.reasonCode, id).toBe("unsupported_platform");

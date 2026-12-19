@@ -404,6 +404,13 @@ jobs:
             --set 'gateway.parentRefs[0].sectionName=https' \
             --set gateway.parentListenersTerminateTLS=true > /dev/null
 
+      - name: helm template — more than one replica is refused
+        run: |
+          if out=$(helm template kubecenter helm/kubecenter --set replicaCount=2 2>&1); then
+            echo "replicaCount=2 rendered; want a refusal"; exit 1
+          fi
+          echo "$out" | grep -q "replicaCount must be 1" || { echo "refused for another reason: $out"; exit 1; }
+
   # Fills the cache the Backend job restores: the same -race -cover objects
   # its `go test` compiles, the plain objects `go vet` and `go build` need,
   # and the module cache. Runs on main only (push, schedule, dispatch), where

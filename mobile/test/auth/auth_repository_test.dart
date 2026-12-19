@@ -360,6 +360,47 @@ void main() {
     expect(await gate.run(() async => true), isTrue);
   });
 
+  test('logout: with no stored token, sends no body and still signs out',
+      () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+    container.read(authTokenHolderProvider).set('access-x');
+    mock.onJson('POST', '/api/v1/auth/logout',
+        body: {'data': <String, dynamic>{}});
+
+    await container.read(authRepositoryProvider.notifier).logout();
+
+    final logoutReq = mock.requests
+        .lastWhere((r) => r.path.endsWith('/api/v1/auth/logout'));
+    expect(logoutReq.data, isNull);
+    expect(container.read(authRepositoryProvider), isA<AuthUnauthenticated>());
+    expect(container.read(authTokenHolderProvider).accessToken, isNull);
+  });
+
+  test('logout: a token store that fails to read still signs out locally',
+      () async {
+    final mock = MockDioAdapter();
+    final store = _UnreadableTokenStore();
+    final container = ProviderContainer(
+      overrides: [
+        backendUrlProvider.overrideWithValue('http://test'),
+        secureTokenStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(refreshDioProvider).httpClientAdapter = mock;
+    container.read(dioProvider).httpClientAdapter = mock;
+    container.read(authTokenHolderProvider).set('access-x');
+    mock.onJson('POST', '/api/v1/auth/logout',
+        body: {'data': <String, dynamic>{}});
+
+    await container.read(authRepositoryProvider.notifier).logout();
+
+    expect(container.read(authRepositoryProvider), isA<AuthUnauthenticated>());
+    expect(container.read(authTokenHolderProvider).accessToken, isNull);
+    expect(store.deleted, isTrue);
+  });
+
   test('login providers: returns all providers (credential + OIDC)', () async {
     // PR-5c update: listProviders no longer filters out OIDC providers.
     // The login screen filters by `kind` itself: credential providers
@@ -593,4 +634,18 @@ void main() {
       passkeyEnrollmentRequiredMessage,
     );
   });
+}
+
+/// A keychain that cannot be read, as after a device restore.
+class _UnreadableTokenStore extends InMemoryTokenStore {
+  bool deleted = false;
+
+  @override
+  Future<String?> readRefreshToken() async =>
+      throw StateError('keychain unavailable');
+
+  @override
+  Future<void> deleteRefreshToken() async {
+    deleted = true;
+  }
 }
