@@ -432,6 +432,11 @@ func newGrafanaProxy(grafanaURL, token string) (http.Handler, error) {
 			r.Out.URL.Path = path
 			r.Out.URL.RawQuery = r.In.URL.RawQuery
 
+			// The browser's cookies carry k8sCenter's own access and refresh
+			// tokens; neither they nor its Authorization header may reach
+			// Grafana, its plugins or its access logs.
+			r.Out.Header.Del("Cookie")
+			r.Out.Header.Del("Authorization")
 			// Inject Grafana service account token (if configured)
 			if token != "" {
 				r.Out.Header.Set("Authorization", "Bearer "+token)
