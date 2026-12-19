@@ -169,6 +169,12 @@ type Server struct {
 	// metricsClusters confirms the cluster exists for the binding routes.
 	// Nil in production, which reads ClusterStore; tests set a fake.
 	metricsClusters clusterRecordGetter
+	// ClientIPProxyStore keeps the admin-saved client IP proxy list. Nil
+	// without a database. Set from SettingsService; tests set a fake.
+	ClientIPProxyStore clientIPProxyStore
+	// frontendPeer reports whether an address is one of the frontend's own
+	// pods. Nil when the frontend Service is not configured.
+	frontendPeer func(net.IP) bool
 	// deleteClusterRecord removes a cluster registration. Nil in production,
 	// which uses ClusterStore.Delete; tests set a fake.
 	deleteClusterRecord func(ctx context.Context, id string) error
@@ -373,6 +379,9 @@ func New(deps Deps) *Server {
 	// A nil *store.SettingsService must not become a non-nil interface.
 	if s.PasskeyPolicy == nil && deps.SettingsService != nil {
 		s.PasskeyPolicy = deps.SettingsService
+	}
+	if s.ClientIPProxyStore == nil && deps.SettingsService != nil {
+		s.ClientIPProxyStore = deps.SettingsService
 	}
 	if s.ProviderNames == nil {
 		s.ProviderNames = passkey.NewProviderNames()
@@ -635,6 +644,7 @@ func New(deps Deps) *Server {
 	if ns, name, ok := strings.Cut(deps.Config.Server.FrontendService, "/"); ok && deps.Informers != nil {
 		frontendPeers = middleware.ServicePeers(deps.Informers.EndpointSlices().EndpointSlices(ns), name)
 	}
+	s.frontendPeer = frontendPeers
 	s.Router.Use(middleware.TrustedProxy(deps.Config.Server.TrustedProxyCIDRs, frontendPeers, deps.Logger))
 	s.Router.Use(slogMiddleware(deps.Logger))
 	s.Router.Use(chimw.Recoverer)
