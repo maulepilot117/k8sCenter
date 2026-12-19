@@ -18,7 +18,6 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/k8s"
-	"k8s.io/apimachinery/pkg/labels"
 	corev1listers "k8s.io/client-go/listers/core/v1"
 )
 
@@ -579,50 +578,9 @@ func (h *Handler) HandleListDevices(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"data": devices})
 }
 
-// accessibleNamespaces returns the feed scope for user: all is true for an
-// admin, otherwise namespaces lists those where the user can get or list a
-// namespaced kind (auth.CanReadInNamespace). A namespace's summary entry
-// alone is not enough: it also carries cluster-wide grants on cluster-scoped
-// kinds, such as "list namespaces", which would admit every namespace.
-//
-// GetSummary only reviews the namespaces it is handed, so the cluster's
-// namespace list comes from the informer cache. It used to be called with
-// nil, which reviewed none, and the empty result was read by the store as
-// "no filter": every non-admin saw every notification. The store now treats
-// an empty list as "cluster-scoped rows only", and this returns a non-nil
-// list for every non-admin.
-//
-// The summary skips kube-* namespaces, as it does for /auth/me, so a
-// non-admin does not see notifications from them.
+// accessibleNamespaces returns the feed scope for user (auth.ReadableNamespaces).
 func (h *Handler) accessibleNamespaces(r *http.Request, user *auth.User) (namespaces []string, all bool, err error) {
-	if auth.IsAdmin(user) {
-		return nil, true, nil
-	}
-	if h.Namespaces == nil {
-		return nil, false, errors.New("namespace lister not configured")
-	}
-
-	nsList, err := h.Namespaces.List(labels.Everything())
-	if err != nil {
-		return nil, false, fmt.Errorf("list namespaces: %w", err)
-	}
-	clusterNamespaces := make([]string, len(nsList))
-	for i, ns := range nsList {
-		clusterNamespaces[i] = ns.Name
-	}
-
-	summary, err := h.RBACChecker.GetSummary(r.Context(), user, clusterNamespaces)
-	if err != nil {
-		return nil, false, fmt.Errorf("get RBAC summary: %w", err)
-	}
-
-	namespaces = make([]string, 0, len(summary.Namespaces))
-	for ns, perms := range summary.Namespaces {
-		if auth.CanReadInNamespace(perms) {
-			namespaces = append(namespaces, ns)
-		}
-	}
-	return namespaces, false, nil
+	return auth.ReadableNamespaces(r.Context(), h.RBACChecker, h.Namespaces, user)
 }
 
 // rubrikScope returns the Rubrik rows user may see in the feed (KTD11). It

@@ -280,7 +280,7 @@ func (h *Handler) assuranceFail(w http.ResponseWriter, r *http.Request, err erro
 
 // assuranceVisibleNamespaces returns the namespaces whose exceptions user may
 // see, or admin=true for no restriction. Mirrors the shape of
-// notifications.Handler.accessibleNamespaces, with the SAR as the authority:
+// auth.ReadableNamespaces, with the SAR as the authority:
 // a namespace is visible when `list schedules.velero.io` there is allowed,
 // which also implies the caller holds a role in it.
 //
