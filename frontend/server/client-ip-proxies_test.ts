@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import {
   isTrustedProxy,
   refreshClientIpProxies,
   setClientIpProxies,
+  startClientIpProxyRefresh,
 } from "./client-ip-proxies.ts";
 
 afterEach(() => setClientIpProxies([]));
@@ -61,4 +62,65 @@ test("the refresh adopts the backend's list and keeps it when a fetch fails", as
 
   await refreshClientIpProxies("http://127.0.0.1:1");
   expect(isTrustedProxy("10.42.5.1")).toBe(true);
+});
+
+/** A backend that refuses the first `failures` fetches, then serves a list. */
+function flakyBackend(
+  failures: number,
+): Promise<{ url: string; close: () => void }> {
+  let seen = 0;
+  return new Promise((resolve) => {
+    const server: Server = createServer((_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      if (seen++ < failures) {
+        res.statusCode = 404;
+        res.end("{}");
+        return;
+      }
+      res.end(JSON.stringify({ data: { cidrs: ["10.42.5.0/24"] } }));
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      resolve({ url: `http://127.0.0.1:${port}`, close: () => server.close() });
+    });
+  });
+}
+
+test("a pod not yet known to the backend retries quickly until the list arrives", async () => {
+  const flaky = await flakyBackend(2);
+  const stop = startClientIpProxyRefresh({
+    backendUrl: flaky.url,
+    intervalMs: 60_000,
+    firstRetryMs: 20,
+  });
+  try {
+    const deadline = Date.now() + 2_000;
+    while (isTrustedProxy("10.0.0.4") && Date.now() < deadline) {
+      await Bun.sleep(10);
+    }
+    expect(isTrustedProxy("10.0.0.4")).toBe(false);
+    expect(isTrustedProxy("10.42.5.1")).toBe(true);
+  } finally {
+    stop();
+    flaky.close();
+  }
+});
+
+test("a failing fetch is logged once, and its recovery once", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const info = spyOn(console, "info").mockImplementation(() => {});
+  try {
+    const flaky = await flakyBackend(2);
+    await refreshClientIpProxies(flaky.url);
+    await refreshClientIpProxies(flaky.url);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("404");
+    expect(await refreshClientIpProxies(flaky.url)).toBe(true);
+    await refreshClientIpProxies(flaky.url);
+    flaky.close();
+    expect(info).toHaveBeenCalledTimes(1);
+  } finally {
+    warn.mockRestore();
+    info.mockRestore();
+  }
 });

@@ -55,28 +55,82 @@ export function isPrivateAddress(ip: string): boolean {
   return v4 === "::1" || /^f[cd]/.test(v4) || /^fe[89ab]/.test(v4);
 }
 
+let lastFailure: string | null = null;
+
+/** Logs only when the fetch outcome changes, so the refresh loop cannot spam. */
+function noteOutcome(failure: string | null): void {
+  if (failure === lastFailure) return;
+  if (failure) {
+    console.warn(
+      `client IP proxy list not fetched (${failure}); ${
+        proxies === null
+          ? "trusting any private hop"
+          : "keeping the list in force"
+      }`,
+    );
+  } else {
+    console.info("client IP proxy list fetched");
+  }
+  lastFailure = failure;
+}
+
 /**
- * Fetches the list once. A failed fetch keeps the list already in force, so
- * a backend restart does not loosen it.
+ * Fetches the list once and says whether it arrived. A failed fetch keeps
+ * the list already in force, so a backend restart does not loosen it.
  */
 export async function refreshClientIpProxies(
   backendUrl: string = BACKEND_URL,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const res = await fetch(`${backendUrl}/api/v1/internal/client-ip-proxies`, {
       signal: AbortSignal.timeout(5_000),
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      noteOutcome(`backend answered ${res.status}`);
+      return false;
+    }
     const body = (await res.json()) as { data?: { cidrs?: unknown } };
     const cidrs = body.data?.cidrs;
-    if (Array.isArray(cidrs) && cidrs.every((c) => typeof c === "string")) {
-      setClientIpProxies(cidrs);
+    if (!Array.isArray(cidrs) || !cidrs.every((c) => typeof c === "string")) {
+      noteOutcome("malformed response");
+      return false;
     }
-  } catch {}
+    setClientIpProxies(cidrs);
+    noteOutcome(null);
+    return true;
+  } catch (err) {
+    noteOutcome(err instanceof Error ? err.message : String(err));
+    return false;
+  }
 }
 
-/** Fetches the list now and every minute after, for the life of the process. */
-export function startClientIpProxyRefresh(intervalMs = 60_000): void {
-  void refreshClientIpProxies();
-  setInterval(() => void refreshClientIpProxies(), intervalMs).unref();
+/**
+ * Fetches the list now, retries every few seconds until it first arrives
+ * (a pod just started may not yet be in the backend's view of the frontend
+ * Service, and until then any private hop is trusted), then refreshes every
+ * minute. Returns a stop function for tests.
+ */
+export function startClientIpProxyRefresh({
+  backendUrl = BACKEND_URL,
+  intervalMs = 60_000,
+  firstRetryMs = 2_000,
+} = {}): () => void {
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const first = async () => {
+    if (stopped || (await refreshClientIpProxies(backendUrl))) return;
+    if (!stopped) retry = setTimeout(first, firstRetryMs);
+    retry?.unref();
+  };
+  void first();
+  const timer = setInterval(
+    () => void refreshClientIpProxies(backendUrl),
+    intervalMs,
+  );
+  timer.unref();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    clearInterval(timer);
+  };
 }
