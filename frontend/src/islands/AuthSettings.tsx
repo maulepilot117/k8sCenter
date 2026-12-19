@@ -6,6 +6,7 @@ import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { api } from "@/lib/api.ts";
 import { passkeysAvailableFrom } from "@/lib/hooks/use-passkeys-available.ts";
 import type { ProviderInfo } from "@/lib/k8s-types.ts";
+import { ClientIpProxiesCard } from "@/src/components/ClientIpProxiesCard.tsx";
 import { PasskeyHostnameCard } from "@/src/components/PasskeyHostnameCard.tsx";
 import { PasskeyPolicyCard } from "@/src/components/PasskeyPolicyCard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
@@ -231,6 +232,7 @@ export default function AuthSettings() {
           </WidgetShell>
           <PasskeyHostnameCard onChange={setPasskeysAvailable} />
           <PasskeyPolicyCard available={passkeysAvailable} />
+          <ClientIpProxiesCard />
         </div>
       )}
 
