@@ -1,11 +1,9 @@
 import { useRef, useState } from "react";
-import { AlertingFields } from "@/components/settings/AlertingFields.tsx";
-import { MonitoringFields } from "@/components/settings/MonitoringFields.tsx";
 import { settingsInputClass } from "@/components/settings/shared.ts";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import StepRail from "@/components/wizard/StepRail.tsx";
-import { ApiError, apiPut, setAccessToken } from "@/lib/api.ts";
+import { ApiError, setAccessToken } from "@/lib/api.ts";
 import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
   createPasskey,
@@ -21,8 +19,6 @@ import { useIsClient } from "@/src/lib/use-is-client.ts";
 const STEPS = [
   { label: "Welcome" },
   { label: "Admin Account" },
-  { label: "Monitoring" },
-  { label: "Alerting" },
   { label: "Review" },
 ];
 
@@ -45,24 +41,7 @@ export default function SetupWizard() {
     usePasskeysAvailable({ inThisBrowser: true }).available === true;
   const [passkeyName, setPasskeyName] = useState("My passkey");
 
-  const [promUrl, setPromUrl] = useState("");
-  const [grafUrl, setGrafUrl] = useState("");
-  const [grafToken, setGrafToken] = useState("");
-
-  const [smtpHost, setSmtpHost] = useState("");
-  const [smtpPort, setSmtpPort] = useState(587);
-  const [smtpFrom, setSmtpFrom] = useState("");
-  const [smtpUser, setSmtpUser] = useState("");
-  const [smtpPass, setSmtpPass] = useState("");
-
-  // Track what was configured
   const [adminCreated, setAdminCreated] = useState(false);
-  const [monitoringConfigured, setMonitoringConfigured] = useState(false);
-  const [alertingConfigured, setAlertingConfigured] = useState(false);
-
-  // The alerting fields need an enabled value even though the wizard doesn't
-  // show the toggle.
-  const [alertEnabled, setAlertEnabled] = useState(true);
 
   const createAdminWithPasskey = async () => {
     if (submitting.current) return; // guard against double-click
@@ -173,60 +152,6 @@ export default function SetupWizard() {
     }
   };
 
-  const saveMonitoring = async () => {
-    if (!promUrl && !grafUrl) {
-      // Skip — nothing to save
-      setStep(3);
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-
-    try {
-      await apiPut("/v1/settings", {
-        monitoringPrometheusUrl: promUrl || null,
-        monitoringGrafanaUrl: grafUrl || null,
-        monitoringGrafanaToken: grafToken || null,
-      });
-
-      setMonitoringConfigured(true);
-      setStep(3);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Save failed");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const saveAlerting = async () => {
-    if (!smtpHost) {
-      setStep(4);
-      return;
-    }
-
-    setLoading(true);
-    setError("");
-
-    try {
-      await apiPut("/v1/settings", {
-        alertingEnabled: true,
-        alertingSmtpHost: smtpHost,
-        alertingSmtpPort: smtpPort,
-        alertingSmtpFrom: smtpFrom || null,
-        alertingSmtpUsername: smtpUser || null,
-        alertingSmtpPassword: smtpPass || null,
-      });
-
-      setAlertingConfigured(true);
-      setStep(4);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Save failed");
-    } finally {
-      setLoading(false);
-    }
-  };
-
   if (!isClient) return null;
 
   return (
@@ -257,8 +182,7 @@ export default function SetupWizard() {
           </h1>
           <p className="mt-3 text-text-secondary">
             Let's set up your Kubernetes management platform. This wizard will
-            create your admin account and configure optional monitoring and
-            alerting integrations.
+            create your admin account.
           </p>
           <div className="mt-8">
             <Button variant="primary" onClick={() => setStep(1)}>
@@ -367,76 +291,8 @@ export default function SetupWizard() {
         </div>
       )}
 
-      {/* Step 2: Monitoring */}
+      {/* Step 2: Review */}
       {step === 2 && (
-        <div className="space-y-4">
-          <h2 className="text-lg font-semibold text-text-primary">
-            Monitoring (Optional)
-          </h2>
-          <p className="text-sm text-text-muted">
-            Connect to your Prometheus and Grafana instances. You can configure
-            this later from Settings.
-          </p>
-          <MonitoringFields
-            promUrl={promUrl}
-            onPromUrlChange={setPromUrl}
-            grafUrl={grafUrl}
-            onGrafUrlChange={setGrafUrl}
-            grafToken={grafToken}
-            onGrafTokenChange={setGrafToken}
-          />
-          <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setStep(3)}>
-              Skip
-            </Button>
-            <Button
-              variant="primary"
-              onClick={saveMonitoring}
-              loading={loading}
-            >
-              Save & Continue
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* Step 3: Alerting */}
-      {step === 3 && (
-        <div className="space-y-4">
-          <h2 className="text-lg font-semibold text-text-primary">
-            Alerting (Optional)
-          </h2>
-          <p className="text-sm text-text-muted">
-            Configure SMTP for email alerts. You can configure this later from
-            Settings.
-          </p>
-          <AlertingFields
-            alertEnabled={alertEnabled}
-            onAlertEnabledChange={setAlertEnabled}
-            smtpHost={smtpHost}
-            onSmtpHostChange={setSmtpHost}
-            smtpPort={smtpPort}
-            onSmtpPortChange={setSmtpPort}
-            smtpUser={smtpUser}
-            onSmtpUserChange={setSmtpUser}
-            smtpPass={smtpPass}
-            onSmtpPassChange={setSmtpPass}
-            smtpFrom={smtpFrom}
-            onSmtpFromChange={setSmtpFrom}
-          />
-          <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setStep(4)}>
-              Skip
-            </Button>
-            <Button variant="primary" onClick={saveAlerting} loading={loading}>
-              Save & Continue
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* Step 4: Review */}
-      {step === 4 && (
         <div className="space-y-4">
           <h2 className="text-lg font-semibold text-text-primary">
             Setup Complete
@@ -449,30 +305,18 @@ export default function SetupWizard() {
                   {adminCreated ? `Created (${username})` : "—"}
                 </dd>
               </div>
-              <div className="flex justify-between">
-                <dt className="text-text-muted">Monitoring</dt>
-                <dd
-                  className={`font-medium ${
-                    monitoringConfigured ? "text-success" : "text-text-muted"
-                  }`}
-                >
-                  {monitoringConfigured ? "Configured" : "Skipped"}
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-text-muted">Alerting</dt>
-                <dd
-                  className={`font-medium ${
-                    alertingConfigured ? "text-success" : "text-text-muted"
-                  }`}
-                >
-                  {alertingConfigured ? "Configured" : "Skipped"}
-                </dd>
-              </div>
             </dl>
           </div>
           <p className="text-sm text-text-muted">
-            You can change any of these settings later from the Settings page.
+            Prometheus and Grafana are found automatically when they run in the
+            cluster. Email alerts are set up under{" "}
+            <a
+              href="/alerting/settings"
+              className="text-accent hover:underline"
+            >
+              Alerting settings
+            </a>
+            .
           </p>
           <div className="flex justify-end pt-2">
             <Button

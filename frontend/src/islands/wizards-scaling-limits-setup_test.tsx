@@ -66,9 +66,6 @@ beforeEach(() => {
     if (url.endsWith("/v1/auth/login")) {
       return json({ data: { accessToken: "issued-access-token" } });
     }
-    if (url.endsWith("/v1/settings")) {
-      return json({ data: {} });
-    }
     return json({ data: { yaml: "kind: Preview\n" } });
   }) as typeof fetch;
 });
@@ -524,7 +521,7 @@ test("Setup: the request carries the typed username and token, keeps secrets out
     await act(async () => {
       click(createButton());
     });
-    await waitFor(() => body().getByText("Monitoring (Optional)"));
+    await waitFor(() => body().getByText("Setup Complete"));
 
     const init = calls.find((c) => c.url === "/api/v1/setup/init");
     expect(init).toBeDefined();
@@ -575,7 +572,7 @@ test("Setup: a double-click on Create Account sends one setup request", async ()
   await act(async () => {
     release();
   });
-  await waitFor(() => body().getByText("Monitoring (Optional)"));
+  await waitFor(() => body().getByText("Setup Complete"));
   expect(calls.filter((c) => c.url === "/api/v1/setup/init")).toHaveLength(1);
 });
 
@@ -593,33 +590,6 @@ test("Setup: a rejected setup request shows the server message and can be retrie
   await act(async () => {
     click(createButton());
   });
-  await waitFor(() => body().getByText("Monitoring (Optional)"));
-  expect(calls.filter((c) => c.url === "/api/v1/setup/init")).toHaveLength(2);
-});
-
-test("Setup: saving monitoring and skipping alerting is reflected in the review", async () => {
-  await openAdminStep();
-  fillAdmin();
-  await act(async () => {
-    click(createButton());
-  });
-  await waitFor(() => body().getByText("Monitoring (Optional)"));
-  type(
-    body().getByPlaceholderText("http://prometheus:9090"),
-    "http://prom.example:9090",
-  );
-  await act(async () => {
-    click(body().getByRole("button", { name: /Save & Continue/ }));
-  });
-  await waitFor(() => body().getByText("Alerting (Optional)"));
-  const put = calls.find((c) => c.url.endsWith("/v1/settings"));
-  expect(put?.method).toBe("PUT");
-  expect(put?.body).toMatchObject({
-    monitoringPrometheusUrl: "http://prom.example:9090",
-  });
-  click(body().getByRole("button", { name: "Skip" }));
   await waitFor(() => body().getByText("Setup Complete"));
-  body().getByText("Created (root-admin)");
-  body().getByText("Configured");
-  body().getByText("Skipped");
+  expect(calls.filter((c) => c.url === "/api/v1/setup/init")).toHaveLength(2);
 });

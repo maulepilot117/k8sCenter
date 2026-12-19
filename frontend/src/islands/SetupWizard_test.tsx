@@ -11,8 +11,8 @@ import {
 } from "@/src/test-utils/render.tsx";
 
 /**
- * The wizard keeps what was typed on every step when the user goes back and
- * forward between steps: the admin account, monitoring and alerting fields.
+ * The wizard creates the admin account, then shows the review. It keeps what
+ * was typed when the user goes back to the account step.
  */
 const bunFetch = globalThis.fetch;
 setupDom({ browser: true });
@@ -76,7 +76,7 @@ async function settleClick(el: Element) {
   await settle();
 }
 
-test("every field keeps its value when the user moves back and forward", async () => {
+test("creating the account goes straight to the review and writes no settings", async () => {
   render(<SetupWizard />);
   click(body().getByRole("button", { name: "Get Started" }));
 
@@ -91,37 +91,17 @@ test("every field keeps its value when the user moves back and forward", async (
   type(pw[1], "password-1");
   type(pw[2], "tok-1");
   await settleClick(body().getByRole("button", { name: /Create Account/ }));
-  body().getByText("Monitoring (Optional)");
 
-  type(inputFor("Prometheus URL"), "http://prom:9090");
-  type(inputFor("Grafana URL"), "http://graf:3000");
-  type(inputFor("Grafana API Token"), "graf-token");
-  click(body().getByRole("button", { name: "Skip" }));
-  body().getByText("Alerting (Optional)");
+  body().getByText("Setup Complete");
+  body().getByText("Created (root-admin)");
+  expect(
+    body()
+      .getByRole("link", { name: "Alerting settings" })
+      .getAttribute("href"),
+  ).toBe("/alerting/settings");
+  expect(calls.some((c) => c.url.endsWith("/v1/settings"))).toBe(false);
 
-  type(inputFor("SMTP Host"), "smtp.example.com");
-  type(inputFor("SMTP Port"), "2525");
-  type(inputFor("SMTP Username"), "mailer");
-  type(inputFor("SMTP Password"), "mail-pass");
-  type(inputFor("From Address"), "alerts@example.com");
-
-  // Back to monitoring.
-  click(stepButton(3, "Monitoring"));
-  body().getByText("Monitoring (Optional)");
-  expect(inputFor("Prometheus URL").value).toBe("http://prom:9090");
-  expect(inputFor("Grafana URL").value).toBe("http://graf:3000");
-  expect(inputFor("Grafana API Token").value).toBe("graf-token");
-
-  // Forward to alerting.
-  click(body().getByRole("button", { name: "Skip" }));
-  body().getByText("Alerting (Optional)");
-  expect(inputFor("SMTP Host").value).toBe("smtp.example.com");
-  expect(inputFor("SMTP Port").value).toBe("2525");
-  expect(inputFor("SMTP Username").value).toBe("mailer");
-  expect(inputFor("SMTP Password").value).toBe("mail-pass");
-  expect(inputFor("From Address").value).toBe("alerts@example.com");
-
-  // Back to the admin account.
+  // Back to the admin account: what was typed is still there.
   click(stepButton(2, "Admin Account"));
   body().getByText("Create Admin Account");
   const text2 = document.body.querySelector<HTMLInputElement>(
@@ -134,47 +114,6 @@ test("every field keeps its value when the user moves back and forward", async (
   expect(pw2[0].value).toBe("password-1");
   expect(pw2[1].value).toBe("password-1");
   expect(pw2[2].value).toBe("tok-1");
-});
-
-test("the values kept across steps are the ones saved", async () => {
-  render(<SetupWizard />);
-  click(body().getByRole("button", { name: "Get Started" }));
-  const text = document.body.querySelector<HTMLInputElement>(
-    "input[type=text]",
-  ) as HTMLInputElement;
-  const pw = document.body.querySelectorAll<HTMLInputElement>(
-    "input[type=password]",
-  );
-  type(text, "root-admin");
-  type(pw[0], "password-1");
-  type(pw[1], "password-1");
-  await settleClick(body().getByRole("button", { name: /Create Account/ }));
-
-  type(inputFor("Prometheus URL"), "http://prom:9090");
-  type(inputFor("Grafana API Token"), "graf-token");
-  await settleClick(body().getByRole("button", { name: /Save & Continue/ }));
-  body().getByText("Alerting (Optional)");
-  const mon = calls.find((c) => c.url.endsWith("/v1/settings"));
-  expect(mon?.body).toEqual({
-    monitoringPrometheusUrl: "http://prom:9090",
-    monitoringGrafanaUrl: null,
-    monitoringGrafanaToken: "graf-token",
-  });
-
-  type(inputFor("SMTP Host"), "smtp.example.com");
-  type(inputFor("SMTP Port"), "2525");
-  type(inputFor("From Address"), "alerts@example.com");
-  await settleClick(body().getByRole("button", { name: /Save & Continue/ }));
-  body().getByText("Setup Complete");
-  const alerting = calls.filter((c) => c.url.endsWith("/v1/settings"))[1];
-  expect(alerting?.body).toEqual({
-    alertingEnabled: true,
-    alertingSmtpHost: "smtp.example.com",
-    alertingSmtpPort: 2525,
-    alertingSmtpFrom: "alerts@example.com",
-    alertingSmtpUsername: null,
-    alertingSmtpPassword: null,
-  });
 });
 
 // --- the passkey path (U13, R13, KTD19) ---------------------------------------
@@ -296,7 +235,7 @@ test("with passkeys, the first admin registers one instead of a password and is 
   });
   expect(calls.some((c) => c.url.endsWith("/setup/init"))).toBe(false);
   expect((await import("@/lib/api.ts")).getAccessToken()).toBe("admin");
-  body().getByText("Monitoring (Optional)");
+  body().getByText("Setup Complete");
 });
 
 test("a refused passkey setup shows the server's message and stays on the step", async () => {
