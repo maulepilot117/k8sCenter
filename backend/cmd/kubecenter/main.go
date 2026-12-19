@@ -569,6 +569,9 @@ func main() {
 		Logger:       logger,
 		ClusterID:    cfg.ClusterID,
 		WebhookToken: cfg.Alerting.WebhookToken,
+		ReadableNamespaces: func(ctx context.Context, u *auth.User) ([]string, bool, error) {
+			return auth.ReadableNamespaces(ctx, rbacChecker, informerMgr.Namespaces(), u)
+		},
 	}
 	alertHandler.SetEnabled(cfg.Alerting.Enabled)
 	alertHandler.SetConfig(cfg.Alerting)

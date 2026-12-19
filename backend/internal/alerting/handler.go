@@ -39,7 +39,11 @@ type Handler struct {
 	Logger       *slog.Logger
 	ClusterID    string
 	WebhookToken string
-	enabled      atomic.Bool
+	// ReadableNamespaces is auth.ReadableNamespaces bound to the RBAC
+	// checker and namespace cache; a test passes a stub. Nil refuses
+	// non-admins rather than showing them every alert.
+	ReadableNamespaces func(ctx context.Context, user *auth.User) (namespaces []string, all bool, err error)
+	enabled            atomic.Bool
 
 	configMu sync.RWMutex
 	config   config.AlertingConfig
@@ -186,7 +190,12 @@ func alertNotification(action AlertAction) notifications.Notification {
 // HandleListActive returns currently firing alerts.
 // GET /api/v1/alerts
 func (h *Handler) HandleListActive(w http.ResponseWriter, r *http.Request) {
-	if _, ok := httputil.RequireUser(w, r); !ok {
+	user, ok := httputil.RequireUser(w, r)
+	if !ok {
+		return
+	}
+	visible, ok := h.visibility(w, r, user)
+	if !ok {
 		return
 	}
 
@@ -195,14 +204,56 @@ func (h *Handler) HandleListActive(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to list active alerts", err.Error())
 		return
 	}
+	if visible != nil {
+		shown := make([]AlertEvent, 0, len(alerts))
+		for _, a := range alerts {
+			if visible(a.Namespace) {
+				shown = append(shown, a)
+			}
+		}
+		alerts = shown
+	}
 
 	httputil.WriteData(w, alerts)
+}
+
+// visibility returns which alert namespaces user may see: nil for all (an
+// admin), otherwise the namespaces where the user can read a namespaced kind,
+// plus alerts with no namespace (node and cluster alerts), as the
+// notification feed does. On failure it writes the error and returns false.
+func (h *Handler) visibility(w http.ResponseWriter, r *http.Request, user *auth.User) (func(string) bool, bool) {
+	if auth.IsAdmin(user) {
+		return nil, true
+	}
+	if h.ReadableNamespaces == nil {
+		httputil.WriteError(w, http.StatusInternalServerError, "failed to resolve namespace access", "")
+		return nil, false
+	}
+	namespaces, all, err := h.ReadableNamespaces(r.Context(), user)
+	if err != nil {
+		h.Logger.Error("resolving alert namespace access", "user", user.Username, "error", err)
+		httputil.WriteError(w, http.StatusInternalServerError, "failed to resolve namespace access", "")
+		return nil, false
+	}
+	if all {
+		return nil, true
+	}
+	allowed := make(map[string]bool, len(namespaces))
+	for _, ns := range namespaces {
+		allowed[ns] = true
+	}
+	return func(ns string) bool { return ns == "" || allowed[ns] }, true
 }
 
 // HandleListHistory returns paginated alert history.
 // GET /api/v1/alerts/history
 func (h *Handler) HandleListHistory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := httputil.RequireUser(w, r); !ok {
+	user, ok := httputil.RequireUser(w, r)
+	if !ok {
+		return
+	}
+	visible, ok := h.visibility(w, r, user)
+	if !ok {
 		return
 	}
 
@@ -213,6 +264,7 @@ func (h *Handler) HandleListHistory(w http.ResponseWriter, r *http.Request) {
 		Severity:  q.Get("severity"),
 		Status:    q.Get("status"),
 		Continue:  q.Get("continue"),
+		Visible:   visible,
 	}
 
 	if v := q.Get("limit"); v != "" {
