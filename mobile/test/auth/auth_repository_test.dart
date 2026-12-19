@@ -1,6 +1,7 @@
 // Auth repository tests covering bootstrap, login, refresh, and logout
 // state transitions against a mocked Dio adapter.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -313,6 +314,50 @@ void main() {
       await container.read(secureTokenStoreProvider).readRefreshToken(),
       isNull,
     );
+  });
+
+  test(
+      'logout: a refresh already running finishes first, so the rotated '
+      'token is the one revoked', () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+
+    final store = container.read(secureTokenStoreProvider);
+    container.read(authTokenHolderProvider).set('access-x');
+    await store.writeRefreshToken('refresh-old');
+    mock.onJson(
+      'POST',
+      '/api/v1/auth/logout',
+      body: {'data': <String, dynamic>{}},
+    );
+
+    // A refresh that is mid-flight when the user signs out: it rotates the
+    // session once the server answers.
+    final gate = container.read(refreshGateProvider);
+    final answer = Completer<void>();
+    final refresh = gate.run(() async {
+      await answer.future;
+      await store.writeRefreshToken('refresh-new');
+      return true;
+    });
+
+    final signedOut =
+        container.read(authRepositoryProvider.notifier).logout();
+    await pumpEventQueue();
+    // While sign-out waits, a new refresh is refused rather than started.
+    expect(await gate.run(() async => true), isFalse);
+
+    answer.complete();
+    expect(await refresh, isTrue);
+    await signedOut;
+
+    final logoutReq = mock.requests.lastWhere(
+      (r) => r.path.endsWith('/api/v1/auth/logout'),
+    );
+    expect(logoutReq.data, {'refreshToken': 'refresh-new'});
+    expect(await store.readRefreshToken(), isNull);
+    // Signed out, the gate opens again for the next session.
+    expect(await gate.run(() async => true), isTrue);
   });
 
   test('login providers: returns all providers (credential + OIDC)', () async {
