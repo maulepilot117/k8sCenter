@@ -1061,3 +1061,26 @@ export class PageErrorWatcher {
     return `${entries.length} page error(s) during the test:\n${lines.join("\n")}`;
   }
 }
+
+/**
+ * Replaces the YAML editor's text the way a paste does. A paste lands
+ * verbatim; typed newlines would pick up the editor's auto-indent.
+ */
+export async function fillYamlEditor(page: Page, text: string): Promise<void> {
+  const content = page.locator(".cm-content");
+  await content.click();
+  await content.press("ControlOrMeta+a");
+  await content.evaluate((el, value) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", value);
+    el.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+  }, text);
+  await expect.poll(() => yamlEditorText(page)).toBe(text);
+}
+
+/** The YAML editor's text, one rendered line per line (short documents only). */
+export async function yamlEditorText(page: Page): Promise<string> {
+  return (await page.locator(".cm-line").allTextContents()).join("\n");
+}

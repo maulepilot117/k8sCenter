@@ -1,14 +1,26 @@
 import {
-  MonacoEditor,
-  type MonacoEditorProps,
-} from "@/src/components/ui/MonacoEditor.tsx";
+  CodeMirrorEditor,
+  type CodeMirrorEditorProps,
+} from "@/src/components/ui/CodeMirrorEditor.tsx";
+
+interface YamlEditorProps extends CodeMirrorEditorProps {
+  /** Editor height (CSS value); the editor fills it. */
+  height?: string;
+}
 
 /**
- * YamlEditor island — thin wrapper around MonacoEditor component.
+ * YamlEditor island: the bundled CodeMirror editor at a given height.
  * This island boundary is needed so that server-rendered pages (YamlApplyPage,
- * ResourceDetail) can use Monaco without importing the component directly
- * (which would require them to be islands too).
+ * MeshRouteDetail) can use the editor without importing the component
+ * directly (which would require them to be islands too).
  */
-export default function YamlEditor(props: MonacoEditorProps) {
-  return <MonacoEditor {...props} />;
+export default function YamlEditor({
+  height = "500px",
+  ...props
+}: YamlEditorProps) {
+  return (
+    <div style={{ height }}>
+      <CodeMirrorEditor {...props} />
+    </div>
+  );
 }

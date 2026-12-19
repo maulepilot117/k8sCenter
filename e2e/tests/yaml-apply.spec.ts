@@ -1,9 +1,8 @@
 import { test, expect } from "../fixtures/base.ts";
+import { fillYamlEditor } from "../helpers.ts";
 
 test.describe("YAML Apply", () => {
   test.beforeEach(async ({ page }) => {
-    // Block Monaco CDN so the textarea fallback renders
-    await page.route("**/esm.sh/monaco-editor**", (route) => route.abort());
     await page.goto("/tools/yaml-apply");
     await expect(
       page.getByRole("heading", { name: "YAML Apply" }),
@@ -21,13 +20,8 @@ test.describe("YAML Apply", () => {
       "  key: value",
     ].join("\n");
 
-    // Fill the fallback textarea (Monaco CDN is blocked)
-    const textarea = page.locator("textarea");
-    await textarea.fill(yaml);
-
-    // Assert content was actually filled
-    const content = await textarea.inputValue();
-    expect(content).toContain("ConfigMap");
+    // fillYamlEditor waits until the editor holds exactly this text.
+    await fillYamlEditor(page, yaml);
 
     // Click Validate — button should be enabled now (content != placeholder)
     const validateBtn = page.getByRole("button", { name: /validate/i });
