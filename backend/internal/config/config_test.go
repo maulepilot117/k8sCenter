@@ -463,6 +463,30 @@ func TestEnvListSplitting(t *testing.T) {
 	}
 }
 
+// The Helm preset arrives as one comma-separated env var, is split into a
+// list, and is checked at startup: a preset wins over Settings, so a bad one
+// could not be undone there.
+func TestLoadClientIPProxyCIDRs(t *testing.T) {
+	t.Setenv("KUBECENTER_SERVER_CLIENTIPPROXYCIDRS", "10.42.5.0/24, fd00::/64")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Server.ClientIPProxyCIDRs, " "); got != "10.42.5.0/24 fd00::/64" {
+		t.Errorf("Server.ClientIPProxyCIDRs = %q", cfg.Server.ClientIPProxyCIDRs)
+	}
+
+	for _, bad := range []string{"0.0.0.0/0", "::/0", "not-a-cidr", "10.0.0.0/8,0.0.0.0/0"} {
+		t.Run(bad, func(t *testing.T) {
+			t.Setenv("KUBECENTER_SERVER_CLIENTIPPROXYCIDRS", bad)
+			_, err := Load("")
+			if err == nil || !strings.Contains(err.Error(), "server.clientIPProxyCIDRs") {
+				t.Errorf("Load with %q: err = %v, want one naming server.clientIPProxyCIDRs", bad, err)
+			}
+		})
+	}
+}
+
 func TestIsListKey(t *testing.T) {
 	for path, want := range map[string]bool{
 		"cors.allowedorigins":        true,
