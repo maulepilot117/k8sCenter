@@ -25,6 +25,10 @@ func FuzzCheckIPNotPrivate(f *testing.F) {
 	f.Add([]byte{8, 8, 8, 8})         // public (should pass)
 	f.Add(make([]byte, 16))           // IPv6 unspecified
 	f.Add([]byte{1, 2, 3})            // malformed length
+	// NAT64 64:ff9b::a9fe:a9fe and 6to4 2002:a9fe:a9fe::1 both deliver to
+	// 169.254.169.254 (teeth: no IPv6 predicate rejects them).
+	f.Add([]byte{0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 169, 254, 169, 254})
+	f.Add([]byte{0x20, 0x02, 169, 254, 169, 254, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1})
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		// Only 4- and 16-byte slices form a valid net.IP; others yield
@@ -35,6 +39,16 @@ func FuzzCheckIPNotPrivate(f *testing.F) {
 		ip := net.IP(raw)
 		err := checkIPNotPrivate(ip)
 
+		// Judge the address a NAT64 (64:ff9b::/96) or 6to4 (2002::/16)
+		// relay delivers to, decoded here independently of production.
+		if len(raw) == 16 && ip.To4() == nil {
+			nat64 := [4]byte{0, 0x64, 0xff, 0x9b}
+			if [4]byte(raw[:4]) == nat64 && [8]byte(raw[4:12]) == [8]byte{} {
+				ip = net.IPv4(raw[12], raw[13], raw[14], raw[15])
+			} else if raw[0] == 0x20 && raw[1] == 0x02 {
+				ip = net.IPv4(raw[2], raw[3], raw[4], raw[5])
+			}
+		}
 		mustReject := ip.IsLoopback() ||
 			ip.IsPrivate() ||
 			ip.IsLinkLocalUnicast() ||

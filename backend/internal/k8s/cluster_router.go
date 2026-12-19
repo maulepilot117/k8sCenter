@@ -840,6 +840,30 @@ var cgnatNet = &net.IPNet{
 	Mask: net.CIDRMask(10, 32),
 }
 
+// nat64Net (RFC 6052 well-known prefix) and sixToFourNet (RFC 3056) carry an
+// IPv4 address inside an IPv6 one; a NAT64 gateway or 6to4 relay delivers
+// to that IPv4 address.
+var (
+	nat64Net     = &net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)}
+	sixToFourNet = &net.IPNet{IP: net.ParseIP("2002::"), Mask: net.CIDRMask(16, 128)}
+)
+
+// unwrapIPv4 returns the IPv4 address a NAT64 or 6to4 address delivers to,
+// so the checks below judge where the packet really goes. Any other address
+// is returned unchanged.
+func unwrapIPv4(ip net.IP) net.IP {
+	if len(ip) != net.IPv6len || ip.To4() != nil {
+		return ip
+	}
+	if nat64Net.Contains(ip) {
+		return net.IPv4(ip[12], ip[13], ip[14], ip[15])
+	}
+	if sixToFourNet.Contains(ip) {
+		return net.IPv4(ip[2], ip[3], ip[4], ip[5])
+	}
+	return ip
+}
+
 // validateURLLookupTimeout caps the DNS resolver wait when callers
 // don't supply a deadline. 5s is well below the 30s safeDialerTimeout
 // downstream and well above the typical kube-dns response. Phase 4
@@ -921,10 +945,12 @@ func ValidateRemoteURLContext(ctx context.Context, apiServerURL string) error {
 // as off-limits for outbound requests built from user-supplied URLs
 // targeting external endpoints: loopback, RFC1918 private, link-local
 // (which includes 169.254.169.254 cloud metadata), CGNAT, and the
-// unspecified 0.0.0.0/:: addresses. Used by ValidateRemoteURL +
+// unspecified 0.0.0.0/:: addresses, also inside a NAT64 or 6to4
+// address. Used by ValidateRemoteURL +
 // StrictDialContext for remote cluster URLs and other admin-supplied
 // inputs that must not resolve to anything cluster-internal.
 func checkIPNotPrivate(ip net.IP) error {
+	ip = unwrapIPv4(ip)
 	if ip.IsLoopback() {
 		return fmt.Errorf("URL resolves to loopback address %s", ip)
 	}
@@ -958,6 +984,7 @@ func checkIPNotPrivate(ip net.IP) error {
 // may legitimately resolve to a cluster-internal ClusterIP, use this
 // looser check via SafeDialContext.
 func checkIPAlwaysBad(ip net.IP) error {
+	ip = unwrapIPv4(ip)
 	if ip.IsLoopback() {
 		return fmt.Errorf("URL resolves to loopback address %s", ip)
 	}
