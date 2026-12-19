@@ -61,9 +61,9 @@ test.describe("eso template gallery and editor", () => {
       "Create Akeyless SecretStore",
     );
 
-    // The Monaco editor mounts client-side; assert via the textarea or
-    // accessible role rather than depending on Monaco internals. The
-    // template's first non-comment line is `apiVersion: external-secrets.io/v1`.
+    // The editor mounts client-side; assert on its visible text rather than
+    // editor internals. The template's first non-comment line is
+    // `apiVersion: external-secrets.io/v1`.
     await expect(page.getByText("apiVersion: external-secrets.io/v1").first())
       .toBeVisible();
   });

@@ -24,6 +24,18 @@ test("CSP does not force upgrade-insecure-requests (the reason Fresh's csp() was
   expect(csp).toContain("default-src 'self'");
 });
 
+test("CSP lets no outside origin run scripts, workers or fetches", () => {
+  const directives = new Map(
+    SECURITY_HEADERS[0][1].split("; ").map((d) => {
+      const [name, ...sources] = d.split(" ");
+      return [name, sources.join(" ")] as const;
+    }),
+  );
+  expect(directives.get("script-src")).toBe("'self' 'unsafe-inline'");
+  expect(directives.get("connect-src")).toBe("'self'");
+  expect(directives.get("worker-src")).toBe("'self'");
+});
+
 test("applySecurityHeaders sets all five headers on a ServerResponse-shaped object", () => {
   const set = new Map<string, string>();
   const fakeRes = {
