@@ -36,8 +36,8 @@ setup("the first admin registers a passkey during setup", async ({ page }) => {
     .getByRole("button", { name: "Create Account with Passkey" })
     .click();
 
-  // Signed in: the wizard moves on to the optional monitoring step.
-  await expect(page.getByText("Monitoring (Optional)")).toBeVisible();
+  // Signed in: the wizard moves on to its closing review step.
+  await expect(page.getByText("Setup Complete")).toBeVisible();
 
   const creds = await authenticator.credentials();
   expect(creds).toHaveLength(1);
