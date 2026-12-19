@@ -91,7 +91,12 @@ func remoteDrainHandler(t *testing.T) (*Handler, *fake.Clientset, *fake.Clientse
 // returned cancel func ends the request context, as net/http does once the
 // handler returns.
 func drainRequest(clusterID string) (*http.Request, context.CancelFunc) {
-	req := requestWithUser("POST", "/api/v1/resources/nodes/"+drainNode+"/drain", `{"ignoreDaemonSets":true}`)
+	return drainRequestWithBody(clusterID, `{"ignoreDaemonSets":true}`)
+}
+
+// drainRequestWithBody is drainRequest with its JSON body; "" sends none.
+func drainRequestWithBody(clusterID, body string) (*http.Request, context.CancelFunc) {
+	req := requestWithUser("POST", "/api/v1/resources/nodes/"+drainNode+"/drain", body)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("name", drainNode)
 	ctx, cancel := context.WithCancel(req.Context())
@@ -113,7 +118,12 @@ func doDrain(h *Handler, clusterID string) *httptest.ResponseRecorder {
 // startDrain starts a drain that must be accepted and returns its task id.
 func startDrain(t *testing.T, h *Handler, clusterID string) string {
 	t.Helper()
-	rr := doDrain(h, clusterID)
+	return acceptedTaskID(t, doDrain(h, clusterID))
+}
+
+// acceptedTaskID returns the task id of a drain the handler accepted.
+func acceptedTaskID(t *testing.T, rr *httptest.ResponseRecorder) string {
+	t.Helper()
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("expected 202, got %d: %s", rr.Code, rr.Body.String())
 	}
@@ -220,7 +230,7 @@ func TestDrain_RemoteClientFailureReturns500WithoutTask(t *testing.T) {
 }
 
 func TestDrain_PanicMarksTaskFailed(t *testing.T) {
-	h, _, remote, _ := remoteDrainHandler(t)
+	h, _, remote, rec := remoteDrainHandler(t)
 	remote.PrependReactor("patch", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
 		panic("boom")
 	})
@@ -233,6 +243,72 @@ func TestDrain_PanicMarksTaskFailed(t *testing.T) {
 	}
 	if countEvictions(remote) != 0 {
 		t.Error("no pod may be evicted after the cordon panicked")
+	}
+	if entries := rec.snapshot(); len(entries) != 1 || entries[0].Result != audit.ResultFailure {
+		t.Errorf("audit entries = %+v, want one failure", entries)
+	}
+}
+
+func TestDrain_MalformedBodyIs400WithoutTask(t *testing.T) {
+	h, _, remote, _ := remoteDrainHandler(t)
+	req, cancel := drainRequestWithBody(remoteTestClusterID, `{"timeout":"soon"}`)
+	defer cancel()
+	rr := httptest.NewRecorder()
+	h.HandleDrainNode(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if h.TaskManager.HasActiveTask("drain", remoteTestClusterID, drainNode) {
+		t.Error("a rejected body must not start a drain")
+	}
+	if len(drainActions(remote)) != 0 {
+		t.Error("a rejected body must not touch the cluster")
+	}
+}
+
+// With no body the kubectl defaults apply: DaemonSet pods are skipped.
+func TestDrain_EmptyBodySkipsDaemonSetPods(t *testing.T) {
+	h, _, remote, _ := remoteDrainHandler(t)
+	ds := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "default", OwnerReferences: ownedBy("DaemonSet")},
+		Spec:       corev1.PodSpec{NodeName: drainNode},
+	}
+	if err := remote.Tracker().Add(ds); err != nil {
+		t.Fatal(err)
+	}
+
+	req, cancel := drainRequestWithBody(remoteTestClusterID, "")
+	rr := httptest.NewRecorder()
+	h.HandleDrainNode(rr, req)
+	cancel()
+	task := waitTerminal(t, h.TaskManager, acceptedTaskID(t, rr))
+	if task.Status != TaskStatusComplete {
+		t.Fatalf("drain ended %s (%q), want complete", task.Status, task.Message)
+	}
+	if got := countEvictions(remote); got != 2 {
+		t.Errorf("evictions = %d, want 2 (the DaemonSet pod skipped)", got)
+	}
+}
+
+// An eviction a PodDisruptionBudget keeps refusing ends when the drain's
+// timeout does, and the task says so.
+func TestDrain_BudgetBlockedEvictionTimesOut(t *testing.T) {
+	h, _, remote, _ := remoteDrainHandler(t)
+	remote.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewTooManyRequests("disruption budget", 1)
+	})
+
+	req, cancel := drainRequestWithBody(remoteTestClusterID, `{"timeout":1}`)
+	rr := httptest.NewRecorder()
+	h.HandleDrainNode(rr, req)
+	cancel()
+	task := waitTerminal(t, h.TaskManager, acceptedTaskID(t, rr))
+	if task.Status != TaskStatusFailed || !strings.Contains(task.Message, "drain timed out waiting to evict") {
+		t.Fatalf("drain ended %s (%q), want failed with a timeout", task.Status, task.Message)
 	}
 }
 

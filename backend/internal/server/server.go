@@ -169,6 +169,9 @@ type Server struct {
 	// metricsClusters confirms the cluster exists for the binding routes.
 	// Nil in production, which reads ClusterStore; tests set a fake.
 	metricsClusters clusterRecordGetter
+	// deleteClusterRecord removes a cluster registration. Nil in production,
+	// which uses ClusterStore.Delete; tests set a fake.
+	deleteClusterRecord func(ctx context.Context, id string) error
 
 	// ComplianceIdentityStore persists per-cluster compliance identities
 	// (/clusters/{id}/compliance-identity). Nil without a database: those
