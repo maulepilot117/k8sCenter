@@ -555,20 +555,24 @@ test("a browser that stops reading is disconnected once the backlog passes the c
   // (opcode 0x88, then the payload length, then the code 0x03F0).
   const reason = "client too slow";
   const closeFrame = Buffer.from([0x88, 2 + reason.length, 0x03, 0xf0]);
-  const received = await new Promise<Buffer>((res) => {
-    let all = Buffer.alloc(0);
-    const timer = setTimeout(() => res(all), 3_000);
+  // The kernel may hold megabytes, so scan each chunk with a few carried-over
+  // bytes rather than re-copying and re-scanning everything read so far.
+  const sawClose = await new Promise<boolean>((res) => {
+    let tail = Buffer.alloc(0);
+    const timer = setTimeout(() => res(false), 10_000);
     socket.on("data", (c: Buffer) => {
-      all = Buffer.concat([all, c]);
-      if (all.includes(closeFrame)) {
+      const window = Buffer.concat([tail, c]);
+      if (window.includes(closeFrame)) {
         clearTimeout(timer);
-        res(all);
+        res(true);
+        return;
       }
+      tail = window.subarray(window.length - (closeFrame.length - 1));
     });
     socket.resume();
   });
-  expect(received.includes(closeFrame)).toBe(true);
-});
+  expect(sawClose).toBe(true);
+}, 20_000);
 
 // --- exec authenticates in-band (KTD2) ---
 //
