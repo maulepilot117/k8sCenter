@@ -10,10 +10,10 @@ import {
   clientIp,
   handleApiProxy,
   isOIDCRedirectPath,
-  isPrivateAddress,
   isValidBackendPath,
   PROXY_TIMEOUT_MS,
 } from "./api-proxy.ts";
+import { isPrivateAddress, setClientIpProxies } from "./client-ip-proxies.ts";
 import { applySecurityHeaders, SECURITY_HEADERS } from "./headers.ts";
 
 type Cleanup = () => void;
@@ -191,6 +191,38 @@ test("X-Forwarded-For counts only when a private hop sent it", () => {
   expect(clientIp(req("10.42.0.7"))).toBe("10.42.0.7");
   expect(isPrivateAddress("172.32.0.1")).toBe(false);
   expect(isPrivateAddress("100.64.0.1")).toBe(true);
+});
+
+test("with a proxy list, only those proxies may supply the browser's address", () => {
+  const req = (peer: string, xff: string) =>
+    ({
+      socket: { remoteAddress: peer },
+      headers: { "x-forwarded-for": xff },
+    }) as unknown as IncomingMessage;
+  setClientIpProxies(["10.42.5.0/24"]);
+  cleanups.push(() => setClientIpProxies([]));
+
+  expect(clientIp(req("10.42.5.17", "198.51.100.7"))).toBe("198.51.100.7");
+  // A node IP after a NodePort's source NAT is private but not listed.
+  expect(clientIp(req("10.0.0.4", "198.51.100.7"))).toBe("10.0.0.4");
+  expect(clientIp(req("::ffff:10.42.5.17", "198.51.100.7"))).toBe(
+    "198.51.100.7",
+  );
+});
+
+test("a browser cannot reach the backend's internal routes through the proxy", async () => {
+  let reached = false;
+  const backend = await startStubBackend((_req, res) => {
+    reached = true;
+    res.end("{}");
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+
+  const res = await fetch(`${proxy.url}/api/v1/internal/client-ip-proxies`);
+  expect(res.status).toBe(404);
+  expect(reached).toBe(false);
 });
 
 test("a forwarded header arriving with unexpected casing is still matched by the allowlist", async () => {

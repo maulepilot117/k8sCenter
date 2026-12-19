@@ -160,13 +160,23 @@ func ipInAny(ip net.IP, nets []*net.IPNet) bool {
 // ServicePeers returns a TrustedProxy trustPeer func that matches the
 // addresses of the pods behind one Service, read from an EndpointSlice
 // lister scoped to its namespace. Every address counts, ready or not: they
-// are all that Service's pods. Nil when there is no lister or name, and an
-// unsynced or failing lister matches nothing, so both fail closed.
+// are all that Service's pods. Only slices the EndpointSlice controller
+// wrote count: anyone who may create an EndpointSlice in the namespace could
+// otherwise label one with the Service's name and list their own address.
+// Nil when there is no lister or name, and an unsynced or failing lister
+// matches nothing, so both fail closed.
+// endpointSliceController is the managed-by value of the slices the
+// control plane derives from a Service's selector.
+const endpointSliceController = "endpointslice-controller.k8s.io"
+
 func ServicePeers(lister discoveryv1listers.EndpointSliceNamespaceLister, service string) func(net.IP) bool {
 	if lister == nil || service == "" {
 		return nil
 	}
-	selector := labels.SelectorFromSet(labels.Set{discoveryv1.LabelServiceName: service})
+	selector := labels.SelectorFromSet(labels.Set{
+		discoveryv1.LabelServiceName: service,
+		discoveryv1.LabelManagedBy:   endpointSliceController,
+	})
 	return func(ip net.IP) bool {
 		slices, err := lister.List(selector)
 		if err != nil {

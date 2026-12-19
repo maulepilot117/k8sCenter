@@ -96,3 +96,40 @@ displayed rather than the keys sent, so a password typed at a hidden prompt is n
 Recording is an admin setting that is on by default, and while it is on it fails closed: a
 shell whose recording cannot be started or continued is refused or ended rather than run
 unrecorded. Only admins list or replay recordings, and each replay is itself audit-logged.
+
+## Backups
+
+### Backup Provider
+A system that protects Kubernetes workloads and that k8sCenter reads from and acts
+through. Velero (CRDs in the cluster) is one. Rubrik (Rubrik Security Cloud, reached
+through its API) is planned as the second. Each provider keeps its own pages, actions and
+access rules. Providers share only the Protection Overview, not a common model of
+schedules, snapshots or restores.
+
+### Protection Overview
+The per-namespace summary in the Backup section that answers "is this namespace
+protected, and when was its last good recovery point?" across every Backup Provider. Each
+row follows its own provider's access rules, so a user can see one provider's data for a
+namespace without seeing another's.
+
+### RSC Connection
+An admin-registered link to a Rubrik Security Cloud tenant: a tenant URL plus a
+service-account credential. One connection can serve many k8sCenter clusters, each mapped
+to the RSC Kubernetes cluster that represents it. Every Rubrik read and write runs as that
+service account, so k8sCenter scopes each user by its own Rubrik RBAC grants, not by
+Rubrik's permissions.
+
+## Sign-in
+
+### Enrollment Link
+A single-use, short-lived link an admin issues for one local account, which lets that
+account's owner register a passkey. It is the only way to onboard a new local user, or
+recover one who has lost every passkey, once passkeys are available on an install. A newer
+link for the same account cancels any unused older one. A recovery command run inside the
+backend pod can issue one for a locked-out admin.
+
+### Step-up Window
+A short period, opened by re-verifying with your own strongest credential (a passkey,
+otherwise your local or LDAP password, otherwise a fresh OIDC sign-in), during which
+guarded actions such as revealing a Secret run without another prompt. The UI shows it as
+"elevated", and the user can end it early.

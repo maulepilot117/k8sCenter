@@ -160,16 +160,20 @@ func TestCheckIPAlwaysBad_UnwrapsEmbeddedIPv4(t *testing.T) {
 		ip      string
 		blocked bool
 	}{
-		{"64:ff9b::a9fe:a9fe", true}, // NAT64 -> 169.254.169.254
-		{"64:ff9b::7f00:1", true},    // NAT64 -> 127.0.0.1
-		{"2002:a9fe:a9fe::1", true},  // 6to4 -> 169.254.169.254
-		{"2002:6440:1::1", true},     // 6to4 -> 100.64.0.1 (CGNAT)
-		{"64:ff9b::808:808", false},  // NAT64 -> 8.8.8.8
-		{"64:ff9b::a00:1", false},    // NAT64 -> 10.0.0.1, RFC1918 is allowed here
+		{"64:ff9b::a9fe:a9fe", true},      // NAT64 -> 169.254.169.254
+		{"64:ff9b::7f00:1", true},         // NAT64 -> 127.0.0.1
+		{"2002:a9fe:a9fe::1", true},       // 6to4 -> 169.254.169.254
+		{"2002:6440:1::1", true},          // 6to4 -> 100.64.0.1 (CGNAT)
+		{"64:ff9b::808:808", false},       // NAT64 -> 8.8.8.8
+		{"64:ff9b::a00:1", false},         // NAT64 -> 10.0.0.1, RFC1918 is allowed here
+		{"64:ff9b:1:808:800:800::", true}, // local-use NAT64: cannot be decoded, refused
 	} {
 		err := checkIPAlwaysBad(net.ParseIP(tc.ip))
 		if (err != nil) != tc.blocked {
 			t.Errorf("checkIPAlwaysBad(%s) = %v; want blocked=%v", tc.ip, err, tc.blocked)
 		}
+	}
+	if err := checkIPNotPrivate(net.ParseIP("64:ff9b:1:808:800:800::")); err == nil {
+		t.Error("checkIPNotPrivate accepted a local-use NAT64 address")
 	}
 }

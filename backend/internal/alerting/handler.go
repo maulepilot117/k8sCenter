@@ -216,27 +216,38 @@ func (h *Handler) HandleListActive(w http.ResponseWriter, r *http.Request) {
 // plus alerts with no namespace (node and cluster alerts), as the
 // notification feed does. On failure it writes the error and returns false.
 func (h *Handler) visibility(w http.ResponseWriter, r *http.Request, user *auth.User) (func(string) bool, bool) {
-	if auth.IsAdmin(user) {
-		return nil, true
-	}
-	if h.ReadableNamespaces == nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "failed to resolve namespace access", "")
-		return nil, false
-	}
-	namespaces, all, err := h.ReadableNamespaces(r.Context(), user)
+	visible, err := visibleNamespaces(r.Context(), h.ReadableNamespaces, user)
 	if err != nil {
 		h.Logger.Error("resolving alert namespace access", "user", user.Username, "error", err)
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to resolve namespace access", "")
 		return nil, false
 	}
+	return visible, true
+}
+
+// visibleNamespaces is the alert visibility rule shared by the alert
+// endpoints and the dashboard counts: nil (everything) for an admin or a user
+// who can read every namespace, otherwise the readable namespaces plus alerts
+// with no namespace. An unknown rule is an error, never "everything".
+func visibleNamespaces(ctx context.Context, readable func(context.Context, *auth.User) ([]string, bool, error), user *auth.User) (func(string) bool, error) {
+	if auth.IsAdmin(user) {
+		return nil, nil
+	}
+	if readable == nil {
+		return nil, errors.New("namespace access check not configured")
+	}
+	namespaces, all, err := readable(ctx, user)
+	if err != nil {
+		return nil, err
+	}
 	if all {
-		return nil, true
+		return nil, nil
 	}
 	allowed := make(map[string]bool, len(namespaces))
 	for _, ns := range namespaces {
 		allowed[ns] = true
 	}
-	return func(ns string) bool { return ns == "" || allowed[ns] }, true
+	return func(ns string) bool { return ns == "" || allowed[ns] }, nil
 }
 
 // HandleListHistory returns paginated alert history.

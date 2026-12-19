@@ -168,24 +168,33 @@ class AuthRepository extends Notifier<AuthState> {
 
     final dio = ref.read(dioProvider);
     final store = ref.read(secureTokenStoreProvider);
-    // The app has no cookie, so the backend can only end this session when
-    // the refresh token travels in the body. A failed read must not stop
-    // the local sign-out below.
-    String? refreshToken;
+    // Hold off token refreshes until the local sign-out is done, and let
+    // one already running finish first: it may rotate the refresh token,
+    // and revoking the token it replaced would leave the new session alive.
+    final gate = ref.read(refreshGateProvider);
+    await gate.close();
     try {
-      refreshToken = await store.readRefreshToken();
-    } catch (_) {}
-    try {
-      await dio.post<void>(
-        '/api/v1/auth/logout',
-        data: refreshToken == null ? null : {'refreshToken': refreshToken},
-      );
-    } on DioException {
-      // Best-effort — proceed to clear local state.
+      // The app has no cookie, so the backend can only end this session
+      // when the refresh token travels in the body. A failed read must not
+      // stop the local sign-out below.
+      String? refreshToken;
+      try {
+        refreshToken = await store.readRefreshToken();
+      } catch (_) {}
+      try {
+        await dio.post<void>(
+          '/api/v1/auth/logout',
+          data: refreshToken == null ? null : {'refreshToken': refreshToken},
+        );
+      } on DioException {
+        // Best-effort — proceed to clear local state.
+      }
+      ref.read(authTokenHolderProvider).clear();
+      await store.deleteRefreshToken();
+      state = const AuthUnauthenticated();
+    } finally {
+      gate.open();
     }
-    ref.read(authTokenHolderProvider).clear();
-    await store.deleteRefreshToken();
-    state = const AuthUnauthenticated();
   }
 
   /// Lists ALL configured auth providers (credential + OIDC). The login

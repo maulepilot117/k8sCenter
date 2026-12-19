@@ -1,6 +1,7 @@
 // Auth repository tests covering bootstrap, login, refresh, and logout
 // state transitions against a mocked Dio adapter.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -315,6 +316,91 @@ void main() {
     );
   });
 
+  test(
+      'logout: a refresh already running finishes first, so the rotated '
+      'token is the one revoked', () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+
+    final store = container.read(secureTokenStoreProvider);
+    container.read(authTokenHolderProvider).set('access-x');
+    await store.writeRefreshToken('refresh-old');
+    mock.onJson(
+      'POST',
+      '/api/v1/auth/logout',
+      body: {'data': <String, dynamic>{}},
+    );
+
+    // A refresh that is mid-flight when the user signs out: it rotates the
+    // session once the server answers.
+    final gate = container.read(refreshGateProvider);
+    final answer = Completer<void>();
+    final refresh = gate.run(() async {
+      await answer.future;
+      await store.writeRefreshToken('refresh-new');
+      return true;
+    });
+
+    final signedOut =
+        container.read(authRepositoryProvider.notifier).logout();
+    await pumpEventQueue();
+    // While sign-out waits, a new refresh is refused rather than started.
+    expect(await gate.run(() async => true), isFalse);
+
+    answer.complete();
+    expect(await refresh, isTrue);
+    await signedOut;
+
+    final logoutReq = mock.requests.lastWhere(
+      (r) => r.path.endsWith('/api/v1/auth/logout'),
+    );
+    expect(logoutReq.data, {'refreshToken': 'refresh-new'});
+    expect(await store.readRefreshToken(), isNull);
+    // Signed out, the gate opens again for the next session.
+    expect(await gate.run(() async => true), isTrue);
+  });
+
+  test('logout: with no stored token, sends no body and still signs out',
+      () async {
+    final (:container, :mock) = _makeContainer();
+    addTearDown(container.dispose);
+    container.read(authTokenHolderProvider).set('access-x');
+    mock.onJson('POST', '/api/v1/auth/logout',
+        body: {'data': <String, dynamic>{}});
+
+    await container.read(authRepositoryProvider.notifier).logout();
+
+    final logoutReq = mock.requests
+        .lastWhere((r) => r.path.endsWith('/api/v1/auth/logout'));
+    expect(logoutReq.data, isNull);
+    expect(container.read(authRepositoryProvider), isA<AuthUnauthenticated>());
+    expect(container.read(authTokenHolderProvider).accessToken, isNull);
+  });
+
+  test('logout: a token store that fails to read still signs out locally',
+      () async {
+    final mock = MockDioAdapter();
+    final store = _UnreadableTokenStore();
+    final container = ProviderContainer(
+      overrides: [
+        backendUrlProvider.overrideWithValue('http://test'),
+        secureTokenStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(refreshDioProvider).httpClientAdapter = mock;
+    container.read(dioProvider).httpClientAdapter = mock;
+    container.read(authTokenHolderProvider).set('access-x');
+    mock.onJson('POST', '/api/v1/auth/logout',
+        body: {'data': <String, dynamic>{}});
+
+    await container.read(authRepositoryProvider.notifier).logout();
+
+    expect(container.read(authRepositoryProvider), isA<AuthUnauthenticated>());
+    expect(container.read(authTokenHolderProvider).accessToken, isNull);
+    expect(store.deleted, isTrue);
+  });
+
   test('login providers: returns all providers (credential + OIDC)', () async {
     // PR-5c update: listProviders no longer filters out OIDC providers.
     // The login screen filters by `kind` itself: credential providers
@@ -548,4 +634,18 @@ void main() {
       passkeyEnrollmentRequiredMessage,
     );
   });
+}
+
+/// A keychain that cannot be read, as after a device restore.
+class _UnreadableTokenStore extends InMemoryTokenStore {
+  bool deleted = false;
+
+  @override
+  Future<String?> readRefreshToken() async =>
+      throw StateError('keychain unavailable');
+
+  @override
+  Future<void> deleteRefreshToken() async {
+    deleted = true;
+  }
 }

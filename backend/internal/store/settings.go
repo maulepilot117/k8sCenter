@@ -203,6 +203,33 @@ func (s *SettingsService) SetPasskeyHostname(ctx context.Context, h PasskeyHostn
 	return nil
 }
 
+// ClientIPProxies reads the CIDR blocks an admin saved for the proxies the
+// frontend accepts a forwarded client IP from (migration 000041). Empty
+// means none saved. A deployment preset (server.clientIPProxyCIDRs) takes
+// precedence; this store does not know about it. Like PasskeyHostname it
+// reads the row, so a list saved through any replica is seen.
+func (s *SettingsService) ClientIPProxies(ctx context.Context) ([]string, error) {
+	var cidrs []string
+	if err := s.pool.QueryRow(ctx,
+		`SELECT client_ip_proxy_cidrs FROM app_settings WHERE id = 1`).Scan(&cidrs); err != nil {
+		return nil, fmt.Errorf("reading the client IP proxies: %w", err)
+	}
+	return cidrs, nil
+}
+
+// SetClientIPProxies saves cidrs. The caller validates them first.
+func (s *SettingsService) SetClientIPProxies(ctx context.Context, cidrs []string) error {
+	if cidrs == nil {
+		cidrs = []string{}
+	}
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE app_settings SET client_ip_proxy_cidrs = $1, updated_at = NOW() WHERE id = 1`,
+		cidrs); err != nil {
+		return fmt.Errorf("saving the client IP proxies: %w", err)
+	}
+	return nil
+}
+
 // MaskedSettings returns settings with sensitive fields masked.
 func MaskedSettings(s *AppSettings) *AppSettings {
 	masked := *s

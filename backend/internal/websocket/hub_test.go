@@ -474,12 +474,14 @@ type gatedChecker struct {
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
+	calls   atomic.Int32
 }
 
 func (g *gatedChecker) check(user string) (bool, error) {
 	if !g.armed.Load() || user != "alice" {
 		return true, nil
 	}
+	g.calls.Add(1)
 	g.once.Do(func() { close(g.entered) })
 	<-g.release
 	return false, nil
@@ -521,5 +523,35 @@ func TestHub_RevalidationRunsOffTheLoop(t *testing.T) {
 	close(checker.release)
 	if f := next(t, alice); f.Type != MsgTypeError || f.Code != 403 || f.ID != "a" {
 		t.Fatalf("got %+v, want a 403 revoking a", f)
+	}
+}
+
+// A tick while a revalidation is still running starts no second one, so a
+// slow access check cannot pile up goroutines and checks.
+func TestHub_TickDuringRevalidationIsSkipped(t *testing.T) {
+	checker := &gatedChecker{entered: make(chan struct{}), release: make(chan struct{})}
+	hub := NewHub(testHub().logger, checker)
+	hub.revalidateEvery = 5 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go hub.Run(ctx)
+
+	alice := connect(t, hub, "alice")
+	sub(alice, "a", "pods", "default")
+	expect(t, alice, MsgTypeSubscribed, "a")
+
+	checker.armed.Store(true)
+	select {
+	case <-checker.entered:
+	case <-time.After(frameWait):
+		t.Fatal("revalidation never checked alice")
+	}
+	time.Sleep(20 * hub.revalidateEvery) // many ticks while the check is stuck
+	if n := checker.calls.Load(); n != 1 {
+		t.Errorf("access checks while one was stuck = %d; want 1", n)
+	}
+	close(checker.release)
+	if f := next(t, alice); f.Type != MsgTypeError || f.Code != 403 {
+		t.Fatalf("got %+v, want a 403", f)
 	}
 }

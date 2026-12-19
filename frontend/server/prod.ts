@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { startClientIpProxyRefresh } from "./client-ip-proxies.ts";
 import { createRequestListener } from "./dispatch.ts";
 import { createStaticHandler } from "./static.ts";
 import { attachWsProxy } from "./ws-proxy.ts";
@@ -66,6 +67,7 @@ async function main() {
 
   const server = createServer(listener);
   attachWsProxy(server);
+  startClientIpProxyRefresh();
 
   const port = getPort();
   server.listen(port, () => {

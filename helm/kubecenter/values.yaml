@@ -54,6 +54,13 @@ backend:
     logLevel: info     # debug, info, warn, error
     logFormat: json     # json, text
     clusterID: local
+    # Presets the CIDR blocks of the proxies (ingress controller, load
+    # balancer) whose X-Forwarded-For k8sCenter believes for a browser's
+    # address, which keys sign-in rate limits and the audit log. Set, it
+    # wins and Settings > Authentication shows it read-only; empty, an admin
+    # lists them there. Until either is set, any private address counts as a
+    # proxy. Example: ["10.42.5.0/24"]
+    clientIPProxyCIDRs: []
 
 # -- Frontend (Bun/Astro SSR)
 frontend:

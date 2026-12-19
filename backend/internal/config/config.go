@@ -327,6 +327,27 @@ type ServerConfig struct {
 	// relays keys the rate limits without trusting a whole pod range.
 	// Empty: no frontend pod is trusted.
 	FrontendService string `koanf:"frontendservice"`
+	// ClientIPProxyCIDRs presets the CIDR blocks of the proxies (ingress,
+	// load balancer) the frontend accepts X-Forwarded-For from. Set, it
+	// wins and Settings shows it read-only; empty, an admin saves the list
+	// under Settings. KUBECENTER_SERVER_CLIENTIPPROXYCIDRS, comma-separated.
+	ClientIPProxyCIDRs []string `koanf:"clientipproxycidrs"`
+}
+
+// ValidateClientIPProxyCIDRs checks a client IP proxy list: each entry is a
+// CIDR block, and none is a catch-all /0, which would let any client choose
+// its own address again.
+func ValidateClientIPProxyCIDRs(cidrs []string) error {
+	for _, c := range cidrs {
+		_, n, err := net.ParseCIDR(strings.TrimSpace(c))
+		if err != nil {
+			return fmt.Errorf("%q is not a CIDR block such as 10.0.0.0/24", c)
+		}
+		if ones, _ := n.Mask.Size(); ones == 0 {
+			return fmt.Errorf("%q trusts every address; name the proxies' own range", c)
+		}
+	}
+	return nil
 }
 
 type LogConfig struct {
@@ -557,6 +578,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("auth.ldap %q uses ldap:// without StartTLS: switch the URL to ldaps://, set starttls=true, or explicitly set insecureplaintext=true to acknowledge the risk", id)
 	}
 
+	if err := ValidateClientIPProxyCIDRs(c.Server.ClientIPProxyCIDRs); err != nil {
+		return fmt.Errorf("server.clientIPProxyCIDRs: %w", err)
+	}
 	return c.Auth.Passkeys.validate()
 }
 

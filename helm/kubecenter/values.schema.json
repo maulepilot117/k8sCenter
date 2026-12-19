@@ -28,6 +28,7 @@
             "devInClusterAllow": { "type": "boolean" },
             "logLevel": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
             "logFormat": { "type": "string", "enum": ["json", "text"] },
+            "clientIPProxyCIDRs": { "type": "array", "items": { "type": "string" } },
             "clusterID": { "type": "string", "minLength": 1 }
           }
         }

@@ -169,6 +169,15 @@ type Server struct {
 	// metricsClusters confirms the cluster exists for the binding routes.
 	// Nil in production, which reads ClusterStore; tests set a fake.
 	metricsClusters clusterRecordGetter
+	// ClientIPProxyStore keeps the admin-saved client IP proxy list. Nil
+	// without a database. Set from SettingsService; tests set a fake.
+	ClientIPProxyStore clientIPProxyStore
+	// frontendPeer reports whether an address is one of the frontend's own
+	// pods. Nil when the frontend Service is not configured.
+	frontendPeer func(net.IP) bool
+	// deleteClusterRecord removes a cluster registration. Nil in production,
+	// which uses ClusterStore.Delete; tests set a fake.
+	deleteClusterRecord func(ctx context.Context, id string) error
 
 	// ComplianceIdentityStore persists per-cluster compliance identities
 	// (/clusters/{id}/compliance-identity). Nil without a database: those
@@ -371,6 +380,9 @@ func New(deps Deps) *Server {
 	if s.PasskeyPolicy == nil && deps.SettingsService != nil {
 		s.PasskeyPolicy = deps.SettingsService
 	}
+	if s.ClientIPProxyStore == nil && deps.SettingsService != nil {
+		s.ClientIPProxyStore = deps.SettingsService
+	}
 	if s.ProviderNames == nil {
 		s.ProviderNames = passkey.NewProviderNames()
 	}
@@ -419,7 +431,10 @@ func New(deps Deps) *Server {
 		// Build optional AlertCounter if alerting is available
 		var alertCounter resources.AlertCounter
 		if deps.AlertingHandler != nil && deps.AlertingHandler.Store != nil {
-			alertCounter = &alerting.AlertCountAdapter{Store: deps.AlertingHandler.Store}
+			alertCounter = &alerting.AlertCountAdapter{
+				Store:              deps.AlertingHandler.Store,
+				ReadableNamespaces: deps.AlertingHandler.ReadableNamespaces,
+			}
 		}
 
 		// Build optional CertExpiryCounter if cert-manager handler is available
@@ -629,6 +644,7 @@ func New(deps Deps) *Server {
 	if ns, name, ok := strings.Cut(deps.Config.Server.FrontendService, "/"); ok && deps.Informers != nil {
 		frontendPeers = middleware.ServicePeers(deps.Informers.EndpointSlices().EndpointSlices(ns), name)
 	}
+	s.frontendPeer = frontendPeers
 	s.Router.Use(middleware.TrustedProxy(deps.Config.Server.TrustedProxyCIDRs, frontendPeers, deps.Logger))
 	s.Router.Use(slogMiddleware(deps.Logger))
 	s.Router.Use(chimw.Recoverer)

@@ -291,15 +291,19 @@ func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteCluster removes a registered cluster.
 func (s *Server) handleDeleteCluster(w http.ResponseWriter, r *http.Request) {
-	if s.ClusterStore == nil {
-		writeJSON(w, http.StatusServiceUnavailable, api.Response{
-			Error: &api.APIError{Code: 503, Message: "cluster management requires a database"},
-		})
-		return
+	deleteRecord := s.deleteClusterRecord
+	if deleteRecord == nil {
+		if s.ClusterStore == nil {
+			writeJSON(w, http.StatusServiceUnavailable, api.Response{
+				Error: &api.APIError{Code: 503, Message: "cluster management requires a database"},
+			})
+			return
+		}
+		deleteRecord = s.ClusterStore.Delete
 	}
 
 	id := chi.URLParam(r, "clusterID")
-	if err := s.ClusterStore.Delete(r.Context(), id); err != nil {
+	if err := deleteRecord(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrClusterNotFound) {
 			writeJSON(w, http.StatusNotFound, api.Response{
 				Error: &api.APIError{Code: 404, Message: "cluster not found or cannot be deleted"},

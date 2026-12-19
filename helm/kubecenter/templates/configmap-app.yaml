@@ -18,6 +18,9 @@ data:
   KUBECENTER_LOG_LEVEL: {{ .Values.backend.config.logLevel | quote }}
   KUBECENTER_LOG_FORMAT: {{ .Values.backend.config.logFormat | quote }}
   KUBECENTER_CLUSTERID: {{ .Values.backend.config.clusterID | quote }}
+  {{- with .Values.backend.config.clientIPProxyCIDRs }}
+  KUBECENTER_SERVER_CLIENTIPPROXYCIDRS: {{ join "," . | quote }}
+  {{- end }}
   {{- if .Values.monitoring.namespace }}
   KUBECENTER_MONITORING_NAMESPACE: {{ .Values.monitoring.namespace | quote }}
   {{- end }}

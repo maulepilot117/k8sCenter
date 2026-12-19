@@ -60,6 +60,10 @@ func (s *Server) registerRoutes() {
 		// Apply timeout to REST routes (not globally, to avoid killing WebSocket connections)
 		r.Use(chimw.Timeout(s.Config.Server.RequestTimeout))
 
+		// The frontend's own pods read the client IP proxy list here; it
+		// answers no one else (handleInternalClientIPProxies).
+		r.Get("/internal/client-ip-proxies", s.handleInternalClientIPProxies)
+
 		// Public auth routes — rate limited where needed, no auth required
 		r.Route("/auth", func(ar chi.Router) {
 			ar.With(middleware.RateLimit(s.RateLimiter)).Post("/login", s.handleLogin)
@@ -345,6 +349,9 @@ func (s *Server) registerRoutes() {
 				// Authentication). Changing it can strand passkeys.
 				sr.Get("/passkeys", s.handleGetPasskeyHostname)
 				sr.With(s.requireStepUp).Put("/passkeys", s.handleSavePasskeyHostname)
+				// The proxies the frontend takes a browser's address from.
+				sr.Get("/client-ip-proxies", s.handleGetClientIPProxies)
+				sr.With(s.requireStepUp).Put("/client-ip-proxies", s.handleSaveClientIPProxies)
 			})
 
 			// Auth settings routes — admin only (prevents SSRF via test endpoints)

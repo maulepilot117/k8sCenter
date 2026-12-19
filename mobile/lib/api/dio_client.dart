@@ -222,12 +222,53 @@ class CSRFInterceptor extends Interceptor {
 ///  2. Otherwise start a refresh (single concurrent), retry once on success
 ///  3. On failure, clear the access + refresh tokens and propagate 401 —
 ///     downstream auth state machine handles the redirect to /login.
+/// The one in-flight token refresh, shared by [AuthInterceptor] and
+/// sign-out. Sign-out closes the gate, waits for a refresh already running
+/// and only then reads the refresh token to revoke, so a refresh that
+/// rotates the session mid-sign-out cannot leave the new session alive.
+class RefreshGate {
+  Future<bool>? _inFlight;
+  bool _closed = false;
+
+  /// Runs [refresh], or joins the one already running. Refuses (false)
+  /// while sign-out holds the gate closed.
+  Future<bool> run(Future<bool> Function() refresh) {
+    if (_closed) return Future.value(false);
+    final inFlight = _inFlight;
+    if (inFlight != null) return inFlight;
+    final completer = Completer<bool>();
+    _inFlight = completer.future;
+    // try/finally guarantees the slot is cleared even if [refresh] throws
+    // synchronously, so one throw cannot wedge every later 401 retry.
+    unawaited(() async {
+      try {
+        completer.complete(await refresh());
+      } catch (_) {
+        completer.complete(false);
+      } finally {
+        _inFlight = null;
+      }
+    }());
+    return completer.future;
+  }
+
+  /// Closes the gate and waits for any refresh already running. Pair with
+  /// [open] in a finally.
+  Future<void> close() async {
+    _closed = true;
+    await _inFlight;
+  }
+
+  void open() => _closed = false;
+}
+
+final refreshGateProvider = Provider<RefreshGate>((ref) => RefreshGate());
+
 class AuthInterceptor extends Interceptor {
   AuthInterceptor(this.ref, this._dio);
 
   final Ref ref;
   final Dio _dio;
-  Completer<bool>? _refreshing;
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
@@ -277,31 +318,8 @@ class AuthInterceptor extends Interceptor {
     }
   }
 
-  Future<bool> _attemptRefresh() {
-    final inFlight = _refreshing;
-    if (inFlight != null) return inFlight.future;
-
-    final completer = Completer<bool>();
-    _refreshing = completer;
-    // try/finally guarantees `_refreshing` is cleared even if `_refresh`
-    // throws synchronously before returning a Future, or if a Zone error
-    // bypasses the .catchError path. Without this, a single synchronous
-    // throw permanently wedges all subsequent 401 retries. The IIFE is
-    // intentionally fire-and-forget — callers wait on `completer.future`,
-    // so wrap in `unawaited` to declare intent and survive future
-    // analyzer upgrades that enable `unawaited_futures`.
-    unawaited(() async {
-      try {
-        final ok = await _refresh();
-        completer.complete(ok);
-      } catch (_) {
-        completer.complete(false);
-      } finally {
-        _refreshing = null;
-      }
-    }());
-    return completer.future;
-  }
+  Future<bool> _attemptRefresh() =>
+      ref.read(refreshGateProvider).run(_refresh);
 
   Future<bool> _refresh() async {
     final store = ref.read(secureTokenStoreProvider);

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
@@ -117,5 +119,60 @@ func TestAlertsRefuseWhenAccessIsUnknown(t *testing.T) {
 	h.ReadableNamespaces = nil
 	if code, _ := alertNamespaces(t, h.HandleListActive, "/alerts", alertViewer); code != http.StatusInternalServerError {
 		t.Errorf("no check configured = %d; want 500, not every alert", code)
+	}
+}
+
+// Paging the filtered history returns every visible event exactly once and
+// none of the hidden ones, even when many events share a timestamp.
+func TestHistoryPagesVisibleEventsExactlyOnce(t *testing.T) {
+	s := NewMemoryStore()
+	want := map[string]bool{}
+	for i := range 25 {
+		ns := []string{"team-a", "team-b", ""}[i%3]
+		e := AlertEvent{Fingerprint: fmt.Sprintf("fp-%d", i), Status: "firing", AlertName: "A", Namespace: ns}
+		if err := s.Record(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Same instant for every event, as a webhook batch or a coarse clock
+	// gives, so paging has to break every tie.
+	at := time.Now().UTC()
+	for i := range s.history {
+		s.history[i].ReceivedAt = at
+	}
+	visible := func(ns string) bool { return ns != "team-b" }
+	all, _, err := s.List(context.Background(), ListOptions{Limit: 1000, Visible: visible})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range all {
+		want[e.ID] = true
+	}
+
+	seen := map[string]int{}
+	cursor := ""
+	for range 100 {
+		page, next, err := s.List(context.Background(), ListOptions{Limit: 2, Continue: cursor, Visible: visible})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range page {
+			if e.Namespace == "team-b" {
+				t.Errorf("hidden event %s on a page", e.ID)
+			}
+			seen[e.ID]++
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	for id := range want {
+		if seen[id] != 1 {
+			t.Errorf("event %s seen %d times; want once", id, seen[id])
+		}
+	}
+	if len(want) != 17 {
+		t.Errorf("visible events = %d; want 17", len(want))
 	}
 }
