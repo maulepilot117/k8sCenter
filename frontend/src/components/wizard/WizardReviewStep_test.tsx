@@ -1,7 +1,8 @@
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import type { ReactNode } from "react";
 import { setAccessToken } from "@/lib/api.ts";
 import type { WizardPrimaryAction } from "@/lib/wizard-primary-action.ts";
+import { stubCodeMirror } from "@/src/test-utils/codemirror-stub.tsx";
 import {
   act,
   body,
@@ -11,20 +12,9 @@ import {
   waitFor,
 } from "@/src/test-utils/render.tsx";
 
-// The preview's editor loads Monaco from a CDN. Make creating the editor
-// fail, so the preview shows its textarea fallback whatever the network or
-// another test file's mock of the same URL (mock.module is process-wide)
-// would do.
-mock.module(
-  "https://esm.sh/monaco-editor@0.52.2/esm/vs/editor/editor.api.js",
-  () => ({
-    editor: {
-      create() {
-        throw new Error("Monaco is not available in tests");
-      },
-    },
-  }),
-);
+// The preview's editor is a textarea here (see codemirror-stub.tsx).
+const restoreEditor = await stubCodeMirror();
+afterAll(() => restoreEditor());
 
 // Bun's own fetch, captured before happy-dom replaces it.
 const bunFetch = globalThis.fetch;

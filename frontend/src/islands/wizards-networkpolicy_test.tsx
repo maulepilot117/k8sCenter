@@ -1,5 +1,6 @@
-import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { setAccessToken } from "@/lib/api.ts";
+import { stubCodeMirror } from "@/src/test-utils/codemirror-stub.tsx";
 import {
   act,
   body,
@@ -13,21 +14,8 @@ import {
 const bunFetch = globalThis.fetch;
 setupDom({ browser: true });
 
-// The review step's editor loads Monaco from a CDN; serve an inert stand-in.
-const MONACO_CDN =
-  "https://esm.sh/monaco-editor@0.52.2/esm/vs/editor/editor.api.js";
-mock.module(MONACO_CDN, () => ({
-  editor: {
-    create: () => ({
-      onDidChangeModelContent: () => {},
-      getValue: () => "",
-      getModel: () => null,
-      updateOptions: () => {},
-      dispose: () => {},
-    }),
-    setModelMarkers: () => {},
-  },
-}));
+// The review step's editor is a textarea here (see codemirror-stub.tsx).
+const restoreEditor = await stubCodeMirror();
 
 const { default: NetworkPolicyWizard } = await import(
   "./NetworkPolicyWizard.tsx"
@@ -72,7 +60,7 @@ afterEach(() => {
 
 afterAll(() => {
   globalThis.fetch = bunFetch;
-  mock.module(MONACO_CDN, () => ({}));
+  restoreEditor();
 });
 
 function type(el: HTMLElement, value: string) {
