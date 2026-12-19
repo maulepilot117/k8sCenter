@@ -419,7 +419,10 @@ func New(deps Deps) *Server {
 		// Build optional AlertCounter if alerting is available
 		var alertCounter resources.AlertCounter
 		if deps.AlertingHandler != nil && deps.AlertingHandler.Store != nil {
-			alertCounter = &alerting.AlertCountAdapter{Store: deps.AlertingHandler.Store}
+			alertCounter = &alerting.AlertCountAdapter{
+				Store:              deps.AlertingHandler.Store,
+				ReadableNamespaces: deps.AlertingHandler.ReadableNamespaces,
+			}
 		}
 
 		// Build optional CertExpiryCounter if cert-manager handler is available
