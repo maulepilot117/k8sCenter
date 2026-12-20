@@ -15,7 +15,9 @@ type Current = NonNullable<
 /** The one populated source of a metric, whatever its type. */
 function source(m: Metric): { target: HPAMetricTarget } | undefined;
 function source(m: Current): { current: HPAMetricValue } | undefined;
-function source(m: Metric | Current) {
+function source(
+  m: Metric | Current,
+): { target?: HPAMetricTarget; current?: HPAMetricValue } | undefined {
   return m.containerResource ?? m.resource ?? m.external ?? m.pods ?? m.object;
 }
 
@@ -131,14 +133,14 @@ export function HPAOverview({ resource }: { resource: K8sResource }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-subtle">
-                {metrics.map((m, i) => {
+                {metrics.map((m) => {
                   const name = metricName(m);
                   const cur = status?.currentMetrics?.find(
                     (c) => c.type === m.type && metricName(c) === name,
                   );
                   return (
-                    // Index too: two metrics can share type and name.
-                    <tr key={`${i}-${m.type}-${name}`}>
+                    // The whole spec: two metrics can share type and name.
+                    <tr key={JSON.stringify(m)}>
                       <td className="px-3 py-1.5 text-text-secondary">
                         {m.type}
                       </td>
