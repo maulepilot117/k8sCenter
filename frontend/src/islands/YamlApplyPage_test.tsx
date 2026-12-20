@@ -75,7 +75,7 @@ function row(operation: string, reasonCode: ReasonCode): Capability {
  * Routes each request by URL. Validate echoes the X-Cluster-ID it was sent to,
  * which is exactly what the backend does with the resolved target.
  */
-function stubFetch(applyReason: ReasonCode = "ok") {
+function stubFetch(applyReason: ReasonCode = "ok", applyWarnings?: string[]) {
   calls = [];
   originalFetch = globalThis.fetch;
   globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
@@ -106,7 +106,13 @@ function stubFetch(applyReason: ReasonCode = "ok") {
     } else if (url.startsWith("/api/v1/yaml/apply")) {
       data = {
         results: [
-          { index: 0, kind: "ConfigMap", name: "cm", action: "created" },
+          {
+            index: 0,
+            kind: "ConfigMap",
+            name: "cm",
+            action: "created",
+            warnings: applyWarnings,
+          },
         ],
         summary: {
           total: 1,
@@ -270,6 +276,18 @@ test("one click on Apply sends exactly one apply request", async () => {
 
   const applies = calls.filter((c) => c.url.startsWith("/api/v1/yaml/apply"));
   expect(applies).toHaveLength(1);
+});
+
+test("an apply shows the API server's deprecation warnings under the document", async () => {
+  freshCluster();
+  stubFetch("ok", ["spec.externalIPs is deprecated"]);
+  const root = await mount();
+  await type(root, "kind: ConfigMap");
+  await click(button(root, "Validate"));
+
+  await click(button(root, "Apply"));
+
+  expect(root.textContent).toContain("Warning: spec.externalIPs is deprecated");
 });
 
 test("Re-preview moves the pin to the cluster now on screen", async () => {

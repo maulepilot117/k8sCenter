@@ -668,6 +668,19 @@ function ApplyResults({ response }: { response: ApplyResponse }) {
                     {r.action}
                   </span>
                 )}
+                {r.warnings?.map((w) => (
+                  <span
+                    key={w}
+                    style={{
+                      display: "block",
+                      marginTop: "2px",
+                      fontSize: "12px",
+                      color: "var(--warning)",
+                    }}
+                  >
+                    Warning: {w}
+                  </span>
+                ))}
               </span>
             </div>
           ))}

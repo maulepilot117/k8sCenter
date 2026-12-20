@@ -273,7 +273,7 @@ func TestApplyDocumentsObserved_ObserverSeesMappingAndAppliedObject(t *testing.T
 	}
 	wantUID := []types.UID{"uid-fresh-1", "uid-pre"}
 	for i, obs := range seen {
-		if obs.Result != resp.Results[i] {
+		if !reflect.DeepEqual(obs.Result, resp.Results[i]) {
 			t.Errorf("observation %d result = %+v; want the response's result %+v", i, obs.Result, resp.Results[i])
 		}
 		if obs.Mapping == nil || obs.Mapping.Resource != widgetGVR || obs.Mapping.Scope.Name() != meta.RESTScopeNameNamespace {

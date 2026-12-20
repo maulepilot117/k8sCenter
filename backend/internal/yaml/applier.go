@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/kubecenter/kubecenter/internal/changes"
+	"github.com/kubecenter/kubecenter/internal/k8s"
 )
 
 // FieldManager is the server-side apply field manager name for KubeCenter.
@@ -28,6 +29,10 @@ type ApplyResult struct {
 	Namespace string `json:"namespace,omitempty"`
 	Action    string `json:"action"` // "created", "configured", "unchanged", "failed"
 	Error     string `json:"error,omitempty"`
+	// Warnings are the API server's Warning headers for this document's
+	// apply, such as a deprecated API or field. Omitted when there are none,
+	// so a response without warnings is unchanged for older clients.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ApplySummary provides aggregate counts for a multi-document apply.
@@ -296,7 +301,9 @@ func applyOne(
 	}
 
 	// Apply via SSA PATCH
-	applied, err := dr.Patch(ctx, obj.GetName(), types.ApplyPatchType, data, opts)
+	patchCtx, warnings := k8s.WithWarningCollector(ctx)
+	applied, err := dr.Patch(patchCtx, obj.GetName(), types.ApplyPatchType, data, opts)
+	result.Warnings = warnings.Warnings()
 	if err != nil {
 		result.Action = "failed"
 		obs.UID = priorUID
