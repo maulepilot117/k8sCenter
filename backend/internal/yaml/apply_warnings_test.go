@@ -16,16 +16,19 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/kubecenter/kubecenter/internal/changes"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 )
 
-// A Warning header on the apply PATCH reaches that document's result, so the
-// user sees deprecations such as Service spec.externalIPs (Kubernetes 1.36).
-func TestApplyDocuments_ReturnsAPIServerWarnings(t *testing.T) {
+const testWarning = "spec.externalIPs is deprecated"
+
+// warningServer is a fake API server whose apply PATCH answers with a Warning
+// header, plus the dynamic client, mapper and Service document to apply to it.
+func warningServer(t *testing.T) (dynamic.Interface, meta.RESTMapper, []*unstructured.Unstructured) {
+	t.Helper()
 	k8s.InstallWarningHandler()
 	t.Cleanup(func() { rest.SetDefaultWarningHandlerWithContext(rest.WarningLogger{}) })
 
-	const warning = "spec.externalIPs is deprecated"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
@@ -33,14 +36,14 @@ func TestApplyDocuments_ReturnsAPIServerWarnings(t *testing.T) {
 			_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
 			return
 		}
-		w.Header().Add("Warning", `299 - "`+warning+`"`)
+		w.Header().Add("Warning", `299 - "`+testWarning+`"`)
 		body, _ := io.ReadAll(r.Body)
 		var obj map[string]any
 		_ = json.Unmarshal(body, &obj)
 		obj["metadata"].(map[string]any)["resourceVersion"] = "1"
 		_ = json.NewEncoder(w).Encode(obj)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	dyn, err := dynamic.NewForConfig(&rest.Config{Host: srv.URL})
 	if err != nil {
@@ -54,13 +57,37 @@ func TestApplyDocuments_ReturnsAPIServerWarnings(t *testing.T) {
 		"metadata": map[string]any{"name": "web", "namespace": "default"},
 		"spec":     map[string]any{"externalIPs": []any{"192.0.2.10"}},
 	}}
+	return dyn, mapper, []*unstructured.Unstructured{svc}
+}
 
-	resp := ApplyDocuments(context.Background(), dyn, mapper, []*unstructured.Unstructured{svc}, false, slog.New(slog.DiscardHandler))
+// A Warning header on the apply PATCH reaches that document's result, so the
+// user sees deprecations such as Service spec.externalIPs (Kubernetes 1.36).
+func TestApplyDocuments_ReturnsAPIServerWarnings(t *testing.T) {
+	dyn, mapper, docs := warningServer(t)
+
+	resp := ApplyDocuments(context.Background(), dyn, mapper, docs, false, slog.New(slog.DiscardHandler))
 
 	if len(resp.Results) != 1 || resp.Results[0].Action != "created" {
 		t.Fatalf("results = %+v; want one created result", resp.Results)
 	}
-	if got := resp.Results[0].Warnings; !reflect.DeepEqual(got, []string{warning}) {
-		t.Fatalf("warnings = %v; want [%q]", got, warning)
+	if got := resp.Results[0].Warnings; !reflect.DeepEqual(got, []string{testWarning}) {
+		t.Fatalf("warnings = %v; want [%q]", got, testWarning)
+	}
+}
+
+// The tracked path (the web page's default when PostgreSQL is present) carries
+// the same warnings in its observations, which applyTracked copies into the
+// response.
+func TestTrackedApplyEngine_CarriesAPIServerWarnings(t *testing.T) {
+	dyn, mapper, docs := warningServer(t)
+
+	out := trackedApplyEngine(context.Background(), dyn, mapper, docs, false, slog.New(slog.DiscardHandler))(
+		func(changes.ApplyObservation) error { return nil })
+
+	if len(out.Attempted) != 1 {
+		t.Fatalf("Attempted = %+v; want one observation", out.Attempted)
+	}
+	if got := out.Attempted[0].Warnings; !reflect.DeepEqual(got, []string{testWarning}) {
+		t.Fatalf("warnings = %v; want [%q]", got, testWarning)
 	}
 }

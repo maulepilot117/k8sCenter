@@ -489,7 +489,7 @@ func TestTrackedApplyEngine_ReportsAttemptedAndStopsOnRecordFailure(t *testing.T
 		Index: 0, Group: "example.com", Version: "v1", Resource: "widgets",
 		Kind: "Widget", Namespace: "team-a", Name: "a", UID: "uid-a-1", Action: changes.ActionCreated,
 	}
-	if out.Attempted[0] != want || recorded[0] != want {
+	if !reflect.DeepEqual(out.Attempted[0], want) || !reflect.DeepEqual(recorded[0], want) {
 		t.Errorf("observation 0 = %+v (recorded %+v); want %+v", out.Attempted[0], recorded[0], want)
 	}
 }
