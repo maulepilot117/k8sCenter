@@ -266,3 +266,43 @@ func TestTTLCache_CapAndExpiry(t *testing.T) {
 		t.Fatal("expired entry served")
 	}
 }
+
+// A server that cleans paths, redirects, or answers with another version must
+// not pass the exact-version check.
+func TestHasVersion_RequiresExactVersionInBody(t *testing.T) {
+	latest := fxPkg{repo: "r", name: "app", versions: []string{"2.0.0", "1.0.0"}}
+	var paths []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/packages/helm/r/app/redirect-me":
+			http.Redirect(w, r, "/packages/helm/r/app", http.StatusMovedPermanently)
+		case "/packages/helm/r/app/1.0.0":
+			fmt.Fprint(w, latest.versionBody("2.0.0")) // mismatched body
+		default: // the latest package for anything else, like a path-cleaning router
+			fmt.Fprint(w, latest.versionBody("2.0.0"))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	ah := NewArtifactHub(srv.URL)
+	ah.limiter = rate.NewLimiter(rate.Inf, 1)
+	ctx := context.Background()
+	for _, v := range []string{"..", ".", "a/b", "redirect-me", "1.0.0", "", "v", "latest"} {
+		if ok, err := ah.HasVersion(ctx, "r/app", v); ok {
+			t.Errorf("HasVersion(%q) = true, %v; want false", v, err)
+		}
+	}
+	if ok, err := ah.HasVersion(ctx, "r/app", "v2.0.0"); err != nil || !ok {
+		t.Fatalf("HasVersion(v2.0.0) = %v, %v; want true", ok, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range paths {
+		if strings.HasSuffix(p, "/..") || strings.HasSuffix(p, "/.") || strings.Count(p, "/") > 5 {
+			t.Errorf("unsafe version reached the network: %q", p)
+		}
+	}
+}

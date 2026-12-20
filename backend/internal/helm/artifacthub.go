@@ -115,7 +115,10 @@ func (a *ArtifactHub) packageVersion(ctx context.Context, ref, version string) (
 		return nil, err
 	}
 	version = ahVersion(version)
-	if version == "" {
+	// Release metadata is attacker-writable: "..", "." or "/" would let a
+	// path-cleaning hop answer with another version (a version without a digit
+	// covers "." and "..").
+	if !strings.ContainsAny(version, "0123456789") || strings.ContainsAny(version, "/\\?#") {
 		return nil, nil
 	}
 	resp, err := a.get(ctx, path+"/"+url.PathEscape(version))
@@ -124,7 +127,11 @@ func (a *ArtifactHub) packageVersion(ctx context.Context, ref, version string) (
 	}
 	switch resp.status {
 	case http.StatusOK:
-		return parsePackage(resp.body)
+		p, err := parsePackage(resp.body)
+		if err != nil || ahVersion(p.Version) != version {
+			return nil, err // a body for another version is not this version
+		}
+		return p, nil
 	case http.StatusNotFound:
 		return nil, nil
 	}
