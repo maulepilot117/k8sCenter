@@ -414,15 +414,6 @@ export interface ReplicaSet extends K8sResource {
   };
 }
 
-// -- Endpoints --
-export interface Endpoints extends K8sResource {
-  subsets?: Array<{
-    addresses?: Array<{ ip: string; hostname?: string; nodeName?: string }>;
-    notReadyAddresses?: Array<{ ip: string; hostname?: string }>;
-    ports?: Array<{ name?: string; port: number; protocol?: string }>;
-  }>;
-}
-
 // -- HorizontalPodAutoscalers --
 export interface HorizontalPodAutoscaler extends K8sResource {
   spec: {

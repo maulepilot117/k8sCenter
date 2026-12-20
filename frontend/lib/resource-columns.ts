@@ -12,7 +12,6 @@ import type {
   DaemonSet,
   Deployment,
   EndpointSlice,
-  Endpoints,
   HorizontalPodAutoscaler,
   Ingress,
   Job,
@@ -1153,55 +1152,6 @@ const replicasetColumns: Column<K8sResource>[] = [
   },
 ];
 
-const endpointColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const ep = r as Endpoints;
-      const readyCount =
-        ep.subsets?.reduce((s, sub) => s + (sub.addresses?.length ?? 0), 0) ??
-        0;
-      const notReadyCount =
-        ep.subsets?.reduce(
-          (s, sub) => s + (sub.notReadyAddresses?.length ?? 0),
-          0,
-        ) ?? 0;
-      const status: StatusValue =
-        readyCount === 0 && notReadyCount > 0
-          ? "error"
-          : notReadyCount > 0
-            ? "warning"
-            : "success";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
-  {
-    key: "addresses",
-    label: "Addresses",
-    render: (r) => {
-      const ep = r as Endpoints;
-      const count =
-        ep.subsets?.reduce((sum, s) => sum + (s.addresses?.length ?? 0), 0) ??
-        0;
-      return styledMono(String(count));
-    },
-  },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
-];
-
 const hpaColumns: Column<K8sResource>[] = [
   nameCol,
   namespaceCol,
@@ -1581,7 +1531,6 @@ export const RESOURCE_COLUMNS: Record<string, Column<K8sResource>[]> = {
   rolebindings: rolebindingColumns,
   clusterrolebindings: clusterrolebindingColumns,
   replicasets: replicasetColumns,
-  endpoints: endpointColumns,
   hpas: hpaColumns,
   pvs: pvColumns,
   storageclasses: storageclassColumns,
