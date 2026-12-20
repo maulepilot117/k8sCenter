@@ -440,34 +440,54 @@ export interface ReplicaSet extends K8sResource {
 }
 
 // -- HorizontalPodAutoscalers --
+interface HPAMetricTarget {
+  type: string;
+  averageUtilization?: number;
+  averageValue?: string;
+  value?: string;
+}
+
+interface HPAMetricValue {
+  averageUtilization?: number;
+  averageValue?: string;
+  value?: string;
+}
+
 export interface HorizontalPodAutoscaler extends K8sResource {
   spec: {
     scaleTargetRef: { apiVersion: string; kind: string; name: string };
+    /** 0 means scale to zero (HPAScaleToZero, 1.37 beta). */
     minReplicas?: number;
     maxReplicas: number;
     metrics?: Array<{
       type: string;
-      resource?: {
-        name: string;
-        target: { type: string; averageUtilization?: number };
-      };
+      resource?: { name: string; target: HPAMetricTarget };
+      external?: { metric: { name: string }; target: HPAMetricTarget };
+      pods?: { metric: { name: string }; target: HPAMetricTarget };
+      object?: { metric: { name: string }; target: HPAMetricTarget };
     }>;
+    behavior?: {
+      /** tolerance is a quantity such as "50m" (= 5%), GA in 1.37. */
+      scaleUp?: { tolerance?: string };
+      scaleDown?: { tolerance?: string };
+    };
   };
   status?: {
     currentReplicas?: number;
     desiredReplicas?: number;
     currentMetrics?: Array<{
       type: string;
-      resource?: {
-        name: string;
-        current: { averageUtilization?: number; averageValue?: string };
-      };
+      resource?: { name: string; current: HPAMetricValue };
+      external?: { metric: { name: string }; current: HPAMetricValue };
+      pods?: { metric: { name: string }; current: HPAMetricValue };
+      object?: { metric: { name: string }; current: HPAMetricValue };
     }>;
     conditions?: Array<{
       type: string;
       status: string;
       reason?: string;
       message?: string;
+      lastTransitionTime?: string;
     }>;
   };
 }
