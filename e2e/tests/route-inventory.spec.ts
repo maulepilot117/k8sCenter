@@ -158,10 +158,22 @@ function toUrl(relFile: string): string {
 /**
  * Pulls the destination and status out of a `Astro.redirect("/x", 302)`
  * call. Read from the source rather than listed here on purpose: a spec
- * that restates the destination only proves somebody typed it twice.
+ * that restates the destination only proves somebody typed it twice. A
+ * template-literal destination keeps its `${...}` holes; see locationPattern.
  */
 const REDIRECT_REGEX =
-  /Astro\.redirect\(\s*["']([^"']+)["']\s*(?:,\s*(\d+))?\s*\)/;
+  /Astro\.redirect\(\s*(["'`])([^"'`]+)\1\s*(?:,\s*(\d+))?\s*\)/;
+
+/**
+ * Turns a template-literal destination into a pattern: the literal text must
+ * match exactly and each `${...}` hole matches one path segment (or nothing,
+ * as `${Astro.url.search}` does for a request with no query).
+ */
+function locationPattern(template: string): RegExp {
+  const parts = template.split(/\$\{[^}]*\}/);
+  const escaped = parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`^${escaped.join("[^/?#]*")}$`);
+}
 
 function classify(): RouteEntry[] {
   return walk(PAGES_ROOT).map((absolute) => {
@@ -175,8 +187,8 @@ function classify(): RouteEntry[] {
         file,
         url,
         category: "redirect" as const,
-        redirectTo: redirect[1],
-        redirectStatus: redirect[2] ? Number(redirect[2]) : 302,
+        redirectTo: redirect[2],
+        redirectStatus: redirect[3] ? Number(redirect[3]) : 302,
       };
     }
 
@@ -261,7 +273,12 @@ test.describe("Route inventory", () => {
         const res = await request.get(route.url, { maxRedirects: 0 });
 
         expect(res.status()).toBe(route.redirectStatus);
-        expect(res.headers()["location"]).toBe(route.redirectTo);
+        const target = route.redirectTo as string;
+        if (target.includes("${")) {
+          expect(res.headers()["location"]).toMatch(locationPattern(target));
+        } else {
+          expect(res.headers()["location"]).toBe(target);
+        }
       });
     }
   });
