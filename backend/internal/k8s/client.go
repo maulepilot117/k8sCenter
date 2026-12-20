@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +19,8 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/remotecommand"
+	streamhttp "k8s.io/streaming/pkg/httpstream"
 )
 
 const (
@@ -290,4 +293,24 @@ func cacheKey(username string, groups []string) string {
 	input := username + "\x00" + strings.Join(sorted, "\x00")
 	h := sha256.Sum256([]byte(input))
 	return fmt.Sprintf("%x", h)
+}
+
+// NewLocalExecExecutor returns an exec executor for the local cluster that
+// speaks WebSocket first and falls back to SPDY, as kubectl does. Since
+// Kubernetes 1.36 the API server hands WebSocket exec straight to the
+// kubelet; an older API server, or a proxy that refuses the upgrade, gets
+// SPDY. cfg must be a local config: remote streams go through
+// StreamTransport, which keeps the strict dialer these constructors ignore.
+func NewLocalExecExecutor(cfg *rest.Config, u *url.URL) (remotecommand.Executor, error) {
+	spdyExec, err := remotecommand.NewSPDYExecutor(cfg, "POST", u)
+	if err != nil {
+		return nil, fmt.Errorf("creating SPDY executor: %w", err)
+	}
+	wsExec, err := remotecommand.NewWebSocketExecutor(cfg, "GET", u.String())
+	if err != nil {
+		return nil, fmt.Errorf("creating WebSocket executor: %w", err)
+	}
+	return remotecommand.NewFallbackExecutor(wsExec, spdyExec, func(err error) bool {
+		return streamhttp.IsUpgradeFailure(err) || streamhttp.IsHTTPSProxyError(err)
+	})
 }
