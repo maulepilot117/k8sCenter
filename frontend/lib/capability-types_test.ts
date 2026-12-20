@@ -98,6 +98,7 @@ test("CAPABILITY_OPERATION_IDS matches the expected literal set (self-consistenc
     "flux.notifications",
     "gateway.read",
     "gitops.applications",
+    "helm.list",
     "incidents.capture",
     "limits.read",
     "logs.search",

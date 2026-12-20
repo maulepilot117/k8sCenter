@@ -665,6 +665,19 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
   },
 
   {
+    id: "helm",
+    label: "Helm",
+    icon: "package",
+    href: "/helm",
+    groups: [
+      {
+        header: "Helm",
+        items: [{ label: "Releases", href: "/helm" }],
+      },
+    ],
+  },
+
+  {
     id: "external-secrets",
     label: "External Secrets",
     icon: "key",

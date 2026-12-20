@@ -1,0 +1,374 @@
+package helm
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sync/semaphore"
+	"helm.sh/helm/v4/pkg/release/common"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/selection"
+	k8sutilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+
+	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
+)
+
+const (
+	manifestParseError = "the release manifest could not be parsed"
+	releaseUnreadable  = "the release is too large or damaged to list its resources"
+	tooManyResources   = "the release declares too many resources to list"
+)
+
+// Release Secrets are attacker-plantable by anyone who can write Secrets in a
+// namespace, so every step of reading them is bounded:
+//   - maxDecodedRelease caps one inflated release (Helm gzips them);
+//   - decodeSlotCount caps how many decode at once, across all requests;
+//   - listPageSize caps how many Secrets one list response holds;
+//   - maxResources caps the documents read from one manifest.
+const (
+	maxDecodedRelease = 16 << 20
+	decodeSlotCount   = 2
+	listPageSize      = 25
+	maxResources      = 5000
+)
+
+var decodeSlots = semaphore.NewWeighted(decodeSlotCount)
+
+var (
+	gzipMagic           = []byte{0x1f, 0x8b, 0x08}
+	errReleaseTooLarge  = errors.New("release exceeds the decode limit")
+	errTooManyResources = errors.New("too many resources")
+)
+
+// storedRelease holds only the fields this package reads from Helm's release
+// JSON. Values, chart templates and files, hooks and notes are left out, so
+// encoding/json skips them without building them.
+type storedRelease struct {
+	Version     int    `json:"version"`
+	ApplyMethod string `json:"apply_method"`
+	Manifest    string `json:"manifest"`
+	Info        *struct {
+		FirstDeployed helmTime `json:"first_deployed"`
+		LastDeployed  helmTime `json:"last_deployed"`
+		Description   string   `json:"description"`
+		Status        string   `json:"status"`
+	} `json:"info"`
+	Chart *struct {
+		Metadata *struct {
+			Name       string `json:"name"`
+			Version    string `json:"version"`
+			AppVersion string `json:"appVersion"`
+			Icon       string `json:"icon"`
+		} `json:"metadata"`
+	} `json:"chart"`
+}
+
+// helmTime reads a timestamp as Helm does: "" and null are the zero time.
+type helmTime struct{ time.Time }
+
+func (t *helmTime) UnmarshalJSON(b []byte) error {
+	if s := string(b); s == `""` || s == "null" {
+		return nil
+	}
+	return json.Unmarshal(b, &t.Time)
+}
+
+// pageSecrets lists Helm's release Secrets matching set in namespace
+// ("" = all namespaces) a page at a time, calling fn with each Secret, so no
+// more than one page of Secret data is held at once.
+func pageSecrets(ctx context.Context, secrets corev1client.SecretsGetter, namespace string, set labels.Set, notSuperseded bool, fn func(*corev1.Secret) error) error {
+	sel := set.AsSelector()
+	if notSuperseded {
+		r, err := labels.NewRequirement("status", selection.NotEquals, []string{string(common.StatusSuperseded)})
+		if err != nil {
+			return err
+		}
+		sel = sel.Add(*r)
+	}
+	opts := metav1.ListOptions{LabelSelector: sel.String(), Limit: listPageSize}
+	for {
+		list, err := secrets.Secrets(namespace).List(ctx, opts)
+		if err != nil {
+			return fmt.Errorf("list helm release secrets: %w", err)
+		}
+		for i := range list.Items {
+			if err := fn(&list.Items[i]); err != nil {
+				return err
+			}
+		}
+		if list.Continue == "" {
+			return nil
+		}
+		opts.Continue = list.Continue
+	}
+}
+
+// labelRevision is the revision Helm records in the Secret's labels.
+func labelRevision(s *corev1.Secret) int {
+	v, _ := strconv.Atoi(s.Labels["version"])
+	return v
+}
+
+// decodeRelease decodes Helm's storage encoding (base64, then gzip, then
+// JSON). Unlike Helm's decoder it bounds the inflated size, holds a decode
+// slot while it runs, and gives up when ctx ends.
+func decodeRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := decodeSlots.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
+	defer decodeSlots.Release(1)
+
+	b, err := base64.StdEncoding.DecodeString(string(s.Data["release"]))
+	if err != nil {
+		return nil, err
+	}
+	if bytes.HasPrefix(b, gzipMagic) {
+		zr, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		defer zr.Close()
+		b, err = io.ReadAll(io.LimitReader(zr, maxDecodedRelease+1))
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(b) > maxDecodedRelease {
+		return nil, errReleaseTooLarge
+	}
+	var rel storedRelease
+	if err := json.Unmarshal(b, &rel); err != nil {
+		return nil, err
+	}
+	if rel.Info == nil {
+		return nil, errors.New("release has no info")
+	}
+	return &rel, nil
+}
+
+// readRelease decodes s, returning nil for a release too large or damaged to
+// decode. Only the request ending is an error: that must fail the read
+// rather than fall back to a label-only summary.
+func readRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error) {
+	rel, err := decodeRelease(ctx, s)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, err
+	}
+	return rel, nil
+}
+
+// summarize builds a release summary. Name and namespace always come from
+// the Secret: the API server placed it, while the JSON inside says whatever
+// its writer chose. A nil rel leaves every fact the labels do not carry
+// unknown.
+func summarize(s *corev1.Secret, rel *storedRelease) ReleaseSummary {
+	out := ReleaseSummary{
+		Name:      s.Labels["name"],
+		Namespace: s.Namespace,
+		Revision:  labelRevision(s),
+		Status:    s.Labels["status"],
+		Updated:   s.CreationTimestamp.Time,
+	}
+	if rel == nil {
+		return out
+	}
+	out.Revision, out.Status, out.Updated = rel.Version, rel.Info.Status, rel.Info.LastDeployed.Time
+	out.ApplyMethod = rel.ApplyMethod
+	if out.ApplyMethod == "" {
+		out.ApplyMethod = "csa" // unset in storage means a client-side-apply release (Helm 3)
+	}
+	if rel.Chart != nil && rel.Chart.Metadata != nil {
+		m := rel.Chart.Metadata
+		out.Chart, out.ChartVersion, out.AppVersion, out.Icon = m.Name, m.Version, m.AppVersion, m.Icon
+	}
+	return out
+}
+
+// ListReleases returns each release at its latest revision, in namespace
+// ("" = all namespaces), sorted by namespace then name. Superseded revisions
+// are never fetched, and only a summary of each release is kept. Releases
+// whose latest revision is uninstalled (kept with --keep-history) are left
+// out, as `helm list` does.
+func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, namespace string) ([]ReleaseSummary, error) {
+	type entry struct {
+		rev         int
+		uninstalled bool
+		sum         ReleaseSummary
+	}
+	latest := map[string]entry{}
+	err := pageSecrets(ctx, secrets, namespace, labels.Set{"owner": "helm"}, true, func(s *corev1.Secret) error {
+		key := s.Namespace + "/" + s.Labels["name"]
+		rev := labelRevision(s)
+		if cur, ok := latest[key]; ok && rev <= cur.rev {
+			return nil
+		}
+		rel, err := readRelease(ctx, s)
+		if err != nil {
+			return err
+		}
+		latest[key] = entry{rev: rev, uninstalled: s.Labels["status"] == string(common.StatusUninstalled), sum: summarize(s, rel)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ReleaseSummary, 0, len(latest))
+	for _, e := range latest {
+		if !e.uninstalled {
+			out = append(out, e.sum)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+// GetRelease returns one release at its latest revision with its history
+// (newest first) and the objects its manifest declares. Only that release's
+// Secrets are fetched, a page at a time, and only the latest decoded
+// revision is kept while the rest are read.
+func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespace, name string) (*ReleaseDetail, error) {
+	d := &ReleaseDetail{History: []Revision{}, Resources: []ResourceRef{}}
+	bestRev := -1
+	var best *storedRelease
+	err := pageSecrets(ctx, secrets, namespace, labels.Set{"owner": "helm", "name": name}, false, func(s *corev1.Secret) error {
+		rel, err := readRelease(ctx, s)
+		if err != nil {
+			return err
+		}
+		sum := summarize(s, rel)
+		desc := ""
+		if rel != nil {
+			desc = rel.Info.Description
+		}
+		d.History = append(d.History, Revision{
+			Revision: sum.Revision, Status: sum.Status, ChartVersion: sum.ChartVersion,
+			AppVersion: sum.AppVersion, Description: desc, Updated: sum.Updated,
+		})
+		if rev := labelRevision(s); rev > bestRev {
+			bestRev, best, d.ReleaseSummary = rev, rel, sum
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(d.History) == 0 {
+		return nil, ErrReleaseNotFound
+	}
+	sort.SliceStable(d.History, func(i, j int) bool { return d.History[i].Revision > d.History[j].Revision })
+
+	if best == nil {
+		d.ResourcesError = releaseUnreadable
+		return d, nil
+	}
+	if fd := best.Info.FirstDeployed.Time; !fd.IsZero() {
+		d.FirstDeployed = &fd
+	}
+	d.Description = best.Info.Description
+	refs, err := resourceRefs(best.Manifest)
+	switch {
+	case errors.Is(err, errTooManyResources):
+		d.ResourcesError = tooManyResources
+	case err != nil:
+		d.ResourcesError = manifestParseError
+	default:
+		d.Resources = refs
+	}
+	return d, nil
+}
+
+// manifestObject is the part of a manifest document resourceRefs reads.
+type manifestObject struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Metadata   struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+	} `json:"metadata"`
+}
+
+// resourceRefs lists the objects a release manifest declares. The manifest
+// comes from a Secret anyone with write access to the namespace could have
+// planted, so it gets YAML apply's unsafe-tag and expansion-ratio checks. Its
+// size is already bounded by maxDecodedRelease, and real charts exceed apply's
+// 2 MiB and 100-document limits, so maxResources replaces those. Documents
+// without a kind (comments, empty documents) are skipped.
+func resourceRefs(manifest string) ([]ResourceRef, error) {
+	if strings.TrimSpace(manifest) == "" {
+		return []ResourceRef{}, nil
+	}
+	data := []byte(manifest)
+	if err := k8syaml.CheckUnsafeTags(data); err != nil {
+		return nil, err
+	}
+	dec := k8sutilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	out := []ResourceRef{}
+	parsed := 0
+	for docs := 0; ; docs++ {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		if docs >= maxResources {
+			return nil, errTooManyResources
+		}
+		parsed += len(raw)
+		if err := k8syaml.CheckExpansionRatio(len(data), parsed); err != nil {
+			return nil, err
+		}
+		var o manifestObject
+		if json.Unmarshal(raw, &o) != nil || o.Kind == "" {
+			continue
+		}
+		out = append(out, ResourceRef{
+			APIVersion: o.APIVersion, Kind: o.Kind,
+			Namespace: o.Metadata.Namespace, Name: o.Metadata.Name,
+		})
+	}
+	return out, nil
+}
+
+// scopeRefs gives each namespaced object that names no namespace the
+// release's, as Helm does when it installs it. Scope comes from the target
+// cluster's mapper; a kind it cannot map is left as declared.
+func scopeRefs(m meta.RESTMapper, namespace string, refs []ResourceRef) {
+	for i := range refs {
+		r := &refs[i]
+		if r.Namespace != "" {
+			continue
+		}
+		gv, err := schema.ParseGroupVersion(r.APIVersion)
+		if err != nil {
+			continue
+		}
+		mapping, err := m.RESTMapping(schema.GroupKind{Group: gv.Group, Kind: r.Kind}, gv.Version)
+		if err == nil && mapping.Scope.Name() == meta.RESTScopeNameNamespace {
+			r.Namespace = namespace
+		}
+	}
+}

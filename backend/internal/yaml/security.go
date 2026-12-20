@@ -46,7 +46,7 @@ func CheckSecurity(data []byte) error {
 		return fmt.Errorf("YAML body exceeds maximum size of %d bytes", MaxBodySize)
 	}
 
-	if err := rejectUnsafeTags(data); err != nil {
+	if err := CheckUnsafeTags(data); err != nil {
 		return err
 	}
 
@@ -66,9 +66,9 @@ func CheckExpansionRatio(inputSize, outputSize int) error {
 	return nil
 }
 
-// rejectUnsafeTags scans raw YAML bytes for language-specific tags that could
+// CheckUnsafeTags scans raw YAML bytes, of any size, for language-specific tags that could
 // trigger code execution in unsafe parsers.
-func rejectUnsafeTags(data []byte) error {
+func CheckUnsafeTags(data []byte) error {
 	lower := bytes.ToLower(data)
 	for _, tag := range unsafeTags {
 		if bytes.Contains(lower, []byte(tag)) {

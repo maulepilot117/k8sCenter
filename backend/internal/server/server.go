@@ -22,6 +22,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/externalsecrets"
 	"github.com/kubecenter/kubecenter/internal/gateway"
 	"github.com/kubecenter/kubecenter/internal/gitops"
+	"github.com/kubecenter/kubecenter/internal/helm"
 	"github.com/kubecenter/kubecenter/internal/incidents"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/k8s/resources"
@@ -122,6 +123,7 @@ type Server struct {
 	FluxNotifHandler       *notification.Handler
 	ScanningHandler        *scanning.Handler
 	LimitsHandler          *limits.Handler
+	HelmHandler            *helm.Handler
 	VeleroHandler          *velero.Handler
 	RubrikHandler          *rubrik.Handler // nil while the provider is off
 	CertManagerHandler     *certmanager.Handler
@@ -297,6 +299,7 @@ type Deps struct {
 	FluxNotifHandler       *notification.Handler
 	ScanningHandler        *scanning.Handler
 	LimitsHandler          *limits.Handler
+	HelmHandler            *helm.Handler
 	VeleroHandler          *velero.Handler
 	RubrikHandler          *rubrik.Handler
 	CertManagerHandler     *certmanager.Handler
@@ -563,6 +566,9 @@ func New(deps Deps) *Server {
 	}
 
 	// Limits handler (namespace quota/limit range management)
+	if deps.HelmHandler != nil {
+		s.HelmHandler = deps.HelmHandler
+	}
 	if deps.LimitsHandler != nil {
 		s.LimitsHandler = deps.LimitsHandler
 	}

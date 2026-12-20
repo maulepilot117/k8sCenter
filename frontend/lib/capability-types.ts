@@ -62,6 +62,7 @@ export const CAPABILITY_OPERATION_IDS = [
   "resources.counts",
   "cluster.info",
   "limits.read",
+  "helm.list",
   "scanning.read",
   "resources.read",
   "pod.exec",
