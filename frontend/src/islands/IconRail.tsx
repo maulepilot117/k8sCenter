@@ -101,6 +101,13 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M7 7c0 3 6 3 6 0" />
     </>
   ),
+  package: (
+    <>
+      <path d="M10 2.5 17 6v8l-7 3.5L3 14V6l7-3.5Z" />
+      <path d="M3 6l7 3.5L17 6" />
+      <path d="M10 9.5v8" />
+    </>
+  ),
   archive: (
     <>
       <rect x="3" y="7" width="14" height="10" rx="1" />

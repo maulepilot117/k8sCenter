@@ -1,0 +1,10 @@
+---
+import HelmReleaseDetail from "../../../islands/HelmReleaseDetail.tsx";
+import ChromeLayout from "../../../layouts/ChromeLayout.astro";
+
+const namespace = decodeURIComponent(Astro.params.namespace as string);
+const name = decodeURIComponent(Astro.params.name as string);
+---
+<ChromeLayout>
+  <HelmReleaseDetail client:load namespace={namespace} name={name} />
+</ChromeLayout>
