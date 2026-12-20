@@ -33,6 +33,7 @@ jobs:
           - { pkg: ./internal/certmanager/, target: FuzzCertManagerNormalizers }
           - { pkg: ./internal/servicemesh/, target: FuzzServiceMeshNormalizers }
           - { pkg: ./internal/gitops/, target: FuzzGitOpsNormalizers }
+          - { pkg: ./internal/helm/, target: FuzzResourceRefs }
           - { pkg: ./internal/policy/, target: FuzzPolicyNormalizers }
           - { pkg: ./internal/externalsecrets/, target: FuzzExternalSecretsNormalizers }
           - { pkg: ./internal/externalsecrets/, target: FuzzESOHistoryProjection }
