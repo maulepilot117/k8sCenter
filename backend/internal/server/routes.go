@@ -436,6 +436,11 @@ func (s *Server) registerWizardRoutes(ar chi.Router) {
 		}
 		wr.Use(middleware.RateLimit(yamlRL))
 
+		// Which optional wizard fields the selected cluster accepts (dry-run probe).
+		if s.WizardFeatures != nil {
+			wr.Get("/features", s.WizardFeatures.HandleFeatures)
+		}
+
 		wr.Post("/deployment/preview", h.HandlePreview(func() wizard.WizardInput { return &wizard.DeploymentInput{} }))
 		wr.Post("/service/preview", h.HandlePreview(func() wizard.WizardInput { return &wizard.ServiceInput{} }))
 		wr.Post("/storageclass/preview", h.HandlePreview(func() wizard.WizardInput { return &wizard.StorageClassInput{} }))

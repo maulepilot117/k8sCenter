@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-func int32Ptr(v int32) *int32 { return &v }
-
 func TestHPAInputValidate(t *testing.T) {
 	validMetric := HPAMetricInput{
 		Type:               "Resource",

@@ -106,6 +106,7 @@ type Server struct {
 	ResourceHandler        *resources.Handler
 	YAMLHandler            *yamlpkg.Handler
 	WizardHandler          *wizard.Handler
+	WizardFeatures         *wizard.FeatureHandler
 	MonitoringHandler      *monitoring.Handler
 	LokiHandler            *loki.Handler
 	TopologyHandler        *topology.Handler
@@ -474,6 +475,10 @@ func New(deps Deps) *Server {
 		}
 		s.WizardHandler = &wizard.Handler{
 			Logger: deps.Logger,
+		}
+		if deps.ClusterRouter != nil {
+			s.WizardFeatures = &wizard.FeatureHandler{Clients: deps.ClusterRouter, Logger: deps.Logger}
+			deps.ClusterRouter.RegisterEvictHook(s.WizardFeatures.Evict)
 		}
 	}
 
