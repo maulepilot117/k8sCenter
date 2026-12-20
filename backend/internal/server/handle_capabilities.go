@@ -342,6 +342,16 @@ var capabilityOperations = []capabilityOp{
 		AuthVerb: "list", AuthGroup: "", AuthResource: "resourcequotas",
 	},
 	{
+		// Helm releases are read as the user on the selected cluster: every
+		// read goes through ClusterClients.ClientForCluster
+		// (internal/helm/handler.go) and Helm's own Secrets storage driver,
+		// with no local fallback. No Probe (Helm has no CRD); namespaced, so
+		// a denial reports as authz_namespace_scoped.
+		ID: "helm.list", Label: "List Helm releases",
+		LocalSupported: true, RemoteSupported: true,
+		AuthVerb: "list", AuthGroup: "", AuthResource: "secrets",
+	},
+	{
 		// Trivy and Kubescape vulnerability reports are
 		// read as the user on the selected cluster, with scanner presence
 		// detected there. The local discovery loop still probes scanner

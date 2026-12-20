@@ -268,6 +268,11 @@ func (s *Server) registerRoutes() {
 				s.registerScanningRoutes(ar)
 			}
 
+			// Helm release routes
+			if s.HelmHandler != nil {
+				s.registerHelmRoutes(ar)
+			}
+
 			// Namespace limits routes — only registered if limits handler is available
 			if s.LimitsHandler != nil {
 				s.registerLimitsRoutes(ar)
@@ -1216,5 +1221,18 @@ func (s *Server) registerPreferencesRoutes(ar chi.Router) {
 			lr.Get("/{scope}", h.HandleGetLayout)
 			lr.Put("/{scope}", h.HandleSaveLayout)
 		})
+	})
+}
+
+func (s *Server) registerHelmRoutes(ar chi.Router) {
+	h := s.HelmHandler
+	ar.Route("/helm", func(hr chi.Router) {
+		yamlRL := s.YAMLRateLimiter
+		if yamlRL == nil {
+			yamlRL = s.RateLimiter
+		}
+		hr.Use(middleware.RateLimit(yamlRL))
+		hr.Get("/releases", h.HandleListReleases)
+		hr.With(resources.ValidateURLParams).Get("/releases/{namespace}/{name}", h.HandleGetRelease)
 	})
 }

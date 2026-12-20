@@ -32,6 +32,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/gateway"
 	"github.com/kubecenter/kubecenter/internal/gitops"
 	"github.com/kubecenter/kubecenter/internal/gitprovider"
+	"github.com/kubecenter/kubecenter/internal/helm"
 	"github.com/kubecenter/kubecenter/internal/incidents"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/k8s/resources"
@@ -879,6 +880,8 @@ func main() {
 	limitsHandler := limits.NewHandler(informerMgr, accessChecker, logger)
 	limitsHandler.Clients = clusterRouter
 	clusterRouter.RegisterEvictHook(limitsHandler.EvictRemoteCache)
+	helmHandler := helm.NewHandler(clusterRouter, logger)
+	clusterRouter.RegisterEvictHook(helmHandler.EvictRemoteCache)
 
 	// Velero backup/restore handler
 	veleroDiscoverer := velero.NewDiscoverer(k8sClient, logger)
@@ -1317,6 +1320,7 @@ func main() {
 		PreferencesHandler:     preferencesHandler,
 		ScanningHandler:        scanHandler,
 		LimitsHandler:          limitsHandler,
+		HelmHandler:            helmHandler,
 		VeleroHandler:          veleroHandler,
 		RubrikHandler:          rubrikHandler,
 		CertManagerHandler:     cmHandler,
