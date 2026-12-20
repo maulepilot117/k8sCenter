@@ -292,3 +292,147 @@ test("VulnerabilityLink encodes the path, and renders nothing without namespace 
   );
   expect(c.container.innerHTML).toBe("");
 });
+
+test("PodOverview shows user namespace, hostname override, image volumes and device health", () => {
+  const { container } = render(
+    <PodOverview
+      resource={res({
+        metadata: { name: "gpu-1", namespace: "ml" },
+        spec: {
+          hostUsers: false,
+          hostnameOverride: "trainer-0",
+          containers: [{ name: "app", image: "cuda:12" }],
+          volumes: [
+            { name: "data", emptyDir: {} },
+            {
+              name: "model",
+              image: {
+                reference: "ghcr.io/x/model:v1",
+                pullPolicy: "IfNotPresent",
+              },
+            },
+          ],
+        },
+        status: {
+          phase: "Running",
+          containerStatuses: [
+            {
+              name: "app",
+              ready: true,
+              restartCount: 0,
+              state: { running: {} },
+              allocatedResourcesStatus: [
+                {
+                  name: "nvidia.com/gpu",
+                  resources: [
+                    { resourceID: "gpu-0", health: "Healthy" },
+                    {
+                      resourceID: "gpu-1",
+                      health: "Unhealthy",
+                      message: "XID 79",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      })}
+    />,
+  );
+  const text = container.textContent ?? "";
+  expect(text).toContain("User NamespaceIsolated (own user namespace)");
+  expect(text).toContain("Hostname Overridetrainer-0");
+  expect(text).toContain("Image Volumes");
+  expect(text).not.toContain("emptyDir");
+  const tables = container.querySelectorAll("table");
+  const rows = (t: Element) =>
+    [...t.querySelectorAll("tbody tr")].map((tr) =>
+      [...tr.querySelectorAll("td")].map((td) => td.textContent),
+    );
+  expect(rows(tables[1])).toEqual([
+    ["model", "ghcr.io/x/model:v1", "IfNotPresent"],
+  ]);
+  expect(rows(tables[2])).toEqual([
+    ["app", "nvidia.com/gpu", "gpu-0", "Healthy", "-"],
+    ["app", "nvidia.com/gpu", "gpu-1", "Unhealthy", "XID 79"],
+  ]);
+  expect(body().getByText("Unhealthy").className).toContain("text-danger");
+});
+
+test("PodOverview leaves the new sections out on an older cluster", () => {
+  const { container } = render(
+    <PodOverview
+      resource={res({
+        metadata: { name: "p", namespace: "ns" },
+        spec: { containers: [{ name: "app", image: "nginx" }] },
+        status: { phase: "Running" },
+      })}
+    />,
+  );
+  const text = container.textContent ?? "";
+  for (const s of [
+    "User Namespace",
+    "Hostname Override",
+    "Image Volumes",
+    "Device Health",
+  ]) {
+    expect(text).not.toContain(s);
+  }
+});
+
+test("NodeOverview lists declared features", () => {
+  render(
+    <NodeOverview
+      resource={res({
+        metadata: { name: "n" },
+        spec: {},
+        status: {
+          declaredFeatures: ["InPlacePodVerticalScaling", "UserNamespaces"],
+        },
+      })}
+    />,
+  );
+  const q = body();
+  expect(q.getByText("Declared Features")).toBeTruthy();
+  expect(q.getByText("UserNamespaces").className).toContain("font-mono");
+});
+
+test("PVCOverview shows how long a claim has been unused, and in use", () => {
+  const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const idle = render(
+    <PVCOverview
+      resource={res({
+        metadata: { name: "old" },
+        spec: {},
+        status: {
+          phase: "Bound",
+          conditions: [
+            { type: "Unused", status: "True", lastTransitionTime: since },
+          ],
+        },
+      })}
+    />,
+  );
+  expect(idle.container.textContent).toContain("Pod UsageUnused for 3d");
+  expect(idle.container.textContent).toContain("Conditions");
+  idle.unmount();
+  const busy = render(
+    <PVCOverview
+      resource={res({
+        metadata: { name: "live" },
+        spec: {},
+        status: {
+          phase: "Bound",
+          conditions: [{ type: "Unused", status: "False" }],
+        },
+      })}
+    />,
+  );
+  expect(busy.container.textContent).toContain("Pod UsageIn use");
+  busy.unmount();
+  const old = render(
+    <PVCOverview resource={res({ metadata: { name: "x" }, spec: {} })} />,
+  );
+  expect(old.container.textContent).not.toContain("Pod Usage");
+});

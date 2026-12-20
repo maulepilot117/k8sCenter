@@ -105,6 +105,15 @@ export interface PodStatus {
     ready: boolean;
     restartCount: number;
     state: Record<string, unknown>;
+    /** Health of devices allocated to the container (1.31+, when reported). */
+    allocatedResourcesStatus?: Array<{
+      name: string;
+      resources?: Array<{
+        resourceID: string;
+        health?: string;
+        message?: string;
+      }>;
+    }>;
   }>;
 }
 
@@ -121,6 +130,13 @@ export interface Pod extends K8sResource {
     }>;
     initContainers?: Array<{ name: string; image: string }>;
     restartPolicy?: string;
+    /** false runs the pod in its own user namespace. */
+    hostUsers?: boolean;
+    hostnameOverride?: string;
+    volumes?: Array<{
+      name: string;
+      image?: { reference?: string; pullPolicy?: string };
+    }>;
   };
   status?: PodStatus;
 }
@@ -280,6 +296,8 @@ export interface Node extends K8sResource {
     addresses?: Array<{ type: string; address: string }>;
     capacity?: Record<string, string>;
     allocatable?: Record<string, string>;
+    /** Feature-gated features the node declares (1.35+). */
+    declaredFeatures?: string[];
   };
 }
 
@@ -294,6 +312,13 @@ export interface PersistentVolumeClaim extends K8sResource {
   status?: {
     phase?: string;
     capacity?: Record<string, string>;
+    conditions?: Array<{
+      type: string;
+      status: string;
+      reason?: string;
+      message?: string;
+      lastTransitionTime?: string;
+    }>;
   };
 }
 
