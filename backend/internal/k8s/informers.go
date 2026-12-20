@@ -75,7 +75,6 @@ func NewInformerManager(clientset kubernetes.Interface, dynClient dynamic.Interf
 	factory.Core().V1().Nodes().Informer()
 	factory.Core().V1().PersistentVolumeClaims().Informer()
 	factory.Core().V1().PersistentVolumes().Informer()
-	factory.Core().V1().Endpoints().Informer()
 	factory.Core().V1().Events().Informer()
 	factory.Core().V1().ResourceQuotas().Informer()
 	factory.Core().V1().LimitRanges().Informer()
@@ -205,10 +204,6 @@ func (m *InformerManager) PersistentVolumeClaims() corev1listers.PersistentVolum
 
 func (m *InformerManager) PersistentVolumes() corev1listers.PersistentVolumeLister {
 	return m.factory.Core().V1().PersistentVolumes().Lister()
-}
-
-func (m *InformerManager) Endpoints() corev1listers.EndpointsLister {
-	return m.factory.Core().V1().Endpoints().Lister()
 }
 
 func (m *InformerManager) Events() corev1listers.EventLister {
@@ -376,7 +371,6 @@ func (m *InformerManager) RegisterEventHandlers(cb EventCallback) {
 		{"nodes", m.factory.Core().V1().Nodes().Informer()},
 		{"persistentvolumeclaims", m.factory.Core().V1().PersistentVolumeClaims().Informer()},
 		{"persistentvolumes", m.factory.Core().V1().PersistentVolumes().Informer()},
-		{"endpoints", m.factory.Core().V1().Endpoints().Informer()},
 		{"events", m.factory.Core().V1().Events().Informer()},
 		{"resourcequotas", m.factory.Core().V1().ResourceQuotas().Informer()},
 		{"limitranges", m.factory.Core().V1().LimitRanges().Informer()},
