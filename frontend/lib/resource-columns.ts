@@ -1510,7 +1510,6 @@ const ciliumnetworkpolicyColumns: Column<K8sResource>[] = [
   ageCol,
 ];
 
-/** Maps API kind string to its column config. */
 // ---------------------------------------------------------------------------
 // Versioned kinds: read at whichever API version the cluster serves, so the
 // shape is not one TypeScript type. Fields are read by path and shown as text.
@@ -1649,6 +1648,7 @@ const versionedKindColumns: Record<string, Column<K8sResource>[]> = {
   resourceclaimtemplates: versionedColumns(true),
 };
 
+/** Maps API kind string to its column config. */
 export const RESOURCE_COLUMNS: Record<string, Column<K8sResource>[]> = {
   pods: podColumns,
   deployments: deploymentColumns,

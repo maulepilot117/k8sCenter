@@ -72,6 +72,20 @@ const DYNAMIC_SEGMENTS: Record<string, string> = {
   "[resource]": "widgets",
 };
 
+/**
+ * Per-file values that win over DYNAMIC_SEGMENTS. The resources/ tree serves
+ * only VERSIONED_KINDS slugs and rewrites any other kind (such as the shared
+ * "Deployment") to 404, and its catch-all takes namespace/name for a
+ * namespaced kind.
+ */
+const FILE_SEGMENTS: Record<string, Record<string, string>> = {
+  "resources/[kind].astro": { "[kind]": "resourceclaims" },
+  "resources/[kind]/[...path].astro": {
+    "[kind]": "resourceclaims",
+    "[...path]": "e2e-test/e2e-nonexistent",
+  },
+};
+
 /** Page files that are error surfaces, and the status each must answer with. */
 const ERROR_SURFACE_STATUS: Record<string, number> = {
   "403.astro": 403,
@@ -143,7 +157,7 @@ function toUrl(relFile: string): string {
   if (segments[segments.length - 1] === "index") segments.pop();
   const substituted = segments.map((segment) => {
     if (!segment.startsWith("[")) return segment;
-    const value = DYNAMIC_SEGMENTS[segment];
+    const value = FILE_SEGMENTS[relFile]?.[segment] ?? DYNAMIC_SEGMENTS[segment];
     if (!value) {
       throw new Error(
         `unmapped dynamic segment "${segment}" in ${relFile} -- add it to ` +
