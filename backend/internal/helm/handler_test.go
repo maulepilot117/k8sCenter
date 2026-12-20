@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"helm.sh/helm/v4/pkg/release/common"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -29,6 +30,7 @@ import (
 type fakeClients struct {
 	cs        *fake.Clientset
 	targetErr error
+	mapper    meta.RESTMapper
 }
 
 func (f *fakeClients) ClientForCluster(context.Context, string, string, []string) (kubernetes.Interface, error) {
@@ -43,7 +45,10 @@ func (f *fakeClients) DynamicClientForCluster(context.Context, string, string, [
 }
 
 func (f *fakeClients) TargetSchemaFor(context.Context, string, string, []string) (*k8s.TargetSchema, error) {
-	return nil, errors.New("helm does not use the target schema")
+	if f.mapper == nil {
+		return nil, errors.New("no target schema")
+	}
+	return &k8s.TargetSchema{Mapper: f.mapper}, nil
 }
 
 var testUser = &auth.User{Username: "alice@example.com", KubernetesUsername: "alice", KubernetesGroups: []string{"devs"}}
@@ -204,5 +209,19 @@ func TestNoUser_401(t *testing.T) {
 	rr := do(t, nil, "local", "/helm/releases", h.HandleListReleases, nil)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("status %d, want 401", rr.Code)
+	}
+}
+
+func TestGetRelease_ScopesResourcesFromTheTargetSchema(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n", nil))
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, meta.RESTScopeNamespace)
+	h := newTestHandler(t, &fakeClients{cs: cs, mapper: m})
+	rr := do(t, testUser, "local", "/helm/releases/a/web", h.HandleGetRelease, map[string]string{"namespace": "a", "name": "web"})
+	var resp struct{ Data ReleaseDetail }
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if len(resp.Data.Resources) != 1 || resp.Data.Resources[0].Namespace != "a" {
+		t.Errorf("resources = %+v, want the Deployment in namespace a", resp.Data.Resources)
 	}
 }

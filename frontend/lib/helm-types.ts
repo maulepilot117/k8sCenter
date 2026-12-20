@@ -11,7 +11,8 @@ export interface HelmReleaseSummary {
   chartVersion: string;
   appVersion: string;
   icon?: string;
-  applyMethod: "ssa" | "csa";
+  /** Absent when the release is too large or damaged to read. */
+  applyMethod?: "ssa" | "csa";
   updated: string;
 }
 
@@ -32,7 +33,8 @@ export interface HelmResourceRef {
 }
 
 export interface HelmReleaseDetail extends HelmReleaseSummary {
-  firstDeployed: string;
+  /** Absent when unknown. */
+  firstDeployed?: string;
   description: string;
   history: HelmRevision[];
   resources: HelmResourceRef[];

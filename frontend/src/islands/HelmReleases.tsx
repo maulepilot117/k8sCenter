@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
@@ -39,30 +39,36 @@ export default function HelmReleases() {
   // The picker uses "all" (or empty) for every namespace.
   const ns = namespace && namespace !== "all" ? namespace : "";
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const q = ns ? `?namespace=${encodeURIComponent(ns)}` : "";
-      const res = await apiGet<HelmReleaseSummary[]>(`/v1/helm/releases${q}`);
-      setReleases(Array.isArray(res.data) ? res.data : []);
-      setError(null);
-    } catch (err) {
-      setReleases([]);
-      if (err instanceof ApiError && err.status === 403 && !ns) {
-        setError(ALL_NAMESPACES_FORBIDDEN);
-      } else {
-        setError(
-          err instanceof Error ? err.message : "Failed to load Helm releases",
-        );
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [ns]);
-
   useEffect(() => {
-    if (isClient) fetchData();
-  }, [isClient, fetchData]);
+    if (!isClient) return;
+    // A namespace switch makes any response still in flight stale.
+    let cancelled = false;
+    setLoading(true);
+    const q = ns ? `?namespace=${encodeURIComponent(ns)}` : "";
+    apiGet<HelmReleaseSummary[]>(`/v1/helm/releases${q}`)
+      .then((res) => {
+        if (cancelled) return;
+        setReleases(Array.isArray(res.data) ? res.data : []);
+        setError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setReleases([]);
+        if (err instanceof ApiError && err.status === 403 && !ns) {
+          setError(ALL_NAMESPACES_FORBIDDEN);
+        } else {
+          setError(
+            err instanceof Error ? err.message : "Failed to load Helm releases",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isClient, ns]);
 
   if (!isClient) return null;
 

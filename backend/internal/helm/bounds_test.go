@@ -1,0 +1,251 @@
+package helm
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"helm.sh/helm/v4/pkg/release/common"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+// rawSecret is a release Secret, labelled as Helm labels them, holding
+// payload (release JSON) gzipped and base64-encoded as Helm stores it.
+func rawSecret(t *testing.T, ns, name string, rev int, payload []byte) *corev1.Secret {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	_ = zw.Close()
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, rev),
+			Namespace: ns,
+			Labels:    map[string]string{"owner": "helm", "name": name, "status": "deployed", "version": strconv.Itoa(rev)},
+		},
+		Type: "helm.sh/release.v1",
+		Data: map[string][]byte{"release": []byte(base64.StdEncoding.EncodeToString(buf.Bytes()))},
+	}
+}
+
+// A small gzip payload can expand into a huge values tree. Decoding must
+// skip the values rather than build them, or one Secret OOMs the backend.
+func TestDecodeRelease_SkipsValuesWithoutBuildingThem(t *testing.T) {
+	var b bytes.Buffer
+	b.WriteString(`{"name":"web","namespace":"a","version":1,"info":{"status":"deployed"},"config":{"v":[0`)
+	b.Write(bytes.Repeat([]byte(",0"), 6<<20)) // 12 MiB, under the decode cap
+	b.WriteString(`]}}`)
+	s := rawSecret(t, "a", "web", 1, b.Bytes())
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	rel, err := decodeRelease(context.Background(), s)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel.Info == nil || rel.Info.Status != "deployed" {
+		t.Errorf("release = %+v", rel)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+		t.Errorf("decode allocated %d MiB, want under 64 MiB", got>>20)
+	}
+}
+
+func TestDecodeRelease_WaitsForADecodeSlot(t *testing.T) {
+	if !decodeSlots.TryAcquire(decodeSlotCount) {
+		t.Fatal("decode slots busy")
+	}
+	defer decodeSlots.Release(decodeSlotCount)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := decodeRelease(ctx, rawSecret(t, "a", "web", 1, []byte(`{"info":{}}`)))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the deadline while every slot is taken", err)
+	}
+}
+
+func TestListReleases_StopsWhenTheRequestEnds(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", "", nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ListReleases(ctx, cs.CoreV1(), ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if _, err := GetRelease(ctx, cs.CoreV1(), "a", "web"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetRelease err = %v, want context.Canceled", err)
+	}
+}
+
+// pagedSecrets serves the Secrets in src one per page, recording each
+// request's Limit.
+func pagedSecrets(t *testing.T, src *fake.Clientset) (*fake.Clientset, *[]int64) {
+	t.Helper()
+	all, err := src.CoreV1().Secrets("").List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limits []int64
+	cs := fake.NewClientset()
+	cs.PrependReactor("list", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		opts := a.(k8stesting.ListActionImpl).ListOptions
+		limits = append(limits, opts.Limit)
+		i := 0
+		if opts.Continue != "" {
+			i, _ = strconv.Atoi(opts.Continue)
+		}
+		page := &corev1.SecretList{Items: all.Items[i : i+1]}
+		if i+1 < len(all.Items) {
+			page.Continue = strconv.Itoa(i + 1)
+		}
+		return true, page, nil
+	})
+	return cs, &limits
+}
+
+func TestListReleases_PagesTheSecretList(t *testing.T) {
+	src := fake.NewClientset()
+	store(t, src,
+		mkRelease("a", "one", 1, common.StatusDeployed, "1", "", nil),
+		mkRelease("a", "two", 1, common.StatusDeployed, "1", "", nil),
+		mkRelease("a", "two", 2, common.StatusFailed, "2", "", nil),
+	)
+	cs, limits := pagedSecrets(t, src)
+	got, err := ListReleases(context.Background(), cs.CoreV1(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1].Name != "two" || got[1].Revision != 2 {
+		t.Errorf("releases = %+v", got)
+	}
+	if fmt.Sprint(*limits) != fmt.Sprintf("[%d %d %d]", listPageSize, listPageSize, listPageSize) {
+		t.Errorf("list limits = %v, want three pages of %d", *limits, listPageSize)
+	}
+}
+
+func TestGetRelease_PagesTheSecretList(t *testing.T) {
+	src := fake.NewClientset()
+	store(t, src,
+		mkRelease("a", "web", 2, common.StatusDeployed, "2", twoObjectManifest, nil),
+		mkRelease("a", "web", 1, common.StatusSuperseded, "1", "", nil),
+	)
+	cs, limits := pagedSecrets(t, src)
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Revision != 2 || len(d.History) != 2 || d.History[0].Revision != 2 || len(d.Resources) != 2 {
+		t.Errorf("detail = %+v", d)
+	}
+	if len(*limits) != 2 || (*limits)[0] != listPageSize {
+		t.Errorf("list limits = %v", *limits)
+	}
+}
+
+// The release's coordinates come from the Secret, which the API server
+// placed, not from the JSON inside it, which whoever wrote it chose.
+func TestReleaseIdentityComesFromTheSecret(t *testing.T) {
+	payload := []byte(`{"name":"cilium","namespace":"kube-system","version":1,"info":{"status":"deployed"}}`)
+	cs := fake.NewClientset(rawSecret(t, "a", "web", 1, payload))
+	list, err := ListReleases(context.Background(), cs.CoreV1(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Namespace != "a" || list[0].Name != "web" {
+		t.Errorf("list = %+v, want a/web", list)
+	}
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Namespace != "a" || d.Name != "web" {
+		t.Errorf("detail = %s/%s, want a/web", d.Namespace, d.Name)
+	}
+}
+
+func manifestOf(n int, extra string) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-%d\n", i)
+	}
+	return b.String() + extra
+}
+
+func TestResourceRefs_LargeRealCharts(t *testing.T) {
+	refs, err := resourceRefs(manifestOf(150, "---\n# only a comment\n---\nnotAnObject: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 150 {
+		t.Errorf("got %d refs, want 150 (kind-less documents skipped)", len(refs))
+	}
+	big := "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: big\ndata:\n  k: " + strings.Repeat("x", 3<<20) + "\n"
+	if refs, err := resourceRefs(big); err != nil || len(refs) != 1 {
+		t.Errorf("3 MiB manifest: refs %d, err %v", len(refs), err)
+	}
+}
+
+func TestResourceRefs_StillRejectsUnsafeTags(t *testing.T) {
+	if _, err := resourceRefs("---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  y: !!python/object:os.system x\n"); err == nil {
+		t.Error("unsafe tag accepted")
+	}
+}
+
+func TestGetRelease_TooManyResources(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "huge", 1, common.StatusDeployed, "1", manifestOf(maxResources+1, ""), nil))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "huge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ResourcesError != tooManyResources {
+		t.Errorf("resourcesError = %q, want %q", d.ResourcesError, tooManyResources)
+	}
+}
+
+func TestScopeRefs_AddsReleaseNamespaceToNamespacedKinds(t *testing.T) {
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, meta.RESTScopeNamespace)
+	m.Add(schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}, meta.RESTScopeRoot)
+	refs := []ResourceRef{
+		{APIVersion: "apps/v1", Kind: "Deployment", Name: "web"},
+		{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "b", Name: "other"},
+		{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "ClusterRole", Name: "reader"},
+		{APIVersion: "example.com/v1", Kind: "Unknown", Name: "u"},
+	}
+	scopeRefs(m, "a", refs)
+	got := []string{refs[0].Namespace, refs[1].Namespace, refs[2].Namespace, refs[3].Namespace}
+	if fmt.Sprint(got) != "[a b  ]" {
+		t.Errorf("namespaces = %q", got)
+	}
+}
+
+// A release too damaged to decode shows unknown facts as unknown.
+func TestGetRelease_UnreadableHasNoMadeUpFacts(t *testing.T) {
+	cs := fake.NewClientset(gzipBombSecret(t, "a", "big", 1))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ApplyMethod != "" || d.FirstDeployed != nil {
+		t.Errorf("applyMethod %q, firstDeployed %v; want both unknown", d.ApplyMethod, d.FirstDeployed)
+	}
+}

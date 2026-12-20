@@ -107,21 +107,27 @@ export default function HelmReleaseDetail({
           <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm mb-8">
             <Field
               label="Chart"
-              value={`${release.chart} ${release.chartVersion}`}
+              value={
+                release.chart ? `${release.chart} ${release.chartVersion}` : "—"
+              }
             />
             <Field label="App version" value={release.appVersion || "—"} />
             <Field label="Revision" value={release.revision} />
             <Field label="Last updated" value={timeAgo(release.updated)} />
             <Field
               label="First deployed"
-              value={timeAgo(release.firstDeployed)}
+              value={
+                release.firstDeployed ? timeAgo(release.firstDeployed) : "—"
+              }
             />
             <Field
               label="Apply method"
               value={
                 release.applyMethod === "ssa"
                   ? "Server-side apply"
-                  : "Client-side apply"
+                  : release.applyMethod === "csa"
+                    ? "Client-side apply"
+                    : "—"
               }
             />
           </dl>

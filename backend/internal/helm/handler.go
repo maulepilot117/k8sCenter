@@ -16,7 +16,8 @@ import (
 	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
-// readTimeout bounds one release read, all of Helm's Secret listing included.
+// readTimeout bounds one release read, every page of the Secret list and
+// every decode included.
 const readTimeout = 15 * time.Second
 
 // Handler serves Helm releases of the request's cluster, read as the
@@ -102,6 +103,12 @@ func (h *Handler) HandleGetRelease(w http.ResponseWriter, r *http.Request) {
 		h.logger.Warn("helm release read failed", "cluster", clusterID, "error", err)
 		httputil.WriteRemoteError(w, err)
 	default:
+		// Scope objects that name no namespace from the target's own schema.
+		if ts, err := h.clients.TargetSchemaFor(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups); err == nil {
+			scopeRefs(ts.Mapper, d.Namespace, d.Resources)
+		} else {
+			h.logger.Debug("helm resource scoping skipped", "cluster", clusterID, "error", err)
+		}
 		httputil.WriteData(w, d)
 	}
 }

@@ -1,5 +1,8 @@
-// Package helm reads Helm releases (made by Helm 3 or Helm 4) through Helm's
-// own storage driver, as the requesting user.
+// Package helm reads Helm releases (made by Helm 3 or Helm 4) as the
+// requesting user. It decodes Helm's release Secrets itself, with every step
+// bounded, rather than through Helm's storage driver, which inflates and
+// decodes a release Secret anyone with write access to its namespace could
+// have planted without limit. Do not swap the driver back in for reads.
 //
 // Nothing here returns release values, rendered manifest text, NOTES.txt or
 // hook bodies: charts put Secret data and passwords in all of them. Only
@@ -25,7 +28,7 @@ type ReleaseSummary struct {
 	ChartVersion string    `json:"chartVersion"`
 	AppVersion   string    `json:"appVersion"`
 	Icon         string    `json:"icon,omitempty"`
-	ApplyMethod  string    `json:"applyMethod"` // "ssa" or "csa"
+	ApplyMethod  string    `json:"applyMethod,omitempty"` // "ssa", "csa", or empty when unknown
 	Updated      time.Time `json:"updated"`
 }
 
@@ -51,7 +54,7 @@ type ResourceRef struct {
 // the objects it created.
 type ReleaseDetail struct {
 	ReleaseSummary
-	FirstDeployed  time.Time     `json:"firstDeployed"`
+	FirstDeployed  *time.Time    `json:"firstDeployed,omitempty"` // nil when unknown
 	Description    string        `json:"description"`
 	History        []Revision    `json:"history"` // newest first
 	Resources      []ResourceRef `json:"resources"`
