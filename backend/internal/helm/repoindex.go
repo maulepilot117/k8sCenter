@@ -15,11 +15,22 @@ import (
 	"github.com/kubecenter/kubecenter/internal/k8s"
 )
 
+// maxIndexNodes bounds YAML structural tokens, because yaml.v3 builds a node
+// tree whose cost scales with node count, not bytes (a 4 MiB flow sequence
+// of 2M items peaked at ~390 MiB).
+const maxIndexNodes = 300_000
+
 const (
 	maxIndexBytes  = 4 << 20 // yaml.v3 allocates ~24x the input (10 MiB measured 241 MiB)
 	indexTimeout   = 10 * time.Second
 	maxIndexRedirs = 3
 	indexUserAgent = "k8sCenter"
+)
+
+var (
+	errRedirectBlocked = errors.New("redirect blocked")
+	errIndexTooComplex = errors.New("repository index too complex; link its Artifact Hub package instead")
+	indexSlot          = make(chan struct{}, 1)
 )
 
 var errIndexTooLarge = errors.New("repository index too large; link its Artifact Hub package instead")
@@ -58,9 +69,12 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 		Transport: &http.Transport{DialContext: dialContext, Proxy: nil},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > maxIndexRedirs {
-				return errors.New("too many redirects")
+				return fmt.Errorf("%w: too many redirects", errRedirectBlocked)
 			}
-			return validateURL(req.Context(), req.URL.String())
+			if err := validateURL(req.Context(), req.URL.String()); err != nil {
+				return fmt.Errorf("%w: %w", errRedirectBlocked, err)
+			}
+			return nil
 		},
 	}
 	defer client.CloseIdleConnections()
@@ -72,6 +86,9 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 	req.Header.Set("User-Agent", indexUserAgent)
 	res, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, errRedirectBlocked) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("fetching index: %w", err)
+		}
 		return nil, fmt.Errorf("%w: fetching index: %w", ErrUnreachable, err)
 	}
 	defer res.Body.Close()
@@ -88,11 +105,20 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 	if len(body) > maxIndexBytes {
 		return nil, errIndexTooLarge
 	}
+	select {
+	case indexSlot <- struct{}{}:
+		defer func() { <-indexSlot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	return parseIndex(body, chart)
 }
 
 // parseIndex decodes only entries[chart][].version; empty versions are dropped.
 func parseIndex(body []byte, chart string) ([]string, error) {
+	if indexNodeCount(body) > maxIndexNodes {
+		return nil, errIndexTooComplex
+	}
 	var idx struct {
 		Entries map[string][]struct {
 			Version string `yaml:"version"`
@@ -108,4 +134,27 @@ func parseIndex(body []byte, chart string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// indexNodeCount cheaply over-estimates YAML node count in one linear pass:
+// flow separators and openers, mapping colons, aliases and block "- " items.
+func indexNodeCount(body []byte) int {
+	n, lineStart := 0, true
+	for i, c := range body {
+		switch c {
+		case ',', '[', '{', ':', '*':
+			n++
+		case '-':
+			if lineStart && (i+1 == len(body) || body[i+1] == ' ' || body[i+1] == '\n') {
+				n++
+			}
+		case '\n':
+			lineStart = true
+			continue
+		case ' ':
+			continue
+		}
+		lineStart = false
+	}
+	return n
 }
