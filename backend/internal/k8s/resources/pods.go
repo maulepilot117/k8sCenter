@@ -276,6 +276,7 @@ func (h *Handler) spdyExecExecutor(r *http.Request, user *auth.User) (ExecExecut
 			Param("tty", "true").
 			Param("command", shell)
 
+		// nolint:cluster-routing local path: pod exec is local-only; the exec handler refuses a remote cluster before the session starts
 		return k8s.NewLocalExecExecutor(cfg, execReq.URL())
 	}, nil
 }

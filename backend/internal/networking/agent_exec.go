@@ -291,6 +291,7 @@ func (c *CiliumAgentCollector) execInPod(ctx context.Context, namespace, podName
 		execReq = execReq.Param("command", cmd)
 	}
 
+	// nolint:cluster-routing local path: the service-account agent collector serves the local cluster only (callers gate on isCiliumLocal)
 	executor, err := k8s.NewLocalExecExecutor(cfg, execReq.URL())
 	if err != nil {
 		return nil, nil, err
