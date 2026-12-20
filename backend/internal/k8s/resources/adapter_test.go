@@ -100,6 +100,12 @@ func TestAllAdaptersRegistered(t *testing.T) {
 		"validatingwebhookconfigurations", "mutatingwebhookconfigurations",
 		// Former custom-only handlers (2)
 		"pods", "nodes",
+		// Read directly at the newest version served (13)
+		"validatingadmissionpolicies", "validatingadmissionpolicybindings",
+		"mutatingadmissionpolicies", "mutatingadmissionpolicybindings",
+		"volumeattributesclasses", "clustertrustbundles", "podcertificaterequests",
+		"storageversionmigrations", "deviceclasses", "resourceslices",
+		"devicetaintrules", "resourceclaims", "resourceclaimtemplates",
 	}
 	for _, kind := range expected {
 		if a := GetAdapter(kind); a == nil {
