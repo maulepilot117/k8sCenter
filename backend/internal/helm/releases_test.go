@@ -1,10 +1,14 @@
 package helm
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +17,10 @@ import (
 	"helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 const twoObjectManifest = `---
@@ -243,5 +250,90 @@ func TestGetRelease_EmptyManifest(t *testing.T) {
 	}
 	if d.Resources == nil || len(d.Resources) != 0 || d.ResourcesError != "" {
 		t.Errorf("resources = %#v, err = %q; want empty, no error", d.Resources, d.ResourcesError)
+	}
+}
+
+// listSelectors returns the label selectors of every Secret list the fake saw.
+func listSelectors(cs *fake.Clientset) []string {
+	var out []string
+	for _, a := range cs.Actions() {
+		if la, ok := a.(k8stesting.ListAction); ok && a.GetResource().Resource == "secrets" {
+			out = append(out, la.GetListRestrictions().Labels.String())
+		}
+	}
+	return out
+}
+
+// gzipBombSecret is a release Secret, labelled as Helm labels them, whose
+// payload inflates past maxDecodedRelease.
+func gzipBombSecret(t *testing.T, ns, name string, rev int) *corev1.Secret {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(bytes.Repeat([]byte{' '}, maxDecodedRelease+1024)); err != nil {
+		t.Fatal(err)
+	}
+	_ = zw.Close()
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, rev),
+			Namespace: ns,
+			Labels:    map[string]string{"owner": "helm", "name": name, "status": "deployed", "version": strconv.Itoa(rev)},
+		},
+		Type: "helm.sh/release.v1",
+		Data: map[string][]byte{"release": []byte(base64.StdEncoding.EncodeToString(buf.Bytes()))},
+	}
+}
+
+func TestListReleases_SkipsSupersededRevisions(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", "", nil))
+	cs.ClearActions()
+	if _, err := ListReleases(context.Background(), cs.CoreV1(), ""); err != nil {
+		t.Fatal(err)
+	}
+	sels := listSelectors(cs)
+	if len(sels) != 1 || !strings.Contains(sels[0], "status!=superseded") || !strings.Contains(sels[0], "owner=helm") {
+		t.Errorf("list selectors = %v, want one owner=helm,status!=superseded list", sels)
+	}
+}
+
+func TestListReleases_OversizeReleaseListedFromLabels(t *testing.T) {
+	cs := fake.NewClientset(gzipBombSecret(t, "a", "big", 3))
+	got, err := ListReleases(context.Background(), cs.CoreV1(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %+v, want the oversize release listed", got)
+	}
+	r := got[0]
+	if r.Name != "big" || r.Namespace != "a" || r.Revision != 3 || r.Status != "deployed" || r.Chart != "" {
+		t.Errorf("summary = %+v", r)
+	}
+}
+
+func TestGetRelease_QueriesOnlyThatRelease(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", "", nil))
+	cs.ClearActions()
+	if _, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web"); err != nil {
+		t.Fatal(err)
+	}
+	sels := listSelectors(cs)
+	if len(sels) != 1 || !strings.Contains(sels[0], "name=web") || !strings.Contains(sels[0], "owner=helm") {
+		t.Errorf("list selectors = %v, want one owner=helm,name=web list", sels)
+	}
+}
+
+func TestGetRelease_OversizeRevision(t *testing.T) {
+	cs := fake.NewClientset(gzipBombSecret(t, "a", "big", 2))
+	store(t, cs, mkRelease("a", "big", 1, common.StatusSuperseded, "1", "", nil))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Revision != 2 || d.ResourcesError == "" || len(d.History) != 2 || d.History[1].ChartVersion != "1" {
+		t.Errorf("detail = %+v", d)
 	}
 }
