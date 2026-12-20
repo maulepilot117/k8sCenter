@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -82,7 +83,8 @@ func (h *Handler) HandleListResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if clusterID := middleware.ClusterIDFromContext(r.Context()); !k8s.IsLocalClusterID(clusterID) {
+	// A kind with no informer is read directly on the local cluster too.
+	if clusterID := middleware.ClusterIDFromContext(r.Context()); !k8s.IsLocalClusterID(clusterID) || isDirectOnly(adapter) {
 		items, truncated, ok := h.listRemote(w, r, user, clusterID, adapter, adapter.DisplayName(), ns,
 			metav1.ListOptions{LabelSelector: sel.String()})
 		if !ok {
@@ -125,7 +127,7 @@ func (h *Handler) HandleGetResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if clusterID := middleware.ClusterIDFromContext(r.Context()); !k8s.IsLocalClusterID(clusterID) {
+	if clusterID := middleware.ClusterIDFromContext(r.Context()); !k8s.IsLocalClusterID(clusterID) || isDirectOnly(adapter) {
 		h.getRemote(w, r, user, clusterID, adapter, ns, name)
 		return
 	}
@@ -347,6 +349,9 @@ func (h *Handler) listRemote(
 			// The generic route never serves Secrets on any cluster; answer
 			// exactly as the local cluster does.
 			writeError(w, http.StatusInternalServerError, "failed to list "+noun, "")
+		case errors.Is(err, errNotServed):
+			// The cluster is older than the kind, or has its API turned off.
+			httputil.WriteErrorWithReason(w, http.StatusNotFound, err.Error(), "resource_not_served", nil)
 		default:
 			h.Logger.Error("remote list",
 				"cluster", clusterID, "kind", adapter.Kind(), "namespace", ns, "error", err)

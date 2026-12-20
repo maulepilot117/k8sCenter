@@ -424,8 +424,22 @@ func apiGroupForResource(resource string) string {
 		return "networking.k8s.io"
 	case "poddisruptionbudgets":
 		return "policy"
-	case "storageclasses":
+	case "storageclasses", "volumeattributesclasses":
 		return "storage.k8s.io"
+	case "horizontalpodautoscalers":
+		return "autoscaling"
+	case "endpointslices":
+		return "discovery.k8s.io"
+	case "validatingwebhookconfigurations", "mutatingwebhookconfigurations",
+		"validatingadmissionpolicies", "validatingadmissionpolicybindings",
+		"mutatingadmissionpolicies", "mutatingadmissionpolicybindings":
+		return "admissionregistration.k8s.io"
+	case "clustertrustbundles", "podcertificaterequests":
+		return "certificates.k8s.io"
+	case "storageversionmigrations":
+		return "storagemigration.k8s.io"
+	case "deviceclasses", "resourceslices", "devicetaintrules", "resourceclaims", "resourceclaimtemplates":
+		return "resource.k8s.io"
 	case "roles", "clusterroles", "rolebindings", "clusterrolebindings":
 		return "rbac.authorization.k8s.io"
 	case "prometheusrules", "servicemonitors", "podmonitors", "alertmanagers", "alertmanagerconfigs":

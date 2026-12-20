@@ -144,7 +144,9 @@ func TestAdapterDirect_CoversEveryRegisteredKind(t *testing.T) {
 		have = append(have, r.kind)
 	}
 	for _, k := range RegisteredKinds() {
-		if k != "secrets" {
+		// Versioned kinds read raw REST, which the fake clientset lacks;
+		// adapter_versioned_test.go covers them against a fake API server.
+		if k != "secrets" && !isDirectOnly(GetAdapter(k)) {
 			want = append(want, k)
 		}
 	}

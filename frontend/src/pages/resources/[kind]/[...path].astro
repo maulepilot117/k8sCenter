@@ -1,0 +1,30 @@
+---
+// Detail page for a VERSIONED_KINDS kind: /resources/{kind}/{name} when it is
+// cluster-scoped, /resources/{kind}/{namespace}/{name} when it is not.
+import { VERSIONED_KINDS } from "@/lib/constants.ts";
+import ResourceDetail from "../../../islands/ResourceDetail.tsx";
+import ChromeLayout from "../../../layouts/ChromeLayout.astro";
+
+const kind = Astro.params.kind as string;
+const spec = Object.hasOwn(VERSIONED_KINDS, kind)
+  ? VERSIONED_KINDS[kind]
+  : undefined;
+const parts = (Astro.params.path ?? "").split("/");
+if (
+  !spec ||
+  parts.length !== (spec.clusterScoped ? 1 : 2) ||
+  parts.some((p) => !p)
+) {
+  return Astro.rewrite("/404");
+}
+const [namespace, name] = spec.clusterScoped ? [undefined, parts[0]] : parts;
+---
+<ChromeLayout>
+  <ResourceDetail client:load
+        kind={kind}
+        title={spec.kind}
+        namespace={namespace}
+        name={name}
+        clusterScoped={spec.clusterScoped}
+      />
+</ChromeLayout>

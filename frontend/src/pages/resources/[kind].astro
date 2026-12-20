@@ -1,0 +1,21 @@
+---
+// One list page for every kind read at the newest API version served
+// (VERSIONED_KINDS). An older cluster answers resource_not_served, which the
+// table shows as its message.
+import { VERSIONED_KINDS } from "@/lib/constants.ts";
+import ResourceTable from "../../islands/ResourceTable.tsx";
+import ChromeLayout from "../../layouts/ChromeLayout.astro";
+
+const kind = Astro.params.kind as string;
+const spec = Object.hasOwn(VERSIONED_KINDS, kind)
+  ? VERSIONED_KINDS[kind]
+  : undefined;
+if (!spec) return Astro.rewrite("/404");
+---
+<ChromeLayout>
+  <ResourceTable client:load
+        kind={kind}
+        title={spec.label}
+        clusterScoped={spec.clusterScoped}
+      />
+</ChromeLayout>
