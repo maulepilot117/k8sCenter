@@ -1,11 +1,11 @@
 {
   "extends": "astro/tsconfigs/strict",
   "compilerOptions": {
-    "baseUrl": ".",
     "paths": {
       // Recreates deno.json's `"@/": "./"` import-map entry (U3 approach
       // step 2) now that Astro/Bun resolve `@/` from real dependency
-      // resolution rather than an import map.
+      // resolution rather than an import map. No baseUrl: TS 7 removes it, and
+      // paths resolve relative to this file without it.
       "@/*": ["./*"]
     },
     "jsx": "preserve",
