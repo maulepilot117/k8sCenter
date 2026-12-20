@@ -2,6 +2,8 @@ package wizard
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -9,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 // VolumeClaimTemplate represents a PVC template for a StatefulSet.
@@ -28,6 +31,9 @@ type StatefulSetInput struct {
 	Container            ContainerInput        `json:"container"`
 	VolumeClaimTemplates []VolumeClaimTemplate `json:"volumeClaimTemplates,omitempty"`
 	PodManagementPolicy  string                `json:"podManagementPolicy,omitempty"`
+	// MaxUnavailable is a pod count ("2") or a percentage ("25%") for rolling
+	// updates. It needs the MaxUnavailableStatefulSet feature.
+	MaxUnavailable string `json:"maxUnavailable,omitempty"`
 }
 
 // Validate checks the StatefulSetInput and returns field-level errors.
@@ -94,6 +100,10 @@ func (s *StatefulSetInput) Validate() []FieldError {
 		errs = append(errs, FieldError{Field: "podManagementPolicy", Message: "must be OrderedReady or Parallel"})
 	}
 
+	if s.MaxUnavailable != "" && !validMaxUnavailable(s.MaxUnavailable) {
+		errs = append(errs, FieldError{Field: "maxUnavailable", Message: "must be a pod count of at least 1 or a percentage from 1% to 100%"})
+	}
+
 	return errs
 }
 
@@ -144,6 +154,14 @@ func (s *StatefulSetInput) ToStatefulSet() (*appsv1.StatefulSet, error) {
 		sts.Spec.PodManagementPolicy = appsv1.PodManagementPolicyType(s.PodManagementPolicy)
 	}
 
+	if s.MaxUnavailable != "" {
+		mu := intstr.Parse(s.MaxUnavailable)
+		sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{
+			Type:          appsv1.RollingUpdateStatefulSetStrategyType,
+			RollingUpdate: &appsv1.RollingUpdateStatefulSetStrategy{MaxUnavailable: &mu},
+		}
+	}
+
 	// Volume claim templates
 	for _, vct := range s.VolumeClaimTemplates {
 		scName := vct.StorageClassName
@@ -180,4 +198,16 @@ func (s *StatefulSetInput) ToYAML() (string, error) {
 		return "", err
 	}
 	return string(yamlBytes), nil
+}
+
+// validMaxUnavailable accepts a whole number of at least 1, or a percentage
+// from 1% to 100%. Kubernetes rejects 0 for a StatefulSet.
+func validMaxUnavailable(v string) bool {
+	pct := strings.HasSuffix(v, "%")
+	// 32-bit parse: intstr would silently narrow a larger count.
+	n, err := strconv.ParseInt(strings.TrimSuffix(v, "%"), 10, 32)
+	if err != nil || n < 1 {
+		return false
+	}
+	return !pct || n <= 100
 }

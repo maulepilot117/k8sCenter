@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-func int32Ptr(v int32) *int32 { return &v }
-
 func TestHPAInputValidate(t *testing.T) {
 	validMetric := HPAMetricInput{
 		Type:               "Resource",
@@ -253,7 +251,7 @@ func TestHPAInputValidate(t *testing.T) {
 				MaxReplicas: 5,
 				Metrics: []HPAMetricInput{
 					{
-						Type:               "External",
+						Type:               "Object",
 						ResourceName:       "cpu",
 						TargetType:         "Utilization",
 						TargetAverageValue: 80,
@@ -470,6 +468,67 @@ func TestHPAInputToYAML(t *testing.T) {
 		}
 		if !strings.Contains(yaml, "memory") {
 			t.Error("expected memory resource metric")
+		}
+	})
+}
+
+func TestHPAInput_ScaleToZeroAndTolerance(t *testing.T) {
+	external := HPAMetricInput{Type: "External", MetricName: "queue_depth", TargetType: "AverageValue", TargetAverageValue: 30}
+	base := func() HPAInput {
+		return HPAInput{Name: "q", Namespace: "default", TargetKind: "Deployment", TargetName: "worker", MaxReplicas: 5}
+	}
+	pct := func(v float64) *float64 { return &v }
+
+	t.Run("zero with an external metric is valid", func(t *testing.T) {
+		in := base()
+		in.MinReplicas = int32Ptr(0)
+		in.Metrics = []HPAMetricInput{external}
+		if errs := in.Validate(); len(errs) != 0 {
+			t.Fatalf("unexpected errors: %v", errs)
+		}
+	})
+	t.Run("external metric needs a name and a Value or AverageValue target", func(t *testing.T) {
+		in := base()
+		in.Metrics = []HPAMetricInput{{Type: "External", TargetType: "Utilization"}}
+		got := map[string]bool{}
+		for _, e := range in.Validate() {
+			got[e.Field] = true
+		}
+		for _, f := range []string{"metrics[0].metricName", "metrics[0].targetType", "metrics[0].targetAverageValue"} {
+			if !got[f] {
+				t.Errorf("missing error on %s: %v", f, got)
+			}
+		}
+	})
+	t.Run("tolerance out of range is rejected", func(t *testing.T) {
+		in := base()
+		in.Metrics = []HPAMetricInput{external}
+		in.ScaleUpTolerance, in.ScaleDownTolerance = pct(-1), pct(101)
+		if errs := in.Validate(); len(errs) != 2 {
+			t.Fatalf("want 2 errors, got %v", errs)
+		}
+	})
+	t.Run("YAML carries minReplicas 0, the external metric and the tolerances", func(t *testing.T) {
+		in := base()
+		in.MinReplicas = int32Ptr(0)
+		in.Metrics = []HPAMetricInput{external}
+		in.ScaleUpTolerance, in.ScaleDownTolerance = pct(5), pct(12.5)
+		hpa := in.ToHPA()
+		if *hpa.Spec.MinReplicas != 0 || hpa.Spec.Metrics[0].External.Metric.Name != "queue_depth" {
+			t.Fatalf("spec = %+v", hpa.Spec)
+		}
+		if got := hpa.Spec.Behavior.ScaleUp.Tolerance.String(); got != "50m" {
+			t.Errorf("scaleUp tolerance = %s, want 50m", got)
+		}
+		if got := hpa.Spec.Behavior.ScaleDown.Tolerance.String(); got != "125m" {
+			t.Errorf("scaleDown tolerance = %s, want 125m", got)
+		}
+	})
+	t.Run("no tolerance leaves behavior unset", func(t *testing.T) {
+		in := base()
+		in.Metrics = []HPAMetricInput{external}
+		if hpa := in.ToHPA(); hpa.Spec.Behavior != nil {
+			t.Errorf("behavior = %+v, want nil", hpa.Spec.Behavior)
 		}
 	})
 }

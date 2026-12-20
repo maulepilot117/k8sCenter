@@ -9,6 +9,10 @@ import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import { useStorageClasses } from "@/lib/hooks/use-storage-classes.ts";
 import {
+  FEATURE_REQUIREMENTS,
+  useWizardFeatures,
+} from "@/lib/hooks/use-wizard-features.ts";
+import {
   ACCESS_MODES,
   DNS_LABEL_REGEX,
   ENV_VAR_NAME_REGEX,
@@ -44,6 +48,8 @@ interface StatefulSetFormState {
   serviceName: string;
   replicas: number;
   podManagementPolicy: string;
+  /** Pod count ("2") or percentage ("25%") for rolling updates; empty is the default of 1. */
+  maxUnavailable: string;
   // Container fields (flat, matching ContainerForm props)
   image: string;
   command: string;
@@ -76,6 +82,7 @@ function initialState(): StatefulSetFormState {
     serviceName: "",
     replicas: 1,
     podManagementPolicy: "OrderedReady",
+    maxUnavailable: "",
     image: "",
     command: "",
     args: "",
@@ -105,6 +112,8 @@ export default function StatefulSetWizard({
 
   const [namespaceList] = useNamespaces();
   const storageClasses = useStorageClasses();
+  const features = useWizardFeatures(form.namespace);
+  const maxUnavailableAllowed = features.statefulSetMaxUnavailable !== false;
 
   const [previewYaml, setPreviewYaml] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -151,6 +160,11 @@ export default function StatefulSetWizard({
       }
       if (f.replicas < 0 || f.replicas > MAX_REPLICAS) {
         errs.replicas = `Must be between 0 and ${MAX_REPLICAS}`;
+      }
+      const mu = f.maxUnavailable.trim();
+      if (maxUnavailableAllowed && mu !== "" && !validMaxUnavailable(mu)) {
+        errs.maxUnavailable =
+          "Must be a pod count of at least 1 or a percentage from 1% to 100%";
       }
     }
 
@@ -250,6 +264,9 @@ export default function StatefulSetWizard({
 
     if (f.podManagementPolicy && f.podManagementPolicy !== "OrderedReady") {
       payload.podManagementPolicy = f.podManagementPolicy;
+    }
+    if (maxUnavailableAllowed && f.maxUnavailable.trim()) {
+      payload.maxUnavailable = f.maxUnavailable.trim();
     }
 
     // Volume claim templates
@@ -387,6 +404,22 @@ export default function StatefulSetWizard({
             }
             options={POD_MANAGEMENT_OPTIONS}
           />
+
+          <Input
+            label="Max Unavailable During Updates"
+            value={form.maxUnavailable}
+            onChange={(e) =>
+              updateField("maxUnavailable", e.currentTarget.value)
+            }
+            placeholder="1 or 25%"
+            disabled={!maxUnavailableAllowed}
+            error={errors.maxUnavailable}
+          />
+          <p className="-mt-2 text-xs text-text-muted">
+            {maxUnavailableAllowed
+              ? "How many pods a rolling update may take down at once. Leave empty for one at a time."
+              : FEATURE_REQUIREMENTS.statefulSetMaxUnavailable}
+          </p>
         </div>
       )}
 
@@ -605,4 +638,12 @@ export default function StatefulSetWizard({
       )}
     </WizardShell>
   );
+}
+
+/** A whole pod count of at least 1, or a percentage from 1% to 100%. */
+function validMaxUnavailable(v: string): boolean {
+  const m = /^(\d+)(%?)$/.exec(v);
+  if (!m) return false;
+  const n = Number(m[1]);
+  return n >= 1 && (m[2] === "" || n <= 100);
 }

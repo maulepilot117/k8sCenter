@@ -155,10 +155,10 @@ test("HPA: the review step posts the typed values", async () => {
   render(<HPAWizard onClose={() => {}} />);
   fillHpa("api-hpa", "api");
   const selects = all<HTMLSelectElement>("select");
-  // Namespace, Kind, then the first metric's Resource and Target Type.
+  // Namespace, Kind, then the first metric's Source, Resource and Target Type.
   pick(selects[1], "StatefulSet");
-  pick(selects[2], "memory");
-  pick(selects[3], "AverageValue");
+  pick(selects[3], "memory");
+  pick(selects[4], "AverageValue");
   type(replicaInputs().min, "2");
   type(replicaInputs().max, "6");
   type(all<HTMLInputElement>("input[type=number]")[2], "300");
@@ -214,7 +214,7 @@ test("HPA: a Utilization target above 100 blocks Next, AverageValue allows it", 
   await next();
   body().getByText("Must be between 1 and 100 for Utilization (percentage)");
   expect(previewCall("hpa")).toBeUndefined();
-  pick(all<HTMLSelectElement>("select")[3], "AverageValue");
+  pick(all<HTMLSelectElement>("select")[4], "AverageValue");
   await next();
   expect((await previewBody("hpa")).metrics).toEqual([
     expect.objectContaining({
@@ -229,14 +229,14 @@ test("HPA: metric rows add and remove, and removing the last restores one defaul
   fillHpa();
   click(body().getByRole("button", { name: "+ Add metric" }));
   expect(body().getAllByTitle("Remove metric")).toHaveLength(2);
-  // Row 2 becomes Memory; removing row 1 leaves it.
-  pick(all<HTMLSelectElement>("select")[4], "memory");
+  // Each row has Source, Resource and Target Type selects. Row 2 becomes Memory; removing row 1 leaves it.
+  pick(all<HTMLSelectElement>("select")[6], "memory");
   click(body().getAllByTitle("Remove metric")[0]);
   const remaining = all<HTMLSelectElement>("select");
-  expect(remaining[2].value).toBe("memory");
+  expect(remaining[3].value).toBe("memory");
   // Removing the only row puts a fresh CPU row back.
   click(body().getByTitle("Remove metric"));
-  expect(all<HTMLSelectElement>("select")[2].value).toBe("cpu");
+  expect(all<HTMLSelectElement>("select")[3].value).toBe("cpu");
   expect(body().getAllByTitle("Remove metric")).toHaveLength(1);
   await next();
   expect((await previewBody("hpa")).metrics).toEqual([

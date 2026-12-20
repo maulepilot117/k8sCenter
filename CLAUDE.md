@@ -228,6 +228,7 @@ All endpoints prefixed with `/api/v1`. Full list derivable from `backend/interna
 - Resource CRUD: `GET/POST/PUT/DELETE /resources/:kind[/:namespace[/:name]]`
 - Resource actions: `POST /resources/:kind/:ns/:name/{scale,restart,rollback,suspend,trigger}`
 - Wizard previews: `POST /wizards/:type/preview`
+- Wizard options: `GET /wizards/features?namespace=` (which optional wizard fields the selected cluster accepts, found with dry-run creates as the user; `null` = unknown; complete answers cached per cluster 10 min)
 - YAML tools: `POST /yaml/{validate,apply,diff,export}`
 - YAML tracked apply: `POST /yaml/apply?trackedOperationId=<uuidv4>[&repairOf=<uuidv4>]` opts in to a durable change receipt and adds `data.tracking` (additive; without the parameter the response is unchanged). Protocol and pitfalls: `docs/solutions/tracked-apply-durable-intent.md`
 - Changes: `GET /changes`, `GET /changes/{id}`, `GET /changes/{id}/verification`, `POST /changes/ownership` (owner/grant/admin read gate, per-object read-time redaction; PostgreSQL required; per-user rate limit)

@@ -177,3 +177,30 @@ func TestStatefulSetInputToYAML(t *testing.T) {
 		t.Error("expected VCT storage size in output")
 	}
 }
+
+func TestStatefulSetInput_MaxUnavailable(t *testing.T) {
+	for v, ok := range map[string]bool{"1": true, "3": true, "25%": true, "100%": true, "0": false, "0%": false, "101%": false, "-1": false, "abc": false, "%": false, "2147483647": true, "2147483648": false} {
+		if got := validMaxUnavailable(v); got != ok {
+			t.Errorf("validMaxUnavailable(%q) = %v, want %v", v, got, ok)
+		}
+	}
+
+	in := StatefulSetInput{
+		Name: "db", Namespace: "default", ServiceName: "db", Replicas: 3,
+		Container:      ContainerInput{Image: "postgres:16"},
+		MaxUnavailable: "25%",
+	}
+	sts, err := in.ToStatefulSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ru := sts.Spec.UpdateStrategy.RollingUpdate
+	if ru == nil || ru.MaxUnavailable.String() != "25%" {
+		t.Fatalf("rollingUpdate = %+v", ru)
+	}
+
+	in.MaxUnavailable = ""
+	if sts, _ = in.ToStatefulSet(); sts.Spec.UpdateStrategy.RollingUpdate != nil {
+		t.Error("expected no rollingUpdate when maxUnavailable is empty")
+	}
+}

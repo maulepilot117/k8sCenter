@@ -2,6 +2,7 @@ package wizard
 
 import (
 	"fmt"
+	"math"
 
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -20,12 +21,19 @@ type HPAInput struct {
 	MinReplicas *int32           `json:"minReplicas,omitempty"`
 	MaxReplicas int32            `json:"maxReplicas"`
 	Metrics     []HPAMetricInput `json:"metrics"`
+	// ScaleUpTolerance and ScaleDownTolerance are percentages (5 means 5%).
+	// They set spec.behavior.scaleUp/scaleDown.tolerance, which needs the
+	// HPAConfigurableTolerance feature (GA in Kubernetes 1.37).
+	ScaleUpTolerance   *float64 `json:"scaleUpTolerance,omitempty"`
+	ScaleDownTolerance *float64 `json:"scaleDownTolerance,omitempty"`
 }
 
-// HPAMetricInput represents a single metric source for the HPA.
+// HPAMetricInput represents a single metric source for the HPA: a Resource
+// metric (cpu or memory) or an External metric served by a metrics adapter.
 type HPAMetricInput struct {
 	Type               string `json:"type"`
 	ResourceName       string `json:"resourceName,omitempty"`
+	MetricName         string `json:"metricName,omitempty"`
 	TargetType         string `json:"targetType"`
 	TargetAverageValue int32  `json:"targetAverageValue"`
 }
@@ -61,8 +69,12 @@ func (h *HPAInput) Validate() []FieldError {
 	}
 
 	if h.MinReplicas != nil {
-		if *h.MinReplicas < 1 {
-			errs = append(errs, FieldError{Field: "minReplicas", Message: "must be at least 1"})
+		if *h.MinReplicas < 0 {
+			errs = append(errs, FieldError{Field: "minReplicas", Message: "must not be negative"})
+		} else if *h.MinReplicas == 0 && !h.hasExternalMetric() {
+			// Kubernetes only scales to zero on an Object or External metric:
+			// with no pods there is no CPU or memory to measure.
+			errs = append(errs, FieldError{Field: "minReplicas", Message: "0 (scale to zero) needs at least one External metric"})
 		} else if *h.MinReplicas > h.MaxReplicas {
 			errs = append(errs, FieldError{Field: "minReplicas", Message: "must not exceed maxReplicas"})
 		}
@@ -76,7 +88,26 @@ func (h *HPAInput) Validate() []FieldError {
 		}
 	}
 
+	errs = append(errs, validateTolerance("scaleUpTolerance", h.ScaleUpTolerance)...)
+	errs = append(errs, validateTolerance("scaleDownTolerance", h.ScaleDownTolerance)...)
+
 	return errs
+}
+
+func (h *HPAInput) hasExternalMetric() bool {
+	for _, m := range h.Metrics {
+		if m.Type == "External" {
+			return true
+		}
+	}
+	return false
+}
+
+func validateTolerance(field string, pct *float64) []FieldError {
+	if pct != nil && (*pct < 0 || *pct > 100) {
+		return []FieldError{{Field: field, Message: "must be between 0 and 100 (percent)"}}
+	}
+	return nil
 }
 
 // validateHPAMetric validates a single HPAMetricInput at index i.
@@ -84,8 +115,23 @@ func validateHPAMetric(i int, m HPAMetricInput) []FieldError {
 	var errs []FieldError
 	prefix := fmt.Sprintf("metrics[%d]", i)
 
+	if m.Type == "External" {
+		if m.MetricName == "" {
+			errs = append(errs, FieldError{Field: prefix + ".metricName", Message: "is required"})
+		} else if len(m.MetricName) > 253 {
+			errs = append(errs, FieldError{Field: prefix + ".metricName", Message: "must be 253 characters or fewer"})
+		}
+		if m.TargetType != "Value" && m.TargetType != "AverageValue" {
+			errs = append(errs, FieldError{Field: prefix + ".targetType", Message: "must be Value or AverageValue"})
+		}
+		if m.TargetAverageValue < 1 {
+			errs = append(errs, FieldError{Field: prefix + ".targetAverageValue", Message: "must be at least 1"})
+		}
+		return errs
+	}
+
 	if m.Type != "Resource" {
-		errs = append(errs, FieldError{Field: prefix + ".type", Message: "must be Resource"})
+		errs = append(errs, FieldError{Field: prefix + ".type", Message: "must be Resource or External"})
 	}
 
 	if m.ResourceName != "cpu" && m.ResourceName != "memory" {
@@ -146,6 +192,10 @@ func (h *HPAInput) ToHPA() *autoscalingv2.HorizontalPodAutoscaler {
 		hpa.Spec.MinReplicas = h.MinReplicas
 	}
 
+	if up, down := toleranceRules(h.ScaleUpTolerance), toleranceRules(h.ScaleDownTolerance); up != nil || down != nil {
+		hpa.Spec.Behavior = &autoscalingv2.HorizontalPodAutoscalerBehavior{ScaleUp: up, ScaleDown: down}
+	}
+
 	return hpa
 }
 
@@ -154,6 +204,16 @@ func buildHPAMetrics(inputs []HPAMetricInput) []autoscalingv2.MetricSpec {
 	metrics := make([]autoscalingv2.MetricSpec, 0, len(inputs))
 
 	for _, m := range inputs {
+		if m.Type == "External" {
+			metrics = append(metrics, autoscalingv2.MetricSpec{
+				Type: autoscalingv2.ExternalMetricSourceType,
+				External: &autoscalingv2.ExternalMetricSource{
+					Metric: autoscalingv2.MetricIdentifier{Name: m.MetricName},
+					Target: buildMetricTarget(m),
+				},
+			})
+			continue
+		}
 		resourceName := toK8sResourceName(m.ResourceName)
 		metricTarget := buildMetricTarget(m)
 
@@ -192,6 +252,11 @@ func buildMetricTarget(m HPAMetricInput) autoscalingv2.MetricTarget {
 			Type:               autoscalingv2.UtilizationMetricType,
 			AverageUtilization: &utilization,
 		}
+	case "Value":
+		return autoscalingv2.MetricTarget{
+			Type:  autoscalingv2.ValueMetricType,
+			Value: resource.NewQuantity(int64(m.TargetAverageValue), resource.DecimalSI),
+		}
 	case "AverageValue":
 		qty := resource.NewMilliQuantity(int64(m.TargetAverageValue)*1000, resource.DecimalSI)
 		return autoscalingv2.MetricTarget{
@@ -200,5 +265,16 @@ func buildMetricTarget(m HPAMetricInput) autoscalingv2.MetricTarget {
 		}
 	default:
 		panic("buildMetricTarget: unsupported target type (call Validate first): " + m.TargetType)
+	}
+}
+
+// toleranceRules turns a percentage into scaling rules carrying only the
+// tolerance, as a ratio: 5 (percent) becomes 50m (0.05).
+func toleranceRules(pct *float64) *autoscalingv2.HPAScalingRules {
+	if pct == nil {
+		return nil
+	}
+	return &autoscalingv2.HPAScalingRules{
+		Tolerance: resource.NewMilliQuantity(int64(math.Round(*pct*10)), resource.DecimalSI),
 	}
 }
