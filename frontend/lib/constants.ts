@@ -31,6 +31,90 @@ export function readBackendUrlFromEnv(): string | undefined {
 export const BACKEND_URL = readBackendUrlFromEnv() ?? "http://localhost:8080";
 
 /**
+ * Kinds the backend reads at the newest API version the cluster serves
+ * (backend/internal/k8s/resources/adapter_versioned.go). A cluster that serves
+ * none answers 404 `resource_not_served`, which the list shows as its message.
+ * Their pages are /resources/{kind} and /resources/{kind}/[{namespace}/]{name}.
+ */
+export const VERSIONED_KINDS: Record<
+  string,
+  { kind: string; label: string; clusterScoped: boolean }
+> = {
+  validatingadmissionpolicies: {
+    kind: "ValidatingAdmissionPolicy",
+    label: "Validating Policies",
+    clusterScoped: true,
+  },
+  validatingadmissionpolicybindings: {
+    kind: "ValidatingAdmissionPolicyBinding",
+    label: "Validating Policy Bindings",
+    clusterScoped: true,
+  },
+  mutatingadmissionpolicies: {
+    kind: "MutatingAdmissionPolicy",
+    label: "Mutating Policies",
+    clusterScoped: true,
+  },
+  mutatingadmissionpolicybindings: {
+    kind: "MutatingAdmissionPolicyBinding",
+    label: "Mutating Policy Bindings",
+    clusterScoped: true,
+  },
+  volumeattributesclasses: {
+    kind: "VolumeAttributesClass",
+    label: "Volume Attributes Classes",
+    clusterScoped: true,
+  },
+  clustertrustbundles: {
+    kind: "ClusterTrustBundle",
+    label: "Cluster Trust Bundles",
+    clusterScoped: true,
+  },
+  podcertificaterequests: {
+    kind: "PodCertificateRequest",
+    label: "Pod Certificate Requests",
+    clusterScoped: false,
+  },
+  storageversionmigrations: {
+    kind: "StorageVersionMigration",
+    label: "Storage Version Migrations",
+    clusterScoped: true,
+  },
+  deviceclasses: {
+    kind: "DeviceClass",
+    label: "Device Classes",
+    clusterScoped: true,
+  },
+  resourceslices: {
+    kind: "ResourceSlice",
+    label: "Resource Slices",
+    clusterScoped: true,
+  },
+  devicetaintrules: {
+    kind: "DeviceTaintRule",
+    label: "Device Taint Rules",
+    clusterScoped: true,
+  },
+  resourceclaims: {
+    kind: "ResourceClaim",
+    label: "Resource Claims",
+    clusterScoped: false,
+  },
+  resourceclaimtemplates: {
+    kind: "ResourceClaimTemplate",
+    label: "Resource Claim Templates",
+    clusterScoped: false,
+  },
+};
+
+const versionedEntries = Object.entries(VERSIONED_KINDS);
+
+/** The list page of a versioned kind. */
+export function versionedListPath(kind: string): string {
+  return `/resources/${kind}`;
+}
+
+/**
  * Maps lowercase plural API kind to PascalCase Kubernetes API kind.
  * Used for event filtering (involvedObject.kind uses PascalCase).
  */
@@ -68,6 +152,7 @@ export const RESOURCE_API_KINDS: Record<string, string> = {
   validatingwebhookconfigurations: "ValidatingWebhookConfiguration",
   mutatingwebhookconfigurations: "MutatingWebhookConfiguration",
   ciliumnetworkpolicies: "CiliumNetworkPolicy",
+  ...Object.fromEntries(versionedEntries.map(([k, v]) => [k, v.kind])),
 };
 
 /**
@@ -130,6 +215,9 @@ export const RESOURCE_DETAIL_PATHS: Record<string, string> = {
   // /{namespace}/{name} shape, so a reference to one (an Argo CD app's
   // resources, an owner reference) can link to it.
   externalsecrets: "/external-secrets/external-secrets",
+  ...Object.fromEntries(
+    versionedEntries.map(([k]) => [k, versionedListPath(k)]),
+  ),
 };
 
 /**
@@ -176,6 +264,7 @@ export const PINNABLE_KINDS = new Set([
   "statefulsets",
   "storageclasses",
   "validatingwebhookconfigurations",
+  ...Object.keys(VERSIONED_KINDS),
 ]);
 
 /**
@@ -206,6 +295,7 @@ export const CLUSTER_SCOPED_KINDS = new Set([
   "storageclasses",
   "validatingwebhookconfigurations",
   "mutatingwebhookconfigurations",
+  ...versionedEntries.filter(([, v]) => v.clusterScoped).map(([k]) => k),
 ]);
 
 // ============================================================================
@@ -231,6 +321,11 @@ export interface NavItem {
 export interface NavGroup {
   header: string;
   items: NavItem[];
+}
+
+/** The nav entry of a versioned kind. It has no count badge. */
+function versionedNav(kind: string): NavItem {
+  return { label: VERSIONED_KINDS[kind].label, href: versionedListPath(kind) };
 }
 
 export interface DomainSection {
@@ -301,6 +396,16 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
             kind: "cronjobs",
             count: true,
           },
+        ],
+      },
+      {
+        header: "Dynamic Resources",
+        items: [
+          versionedNav("resourceclaims"),
+          versionedNav("resourceclaimtemplates"),
+          versionedNav("deviceclasses"),
+          versionedNav("resourceslices"),
+          versionedNav("devicetaintrules"),
         ],
       },
     ],
@@ -392,6 +497,7 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
             kind: "storageclasses",
             count: true,
           },
+          versionedNav("volumeattributesclasses"),
           { label: "Snapshots", href: "/storage/snapshots" },
         ],
       },
@@ -477,6 +583,22 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
             count: true,
           },
           { label: "Webhooks", href: "/admin/validatingwebhooks" },
+        ],
+      },
+      {
+        header: "Admission Policies",
+        items: [
+          versionedNav("validatingadmissionpolicies"),
+          versionedNav("validatingadmissionpolicybindings"),
+          versionedNav("mutatingadmissionpolicies"),
+          versionedNav("mutatingadmissionpolicybindings"),
+        ],
+      },
+      {
+        header: "Certificates API",
+        items: [
+          versionedNav("clustertrustbundles"),
+          versionedNav("podcertificaterequests"),
         ],
       },
       {
@@ -600,6 +722,7 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
           { label: "YAML Apply", href: "/tools/yaml-apply" },
           { label: "Recorded Changes", href: "/changes" },
           { label: "StorageClass Wizard", href: "/tools/storageclass-wizard" },
+          versionedNav("storageversionmigrations"),
         ],
       },
     ],

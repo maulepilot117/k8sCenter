@@ -1,10 +1,17 @@
-import { RESOURCE_DETAIL_PATHS } from "@/lib/constants.ts";
+import { RESOURCE_DETAIL_PATHS, VERSIONED_KINDS } from "@/lib/constants.ts";
 
 /** Irregular plurals for resource kind -> RESOURCE_DETAIL_PATHS lookup. */
 const KIND_PLURALS: Record<string, string> = {
   ingress: "ingresses",
   endpointslice: "endpointslices",
   networkpolicy: "networkpolicies",
+  // "DeviceClass" -> "deviceclasses", "VolumeAttributesClass" -> ...
+  ...Object.fromEntries(
+    Object.entries(VERSIONED_KINDS).map(([slug, v]) => [
+      v.kind.toLowerCase(),
+      slug,
+    ]),
+  ),
 };
 
 /**

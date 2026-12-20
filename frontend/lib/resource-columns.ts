@@ -1511,6 +1511,144 @@ const ciliumnetworkpolicyColumns: Column<K8sResource>[] = [
 ];
 
 /** Maps API kind string to its column config. */
+// ---------------------------------------------------------------------------
+// Versioned kinds: read at whichever API version the cluster serves, so the
+// shape is not one TypeScript type. Fields are read by path and shown as text.
+// ---------------------------------------------------------------------------
+
+/** Reads a dotted path from an object the table has no type for. */
+function field(r: K8sResource, path: string): unknown {
+  let v: unknown = r;
+  for (const k of path.split(".")) {
+    v = (v as Record<string, unknown> | undefined)?.[k];
+  }
+  return v;
+}
+
+function textColumn(path: string, label: string): Column<K8sResource> {
+  return {
+    key: path,
+    label,
+    render: (r) => {
+      const v = field(r, path);
+      return styledMono(
+        Array.isArray(v) ? v.join(", ") || "-" : String(v ?? "-"),
+      );
+    },
+  };
+}
+
+function countColumn(path: string, label: string): Column<K8sResource> {
+  return {
+    key: path,
+    label,
+    render: (r) => {
+      const v = field(r, path);
+      return styledMono(String(Array.isArray(v) ? v.length : 0));
+    },
+  };
+}
+
+function versionedColumns(
+  namespaced: boolean,
+  ...extra: Column<K8sResource>[]
+): Column<K8sResource>[] {
+  return [
+    {
+      key: "name",
+      label: "Name",
+      sortable: true,
+      render: (r) => styledName(r.metadata.name, "neutral"),
+    },
+    ...(namespaced
+      ? [
+          {
+            key: "namespace",
+            label: "Namespace",
+            sortable: true,
+            render: (r: K8sResource) =>
+              styledNamespace(r.metadata.namespace ?? "-"),
+          },
+        ]
+      : []),
+    ...extra,
+    {
+      key: "age",
+      label: "Age",
+      sortable: true,
+      render: (r) => styledAge(r.metadata.creationTimestamp),
+    },
+  ];
+}
+
+const versionedKindColumns: Record<string, Column<K8sResource>[]> = {
+  validatingadmissionpolicies: versionedColumns(
+    false,
+    textColumn("spec.failurePolicy", "Failure Policy"),
+    countColumn("spec.validations", "Validations"),
+  ),
+  validatingadmissionpolicybindings: versionedColumns(
+    false,
+    textColumn("spec.policyName", "Policy"),
+    textColumn("spec.validationActions", "Actions"),
+  ),
+  mutatingadmissionpolicies: versionedColumns(
+    false,
+    textColumn("spec.failurePolicy", "Failure Policy"),
+    countColumn("spec.mutations", "Mutations"),
+  ),
+  mutatingadmissionpolicybindings: versionedColumns(
+    false,
+    textColumn("spec.policyName", "Policy"),
+  ),
+  volumeattributesclasses: versionedColumns(
+    false,
+    textColumn("driverName", "Driver"),
+  ),
+  clustertrustbundles: versionedColumns(
+    false,
+    textColumn("spec.signerName", "Signer"),
+  ),
+  podcertificaterequests: versionedColumns(
+    true,
+    textColumn("spec.signerName", "Signer"),
+    textColumn("spec.podName", "Pod"),
+  ),
+  storageversionmigrations: versionedColumns(
+    false,
+    textColumn("spec.resource.group", "Group"),
+    textColumn("spec.resource.resource", "Resource"),
+  ),
+  deviceclasses: versionedColumns(
+    false,
+    countColumn("spec.selectors", "Selectors"),
+  ),
+  resourceslices: versionedColumns(
+    false,
+    textColumn("spec.driver", "Driver"),
+    textColumn("spec.nodeName", "Node"),
+    countColumn("spec.devices", "Devices"),
+  ),
+  devicetaintrules: versionedColumns(
+    false,
+    textColumn("spec.taint.key", "Taint Key"),
+    textColumn("spec.taint.effect", "Effect"),
+  ),
+  resourceclaims: versionedColumns(
+    true,
+    {
+      key: "allocated",
+      label: "State",
+      render: (r) =>
+        field(r, "status.allocation")
+          ? styledBadge("Allocated", "success")
+          : styledBadge("Pending", "warning"),
+    },
+    countColumn("status.reservedFor", "Reserved For"),
+  ),
+  resourceclaimtemplates: versionedColumns(true),
+};
+
 export const RESOURCE_COLUMNS: Record<string, Column<K8sResource>[]> = {
   pods: podColumns,
   deployments: deploymentColumns,
@@ -1543,4 +1681,5 @@ export const RESOURCE_COLUMNS: Record<string, Column<K8sResource>[]> = {
   validatingwebhookconfigurations: validatingWebhookColumns,
   mutatingwebhookconfigurations: mutatingWebhookColumns,
   ciliumnetworkpolicies: ciliumnetworkpolicyColumns,
+  ...versionedKindColumns,
 };
