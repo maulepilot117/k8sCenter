@@ -204,7 +204,8 @@ func (s *StatefulSetInput) ToYAML() (string, error) {
 // from 1% to 100%. Kubernetes rejects 0 for a StatefulSet.
 func validMaxUnavailable(v string) bool {
 	pct := strings.HasSuffix(v, "%")
-	n, err := strconv.Atoi(strings.TrimSuffix(v, "%"))
+	// 32-bit parse: intstr would silently narrow a larger count.
+	n, err := strconv.ParseInt(strings.TrimSuffix(v, "%"), 10, 32)
 	if err != nil || n < 1 {
 		return false
 	}

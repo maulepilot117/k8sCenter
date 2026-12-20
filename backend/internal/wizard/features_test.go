@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -129,5 +130,72 @@ func TestHandleFeatures_CachesCompleteAnswers(t *testing.T) {
 	get("default")
 	if clients.calls != 3 {
 		t.Errorf("evicted entry should re-probe, client resolved %d times", clients.calls)
+	}
+}
+
+func TestHandleFeatures_IncompleteAnswersAreNotCached(t *testing.T) {
+	forbidden := fake.NewClientset()
+	forbidden.PrependReactor("create", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "", errors.New("no"))
+	})
+	clients := &countingClients{cs: forbidden}
+	h := &FeatureHandler{Clients: clients}
+	get := func() WizardFeatures {
+		r := httptest.NewRequest(http.MethodGet, "/wizards/features?namespace=default", nil)
+		r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "u", KubernetesUsername: "u"}))
+		w := httptest.NewRecorder()
+		h.HandleFeatures(w, r)
+		var body struct{ Data WizardFeatures }
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("status %d body %s", w.Code, w.Body.String())
+		}
+		return body.Data
+	}
+
+	get()
+	get()
+	if clients.calls != 2 {
+		t.Fatalf("an incomplete answer must not be cached, client resolved %d times", clients.calls)
+	}
+	clients.cs, _ = gatedCluster(t, true)
+	if f := get(); !f.complete() {
+		t.Fatalf("permissive cluster should answer completely, got %+v", f)
+	}
+	get()
+	if clients.calls != 3 {
+		t.Errorf("a complete answer should be cached, client resolved %d times", clients.calls)
+	}
+}
+
+func TestInvalidField(t *testing.T) {
+	gk := schema.GroupKind{Group: "autoscaling", Kind: "HorizontalPodAutoscaler"}
+	invalid := func(path *field.Path) error {
+		return apierrors.NewInvalid(gk, "x", field.ErrorList{field.Invalid(path, 0, "bad")})
+	}
+	noDetails := &apierrors.StatusError{ErrStatus: metav1.Status{Reason: metav1.StatusReasonInvalid, Code: http.StatusUnprocessableEntity}}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"named field", invalid(field.NewPath("spec", "minReplicas")), true},
+		{"other field", invalid(field.NewPath("spec", "maxReplicas")), false},
+		{"no details", noDetails, false},
+		{"not invalid", apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "", errors.New("no")), false},
+		{"plain error", errors.New("boom"), false},
+	}
+	for _, c := range cases {
+		if got := invalidField(c.err, "spec.minReplicas"); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	// An unrelated 422 must leave scale to zero unknown, not "off".
+	cs := fake.NewClientset()
+	cs.PrependReactor("create", "horizontalpodautoscalers", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, invalid(field.NewPath("spec", "metrics"))
+	})
+	if got := probeScaleToZero(context.Background(), cs, "default"); got != nil {
+		t.Errorf("unrelated 422: got %v, want unknown", *got)
 	}
 }

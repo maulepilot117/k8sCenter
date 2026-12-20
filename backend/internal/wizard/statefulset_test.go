@@ -179,7 +179,7 @@ func TestStatefulSetInputToYAML(t *testing.T) {
 }
 
 func TestStatefulSetInput_MaxUnavailable(t *testing.T) {
-	for v, ok := range map[string]bool{"1": true, "3": true, "25%": true, "100%": true, "0": false, "0%": false, "101%": false, "-1": false, "abc": false, "%": false} {
+	for v, ok := range map[string]bool{"1": true, "3": true, "25%": true, "100%": true, "0": false, "0%": false, "101%": false, "-1": false, "abc": false, "%": false, "2147483647": true, "2147483648": false} {
 		if got := validMaxUnavailable(v); got != ok {
 			t.Errorf("validMaxUnavailable(%q) = %v, want %v", v, got, ok)
 		}
