@@ -41,6 +41,13 @@ const ICONS: Record<string, ReactNode> = {
       <circle cx="10" cy="10" r="2" />
     </>
   ),
+  cpu: (
+    <>
+      <rect x="5" y="5" width="10" height="10" rx="1" />
+      <rect x="8" y="8" width="4" height="4" />
+      <path d="M8 2v3M12 2v3M8 15v3M12 15v3M2 8h3M2 12h3M15 8h3M15 12h3" />
+    </>
+  ),
   globe: (
     <>
       <circle cx="10" cy="10" r="7" />

@@ -256,6 +256,7 @@ export function flattenGroups(section: DomainSection): NavItem[] {
 
 export const DOMAIN_SECTIONS: DomainSection[] = [
   { id: "overview", label: "Overview", icon: "grid", href: "/" },
+  { id: "nodes", label: "Nodes", icon: "cpu", href: "/cluster/nodes" },
 
   {
     id: "workloads",
@@ -651,6 +652,9 @@ export function getActiveDomain(path: string): string | null {
   if (lister) return lister.id;
 
   // Explicit overrides for routes that don't share a domain's prefix.
+  if (path === "/cluster/nodes" || path.startsWith("/cluster/nodes/")) {
+    return "nodes";
+  }
   if (path.startsWith("/cluster")) return "overview";
   if (path.startsWith("/rbac")) return "security";
   if (path.startsWith("/admin")) return "security";
