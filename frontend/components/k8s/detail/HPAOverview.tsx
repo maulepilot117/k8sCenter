@@ -1,25 +1,34 @@
 import { Field, SectionHeader } from "@/components/ui/Field.tsx";
 import { resourceHref } from "@/lib/k8s-links.ts";
-import type { HorizontalPodAutoscaler, K8sResource } from "@/lib/k8s-types.ts";
+import type {
+  HorizontalPodAutoscaler,
+  HPAMetricTarget,
+  HPAMetricValue,
+  K8sResource,
+} from "@/lib/k8s-types.ts";
 import { ConditionsTable } from "./ConditionsTable.tsx";
 
 type Metric = NonNullable<HorizontalPodAutoscaler["spec"]["metrics"]>[number];
 type Current = NonNullable<
   NonNullable<HorizontalPodAutoscaler["status"]>["currentMetrics"]
 >[number];
-type Value = {
-  averageUtilization?: number;
-  averageValue?: string;
-  value?: string;
-};
+/** The one populated source of a metric, whatever its type. */
+function source(m: Metric): { target: HPAMetricTarget } | undefined;
+function source(m: Current): { current: HPAMetricValue } | undefined;
+function source(m: Metric | Current) {
+  return m.containerResource ?? m.resource ?? m.external ?? m.pods ?? m.object;
+}
 
 function metricName(m: Metric | Current): string {
+  if (m.containerResource) {
+    return `${m.containerResource.name} (${m.containerResource.container})`;
+  }
   return (
     m.resource?.name ?? (m.external ?? m.pods ?? m.object)?.metric.name ?? "-"
   );
 }
 
-function formatValue(v: Value | undefined): string {
+function formatValue(v: HPAMetricValue | undefined): string {
   if (!v) return "-";
   if (v.averageUtilization !== undefined) return `${v.averageUtilization}%`;
   if (v.averageValue !== undefined) return `${v.averageValue} (average)`;
@@ -122,16 +131,14 @@ export function HPAOverview({ resource }: { resource: K8sResource }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-subtle">
-                {metrics.map((m) => {
+                {metrics.map((m, i) => {
                   const name = metricName(m);
                   const cur = status?.currentMetrics?.find(
                     (c) => c.type === m.type && metricName(c) === name,
                   );
-                  const src = m.resource ?? m.external ?? m.pods ?? m.object;
-                  const curSrc =
-                    cur?.resource ?? cur?.external ?? cur?.pods ?? cur?.object;
                   return (
-                    <tr key={`${m.type}-${name}`}>
+                    // Index too: two metrics can share type and name.
+                    <tr key={`${i}-${m.type}-${name}`}>
                       <td className="px-3 py-1.5 text-text-secondary">
                         {m.type}
                       </td>
@@ -139,10 +146,10 @@ export function HPAOverview({ resource }: { resource: K8sResource }) {
                         {name}
                       </td>
                       <td className="px-3 py-1.5 text-text-secondary">
-                        {formatValue(curSrc?.current)}
+                        {formatValue(cur && source(cur)?.current)}
                       </td>
                       <td className="px-3 py-1.5 text-text-secondary">
-                        {formatValue(src?.target)}
+                        {formatValue(source(m)?.target)}
                       </td>
                     </tr>
                   );

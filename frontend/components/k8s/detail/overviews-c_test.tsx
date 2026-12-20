@@ -436,3 +436,55 @@ test("PVCOverview shows how long a claim has been unused, and in use", () => {
   );
   expect(old.container.textContent).not.toContain("Pod Usage");
 });
+
+test("PodOverview shows host user namespace, and unknown and healthy devices", () => {
+  render(
+    <PodOverview
+      resource={res({
+        metadata: { name: "p", namespace: "ns" },
+        spec: { hostUsers: true, containers: [{ name: "app", image: "x" }] },
+        status: {
+          phase: "Running",
+          containerStatuses: [
+            {
+              name: "app",
+              ready: true,
+              restartCount: 0,
+              state: { running: {} },
+              allocatedResourcesStatus: [
+                {
+                  name: "example.com/dev",
+                  resources: [
+                    { resourceID: "d0" },
+                    { resourceID: "d1", health: "Healthy" },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      })}
+    />,
+  );
+  const q = body();
+  expect(q.getByText("Host")).toBeTruthy();
+  expect(q.getByText("Unknown").className).toContain("text-text-muted");
+  expect(q.getByText("Healthy").className).toContain("text-success");
+});
+
+test("PVCOverview shows bare Unused when the transition time is missing", () => {
+  const { container } = render(
+    <PVCOverview
+      resource={res({
+        metadata: { name: "x" },
+        spec: {},
+        status: {
+          phase: "Bound",
+          conditions: [{ type: "Unused", status: "True" }],
+        },
+      })}
+    />,
+  );
+  expect(container.textContent).toContain("Pod UsageUnused");
+  expect(container.textContent).not.toContain("Unused for");
+});

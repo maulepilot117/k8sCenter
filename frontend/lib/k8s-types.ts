@@ -440,14 +440,14 @@ export interface ReplicaSet extends K8sResource {
 }
 
 // -- HorizontalPodAutoscalers --
-interface HPAMetricTarget {
+export interface HPAMetricTarget {
   type: string;
   averageUtilization?: number;
   averageValue?: string;
   value?: string;
 }
 
-interface HPAMetricValue {
+export interface HPAMetricValue {
   averageUtilization?: number;
   averageValue?: string;
   value?: string;
@@ -462,6 +462,11 @@ export interface HorizontalPodAutoscaler extends K8sResource {
     metrics?: Array<{
       type: string;
       resource?: { name: string; target: HPAMetricTarget };
+      containerResource?: {
+        name: string;
+        container: string;
+        target: HPAMetricTarget;
+      };
       external?: { metric: { name: string }; target: HPAMetricTarget };
       pods?: { metric: { name: string }; target: HPAMetricTarget };
       object?: { metric: { name: string }; target: HPAMetricTarget };
@@ -478,6 +483,11 @@ export interface HorizontalPodAutoscaler extends K8sResource {
     currentMetrics?: Array<{
       type: string;
       resource?: { name: string; current: HPAMetricValue };
+      containerResource?: {
+        name: string;
+        container: string;
+        current: HPAMetricValue;
+      };
       external?: { metric: { name: string }; current: HPAMetricValue };
       pods?: { metric: { name: string }; current: HPAMetricValue };
       object?: { metric: { name: string }; current: HPAMetricValue };

@@ -117,3 +117,90 @@ test("HPAOverview on an older cluster hides tolerance and the scale-to-zero badg
   expect(text).not.toContain("Scaled to zero");
   expect(container.querySelector("table")).toBeNull();
 });
+
+test("HPAOverview shows ContainerResource, Pods and Object metrics with their own values", () => {
+  const { container } = render(
+    <HPAOverview
+      resource={res({
+        metadata: { name: "api", namespace: "shop" },
+        spec: {
+          scaleTargetRef: {
+            apiVersion: "apps/v1",
+            kind: "Deployment",
+            name: "api",
+          },
+          maxReplicas: 8,
+          metrics: [
+            {
+              type: "ContainerResource",
+              containerResource: {
+                name: "cpu",
+                container: "app",
+                target: { type: "Utilization", averageUtilization: 60 },
+              },
+            },
+            {
+              type: "ContainerResource",
+              containerResource: {
+                name: "memory",
+                container: "app",
+                target: { type: "AverageValue", averageValue: "512Mi" },
+              },
+            },
+            {
+              type: "Pods",
+              pods: {
+                metric: { name: "rps" },
+                target: { type: "AverageValue", averageValue: "100" },
+              },
+            },
+            {
+              type: "Object",
+              object: {
+                metric: { name: "hits" },
+                target: { type: "Value", value: "2k" },
+              },
+            },
+          ],
+        },
+        status: {
+          currentReplicas: 3,
+          desiredReplicas: 3,
+          currentMetrics: [
+            {
+              type: "ContainerResource",
+              containerResource: {
+                name: "memory",
+                container: "app",
+                current: { averageValue: "300Mi" },
+              },
+            },
+            {
+              type: "ContainerResource",
+              containerResource: {
+                name: "cpu",
+                container: "app",
+                current: { averageUtilization: 41 },
+              },
+            },
+            {
+              type: "Object",
+              object: { metric: { name: "hits" }, current: { value: "1500" } },
+            },
+          ],
+          conditions: [{ type: "ScaledToZero", status: "False" }],
+        },
+      })}
+    />,
+  );
+  const rows = [
+    ...container.querySelectorAll("table")[0].querySelectorAll("tbody tr"),
+  ].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent));
+  expect(rows).toEqual([
+    ["ContainerResource", "cpu (app)", "41%", "60%"],
+    ["ContainerResource", "memory (app)", "300Mi (average)", "512Mi (average)"],
+    ["Pods", "rps", "-", "100 (average)"],
+    ["Object", "hits", "1500", "2k"],
+  ]);
+  expect(container.textContent).not.toContain("Scaled to zero");
+});
