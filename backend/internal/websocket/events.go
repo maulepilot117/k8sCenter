@@ -68,7 +68,6 @@ var (
 		"pvcs":                            true, // alias — normalized to persistentvolumeclaims
 		"persistentvolumes":               true,
 		"pvs":                             true, // alias — normalized to persistentvolumes
-		"endpoints":                       true,
 		"events":                          true,
 		"deployments":                     true,
 		"replicasets":                     true,

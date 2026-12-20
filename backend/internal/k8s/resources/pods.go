@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/k8s"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/remotecommand"
 )
@@ -248,8 +249,9 @@ func (h *Handler) RunExecSession(r *http.Request, conn *websocket.Conn, user *au
 	}
 }
 
-// spdyExecExecutor returns an ExecExecutorFunc that builds SPDY executors
-// impersonating user against the local API server.
+// spdyExecExecutor returns an ExecExecutorFunc that builds exec executors
+// (WebSocket, falling back to SPDY) impersonating user against the local
+// API server.
 func (h *Handler) spdyExecExecutor(r *http.Request, user *auth.User) (ExecExecutorFunc, error) {
 	cs, err := h.impersonatingClient(r, user)
 	if err != nil {
@@ -275,7 +277,7 @@ func (h *Handler) spdyExecExecutor(r *http.Request, user *auth.User) (ExecExecut
 			Param("command", shell)
 
 		// nolint:cluster-routing local path: pod exec is local-only; the exec handler refuses a remote cluster before the session starts
-		return remotecommand.NewSPDYExecutor(cfg, "POST", execReq.URL())
+		return k8s.NewLocalExecExecutor(cfg, execReq.URL())
 	}, nil
 }
 

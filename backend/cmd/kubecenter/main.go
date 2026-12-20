@@ -85,6 +85,8 @@ func main() {
 	}
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
+	// Lets YAML apply return the API server's deprecation warnings to the user.
+	k8s.InstallWarningHandler()
 
 	// P0-1: Refuse to start in production with known-leaked homelab secrets.
 	// This guard runs before the JWT auto-generation fallback so a leaked

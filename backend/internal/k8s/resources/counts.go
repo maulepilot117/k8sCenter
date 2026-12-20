@@ -105,7 +105,6 @@ func countedKinds(namespace string) []countCheck {
 		{"rolebindings", namespace},
 		{"horizontalpodautoscalers", namespace},
 		{"poddisruptionbudgets", namespace},
-		{"endpoints", namespace},
 		{"endpointslices", namespace},
 	}
 }
@@ -277,11 +276,6 @@ func (h *Handler) countResources(ctx context.Context, user *auth.User, namespace
 				counts["poddisruptionbudgets"] = len(items)
 			}
 		}
-		if canListKind["endpoints"] {
-			if items, err := h.Informers.Endpoints().Endpoints(namespace).List(sel); err == nil {
-				counts["endpoints"] = len(items)
-			}
-		}
 		if canListKind["endpointslices"] {
 			if items, err := h.Informers.EndpointSlices().EndpointSlices(namespace).List(sel); err == nil {
 				counts["endpointslices"] = len(items)
@@ -383,11 +377,6 @@ func (h *Handler) countResources(ctx context.Context, user *auth.User, namespace
 				counts["poddisruptionbudgets"] = len(items)
 			}
 		}
-		if canListKind["endpoints"] {
-			if items, err := h.Informers.Endpoints().List(sel); err == nil {
-				counts["endpoints"] = len(items)
-			}
-		}
 		if canListKind["endpointslices"] {
 			if items, err := h.Informers.EndpointSlices().List(sel); err == nil {
 				counts["endpointslices"] = len(items)
@@ -480,7 +469,7 @@ func (h *Handler) handleRemoteResourceCounts(w http.ResponseWriter, r *http.Requ
 // a busy cluster. They start first so the cheap kinds, not these, are the
 // ones waiting on a free worker when the budget runs low.
 var remoteCountsHeavyFirst = []string{
-	"pods", "configmaps", "replicasets", "endpointslices", "endpoints", "clusterroles",
+	"pods", "configmaps", "replicasets", "endpointslices", "clusterroles",
 }
 
 // remoteCountOrder returns checks with the remoteCountsHeavyFirst kinds moved

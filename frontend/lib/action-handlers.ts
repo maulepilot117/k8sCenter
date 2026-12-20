@@ -31,9 +31,7 @@ export type ActionId = "scale" | "restart" | "delete" | "suspend" | "trigger";
  * (`pvcs`, not mobile's `persistentvolumeclaims`; see apiResourceForKind).
  *
  * Differences from the mobile map, on purpose: mobile has `rollback` on
- * deployments and defers rolebinding / clusterrolebinding delete. Endpoints
- * are absent on both: the backend adapter is read-only because the endpoints
- * controller owns them.
+ * deployments and defers rolebinding / clusterrolebinding delete.
  */
 export const ACTIONS_BY_KIND: Record<string, ActionId[]> = {
   deployments: ["scale", "restart", "delete"],

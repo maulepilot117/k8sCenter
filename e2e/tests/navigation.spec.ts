@@ -20,7 +20,6 @@ const NAV_ITEMS = [
   "/networking/cilium-policies",
   "/networking/flows",
   "/networking/cni",
-  "/networking/endpoints",
   "/networking/endpointslices",
   "/storage/overview",
   "/storage/pvcs",
@@ -64,6 +63,13 @@ test.describe("Navigation @smoke", () => {
       await expect(page.getByText("Page not found")).not.toBeVisible();
     });
   }
+
+  test("the retired Endpoints page redirects to EndpointSlices", async ({
+    page,
+  }) => {
+    await page.goto("/networking/endpoints");
+    await expect(page).toHaveURL(/\/networking\/endpointslices$/);
+  });
 
   test("unknown route shows error page", async ({ page }) => {
     await page.goto("/nonexistent-route-12345");

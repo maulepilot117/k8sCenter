@@ -312,6 +312,9 @@ type ApplyObservation struct {
 	// ErrorClass is ClassifyAPIError(err) for a failed action, or "" when the
 	// engine could not classify. It is what a Secret-bearing receipt keeps.
 	ErrorClass string
+	// Warnings are the API server's warning headers for this document. They
+	// go back in the apply response only and are never written to a receipt.
+	Warnings []string
 }
 
 // ApplyObserverFunc is called by the engine exactly once per document, in

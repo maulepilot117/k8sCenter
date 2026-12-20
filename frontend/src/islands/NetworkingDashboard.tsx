@@ -70,15 +70,6 @@ function resolveTab(currentPath: string): {
     };
   }
 
-  if (path === "/networking/endpoints") {
-    return {
-      kind: "endpoints",
-      title: "Endpoints",
-      isFlows: false,
-      isCni: false,
-    };
-  }
-
   if (path === "/networking/endpointslices") {
     return {
       kind: "endpointslices",

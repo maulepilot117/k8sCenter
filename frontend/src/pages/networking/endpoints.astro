@@ -1,7 +1,4 @@
 ---
-import NetworkingDashboard from "../../islands/NetworkingDashboard.tsx";
-import ChromeLayout from "../../layouts/ChromeLayout.astro";
+// core/v1 Endpoints is deprecated (Kubernetes 1.33+); EndpointSlices replace it.
+return Astro.redirect(`/networking/endpointslices${Astro.url.search}`, 301);
 ---
-<ChromeLayout>
-  <NetworkingDashboard client:load currentPath={Astro.url.pathname} />
-</ChromeLayout>

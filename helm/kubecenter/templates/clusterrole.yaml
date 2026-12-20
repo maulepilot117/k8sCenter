@@ -12,7 +12,6 @@ rules:
       - pods
       - pods/log
       - services
-      - endpoints
       - configmaps
       # secrets are fetched on-demand via impersonated client, not cached in informer.
       # Cluster-wide secret read is an opt-in via rbac.secretsReaderNamespaces

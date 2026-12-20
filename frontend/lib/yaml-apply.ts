@@ -58,6 +58,8 @@ export interface ApplyResult {
    */
   action: string;
   error?: string;
+  /** API server Warning headers for this document (deprecated APIs or fields). */
+  warnings?: string[];
 }
 
 export interface ApplyResponse {

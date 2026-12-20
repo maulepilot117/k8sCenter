@@ -48,7 +48,6 @@ var directSeedRows = []struct {
 	{"resourcequotas", func(m metav1.ObjectMeta) runtime.Object { return &corev1.ResourceQuota{ObjectMeta: m} }},
 	{"limitranges", func(m metav1.ObjectMeta) runtime.Object { return &corev1.LimitRange{ObjectMeta: m} }},
 	{"services", func(m metav1.ObjectMeta) runtime.Object { return &corev1.Service{ObjectMeta: m} }},
-	{"endpoints", func(m metav1.ObjectMeta) runtime.Object { return &corev1.Endpoints{ObjectMeta: m} }},
 	{"endpointslices", func(m metav1.ObjectMeta) runtime.Object { return &discoveryv1.EndpointSlice{ObjectMeta: m} }},
 	{"ingresses", func(m metav1.ObjectMeta) runtime.Object { return &networkingv1.Ingress{ObjectMeta: m} }},
 	{"networkpolicies", func(m metav1.ObjectMeta) runtime.Object { return &networkingv1.NetworkPolicy{ObjectMeta: m} }},

@@ -1,12 +1,7 @@
 ---
-import ResourceDetail from "../../../../islands/ResourceDetail.tsx";
-import ChromeLayout from "../../../../layouts/ChromeLayout.astro";
+// core/v1 Endpoints is deprecated (Kubernetes 1.33+). An Endpoints object is
+// named after its Service, so an old link lands on that Service.
+const ns = encodeURIComponent(Astro.params.namespace as string);
+const name = encodeURIComponent(Astro.params.name as string);
+return Astro.redirect(`/networking/services/${ns}/${name}`, 301);
 ---
-<ChromeLayout>
-  <ResourceDetail client:load
-        kind="endpoints"
-        title="Endpoints"
-        namespace={(Astro.params.namespace as string)}
-        name={(Astro.params.name as string)}
-      />
-</ChromeLayout>

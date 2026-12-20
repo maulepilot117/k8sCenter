@@ -313,6 +313,7 @@ func changeObservation(obs ApplyObservation) changes.ApplyObservation {
 		Action:     obs.Result.Action,
 		Error:      obs.Result.Error,
 		ErrorClass: obs.ErrorClass,
+		Warnings:   obs.Result.Warnings,
 	}
 	if obs.Mapping != nil {
 		co.Group = obs.Mapping.Resource.Group
@@ -371,6 +372,7 @@ func (h *Handler) applyTracked(w http.ResponseWriter, r *http.Request, user *aut
 			Namespace: o.Namespace,
 			Action:    o.Action,
 			Error:     o.Error,
+			Warnings:  o.Warnings,
 		})
 	}
 	c := res.Counts()

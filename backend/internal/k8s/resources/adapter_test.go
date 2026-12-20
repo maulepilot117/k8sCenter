@@ -10,7 +10,7 @@ import (
 )
 
 func TestPilotAdaptersRegistered(t *testing.T) {
-	for _, kind := range []string{"configmaps", "secrets", "namespaces", "serviceaccounts", "endpoints"} {
+	for _, kind := range []string{"configmaps", "secrets", "namespaces", "serviceaccounts"} {
 		if a := GetAdapter(kind); a == nil {
 			t.Errorf("adapter not registered for kind %q", kind)
 		}
@@ -28,7 +28,6 @@ func TestPilotAdapterMetadata(t *testing.T) {
 		{"secrets", "secrets", "Secret", false},
 		{"namespaces", "namespaces", "Namespace", true},
 		{"serviceaccounts", "serviceaccounts", "ServiceAccount", false},
-		{"endpoints", "endpoints", "Endpoints", false},
 	}
 	for _, tt := range tests {
 		a := GetAdapter(tt.kind)
@@ -48,7 +47,7 @@ func TestPilotAdapterMetadata(t *testing.T) {
 }
 
 func TestReadOnlyAdaptersRejectWrites(t *testing.T) {
-	for _, kind := range []string{"serviceaccounts", "endpoints"} {
+	for _, kind := range []string{"serviceaccounts", "endpointslices"} {
 		a := GetAdapter(kind)
 		if a == nil {
 			t.Fatalf("adapter not registered for kind %q", kind)
@@ -88,7 +87,7 @@ func TestReplicaSetAdapterDeletes(t *testing.T) {
 func TestAllAdaptersRegistered(t *testing.T) {
 	expected := []string{
 		// Pilot (5)
-		"configmaps", "secrets", "namespaces", "serviceaccounts", "endpoints",
+		"configmaps", "secrets", "namespaces", "serviceaccounts",
 		// Bulk CRUD (5)
 		"services", "ingresses", "networkpolicies", "pvcs", "pvs",
 		// Bulk with actions (5)

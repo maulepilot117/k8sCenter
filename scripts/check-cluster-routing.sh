@@ -227,7 +227,8 @@ has_stream_constructor() {
   _scl="$1"
   for _scn in BaseConfig NewSPDYExecutor NewSPDYExecutorForTransports \
     NewSPDYExecutorRejectRedirects NewSPDYExecutorForProtocols \
-    NewWebSocketExecutor NewWebSocketExecutorForProtocols RoundTripperFor; do
+    NewWebSocketExecutor NewWebSocketExecutorForProtocols RoundTripperFor \
+    NewLocalExecExecutor; do
     has_selector "$_scl" "$_scn" && return 0
   done
   case "$_scl" in
@@ -493,6 +494,9 @@ run_self_test() {
 
   expect_violation "a WebSocket executor outside the stream transport must be a violation" \
     "backend/internal/server/x.go" "${TAB}ex, err := remotecommand.NewWebSocketExecutor(cfg, \"GET\", u)" ""
+
+  expect_violation "the local exec helper outside the stream transport must be a violation" \
+    "backend/internal/server/x.go" "${TAB}ex, err := k8s.NewLocalExecExecutor(cfg, req.URL())" ""
 
   expect_violation "an spdy RoundTripperFor outside the stream transport must be a violation" \
     "backend/internal/networking/x.go" "${TAB}rt, up, err := spdy.RoundTripperFor(cfg)" ""
