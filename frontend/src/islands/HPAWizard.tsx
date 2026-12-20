@@ -2,6 +2,10 @@ import { useCallback, useRef, useState } from "react";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
+import {
+  FEATURE_REQUIREMENTS,
+  useWizardFeatures,
+} from "@/lib/hooks/use-wizard-features.ts";
 import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
@@ -12,11 +16,21 @@ import {
 import { useRowKeys } from "@/src/lib/use-row-keys.ts";
 
 interface HPAMetricState {
-  type: "Resource";
+  /** Resource is cpu or memory; External is a metric from a metrics adapter. */
+  type: "Resource" | "External";
   resourceName: "cpu" | "memory";
-  targetType: "Utilization" | "AverageValue";
+  metricName: string;
+  targetType: "Utilization" | "AverageValue" | "Value";
   targetAverageValue: number;
 }
+
+const DEFAULT_METRIC: HPAMetricState = {
+  type: "Resource",
+  resourceName: "cpu",
+  metricName: "",
+  targetType: "Utilization",
+  targetAverageValue: 80,
+};
 
 interface HPAFormState {
   name: string;
@@ -26,6 +40,9 @@ interface HPAFormState {
   minReplicas: number;
   maxReplicas: number;
   metrics: HPAMetricState[];
+  /** Percentages as typed; empty means the cluster default (10%). */
+  scaleUpTolerance: string;
+  scaleDownTolerance: string;
 }
 
 const STEPS: WizardStep[] = [
@@ -56,14 +73,9 @@ function initialState(): HPAFormState {
     targetName: "",
     minReplicas: 1,
     maxReplicas: 10,
-    metrics: [
-      {
-        type: "Resource",
-        resourceName: "cpu",
-        targetType: "Utilization",
-        targetAverageValue: 80,
-      },
-    ],
+    metrics: [{ ...DEFAULT_METRIC }],
+    scaleUpTolerance: "",
+    scaleDownTolerance: "",
   };
 }
 
@@ -79,6 +91,7 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
   const metricKeys = useRowKeys(form.metrics.length);
 
   const [namespaceList] = useNamespaces();
+  const features = useWizardFeatures(form.namespace);
 
   const [previewYaml, setPreviewYaml] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -108,15 +121,7 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
     setDirty(true);
     setForm((prev) => ({
       ...prev,
-      metrics: [
-        ...prev.metrics,
-        {
-          type: "Resource",
-          resourceName: "cpu",
-          targetType: "Utilization",
-          targetAverageValue: 80,
-        },
-      ],
+      metrics: [...prev.metrics, { ...DEFAULT_METRIC }],
     }));
   }, []);
 
@@ -128,22 +133,31 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
         const metrics = prev.metrics.filter((_, i) => i !== index);
         return {
           ...prev,
-          metrics:
-            metrics.length > 0
-              ? metrics
-              : [
-                  {
-                    type: "Resource",
-                    resourceName: "cpu",
-                    targetType: "Utilization",
-                    targetAverageValue: 80,
-                  },
-                ],
+          metrics: metrics.length > 0 ? metrics : [{ ...DEFAULT_METRIC }],
         };
       });
     },
     [metricKeys],
   );
+
+  // Switching a metric's source resets its target type to one that source allows.
+  const setMetricType = useCallback(
+    (index: number, type: HPAMetricState["type"]) => {
+      setDirty(true);
+      setForm((prev) => {
+        const metrics = [...prev.metrics];
+        metrics[index] = {
+          ...metrics[index],
+          type,
+          targetType: type === "External" ? "AverageValue" : "Utilization",
+        };
+        return { ...prev, metrics };
+      });
+    },
+    [],
+  );
+
+  const toleranceAllowed = features.hpaTolerance !== false;
 
   const validateStep = (): boolean => {
     const f = form;
@@ -161,12 +175,34 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
     if (f.maxReplicas < 1 || f.maxReplicas > 1000) {
       errs.maxReplicas = "Must be between 1 and 1000";
     }
-    if (f.minReplicas > f.maxReplicas) {
+    if (f.minReplicas < 0) {
+      errs.minReplicas = "Cannot be negative";
+    } else if (f.minReplicas === 0 && features.hpaScaleToZero === false) {
+      errs.minReplicas = FEATURE_REQUIREMENTS.hpaScaleToZero;
+    } else if (
+      f.minReplicas === 0 &&
+      !f.metrics.some((m) => m.type === "External")
+    ) {
+      errs.minReplicas =
+        "Scaling to zero needs at least one External metric: with no pods there is no CPU or memory to measure";
+    } else if (f.minReplicas > f.maxReplicas) {
       errs.minReplicas = "Min replicas cannot exceed max replicas";
+    }
+    if (toleranceAllowed) {
+      for (const key of ["scaleUpTolerance", "scaleDownTolerance"] as const) {
+        const v = f[key].trim();
+        const n = Number(v);
+        if (v !== "" && (!Number.isFinite(n) || n < 0 || n > 100)) {
+          errs[key] = "Must be a percentage between 0 and 100";
+        }
+      }
     }
 
     for (let i = 0; i < f.metrics.length; i++) {
       const m = f.metrics[i];
+      if (m.type === "External" && !m.metricName.trim()) {
+        errs[`metrics_${i}_metricName`] = "Required";
+      }
       if (
         m.targetType === "Utilization" &&
         (m.targetAverageValue < 1 || m.targetAverageValue > 100)
@@ -199,14 +235,28 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
       namespace: f.namespace,
       targetKind: f.targetKind,
       targetName: f.targetName,
-      minReplicas: f.minReplicas > 0 ? f.minReplicas : undefined,
+      minReplicas: f.minReplicas,
       maxReplicas: f.maxReplicas,
-      metrics: f.metrics.map((m) => ({
-        type: m.type,
-        resourceName: m.resourceName,
-        targetType: m.targetType,
-        targetAverageValue: m.targetAverageValue,
-      })),
+      metrics: f.metrics.map((m) =>
+        m.type === "External"
+          ? {
+              type: m.type,
+              metricName: m.metricName.trim(),
+              targetType: m.targetType,
+              targetAverageValue: m.targetAverageValue,
+            }
+          : {
+              type: m.type,
+              resourceName: m.resourceName,
+              targetType: m.targetType,
+              targetAverageValue: m.targetAverageValue,
+            },
+      ),
+      scaleUpTolerance: toleranceValue(f.scaleUpTolerance, toleranceAllowed),
+      scaleDownTolerance: toleranceValue(
+        f.scaleDownTolerance,
+        toleranceAllowed,
+      ),
     };
 
     try {
@@ -359,16 +409,19 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
                 </label>
                 <input
                   type="number"
-                  min={1}
+                  min={features.hpaScaleToZero === false ? 1 : 0}
                   value={form.minReplicas}
-                  onChange={(e) =>
-                    updateField(
-                      "minReplicas",
-                      parseInt(e.currentTarget.value, 10) || 1,
-                    )
-                  }
+                  onChange={(e) => {
+                    const n = parseInt(e.currentTarget.value, 10);
+                    updateField("minReplicas", Number.isNaN(n) ? 1 : n);
+                  }}
                   className={WIZARD_INPUT_CLASS}
                 />
+                {!errors.minReplicas && features.hpaScaleToZero === false && (
+                  <p className="mt-1 text-xs text-text-muted">
+                    {FEATURE_REQUIREMENTS.hpaScaleToZero}
+                  </p>
+                )}
                 {errors.minReplicas && (
                   <p className="mt-1 text-xs text-danger">
                     {errors.minReplicas}
@@ -436,22 +489,68 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
                       </svg>
                     </button>
                   </div>
+                  <div>
+                    <label className="block text-xs text-text-muted mb-1">
+                      Source
+                    </label>
+                    <select
+                      value={metric.type}
+                      onChange={(e) =>
+                        setMetricType(
+                          i,
+                          e.currentTarget.value as HPAMetricState["type"],
+                        )
+                      }
+                      className={WIZARD_INPUT_CLASS}
+                    >
+                      <option value="Resource">Resource (CPU or memory)</option>
+                      <option value="External">
+                        External (from a metrics adapter)
+                      </option>
+                    </select>
+                  </div>
                   <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-xs text-text-muted mb-1">
-                        Resource
-                      </label>
-                      <select
-                        value={metric.resourceName}
-                        onChange={(e) =>
-                          updateMetric(i, "resourceName", e.currentTarget.value)
-                        }
-                        className={WIZARD_INPUT_CLASS}
-                      >
-                        <option value="cpu">CPU</option>
-                        <option value="memory">Memory</option>
-                      </select>
-                    </div>
+                    {metric.type === "External" ? (
+                      <div>
+                        <label className="block text-xs text-text-muted mb-1">
+                          Metric name <span className="text-danger">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={metric.metricName}
+                          onChange={(e) =>
+                            updateMetric(i, "metricName", e.currentTarget.value)
+                          }
+                          className={WIZARD_INPUT_CLASS}
+                          placeholder="e.g. queue_messages_ready"
+                        />
+                        {errors[`metrics_${i}_metricName`] && (
+                          <p className="mt-1 text-xs text-danger">
+                            {errors[`metrics_${i}_metricName`]}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-xs text-text-muted mb-1">
+                          Resource
+                        </label>
+                        <select
+                          value={metric.resourceName}
+                          onChange={(e) =>
+                            updateMetric(
+                              i,
+                              "resourceName",
+                              e.currentTarget.value,
+                            )
+                          }
+                          className={WIZARD_INPUT_CLASS}
+                        >
+                          <option value="cpu">CPU</option>
+                          <option value="memory">Memory</option>
+                        </select>
+                      </div>
+                    )}
                     <div>
                       <label className="block text-xs text-text-muted mb-1">
                         Target Type
@@ -463,7 +562,11 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
                         }
                         className={WIZARD_INPUT_CLASS}
                       >
-                        <option value="Utilization">Utilization</option>
+                        {metric.type === "External" ? (
+                          <option value="Value">Value</option>
+                        ) : (
+                          <option value="Utilization">Utilization</option>
+                        )}
                         <option value="AverageValue">AverageValue</option>
                       </select>
                     </div>
@@ -503,6 +606,50 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
               + Add metric
             </button>
           </div>
+
+          {/* Tolerance */}
+          <div>
+            <label className="block text-sm font-medium text-text-secondary">
+              Tolerance
+            </label>
+            <p className="mt-1 text-xs text-text-muted">
+              How far the metric may drift from its target before the autoscaler
+              acts, as a percentage. Leave empty for the cluster default (10%).
+            </p>
+            <div className="mt-2 grid grid-cols-2 gap-3">
+              {(
+                [
+                  ["scaleUpTolerance", "Scale up"],
+                  ["scaleDownTolerance", "Scale down"],
+                ] as const
+              ).map(([key, label]) => (
+                <div key={key}>
+                  <label className="block text-xs text-text-muted mb-1">
+                    {label} (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step="0.1"
+                    value={form[key]}
+                    disabled={!toleranceAllowed}
+                    onChange={(e) => updateField(key, e.currentTarget.value)}
+                    className={WIZARD_INPUT_CLASS}
+                    placeholder="10"
+                  />
+                  {errors[key] && (
+                    <p className="mt-1 text-xs text-danger">{errors[key]}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+            {!toleranceAllowed && (
+              <p className="mt-1 text-xs text-text-muted">
+                {FEATURE_REQUIREMENTS.hpaTolerance}
+              </p>
+            )}
+          </div>
         </div>
       )}
 
@@ -518,4 +665,10 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
       )}
     </WizardShell>
   );
+}
+
+/** A typed percentage as the number the API takes, or undefined when unset or unsupported. */
+function toleranceValue(typed: string, allowed: boolean): number | undefined {
+  const v = typed.trim();
+  return allowed && v !== "" ? Number(v) : undefined;
 }
