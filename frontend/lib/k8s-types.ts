@@ -105,6 +105,15 @@ export interface PodStatus {
     ready: boolean;
     restartCount: number;
     state: Record<string, unknown>;
+    /** Health of devices allocated to the container (1.31+, when reported). */
+    allocatedResourcesStatus?: Array<{
+      name: string;
+      resources?: Array<{
+        resourceID: string;
+        health?: string;
+        message?: string;
+      }>;
+    }>;
   }>;
 }
 
@@ -121,6 +130,13 @@ export interface Pod extends K8sResource {
     }>;
     initContainers?: Array<{ name: string; image: string }>;
     restartPolicy?: string;
+    /** false runs the pod in its own user namespace. */
+    hostUsers?: boolean;
+    hostnameOverride?: string;
+    volumes?: Array<{
+      name: string;
+      image?: { reference?: string; pullPolicy?: string };
+    }>;
   };
   status?: PodStatus;
 }
@@ -280,6 +296,8 @@ export interface Node extends K8sResource {
     addresses?: Array<{ type: string; address: string }>;
     capacity?: Record<string, string>;
     allocatable?: Record<string, string>;
+    /** Feature-gated features the node declares (1.35+). */
+    declaredFeatures?: string[];
   };
 }
 
@@ -294,6 +312,13 @@ export interface PersistentVolumeClaim extends K8sResource {
   status?: {
     phase?: string;
     capacity?: Record<string, string>;
+    conditions?: Array<{
+      type: string;
+      status: string;
+      reason?: string;
+      message?: string;
+      lastTransitionTime?: string;
+    }>;
   };
 }
 
@@ -415,34 +440,64 @@ export interface ReplicaSet extends K8sResource {
 }
 
 // -- HorizontalPodAutoscalers --
+export interface HPAMetricTarget {
+  type: string;
+  averageUtilization?: number;
+  averageValue?: string;
+  value?: string;
+}
+
+export interface HPAMetricValue {
+  averageUtilization?: number;
+  averageValue?: string;
+  value?: string;
+}
+
 export interface HorizontalPodAutoscaler extends K8sResource {
   spec: {
     scaleTargetRef: { apiVersion: string; kind: string; name: string };
+    /** 0 means scale to zero (HPAScaleToZero, 1.37 beta). */
     minReplicas?: number;
     maxReplicas: number;
     metrics?: Array<{
       type: string;
-      resource?: {
+      resource?: { name: string; target: HPAMetricTarget };
+      containerResource?: {
         name: string;
-        target: { type: string; averageUtilization?: number };
+        container: string;
+        target: HPAMetricTarget;
       };
+      external?: { metric: { name: string }; target: HPAMetricTarget };
+      pods?: { metric: { name: string }; target: HPAMetricTarget };
+      object?: { metric: { name: string }; target: HPAMetricTarget };
     }>;
+    behavior?: {
+      /** tolerance is a quantity such as "50m" (= 5%), GA in 1.37. */
+      scaleUp?: { tolerance?: string };
+      scaleDown?: { tolerance?: string };
+    };
   };
   status?: {
     currentReplicas?: number;
     desiredReplicas?: number;
     currentMetrics?: Array<{
       type: string;
-      resource?: {
+      resource?: { name: string; current: HPAMetricValue };
+      containerResource?: {
         name: string;
-        current: { averageUtilization?: number; averageValue?: string };
+        container: string;
+        current: HPAMetricValue;
       };
+      external?: { metric: { name: string }; current: HPAMetricValue };
+      pods?: { metric: { name: string }; current: HPAMetricValue };
+      object?: { metric: { name: string }; current: HPAMetricValue };
     }>;
     conditions?: Array<{
       type: string;
       status: string;
       reason?: string;
       message?: string;
+      lastTransitionTime?: string;
     }>;
   };
 }

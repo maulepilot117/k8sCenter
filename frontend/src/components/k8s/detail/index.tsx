@@ -5,6 +5,7 @@ import { ConfigMapOverview } from "@/components/k8s/detail/ConfigMapOverview.tsx
 import { CronJobOverview } from "@/components/k8s/detail/CronJobOverview.tsx";
 import { DaemonSetOverview } from "@/components/k8s/detail/DaemonSetOverview.tsx";
 import { DeploymentOverview } from "@/components/k8s/detail/DeploymentOverview.tsx";
+import { HPAOverview } from "@/components/k8s/detail/HPAOverview.tsx";
 import { IngressOverview } from "@/components/k8s/detail/IngressOverview.tsx";
 import { JobOverview } from "@/components/k8s/detail/JobOverview.tsx";
 import { NamespaceOverview } from "@/components/k8s/detail/NamespaceOverview.tsx";
@@ -46,6 +47,7 @@ const OVERVIEW_COMPONENTS: Record<string, OverviewComponent> = {
   secrets: SecretOverview,
   namespaces: NamespaceOverview,
   pvcs: PVCOverview,
+  hpas: HPAOverview,
   jobs: JobOverview,
   cronjobs: CronJobOverview,
   networkpolicies: NetworkPolicyOverview,

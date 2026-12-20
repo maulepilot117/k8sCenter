@@ -32,6 +32,16 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
   const p = resource as Pod;
   const spec = p.spec;
   const status = p.status;
+  const imageVolumes = (spec.volumes ?? []).filter((v) => v.image);
+  const deviceHealth = (status?.containerStatuses ?? []).flatMap((cs) =>
+    (cs.allocatedResourcesStatus ?? []).flatMap((rs) =>
+      (rs.resources ?? []).map((r) => ({
+        container: cs.name,
+        name: rs.name,
+        ...r,
+      })),
+    ),
+  );
 
   return (
     <div className="space-y-4">
@@ -62,6 +72,19 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
             label="Restart Policy"
             value={spec.restartPolicy ?? "Always"}
           />
+          {spec.hostUsers !== undefined && (
+            <Field
+              label="User Namespace"
+              value={spec.hostUsers ? "Host" : "Isolated (own user namespace)"}
+            />
+          )}
+          {spec.hostnameOverride && (
+            <Field
+              label="Hostname Override"
+              value={spec.hostnameOverride}
+              mono
+            />
+          )}
         </div>
       </div>
 
@@ -121,6 +144,105 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
                       </td>
                       <td className="px-3 py-1.5 text-text-secondary">
                         {cs?.restartCount ?? 0}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Image Volumes */}
+      {imageVolumes.length > 0 && (
+        <div>
+          <SectionHeader>Image Volumes</SectionHeader>
+          <div className="overflow-x-auto rounded-md border border-border-primary">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border-primary">
+                  <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
+                    Volume
+                  </th>
+                  <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
+                    Image
+                  </th>
+                  <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
+                    Pull Policy
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-subtle">
+                {imageVolumes.map((v) => (
+                  <tr key={v.name}>
+                    <td className="px-3 py-1.5 font-medium text-text-secondary">
+                      {v.name}
+                    </td>
+                    <td className="px-3 py-1.5 font-mono text-xs text-text-secondary break-all">
+                      {v.image?.reference ?? "-"}
+                    </td>
+                    <td className="px-3 py-1.5 text-text-secondary">
+                      {v.image?.pullPolicy ?? "-"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Device Health */}
+      {deviceHealth.length > 0 && (
+        <div>
+          <SectionHeader>Device Health</SectionHeader>
+          <div className="overflow-x-auto rounded-md border border-border-primary">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border-primary">
+                  <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
+                    Container
+                  </th>
+                  <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
+                    Resource
+                  </th>
+                  <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
+                    Device
+                  </th>
+                  <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
+                    Health
+                  </th>
+                  <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
+                    Message
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-subtle">
+                {deviceHealth.map((d) => {
+                  const health = d.health ?? "Unknown";
+                  return (
+                    <tr key={`${d.container}-${d.name}-${d.resourceID}`}>
+                      <td className="px-3 py-1.5 font-medium text-text-secondary">
+                        {d.container}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-xs text-text-secondary">
+                        {d.name}
+                      </td>
+                      <td className="px-3 py-1.5 font-mono text-xs text-text-secondary break-all">
+                        {d.resourceID}
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusColor(
+                            health === "Unhealthy" ? "failed" : health,
+                          )}`}
+                        >
+                          {health}
+                        </span>
+                      </td>
+                      <td className="px-3 py-1.5 text-text-secondary">
+                        {d.message ?? "-"}
                       </td>
                     </tr>
                   );

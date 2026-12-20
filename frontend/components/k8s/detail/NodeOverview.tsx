@@ -127,6 +127,23 @@ export function NodeOverview({ resource }: { resource: K8sResource }) {
         </div>
       )}
 
+      {/* Declared Features */}
+      {status?.declaredFeatures && status.declaredFeatures.length > 0 && (
+        <div>
+          <SectionHeader>Declared Features</SectionHeader>
+          <div className="flex flex-wrap gap-1.5">
+            {status.declaredFeatures.map((f) => (
+              <span
+                key={f}
+                className="inline-flex items-center rounded-full px-2 py-0.5 font-mono text-xs ring-1 ring-inset bg-elevated text-text-secondary ring-border-primary"
+              >
+                {f}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Unschedulable */}
       {spec?.unschedulable && (
         <div>
