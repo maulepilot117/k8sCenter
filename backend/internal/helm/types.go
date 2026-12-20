@@ -30,6 +30,14 @@ type ReleaseSummary struct {
 	Icon         string    `json:"icon,omitempty"`
 	ApplyMethod  string    `json:"applyMethod,omitempty"` // "ssa", "csa", or empty when unknown
 	Updated      time.Time `json:"updated"`
+	Match        MatchMeta `json:"-"` // chart metadata used to find the upstream source; never sent to clients
+}
+
+// MatchMeta is the chart metadata a source match reads.
+type MatchMeta struct {
+	Home        string   `json:"home,omitempty"`
+	Sources     []string `json:"sources,omitempty"`
+	Maintainers []string `json:"maintainers,omitempty"` // names
 }
 
 // Revision is one entry of a release's history.

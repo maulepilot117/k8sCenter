@@ -1,0 +1,235 @@
+package helm
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	kcstore "github.com/kubecenter/kubecenter/internal/store"
+)
+
+const (
+	testDatabaseURLEnv     = "KUBECENTER_TEST_DATABASE_URL"
+	testDatabaseRequireEnv = "KUBECENTER_TEST_REQUIRE_DATABASE"
+)
+
+var (
+	migrateOnce sync.Once
+	migrateErr  error
+)
+
+// testStore returns a Store over the migrated test database, or skips when
+// none is configured (KUBECENTER_TEST_REQUIRE_DATABASE turns the skip into a
+// failure), as internal/notifications' harness does.
+func testStore(t *testing.T) *Store {
+	t.Helper()
+	connString := strings.TrimSpace(os.Getenv(testDatabaseURLEnv))
+	if connString == "" {
+		switch strings.ToLower(strings.TrimSpace(os.Getenv(testDatabaseRequireEnv))) {
+		case "", "0", "false", "no":
+			t.Skipf("%s is not set; skipping PostgreSQL-backed helm test", testDatabaseURLEnv)
+		default:
+			t.Fatalf("%s is set but %s is empty; a database was required", testDatabaseRequireEnv, testDatabaseURLEnv)
+		}
+	}
+	migrateOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		db, err := kcstore.New(ctx, connString, 0, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			migrateErr = fmt.Errorf("connecting to %s and applying migrations: %w", testDatabaseURLEnv, err)
+			return
+		}
+		db.Close()
+	})
+	if migrateErr != nil {
+		t.Fatalf("test database unavailable: %v", migrateErr)
+	}
+	config, err := pgxpool.ParseConfig(connString)
+	if err != nil {
+		t.Fatalf("parsing %s: %v", testDatabaseURLEnv, err)
+	}
+	config.MaxConns = 4
+	config.MinConns = 0
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("creating test pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return NewStore(pool)
+}
+
+// uniqueNS isolates a test's rows from siblings and reruns sharing the database.
+func uniqueNS(t *testing.T, s string) string {
+	return fmt.Sprintf("%s-%s-%d", s, strings.ToLower(t.Name()), time.Now().UnixNano())
+}
+
+func rel(ns, name string) ReleaseSummary {
+	return ReleaseSummary{
+		Name: name, Namespace: ns, Chart: "nginx", ChartVersion: "1.2.3", AppVersion: "9.9", Icon: "http://i/x.png",
+		Match: MatchMeta{Home: "https://h", Sources: []string{"https://s1", "https://s2"}, Maintainers: []string{"ann"}},
+	}
+}
+
+func snapshotsIn(t *testing.T, s *Store, ns string) map[ReleaseKey]Snapshot {
+	t.Helper()
+	all, err := s.Snapshots(t.Context())
+	if err != nil {
+		t.Fatalf("Snapshots: %v", err)
+	}
+	out := map[ReleaseKey]Snapshot{}
+	for _, sn := range all {
+		if sn.Namespace == ns {
+			out[ReleaseKey{sn.ClusterID, sn.Namespace, sn.Release}] = sn
+		}
+	}
+	return out
+}
+
+func TestStore_SnapshotRoundTrip(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
+		t.Fatal(err)
+	}
+	got := snapshotsIn(t, s, ns)[ReleaseKey{"", ns, "web"}]
+	if got.Chart != "nginx" || got.ChartVersion != "1.2.3" || got.AppVersion != "9.9" || got.Icon != "http://i/x.png" {
+		t.Fatalf("chart fields: %+v", got)
+	}
+	if got.Match.Home != "https://h" || len(got.Match.Sources) != 2 || got.Match.Maintainers[0] != "ann" {
+		t.Fatalf("match: %+v", got.Match)
+	}
+	if time.Since(got.LastSeen) > time.Minute || got.LastSeen.IsZero() {
+		t.Fatalf("LastSeen %v", got.LastSeen)
+	}
+	// "local" is the same cluster as "".
+	if err := s.UpsertSnapshots(t.Context(), "local", []ReleaseSummary{rel(ns, "web")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(snapshotsIn(t, s, ns)); n != 1 {
+		t.Fatalf("local and empty must be one cluster, got %d snapshots", n)
+	}
+}
+
+func TestStore_SameReleaseTwoClusters(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	for _, c := range []string{"", "c2"} {
+		if err := s.UpsertSnapshots(t.Context(), c, []ReleaseSummary{rel(ns, "web")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(snapshotsIn(t, s, ns)); n != 2 {
+		t.Fatalf("want 2 snapshots, got %d", n)
+	}
+	k1, k2 := ReleaseKey{"", ns, "web"}, ReleaseKey{"c2", ns, "web"}
+	if err := s.SetLink(t.Context(), k1, &Link{Kind: "artifacthub", Ref: "r/p", Chart: "nginx", Method: "matched"}); err != nil {
+		t.Fatal(err)
+	}
+	got1, err := s.Tracking(t.Context(), "", []ReleaseKey{k1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got2, err := s.Tracking(t.Context(), "c2", []ReleaseKey{k2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1[k1].Link == nil || got1[k1].Link.Ref != "r/p" {
+		t.Fatalf("k1 link: %+v", got1[k1])
+	}
+	if _, ok := got2[k2]; !ok || got2[k2].Link != nil {
+		t.Fatalf("k2 must exist and stay unlinked: %+v", got2)
+	}
+}
+
+func TestStore_PruneNamespaceKeepsOthers(t *testing.T) {
+	s := testStore(t)
+	a, b := uniqueNS(t, "a"), uniqueNS(t, "b")
+	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(a, "x"), rel(a, "y"), rel(b, "x")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PruneSnapshots(t.Context(), "", a, []ReleaseSummary{rel(a, "x")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(snapshotsIn(t, s, a)); n != 1 {
+		t.Fatalf("namespace a: want 1 (x kept, y pruned), got %d", n)
+	}
+	if n := len(snapshotsIn(t, s, b)); n != 1 {
+		t.Fatalf("namespace b must be untouched, got %d", n)
+	}
+}
+
+func TestStore_PruneCascades(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	k := ReleaseKey{"", ns, "web"}
+	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLink(t.Context(), k, &Link{Kind: "repo", Ref: "https://r", Method: "manual", LinkedBy: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCheck(t.Context(), k, CheckState{Status: "linked", Latest: "2.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PruneSnapshots(t.Context(), "", ns, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Tracking(t.Context(), "", []ReleaseKey{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("link and check must be gone: %+v", got)
+	}
+}
+
+func TestStore_LinkThenUnlink(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	k := ReleaseKey{"", ns, "web"}
+	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLink(t.Context(), k, &Link{Kind: "artifacthub", Ref: "r/p", Chart: "nginx", Method: "manual", LinkedBy: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	want := CheckState{Status: "ambiguous", Latest: "2.0.0", Detail: "d", LastNotified: "2.0.0",
+		Candidates: []Candidate{{Ref: "r/p", DisplayName: "P", Publisher: "pub", Verified: true}}}
+	if err := s.SaveCheck(t.Context(), k, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Tracking(t.Context(), "", []ReleaseKey{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := got[k]
+	if tr.Link == nil || tr.Link.LinkedBy != "u" || tr.Link.LinkedAt.IsZero() || tr.LastSeen.IsZero() {
+		t.Fatalf("link: %+v", tr)
+	}
+	if tr.State == nil || tr.State.Status != "ambiguous" || tr.State.LastNotified != "2.0.0" ||
+		len(tr.State.Candidates) != 1 || !tr.State.Candidates[0].Verified || tr.State.CheckedAt.IsZero() {
+		t.Fatalf("state: %+v", tr.State)
+	}
+	if err := s.SetLink(t.Context(), k, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Tracking(t.Context(), "", []ReleaseKey{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[k].Link != nil || got[k].State != nil {
+		t.Fatalf("unlink must clear link and check: %+v", got[k])
+	}
+	if got[k].LastSeen.IsZero() {
+		t.Fatal("snapshot must remain")
+	}
+}

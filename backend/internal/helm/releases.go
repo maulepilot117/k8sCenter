@@ -70,10 +70,15 @@ type storedRelease struct {
 	} `json:"info"`
 	Chart *struct {
 		Metadata *struct {
-			Name       string `json:"name"`
-			Version    string `json:"version"`
-			AppVersion string `json:"appVersion"`
-			Icon       string `json:"icon"`
+			Name        string   `json:"name"`
+			Version     string   `json:"version"`
+			AppVersion  string   `json:"appVersion"`
+			Icon        string   `json:"icon"`
+			Home        string   `json:"home"`
+			Sources     []string `json:"sources"`
+			Maintainers []struct {
+				Name string `json:"name"`
+			} `json:"maintainers"`
 		} `json:"metadata"`
 	} `json:"chart"`
 }
@@ -198,6 +203,10 @@ func summarize(s *corev1.Secret, rel *storedRelease) ReleaseSummary {
 	if rel.Chart != nil && rel.Chart.Metadata != nil {
 		m := rel.Chart.Metadata
 		out.Chart, out.ChartVersion, out.AppVersion, out.Icon = m.Name, m.Version, m.AppVersion, m.Icon
+		out.Match = MatchMeta{Home: m.Home, Sources: m.Sources}
+		for _, mt := range m.Maintainers {
+			out.Match.Maintainers = append(out.Match.Maintainers, mt.Name)
+		}
 	}
 	return out
 }
