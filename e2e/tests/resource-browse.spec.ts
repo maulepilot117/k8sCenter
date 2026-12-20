@@ -13,7 +13,6 @@ const RESOURCES = [
   { kind: "daemonsets", path: "/workloads/daemonsets", hasRows: true },
   { kind: "replicasets", path: "/workloads/replicasets", hasRows: true },
   { kind: "services", path: "/networking/services", hasRows: true },
-  { kind: "endpoints", path: "/networking/endpoints", hasRows: true },
   { kind: "endpointslices", path: "/networking/endpointslices", hasRows: true },
   { kind: "configmaps", path: "/config/configmaps", hasRows: true },
   { kind: "secrets", path: "/config/secrets", hasRows: true },
