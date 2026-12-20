@@ -322,12 +322,17 @@ body {
 }
 
 /* ── Animation disable ── */
+/* Animations keep a 0.01ms duration so `forwards` end states still land.
+   Transitions are switched off outright: a 0.01ms duration with the default
+   `transition-property: all` animates every style change for one frame, and
+   anything measuring in that frame (CodeMirror's line height) reads the old
+   value. */
 .no-animations *,
 .no-animations *::before,
 .no-animations *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
+  transition: none !important;
 }
 
 /* ── Utility animations ── */
@@ -506,7 +511,8 @@ body {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* Off, not 0.01ms: see "Animation disable" above. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 

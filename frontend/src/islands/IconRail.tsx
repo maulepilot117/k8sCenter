@@ -6,6 +6,7 @@ import {
   getActiveDomain,
   SETTINGS_SECTION,
 } from "@/lib/constants.ts";
+import { Logo } from "@/src/components/ui/Logo.tsx";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 /**
@@ -284,17 +285,7 @@ export default function IconRail({ currentPath }: IconRailProps) {
         }}
       >
         <a href="/" aria-label="k8sCenter home" style={{ display: "flex" }}>
-          <svg viewBox="0 0 28 28" fill="none" width="28" height="28">
-            <path
-              d="M14 2L3 8.5V19.5L14 26L25 19.5V8.5L14 2Z"
-              stroke="var(--accent)"
-              strokeWidth="1.5"
-            />
-            <circle cx="14" cy="14" r="4" fill="var(--accent)" opacity="0.8" />
-            <circle cx="14" cy="6" r="1.5" fill="var(--accent)" />
-            <circle cx="7" cy="18" r="1.5" fill="var(--accent)" />
-            <circle cx="21" cy="18" r="1.5" fill="var(--accent)" />
-          </svg>
+          <Logo size={28} />
         </a>
       </div>
 
