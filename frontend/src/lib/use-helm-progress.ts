@@ -48,6 +48,7 @@ export function useHelmProgress(
           const lw = r.lastWrite;
           // A write that failed before Helm recorded a revision shows only here.
           if (
+            r.revision <= from &&
             lw?.state === "failed" &&
             lw.fromRevision === from &&
             lw.action === kind
