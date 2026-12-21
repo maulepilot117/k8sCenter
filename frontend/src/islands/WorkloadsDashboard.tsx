@@ -93,7 +93,7 @@ export default function WorkloadsDashboard({
         <WizardComponent onClose={() => setWizardOpen(false)} />
       )}
 
-      {/* Page header — 24/700 per archetype spec */}
+      {/* Page header */}
       <div
         style={{
           display: "flex",
@@ -137,7 +137,7 @@ export default function WorkloadsDashboard({
               gap: "6px",
               padding: "8px 16px",
               fontSize: "13px",
-              fontWeight: 600,
+              fontWeight: 500,
               color: "var(--bg-base)",
               background: "var(--accent)",
               borderRadius: "9px",
@@ -155,7 +155,7 @@ export default function WorkloadsDashboard({
               viewBox="0 0 16 16"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2.5"
+              strokeWidth="1.8"
             >
               <path d="M4 8h8M8 4v8" />
             </svg>
@@ -170,7 +170,7 @@ export default function WorkloadsDashboard({
               gap: "6px",
               padding: "8px 16px",
               fontSize: "13px",
-              fontWeight: 600,
+              fontWeight: 500,
               color: "var(--bg-base)",
               background: "var(--accent)",
               borderRadius: "9px",
@@ -187,7 +187,7 @@ export default function WorkloadsDashboard({
               viewBox="0 0 16 16"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2.5"
+              strokeWidth="1.8"
             >
               <path d="M4 8h8M8 4v8" />
             </svg>

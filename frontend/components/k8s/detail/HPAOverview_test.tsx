@@ -77,9 +77,9 @@ test("HPAOverview shows scale to zero, tolerance, metrics and conditions", () =>
     />,
   );
   const text = container.textContent ?? "";
-  expect(text).toContain("Min Replicas0 (scale to zero)");
-  expect(text).toContain("Scale-up Tolerance5%");
-  expect(text).toContain("Scale-down Tolerance10%");
+  expect(text).toContain("Min replicas0 (scale to zero)");
+  expect(text).toContain("Scale-up tolerance5%");
+  expect(text).toContain("Scale-down tolerance10%");
   expect(text).toContain("Scaled to zero");
   const link = body().getByText("Deployment/worker");
   expect(link.getAttribute("href")).toBe("/workloads/deployments/jobs/worker");
@@ -111,8 +111,8 @@ test("HPAOverview on an older cluster hides tolerance and the scale-to-zero badg
     />,
   );
   const text = container.textContent ?? "";
-  expect(text).toContain("Min Replicas1");
-  expect(text).toContain("Desired Replicas3");
+  expect(text).toContain("Min replicas1");
+  expect(text).toContain("Desired replicas3");
   expect(text).not.toContain("Tolerance");
   expect(text).not.toContain("Scaled to zero");
   expect(container.querySelector("table")).toBeNull();

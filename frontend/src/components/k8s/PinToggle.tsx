@@ -219,17 +219,17 @@ export function PinToggle({
   };
 
   const buttonStyle = (accent: boolean) => ({
-    padding: "6px 12px",
+    padding: "8px 12px",
     borderRadius: "9px",
     fontSize: "12px",
-    fontWeight: 600,
+    fontWeight: 500,
     fontFamily: "inherit",
     border: "1px solid var(--border-primary)",
     background: "transparent",
     color: accent ? "var(--accent)" : "var(--text-muted)",
     display: "inline-flex",
     alignItems: "center",
-    gap: "5px",
+    gap: "8px",
   });
 
   // Each situation gets its own label. "Pinned" must never stand in for a pin

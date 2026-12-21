@@ -69,18 +69,18 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
           </div>
           <Field label="Node" value={spec.nodeName ?? "-"} />
           <Field
-            label="Restart Policy"
+            label="Restart policy"
             value={spec.restartPolicy ?? "Always"}
           />
           {spec.hostUsers !== undefined && (
             <Field
-              label="User Namespace"
+              label="User namespace"
               value={spec.hostUsers ? "Host" : "Isolated (own user namespace)"}
             />
           )}
           {spec.hostnameOverride && (
             <Field
-              label="Hostname Override"
+              label="Hostname override"
               value={spec.hostnameOverride}
               mono
             />
@@ -157,7 +157,7 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
       {/* Image Volumes */}
       {imageVolumes.length > 0 && (
         <div>
-          <SectionHeader>Image Volumes</SectionHeader>
+          <SectionHeader>Image volumes</SectionHeader>
           <div className="overflow-x-auto rounded-md border border-border-primary">
             <table className="w-full text-sm">
               <thead>
@@ -169,7 +169,7 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
                     Image
                   </th>
                   <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                    Pull Policy
+                    Pull policy
                   </th>
                 </tr>
               </thead>
@@ -196,7 +196,7 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
       {/* Device Health */}
       {deviceHealth.length > 0 && (
         <div>
-          <SectionHeader>Device Health</SectionHeader>
+          <SectionHeader>Device health</SectionHeader>
           <div className="overflow-x-auto rounded-md border border-border-primary">
             <table className="w-full text-sm">
               <thead>

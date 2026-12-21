@@ -43,7 +43,6 @@ test("KeyValueTable sorts keys and renders nothing when empty", () => {
   );
   expect(keys).toEqual(["alpha", "zeta"]);
   expect(container.querySelector("td.font-mono")).not.toBeNull();
-  expect(container.querySelector("h4")?.className).toContain("uppercase");
   unmount();
   const empty = render(<KeyValueTable title="Labels" data={{}} />);
   expect(empty.container.innerHTML).toBe("");
@@ -80,7 +79,7 @@ test("MetadataSection shows fields, owner link, finalizers, labels", () => {
   expect(v.getByText("prod")).toBeTruthy();
   expect(v.getByText("uid-123")).toBeTruthy();
   expect(v.getByText("42")).toBeTruthy();
-  expect(v.getByText("Owner References")).toBeTruthy();
+  expect(v.getByText("Owner references")).toBeTruthy();
   expect(v.getByText("(controller)")).toBeTruthy();
   expect(v.getByText("kubernetes.io/pv-protection")).toBeTruthy();
   expect(v.getByText("Labels")).toBeTruthy();
@@ -126,12 +125,12 @@ test("JobOverview shows configuration, status and defaults", () => {
   expect(v.getByText("Configuration")).toBeTruthy();
   expect(v.getByText("Completions").parentElement?.textContent).toContain("5");
   expect(v.getByText("Parallelism").parentElement?.textContent).toContain("1");
-  expect(v.getByText("Backoff Limit").parentElement?.textContent).toContain(
+  expect(v.getByText("Backoff limit").parentElement?.textContent).toContain(
     "2",
   );
   expect(v.getByText("Succeeded").parentElement?.textContent).toContain("3");
   expect(v.getByText("Failed").parentElement?.textContent).toContain("4");
-  expect(v.getByText("Start Time").parentElement?.textContent).toContain("-");
+  expect(v.getByText("Start time").parentElement?.textContent).toContain("-");
 });
 
 test("IngressOverview shows load balancer, rules and tls", () => {
@@ -162,7 +161,7 @@ test("IngressOverview shows load balancer, rules and tls", () => {
     />,
   );
   const v = body();
-  expect(v.getByText("Load Balancer")).toBeTruthy();
+  expect(v.getByText("Load balancer")).toBeTruthy();
   expect(v.getByText("IP")).toBeTruthy();
   expect(v.getByText("10.0.0.1")).toBeTruthy();
   expect(v.getByText("/api")).toBeTruthy();
@@ -174,7 +173,7 @@ test("IngressOverview shows load balancer, rules and tls", () => {
 });
 
 test("NetworkPolicyOverview renders summary, selector and rules", () => {
-  const { container } = render(
+  render(
     <NetworkPolicyOverview
       resource={asResource({
         metadata: { name: "np" },
@@ -196,19 +195,18 @@ test("NetworkPolicyOverview renders summary, selector and rules", () => {
     />,
   );
   const v = body();
-  expect(v.getByText("Ingress,Egress")).toBeTruthy();
-  expect(v.getByText("Pod Selector")).toBeTruthy();
+  expect(v.getByText("Ingress, Egress")).toBeTruthy();
+  expect(v.getByText("Pod selector")).toBeTruthy();
   expect(v.getByText("app")).toBeTruthy();
-  expect(v.getByText(/Ingress Rules \(1\)/)).toBeTruthy();
-  expect(v.getByText(/Egress Rules \(0\)/)).toBeTruthy();
+  expect(v.getByText(/Ingress rules \(1\)/)).toBeTruthy();
+  expect(v.getByText(/Egress rules \(0\)/)).toBeTruthy();
   expect(v.getByText(/CIDR: 10\.0\.0\.0\/8/)).toBeTruthy();
   expect(v.getByText("(except 10.1.0.0/16)")).toBeTruthy();
   expect(v.getByText("role=web")).toBeTruthy();
   expect(v.getByText("5432/TCP")).toBeTruthy();
-  expect(container.querySelector("p.italic")?.textContent).toBe(
-    "No egress rules — all egress traffic is blocked",
-  );
-  expect(container.querySelector("span.text-success")?.textContent).toBe("→");
+  expect(
+    v.getByText("No egress rules, so all egress traffic is blocked"),
+  ).toBeTruthy();
 });
 
 test("NetworkPolicyOverview with empty selector and no peers", () => {
@@ -271,11 +269,12 @@ test("DeploymentOverview shows status, replicas, containers and bars", () => {
   expect(v.getByText("app=web, tier=fe")).toBeTruthy();
   expect(v.getByText("View vulnerability scan results")).toBeTruthy();
   expect(v.getByText("Containers")).toBeTruthy();
-  expect(v.getByText("Running")).toBeTruthy();
+  // A Deployment does not know its containers' state, so it claims none.
+  expect(v.queryByText("Running")).toBeNull();
   expect(v.getByText("8080/TCP")).toBeTruthy();
-  expect(v.getByText("CPU Request/Limit").nextElementSibling?.textContent).toBe(
-    "250m / 500m",
-  );
+  expect(
+    v.getByText("CPU request / limit").nextElementSibling?.textContent,
+  ).toBe("250m / 500m");
   const bars = [...container.querySelectorAll("div")].filter(
     (d) => d.style.height === "100%",
   ) as HTMLElement[];

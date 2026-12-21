@@ -1,3 +1,5 @@
+import { SectionHeader } from "@/components/ui/Field.tsx";
+
 interface KeyValueTableProps {
   title: string;
   data: Record<string, string>;
@@ -9,9 +11,7 @@ export function KeyValueTable({ title, data }: KeyValueTableProps) {
 
   return (
     <div>
-      <h4 className="text-xs font-medium uppercase text-text-muted mb-2">
-        {title}
-      </h4>
+      <SectionHeader>{title}</SectionHeader>
       <div className="overflow-x-auto rounded-md border border-border-primary">
         <table className="w-full text-sm">
           <thead>

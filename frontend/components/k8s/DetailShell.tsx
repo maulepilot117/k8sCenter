@@ -52,7 +52,7 @@ export default function DetailShell({
             flexWrap: "wrap",
           }}
         >
-          <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
+          <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
             {icon && (
               <span
                 style={{
@@ -72,12 +72,13 @@ export default function DetailShell({
             )}
             <div>
               <div
-                style={{ display: "flex", alignItems: "center", gap: "10px" }}
+                style={{ display: "flex", alignItems: "center", gap: "12px" }}
               >
                 <h1
                   style={{
                     margin: 0,
-                    fontSize: "21px",
+                    overflowWrap: "anywhere",
+                    fontSize: "20px",
                     fontWeight: 500,
                     letterSpacing: "-0.01em",
                   }}
@@ -93,7 +94,7 @@ export default function DetailShell({
                   style={{
                     fontSize: "12px",
                     color: "var(--text-muted)",
-                    marginTop: "3px",
+                    marginTop: "4px",
                   }}
                 >
                   {subtitle}
@@ -112,7 +113,7 @@ export default function DetailShell({
           style={{
             display: "flex",
             gap: "4px",
-            marginTop: "18px",
+            marginTop: "16px",
             marginBottom: "-20px",
             borderBottom: "1px solid var(--border-subtle)",
           }}
@@ -127,9 +128,9 @@ export default function DetailShell({
                 aria-selected={on}
                 onClick={() => onTab(t.id)}
                 style={{
-                  padding: "9px 14px",
+                  padding: "8px 16px",
                   fontSize: "13px",
-                  fontWeight: 600,
+                  fontWeight: 500,
                   fontFamily: "inherit",
                   cursor: "pointer",
                   background: "transparent",

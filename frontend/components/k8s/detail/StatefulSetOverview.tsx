@@ -27,11 +27,11 @@ export function StatefulSetOverview({ resource }: { resource: K8sResource }) {
       <div>
         <SectionHeader>Configuration</SectionHeader>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Field label="Service Name" value={spec.serviceName} />
+          <Field label="Service name" value={spec.serviceName} />
           {updateStrategy && (
             <>
               <Field
-                label="Update Strategy"
+                label="Update strategy"
                 value={updateStrategy.type ?? "RollingUpdate"}
               />
               {updateStrategy.rollingUpdate?.partition != null && (

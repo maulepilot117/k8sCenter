@@ -50,7 +50,7 @@ const DANGER_STATUSES = new Set([
   "false",
 ]);
 
-const NEUTRAL_STATUSES = new Set(["unknown", "not ready"]);
+const NEUTRAL_STATUSES = new Set(["unknown", "not ready", "normal"]);
 
 /** Maps a k8s status string to a semantic variant. Undefined → neutral. */
 function statusVariant(status: string | undefined): StatusVariant {
@@ -66,6 +66,24 @@ function statusVariant(status: string | undefined): StatusVariant {
 /** Returns Tailwind classes for a given status string. Undefined → neutral. */
 export function statusColor(status: string | undefined): string {
   return VARIANT_CLASSES[statusVariant(status)];
+}
+
+/** Conditions that report a problem, so True is the bad state. */
+const PROBLEM_CONDITION =
+  /Pressure$|Unavailable$|Fail|^(Suspended|DisruptionTarget|Stalled)$/;
+
+/**
+ * A status for `statusColor` from a condition's type and value. A node's
+ * `MemoryPressure: False` is healthy, so the value alone is not enough.
+ */
+export function conditionVariant(
+  type: string,
+  status: string,
+): "ready" | "failed" | "unknown" {
+  if (status !== "True" && status !== "False") return "unknown";
+  return (status === "True") === PROBLEM_CONDITION.test(type)
+    ? "failed"
+    : "ready";
 }
 
 /** Returns inline style object for a given status string using CSS variables. */

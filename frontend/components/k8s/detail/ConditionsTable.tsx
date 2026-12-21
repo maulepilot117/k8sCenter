@@ -1,5 +1,6 @@
+import { SectionHeader } from "@/components/ui/Field.tsx";
 import { age } from "@/lib/format.ts";
-import { statusColor } from "@/lib/status-colors.ts";
+import { conditionVariant, statusColor } from "@/lib/status-colors.ts";
 
 interface Condition {
   type: string;
@@ -18,9 +19,7 @@ export function ConditionsTable({ conditions }: ConditionsTableProps) {
 
   return (
     <div>
-      <h4 className="text-xs font-medium uppercase text-text-muted mb-2">
-        Conditions
-      </h4>
+      <SectionHeader>Conditions</SectionHeader>
       <div className="overflow-x-auto rounded-md border border-border-primary">
         <table className="w-full text-sm">
           <thead>
@@ -38,7 +37,7 @@ export function ConditionsTable({ conditions }: ConditionsTableProps) {
                 Message
               </th>
               <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                Last Transition
+                Last transition
               </th>
             </tr>
           </thead>
@@ -51,7 +50,7 @@ export function ConditionsTable({ conditions }: ConditionsTableProps) {
                 <td className="px-3 py-1.5">
                   <span
                     className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusColor(
-                      c.status,
+                      conditionVariant(c.type, c.status),
                     )}`}
                   >
                     {c.status}

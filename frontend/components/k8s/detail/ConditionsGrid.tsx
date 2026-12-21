@@ -1,4 +1,6 @@
+import { SectionHeader } from "@/components/ui/Field.tsx";
 import { age } from "@/lib/format.ts";
+import { conditionVariant } from "@/lib/status-colors.ts";
 
 export interface ConditionsGridProps {
   conditions: {
@@ -10,40 +12,10 @@ export interface ConditionsGridProps {
   }[];
 }
 
-function SectionTitle({ title }: { title: string }) {
-  return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "8px",
-        marginBottom: "10px",
-      }}
-    >
-      <span
-        style={{
-          fontSize: "11px",
-          fontWeight: 600,
-          textTransform: "uppercase",
-          letterSpacing: "0.08em",
-          color: "var(--text-muted)",
-        }}
-      >
-        {title}
-      </span>
-      <span
-        style={{ flex: 1, height: "1px", background: "var(--border-subtle)" }}
-      />
-    </div>
-  );
-}
-
-export { SectionTitle };
-
 export function ConditionsGrid({ conditions }: ConditionsGridProps) {
   return (
     <div style={{ marginBottom: "20px" }}>
-      <SectionTitle title="Conditions" />
+      <SectionHeader>Conditions</SectionHeader>
       <div
         style={{
           border: "1px solid var(--border-primary)",
@@ -58,7 +30,7 @@ export function ConditionsGrid({ conditions }: ConditionsGridProps) {
               display: "grid",
               gridTemplateColumns: "140px 60px 1fr 80px",
               gap: "12px",
-              padding: "10px 14px",
+              padding: "12px 16px",
               borderBottom:
                 i < conditions.length - 1
                   ? "1px solid var(--border-subtle)"
@@ -82,7 +54,10 @@ export function ConditionsGrid({ conditions }: ConditionsGridProps) {
               style={{
                 fontFamily: "var(--font-mono)",
                 fontWeight: 500,
-                color: c.status === "True" ? "var(--success)" : "var(--error)",
+                color:
+                  conditionVariant(c.type, c.status) === "failed"
+                    ? "var(--error)"
+                    : "var(--text-secondary)",
               }}
             >
               {c.status}

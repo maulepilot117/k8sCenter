@@ -42,7 +42,7 @@ test("ClusterRoleBindingOverview shows role ref and subjects", () => {
   const { container } = render(
     <ClusterRoleBindingOverview resource={resource} />,
   );
-  expect(container.textContent).toContain("Role Reference");
+  expect(container.textContent).toContain("Role reference");
   expect(container.textContent).toContain("cluster-admin");
   expect(container.textContent).toContain("alice");
   expect(container.querySelector("a")?.className).toContain("text-brand");
@@ -55,7 +55,7 @@ test("ClusterRoleOverview lists rules", () => {
     rules: [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list"] }],
   });
   const { container } = render(<ClusterRoleOverview resource={resource} />);
-  expect(texts(container, "th")).toEqual(["API Groups", "Resources", "Verbs"]);
+  expect(texts(container, "th")).toEqual(["API groups", "Resources", "Verbs"]);
   expect(container.textContent).toContain("pods");
   expect(container.textContent).toContain("list");
 });
@@ -88,7 +88,7 @@ test("ConditionsGrid colours status and shows message fallback", () => {
   const statusSpans = Array.from(container.querySelectorAll("span")).filter(
     (s) => s.textContent === "True" || s.textContent === "False",
   ) as HTMLElement[];
-  expect(statusSpans[0].style.color).toBe("var(--success)");
+  expect(statusSpans[0].style.color).toBe("var(--text-secondary)");
   expect(statusSpans[1].style.color).toBe("var(--error)");
 });
 
@@ -119,7 +119,7 @@ test("ConditionsTable renders headers, badges and dashes", () => {
     "Status",
     "Reason",
     "Message",
-    "Last Transition",
+    "Last transition",
   ]);
   const badges = container.querySelectorAll("tbody span");
   expect(badges[0].className).toContain("bg-success/10");
@@ -179,13 +179,13 @@ test("ContainerResourcesTable shows requests and limits", () => {
       ]}
     />,
   );
-  expect(container.textContent).toContain("Resource Requests & Limits");
+  expect(container.textContent).toContain("Resource requests & limits");
   expect(texts(container, "th")).toEqual([
     "Container",
-    "CPU Request",
-    "CPU Limit",
-    "Memory Request",
-    "Memory Limit",
+    "CPU request",
+    "CPU limit",
+    "Memory request",
+    "Memory limit",
   ]);
   expect(texts(container, "tbody td")).toEqual([
     "app",
@@ -216,10 +216,9 @@ test("CronJobOverview shows schedule, suspend badge and active jobs", () => {
   expect(container.textContent).toContain("*/5 * * * *");
   expect(container.textContent).toContain("Allow");
   expect(container.textContent).toContain("3d ago");
-  expect(container.textContent).toContain("Active Job References");
+  expect(container.textContent).toContain("Active job references");
+  expect(container.textContent).toContain("SuspendedYes");
   const badges = Array.from(container.querySelectorAll("span"));
-  const yes = badges.find((s) => s.textContent === "Yes");
-  expect(yes?.className).toContain("bg-warning/10");
   const ref = badges.find((s) => s.textContent === "cj-123");
   expect(ref?.className).toContain("bg-accent-dim");
 });
@@ -230,12 +229,9 @@ test("CronJobOverview not suspended, no status", () => {
     spec: { schedule: "0 * * * *", concurrencyPolicy: "Forbid" },
   });
   const { container } = render(<CronJobOverview resource={resource} />);
-  const no = Array.from(container.querySelectorAll("span")).find(
-    (s) => s.textContent === "No",
-  );
-  expect(no?.className).toContain("bg-success/10");
+  expect(container.textContent).toContain("SuspendedNo");
   expect(container.textContent).toContain("Forbid");
-  expect(container.textContent).not.toContain("Active Job References");
+  expect(container.textContent).not.toContain("Active job references");
 });
 
 test("DaemonSetOverview shows counts, containers and selector", () => {
@@ -265,7 +261,7 @@ test("DaemonSetOverview shows counts, containers and selector", () => {
   const { container } = render(<DaemonSetOverview resource={resource} />);
   expect(texts(container, "dd").slice(0, 4)).toEqual(["5", "4", "3", "2"]);
   expect(container.textContent).toContain("ghcr.io/x/agent:1.2");
-  expect(container.textContent).toContain("Resource Requests & Limits");
+  expect(container.textContent).toContain("Resource requests & limits");
   expect(container.textContent).toContain("Selector");
   expect(container.querySelector("div")?.className).toBe("space-y-4");
 });

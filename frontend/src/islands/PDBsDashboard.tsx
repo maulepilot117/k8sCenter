@@ -73,7 +73,7 @@ export default function PDBsDashboard() {
             gap: "6px",
             padding: "8px 16px",
             fontSize: "13px",
-            fontWeight: 600,
+            fontWeight: 500,
             color: "var(--bg-base)",
             background: "var(--accent)",
             borderRadius: "9px",
@@ -90,7 +90,7 @@ export default function PDBsDashboard() {
             viewBox="0 0 16 16"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2.5"
+            strokeWidth="1.8"
           >
             <path d="M4 8h8M8 4v8" />
           </svg>

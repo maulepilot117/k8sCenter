@@ -24,7 +24,7 @@ export function RulesTable({ rules }: { rules?: Rule[] }) {
           <thead>
             <tr className="border-b border-border-primary">
               <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                API Groups
+                API groups
               </th>
               <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
                 Resources

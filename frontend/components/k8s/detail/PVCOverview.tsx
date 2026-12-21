@@ -35,23 +35,23 @@ export function PVCOverview({ resource }: { resource: K8sResource }) {
               </span>
             </div>
           </div>
-          <Field label="Storage Class" value={spec?.storageClassName ?? "-"} />
+          <Field label="Storage class" value={spec?.storageClassName ?? "-"} />
           <Field
-            label="Access Modes"
+            label="Access modes"
             value={spec?.accessModes?.join(",") ?? "-"}
           />
           <Field
-            label="Requested Capacity"
+            label="Requested capacity"
             value={spec?.resources?.requests?.storage ?? "-"}
             mono
           />
           <Field
-            label="Actual Capacity"
+            label="Actual capacity"
             value={status?.capacity?.storage ?? "-"}
             mono
           />
-          <Field label="Volume Name" value={spec?.volumeName ?? "-"} mono />
-          {usage && <Field label="Pod Usage" value={usage} />}
+          <Field label="Volume name" value={spec?.volumeName ?? "-"} mono />
+          {usage && <Field label="Pod usage" value={usage} />}
         </div>
       </div>
 

@@ -44,7 +44,7 @@ export function IngressOverview({ resource }: { resource: K8sResource }) {
       {/* Load Balancer */}
       {lbIngress && lbIngress.length > 0 && (
         <div>
-          <SectionHeader>Load Balancer</SectionHeader>
+          <SectionHeader>Load balancer</SectionHeader>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {withUniqueKeys(lbIngress, (lb) => lb.ip ?? lb.hostname ?? "").map(
               ({ item: lb, key }) => (
@@ -111,7 +111,7 @@ export function IngressOverview({ resource }: { resource: K8sResource }) {
                     Hosts
                   </th>
                   <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                    Secret Name
+                    Secret name
                   </th>
                 </tr>
               </thead>

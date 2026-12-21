@@ -1,9 +1,8 @@
-import { Field, SectionHeader } from "@/components/ui/Field.tsx";
+import { Field, SectionHeader, Timestamp } from "@/components/ui/Field.tsx";
 import {
   CLUSTER_SCOPED_KINDS,
   RESOURCE_DETAIL_PATHS,
 } from "@/lib/constants.ts";
-import { age } from "@/lib/format.ts";
 import type { K8sResource } from "@/lib/k8s-types.ts";
 import { KeyValueTable } from "./KeyValueTable.tsx";
 
@@ -16,26 +15,29 @@ export function MetadataSection({ resource }: MetadataSectionProps) {
 
   return (
     <div className="space-y-4">
-      <h3 className="text-sm font-semibold text-text-primary">Metadata</h3>
+      <SectionHeader>Metadata</SectionHeader>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Field label="Name" value={meta.name} />
         {meta.namespace && <Field label="Namespace" value={meta.namespace} />}
         <Field label="UID" value={meta.uid} mono />
         <Field
           label="Created"
-          value={`${meta.creationTimestamp} (${age(meta.creationTimestamp)})`}
+          value={<Timestamp iso={meta.creationTimestamp} />}
         />
         {meta.resourceVersion && (
-          <Field label="Resource Version" value={meta.resourceVersion} />
+          <Field label="Resource version" value={meta.resourceVersion} />
         )}
         {meta.deletionTimestamp && (
-          <Field label="Deletion Timestamp" value={meta.deletionTimestamp} />
+          <Field
+            label="Deletion requested"
+            value={<Timestamp iso={meta.deletionTimestamp} />}
+          />
         )}
       </div>
 
       {meta.ownerReferences && meta.ownerReferences.length > 0 && (
         <div>
-          <SectionHeader>Owner References</SectionHeader>
+          <SectionHeader>Owner references</SectionHeader>
           <div className="space-y-1">
             {meta.ownerReferences.map((ref) => {
               // Build a link to the owner's detail page if we know its route

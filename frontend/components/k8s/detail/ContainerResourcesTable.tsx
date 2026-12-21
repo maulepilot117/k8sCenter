@@ -27,7 +27,7 @@ export function ContainerResourcesTable({
 
   return (
     <div>
-      <SectionHeader>Resource Requests &amp; Limits</SectionHeader>
+      <SectionHeader>Resource requests &amp; limits</SectionHeader>
       <div className="overflow-x-auto rounded-md border border-border-primary">
         <table className="w-full text-sm">
           <thead>
@@ -36,16 +36,16 @@ export function ContainerResourcesTable({
                 Container
               </th>
               <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                CPU Request
+                CPU request
               </th>
               <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                CPU Limit
+                CPU limit
               </th>
               <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                Memory Request
+                Memory request
               </th>
               <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                Memory Limit
+                Memory limit
               </th>
             </tr>
           </thead>

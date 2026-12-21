@@ -193,15 +193,12 @@ export default function MetricsRail({
       <GlassCard padding={16} style={{ position: "sticky", top: "20px" }}>
         <div
           style={{
-            fontSize: "11px",
-            fontWeight: 600,
-            textTransform: "uppercase",
-            letterSpacing: "0.07em",
+            fontSize: "12px",
             color: "var(--text-muted)",
             marginBottom: "12px",
           }}
         >
-          Live Metrics
+          Last 30 minutes
         </div>
         <p
           style={{
@@ -220,35 +217,14 @@ export default function MetricsRail({
   // Still checking or loading: render the rail with skeleton tiles
   return (
     <GlassCard padding={16} style={{ position: "sticky", top: "20px" }}>
-      {/* Rail header */}
       <div
         style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "6px",
+          fontSize: "12px",
+          color: "var(--text-muted)",
           marginBottom: "16px",
         }}
       >
-        <span
-          style={{
-            width: "6px",
-            height: "6px",
-            borderRadius: "50%",
-            background: "var(--success)",
-            flexShrink: 0,
-          }}
-        />
-        <span
-          style={{
-            fontSize: "11px",
-            fontWeight: 600,
-            textTransform: "uppercase",
-            letterSpacing: "0.07em",
-            color: "var(--text-muted)",
-          }}
-        >
-          Live
-        </span>
+        Last 30 minutes
       </div>
 
       {/* KPI tiles */}
@@ -270,10 +246,7 @@ function KpiTile({ kpi }: { kpi: KpiState }) {
     >
       <div
         style={{
-          fontSize: "11px",
-          fontWeight: 600,
-          textTransform: "uppercase",
-          letterSpacing: "0.07em",
+          fontSize: "12px",
           color: "var(--text-muted)",
           marginBottom: "4px",
         }}
@@ -282,12 +255,13 @@ function KpiTile({ kpi }: { kpi: KpiState }) {
       </div>
       <div
         style={{
-          fontSize: "17px",
-          fontWeight: 650,
+          fontSize: "18px",
+          fontWeight: 500,
+          fontFamily: "var(--font-mono)",
           color: kpi.error ? "var(--text-muted)" : "var(--text-primary)",
           fontVariantNumeric: "tabular-nums",
           lineHeight: 1.2,
-          marginBottom: "6px",
+          marginBottom: "8px",
         }}
       >
         {kpi.loading ? (
@@ -301,7 +275,7 @@ function KpiTile({ kpi }: { kpi: KpiState }) {
             }}
           />
         ) : (
-          kpi.value
+          (kpi.series.length === 0 && !kpi.error && "No data") || kpi.value
         )}
       </div>
       {kpi.series.length > 0 && (
@@ -311,16 +285,6 @@ function KpiTile({ kpi }: { kpi: KpiState }) {
           height={32}
           stroke="var(--accent)"
           fill="color-mix(in srgb, var(--accent) 14%, transparent)"
-        />
-      )}
-      {kpi.series.length === 0 && !kpi.loading && (
-        <div
-          style={{
-            height: "32px",
-            borderRadius: "4px",
-            background: "var(--bg-elevated)",
-            opacity: 0.4,
-          }}
         />
       )}
     </div>

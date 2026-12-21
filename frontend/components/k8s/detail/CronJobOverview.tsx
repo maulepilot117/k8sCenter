@@ -1,7 +1,6 @@
 import { Field, SectionHeader } from "@/components/ui/Field.tsx";
 import { age } from "@/lib/format.ts";
 import type { CronJob, K8sResource } from "@/lib/k8s-types.ts";
-import { statusColor } from "@/lib/status-colors.ts";
 
 export function CronJobOverview({ resource }: { resource: K8sResource }) {
   const cj = resource as CronJob;
@@ -18,20 +17,9 @@ export function CronJobOverview({ resource }: { resource: K8sResource }) {
         <SectionHeader>Configuration</SectionHeader>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <Field label="Schedule" value={spec.schedule} mono />
-          <div>
-            <dt className="text-xs font-medium text-text-muted">Suspend</dt>
-            <dd className="mt-0.5">
-              <span
-                className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
-                  suspended ? statusColor("warning") : statusColor("active")
-                }`}
-              >
-                {suspended ? "Yes" : "No"}
-              </span>
-            </dd>
-          </div>
+          <Field label="Suspended" value={suspended ? "Yes" : "No"} />
           <Field
-            label="Concurrency Policy"
+            label="Concurrency policy"
             value={spec.concurrencyPolicy ?? "Allow"}
           />
         </div>
@@ -42,21 +30,21 @@ export function CronJobOverview({ resource }: { resource: K8sResource }) {
         <SectionHeader>Status</SectionHeader>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <Field
-            label="Last Schedule"
+            label="Last schedule"
             value={
               status?.lastScheduleTime
                 ? `${age(status.lastScheduleTime)} ago`
                 : "-"
             }
           />
-          <Field label="Active Jobs" value={String(activeJobs)} />
+          <Field label="Active jobs" value={String(activeJobs)} />
         </div>
       </div>
 
       {/* Active Job Names */}
       {status?.active && status.active.length > 0 && (
         <div>
-          <SectionHeader>Active Job References</SectionHeader>
+          <SectionHeader>Active job references</SectionHeader>
           <div className="flex flex-wrap gap-1.5">
             {status.active.map((ref) => (
               <span
