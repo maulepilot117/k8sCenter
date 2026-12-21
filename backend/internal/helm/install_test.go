@@ -194,6 +194,24 @@ func TestInstallPreview_MasksSecrets(t *testing.T) {
 	}
 }
 
+func TestInstallPreview_ShowsHooksMasked(t *testing.T) {
+	f := newInstallFixture(t)
+	f.ops.dry = mkRelease("a", "web", 1, rcommon.StatusPendingInstall, "2", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n", nil)
+	f.ops.dry.Hooks = []*releasev1.Hook{{Path: "web/templates/hook.yaml", Manifest: "apiVersion: v1\nkind: Secret\nmetadata:\n  name: hook-secret\ndata:\n  token: aG9va3NlY3JldA==\n"}}
+	rr := f.installPreview(t, InstallRequest{})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	if strings.Contains(rr.Body.String(), "aG9va3NlY3JldA==") {
+		t.Errorf("response leaks hook Secret data: %s", rr.Body)
+	}
+	var resp struct{ Data InstallPreview }
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if m := resp.Data.Manifest; !strings.Contains(m, "hook-secret") || !strings.Contains(m, "masked, sha256:") || !strings.Contains(m, "name: c") {
+		t.Errorf("manifest = %s", m)
+	}
+}
+
 func TestGetRelease_404CarriesLastWrite(t *testing.T) {
 	f := newInstallFixture(t)
 	f.ops.upErr = errors.New("SDK-SECRET-TEXT")

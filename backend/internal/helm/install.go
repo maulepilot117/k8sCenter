@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -361,7 +362,16 @@ func (h *Handler) HandleInstallPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := InstallPreview{ChartDigest: digest}
-	p.Manifest, p.ManifestTruncated = cutLines(maskSecrets(dry.Manifest), maxDiffBytes)
+	// Hooks run too, so the preview shows them, laid out as helm template does.
+	var m strings.Builder
+	m.WriteString(dry.Manifest)
+	for _, hk := range dry.Hooks {
+		if hk != nil {
+			fmt.Fprintf(&m, "\n---\n# Source: %s\n%s", hk.Path, hk.Manifest)
+		}
+	}
+	p.Manifest, p.ManifestTruncated = cutLines(maskSecrets(m.String()), maxDiffBytes)
+	// NOTES is free text, which maskSecrets (YAML Secrets only) cannot mask.
 	if dry.Info != nil {
 		p.Notes = strings.ToValidUTF8(truncate(dry.Info.Notes, maxChangelog), "")
 	}
@@ -382,7 +392,7 @@ func (h *Handler) HandleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if !h.canWriteStorage(w, ctx, user, clusterID, body.Namespace, storageWriteVerbs) {
+	if !h.canWriteStorage(w, ctx, user, clusterID, body.Namespace, storageWriteVerbs()) {
 		return
 	}
 	ops, ok := h.opsFor(w, r, user, clusterID, body.Namespace)

@@ -233,3 +233,52 @@ test("install progress ends with the failure from a 404's lastWrite", async () =
     body().getByText("Install failed: Helm reported an error"),
   );
 });
+
+test("a failed defaults load leaves no old values and clears on a new chart", async () => {
+  serve([]);
+  const served = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const b = init?.body ? JSON.parse(String(init.body)) : null;
+    if (
+      String(input).endsWith("/charts/defaults") &&
+      b?.source?.chart === "redis"
+    ) {
+      return bad("The chart could not be read", "", 502);
+    }
+    return served(input, init);
+  }) as unknown as typeof fetch;
+  await fillAndPreview();
+  const values = () =>
+    (body().getByLabelText("values") as HTMLTextAreaElement).value;
+  fireEvent.change(body().getByLabelText("Chart"), {
+    target: { value: "redis" },
+  });
+  await waitFor(() => body().getByText("The chart could not be read"));
+  expect(values()).toBe("");
+  fireEvent.change(body().getByLabelText("Chart"), {
+    target: { value: "nginx" },
+  });
+  await waitFor(() => expect(values()).toBe("replicas: 1 # 2.0.0\n"));
+  expect(body().queryByText("The chart could not be read")).toBeNull();
+});
+
+test("install progress drops ?installing=1 so a reload does not restart it", async () => {
+  globalThis.history.replaceState(
+    null,
+    "",
+    "/helm/team-a/web?installing=1&x=2#top",
+  );
+  globalThis.fetch = (async () =>
+    bad(
+      "Release not found",
+      "release_not_found",
+      404,
+    )) as unknown as typeof fetch;
+  render(
+    <HelmReleaseDetail namespace="team-a" name="web" installing pollMs={10} />,
+  );
+  await waitFor(() => body().getByText("Installing…"));
+  expect(globalThis.location.pathname).toBe("/helm/team-a/web");
+  expect(globalThis.location.search).toBe("?x=2");
+  expect(globalThis.location.hash).toBe("#top");
+});

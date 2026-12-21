@@ -297,7 +297,12 @@ export default function HelmReleaseDetail({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: starts once, on mount
   useEffect(() => {
-    if (installing) start("install", 0, "");
+    if (!installing) return;
+    start("install", 0, "");
+    // A reload must not start watching the install over again.
+    const url = new URL(globalThis.location.href);
+    url.searchParams.delete("installing");
+    globalThis.history.replaceState(globalThis.history.state, "", url);
   }, []);
 
   useEffect(() => {

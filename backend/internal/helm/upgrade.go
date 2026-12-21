@@ -84,7 +84,7 @@ type WriteAccepted struct {
 // of every upgrade and rollback handler.
 func (h *Handler) beginWrite(w http.ResponseWriter, r *http.Request, body any) (*auth.User, string, *ReleaseDetail, bool) {
 	if h.restCfg == nil {
-		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm upgrade and rollback are not available", "")
+		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm changes are not available", "")
 		return nil, "", nil, false
 	}
 	user, clusterID, d, ok := h.readReleaseAsUser(w, r)
@@ -349,7 +349,7 @@ func (h *Handler) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "version and chartDigest are required", "")
 		return
 	}
-	if !h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace, storageWriteVerbs) {
+	if !h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace, storageWriteVerbs()) {
 		return
 	}
 	link, ok := h.sourceLink(w, r, clusterID, d)

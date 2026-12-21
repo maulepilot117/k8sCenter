@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -254,5 +255,29 @@ func TestUpgrade_ChartDigestPinned(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if c := f.ops.called(); slices.Contains(c, "upgrade") {
 		t.Errorf("SDK calls = %v, want no upgrade", c)
+	}
+}
+
+func TestCanWriteStorage_FailsClosed(t *testing.T) {
+	h := newTestHandler(t, &fakeClients{cs: seeded(t)})
+	rr := httptest.NewRecorder()
+	if h.canWriteStorage(rr, t.Context(), testUser, "local", "a", []string{"create"}) || rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("no checker: status %d", rr.Code)
+	}
+	if _, msg := errReason(t, rr); msg != "Helm changes are not available" {
+		t.Errorf("message = %q", msg)
+	}
+	h.SetAccessChecker(allowAll{})
+	for _, verbs := range [][]string{nil, {}} {
+		rr = httptest.NewRecorder()
+		if h.canWriteStorage(rr, t.Context(), testUser, "local", "a", verbs) || rr.Code != http.StatusInternalServerError {
+			t.Errorf("verbs %v: allowed, status %d", verbs, rr.Code)
+		}
+	}
+	// Each call gets its own slice, so no caller can change another's check.
+	v := storageWriteVerbs()
+	v[0] = "get"
+	if got := storageWriteVerbs(); !slices.Equal(got, []string{"create", "update"}) {
+		t.Errorf("storageWriteVerbs() = %v", got)
 	}
 }

@@ -72,8 +72,9 @@ func (h *Handler) SetAccessChecker(a accessChecker) { h.access = a }
 func (h *Handler) SetBaseContext(ctx context.Context) { h.baseCtx = ctx }
 
 // storageWriteVerbs are what Helm needs on Secrets to record a new revision
-// (install, upgrade, rollback); an uninstall needs "delete".
-var storageWriteVerbs = []string{"create", "update"}
+// (install, upgrade, rollback); an uninstall needs "delete". A fresh slice
+// each call, so no caller can change what another checks.
+func storageWriteVerbs() []string { return []string{"create", "update"} }
 
 // canWriteStorage checks, as the user on clusterID, that they may use verbs
 // on Secrets in namespace, where Helm keeps the release's revisions. Without
@@ -81,7 +82,12 @@ var storageWriteVerbs = []string{"create", "update"}
 // progress poll could not see.
 func (h *Handler) canWriteStorage(w http.ResponseWriter, ctx context.Context, user *auth.User, clusterID, namespace string, verbs []string) bool {
 	if h.access == nil {
-		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm upgrade and rollback are not available", "")
+		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm changes are not available", "")
+		return false
+	}
+	if len(verbs) == 0 { // checking nothing must not read as allowed
+		h.logger.Error("helm storage permission check called with no verbs", "cluster", clusterID)
+		httputil.WriteError(w, http.StatusInternalServerError, "Your permissions on this cluster could not be checked", "")
 		return false
 	}
 	for _, verb := range verbs {

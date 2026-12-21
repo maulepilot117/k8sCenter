@@ -171,9 +171,12 @@ export default function HelmInstall() {
     };
   }, [sourceKey]);
 
-  // A new version starts the values over from the chart's own.
+  // A new version starts the values over from the chart's own; nothing from
+  // the previous chart survives, not its values and not its error.
   useEffect(() => {
     setAbout(null);
+    setText("");
+    setError(null);
     if (!sourceKey || !version) return;
     let stale = false;
     apiPost<HelmChartDefaults>("/v1/helm/charts/defaults", {

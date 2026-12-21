@@ -282,20 +282,42 @@ func (h *Handler) HandleUpdateRepository(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	kept := func() (bool, error) {
-		_, creds, err := h.repos.Get(r.Context(), id)
-		return err == nil && creds.Password != "", err
+	old, creds, err := h.repos.Get(r.Context(), id)
+	if err != nil {
+		h.writeRepoStoreErr(w, "read", err)
+		return
 	}
+	kept := func() (bool, error) { return creds.Password != "", nil }
 	if !h.checkRepoBody(r.Context(), w, b, kept) {
 		return
 	}
-	err := h.repoAdmin.Update(r.Context(), id, Repository{Name: b.Name, Kind: b.Kind, URL: b.URL, Username: b.Username}, b.Password)
+	// A kept password would go to the new host on the next check.
+	if b.Password == nil && creds.Password != "" && !sameRepoOrigin(old.URL, b.URL) {
+		httputil.WriteError(w, http.StatusBadRequest, "Enter the password again when changing the repository's address", "")
+		return
+	}
+	err = h.repoAdmin.Update(r.Context(), id, Repository{Name: b.Name, Kind: b.Kind, URL: b.URL, Username: b.Username}, b.Password)
 	h.auditRepo(r, user, audit.ActionHelmRepositoryUpdate, b.Name, string(b.Kind)+" "+b.URL, err)
 	if err != nil {
 		h.writeRepoStoreErr(w, "save", err)
 		return
 	}
 	h.writeRepo(r.Context(), w, http.StatusOK, id)
+}
+
+// sameRepoOrigin reports whether two repository URLs reach the same origin. An
+// oci:// reference is its registry's https origin. An unparsable URL never
+// matches.
+func sameRepoOrigin(a, b string) bool {
+	parse := func(s string) (*url.URL, error) {
+		if rest, ok := strings.CutPrefix(s, "oci://"); ok {
+			s = "https://" + rest
+		}
+		return url.Parse(s)
+	}
+	ua, errA := parse(a)
+	ub, errB := parse(b)
+	return errA == nil && errB == nil && sameOrigin(ua, ub)
 }
 
 // HandleDeleteRepository serves DELETE /settings/helm-repositories/{id}. The

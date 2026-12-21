@@ -193,6 +193,48 @@ func TestRepositories_HTTPUpdateRefusesKeptPassword(t *testing.T) {
 	}
 }
 
+// A kept password must never follow the repository to another origin: the next
+// check would send it to whoever runs that host.
+func TestRepositories_UpdateRefusesKeptPasswordToNewOrigin(t *testing.T) {
+	h, rs, _, _ := repoHandler(t)
+	id, _ := rs.Create(t.Context(), Repository{Name: "x", Kind: RepoHTTP, URL: "https://93.184.216.34/c", Username: "bot"}, "pw", "a")
+	p := map[string]string{"id": strconv.FormatInt(id, 10)}
+	for _, body := range []string{
+		`{"name":"x","kind":"http","url":"https://93.184.216.35/c","username":"bot"}`,
+		`{"name":"x","kind":"http","url":"https://93.184.216.34:8443/c","username":"bot"}`,
+		`{"name":"x","kind":"oci","url":"oci://93.184.216.35/c","username":"bot"}`,
+	} {
+		rr := doReq(t, adminUser, "local", http.MethodPut, "/", body, h.HandleUpdateRepository, p)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "Enter the password again") {
+			t.Fatalf("%s: status %d %s", body, rr.Code, rr.Body)
+		}
+		if got := rs.repos[id].URL; got != "https://93.184.216.34/c" || rs.pw[id] != "pw" {
+			t.Fatalf("%s: store changed: %s %q", body, got, rs.pw[id])
+		}
+	}
+	// Same origin, another path keeps the password.
+	rr := doReq(t, adminUser, "local", http.MethodPut, "/", `{"name":"x","kind":"http","url":"https://93.184.216.34/d","username":"bot"}`, h.HandleUpdateRepository, p)
+	if rr.Code != http.StatusOK || rs.pw[id] != "pw" {
+		t.Fatalf("same origin: status %d %s", rr.Code, rr.Body)
+	}
+	// oci at the same host is the same https origin.
+	rr = doReq(t, adminUser, "local", http.MethodPut, "/", `{"name":"x","kind":"oci","url":"oci://93.184.216.34/d","username":"bot"}`, h.HandleUpdateRepository, p)
+	if rr.Code != http.StatusOK || rs.pw[id] != "pw" {
+		t.Fatalf("oci same origin: status %d %s", rr.Code, rr.Body)
+	}
+	// A new password may go anywhere.
+	rr = doReq(t, adminUser, "local", http.MethodPut, "/", `{"name":"x","kind":"http","url":"https://93.184.216.35/c","username":"bot","password":"new"}`, h.HandleUpdateRepository, p)
+	if rr.Code != http.StatusOK || rs.pw[id] != "new" {
+		t.Fatalf("new password: status %d %s", rr.Code, rr.Body)
+	}
+	// No stored password: a username alone may move.
+	id2, _ := rs.Create(t.Context(), Repository{Name: "y", Kind: RepoHTTP, URL: "https://93.184.216.34/c", Username: "bot"}, "", "a")
+	rr = doReq(t, adminUser, "local", http.MethodPut, "/", `{"name":"y","kind":"http","url":"https://93.184.216.35/c","username":"bot"}`, h.HandleUpdateRepository, map[string]string{"id": strconv.FormatInt(id2, 10)})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("username only: status %d %s", rr.Code, rr.Body)
+	}
+}
+
 func TestRepositories_NameTakenAndUnknownID(t *testing.T) {
 	h, rs, _, _ := repoHandler(t)
 	_, _ = rs.Create(t.Context(), Repository{Name: "x", Kind: RepoHTTP, URL: "https://93.184.216.34/c"}, "", "a")
