@@ -5,21 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/Masterminds/semver/v3"
-	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/chart"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
-	"helm.sh/helm/v4/pkg/kube"
-	"helm.sh/helm/v4/pkg/release"
-	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
-	"k8s.io/client-go/rest"
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/kubecenter/kubecenter/internal/audit"
@@ -34,10 +27,6 @@ const (
 	maxWriteBody = 4 << 20
 	// maxChangelog bounds the chart's artifacthub.io/changes text sent back.
 	maxChangelog = 8 << 10
-	// sdkWaitTimeout is how long an upgrade or rollback waits for its
-	// resources to become ready.
-	sdkWaitTimeout = 5 * time.Minute
-	maxHistory     = 10
 )
 
 // chartSlots bounds concurrent chart downloads: each can hold ~120 MiB.
@@ -84,74 +73,6 @@ type UpgradeRequest struct {
 // client polls the release until its revision passes this one.
 type WriteAccepted struct {
 	Revision int `json:"revision"`
-}
-
-// releaseOps is the Helm SDK over one request's impersonating REST config.
-// Revision 0 means the latest.
-type releaseOps interface {
-	current(ctx context.Context, name string, revision int) (*releasev1.Release, error)
-	dryRunUpgrade(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (*releasev1.Release, error)
-	upgrade(ctx context.Context, name string, ch chart.Charter, vals map[string]any) error
-	rollback(ctx context.Context, name string, revision int) error
-}
-
-// sdkOps is releaseOps over one action.Configuration, never shared across requests.
-type sdkOps struct {
-	cfg       *action.Configuration
-	namespace string
-}
-
-func newSDKOps(cfg *rest.Config, namespace string, logger *slog.Logger) (releaseOps, error) {
-	ac, err := newActionConfig(cfg, namespace, logger)
-	if err != nil {
-		return nil, err
-	}
-	return &sdkOps{cfg: ac, namespace: namespace}, nil
-}
-
-func asV1(r release.Releaser, err error) (*releasev1.Release, error) {
-	if err != nil {
-		return nil, err
-	}
-	rel, ok := r.(*releasev1.Release)
-	if !ok {
-		return nil, fmt.Errorf("unsupported release type %T", r)
-	}
-	return rel, nil
-}
-
-func (o *sdkOps) current(_ context.Context, name string, revision int) (*releasev1.Release, error) {
-	g := action.NewGet(o.cfg)
-	g.Version = revision
-	return asV1(g.Run(name))
-}
-
-func (o *sdkOps) newUpgrade() *action.Upgrade {
-	u := action.NewUpgrade(o.cfg)
-	u.Namespace = o.namespace
-	u.ResetValues = true // the new chart's defaults under the reviewed values, never ReuseValues
-	u.ServerSideApply = "auto"
-	return u
-}
-
-func (o *sdkOps) dryRunUpgrade(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (*releasev1.Release, error) {
-	u := o.newUpgrade()
-	u.DryRunStrategy = action.DryRunServer
-	return asV1(u.RunWithContext(ctx, name, ch, vals))
-}
-
-func (o *sdkOps) upgrade(ctx context.Context, name string, ch chart.Charter, vals map[string]any) error {
-	u := o.newUpgrade()
-	u.WaitStrategy, u.Timeout, u.MaxHistory = kube.StatusWatcherStrategy, sdkWaitTimeout, maxHistory
-	_, err := u.RunWithContext(ctx, name, ch, vals)
-	return err
-}
-
-func (o *sdkOps) rollback(_ context.Context, name string, revision int) error {
-	rb := action.NewRollback(o.cfg)
-	rb.Version, rb.ServerSideApply = revision, "auto"
-	rb.WaitStrategy, rb.Timeout, rb.MaxHistory = kube.StatusWatcherStrategy, sdkWaitTimeout, maxHistory
-	return rb.Run(name)
 }
 
 // beginWrite reads the release in the URL as the user and decodes the
