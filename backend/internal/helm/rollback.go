@@ -108,7 +108,7 @@ func (h *Handler) HandleRollback(w http.ResponseWriter, r *http.Request) {
 	var body RollbackRequest
 	user, clusterID, d, ok := h.beginWrite(w, r, &body)
 	if !ok || !h.writeGuard(w, d, clusterID, body.ExpectRevision) || !checkRollbackTarget(w, d, body.Revision) ||
-		!h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace) {
+		!h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace, storageWriteVerbs()) {
 		return
 	}
 	ops, ok := h.opsFor(w, r, user, clusterID, d.Namespace)

@@ -39,7 +39,7 @@ export type HelmTrackingStatus =
 
 export interface HelmTracking {
   source?: {
-    kind: "artifacthub" | "repo";
+    kind: "artifacthub" | "repo" | "repository" | "oci";
     ref: string;
     method: "matched" | "manual";
   };
@@ -55,7 +55,7 @@ export interface HelmTracking {
 /** GET /helm/releases/{ns}/{name}/source. */
 export interface HelmSourceInfo {
   link?: {
-    kind: "artifacthub" | "repo";
+    kind: "artifacthub" | "repo" | "repository" | "oci";
     ref: string;
     chart: string;
     method: "matched" | "manual";
@@ -97,14 +97,14 @@ export interface HelmReleaseDetail extends HelmReleaseSummary {
   resourcesError?: string;
   /** Set when a GitOps tool (or k8sCenter itself) owns the release. */
   managedBy?: HelmManagedBy;
-  /** The latest upgrade or rollback started here, kept for an hour. */
+  /** The latest write started here, kept for an hour. */
   lastWrite?: HelmLastWrite;
 }
 
 export interface HelmLastWrite {
-  action: "upgrade" | "rollback";
+  action: "install" | "upgrade" | "rollback" | "uninstall";
   state: "running" | "succeeded" | "failed";
-  /** The revision the write replaces. */
+  /** The revision the write replaces; 0 for an install. */
   fromRevision: number;
   at: string;
   /** Why it failed, in fixed text. */
@@ -194,9 +194,28 @@ export function helmErrorMessage(err: unknown, fallback: string): string {
 /** Which upstream could not be reached: the linked repository, else Artifact
  * Hub (which also finds a source when there is no link). */
 export function helmUnreachableLabel(sourceKind?: string): string {
-  return sourceKind === "repo"
+  return sourceKind && sourceKind !== "artifacthub"
     ? "Repository unreachable"
     : "Artifact Hub unreachable";
+}
+
+/** "Kind: what" for a source link. `repoName` is the admin repository's name
+ * for a `repository` link; without it the id shows. */
+export function helmSourceLabel(
+  kind: string,
+  ref: string,
+  repoName?: string,
+): string {
+  switch (kind) {
+    case "repo":
+      return `Repository: ${ref}`;
+    case "repository":
+      return `Repository: ${repoName ?? `#${ref}`}`;
+    case "oci":
+      return `OCI registry: ${ref}`;
+    default:
+      return `Artifact Hub: ${ref}`;
+  }
 }
 
 /** What a tracking status means, for the detail page's Source section. */
@@ -220,4 +239,44 @@ export function helmStatusExplanation(
     default:
       return null;
   }
+}
+
+/** GET /v1/helm/repositories rows (no credentials). */
+export interface HelmRepositoryOption {
+  id: number;
+  name: string;
+  kind: "http" | "oci";
+  url: string;
+}
+
+/** GET /v1/settings/helm-repositories rows (admin). */
+export interface HelmRepository extends HelmRepositoryOption {
+  username: string;
+  hasPassword: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Where an install takes its chart from (backend ChartSource). */
+export interface HelmChartSource {
+  kind: "artifacthub" | "repo" | "repository" | "oci";
+  ref: string;
+  chart: string;
+}
+
+/** POST /helm/charts/defaults. */
+export interface HelmChartDefaults {
+  values: string;
+  chartDigest: string;
+  description: string;
+  home: string;
+}
+
+/** POST /helm/install/preview: Secret data masked. */
+export interface HelmInstallPreview {
+  manifest: string;
+  manifestTruncated: boolean;
+  notes: string;
+  chartDigest: string;
 }

@@ -39,6 +39,7 @@ type Notifier interface {
 type Checker struct {
 	store    *Store
 	ah       *ArtifactHub
+	repos    repoReader // nil: no admin repositories
 	notif    Notifier
 	sa       kubernetes.Interface // service account; reader namespaces only
 	readerNS []string
@@ -56,6 +57,20 @@ func NewChecker(store *Store, ah *ArtifactHub, notif Notifier, sa kubernetes.Int
 		store: store, ah: ah, notif: notif, sa: sa, readerNS: readerNamespaces, logger: logger,
 		all: make(chan struct{}, 1),
 		one: make(chan ReleaseKey, pendingOnes),
+	}
+}
+
+// repoReader is the part of *RepoStore the checker uses.
+type repoReader interface {
+	repoGetter
+	List(ctx context.Context) ([]Repository, error)
+}
+
+// SetRepoStore wires the admin repositories, so repository links resolve
+// and releases are matched against them before Artifact Hub.
+func (c *Checker) SetRepoStore(r *RepoStore) {
+	if r != nil { // a typed nil in an interface is not nil
+		c.repos = r
 	}
 }
 
@@ -160,6 +175,12 @@ func (c *Checker) check(ctx context.Context, only *ReleaseKey) {
 		}
 	}
 	cache := map[sourceKey]fetched{} // each source once per pass
+	var repos []Repository
+	if c.repos != nil {
+		if repos, err = c.repos.List(ctx); err != nil {
+			c.logger.Warn("helm version check: listing repositories failed; matching on Artifact Hub only", "error", err)
+		}
+	}
 	for cid, list := range byCluster {
 		keys := make([]ReleaseKey, len(list))
 		for i, s := range list {
@@ -174,14 +195,15 @@ func (c *Checker) check(ctx context.Context, only *ReleaseKey) {
 			if ctx.Err() != nil {
 				return
 			}
-			c.checkRelease(ctx, s, tr[keys[i]], cache)
+			c.checkRelease(ctx, s, tr[keys[i]], repos, cache)
 		}
 	}
 }
 
 // checkRelease links s if it has no link and the user has not unlinked it,
-// then reads its source's versions and announces a newer one once.
-func (c *Checker) checkRelease(ctx context.Context, s Snapshot, seen Tracking, cache map[sourceKey]fetched) {
+// matching repos before Artifact Hub, then reads its source's versions and
+// announces a newer one once.
+func (c *Checker) checkRelease(ctx context.Context, s Snapshot, seen Tracking, repos []Repository, cache map[sourceKey]fetched) {
 	k := ReleaseKey{s.ClusterID, s.Namespace, s.Release}
 	prev := CheckState{}
 	if seen.State != nil {
@@ -193,14 +215,23 @@ func (c *Checker) checkRelease(ctx context.Context, s Snapshot, seen Tracking, c
 		if prev.Status == StatusUnlinked {
 			return
 		}
-		mctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-		winner, cands, err := Match(mctx, c.ah, s)
-		cancel()
+		winner, cands, repoErr := matchRepositories(ctx, func(ctx context.Context, l *Link) ([]string, error) {
+			return c.versions(ctx, l, cache)
+		}, repos, s)
+		var err error
+		if winner == nil && len(cands) == 0 {
+			mctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+			winner, cands, err = Match(mctx, c.ah, s)
+			cancel()
+			if err == nil && winner == nil && len(cands) == 0 {
+				err = repoErr // every repository failed: unreachable, not none
+			}
+		}
 		var st CheckState
 		switch {
 		case ctx.Err() != nil:
 			return
-		case err != nil: // any Artifact Hub failure, its rate limit included
+		case err != nil: // any Artifact Hub failure, its rate limit included, or every repository down
 			st = CheckState{Status: StatusUnreachable, Latest: prev.Latest, Candidates: prev.Candidates}
 		case winner != nil:
 			newLink, link = winner, winner
@@ -296,16 +327,13 @@ func (c *Checker) versions(ctx context.Context, link *Link, cache map[sourceKey]
 	fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	var f fetched
-	switch link.Kind {
-	case SourceArtifactHub:
-		var p *AHPackage
-		if p, f.err = c.ah.Package(fctx, link.Ref); f.err == nil {
-			f.versions = p.Versions
-		}
-	case SourceRepo:
-		f.versions, f.err = RepoVersions(fctx, link.Ref, link.Chart)
-	default:
-		f.err = fmt.Errorf("unknown source kind %q", link.Kind)
+	var ah artifactHub
+	if c.ah != nil { // keep a nil client a nil interface
+		ah = c.ah
+	}
+	var src *resolvedSource
+	if src, f.err = resolveSource(fctx, c.repos, ah, link.Kind, link.Ref); f.err == nil {
+		f.versions, f.err = src.versions(fctx, link.Chart)
 	}
 	if ctx.Err() == nil { // a cancelled pass caches nothing it would reuse
 		cache[key] = f

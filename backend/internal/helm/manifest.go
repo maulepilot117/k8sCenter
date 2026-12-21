@@ -117,12 +117,18 @@ func unifiedDiff(from, to, fromName, toName string) (diff string, truncated bool
 	if err != nil { // not reachable for string inputs; fail loud rather than read as "no changes"
 		return "# diff could not be computed\n", false
 	}
-	if len(d) <= maxDiffBytes {
-		return d, false
+	return cutLines(d, maxDiffBytes)
+}
+
+// cutLines cuts s to at most n bytes at a line boundary, reporting whether
+// it cut anything.
+func cutLines(s string, n int) (string, bool) {
+	if len(s) <= n {
+		return s, false
 	}
-	d = d[:maxDiffBytes]
-	if i := strings.LastIndexByte(d, '\n'); i >= 0 {
-		d = d[:i+1]
+	s = s[:n]
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		s = s[:i+1]
 	}
-	return d, true
+	return s, true
 }

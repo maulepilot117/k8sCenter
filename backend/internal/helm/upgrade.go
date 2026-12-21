@@ -84,7 +84,7 @@ type WriteAccepted struct {
 // of every upgrade and rollback handler.
 func (h *Handler) beginWrite(w http.ResponseWriter, r *http.Request, body any) (*auth.User, string, *ReleaseDetail, bool) {
 	if h.restCfg == nil {
-		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm upgrade and rollback are not available", "")
+		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm changes are not available", "")
 		return nil, "", nil, false
 	}
 	user, clusterID, d, ok := h.readReleaseAsUser(w, r)
@@ -170,8 +170,8 @@ func (h *Handler) downloadChart(w http.ResponseWriter, ctx context.Context, link
 	}
 	status, msg := http.StatusUnprocessableEntity, ""
 	switch {
-	case errors.Is(err, ErrOCIUnsupported):
-		msg = "OCI charts are not supported yet"
+	case errors.Is(err, errRepoGone):
+		msg = "The linked repository was removed"
 	case errors.Is(err, errChartNotInSource):
 		msg = "The source does not offer this version"
 	case errors.Is(err, errChartMismatch):
@@ -236,27 +236,12 @@ func (h *Handler) HandleVersions(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), fetchTimeout)
 	defer cancel()
 	var versions []string
-	var err error
-	switch link.Kind {
-	case SourceArtifactHub:
-		if h.ah == nil {
-			httputil.WriteError(w, http.StatusServiceUnavailable, "Artifact Hub is not available", "")
-			return
-		}
-		var p *AHPackage
-		if p, err = h.ah.Package(ctx, link.Ref); err == nil {
-			versions = p.Versions
-		}
-	default:
-		versions, err = RepoVersions(ctx, link.Ref, d.Chart)
+	src, err := h.resolve(ctx, link.Kind, link.Ref)
+	if err == nil {
+		versions, err = src.versions(ctx, d.Chart)
 	}
-	switch {
-	case errors.Is(err, ErrUnreachable):
-		httputil.WriteError(w, http.StatusBadGateway, "Chart source unreachable", "")
-		return
-	case err != nil:
-		h.logger.Info("helm source versions read failed", "source", link.Ref, "error", err)
-		httputil.WriteError(w, http.StatusBadGateway, "Chart source could not be read", "")
+	if err != nil {
+		h.writeVersionsError(w, link.Ref, err)
 		return
 	}
 	httputil.WriteData(w, UpgradeVersions{Deployed: d.ChartVersion, Versions: newestFirst(d.ChartVersion, versions)})
@@ -364,7 +349,7 @@ func (h *Handler) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "version and chartDigest are required", "")
 		return
 	}
-	if !h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace) {
+	if !h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace, storageWriteVerbs()) {
 		return
 	}
 	link, ok := h.sourceLink(w, r, clusterID, d)

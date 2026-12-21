@@ -8,9 +8,11 @@ import { ApiError, apiDelete, apiGet } from "@/lib/api.ts";
 import {
   type HelmReleaseDetail as Detail,
   type HelmManagedBy,
+  type HelmRepositoryOption,
   type HelmSourceInfo,
   type HelmTracking,
   helmErrorMessage,
+  helmSourceLabel,
   helmStatusExplanation,
   helmStatusTone,
 } from "@/lib/helm-types.ts";
@@ -23,6 +25,7 @@ import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import HelmRollbackReview from "./HelmRollbackReview.tsx";
 import HelmSourcePicker from "./HelmSourcePicker.tsx";
+import HelmUninstall from "./HelmUninstall.tsx";
 import HelmUpgradeReview from "./HelmUpgradeReview.tsx";
 
 const HISTORY_COLUMNS: Column[] = [
@@ -49,6 +52,13 @@ function Status({ status }: { status: string }) {
     </span>
   );
 }
+
+const WRITE_LABEL = {
+  install: ["Installing…", "Install"],
+  upgrade: ["Upgrading…", "Upgrade"],
+  rollback: ["Rolling back…", "Rollback"],
+  uninstall: ["Uninstalling…", "Uninstall"],
+} as const;
 
 const TOOL_LABEL = { flux: "Flux", argocd: "Argo CD" } as const;
 // The GitOps composite-id prefix of each tool's application (gitops toolPrefixForApp).
@@ -108,6 +118,25 @@ function SourceSection({
   const [picking, setPicking] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [repoName, setRepoName] = useState<string | undefined>();
+  const linkedRepoId =
+    t.source?.kind === "repository" ? t.source.ref : undefined;
+
+  useEffect(() => {
+    if (!linkedRepoId) return;
+    let stale = false;
+    apiGet<HelmRepositoryOption[]>("/v1/helm/repositories")
+      .then((res) => {
+        const hit = Array.isArray(res.data)
+          ? res.data.find((r) => String(r.id) === linkedRepoId)
+          : undefined;
+        if (!stale) setRepoName(hit?.name);
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [linkedRepoId]);
   const base = `/v1/helm/releases/${encodeURIComponent(release.namespace)}/${encodeURIComponent(release.name)}/source`;
 
   const unlink = async () => {
@@ -145,7 +174,7 @@ function SourceSection({
           label="Source"
           value={
             t.source
-              ? `${t.source.kind === "repo" ? "Repository" : "Artifact Hub"}: ${t.source.ref}`
+              ? helmSourceLabel(t.source.kind, t.source.ref, repoName)
               : "None"
           }
         />
@@ -202,6 +231,7 @@ export default function HelmReleaseDetail({
   namespace,
   name,
   linkCluster,
+  installing = false,
   pollMs = 3000,
   maxWaitMs,
 }: {
@@ -209,6 +239,8 @@ export default function HelmReleaseDetail({
   name: string;
   /** The remote cluster a notification link is about, from `?cluster=`. */
   linkCluster?: string;
+  /** From `?installing=1`: an install was just accepted; poll until it lands. */
+  installing?: boolean;
   /** Detail poll interval after an upgrade or rollback starts. */
   pollMs?: number;
   /** How long to poll before giving up; 10 minutes by default. */
@@ -222,6 +254,7 @@ export default function HelmReleaseDetail({
   const [reloads, setReloads] = useState(0);
   const [upgrading, setUpgrading] = useState(false);
   const [rollbackTo, setRollbackTo] = useState<number | null>(null);
+  const [uninstalling, setUninstalling] = useState(false);
 
   const path = `/v1/helm/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
 
@@ -240,7 +273,8 @@ export default function HelmReleaseDetail({
       .catch((err) => {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 404) {
-          setError("Helm release not found.");
+          // An install just accepted may not exist yet; the poll reports it.
+          if (!installing) setError("Helm release not found.");
         } else {
           setError(
             err instanceof Error
@@ -260,6 +294,22 @@ export default function HelmReleaseDetail({
     setRelease,
     maxWaitMs,
   );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: starts once, on mount
+  useEffect(() => {
+    if (!installing) return;
+    start("install", 0, "");
+    // A reload must not start watching the install over again.
+    const url = new URL(globalThis.location.href);
+    url.searchParams.delete("installing");
+    globalThis.history.replaceState(globalThis.history.state, "", url);
+  }, []);
+
+  useEffect(() => {
+    if (progress?.kind === "uninstall" && progress.phase === "done") {
+      globalThis.location.assign("/helm");
+    }
+  }, [progress]);
 
   if (!isClient) return null;
 
@@ -281,13 +331,39 @@ export default function HelmReleaseDetail({
         </Alert>
       )}
 
+      {progress && (
+        <Alert
+          variant={
+            progress.phase === "failed" || progress.phase === "timeout"
+              ? "error"
+              : progress.phase === "done"
+                ? "success"
+                : "info"
+          }
+          className="my-6"
+        >
+          {progress.phase === "running" && WRITE_LABEL[progress.kind][0]}
+          {progress.phase === "done" &&
+            {
+              install: "Installed",
+              upgrade: `Upgraded to ${progress.target}`,
+              rollback: `Rolled back to revision ${progress.target}`,
+              uninstall: "Uninstalled",
+            }[progress.kind]}
+          {progress.phase === "failed" &&
+            `${WRITE_LABEL[progress.kind][1]} failed: ${progress.detail ?? ""}`}
+          {progress.phase === "timeout" &&
+            "Still waiting for the release to settle; reload to check."}
+        </Alert>
+      )}
+
       {error && (
         <p className="text-sm py-4" style={{ color: "var(--error)" }}>
           {error}
         </p>
       )}
 
-      {!error && !release && (
+      {!error && !release && (!progress || progress.phase === "running") && (
         <div className="flex justify-center py-12">
           <Spinner className="text-brand" />
         </div>
@@ -333,38 +409,25 @@ export default function HelmReleaseDetail({
 
           {release.managedBy && <ManagedNotice managedBy={release.managedBy} />}
 
-          {progress && (
-            <Alert
-              variant={
-                progress.phase === "failed" || progress.phase === "timeout"
-                  ? "error"
-                  : progress.phase === "done"
-                    ? "success"
-                    : "info"
-              }
-              className="mb-6"
-            >
-              {progress.phase === "running" &&
-                (progress.kind === "upgrade" ? "Upgrading…" : "Rolling back…")}
-              {progress.phase === "done" &&
-                (progress.kind === "upgrade"
-                  ? `Upgraded to ${progress.target}`
-                  : `Rolled back to revision ${progress.target}`)}
-              {progress.phase === "failed" &&
-                `${progress.kind === "upgrade" ? "Upgrade" : "Rollback"} failed: ${progress.detail ?? ""}`}
-              {progress.phase === "timeout" &&
-                "Still waiting for the release to settle; reload to check."}
-            </Alert>
-          )}
-
-          {canUpgrade && (
-            <button
-              type="button"
-              onClick={() => setUpgrading(true)}
-              className="mb-6 cursor-pointer rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base)"
-            >
-              Upgrade
-            </button>
+          {writable && (
+            <div className="mb-6 flex gap-3">
+              {canUpgrade && (
+                <button
+                  type="button"
+                  onClick={() => setUpgrading(true)}
+                  className="cursor-pointer rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base)"
+                >
+                  Upgrade
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setUninstalling(true)}
+                className="cursor-pointer rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-error hover:bg-hover"
+              >
+                Uninstall
+              </button>
+            </div>
           )}
 
           {release.tracking && (
@@ -461,6 +524,19 @@ export default function HelmReleaseDetail({
           onStarted={(replaced, version) => {
             setUpgrading(false);
             start("upgrade", replaced, version);
+          }}
+        />
+      )}
+      {release && uninstalling && (
+        <HelmUninstall
+          namespace={namespace}
+          name={name}
+          revision={release.revision}
+          onClose={() => setUninstalling(false)}
+          onConflict={reload}
+          onStarted={() => {
+            setUninstalling(false);
+            start("uninstall", release.revision, "");
           }}
         />
       )}

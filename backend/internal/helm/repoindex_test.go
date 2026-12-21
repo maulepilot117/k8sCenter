@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,7 +24,9 @@ import (
 // and dialer, and still rejects private literals so redirects can be tested.
 func allowLoopback(t *testing.T) {
 	t.Helper()
-	ov, od := validateURL, dialContext
+	ov, od, op, oa := validateURL, dialContext, ociPlainHTTP, plainHTTPAuthOK
+	ociPlainHTTP = true
+	plainHTTPAuthOK = func(*url.URL) bool { return true }
 	validateURL = func(ctx context.Context, raw string) error {
 		if strings.Contains(raw, "169.254.") {
 			return errBlockedTest
@@ -37,7 +40,7 @@ func allowLoopback(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
-	t.Cleanup(func() { validateURL, dialContext = ov, od })
+	t.Cleanup(func() { validateURL, dialContext, ociPlainHTTP, plainHTTPAuthOK = ov, od, op, oa })
 }
 
 var errBlockedTest = errors.New("blocked by validator")
@@ -62,7 +65,7 @@ func TestRepoVersions_ReadsIndex(t *testing.T) {
 		}
 		fmt.Fprint(w, sampleIndex)
 	})
-	got, err := RepoVersions(context.Background(), u+"/", "web")
+	got, err := RepoVersions(context.Background(), u+"/", "web", nil)
 	if err != nil || !slices.Equal(got, []string{"1.2.0", "v1.3.0"}) || ua != "k8sCenter" {
 		t.Fatalf("got %v %v ua=%q", got, err, ua)
 	}
@@ -73,7 +76,7 @@ func TestRepoVersions_TooLarge(t *testing.T) {
 	u := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(strings.Repeat("#", maxIndexBytes+10)))
 	})
-	if _, err := RepoVersions(context.Background(), u, "web"); !errors.Is(err, errIndexTooLarge) {
+	if _, err := RepoVersions(context.Background(), u, "web", nil); !errors.Is(err, errIndexTooLarge) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -82,7 +85,7 @@ func TestRepoVersions_Statuses(t *testing.T) {
 	allowLoopback(t)
 	for code, unreachable := range map[int]bool{404: false, 500: true, 429: true} {
 		u := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) })
-		_, err := RepoVersions(context.Background(), u, "web")
+		_, err := RepoVersions(context.Background(), u, "web", nil)
 		if err == nil || errors.Is(err, ErrUnreachable) != unreachable || !strings.Contains(err.Error(), fmt.Sprint(code)) {
 			t.Fatalf("%d: %v", code, err)
 		}
@@ -94,7 +97,7 @@ func TestRepoVersions_RedirectToPrivateFails(t *testing.T) {
 	u := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://169.254.169.254/index.yaml", http.StatusFound)
 	})
-	_, err := RepoVersions(context.Background(), u, "web")
+	_, err := RepoVersions(context.Background(), u, "web", nil)
 	if !errors.Is(err, errRedirectBlocked) || !errors.Is(err, errBlockedTest) || errors.Is(err, ErrUnreachable) {
 		t.Fatalf("got %v", err)
 	}
@@ -108,7 +111,7 @@ func TestRepoVersions_TooManyRedirects(t *testing.T) {
 		hits.Add(1)
 		http.Redirect(w, r, u+"/index.yaml", http.StatusFound)
 	})
-	_, err := RepoVersions(context.Background(), u, "web")
+	_, err := RepoVersions(context.Background(), u, "web", nil)
 	if !errors.Is(err, errRedirectBlocked) || errors.Is(err, ErrUnreachable) || hits.Load() != 4 {
 		t.Fatalf("hits=%d err=%v", hits.Load(), err)
 	}
@@ -119,7 +122,7 @@ func TestRepoVersions_CancelIsNotUnreachable(t *testing.T) {
 	u := serve(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, err := RepoVersions(ctx, u, "web")
+	_, err := RepoVersions(ctx, u, "web", nil)
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnreachable) {
 		t.Fatalf("got %v", err)
 	}
@@ -132,7 +135,7 @@ func TestRepoVersions_ClientTimeoutIsUnreachable(t *testing.T) {
 	indexTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { indexTimeout = old })
 	u := serve(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-	if _, err := RepoVersions(context.Background(), u, "web"); !errors.Is(err, ErrUnreachable) {
+	if _, err := RepoVersions(context.Background(), u, "web", nil); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -155,7 +158,7 @@ func TestRepoVersions_StalledBodyIsUnreachable(t *testing.T) {
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
 			})
-			_, err := RepoVersions(context.Background(), u, "web")
+			_, err := RepoVersions(context.Background(), u, "web", nil)
 			if !errors.Is(err, ErrUnreachable) {
 				t.Fatalf("got %v", err)
 			}

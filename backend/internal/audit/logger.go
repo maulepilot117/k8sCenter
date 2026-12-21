@@ -75,6 +75,17 @@ const (
 	ActionHelmValuesReveal Action = "helm_values_reveal"
 	ActionHelmUpgrade      Action = "helm_upgrade"
 	ActionHelmRollback     Action = "helm_rollback"
+	// Helm install and uninstall: audited when they start and again with
+	// the outcome. Detail names the chart and version (install) or the
+	// revision removed (uninstall).
+	ActionHelmInstall   Action = "helm_install"
+	ActionHelmUninstall Action = "helm_uninstall"
+	// Helm admin repositories (Settings): ResourceKind HelmRepository,
+	// ResourceName the repository's name, Detail its kind and URL (and on
+	// delete the links dropped). Never the username or the password.
+	ActionHelmRepositoryAdd    Action = "helm_repository_add"
+	ActionHelmRepositoryUpdate Action = "helm_repository_update"
+	ActionHelmRepositoryDelete Action = "helm_repository_delete"
 
 	// Step-up re-verification (passkey plan KTD5). ActionStepUp records a
 	// window being opened (success), a failed re-verification (failure) or

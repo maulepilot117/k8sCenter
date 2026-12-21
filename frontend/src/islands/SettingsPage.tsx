@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import HelmRepositorySettings from "@/src/islands/HelmRepositorySettings.tsx";
 import RubrikSettings from "@/src/islands/RubrikSettings.tsx";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
@@ -28,6 +29,7 @@ export default function SettingsPage() {
         .
       </p>
       <RubrikSettings />
+      <HelmRepositorySettings />
     </div>
   );
 }

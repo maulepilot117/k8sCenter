@@ -279,6 +279,16 @@ func (f *fakeStore) DeleteCluster(_ context.Context, clusterID string) error {
 	return nil
 }
 
+func (f *fakeStore) DeleteSnapshot(_ context.Context, k ReleaseKey) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	nk := fkey(k.ClusterID, k.Namespace, k.Release)
+	delete(f.snaps, nk)
+	delete(f.links, nk)
+	delete(f.states, nk)
+	return nil
+}
+
 func (f *fakeStore) PruneSnapshots(_ context.Context, clusterID, namespace string, keep []ReleaseSummary, _ time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -335,13 +345,17 @@ func (f *fakeStore) ReplaceLink(_ context.Context, k ReleaseKey, link *Link) err
 }
 
 type stubAH struct {
-	pkgs    []AHPackage
-	err     error
-	missing bool
+	pkgs     []AHPackage
+	err      error
+	missing  bool
+	chartURL string // what ChartURL answers; "" is errChartNotInSource
 }
 
 func (f *stubAH) ChartURL(context.Context, string, string) (string, error) {
-	return "", errChartNotInSource
+	if f.chartURL == "" {
+		return "", errChartNotInSource
+	}
+	return f.chartURL, nil
 }
 func (f *stubAH) Search(context.Context, string) ([]AHPackage, error) { return f.pkgs, f.err }
 func (f *stubAH) Package(_ context.Context, ref string) (*AHPackage, error) {

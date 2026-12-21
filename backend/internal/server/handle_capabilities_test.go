@@ -258,7 +258,7 @@ func assertCapabilities(t *testing.T, body CapabilitiesResponse, ids []string, w
 var (
 	wantRemoteSupported = []string{
 		"yaml.validate", "yaml.diff", "yaml.export", "yaml.apply", "dashboard.summary", "resources.read", "helm.list", "helm.tracking",
-		"helm.upgrade", "helm.rollback",
+		"helm.upgrade", "helm.rollback", "helm.install", "helm.uninstall",
 		"node.drain", "gitops.applications", "velero.backups", "storage.snapshots",
 		"storage.classes", "flux.notifications", "alert.rules", "gateway.read", "mesh.routing",
 		"mesh.mtls", "eso.read", "certmanager.certificates", "policy.read", "changes.receipts",

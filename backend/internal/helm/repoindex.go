@@ -70,7 +70,7 @@ var ErrRepoURLNotAllowed = errors.New("Repository URL must be a public http(s) a
 func safeClient(maxRedirs int, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: &http.Transport{DialContext: dialContext, Proxy: nil},
+		Transport: noPlainAuth{&http.Transport{DialContext: dialContext, Proxy: nil}},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > maxRedirs {
 				return fmt.Errorf("%w: too many redirects", errRedirectBlocked)
@@ -78,22 +78,74 @@ func safeClient(maxRedirs int, timeout time.Duration) *http.Client {
 			if err := validateURL(req.Context(), req.URL.String()); err != nil {
 				return fmt.Errorf("%w: %w", errRedirectBlocked, err)
 			}
+			// Go keeps Authorization on a redirect to the same hostname at
+			// another port or scheme; credentials stay with their origin.
+			if !sameOrigin(req.URL, via[0].URL) {
+				req.Header.Del("Authorization")
+			}
 			return nil
 		},
 	}
 }
 
+// errPlainHTTPAuth: a request carrying credentials or a token was about to go
+// out over plain http, so it was not sent.
+var errPlainHTTPAuth = errors.New("refused to send credentials over plain http")
+
+// noPlainAuth refuses any request that carries Authorization to a non-https
+// URL: a repository on http, a downgrade, or a registry naming an http token realm.
+type noPlainAuth struct{ next http.RoundTripper }
+
+func (t noPlainAuth) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("Authorization") != "" && !strings.EqualFold(req.URL.Scheme, "https") && !plainHTTPAuthOK(req.URL) {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, errPlainHTTPAuth
+	}
+	return t.next.RoundTrip(req)
+}
+
+func (t noPlainAuth) CloseIdleConnections() {
+	if c, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
+// sameOrigin reports whether a and b share scheme, host and port.
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return "443"
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+}
+
+// setCreds sets basic auth on one request; nil sets nothing. Credentials go
+// per request, never on a transport, so no other request can carry them.
+func setCreds(req *http.Request, creds *RepoCredentials) {
+	if creds != nil {
+		req.SetBasicAuth(creds.Username, creds.Password)
+	}
+}
+
 // RepoVersions returns the versions of chart listed in <repoURL>/index.yaml.
-func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) {
+// creds, when set, go to the index request only.
+func RepoVersions(ctx context.Context, repoURL, chart string, creds *RepoCredentials) ([]string, error) {
 	var s versionSink
-	if err := streamIndex(ctx, repoURL, chart, &s); err != nil {
+	if err := streamIndex(ctx, repoURL, chart, creds, &s); err != nil {
 		return nil, err
 	}
 	return s.out, nil
 }
 
 // streamIndex fetches <repoURL>/index.yaml and streams entries[chart] into s.
-func streamIndex(ctx context.Context, repoURL, chart string, s *versionSink) error {
+func streamIndex(ctx context.Context, repoURL, chart string, creds *RepoCredentials, s *versionSink) error {
 	if err := ValidateRepoURL(ctx, repoURL); err != nil {
 		return err
 	}
@@ -105,10 +157,14 @@ func streamIndex(ctx context.Context, repoURL, chart string, s *versionSink) err
 		return fmt.Errorf("building index request: %w", err)
 	}
 	req.Header.Set("User-Agent", indexUserAgent)
+	setCreds(req, creds)
 	res, err := client.Do(req)
 	if err != nil {
 		// The client's own Timeout also matches DeadlineExceeded, so only the
 		// caller's ctx decides whether this is a cancel rather than an outage.
+		if errors.Is(err, errPlainHTTPAuth) {
+			return fmt.Errorf("%w: fetching index: %w", errChartUnreadable, err)
+		}
 		if errors.Is(err, errRedirectBlocked) || ctx.Err() != nil {
 			return fmt.Errorf("fetching index: %w", err)
 		}
@@ -769,3 +825,7 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 	}
 	return commit()
 }
+
+// plainHTTPAuthOK is a test seam: whether a request to u may carry
+// Authorization over plain http. Production answers false for every URL.
+var plainHTTPAuthOK = func(*url.URL) bool { return false }

@@ -6,6 +6,8 @@ const namespace = decodeURIComponent(Astro.params.namespace as string);
 const name = decodeURIComponent(Astro.params.name as string);
 // A notification link names the remote cluster the release is on.
 const cluster = Astro.url.searchParams.get("cluster") ?? undefined;
+// The install page lands here with ?installing=1 to watch the install finish.
+const installing = Astro.url.searchParams.get("installing") === "1";
 ---
 <ChromeLayout>
   <HelmReleaseDetail
@@ -13,5 +15,6 @@ const cluster = Astro.url.searchParams.get("cluster") ?? undefined;
     namespace={namespace}
     name={name}
     linkCluster={cluster}
+    installing={installing}
   />
 </ChromeLayout>

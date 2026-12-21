@@ -357,6 +357,13 @@ func (s *Server) registerRoutes() {
 				// The proxies the frontend takes a browser's address from.
 				sr.Get("/client-ip-proxies", s.handleGetClientIPProxies)
 				sr.With(s.requireStepUp).Put("/client-ip-proxies", s.handleSaveClientIPProxies)
+				// Admin Helm chart repositories; the password is write-only.
+				if h := s.HelmHandler; h != nil {
+					sr.Get("/helm-repositories", h.HandleAdminListRepositories)
+					sr.With(s.requireStepUp).Post("/helm-repositories", h.HandleCreateRepository)
+					sr.With(s.requireStepUp).Put("/helm-repositories/{id}", h.HandleUpdateRepository)
+					sr.With(s.requireStepUp).Delete("/helm-repositories/{id}", h.HandleDeleteRepository)
+				}
 			})
 
 			// Auth settings routes — admin only (prevents SSRF via test endpoints)
@@ -1244,7 +1251,18 @@ func (s *Server) registerHelmRoutes(ar chi.Router) {
 		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/upgrade", h.HandleUpgrade)
 		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/rollback/preview", h.HandleRollbackPreview)
 		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/rollback", h.HandleRollback)
+		// A POST, not a DELETE: it carries expectRevision and runs in the background.
+		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/uninstall", h.HandleUninstall)
 		hr.Get("/artifacthub/search", h.HandleSearchArtifactHub)
+		// Install: a source's versions and default values need only a
+		// signed-in user; the preview renders on the cluster and the install
+		// changes it, so both need a step-up.
+		hr.Post("/charts/versions", h.HandleChartVersions)
+		hr.Post("/charts/defaults", h.HandleChartDefaults)
+		hr.With(s.requireStepUp).Post("/install/preview", h.HandleInstallPreview)
+		hr.With(s.requireStepUp).Post("/install", h.HandleInstall)
+		// Repository names and URLs for the install and link pickers.
+		hr.Get("/repositories", h.HandleListRepositories)
 		// Admin-only and limited to one run a minute inside the handler.
 		hr.With(middleware.RequireAdmin).Post("/check", h.HandleCheckNow)
 	})

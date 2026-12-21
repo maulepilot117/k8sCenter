@@ -17,6 +17,7 @@ import (
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
@@ -67,6 +68,11 @@ func (f *fakeOps) current(_ context.Context, _ string, rev int) (*releasev1.Rele
 	if f.currentFn != nil {
 		return f.currentFn(n), nil
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cur == nil {
+		return nil, driver.ErrReleaseNotFound
+	}
 	return f.cur, nil
 }
 
@@ -86,6 +92,11 @@ func (f *fakeOps) upgrade(ctx context.Context, _ string, _ chart.Charter, _ map[
 func (f *fakeOps) rollback(context.Context, string, int) error {
 	f.record("rollback")
 	return nil
+}
+
+func (f *fakeOps) uninstall(context.Context, string) error {
+	f.record("uninstall")
+	return f.upErr
 }
 
 func testChart(name, version string) *chartv2.Chart {
@@ -363,7 +374,7 @@ func TestUpgradeSourceErrors(t *testing.T) {
 		status int
 		msg    string
 	}{
-		{ErrOCIUnsupported, http.StatusUnprocessableEntity, "OCI charts are not supported yet"},
+		{errRepoGone, http.StatusUnprocessableEntity, "The linked repository was removed"},
 		{fmt.Errorf("x: %w", errChartNotInSource), http.StatusUnprocessableEntity, "The source does not offer this version"},
 		{errChartMismatch, http.StatusUnprocessableEntity, "The source served a different chart than requested"},
 		{errChartTooLarge, http.StatusUnprocessableEntity, "The chart is too large"},

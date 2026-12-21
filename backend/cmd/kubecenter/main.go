@@ -884,8 +884,13 @@ func main() {
 	if dbPool != nil {
 		helmStore = helm.NewStore(dbPool)
 	}
+	var helmRepoStore *helm.RepoStore
+	if dbPool != nil {
+		helmRepoStore = helm.NewRepoStore(dbPool, dbEncKey)
+	}
 	helmArtifactHub := helm.NewArtifactHub(helm.ArtifactHubAPI)
 	helmHandler := helm.NewHandler(clusterRouter, logger, helmStore, helmArtifactHub, auditLogger)
+	helmHandler.SetRepoStore(helmRepoStore) // nil without a database: no repositories
 	helmHandler.SetRESTConfigs(clusterRouter)
 	helmHandler.SetAccessChecker(accessChecker)
 	// A shutdown cancels a running upgrade, so Helm records it failed rather than pending.
@@ -1003,6 +1008,7 @@ func main() {
 		// other release is checked from what users' reads recorded. Helm
 		// alerts go to the release list's audience (Secret list access).
 		helmChecker := helm.NewChecker(helmStore, helmArtifactHub, notifService, baseCS, cfg.Helm.SecretsReaderNamespaces, logger)
+		helmChecker.SetRepoStore(helmRepoStore)
 		helmChecker.Start(ctx)
 		helmHandler.SetChecker(helmChecker)
 		notifCenterHandler.Helm = helm.NewVisibility(accessChecker)

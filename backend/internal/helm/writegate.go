@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,16 +71,26 @@ func (h *Handler) SetAccessChecker(a accessChecker) { h.access = a }
 // Helm records it failed rather than leaving it pending.
 func (h *Handler) SetBaseContext(ctx context.Context) { h.baseCtx = ctx }
 
-// canWriteStorage checks, as the user on clusterID, that they may create and
-// update Secrets in namespace, where Helm records a new revision. Without
-// that a write would fail before any revision exists, which the client's
+// storageWriteVerbs are what Helm needs on Secrets to record a new revision
+// (install, upgrade, rollback); an uninstall needs "delete". A fresh slice
+// each call, so no caller can change what another checks.
+func storageWriteVerbs() []string { return []string{"create", "update"} }
+
+// canWriteStorage checks, as the user on clusterID, that they may use verbs
+// on Secrets in namespace, where Helm keeps the release's revisions. Without
+// that a write would fail before its storage changed, which the client's
 // progress poll could not see.
-func (h *Handler) canWriteStorage(w http.ResponseWriter, ctx context.Context, user *auth.User, clusterID, namespace string) bool {
+func (h *Handler) canWriteStorage(w http.ResponseWriter, ctx context.Context, user *auth.User, clusterID, namespace string, verbs []string) bool {
 	if h.access == nil {
-		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm upgrade and rollback are not available", "")
+		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm changes are not available", "")
 		return false
 	}
-	for _, verb := range []string{"create", "update"} {
+	if len(verbs) == 0 { // checking nothing must not read as allowed
+		h.logger.Error("helm storage permission check called with no verbs", "cluster", clusterID)
+		httputil.WriteError(w, http.StatusInternalServerError, "Your permissions on this cluster could not be checked", "")
+		return false
+	}
+	for _, verb := range verbs {
 		ok, err := h.access.CanAccessGroupResource(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups, verb, "", "secrets", namespace)
 		switch {
 		case err != nil && timedOut(ctx):
@@ -90,18 +101,18 @@ func (h *Handler) canWriteStorage(w http.ResponseWriter, ctx context.Context, us
 			httputil.WriteError(w, http.StatusBadGateway, "Your permissions on this cluster could not be checked", "")
 			return false
 		case !ok:
-			httputil.WriteErrorWithReason(w, http.StatusForbidden, "You need permission to create and update Secrets in this namespace to change a Helm release", "forbidden_storage", nil)
+			httputil.WriteErrorWithReason(w, http.StatusForbidden, "You need permission to "+strings.Join(verbs, " and ")+" Secrets in this namespace to change a Helm release", "forbidden_storage", nil)
 			return false
 		}
 	}
 	return true
 }
 
-// LastWrite is the latest upgrade or rollback started here on a release.
-// Success shows as the release's revision moving past FromRevision; a write
-// that failed before Helm recorded a revision shows only here.
+// LastWrite is the latest write started here on a release. Success shows as
+// the release's revision moving past FromRevision (0 for an install); a
+// write that failed before Helm recorded a revision shows only here.
 type LastWrite struct {
-	Action       string    `json:"action"` // "upgrade" or "rollback"
+	Action       string    `json:"action"` // "install", "upgrade", "rollback" or "uninstall"
 	State        string    `json:"state"`  // "running", "succeeded" or "failed"
 	FromRevision int       `json:"fromRevision"`
 	At           time.Time `json:"at"`
@@ -127,6 +138,21 @@ func (l *writeLog) set(k ReleaseKey, v LastWrite) {
 		}
 	}
 	l.m[k] = v
+}
+
+// begin marks k running with v unless a write on k is already running,
+// checked and marked under one lock so two requests cannot both start.
+func (l *writeLog) begin(k ReleaseKey, v LastWrite) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.m[k]; ok && e.State == writeRunning && time.Since(e.At) <= lastWriteTTL {
+		return false
+	}
+	if l.m == nil {
+		l.m = map[ReleaseKey]LastWrite{}
+	}
+	l.m[k] = v
+	return true
 }
 
 func (l *writeLog) get(k ReleaseKey) *LastWrite {
@@ -157,13 +183,14 @@ func failureText(err error) string {
 }
 
 // startWrite runs fn in the background and answers 202 with the revision it
-// replaces, unless the pre-accept budget already ran out (504) or two writes
-// are running (503). kind is "upgrade" or "rollback". The start and the
+// replaces, unless the pre-accept budget already ran out (504), two writes
+// are running (503) or a write on the same release is running (409). kind is "install", "upgrade", "rollback" or
+// "uninstall"; an install's d has revision 0. The start and the
 // outcome are audited and kept as the release's LastWrite; fn's error is
 // logged, never sent anywhere a user reads it.
 func (h *Handler) startWrite(w http.ResponseWriter, r *http.Request, user *auth.User, clusterID, kind string, action audit.Action, d *ReleaseDetail, detail string, fn func(ctx context.Context) error) {
 	if timedOut(r.Context()) {
-		if kind == "upgrade" {
+		if kind == "install" || kind == "upgrade" { // the budget went on the chart download
 			writeSourceTimeout(w)
 		} else {
 			writeClusterTimeout(w)
@@ -177,7 +204,12 @@ func (h *Handler) startWrite(w http.ResponseWriter, r *http.Request, user *auth.
 		return
 	}
 	k := ReleaseKey{clusterID, d.Namespace, d.Name}
-	h.writes.set(k, LastWrite{Action: kind, State: writeRunning, FromRevision: d.Revision, At: time.Now()})
+	// A second write on the release would fail on Helm's storage and overwrite the first's LastWrite.
+	if !h.writes.begin(k, LastWrite{Action: kind, State: writeRunning, FromRevision: d.Revision, At: time.Now()}) {
+		<-writeSlots
+		httputil.WriteErrorWithReason(w, http.StatusConflict, "A change to this release started here is still running", "write_in_progress", nil)
+		return
+	}
 	h.auditEntry(r.Context(), r.RemoteAddr, user, clusterID, action, d, detail+" (started)", audit.ResultSuccess)
 	ctx, cancel := context.WithTimeout(h.baseCtx, writeTimeout)
 	remote := r.RemoteAddr

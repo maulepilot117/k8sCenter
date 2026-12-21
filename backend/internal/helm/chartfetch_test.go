@@ -45,14 +45,14 @@ func TestRepoChartURL_RelativeAndAbsolute(t *testing.T) {
 		fmt.Fprint(w, "apiVersion: v1\nentries:\n  nginx:\n  - version: 1.3.0\n    urls:\n    - charts/nginx-1.3.0.tgz\n  - version: v1.4.0\n    urls:\n    - https://cdn.example.com/nginx-1.4.0.tgz\n  - version: 1.5.0\n    urls: []\n  other:\n  - version: 9.9.9\n    urls:\n    - o.tgz\n")
 	})
 	ctx := context.Background()
-	if got, err := RepoChartURL(ctx, u, "nginx", "1.3.0"); err != nil || got != u+"/charts/nginx-1.3.0.tgz" {
+	if got, err := RepoChartURL(ctx, u, "nginx", "1.3.0", nil); err != nil || got != u+"/charts/nginx-1.3.0.tgz" {
 		t.Fatalf("relative: %q %v", got, err)
 	}
-	if got, err := RepoChartURL(ctx, u+"/", "nginx", "1.4.0"); err != nil || got != "https://cdn.example.com/nginx-1.4.0.tgz" {
+	if got, err := RepoChartURL(ctx, u+"/", "nginx", "1.4.0", nil); err != nil || got != "https://cdn.example.com/nginx-1.4.0.tgz" {
 		t.Fatalf("absolute: %q %v", got, err)
 	}
 	for _, v := range []string{"2.0.0", "1.5.0"} {
-		if _, err := RepoChartURL(ctx, u, "nginx", v); !errors.Is(err, errChartNotInSource) {
+		if _, err := RepoChartURL(ctx, u, "nginx", v, nil); !errors.Is(err, errChartNotInSource) {
 			t.Fatalf("%s: %v", v, err)
 		}
 	}
@@ -63,7 +63,7 @@ func TestRepoChartURL_JSONUrlsBeforeVersion(t *testing.T) {
 	u := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"entries":{"nginx":[{"urls":["a/b.tgz","c.tgz"],"version":"1.3.0"}]}}`)
 	})
-	if got, err := RepoChartURL(context.Background(), u, "nginx", "1.3.0"); err != nil || got != u+"/a/b.tgz" {
+	if got, err := RepoChartURL(context.Background(), u, "nginx", "1.3.0", nil); err != nil || got != u+"/a/b.tgz" {
 		t.Fatalf("%q %v", got, err)
 	}
 }
@@ -73,7 +73,7 @@ func TestFetchChart_LoadsAndChecks(t *testing.T) {
 	tgz := chartTgz(t, "nginx", "1.3.0")
 	u := serve(t, func(w http.ResponseWriter, r *http.Request) { w.Write(tgz) })
 	ctx := context.Background()
-	c, digest, err := FetchChart(ctx, u+"/nginx-1.3.0.tgz", "nginx", "v1.3.0")
+	c, digest, err := FetchChart(ctx, u+"/nginx-1.3.0.tgz", "nginx", "v1.3.0", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestFetchChart_LoadsAndChecks(t *testing.T) {
 		t.Fatalf("%v %v", acc, err)
 	}
 	for _, tc := range [][2]string{{"nginx", "1.4.0"}, {"redis", "1.3.0"}} {
-		if _, _, err := FetchChart(ctx, u+"/x.tgz", tc[0], tc[1]); !errors.Is(err, errChartMismatch) {
+		if _, _, err := FetchChart(ctx, u+"/x.tgz", tc[0], tc[1], nil); !errors.Is(err, errChartMismatch) {
 			t.Fatalf("%v: %v", tc, err)
 		}
 	}
@@ -96,25 +96,22 @@ func TestFetchChart_Bounds(t *testing.T) {
 	big := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write(bytes.Repeat([]byte{'x'}, maxChartBytes+1<<20))
 	})
-	if _, _, err := FetchChart(ctx, big+"/c.tgz", "nginx", "1.3.0"); !errors.Is(err, errChartTooLarge) {
+	if _, _, err := FetchChart(ctx, big+"/c.tgz", "nginx", "1.3.0", nil); !errors.Is(err, errChartTooLarge) {
 		t.Fatalf("big: %v", err)
 	}
-	if _, _, err := FetchChart(ctx, "oci://example.com/nginx", "nginx", "1.3.0"); !errors.Is(err, ErrOCIUnsupported) {
-		t.Fatalf("oci: %v", err)
-	}
-	if _, _, err := FetchChart(ctx, "ftp://example.com/c.tgz", "nginx", "1.3.0"); err == nil {
+	if _, _, err := FetchChart(ctx, "ftp://example.com/c.tgz", "nginx", "1.3.0", nil); err == nil {
 		t.Fatal("ftp accepted")
 	}
 	// A redirect to a blocked address is refused.
 	redir := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://169.254.169.254/c.tgz", http.StatusFound)
 	})
-	if _, _, err := FetchChart(ctx, redir+"/c.tgz", "nginx", "1.3.0"); !errors.Is(err, errRedirectBlocked) {
+	if _, _, err := FetchChart(ctx, redir+"/c.tgz", "nginx", "1.3.0", nil); !errors.Is(err, errRedirectBlocked) {
 		t.Fatalf("redirect: %v", err)
 	}
 	for code, want := range map[int]bool{503: true, 429: true, 404: false} {
 		srv := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) })
-		_, _, err := FetchChart(ctx, srv+"/c.tgz", "nginx", "1.3.0")
+		_, _, err := FetchChart(ctx, srv+"/c.tgz", "nginx", "1.3.0", nil)
 		if err == nil || errors.Is(err, ErrUnreachable) != want {
 			t.Fatalf("%d: %v", code, err)
 		}
@@ -123,7 +120,7 @@ func TestFetchChart_Bounds(t *testing.T) {
 
 func TestFetchChart_PrivateAddressRefused(t *testing.T) {
 	// validateURL is the production one here: loopback is not allowed.
-	_, _, err := FetchChart(context.Background(), "http://127.0.0.1:1/c.tgz", "nginx", "1.3.0")
+	_, _, err := FetchChart(context.Background(), "http://127.0.0.1:1/c.tgz", "nginx", "1.3.0", nil)
 	if !errors.Is(err, ErrRepoURLNotAllowed) {
 		t.Fatalf("%v", err)
 	}
@@ -164,7 +161,7 @@ func TestFetchChart_DecompressedOverflowIsTooLarge(t *testing.T) {
 	tw.Close()
 	gz.Close()
 	u := serve(t, func(w http.ResponseWriter, r *http.Request) { w.Write(buf.Bytes()) })
-	if _, _, err := FetchChart(context.Background(), u+"/c.tgz", "nginx", "1.3.0"); !errors.Is(err, errChartTooLarge) {
+	if _, _, err := FetchChart(context.Background(), u+"/c.tgz", "nginx", "1.3.0", nil); !errors.Is(err, errChartTooLarge) {
 		t.Fatalf("%v", err)
 	}
 }
@@ -175,7 +172,7 @@ func TestFetchChart_SourceFailuresAreUnreadable(t *testing.T) {
 	nf := serve(t, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
 	junk := serve(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("not a gzip")) })
 	for name, u := range map[string]string{"404": nf + "/c.tgz", "garbage": junk + "/c.tgz", "scheme": "ftp://x/c.tgz", "unparsable": "http://[::1/c.tgz"} {
-		if _, _, err := FetchChart(ctx, u, "nginx", "1.3.0"); !errors.Is(err, errChartUnreadable) {
+		if _, _, err := FetchChart(ctx, u, "nginx", "1.3.0", nil); !errors.Is(err, errChartUnreadable) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}

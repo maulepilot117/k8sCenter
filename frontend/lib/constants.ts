@@ -672,7 +672,10 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
     groups: [
       {
         header: "Helm",
-        items: [{ label: "Releases", href: "/helm" }],
+        items: [
+          { label: "Releases", href: "/helm" },
+          { label: "Install chart", href: "/helm/install" },
+        ],
       },
     ],
   },

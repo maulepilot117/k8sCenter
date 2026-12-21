@@ -85,6 +85,43 @@ test("an unreachable repository is named in the Source section", async () => {
   expect(body().queryByText(NOTICE)).toBeNull();
 });
 
+function serveLinked(kind: string, ref: string, repos: unknown) {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path.endsWith("/v1/helm/repositories")) return json(repos);
+    if (path.endsWith("/source")) return json({ candidates: [] });
+    return json({
+      ...RELEASE,
+      tracking: {
+        ...RELEASE.tracking,
+        source: { kind, ref, method: "manual" },
+      },
+    });
+  }) as unknown as typeof fetch;
+}
+
+test("a repository link shows the repository name", async () => {
+  serveLinked("repository", "7", [
+    { id: 7, name: "acme", kind: "http", url: "https://charts.acme.test" },
+  ]);
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() => body().getByText("Repository: acme"));
+});
+
+test("a repository link falls back to its id when the name is unknown", async () => {
+  serveLinked("repository", "7", []);
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() => body().getByText("Repository: #7"));
+});
+
+test("an OCI link is labelled OCI registry", async () => {
+  serveLinked("oci", "oci://ghcr.io/acme/charts/web", []);
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() =>
+    body().getByText("OCI registry: oci://ghcr.io/acme/charts/web"),
+  );
+});
+
 const rev = (revision: number, status: string, description = "") => ({
   revision,
   status,

@@ -44,6 +44,7 @@ type trackingStore interface {
 	UpsertSnapshots(ctx context.Context, clusterID string, rels []ReleaseSummary) (bool, error)
 	PruneSnapshots(ctx context.Context, clusterID, namespace string, keep []ReleaseSummary, listedAt time.Time) error
 	DeleteCluster(ctx context.Context, clusterID string) error
+	DeleteSnapshot(ctx context.Context, k ReleaseKey) error
 	Tracking(ctx context.Context, clusterID string, keys []ReleaseKey) (map[ReleaseKey]Tracking, error)
 	ReplaceLink(ctx context.Context, k ReleaseKey, link *Link) error
 }
@@ -70,12 +71,15 @@ type Handler struct {
 	// namespaced list is read live, so the cache key stays (cluster, identity).
 	all *remotecache.Cache[[]ReleaseSummary]
 
-	store   trackingStore // nil without a database: no tracking
-	ah      artifactHub   // nil: Artifact Hub search and links unavailable
-	audit   audit.Logger
-	checker checkTrigger  // nil until the version checker runs
-	restCfg RESTConfigs   // nil until wired: no upgrade or rollback
-	access  accessChecker // nil until wired: writes refused
+	store trackingStore // nil without a database: no tracking
+	ah    artifactHub   // nil: Artifact Hub search and links unavailable
+	repos repoGetter    // nil: no admin repositories; repository links are gone
+	// repoAdmin lists and edits admin repositories; nil without a database.
+	repoAdmin repoAdmin
+	audit     audit.Logger
+	checker   checkTrigger  // nil until the version checker runs
+	restCfg   RESTConfigs   // nil until wired: no upgrade or rollback
+	access    accessChecker // nil until wired: writes refused
 	// baseCtx is what background writes derive from (SetBaseContext).
 	baseCtx context.Context
 	writes  writeLog
@@ -190,6 +194,13 @@ func (h *Handler) HandleListReleases(w http.ResponseWriter, r *http.Request) {
 // readReleaseAsUser reads the release named in the URL as the user, writing the
 // error response itself when it fails.
 func (h *Handler) readReleaseAsUser(w http.ResponseWriter, r *http.Request) (*auth.User, string, *ReleaseDetail, bool) {
+	return h.readReleaseAs(w, r, false)
+}
+
+// readReleaseAs is readReleaseAsUser; withLastWrite answers a release the
+// user's read did not find with its LastWrite, when one was started here
+// (an install that failed before Helm recorded a revision).
+func (h *Handler) readReleaseAs(w http.ResponseWriter, r *http.Request, withLastWrite bool) (*auth.User, string, *ReleaseDetail, bool) {
 	user, ok := httputil.RequireUser(w, r)
 	if !ok {
 		return nil, "", nil, false
@@ -203,8 +214,13 @@ func (h *Handler) readReleaseAsUser(w http.ResponseWriter, r *http.Request) (*au
 	}
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	d, err := GetRelease(ctx, client.CoreV1(), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
+	ns, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
+	d, err := GetRelease(ctx, client.CoreV1(), ns, name)
+	lw := h.writes.get(ReleaseKey{clusterID, ns, name})
 	switch {
+	case errors.Is(err, ErrReleaseNotFound) && withLastWrite && lw != nil:
+		httputil.WriteErrorWithReason(w, http.StatusNotFound, "Release not found", "release_not_found", map[string]any{"lastWrite": lw})
+		return nil, "", nil, false
 	case errors.Is(err, ErrReleaseNotFound):
 		httputil.WriteError(w, http.StatusNotFound, "Helm release not found", "")
 		return nil, "", nil, false
@@ -218,7 +234,7 @@ func (h *Handler) readReleaseAsUser(w http.ResponseWriter, r *http.Request) (*au
 
 // HandleGetRelease serves GET /helm/releases/{namespace}/{name}.
 func (h *Handler) HandleGetRelease(w http.ResponseWriter, r *http.Request) {
-	user, clusterID, d, ok := h.readReleaseAsUser(w, r)
+	user, clusterID, d, ok := h.readReleaseAs(w, r, true)
 	if !ok {
 		return
 	}
@@ -441,37 +457,12 @@ func (h *Handler) HandleLinkSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	switch body.Kind {
-	case SourceRepo:
-		if err := ValidateRepoURL(ctx, body.Ref); errors.Is(err, ErrRepoURLNotAllowed) {
-			h.logger.Info("helm repository URL refused", "cluster", clusterID, "error", err)
-			httputil.WriteError(w, http.StatusBadRequest, ErrRepoURLNotAllowed.Error(), "")
-			return
-		} else if err != nil { // a shape error: it names only what the user typed
-			httputil.WriteError(w, http.StatusBadRequest, err.Error(), "")
-			return
-		}
-	case SourceArtifactHub:
-		if !ahRefPattern.MatchString(body.Ref) {
-			httputil.WriteError(w, http.StatusBadRequest, "Artifact Hub ref must be repository/package", "")
-			return
-		}
-		if h.ah == nil {
-			httputil.WriteError(w, http.StatusServiceUnavailable, "Artifact Hub is not available", "")
-			return
-		}
-		// The package must exist; a manual pick need not carry the deployed version.
-		if _, err := h.ah.Package(ctx, body.Ref); errors.Is(err, ErrUnreachable) {
-			httputil.WriteError(w, http.StatusBadGateway, "Artifact Hub unreachable", "")
-			return
-		} else if err != nil {
-			httputil.WriteError(w, http.StatusBadRequest, "Artifact Hub has no package "+body.Ref, "")
-			return
-		}
-	default:
-		httputil.WriteError(w, http.StatusBadRequest, `source kind must be "artifacthub" or "repo"`, "")
+	src := ChartSource{Kind: body.Kind, Ref: body.Ref}
+	if err := h.validateSource(ctx, &src); err != nil {
+		writeSourceError(w, err)
 		return
 	}
+	body.Ref = src.Ref
 
 	k := ReleaseKey{clusterID, d.Namespace, d.Name}
 	link := &Link{Kind: body.Kind, Ref: body.Ref, Chart: d.Chart, Method: LinkManual, LinkedBy: user.Username}

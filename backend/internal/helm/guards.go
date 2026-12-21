@@ -22,10 +22,10 @@ import (
 const (
 	// maxValuesBytes bounds the values YAML a request may carry.
 	maxValuesBytes = 1 << 20
-	// writeTimeout bounds one upgrade or rollback run in the background. An
+	// writeTimeout bounds one write run in the background. An install or
 	// upgrade honours it (and a shutdown) through its context; Helm's
-	// Rollback.Run takes no context, so a rollback is bounded only by its
-	// own sdkWaitTimeout (sdk.go rollback).
+	// Rollback.Run and Uninstall.Run take no context, so those are bounded
+	// only by their own sdkWaitTimeout (sdk.go rollback, uninstall).
 	writeTimeout = 10 * time.Minute
 )
 

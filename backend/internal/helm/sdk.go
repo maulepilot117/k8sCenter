@@ -78,7 +78,7 @@ func newActionConfig(cfg *rest.Config, namespace string, logger *slog.Logger) (*
 }
 
 const (
-	// sdkWaitTimeout is how long an upgrade or rollback waits for its
+	// sdkWaitTimeout is how long an install, upgrade or rollback waits for its
 	// resources to become ready.
 	sdkWaitTimeout = 5 * time.Minute
 	maxHistory     = 10
@@ -91,6 +91,9 @@ type releaseOps interface {
 	dryRunUpgrade(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (*releasev1.Release, error)
 	upgrade(ctx context.Context, name string, ch chart.Charter, vals map[string]any) error
 	rollback(ctx context.Context, name string, revision int) error
+	dryRunInstall(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (*releasev1.Release, error)
+	install(ctx context.Context, name string, ch chart.Charter, vals map[string]any) error
+	uninstall(ctx context.Context, name string) error
 }
 
 // sdkOps is releaseOps over one action.Configuration, never shared across requests.
@@ -150,4 +153,37 @@ func (o *sdkOps) rollback(_ context.Context, name string, revision int) error {
 	rb.Version, rb.ServerSideApply = revision, "auto"
 	rb.WaitStrategy, rb.Timeout, rb.MaxHistory = kube.StatusWatcherStrategy, sdkWaitTimeout, maxHistory
 	return rb.Run(name)
+}
+
+// newInstall never creates the namespace, replaces a release or adopts
+// objects another owner holds: the user installs only into what exists.
+func (o *sdkOps) newInstall(name string) *action.Install {
+	i := action.NewInstall(o.cfg)
+	i.Namespace, i.ReleaseName = o.namespace, name
+	i.ServerSideApply, i.CreateNamespace, i.Replace, i.TakeOwnership = true, false, false, false
+	return i
+}
+
+func (o *sdkOps) dryRunInstall(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (*releasev1.Release, error) {
+	i := o.newInstall(name)
+	i.DryRunStrategy = action.DryRunServer
+	return asV1(i.RunWithContext(ctx, ch, vals))
+}
+
+// uninstall removes the release and its whole history, waiting for its
+// resources to go. Uninstall.Run takes no context: a shutdown cannot cancel
+// it, and it ends at its own Timeout.
+func (o *sdkOps) uninstall(_ context.Context, name string) error {
+	u := action.NewUninstall(o.cfg)
+	u.KeepHistory = false
+	u.WaitStrategy, u.Timeout = kube.StatusWatcherStrategy, sdkWaitTimeout
+	_, err := u.Run(name)
+	return err
+}
+
+func (o *sdkOps) install(ctx context.Context, name string, ch chart.Charter, vals map[string]any) error {
+	i := o.newInstall(name)
+	i.WaitStrategy, i.Timeout = kube.StatusWatcherStrategy, sdkWaitTimeout
+	_, err := i.RunWithContext(ctx, ch, vals)
+	return err
 }
