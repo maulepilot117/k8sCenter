@@ -96,6 +96,9 @@ type ReleaseDetail struct {
 	// ManagedBy names the GitOps tool (or k8sCenter itself) that owns the
 	// release, which would undo a change made here; nil when none does.
 	ManagedBy *ManagedBy `json:"managedBy,omitempty"`
+	// LastWrite is the latest upgrade or rollback started here, while it is
+	// kept; nil when there is none.
+	LastWrite *LastWrite `json:"lastWrite,omitempty"`
 	// UnreadableRevisions counts history entries too large or damaged to decode.
 	UnreadableRevisions int `json:"-"`
 }

@@ -18,7 +18,6 @@ import (
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
-	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
 const (
@@ -29,8 +28,9 @@ const (
 	maxChangelog = 8 << 10
 )
 
-// chartSlots bounds concurrent chart downloads: each can hold ~120 MiB.
-var chartSlots = make(chan struct{}, 2)
+// chartSlots bounds concurrent chart downloads: each can hold ~52 MiB (the
+// 20 MiB archive and up to 32 MiB expanded), inside the default pod limit.
+var chartSlots = make(chan struct{}, 1)
 
 // UpgradeVersions is what a release's linked source offers, newest first.
 type UpgradeVersions struct {
@@ -59,14 +59,18 @@ type UpgradePreview struct {
 	ManifestDiffTruncated bool   `json:"manifestDiffTruncated"`
 	Changelog             string `json:"changelog"`
 	Home                  string `json:"home"`
+	// ChartDigest is the sha256 of the chart archive reviewed, to send back.
+	ChartDigest string `json:"chartDigest"`
 }
 
 // UpgradeRequest applies a reviewed upgrade. Values is the full user values
-// YAML (empty means none: the chart's defaults).
+// YAML (empty means none: the chart's defaults). ChartDigest is the preview's:
+// the apply refuses a source that now serves other bytes for Version.
 type UpgradeRequest struct {
 	Version        string `json:"version"`
 	Values         string `json:"values"`
 	ExpectRevision int    `json:"expectRevision"`
+	ChartDigest    string `json:"chartDigest"`
 }
 
 // WriteAccepted answers a started write with the revision it replaces; the
@@ -111,7 +115,11 @@ func (h *Handler) opsFor(w http.ResponseWriter, r *http.Request, user *auth.User
 }
 
 // writeSDKError answers a failed SDK call with fixed text, logging the error.
-func (h *Handler) writeSDKError(w http.ResponseWriter, clusterID, what string, err error) {
+func (h *Handler) writeSDKError(w http.ResponseWriter, ctx context.Context, clusterID, what string, err error) {
+	if timedOut(ctx) {
+		writeClusterTimeout(w)
+		return
+	}
 	if errors.Is(err, driver.ErrReleaseNotFound) || errors.Is(err, driver.ErrNoDeployedReleases) {
 		httputil.WriteError(w, http.StatusNotFound, "Helm release not found", "")
 		return
@@ -124,6 +132,10 @@ func (h *Handler) writeSDKError(w http.ResponseWriter, clusterID, what string, e
 func (h *Handler) sourceLink(w http.ResponseWriter, r *http.Request, clusterID string, d *ReleaseDetail) (*Link, bool) {
 	k := ReleaseKey{clusterID, d.Namespace, d.Name}
 	tr, err := h.store.Tracking(r.Context(), clusterID, []ReleaseKey{k})
+	if err != nil && timedOut(r.Context()) {
+		writeSourceTimeout(w)
+		return nil, false
+	}
 	if err != nil {
 		h.logger.Warn("helm source read failed", "cluster", clusterID, "error", err)
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to read the release source", "")
@@ -137,18 +149,24 @@ func (h *Handler) sourceLink(w http.ResponseWriter, r *http.Request, clusterID s
 }
 
 // downloadChart fetches chartName at version from link, at most
-// cap(chartSlots) at a time, answering a failure with fixed text.
-func (h *Handler) downloadChart(w http.ResponseWriter, ctx context.Context, link *Link, chartName, version string) (chart.Charter, bool) {
+// cap(chartSlots) at a time, answering a failure with fixed text. It returns
+// the chart and the sha256 of its archive.
+func (h *Handler) downloadChart(w http.ResponseWriter, ctx context.Context, link *Link, chartName, version string) (chart.Charter, string, bool) {
 	select {
 	case chartSlots <- struct{}{}:
 	case <-ctx.Done():
-		httputil.WriteError(w, http.StatusServiceUnavailable, "Too many chart downloads in progress; try again", "")
-		return nil, false
+		httputil.WriteErrorWithReason(w, http.StatusServiceUnavailable, "Too many chart downloads in progress; try again", "chart_slots_busy", nil)
+		return nil, "", false
 	}
-	ch, err := h.fetchChart(ctx, link, chartName, version)
+	ch, digest, err := h.fetchChart(ctx, link, chartName, version)
 	<-chartSlots
 	if err == nil {
-		return ch, true
+		return ch, digest, true
+	}
+	if timedOut(ctx) {
+		h.logger.Info("helm chart download timed out", "source", link.Ref, "chart", chartName, "version", version, "error", err)
+		writeSourceTimeout(w)
+		return nil, "", false
 	}
 	status, msg := http.StatusUnprocessableEntity, ""
 	switch {
@@ -169,7 +187,7 @@ func (h *Handler) downloadChart(w http.ResponseWriter, ctx context.Context, link
 	}
 	h.logger.Info("helm chart download failed", "source", link.Ref, "chart", chartName, "version", version, "error", err)
 	httputil.WriteError(w, status, msg, "")
-	return nil, false
+	return nil, "", false
 }
 
 func chartMeta(ch chart.Charter) *chartv2.Metadata {
@@ -249,6 +267,8 @@ func (h *Handler) HandleUpgradePreview(w http.ResponseWriter, r *http.Request) {
 	if !h.requireStore(w) {
 		return
 	}
+	r, cancel := preAccept(r)
+	defer cancel()
 	var body UpgradePreviewRequest
 	user, clusterID, d, ok := h.beginWrite(w, r, &body)
 	if !ok || !previewGuard(w, d) {
@@ -277,7 +297,7 @@ func (h *Handler) HandleUpgradePreview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cur, err := ops.current(ctx, d.Name, 0)
 	if err != nil {
-		h.writeSDKError(w, clusterID, "Upgrade preview", err)
+		h.writeSDKError(w, ctx, clusterID, "Upgrade preview", err)
 		return
 	}
 	if overrides == nil {
@@ -285,13 +305,13 @@ func (h *Handler) HandleUpgradePreview(w http.ResponseWriter, r *http.Request) {
 			overrides = map[string]any{}
 		}
 	}
-	ch, ok := h.downloadChart(w, ctx, link, d.Chart, body.Version)
+	ch, digest, ok := h.downloadChart(w, ctx, link, d.Chart, body.Version)
 	if !ok {
 		return
 	}
 	dry, err := ops.dryRunUpgrade(ctx, d.Name, ch, overrides)
 	if err != nil {
-		h.writeSDKError(w, clusterID, "Upgrade preview", err)
+		h.writeSDKError(w, ctx, clusterID, "Upgrade preview", err)
 		return
 	}
 
@@ -301,7 +321,7 @@ func (h *Handler) HandleUpgradePreview(w http.ResponseWriter, r *http.Request) {
 	from, to := fmt.Sprintf("revision %d (%s)", cur.Version, d.ChartVersion), "version "+meta.Version
 	p := UpgradePreview{
 		FromVersion: d.ChartVersion, ToVersion: meta.Version, Revision: cur.Version,
-		Values: string(values), Home: meta.Home,
+		Values: string(values), Home: meta.Home, ChartDigest: digest,
 		Changelog: strings.ToValidUTF8(truncate(meta.Annotations["artifacthub.io/changes"], maxChangelog), ""),
 	}
 	var curChart chart.Charter = cur.Chart
@@ -328,6 +348,8 @@ func (h *Handler) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 	if !h.requireStore(w) {
 		return
 	}
+	r, cancel := preAccept(r)
+	defer cancel()
 	var body UpgradeRequest
 	user, clusterID, d, ok := h.beginWrite(w, r, &body)
 	if !ok || !h.writeGuard(w, d, clusterID, body.ExpectRevision) {
@@ -338,8 +360,11 @@ func (h *Handler) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 		writeInvalidValues(w, err)
 		return
 	}
-	if body.Version == "" {
-		httputil.WriteError(w, http.StatusBadRequest, "version is required", "")
+	if body.Version == "" || body.ChartDigest == "" {
+		httputil.WriteError(w, http.StatusBadRequest, "version and chartDigest are required", "")
+		return
+	}
+	if !h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace) {
 		return
 	}
 	link, ok := h.sourceLink(w, r, clusterID, d)
@@ -350,17 +375,23 @@ func (h *Handler) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ch, ok := h.downloadChart(w, r.Context(), link, d.Chart, body.Version)
-	// The download can take minutes: check nothing else changed the release meanwhile.
-	if !ok || !h.recheck(w, r.Context(), ops, clusterID, d, "Upgrade") {
+	ch, digest, ok := h.downloadChart(w, r.Context(), link, d.Chart, body.Version)
+	if !ok {
+		return
+	}
+	if digest != body.ChartDigest {
+		httputil.WriteErrorWithReason(w, http.StatusConflict, "The source now serves a different chart for this version; preview again", "chart_changed", nil)
+		return
+	}
+	// The download can take a while: check nothing else changed the release meanwhile.
+	if !h.recheck(w, r.Context(), ops, clusterID, d, "Upgrade") {
 		return
 	}
 	detail := d.ChartVersion + " -> " + chartMeta(ch).Version
-	h.runAsync(r, user, clusterID, audit.ActionHelmUpgrade, d, detail, func(ctx context.Context) error {
+	h.startWrite(w, r, user, clusterID, "upgrade", audit.ActionHelmUpgrade, d, detail, func(ctx context.Context) error {
 		if err := stillAt(ctx, ops, d.Name, d.Revision); err != nil {
 			return err
 		}
 		return ops.upgrade(ctx, d.Name, ch, vals)
 	})
-	httputil.WriteJSON(w, http.StatusAccepted, api.Response{Data: WriteAccepted{Revision: d.Revision}})
 }

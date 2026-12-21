@@ -13,18 +13,19 @@ import (
 	"helm.sh/helm/v4/pkg/chart/common/util"
 	sigsyaml "sigs.k8s.io/yaml"
 
-	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/k8s"
-	"github.com/kubecenter/kubecenter/internal/recoverutil"
 	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
 )
 
 const (
 	// maxValuesBytes bounds the values YAML a request may carry.
 	maxValuesBytes = 1 << 20
-	// writeTimeout bounds one upgrade or rollback run in the background.
+	// writeTimeout bounds one upgrade or rollback run in the background. An
+	// upgrade honours it (and a shutdown) through its context; Helm's
+	// Rollback.Run takes no context, so a rollback is bounded only by its
+	// own sdkWaitTimeout (sdk.go rollback).
 	writeTimeout = 10 * time.Minute
 )
 
@@ -117,7 +118,7 @@ func (h *Handler) recheck(w http.ResponseWriter, ctx context.Context, ops releas
 	case errors.Is(err, errReleaseBusy):
 		writeBusy(w)
 	default:
-		h.writeSDKError(w, clusterID, what, err)
+		h.writeSDKError(w, ctx, clusterID, what, err)
 	}
 	return false
 }
@@ -182,29 +183,4 @@ func parseValues(raw string) (map[string]any, error) {
 // the user sent.
 func writeInvalidValues(w http.ResponseWriter, err error) {
 	httputil.WriteErrorWithReason(w, http.StatusBadRequest, err.Error(), "invalid_values", nil)
-}
-
-// runAsync audits the start of a write to d (Detail suffixed " (started)"), runs fn in the background
-// detached from the request (bounded by writeTimeout), then audits the
-// outcome. fn's error is logged, never sent anywhere a user reads it.
-func (h *Handler) runAsync(r *http.Request, user *auth.User, clusterID string, action audit.Action, d *ReleaseDetail, detail string, fn func(ctx context.Context) error) {
-	h.auditEntry(r.Context(), r.RemoteAddr, user, clusterID, action, d, detail+" (started)", audit.ResultSuccess)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), writeTimeout)
-	remote := r.RemoteAddr
-	go recoverutil.Safe(h.logger, "helm "+string(action), func() {
-		defer cancel()
-		err := errors.New("panicked") // stays set if fn panics, so the outcome is still audited
-		defer func() {
-			result := audit.ResultSuccess
-			if err != nil {
-				result = audit.ResultFailure
-				h.logger.Warn("helm write failed", "action", action, "cluster", clusterID,
-					"namespace", d.Namespace, "release", d.Name, "error", err)
-			}
-			actx, acancel := recordCtx(ctx)
-			defer acancel()
-			h.auditEntry(actx, remote, user, clusterID, action, d, detail, result)
-		}()
-		err = fn(ctx)
-	})
 }

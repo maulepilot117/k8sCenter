@@ -75,8 +75,11 @@ func (f *fakeOps) dryRunUpgrade(context.Context, string, chart.Charter, map[stri
 	return f.dry, nil
 }
 
-func (f *fakeOps) upgrade(context.Context, string, chart.Charter, map[string]any) error {
+func (f *fakeOps) upgrade(ctx context.Context, _ string, _ chart.Charter, _ map[string]any) error {
 	f.record("upgrade")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return f.upErr
 }
 
@@ -126,9 +129,10 @@ func newUpgradeFixtureCS(t *testing.T, cs *fake.Clientset) *upgradeFixture {
 	au := &fakeAudit{}
 	h.audit = au
 	h.SetRESTConfigs(fakeREST{})
+	h.SetAccessChecker(allowAll{})
 	h.newOps = func(*rest.Config, string) (releaseOps, error) { return ops, nil }
-	h.fetchChart = func(_ context.Context, _ *Link, name, version string) (chart.Charter, error) {
-		return testChart(name, version), nil
+	h.fetchChart = func(_ context.Context, _ *Link, name, version string) (chart.Charter, string, error) {
+		return testChart(name, version), testDigest(version), nil
 	}
 	return &upgradeFixture{h, fs, ops, au}
 }
@@ -146,8 +150,13 @@ func jsonBody(t *testing.T, v any) string {
 	return string(b)
 }
 
+// apply sends req, with the digest the fixture's source serves for its version
+// unless req names one.
 func (f *upgradeFixture) apply(t *testing.T, cluster string, req UpgradeRequest) *httptest.ResponseRecorder {
 	t.Helper()
+	if req.ChartDigest == "" {
+		req.ChartDigest = testDigest(req.Version)
+	}
 	return doReq(t, testUser, cluster, http.MethodPost, "/helm/releases/a/web/upgrade", jsonBody(t, req), f.h.HandleUpgrade, webParams)
 }
 
@@ -362,7 +371,7 @@ func TestUpgradeSourceErrors(t *testing.T) {
 		{fmt.Errorf("%w: HTTP 503", ErrUnreachable), http.StatusBadGateway, "Chart source unreachable"},
 	} {
 		f := newUpgradeFixture(t, deployedWeb())
-		f.h.fetchChart = func(context.Context, *Link, string, string) (chart.Charter, error) { return nil, tc.err }
+		f.h.fetchChart = func(context.Context, *Link, string, string) (chart.Charter, string, error) { return nil, "", tc.err }
 		for _, rr := range []*httptest.ResponseRecorder{
 			f.preview(t, "local", UpgradePreviewRequest{Version: "2"}),
 			f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}),
@@ -427,7 +436,7 @@ func TestUpgradePreview_RevisionIsTheOneDiffed(t *testing.T) {
 func TestUpgradeApply_ReleaseChangedDuringDownload(t *testing.T) {
 	f := newUpgradeFixture(t, deployedWeb())
 	fetch := f.h.fetchChart
-	f.h.fetchChart = func(ctx context.Context, l *Link, name, version string) (chart.Charter, error) {
+	f.h.fetchChart = func(ctx context.Context, l *Link, name, version string) (chart.Charter, string, error) {
 		f.ops.mu.Lock()
 		f.ops.cur.Version = 2 // another upgrade completed meanwhile
 		f.ops.mu.Unlock()
@@ -462,7 +471,7 @@ func TestUpgradeApply_ReleaseChangedAfterAccept(t *testing.T) {
 	}
 }
 
-func TestDownloadChart_FullSlotsAnswer503WhenTheRequestEnds(t *testing.T) {
+func TestDownloadChart_FullSlotsAnswer503WhenTheBudgetEnds(t *testing.T) {
 	for range cap(chartSlots) {
 		chartSlots <- struct{}{}
 	}
@@ -472,10 +481,11 @@ func TestDownloadChart_FullSlotsAnswer503WhenTheRequestEnds(t *testing.T) {
 		}
 	}()
 	f := newUpgradeFixture(t, deployedWeb())
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
 	rr := httptest.NewRecorder()
-	if _, ok := f.h.downloadChart(rr, ctx, &Link{Kind: SourceRepo}, "web-chart", "2"); ok || rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("ok %v, status %d: %s", ok, rr.Code, rr.Body)
+	if _, _, ok := f.h.downloadChart(rr, ctx, &Link{Kind: SourceRepo}, "web-chart", "2"); ok {
+		t.Fatal("download went ahead with every slot taken")
 	}
+	wantRefusal(t, rr, http.StatusServiceUnavailable, "chart_slots_busy")
 }

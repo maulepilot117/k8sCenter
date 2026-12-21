@@ -10,7 +10,6 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/httputil"
-	"github.com/kubecenter/kubecenter/pkg/api"
 )
 
 // RollbackPreviewRequest asks for a review of a rollback to Revision.
@@ -71,6 +70,8 @@ func relVersion(rel *releasev1.Release) string { return chartMeta(relChart(rel))
 
 // HandleRollbackPreview serves POST /helm/releases/{namespace}/{name}/rollback/preview.
 func (h *Handler) HandleRollbackPreview(w http.ResponseWriter, r *http.Request) {
+	r, cancel := preAccept(r)
+	defer cancel()
 	var body RollbackPreviewRequest
 	user, clusterID, d, ok := h.beginWrite(w, r, &body)
 	if !ok || !previewGuard(w, d) || !checkRollbackTarget(w, d, body.Revision) {
@@ -83,12 +84,12 @@ func (h *Handler) HandleRollbackPreview(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	cur, err := ops.current(ctx, d.Name, 0)
 	if err != nil {
-		h.writeSDKError(w, clusterID, "Rollback preview", err)
+		h.writeSDKError(w, ctx, clusterID, "Rollback preview", err)
 		return
 	}
 	to, err := ops.current(ctx, d.Name, body.Revision)
 	if err != nil {
-		h.writeSDKError(w, clusterID, "Rollback preview", err)
+		h.writeSDKError(w, ctx, clusterID, "Rollback preview", err)
 		return
 	}
 	from, target := fmt.Sprintf("revision %d", cur.Version), fmt.Sprintf("revision %d", to.Version)
@@ -102,9 +103,12 @@ func (h *Handler) HandleRollbackPreview(w http.ResponseWriter, r *http.Request) 
 // HandleRollback serves POST /helm/releases/{namespace}/{name}/rollback: it
 // answers 202 and rolls back in the background. It needs no linked source.
 func (h *Handler) HandleRollback(w http.ResponseWriter, r *http.Request) {
+	r, cancel := preAccept(r)
+	defer cancel()
 	var body RollbackRequest
 	user, clusterID, d, ok := h.beginWrite(w, r, &body)
-	if !ok || !h.writeGuard(w, d, clusterID, body.ExpectRevision) || !checkRollbackTarget(w, d, body.Revision) {
+	if !ok || !h.writeGuard(w, d, clusterID, body.ExpectRevision) || !checkRollbackTarget(w, d, body.Revision) ||
+		!h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace) {
 		return
 	}
 	ops, ok := h.opsFor(w, r, user, clusterID, d.Namespace)
@@ -112,11 +116,10 @@ func (h *Handler) HandleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := fmt.Sprintf("revision %d -> %d", d.Revision, body.Revision)
-	h.runAsync(r, user, clusterID, audit.ActionHelmRollback, d, detail, func(ctx context.Context) error {
+	h.startWrite(w, r, user, clusterID, "rollback", audit.ActionHelmRollback, d, detail, func(ctx context.Context) error {
 		if err := stillAt(ctx, ops, d.Name, d.Revision); err != nil {
 			return err
 		}
 		return ops.rollback(ctx, d.Name, body.Revision)
 	})
-	httputil.WriteJSON(w, http.StatusAccepted, api.Response{Data: WriteAccepted{Revision: d.Revision}})
 }

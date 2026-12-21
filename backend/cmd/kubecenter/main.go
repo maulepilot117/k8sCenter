@@ -887,6 +887,9 @@ func main() {
 	helmArtifactHub := helm.NewArtifactHub(helm.ArtifactHubAPI)
 	helmHandler := helm.NewHandler(clusterRouter, logger, helmStore, helmArtifactHub, auditLogger)
 	helmHandler.SetRESTConfigs(clusterRouter)
+	helmHandler.SetAccessChecker(accessChecker)
+	// A shutdown cancels a running upgrade, so Helm records it failed rather than pending.
+	helmHandler.SetBaseContext(ctx)
 	helmHandler.SetSelfRelease(cfg.Helm.SelfReleaseName, cfg.Helm.SelfReleaseNamespace)
 	clusterRouter.RegisterEvictHook(helmHandler.EvictRemoteCache)
 

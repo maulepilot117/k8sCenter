@@ -73,14 +73,18 @@ type Handler struct {
 	store   trackingStore // nil without a database: no tracking
 	ah      artifactHub   // nil: Artifact Hub search and links unavailable
 	audit   audit.Logger
-	checker checkTrigger // nil until the version checker runs
-	restCfg RESTConfigs  // nil until wired: no upgrade or rollback
+	checker checkTrigger  // nil until the version checker runs
+	restCfg RESTConfigs   // nil until wired: no upgrade or rollback
+	access  accessChecker // nil until wired: writes refused
+	// baseCtx is what background writes derive from (SetBaseContext).
+	baseCtx context.Context
+	writes  writeLog
 
 	// selfName/selfNamespace name k8sCenter's own release on the local cluster.
 	selfName, selfNamespace string
 	// Test seams: the Helm SDK over one request's REST config, and the chart download.
 	newOps     func(cfg *rest.Config, namespace string) (releaseOps, error)
-	fetchChart func(ctx context.Context, link *Link, chartName, version string) (chart.Charter, error)
+	fetchChart func(ctx context.Context, link *Link, chartName, version string) (chart.Charter, string, error)
 
 	checkMu   sync.Mutex
 	lastCheck time.Time
@@ -94,6 +98,7 @@ func NewHandler(clients k8s.ClusterClients, logger *slog.Logger, st *Store, ah *
 		logger:  logger,
 		all:     remotecache.New[[]ReleaseSummary](remotecache.DefaultTTL, remotecache.DefaultMaxEntries, logger),
 		audit:   auditLog,
+		baseCtx: context.Background(),
 	}
 	h.fetchChart = h.chartFor
 	h.newOps = func(cfg *rest.Config, namespace string) (releaseOps, error) {
@@ -233,6 +238,7 @@ func (h *Handler) HandleGetRelease(w http.ResponseWriter, r *http.Request) {
 	if d.ManagedBy == nil && h.isSelf(clusterID, d) {
 		d.ManagedBy = &ManagedBy{Tool: "k8scenter"}
 	}
+	d.LastWrite = h.writes.get(ReleaseKey{clusterID, d.Namespace, d.Name})
 	httputil.WriteData(w, d)
 }
 
