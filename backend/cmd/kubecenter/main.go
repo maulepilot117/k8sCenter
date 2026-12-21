@@ -880,7 +880,12 @@ func main() {
 	limitsHandler := limits.NewHandler(informerMgr, accessChecker, logger)
 	limitsHandler.Clients = clusterRouter
 	clusterRouter.RegisterEvictHook(limitsHandler.EvictRemoteCache)
-	helmHandler := helm.NewHandler(clusterRouter, logger)
+	var helmStore *helm.Store
+	if dbPool != nil {
+		helmStore = helm.NewStore(dbPool)
+	}
+	helmArtifactHub := helm.NewArtifactHub(helm.ArtifactHubAPI)
+	helmHandler := helm.NewHandler(clusterRouter, logger, helmStore, helmArtifactHub, auditLogger)
 	clusterRouter.RegisterEvictHook(helmHandler.EvictRemoteCache)
 
 	// Velero backup/restore handler

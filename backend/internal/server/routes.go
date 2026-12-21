@@ -1233,6 +1233,13 @@ func (s *Server) registerHelmRoutes(ar chi.Router) {
 		}
 		hr.Use(middleware.RateLimit(yamlRL))
 		hr.Get("/releases", h.HandleListReleases)
-		hr.With(resources.ValidateURLParams).Get("/releases/{namespace}/{name}", h.HandleGetRelease)
+		rel := hr.With(resources.ValidateURLParams)
+		rel.Get("/releases/{namespace}/{name}", h.HandleGetRelease)
+		rel.Get("/releases/{namespace}/{name}/source", h.HandleGetSource)
+		rel.Put("/releases/{namespace}/{name}/source", h.HandleLinkSource)
+		rel.Delete("/releases/{namespace}/{name}/source", h.HandleUnlinkSource)
+		hr.Get("/artifacthub/search", h.HandleSearchArtifactHub)
+		// Admin-only and limited to one run a minute inside the handler.
+		hr.With(middleware.RequireAdmin).Post("/check", h.HandleCheckNow)
 	})
 }

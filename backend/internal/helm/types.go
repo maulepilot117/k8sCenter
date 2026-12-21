@@ -31,6 +31,31 @@ type ReleaseSummary struct {
 	ApplyMethod  string    `json:"applyMethod,omitempty"` // "ssa", "csa", or empty when unknown
 	Updated      time.Time `json:"updated"`
 	Match        MatchMeta `json:"-"` // chart metadata used to find the upstream source; never sent to clients
+	// Tracking is the release's upstream source and last version check; nil
+	// when there is no database or the release cannot be tracked.
+	Tracking *TrackingView `json:"tracking,omitempty"`
+}
+
+// TrackingView is what a client sees of a release's version tracking.
+type TrackingView struct {
+	Source *SourceView `json:"source,omitempty"`
+	// Status is the last check's outcome, or "pending" before the first.
+	Status string `json:"status"`
+	Latest string `json:"latest,omitempty"`
+	// UpdateAvailable is true only when Latest and the deployed version are
+	// both semantic versions (Comparable) and Latest is newer.
+	UpdateAvailable bool        `json:"updateAvailable"`
+	Comparable      bool        `json:"comparable"`
+	CheckedAt       *time.Time  `json:"checkedAt,omitempty"`
+	LastSeen        time.Time   `json:"lastSeen"`
+	Candidates      []Candidate `json:"candidates,omitempty"`
+}
+
+// SourceView is the source a release is linked to.
+type SourceView struct {
+	Kind   SourceKind `json:"kind"`
+	Ref    string     `json:"ref"`
+	Method LinkMethod `json:"method"`
 }
 
 // MatchMeta is the chart metadata a source match reads.

@@ -40,18 +40,20 @@ type Snapshot struct {
 
 // Link ties a release to its upstream source.
 type Link struct {
-	Kind     SourceKind
-	Ref      string // "repoName/packageName" or the repo URL
-	Chart    string
-	Method   LinkMethod
-	LinkedBy string
-	LinkedAt time.Time
+	Kind     SourceKind `json:"kind"`
+	Ref      string     `json:"ref"` // "repoName/packageName" or the repo URL
+	Chart    string     `json:"chart"`
+	Method   LinkMethod `json:"method"`
+	LinkedBy string     `json:"linkedBy"`
+	LinkedAt time.Time  `json:"linkedAt"`
 }
 
 // Candidate is one possible source when a match is ambiguous.
 type Candidate struct {
-	Ref, DisplayName, Publisher string
-	Verified                    bool
+	Ref         string `json:"ref"`
+	DisplayName string `json:"displayName"`
+	Publisher   string `json:"publisher"`
+	Verified    bool   `json:"verified"`
 }
 
 // CheckState is the outcome of the last version check.

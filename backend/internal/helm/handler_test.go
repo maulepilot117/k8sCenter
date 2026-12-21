@@ -8,12 +8,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"helm.sh/helm/v4/pkg/release/common"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -21,6 +26,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/k8s"
@@ -55,12 +61,17 @@ var testUser = &auth.User{Username: "alice@example.com", KubernetesUsername: "al
 
 func newTestHandler(t *testing.T, fc *fakeClients) *Handler {
 	t.Helper()
-	return NewHandler(fc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return NewHandler(fc, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil, nil)
 }
 
 func do(t *testing.T, user *auth.User, clusterID, target string, h http.HandlerFunc, params map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, target, nil)
+	return doReq(t, user, clusterID, http.MethodGet, target, "", h, params)
+}
+
+func doReq(t *testing.T, user *auth.User, clusterID, method, target, body string, h http.HandlerFunc, params map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	rctx := chi.NewRouteContext()
 	for k, v := range params {
 		rctx.URLParams.Add(k, v)
@@ -223,5 +234,411 @@ func TestGetRelease_ScopesResourcesFromTheTargetSchema(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 	if len(resp.Data.Resources) != 1 || resp.Data.Resources[0].Namespace != "a" {
 		t.Errorf("resources = %+v, want the Deployment in namespace a", resp.Data.Resources)
+	}
+}
+
+// fakeStore mirrors Store's semantics in memory, including that a link or a
+// check on a release with no snapshot is a silent no-op.
+type fakeStore struct {
+	mu      sync.Mutex
+	snaps   map[ReleaseKey]ReleaseSummary
+	links   map[ReleaseKey]*Link
+	states  map[ReleaseKey]*CheckState
+	upserts int
+	prunes  []string // namespace scope of each prune
+}
+
+func newFakeStore() *fakeStore {
+	return &fakeStore{snaps: map[ReleaseKey]ReleaseSummary{}, links: map[ReleaseKey]*Link{}, states: map[ReleaseKey]*CheckState{}}
+}
+
+func fkey(clusterID, ns, name string) ReleaseKey { return ReleaseKey{normCluster(clusterID), ns, name} }
+
+func (f *fakeStore) UpsertSnapshots(_ context.Context, clusterID string, rels []ReleaseSummary) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.upserts++
+	for _, r := range rels {
+		f.snaps[fkey(clusterID, r.Namespace, r.Name)] = r
+	}
+	return nil
+}
+
+func (f *fakeStore) PruneSnapshots(_ context.Context, clusterID, namespace string, keep []ReleaseSummary) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.prunes = append(f.prunes, namespace)
+	kept := map[ReleaseKey]bool{}
+	for _, r := range keep {
+		kept[fkey(clusterID, r.Namespace, r.Name)] = true
+	}
+	for k := range f.snaps {
+		if k.ClusterID == normCluster(clusterID) && (namespace == "" || k.Namespace == namespace) && !kept[k] {
+			delete(f.snaps, k)
+			delete(f.links, k)
+			delete(f.states, k)
+		}
+	}
+	return nil
+}
+
+func (f *fakeStore) Tracking(_ context.Context, clusterID string, keys []ReleaseKey) (map[ReleaseKey]Tracking, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[ReleaseKey]Tracking{}
+	for _, k := range keys {
+		nk := fkey(clusterID, k.Namespace, k.Release)
+		if _, ok := f.snaps[nk]; ok {
+			out[k] = Tracking{Link: f.links[nk], State: f.states[nk]}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) SetLink(_ context.Context, k ReleaseKey, link *Link) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	nk := fkey(k.ClusterID, k.Namespace, k.Release)
+	if link == nil {
+		delete(f.links, nk)
+		delete(f.states, nk)
+		return nil
+	}
+	if _, ok := f.snaps[nk]; ok {
+		l := *link
+		f.links[nk] = &l
+	}
+	return nil
+}
+
+type stubAH struct {
+	pkgs    []AHPackage
+	err     error
+	missing bool
+}
+
+func (f *stubAH) Search(context.Context, string) ([]AHPackage, error) { return f.pkgs, f.err }
+func (f *stubAH) Package(_ context.Context, ref string) (*AHPackage, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.missing {
+		return nil, errors.New("artifact hub package: HTTP 404")
+	}
+	return &AHPackage{Ref: ref}, nil
+}
+
+type fakeAudit struct{ entries []audit.Entry }
+
+func (f *fakeAudit) Log(_ context.Context, e audit.Entry) error {
+	f.entries = append(f.entries, e)
+	return nil
+}
+
+type fakeChecker struct {
+	all int
+	one []ReleaseKey
+}
+
+func (f *fakeChecker) Trigger()                { f.all++ }
+func (f *fakeChecker) TriggerOne(k ReleaseKey) { f.one = append(f.one, k) }
+
+func trackedHandler(t *testing.T, cs *fake.Clientset) (*Handler, *fakeStore) {
+	t.Helper()
+	h := newTestHandler(t, &fakeClients{cs: cs})
+	fs := newFakeStore()
+	h.store = fs
+	return h, fs
+}
+
+var webParams = map[string]string{"namespace": "a", "name": "web"}
+
+func TestList_RecordsSnapshotsOnFreshFetchOnly(t *testing.T) {
+	h, fs := trackedHandler(t, seeded(t))
+	fs.snaps[fkey("local", "gone", "old")] = ReleaseSummary{Namespace: "gone", Name: "old"}
+	for range 2 {
+		if rr := do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil); rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body)
+		}
+	}
+	if fs.upserts != 1 || len(fs.prunes) != 1 || fs.prunes[0] != "" {
+		t.Fatalf("upserts=%d prunes=%v, want one cluster-wide record (second list is a cache hit)", fs.upserts, fs.prunes)
+	}
+	if _, ok := fs.snaps[fkey("local", "a", "web")]; !ok {
+		t.Error("listed release a/web was not recorded")
+	}
+	if _, ok := fs.snaps[fkey("local", "gone", "old")]; ok {
+		t.Error("release missing from a complete cluster-wide list was not pruned")
+	}
+
+	do(t, testUser, "local", "/helm/releases?namespace=a", h.HandleListReleases, nil)
+	if fs.upserts != 2 || len(fs.prunes) != 2 || fs.prunes[1] != "a" {
+		t.Errorf("namespaced list: upserts=%d prunes=%v, want a prune scoped to a", fs.upserts, fs.prunes)
+	}
+}
+
+func TestList_ErrorDoesNotPrune(t *testing.T) {
+	cs := seeded(t)
+	forbidAllNamespaces(cs)
+	h, fs := trackedHandler(t, cs)
+	fs.snaps[fkey("local", "a", "web")] = ReleaseSummary{Namespace: "a", Name: "web"}
+	if rr := do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", rr.Code)
+	}
+	if fs.upserts != 0 || len(fs.prunes) != 0 || len(fs.snaps) != 1 {
+		t.Errorf("failed list touched the store: upserts=%d prunes=%v snaps=%d", fs.upserts, fs.prunes, len(fs.snaps))
+	}
+}
+
+func TestList_UnreadableReleaseSkipsPrune(t *testing.T) {
+	cs := seeded(t)
+	if _, err := cs.CoreV1().Secrets("a").Create(context.Background(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "sh.helm.release.v1.bad.v1", Namespace: "a",
+			Labels: map[string]string{"owner": "helm", "name": "bad", "status": "deployed", "version": "1"}},
+		Data: map[string][]byte{"release": []byte("not a release")},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h, fs := trackedHandler(t, cs)
+	fs.snaps[fkey("local", "gone", "old")] = ReleaseSummary{Namespace: "gone", Name: "old"}
+	if rr := do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil); rr.Code != http.StatusOK {
+		t.Fatalf("status %d", rr.Code)
+	}
+	if len(fs.prunes) != 0 {
+		t.Errorf("pruned after a list with an unreadable release: %v", fs.prunes)
+	}
+	if _, ok := fs.snaps[fkey("local", "a", "bad")]; ok {
+		t.Error("unreadable placeholder was recorded as a snapshot")
+	}
+	if _, ok := fs.snaps[fkey("local", "a", "web")]; !ok {
+		t.Error("readable release was not recorded")
+	}
+}
+
+func TestList_AttachesTracking(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1.2.0", "", nil))
+	h, fs := trackedHandler(t, cs)
+	k := fkey("local", "a", "web")
+	fs.snaps[k] = ReleaseSummary{Namespace: "a", Name: "web"}
+	fs.links[k] = &Link{Kind: SourceArtifactHub, Ref: "bitnami/web", Method: LinkMatched}
+	fs.states[k] = &CheckState{Status: "linked", Latest: "1.3.0", CheckedAt: time.Now()}
+
+	rr := do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil)
+	var resp struct {
+		Data []map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || len(resp.Data) != 1 {
+		t.Fatalf("decode: %v %s", err, rr.Body)
+	}
+	var tv TrackingView
+	if err := json.Unmarshal(resp.Data[0]["tracking"], &tv); err != nil {
+		t.Fatalf("tracking: %v (%s)", err, rr.Body)
+	}
+	if !tv.UpdateAvailable || !tv.Comparable || tv.Latest != "1.3.0" || tv.Status != "linked" ||
+		tv.Source == nil || tv.Source.Ref != "bitnami/web" || tv.Source.Method != LinkMatched || tv.CheckedAt == nil {
+		t.Errorf("tracking = %+v", tv)
+	}
+
+	// Not comparable: never an update.
+	fs.states[k].Latest = "not-semver"
+	h.all.EvictCluster("local")
+	rr = do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil)
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	_ = json.Unmarshal(resp.Data[0]["tracking"], &tv)
+	if tv.UpdateAvailable || tv.Comparable {
+		t.Errorf("non-semver latest: tracking = %+v", tv)
+	}
+}
+
+func TestList_PendingWithoutCheck(t *testing.T) {
+	h, _ := trackedHandler(t, seeded(t))
+	rr := do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil)
+	var resp listResp
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if len(resp.Data) != 2 || resp.Data[0].Tracking == nil || resp.Data[0].Tracking.Status != "pending" {
+		t.Fatalf("releases = %+v", resp.Data)
+	}
+}
+
+func TestList_NoStoreStillWorks(t *testing.T) {
+	h := newTestHandler(t, &fakeClients{cs: seeded(t)})
+	rr := do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d", rr.Code)
+	}
+	if strings.Contains(rr.Body.String(), `"tracking"`) {
+		t.Errorf("tracking field without a store: %s", rr.Body)
+	}
+}
+
+func TestLinkSource_RequiresReadAccess(t *testing.T) {
+	cs := seeded(t)
+	cs.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("no"))
+	})
+	h, fs := trackedHandler(t, cs)
+	h.ah = &stubAH{}
+	rr := doReq(t, testUser, "local", http.MethodPut, "/helm/releases/a/web/source", `{"kind":"artifacthub","ref":"bitnami/nginx"}`, h.HandleLinkSource, webParams)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status %d, want 403: %s", rr.Code, rr.Body)
+	}
+	if len(fs.links) != 0 || len(fs.snaps) != 0 {
+		t.Errorf("stored without read access: links=%v snaps=%v", fs.links, fs.snaps)
+	}
+}
+
+func TestLinkSource_RejectsPrivateRepoURL(t *testing.T) {
+	h, fs := trackedHandler(t, seeded(t))
+	for _, body := range []string{
+		`{"kind":"repo","ref":"https://10.0.0.1/charts"}`,
+		`{"kind":"repo","ref":"https://127.0.0.1/charts"}`,
+		`{"kind":"artifacthub","ref":"Not/A Ref"}`,
+		`{"kind":"oci","ref":"x"}`,
+	} {
+		rr := doReq(t, testUser, "local", http.MethodPut, "/helm/releases/a/web/source", body, h.HandleLinkSource, webParams)
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400: %s", body, rr.Code, rr.Body)
+		}
+	}
+	if len(fs.links) != 0 {
+		t.Errorf("rejected link stored: %v", fs.links)
+	}
+}
+
+func TestLinkSource_UnknownArtifactHubPackage(t *testing.T) {
+	h, fs := trackedHandler(t, seeded(t))
+	h.ah = &stubAH{missing: true}
+	rr := doReq(t, testUser, "local", http.MethodPut, "/helm/releases/a/web/source", `{"kind":"artifacthub","ref":"bitnami/nope"}`, h.HandleLinkSource, webParams)
+	if rr.Code != http.StatusBadRequest || len(fs.links) != 0 {
+		t.Errorf("status %d links %v, want 400 and nothing stored", rr.Code, fs.links)
+	}
+}
+
+func TestLinkSource_AuditsAndClearsState(t *testing.T) {
+	h, fs := trackedHandler(t, seeded(t))
+	h.ah = &stubAH{}
+	au := &fakeAudit{}
+	h.audit = au
+	ch := &fakeChecker{}
+	h.SetChecker(ch)
+	k := fkey("remote-1", "a", "web")
+	fs.snaps[k] = ReleaseSummary{Namespace: "a", Name: "web"}
+	fs.links[k] = &Link{Kind: SourceArtifactHub, Ref: "old/web", Method: LinkMatched}
+	fs.states[k] = &CheckState{Status: "linked", Latest: "9.9.9", LastNotified: "9.9.9"}
+
+	rr := doReq(t, testUser, "remote-1", http.MethodPut, "/helm/releases/a/web/source", `{"kind":"artifacthub","ref":"bitnami/web"}`, h.HandleLinkSource, webParams)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	var resp struct{ Data TrackingView }
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if resp.Data.Source == nil || resp.Data.Source.Ref != "bitnami/web" || resp.Data.Source.Method != LinkManual || resp.Data.Status != "pending" || resp.Data.Latest != "" {
+		t.Errorf("response tracking = %+v", resp.Data)
+	}
+	l := fs.links[k]
+	if l == nil || l.Ref != "bitnami/web" || l.Kind != SourceArtifactHub || l.Method != LinkManual || l.LinkedBy != testUser.Username || l.Chart != "web-chart" {
+		t.Errorf("stored link = %+v", l)
+	}
+	if fs.states[k] != nil {
+		t.Errorf("check state not cleared: %+v", fs.states[k])
+	}
+	if len(au.entries) != 1 {
+		t.Fatalf("audit entries = %+v", au.entries)
+	}
+	e := au.entries[0]
+	if e.Action != "helm.source.link" || e.ResourceKind != "HelmRelease" || e.ResourceNamespace != "a" || e.ResourceName != "web" ||
+		e.ClusterID != "remote-1" || e.User != testUser.Username || e.Detail != "bitnami/web" || e.Result != audit.ResultSuccess {
+		t.Errorf("audit entry = %+v", e)
+	}
+	if len(ch.one) != 1 || ch.one[0] != (ReleaseKey{"remote-1", "a", "web"}) {
+		t.Errorf("triggered = %+v", ch.one)
+	}
+
+	rr = doReq(t, testUser, "remote-1", http.MethodDelete, "/helm/releases/a/web/source", "", h.HandleUnlinkSource, webParams)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("unlink status %d: %s", rr.Code, rr.Body)
+	}
+	if fs.links[k] != nil {
+		t.Error("link survived unlink")
+	}
+	if len(au.entries) != 2 || au.entries[1].Action != "helm.source.unlink" || au.entries[1].Detail != "bitnami/web" {
+		t.Errorf("unlink audit = %+v", au.entries)
+	}
+}
+
+func TestLinkSource_NeverListedReleaseIsStored(t *testing.T) {
+	st := testStore(t)
+	cs := fake.NewClientset()
+	ns := uniqueNS(t, "a")
+	store(t, cs, mkRelease(ns, "web", 1, common.StatusDeployed, "1.2.0", "", nil))
+	h := newTestHandler(t, &fakeClients{cs: cs})
+	h.store, h.ah = st, &stubAH{}
+	rr := doReq(t, testUser, "local", http.MethodPut, "/helm/releases/"+ns+"/web/source", `{"kind":"artifacthub","ref":"bitnami/web"}`, h.HandleLinkSource, map[string]string{"namespace": ns, "name": "web"})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	k := ReleaseKey{"local", ns, "web"}
+	tr, err := st.Tracking(context.Background(), "local", []ReleaseKey{k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := tr[k].Link; l == nil || l.Ref != "bitnami/web" || l.Method != LinkManual {
+		t.Errorf("link on a never-listed release = %+v", tr[k])
+	}
+}
+
+func TestGetSource(t *testing.T) {
+	h, fs := trackedHandler(t, seeded(t))
+	k := fkey("local", "a", "web")
+	fs.snaps[k] = ReleaseSummary{Namespace: "a", Name: "web"}
+	fs.states[k] = &CheckState{Status: "ambiguous", Candidates: []Candidate{{Ref: "x/web", DisplayName: "X", Verified: true}}}
+	rr := do(t, testUser, "local", "/helm/releases/a/web/source", h.HandleGetSource, webParams)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	if !strings.Contains(rr.Body.String(), `"link":null`) || !strings.Contains(rr.Body.String(), `"ref":"x/web"`) {
+		t.Errorf("body = %s", rr.Body)
+	}
+}
+
+func TestArtifactHubSearch_Trimmed(t *testing.T) {
+	h := newTestHandler(t, &fakeClients{cs: seeded(t)})
+	p := AHPackage{Ref: "bitnami/nginx", Name: "nginx", Version: "1.2.3", HomeURL: "https://home", Maintainers: []string{"m"}}
+	p.Repo.DisplayName, p.Repo.Verified, p.Repo.URL = "Bitnami", true, "https://charts.bitnami.com"
+	h.ah = &stubAH{pkgs: []AHPackage{p}}
+	rr := do(t, testUser, "local", "/helm/artifacthub/search?chart=nginx", h.HandleSearchArtifactHub, nil)
+	want := `{"data":[{"ref":"bitnami/nginx","repo":{"displayName":"Bitnami","verified":true},"version":"1.2.3"}]}`
+	if rr.Code != http.StatusOK || strings.TrimSpace(rr.Body.String()) != want {
+		t.Errorf("status %d body %s, want %s", rr.Code, rr.Body, want)
+	}
+	h.ah = &stubAH{err: ErrUnreachable}
+	if rr := do(t, testUser, "local", "/helm/artifacthub/search?chart=nginx", h.HandleSearchArtifactHub, nil); rr.Code != http.StatusBadGateway {
+		t.Errorf("unreachable: status %d", rr.Code)
+	}
+}
+
+func TestCheckNow_AdminOnlyAndRateLimited(t *testing.T) {
+	h := newTestHandler(t, &fakeClients{cs: seeded(t)})
+	admin := &auth.User{Username: "root", Roles: []string{"admin"}}
+	post := func(u *auth.User) int {
+		return doReq(t, u, "local", http.MethodPost, "/helm/check", "", h.HandleCheckNow, nil).Code
+	}
+	if c := post(admin); c != http.StatusServiceUnavailable {
+		t.Errorf("no checker: status %d, want 503", c)
+	}
+	ch := &fakeChecker{}
+	h.SetChecker(ch)
+	if c := post(testUser); c != http.StatusForbidden {
+		t.Errorf("non-admin: status %d, want 403", c)
+	}
+	if c := post(admin); c != http.StatusAccepted {
+		t.Errorf("admin: status %d, want 202", c)
+	}
+	if c := post(admin); c != http.StatusTooManyRequests {
+		t.Errorf("second call: status %d, want 429", c)
+	}
+	if ch.all != 1 {
+		t.Errorf("Trigger called %d times, want 1", ch.all)
 	}
 }

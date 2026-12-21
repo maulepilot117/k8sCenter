@@ -64,6 +64,12 @@ const (
 	// change receipt. See server.changesVerificationAudit.
 	ActionChangeVerify Action = "change_verify"
 
+	// Helm version tracking: a user linked a release to an upstream chart
+	// source, or removed the link. ResourceKind is HelmRelease; Detail is
+	// the source ref.
+	ActionHelmSourceLink   Action = "helm.source.link"
+	ActionHelmSourceUnlink Action = "helm.source.unlink"
+
 	// Step-up re-verification (passkey plan KTD5). ActionStepUp records a
 	// window being opened (success), a failed re-verification (failure) or
 	// a guarded action refused for want of one (denied, Detail names the
