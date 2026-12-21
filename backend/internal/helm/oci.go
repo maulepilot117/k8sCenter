@@ -59,9 +59,11 @@ func ociErr(ctx context.Context, what string, err error) error {
 	var ue *url.Error
 	var re *errcode.ErrorResponse
 	switch {
+	case errors.Is(err, errPlainHTTPAuth):
+		return fmt.Errorf("%w: %s: %w", errChartUnreadable, what, err)
 	case errors.Is(err, errRedirectBlocked) || ctx.Err() != nil:
 		return fmt.Errorf("%s: %w", what, err)
-	case errors.Is(err, errdef.ErrNotFound):
+	case errors.Is(err, errdef.ErrNotFound), errors.As(err, &re) && re.StatusCode == http.StatusNotFound:
 		return fmt.Errorf("%w: %s: %w", errChartNotInSource, what, err)
 	case errors.As(err, &re) && (re.StatusCode == http.StatusTooManyRequests || re.StatusCode >= 500):
 		return fmt.Errorf("%w: %s: %w", ErrUnreachable, what, err)
@@ -93,7 +95,7 @@ func OCIVersions(ctx context.Context, ref string, creds *RepoCredentials) ([]str
 		return nil
 	})
 	if errors.Is(err, errTooManyTags) {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errChartUnreadable, err)
 	} else if err != nil {
 		return nil, ociErr(ctx, "listing tags", err)
 	}

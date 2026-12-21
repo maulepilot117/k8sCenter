@@ -100,6 +100,9 @@ func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string, cre
 	setCreds(req, creds)
 	res, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, errPlainHTTPAuth) {
+			return nil, "", fmt.Errorf("%w: fetching chart: %w", errChartUnreadable, err)
+		}
 		if errors.Is(err, errRedirectBlocked) || ctx.Err() != nil {
 			return nil, "", fmt.Errorf("fetching chart: %w", err)
 		}

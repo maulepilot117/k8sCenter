@@ -70,7 +70,7 @@ var ErrRepoURLNotAllowed = errors.New("Repository URL must be a public http(s) a
 func safeClient(maxRedirs int, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: &http.Transport{DialContext: dialContext, Proxy: nil},
+		Transport: noPlainAuth{&http.Transport{DialContext: dialContext, Proxy: nil}},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > maxRedirs {
 				return fmt.Errorf("%w: too many redirects", errRedirectBlocked)
@@ -85,6 +85,30 @@ func safeClient(maxRedirs int, timeout time.Duration) *http.Client {
 			}
 			return nil
 		},
+	}
+}
+
+// errPlainHTTPAuth: a request carrying credentials or a token was about to go
+// out over plain http, so it was not sent.
+var errPlainHTTPAuth = errors.New("refused to send credentials over plain http")
+
+// noPlainAuth refuses any request that carries Authorization to a non-https
+// URL: a repository on http, a downgrade, or a registry naming an http token realm.
+type noPlainAuth struct{ next http.RoundTripper }
+
+func (t noPlainAuth) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("Authorization") != "" && !strings.EqualFold(req.URL.Scheme, "https") && !plainHTTPAuthOK(req.URL) {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, errPlainHTTPAuth
+	}
+	return t.next.RoundTrip(req)
+}
+
+func (t noPlainAuth) CloseIdleConnections() {
+	if c, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
 	}
 }
 
@@ -138,6 +162,9 @@ func streamIndex(ctx context.Context, repoURL, chart string, creds *RepoCredenti
 	if err != nil {
 		// The client's own Timeout also matches DeadlineExceeded, so only the
 		// caller's ctx decides whether this is a cancel rather than an outage.
+		if errors.Is(err, errPlainHTTPAuth) {
+			return fmt.Errorf("%w: fetching index: %w", errChartUnreadable, err)
+		}
 		if errors.Is(err, errRedirectBlocked) || ctx.Err() != nil {
 			return fmt.Errorf("fetching index: %w", err)
 		}
@@ -798,3 +825,7 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 	}
 	return commit()
 }
+
+// plainHTTPAuthOK is a test seam: whether a request to u may carry
+// Authorization over plain http. Production answers false for every URL.
+var plainHTTPAuthOK = func(*url.URL) bool { return false }

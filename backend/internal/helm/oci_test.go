@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path"
 	"reflect"
 	"strconv"
@@ -24,6 +25,8 @@ type fakeRegistry struct {
 	manifests map[string][]byte // by tag
 	blobs     map[string][]byte // by digest
 	basicAuth string            // when set, every request must carry it
+	challenge string            // when set, requests without "Bearer tok" get this WWW-Authenticate
+	blobTo    string            // when set, blob requests are redirected here
 	blobHits  atomic.Int32
 	mu        sync.Mutex
 	authSeen  []string
@@ -38,6 +41,11 @@ func (f *fakeRegistry) start(t *testing.T) string {
 		f.mu.Unlock()
 		if f.basicAuth != "" && r.Header.Get("Authorization") != f.basicAuth {
 			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if f.challenge != "" && r.Header.Get("Authorization") != "Bearer tok" {
+			w.Header().Set("WWW-Authenticate", f.challenge)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -59,6 +67,10 @@ func (f *fakeRegistry) start(t *testing.T) string {
 			}
 		case strings.Contains(p, "/blobs/"):
 			f.blobHits.Add(1)
+			if f.blobTo != "" {
+				http.Redirect(w, r, f.blobTo+p, http.StatusTemporaryRedirect)
+				return
+			}
 			b, ok := f.blobs[path.Base(p)]
 			if !ok {
 				http.NotFound(w, r)
@@ -175,5 +187,77 @@ func TestFetchOCIChart_OversizedManifestRefused(t *testing.T) {
 	_, _, err := FetchOCIChart(context.Background(), "oci://"+host+"/charts/nginx", "nginx", "1.3.0", nil)
 	if !errors.Is(err, errChartUnreadable) {
 		t.Fatalf("err = %v, want errChartUnreadable", err)
+	}
+}
+
+func TestOCI_CredentialsNeverSentToPlainHTTPRealm(t *testing.T) {
+	allowLoopback(t)
+	var realmLog authLog
+	realm := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		realmLog.add(r)
+		fmt.Fprint(w, `{"token":"tok"}`)
+	})
+	reg, _ := chartRegistry(t)
+	reg.challenge = `Bearer realm="` + realm + `/token",service="test"`
+	host := reg.start(t)
+	// Plain http stands in for https only for the registry itself.
+	plainHTTPAuthOK = func(u *url.URL) bool { return u.Host == host }
+	creds := &RepoCredentials{"u", "p"}
+	ctx := context.Background()
+	if _, err := OCIVersions(ctx, "oci://"+host+"/charts/nginx", creds); !errors.Is(err, errPlainHTTPAuth) {
+		t.Fatalf("versions: err = %v, want errChartUnreadable", err)
+	}
+	if _, _, err := FetchOCIChart(ctx, "oci://"+host+"/charts/nginx", "nginx", "1.3.0", creds); !errors.Is(err, errChartUnreadable) {
+		t.Fatalf("chart: err = %v, want errChartUnreadable", err)
+	}
+	for _, h := range realmLog.all() {
+		if h != "" {
+			t.Fatalf("http realm received Authorization %q", h)
+		}
+	}
+}
+
+func TestFetchChart_CredentialsNeverOverPlainHTTP(t *testing.T) {
+	allowLoopback(t)
+	plainHTTPAuthOK = func(*url.URL) bool { return false }
+	var log authLog
+	u := serve(t, func(w http.ResponseWriter, r *http.Request) { log.add(r) })
+	creds := &RepoCredentials{"u", "p"}
+	if _, err := RepoVersions(context.Background(), u, "nginx", creds); !errors.Is(err, errChartUnreadable) {
+		t.Fatalf("index: %v", err)
+	}
+	if _, _, err := FetchChart(context.Background(), u+"/c.tgz", "nginx", "1.3.0", creds); !errors.Is(err, errChartUnreadable) {
+		t.Fatalf("chart: %v", err)
+	}
+	if n := len(log.all()); n != 0 {
+		t.Fatalf("server saw %d requests", n)
+	}
+}
+
+func TestOCIVersions_MissingRepositoryIsNotInSource(t *testing.T) {
+	allowLoopback(t)
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"errors":[{"code":"NAME_UNKNOWN","message":"repository name not known"}]}`)
+	})
+	if _, err := OCIVersions(context.Background(), "oci://"+strings.TrimPrefix(srv, "http://")+"/charts/nginx", nil); !errors.Is(err, errChartNotInSource) {
+		t.Fatalf("err = %v, want errChartNotInSource", err)
+	}
+}
+
+func TestFetchOCIChart_BlobRedirectDropsCredentials(t *testing.T) {
+	allowLoopback(t)
+	reg, tgz := chartRegistry(t)
+	var cdnLog authLog
+	cdn := serve(t, func(w http.ResponseWriter, r *http.Request) { cdnLog.add(r); w.Write(tgz) })
+	reg.basicAuth = basic("u", "p")
+	reg.blobTo = cdn
+	host := reg.start(t)
+	if _, _, err := FetchOCIChart(context.Background(), "oci://"+host+"/charts/nginx", "nginx", "1.3.0", &RepoCredentials{"u", "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := cdnLog.all(); len(got) != 1 || got[0] != "" {
+		t.Fatalf("redirect target saw Authorization %q", got)
 	}
 }

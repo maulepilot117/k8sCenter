@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,8 +24,9 @@ import (
 // and dialer, and still rejects private literals so redirects can be tested.
 func allowLoopback(t *testing.T) {
 	t.Helper()
-	ov, od, op := validateURL, dialContext, ociPlainHTTP
+	ov, od, op, oa := validateURL, dialContext, ociPlainHTTP, plainHTTPAuthOK
 	ociPlainHTTP = true
+	plainHTTPAuthOK = func(*url.URL) bool { return true }
 	validateURL = func(ctx context.Context, raw string) error {
 		if strings.Contains(raw, "169.254.") {
 			return errBlockedTest
@@ -38,7 +40,7 @@ func allowLoopback(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
-	t.Cleanup(func() { validateURL, dialContext, ociPlainHTTP = ov, od, op })
+	t.Cleanup(func() { validateURL, dialContext, ociPlainHTTP, plainHTTPAuthOK = ov, od, op, oa })
 }
 
 var errBlockedTest = errors.New("blocked by validator")
