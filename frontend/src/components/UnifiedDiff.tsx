@@ -1,9 +1,15 @@
-function tone(line: string): string {
-  if (line.startsWith("+++") || line.startsWith("---")) return "";
+/** header: the line is before the first hunk, where --- and +++ name files. */
+function tone(line: string, header: boolean): string {
+  if (header && (line.startsWith("+++") || line.startsWith("---"))) return "";
   if (line.startsWith("+")) return "text-success";
   if (line.startsWith("-")) return "text-danger";
   if (line.startsWith("@@")) return "text-text-muted";
   return "";
+}
+
+function firstHunk(lines: string[]): number {
+  const i = lines.findIndex((l) => l.startsWith("@@"));
+  return i < 0 ? lines.length : i;
 }
 
 /** A unified diff, one element per line, toned by its first character. */
@@ -23,9 +29,9 @@ export function UnifiedDiff({
         <p className="text-sm text-text-muted">No changes</p>
       ) : (
         <pre className="max-h-80 overflow-auto rounded-md border border-border-primary bg-surface p-3 font-mono text-xs text-text-primary">
-          {diff.split("\n").map((line, i) => (
+          {diff.split("\n").map((line, i, lines) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: lines are static and repeat
-            <div key={i} className={tone(line)}>
+            <div key={i} className={tone(line, i < firstHunk(lines))}>
               {line}
             </div>
           ))}

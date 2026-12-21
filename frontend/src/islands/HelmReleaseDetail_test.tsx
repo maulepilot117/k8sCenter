@@ -114,7 +114,24 @@ test("a Flux-managed release shows the notice and no Upgrade or Roll back", asyn
   expect(body().queryByRole("button", { name: "Roll back" })).toBeNull();
   expect(
     body().getByRole("link", { name: "This application" }).getAttribute("href"),
-  ).toBe(`/gitops/applications/${encodeURIComponent("flux:flux-system:web")}`);
+  ).toBe(
+    `/gitops/applications/${encodeURIComponent("flux-hr:flux-system:web")}`,
+  );
+});
+
+test("an Argo CD-managed release links its application by its argo id", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).endsWith("/source")
+      ? json({ candidates: [] })
+      : json({
+          ...BASE,
+          managedBy: { tool: "argocd", namespace: "argocd", name: "web" },
+        })) as unknown as typeof fetch;
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() => body().getByText(/change it there/));
+  expect(
+    body().getByRole("link", { name: "This application" }).getAttribute("href"),
+  ).toBe(`/gitops/applications/${encodeURIComponent("argo:argocd:web")}`);
 });
 
 // Serves versions, preview and apply; `current` is what the detail GET returns.
@@ -190,6 +207,49 @@ test("a failed final status reports the history description", async () => {
     history: [rev(3, "failed", "timed out waiting"), ...BASE.history],
   };
   await waitFor(() => body().getByText("Upgrade failed: timed out waiting"));
+});
+
+test("a write that failed before Helm recorded a revision stops polling and says why", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  await waitFor(() => body().getByText("Upgrading…"));
+  // An older failure of another run is not this one.
+  state.current = {
+    ...BASE,
+    lastWrite: {
+      action: "upgrade",
+      state: "failed",
+      fromRevision: 1,
+      at: "",
+      message: "old",
+    },
+  };
+  await act(async () => {
+    await sleep(40);
+  });
+  body().getByText("Upgrading…");
+  state.current = {
+    ...BASE,
+    lastWrite: {
+      action: "upgrade",
+      state: "failed",
+      fromRevision: 2,
+      at: "",
+      message:
+        "The release changed before the change started; nothing was changed",
+    },
+  };
+  await waitFor(() =>
+    body().getByText(
+      "Upgrade failed: The release changed before the change started; nothing was changed",
+    ),
+  );
+  const after = state.gets;
+  await act(async () => {
+    await sleep(80);
+  });
+  expect(state.gets).toBe(after);
 });
 
 test("Roll back appears only on older revisions", async () => {

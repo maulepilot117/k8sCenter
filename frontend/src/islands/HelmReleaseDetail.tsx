@@ -51,6 +51,8 @@ function Status({ status }: { status: string }) {
 }
 
 const TOOL_LABEL = { flux: "Flux", argocd: "Argo CD" } as const;
+// The GitOps composite-id prefix of each tool's application (gitops toolPrefixForApp).
+const TOOL_ID_PREFIX = { flux: "flux-hr", argocd: "argo" } as const;
 
 function ManagedNotice({ managedBy }: { managedBy: HelmManagedBy }) {
   if (managedBy.tool === "k8scenter") {
@@ -64,7 +66,7 @@ function ManagedNotice({ managedBy }: { managedBy: HelmManagedBy }) {
   const { namespace, name, tool } = managedBy;
   const appHref =
     namespace && name
-      ? `/gitops/applications/${encodeURIComponent(`${tool}:${namespace}:${name}`)}`
+      ? `/gitops/applications/${encodeURIComponent(`${TOOL_ID_PREFIX[tool]}:${namespace}:${name}`)}`
       : null;
   return (
     <Alert variant="info" className="mb-6">

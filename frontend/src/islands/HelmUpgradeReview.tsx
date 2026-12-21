@@ -109,6 +109,7 @@ export default function HelmUpgradeReview({
         version,
         values: text,
         expectRevision: preview.revision,
+        chartDigest: preview.chartDigest,
       });
       onStarted(res.data?.revision ?? revision, version);
     } catch (err) {

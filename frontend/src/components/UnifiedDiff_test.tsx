@@ -27,3 +27,15 @@ test("an empty diff says No changes; truncated says so", () => {
   body().getByText("No changes");
   body().getByText("Diff cut at 1 MiB");
 });
+
+test("after the first hunk, --- and +++ lines are removed and added lines", () => {
+  render(
+    <UnifiedDiff
+      diff={"--- a\n+++ b\n@@ -1,2 +1,2 @@\n----\n+++++\n same"}
+      truncated={false}
+    />,
+  );
+  expect(body().getByText("----").className).toContain("text-danger");
+  expect(body().getByText("+++++").className).toContain("text-success");
+  expect(body().getByText("--- a").className).not.toContain("text-danger");
+});

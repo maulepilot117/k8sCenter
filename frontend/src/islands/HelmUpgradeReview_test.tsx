@@ -38,6 +38,7 @@ const preview = (v: string) => ({
   manifestDiffTruncated: false,
   changelog: "Fixed things",
   home: "https://example.com",
+  chartDigest: `sha-${v}`,
 });
 
 interface Post {
@@ -106,6 +107,7 @@ test("previews the newest version first; edits disable confirm until Preview aga
     version: "1.3.0",
     values: "a: 2\n",
     expectRevision: 4,
+    chartDigest: "sha-1.3.0",
   });
 });
 

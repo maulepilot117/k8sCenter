@@ -97,6 +97,18 @@ export interface HelmReleaseDetail extends HelmReleaseSummary {
   resourcesError?: string;
   /** Set when a GitOps tool (or k8sCenter itself) owns the release. */
   managedBy?: HelmManagedBy;
+  /** The latest upgrade or rollback started here, kept for an hour. */
+  lastWrite?: HelmLastWrite;
+}
+
+export interface HelmLastWrite {
+  action: "upgrade" | "rollback";
+  state: "running" | "succeeded" | "failed";
+  /** The revision the write replaces. */
+  fromRevision: number;
+  at: string;
+  /** Why it failed, in fixed text. */
+  message?: string;
 }
 
 export interface HelmManagedBy {
@@ -123,6 +135,8 @@ export interface HelmUpgradePreview {
   manifestDiffTruncated: boolean;
   changelog: string;
   home: string;
+  /** sha256 of the chart archive reviewed; sent back so the apply uses it. */
+  chartDigest: string;
 }
 
 export interface HelmRollbackPreview {
