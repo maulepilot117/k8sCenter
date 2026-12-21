@@ -151,6 +151,10 @@ func (cr *ClusterRouter) ClientForCluster(ctx context.Context, clusterID, userna
 // is an independent copy. Same F#18 fail-closed policy as ClientForCluster.
 func (cr *ClusterRouter) RESTConfigForCluster(ctx context.Context, clusterID, username string, groups []string) (*rest.Config, error) {
 	if clusterID == "" || clusterID == "local" {
+		// Fail closed as remoteConfig does: no user leaves Impersonate unset.
+		if username == "" {
+			return nil, fmt.Errorf("refusing to build a local config with no user to impersonate")
+		}
 		cfg := cr.localFactory.BaseConfig()
 		cfg.Impersonate = rest.ImpersonationConfig{UserName: username, Groups: groups}
 		return cfg, nil

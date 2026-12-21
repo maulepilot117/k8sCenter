@@ -40,3 +40,10 @@ func TestRESTConfigForCluster_RemoteWithoutStoreFailsClosed(t *testing.T) {
 		t.Fatalf("want error and nil config, got %v, %v", cfg, err)
 	}
 }
+
+func TestRESTConfigForCluster_LocalRefusesEmptyUser(t *testing.T) {
+	cfg, err := newRESTConfigRouter().RESTConfigForCluster(context.Background(), "local", "", []string{"devs"})
+	if err == nil || cfg != nil {
+		t.Fatalf("want error and nil config, got %v, %v", cfg, err)
+	}
+}
