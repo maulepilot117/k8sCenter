@@ -75,6 +75,7 @@ test("a 409 shows the server message", async () => {
           }),
           { status: 409, headers: { "Content-Type": "application/json" } },
         )) as unknown as typeof fetch;
+  let conflicts = 0;
   render(
     <HelmRollbackReview
       namespace="team-a"
@@ -83,6 +84,7 @@ test("a 409 shows the server message", async () => {
       target={1}
       onClose={() => {}}
       onStarted={() => {}}
+      onConflict={() => conflicts++}
     />,
   );
   const btn = await waitFor(() =>
@@ -92,4 +94,5 @@ test("a 409 shows the server message", async () => {
     fireEvent.click(btn);
   });
   await waitFor(() => body().getByText("moved on"));
+  expect(conflicts).toBe(1);
 });

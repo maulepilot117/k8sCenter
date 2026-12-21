@@ -23,6 +23,7 @@ export function useHelmProgress(
   path: string,
   pollMs: number,
   onRelease: (r: HelmReleaseDetail) => void,
+  maxWaitMs = MAX_WAIT_MS,
 ) {
   const [progress, setProgress] = useState<HelmProgress | null>(null);
   const running = progress?.phase === "running";
@@ -31,7 +32,7 @@ export function useHelmProgress(
   // biome-ignore lint/correctness/useExhaustiveDependencies: onRelease is only called, never a trigger
   useEffect(() => {
     if (!running || from === undefined) return;
-    const deadline = Date.now() + MAX_WAIT_MS;
+    const deadline = Date.now() + maxWaitMs;
     let stale = false;
     const timer = setInterval(() => {
       if (Date.now() > deadline) {
@@ -63,7 +64,7 @@ export function useHelmProgress(
       stale = true;
       clearInterval(timer);
     };
-  }, [running, from, path, pollMs]);
+  }, [running, from, path, pollMs, maxWaitMs]);
 
   const start = (kind: HelmProgress["kind"], from: number, target: string) =>
     setProgress({ kind, from, target, phase: "running" });

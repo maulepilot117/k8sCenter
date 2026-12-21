@@ -145,8 +145,15 @@ function serveUpgrade(state: { current: unknown; gets: number }) {
   }) as unknown as typeof fetch;
 }
 
-async function startUpgrade() {
-  render(<HelmReleaseDetail namespace="team-a" name="web" pollMs={10} />);
+async function startUpgrade(maxWaitMs?: number) {
+  const view = render(
+    <HelmReleaseDetail
+      namespace="team-a"
+      name="web"
+      pollMs={10}
+      maxWaitMs={maxWaitMs}
+    />,
+  );
   fireEvent.click(
     await waitFor(() => body().getByRole("button", { name: "Upgrade" })),
   );
@@ -156,6 +163,7 @@ async function startUpgrade() {
   await act(async () => {
     fireEvent.click(confirm);
   });
+  return view;
 }
 
 test("after a 202 it polls until the revision advances, then reports the upgrade", async () => {
@@ -189,4 +197,50 @@ test("Roll back appears only on older revisions", async () => {
   render(<HelmReleaseDetail namespace="team-a" name="web" />);
   await waitFor(() => body().getByRole("button", { name: "Roll back" }));
   expect(body().getAllByRole("button", { name: "Roll back" }).length).toBe(1);
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("a pending-upgrade status keeps polling and keeps saying Upgrading", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  state.current = {
+    ...BASE,
+    revision: 3,
+    status: "pending-upgrade",
+    history: [rev(3, "pending-upgrade"), ...BASE.history],
+  };
+  await waitFor(() => body().getByText("Upgrading…"));
+  const before = state.gets;
+  await act(async () => {
+    await sleep(80);
+  });
+  expect(state.gets).toBeGreaterThan(before + 1);
+  body().getByText("Upgrading…");
+});
+
+test("unmounting stops the polling", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  const view = await startUpgrade();
+  await waitFor(() => body().getByText("Upgrading…"));
+  view.unmount();
+  const after = state.gets;
+  await act(async () => {
+    await sleep(80);
+  });
+  expect(state.gets).toBe(after);
+});
+
+test("polling ends at the wait cap", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade(60);
+  await waitFor(() => body().getByText(/Still waiting/));
+  const after = state.gets;
+  await act(async () => {
+    await sleep(80);
+  });
+  expect(state.gets).toBe(after);
 });

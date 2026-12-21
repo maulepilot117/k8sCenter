@@ -79,7 +79,7 @@ export default function HelmRollbackReview({
       confirmDisabled={!preview || busy}
       error={error}
       onConfirm={confirm}
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
     >
       {preview ? (
         <>

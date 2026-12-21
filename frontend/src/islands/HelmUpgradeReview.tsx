@@ -82,10 +82,8 @@ export default function HelmUpgradeReview({
       if (values === undefined) setText(res.data.values);
       setPreviewedText(values ?? res.data.values);
     } catch (err) {
-      if (mine === seq.current) {
-        setPreview(null);
-        fail(err, "Failed to preview the upgrade");
-      }
+      // The last good preview and the edited text stay on screen.
+      if (mine === seq.current) fail(err, "Failed to preview the upgrade");
     } finally {
       if (mine === seq.current) setLoading(false);
     }
@@ -93,7 +91,8 @@ export default function HelmUpgradeReview({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new version re-previews with the release's own values
   useEffect(() => {
-    if (version) run();
+    // An edit is previewed as typed, so choosing a version never discards it.
+    if (version) run(text !== previewedText ? text : undefined);
     return () => {
       seq.current++;
     };
@@ -122,10 +121,12 @@ export default function HelmUpgradeReview({
     <HelmReviewDialog
       title={`Upgrade ${name}`}
       confirmLabel={`Upgrade to ${version}`}
-      confirmDisabled={!preview || edited || loading || busy}
+      confirmDisabled={
+        !preview || preview.toVersion !== version || edited || loading || busy
+      }
       error={error}
       onConfirm={confirm}
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
     >
       {versions?.length === 0 && (
         <p className="mb-4 text-sm text-text-muted">

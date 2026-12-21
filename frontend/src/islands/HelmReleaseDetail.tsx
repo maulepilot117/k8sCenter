@@ -201,6 +201,7 @@ export default function HelmReleaseDetail({
   name,
   linkCluster,
   pollMs = 3000,
+  maxWaitMs,
 }: {
   namespace: string;
   name: string;
@@ -208,6 +209,8 @@ export default function HelmReleaseDetail({
   linkCluster?: string;
   /** Detail poll interval after an upgrade or rollback starts. */
   pollMs?: number;
+  /** How long to poll before giving up; 10 minutes by default. */
+  maxWaitMs?: number;
 }) {
   const isClient = useIsClient();
   const cluster = useSignalValue(selectedCluster);
@@ -249,7 +252,12 @@ export default function HelmReleaseDetail({
     };
   }, [isClient, path, reloads]);
 
-  const { progress, start } = useHelmProgress(path, pollMs, setRelease);
+  const { progress, start } = useHelmProgress(
+    path,
+    pollMs,
+    setRelease,
+    maxWaitMs,
+  );
 
   if (!isClient) return null;
 
