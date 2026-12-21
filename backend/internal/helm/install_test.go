@@ -19,6 +19,13 @@ import (
 	rcommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
+
 	"github.com/kubecenter/kubecenter/internal/audit"
 )
 
@@ -49,6 +56,10 @@ func newInstallFixture(t *testing.T) *upgradeFixture {
 	f := newUpgradeFixture(t)
 	f.ops.cur = nil
 	f.h.ah = &stubAH{}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
+	if _, err := f.h.clients.(*fakeClients).cs.CoreV1().Namespaces().Create(context.Background(), ns, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
@@ -287,4 +298,61 @@ func TestNewInstall_Settings(t *testing.T) {
 	if i.Namespace != "a" || i.ReleaseName != "web" || !i.ServerSideApply || i.CreateNamespace || i.Replace || i.TakeOwnership {
 		t.Errorf("install = %+v", i)
 	}
+}
+
+func TestInstall_MissingNamespaceRefusedBeforeDownload(t *testing.T) {
+	f := newInstallFixture(t)
+	fetched := false
+	f.h.fetchChart = func(context.Context, *Link, string, string) (chart.Charter, string, error) {
+		fetched = true
+		return nil, "", errors.New("unreachable")
+	}
+	wantRefusal(t, f.install(t, InstallRequest{Namespace: "missing"}), http.StatusUnprocessableEntity, "namespace_not_found")
+	req := InstallRequest{Namespace: "missing", Name: "web", Source: ahSource, Version: "2"}
+	rr := doReq(t, testUser, "local", http.MethodPost, "/helm/install/preview", jsonBody(t, req), f.h.HandleInstallPreview, nil)
+	wantRefusal(t, rr, http.StatusUnprocessableEntity, "namespace_not_found")
+	if _, msg := errReason(t, rr); msg != "Namespace missing does not exist" {
+		t.Errorf("message = %q", msg)
+	}
+	if fetched || len(f.ops.called()) != 0 {
+		t.Errorf("fetched %v, SDK calls %v", fetched, f.ops.called())
+	}
+}
+
+func TestInstall_NamespaceReadForbiddenProceeds(t *testing.T) {
+	f := newInstallFixture(t)
+	f.h.clients.(*fakeClients).cs.PrependReactor("get", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, "a", errors.New("no"))
+	})
+	if rr := f.install(t, InstallRequest{}); rr.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	waitAudit(t, f.au, 2)
+}
+
+func TestStartWrite_InProgressRefused(t *testing.T) {
+	f := newInstallFixture(t)
+	release := make(chan struct{})
+	d := &ReleaseDetail{ReleaseSummary: ReleaseSummary{Namespace: "a", Name: "web", Revision: 1}}
+	start := func(d *ReleaseDetail, fn func(context.Context) error) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		f.h.startWrite(rr, httptest.NewRequest(http.MethodPost, "/", nil), testUser, "local", "upgrade", audit.ActionHelmUpgrade, d, "", fn)
+		return rr
+	}
+	if rr := start(d, func(context.Context) error { <-release; return nil }); rr.Code != http.StatusAccepted {
+		t.Fatalf("first: %d %s", rr.Code, rr.Body)
+	}
+	wantRefusal(t, start(d, func(context.Context) error { t.Error("second write ran"); return nil }), http.StatusConflict, "write_in_progress")
+	if lw := f.h.writes.get(ReleaseKey{"local", "a", "web"}); lw == nil || lw.State != writeRunning {
+		t.Errorf("lastWrite = %+v, want running", lw)
+	}
+	if e := f.au.snapshot(); len(e) != 1 {
+		t.Errorf("audit = %+v, want only the first start", e)
+	}
+	other := &ReleaseDetail{ReleaseSummary: ReleaseSummary{Namespace: "a", Name: "db", Revision: 1}}
+	if rr := start(other, func(context.Context) error { return nil }); rr.Code != http.StatusAccepted {
+		t.Errorf("other release: %d %s", rr.Code, rr.Body)
+	}
+	close(release)
+	waitAudit(t, f.au, 4)
 }

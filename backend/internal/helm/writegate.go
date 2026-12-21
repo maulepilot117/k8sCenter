@@ -129,6 +129,21 @@ func (l *writeLog) set(k ReleaseKey, v LastWrite) {
 	l.m[k] = v
 }
 
+// begin marks k running with v unless a write on k is already running,
+// checked and marked under one lock so two requests cannot both start.
+func (l *writeLog) begin(k ReleaseKey, v LastWrite) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.m[k]; ok && e.State == writeRunning && time.Since(e.At) <= lastWriteTTL {
+		return false
+	}
+	if l.m == nil {
+		l.m = map[ReleaseKey]LastWrite{}
+	}
+	l.m[k] = v
+	return true
+}
+
 func (l *writeLog) get(k ReleaseKey) *LastWrite {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -157,8 +172,8 @@ func failureText(err error) string {
 }
 
 // startWrite runs fn in the background and answers 202 with the revision it
-// replaces, unless the pre-accept budget already ran out (504) or two writes
-// are running (503). kind is "install", "upgrade", "rollback" or
+// replaces, unless the pre-accept budget already ran out (504), two writes
+// are running (503) or a write on the same release is running (409). kind is "install", "upgrade", "rollback" or
 // "uninstall"; an install's d has revision 0. The start and the
 // outcome are audited and kept as the release's LastWrite; fn's error is
 // logged, never sent anywhere a user reads it.
@@ -178,7 +193,12 @@ func (h *Handler) startWrite(w http.ResponseWriter, r *http.Request, user *auth.
 		return
 	}
 	k := ReleaseKey{clusterID, d.Namespace, d.Name}
-	h.writes.set(k, LastWrite{Action: kind, State: writeRunning, FromRevision: d.Revision, At: time.Now()})
+	// A second write on the release would fail on Helm's storage and overwrite the first's LastWrite.
+	if !h.writes.begin(k, LastWrite{Action: kind, State: writeRunning, FromRevision: d.Revision, At: time.Now()}) {
+		<-writeSlots
+		httputil.WriteErrorWithReason(w, http.StatusConflict, "A change to this release started here is still running", "write_in_progress", nil)
+		return
+	}
 	h.auditEntry(r.Context(), r.RemoteAddr, user, clusterID, action, d, detail+" (started)", audit.ResultSuccess)
 	ctx, cancel := context.WithTimeout(h.baseCtx, writeTimeout)
 	remote := r.RemoteAddr

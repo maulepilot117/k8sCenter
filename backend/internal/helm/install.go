@@ -13,6 +13,8 @@ import (
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -298,6 +300,30 @@ func (h *Handler) beginInstall(w http.ResponseWriter, r *http.Request) (*auth.Us
 	return user, middleware.ClusterIDFromContext(r.Context()), &body, vals, true
 }
 
+// namespaceExists reads namespace as the user, refusing one that does not
+// exist: an install never creates it, and Helm's dry-run would not notice.
+// A user who may not read namespaces is let through for Helm to answer.
+func (h *Handler) namespaceExists(w http.ResponseWriter, ctx context.Context, user *auth.User, clusterID, namespace string) bool {
+	client, err := h.clients.ClientForCluster(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups)
+	if err != nil {
+		httputil.WriteTargetError(w, err)
+		return false
+	}
+	_, err = client.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	switch {
+	case err == nil, apierrors.IsForbidden(err):
+		return true
+	case apierrors.IsNotFound(err):
+		httputil.WriteErrorWithReason(w, http.StatusUnprocessableEntity, "Namespace "+namespace+" does not exist", "namespace_not_found", nil)
+	case timedOut(ctx):
+		writeClusterTimeout(w)
+	default:
+		h.logger.Warn("helm install namespace read failed", "cluster", clusterID, "error", err)
+		httputil.WriteRemoteError(w, err)
+	}
+	return false
+}
+
 // nameFree reads name through ops and refuses it when a release holds it.
 func (h *Handler) nameFree(w http.ResponseWriter, ctx context.Context, ops releaseOps, clusterID, name string) bool {
 	_, err := ops.current(ctx, name, 0)
@@ -322,7 +348,7 @@ func (h *Handler) HandleInstallPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	ops, ok := h.opsFor(w, r, user, clusterID, body.Namespace)
 	ctx := r.Context()
-	if !ok || !h.nameFree(w, ctx, ops, clusterID, body.Name) {
+	if !ok || !h.namespaceExists(w, ctx, user, clusterID, body.Namespace) || !h.nameFree(w, ctx, ops, clusterID, body.Name) {
 		return
 	}
 	ch, digest, ok := h.downloadChart(w, ctx, body.Source.link(), body.Source.Chart, body.Version)
@@ -360,7 +386,7 @@ func (h *Handler) HandleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ops, ok := h.opsFor(w, r, user, clusterID, body.Namespace)
-	if !ok || !h.nameFree(w, ctx, ops, clusterID, body.Name) {
+	if !ok || !h.namespaceExists(w, ctx, user, clusterID, body.Namespace) || !h.nameFree(w, ctx, ops, clusterID, body.Name) {
 		return
 	}
 	ch, digest, ok := h.downloadChart(w, ctx, body.Source.link(), body.Source.Chart, body.Version)
