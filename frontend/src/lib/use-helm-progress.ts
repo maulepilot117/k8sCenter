@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { apiGet } from "@/lib/api.ts";
-import type { HelmReleaseDetail } from "@/lib/helm-types.ts";
+import { ApiError, apiGet } from "@/lib/api.ts";
+import type { HelmLastWrite, HelmReleaseDetail } from "@/lib/helm-types.ts";
 
 const MAX_WAIT_MS = 10 * 60 * 1000;
 
 export interface HelmProgress {
-  kind: "upgrade" | "rollback";
-  /** The revision being replaced; done once the release is past it. */
+  kind: "install" | "upgrade" | "rollback" | "uninstall";
+  /** The revision being replaced (0 for an install); an uninstall is done
+   * once the release is gone, any other write once the release is past it. */
   from: number;
   /** What the write is heading to: a chart version or a revision number. */
   target: string;
@@ -16,8 +17,10 @@ export interface HelmProgress {
 }
 
 /**
- * Polls a release after an accepted upgrade or rollback until its revision
- * passes `from` and its status is no longer `pending-*`, for at most 10 min.
+ * Polls a release after an accepted write, for at most 10 min: until its
+ * revision passes `from` and its status is no longer `pending-*`, or for an
+ * uninstall until the release is gone. A release that is gone carries the
+ * write's outcome in its 404 (`error.extra.lastWrite`).
  */
 export function useHelmProgress(
   path: string,
@@ -59,6 +62,7 @@ export function useHelmProgress(
             );
             return;
           }
+          if (kind === "uninstall") return; // done only once it is gone
           if (r.revision <= from || r.status.startsWith("pending-")) return;
           clearInterval(timer);
           onRelease(r);
@@ -73,7 +77,24 @@ export function useHelmProgress(
               : p,
           );
         })
-        .catch(() => {}); // a missed poll is retried on the next tick
+        .catch((err) => {
+          // Anything else is a missed poll, retried on the next tick.
+          if (stale || !(err instanceof ApiError) || err.status !== 404) return;
+          const lw = err.body?.error?.extra?.lastWrite as
+            | HelmLastWrite
+            | undefined;
+          const failed = lw?.action === kind && lw?.state === "failed";
+          // An install not yet recorded is still on its way.
+          if (kind !== "uninstall" && !failed) return;
+          clearInterval(timer);
+          setProgress((p) =>
+            p
+              ? failed
+                ? { ...p, phase: "failed", detail: lw?.message }
+                : { ...p, phase: "done" }
+              : p,
+          );
+        });
     }, pollMs);
     return () => {
       stale = true;

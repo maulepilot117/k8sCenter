@@ -97,14 +97,14 @@ export interface HelmReleaseDetail extends HelmReleaseSummary {
   resourcesError?: string;
   /** Set when a GitOps tool (or k8sCenter itself) owns the release. */
   managedBy?: HelmManagedBy;
-  /** The latest upgrade or rollback started here, kept for an hour. */
+  /** The latest write started here, kept for an hour. */
   lastWrite?: HelmLastWrite;
 }
 
 export interface HelmLastWrite {
-  action: "upgrade" | "rollback";
+  action: "install" | "upgrade" | "rollback" | "uninstall";
   state: "running" | "succeeded" | "failed";
-  /** The revision the write replaces. */
+  /** The revision the write replaces; 0 for an install. */
   fromRevision: number;
   at: string;
   /** Why it failed, in fixed text. */
@@ -256,4 +256,27 @@ export interface HelmRepository extends HelmRepositoryOption {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Where an install takes its chart from (backend ChartSource). */
+export interface HelmChartSource {
+  kind: "artifacthub" | "repo" | "repository" | "oci";
+  ref: string;
+  chart: string;
+}
+
+/** POST /helm/charts/defaults. */
+export interface HelmChartDefaults {
+  values: string;
+  chartDigest: string;
+  description: string;
+  home: string;
+}
+
+/** POST /helm/install/preview: Secret data masked. */
+export interface HelmInstallPreview {
+  manifest: string;
+  manifestTruncated: boolean;
+  notes: string;
+  chartDigest: string;
 }

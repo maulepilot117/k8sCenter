@@ -174,16 +174,24 @@ export default function HelmReleases() {
     <div className="p-6">
       <div className="flex items-center justify-between mb-1">
         <h1 className="text-2xl font-bold text-text-primary">Helm Releases</h1>
-        {isAdmin && (
-          <button
-            type="button"
-            disabled={checking}
-            onClick={checkNow}
-            className="rounded-md border border-border-primary px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover disabled:opacity-50"
+        <div className="flex gap-3">
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={checking}
+              onClick={checkNow}
+              className="rounded-md border border-border-primary px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover disabled:opacity-50"
+            >
+              Check now
+            </button>
+          )}
+          <a
+            href="/helm/install"
+            className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-(--bg-base)"
           >
-            Check now
-          </button>
-        )}
+            Install chart
+          </a>
+        </div>
       </div>
       <p className="text-sm text-text-muted mb-6">
         {filtered.length} of {releases.length} releases
