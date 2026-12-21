@@ -11,14 +11,11 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
+	"unsafe"
 
 	"github.com/kubecenter/kubecenter/internal/k8s"
 )
-
-// maxIndexNodes bounds YAML structural tokens, because yaml.v3 builds a node
-// tree whose cost scales with node count, not bytes (a 4 MiB flow sequence
-// of 2M items peaked at ~390 MiB).
-const maxIndexNodes = 300_000
 
 var errIndexUnsupported = errors.New("unsupported repository index format; link its Artifact Hub package instead")
 
@@ -110,7 +107,9 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 	if cr.n > maxIndexBytes {
 		return nil, errIndexTooLarge
 	}
-	if err != nil && cr.err != nil {
+	// A transport failure decides the outcome even when the parser saw no
+	// document yet (a repo that stalls before its first byte).
+	if cr.err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("reading index: %w", ctx.Err())
 		}
@@ -137,8 +136,6 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// parseIndex decodes only entries[chart][].version; empty versions are dropped.
-
 const (
 	maxIndexLine    = 1 << 20 // longest line or JSON token read; bounds buffering
 	maxIndexVersion = 128
@@ -155,19 +152,23 @@ func (s *versionSink) add(v string) error {
 	if len(s.out) >= maxIndexResults {
 		return errIndexTooLarge
 	}
-	s.out = append(s.out, v)
+	s.out = append(s.out, strings.Clone(v)) // v may view the scanner's buffer
 	return nil
 }
 
 // parseIndex streams entries[chart][].version out of a Helm index without
 // building a tree, so memory is bounded by construction, not by input shape.
-// It reads JSON, or block-style YAML as Helm writes it.
+// It reads JSON, or YAML in the block style Helm writes; anything else is
+// errIndexUnsupported. Empty versions are dropped.
 func parseIndex(r io.Reader, chart string) ([]string, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		b, err := br.Peek(1)
-		if err != nil {
+		if err == io.EOF {
 			return nil, nil
+		}
+		if err != nil {
+			return nil, err
 		}
 		if b[0] == ' ' || b[0] == '\t' || b[0] == '\r' || b[0] == '\n' {
 			_, _ = br.ReadByte()
@@ -269,13 +270,27 @@ func skipNext(dec *json.Decoder) error {
 	return skipValue(dec, tok)
 }
 
+// once refuses a second occurrence of a key that selects versions: JSON
+// decoders disagree on duplicates, so the index is ambiguous.
+func once(seen *bool) error {
+	if *seen {
+		return errIndexUnsupported
+	}
+	*seen = true
+	return nil
+}
+
 func jsonWalk(dec *json.Decoder, chart string, s *versionSink) error {
 	if tok, err := dec.Token(); err != nil || !isDelim(tok, '{') {
 		return err
 	}
+	var entriesSeen, chartSeen bool
 	return objectKeys(dec, func(key string) error {
 		if key != "entries" {
 			return skipNext(dec)
+		}
+		if err := once(&entriesSeen); err != nil {
+			return err
 		}
 		tok, err := dec.Token()
 		if err != nil {
@@ -288,6 +303,11 @@ func jsonWalk(dec *json.Decoder, chart string, s *versionSink) error {
 			tok, err := dec.Token()
 			if err != nil {
 				return err
+			}
+			if key == chart {
+				if err := once(&chartSeen); err != nil {
+					return err
+				}
 			}
 			if key != chart || !isDelim(tok, '[') {
 				return skipValue(dec, tok)
@@ -303,7 +323,13 @@ func jsonWalk(dec *json.Decoder, chart string, s *versionSink) error {
 					}
 					continue
 				}
+				versionSeen := false
 				if err := objectKeys(dec, func(key string) error {
+					if key == "version" {
+						if err := once(&versionSeen); err != nil {
+							return err
+						}
+					}
 					tok, err := dec.Token()
 					if err != nil {
 						return err
@@ -322,75 +348,163 @@ func jsonWalk(dec *json.Decoder, chart string, s *versionSink) error {
 	})
 }
 
-func indentOf(line string) int { return len(line) - len(strings.TrimLeft(line, " ")) }
+// The YAML reader accepts only the grammar Helm's serializer (sigs.k8s.io/yaml
+// over yaml.v2) writes, and refuses every other line, rather than guessing
+// how a YAML parser would read it. Each line is one of: blank or a comment;
+// "key: value" or "- key: value" with a plain or single-line quoted key;
+// "- value"; or the continuation of the multi-line scalar the previous
+// structural line opened. A value is empty, [], {}, a block scalar header, a
+// quoted scalar (which may span lines) or a plain scalar (which may fold
+// onto deeper lines). Continuations are never read for fields.
 
-// yamlKey returns the key of a "key:" line, unquoted, and the text after the colon.
-func yamlKey(content string) (key, rest string, ok bool) {
+// Kinds of value a structural line carries.
+const (
+	valEmpty  = iota // nothing, or a comment
+	valColl          // [] or {}
+	valBlock         // | or > header
+	valQuoted        // quoted scalar closed on this line
+	valOpen          // quoted scalar continuing on later lines
+	valPlain
+)
+
+// yamlLine is a structural line: an optional "- ", then a key or a scalar.
+type yamlLine struct {
+	dash   bool
+	col    int // column of what follows the dash
+	key    string
+	hasKey bool
+	val    string
+}
+
+// plainStart lists characters a plain key or value must not start with: they
+// open anchors, tags, aliases, flow collections, block or quoted scalars.
+const plainStart = "\"'&!*?[]{}|>%@`,#:"
+
+// badRune reports characters a line scanner and a YAML parser would read
+// differently (YAML also breaks lines at NEL, LS and PS) or that are not
+// valid YAML text.
+func badRune(r rune) bool {
+	return (r < 0x20 && r != '\t') || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 || r == 0xfeff || r == utf8.RuneError
+}
+
+// quoteEnd returns the index of the quote q closing a scalar in s, scanning
+// from from, or -1 when the scalar continues past the end of s.
+func quoteEnd(s string, q byte, from int) int {
+	for i := from; i < len(s); i++ {
+		switch {
+		case q == '"' && s[i] == '\\':
+			i++
+		case s[i] != q:
+		case q == '\'' && i+1 < len(s) && s[i+1] == '\'':
+			i++
+		default:
+			return i
+		}
+	}
+	return -1
+}
+
+// tailOK accepts what may follow a closed quoted scalar: nothing or a comment.
+func tailOK(tail string) bool {
+	return tail == "" || (tail[0] == ' ' && strings.TrimLeft(tail, " ")[0] == '#')
+}
+
+// unquote returns the text of a single-line quoted scalar; ok is false when
+// it holds escapes, which are left undecoded.
+func unquote(s string) (text string, ok bool) {
+	inner := s[1 : len(s)-1]
+	if (s[0] == '"' && strings.Contains(inner, `\`)) || (s[0] == '\'' && strings.Contains(inner, "''")) {
+		return "", false
+	}
+	return inner, true
+}
+
+func parseYAMLLine(content string, ind int) (l yamlLine, ok bool) {
+	l.col = ind
+	if content == "-" || strings.HasPrefix(content, "- ") {
+		rest := strings.TrimLeft(content[1:], " ")
+		l.dash, l.col, content = true, ind+len(content)-len(rest), rest
+		if content == "-" || strings.HasPrefix(content, "- ") {
+			return l, false // nested sequences are not written by Helm
+		}
+	}
 	if content == "" {
-		return
+		return l, l.dash
 	}
 	if q := content[0]; q == '"' || q == '\'' {
-		end := strings.IndexByte(content[1:], q)
-		if end < 0 || strings.ContainsAny(content[1:1+end], `\`) {
-			return
+		e := quoteEnd(content, q, 1)
+		if e > 0 && strings.HasPrefix(content[e+1:], ":") && (e+2 == len(content) || content[e+2] == ' ') {
+			l.key, ok = unquote(content[:e+1])
+			l.hasKey, l.val = true, strings.TrimLeft(content[e+2:], " ")
+			return l, ok // an escaped key is refused rather than decoded
 		}
-		key, content = content[1:1+end], content[end+2:]
-		if !strings.HasPrefix(content, ":") {
-			return
-		}
-		return key, strings.TrimSpace(content[1:]), true
+		l.val = content
+		return l, l.dash
 	}
-	i := strings.Index(content, ":")
-	for i >= 0 && i+1 < len(content) && content[i+1] != ' ' {
-		next := strings.Index(content[i+1:], ":")
-		if next < 0 {
-			i = -1
-			break
-		}
-		i += 1 + next
+	end := len(content)
+	if i := strings.Index(content, " #"); i >= 0 {
+		end = i
 	}
-	if i < 0 {
-		return
+	sep := strings.Index(content[:end], ": ")
+	if sep < 0 && strings.HasSuffix(content[:end], ":") {
+		sep = end - 1
 	}
-	return content[:i], strings.TrimSpace(content[i+1:]), true
+	if sep < 0 {
+		l.val = content
+		return l, l.dash
+	}
+	key := content[:sep]
+	if key == "" || strings.ContainsRune(plainStart, rune(key[0])) || strings.HasSuffix(key, " ") {
+		return l, false
+	}
+	l.key, l.hasKey, l.val = key, true, strings.TrimLeft(content[sep+1:], " ")
+	return l, true
 }
 
-// yamlVersionValue reads a scalar version value; ok is false for anything
-// that is not a plain or simply quoted single-line string.
-func yamlVersionValue(rest string) (string, bool) {
-	if rest == "" {
-		return "", false
+// classifyValue returns the kind of v and, for a single-line scalar, its text
+// ("" when it is not decoded). ok is false outside the grammar.
+func classifyValue(v string) (kind int, text string, ok bool) {
+	if v == "" || v[0] == '#' {
+		return valEmpty, "", true
 	}
-	if q := rest[0]; q == '"' || q == '\'' {
-		end := strings.IndexByte(rest[1:], q)
-		if end < 0 {
-			return "", false
+	uncommented := v
+	if i := strings.Index(v, " #"); i >= 0 {
+		uncommented = strings.TrimRight(v[:i], " ")
+	}
+	switch v[0] {
+	case '[', '{':
+		return valColl, "", uncommented == "[]" || uncommented == "{}"
+	case '|', '>':
+		signs, digits := 0, 0
+		for _, c := range uncommented[1:] {
+			switch {
+			case c == '+' || c == '-':
+				signs++
+			case c >= '1' && c <= '9':
+				digits++
+			default:
+				return 0, "", false
+			}
 		}
-		v := rest[1 : 1+end]
-		if strings.ContainsAny(v, `\`) || (q == '\'' && strings.Contains(rest[1+end:], "''")) {
-			return "", false
+		return valBlock, "", signs <= 1 && digits <= 1
+	case '"', '\'':
+		e := quoteEnd(v, v[0], 1)
+		if e < 0 {
+			return valOpen, "", true
 		}
-		tail := strings.TrimSpace(rest[2+end:])
-		if tail != "" && tail[0] != '#' {
-			return "", false
-		}
-		return v, true
+		text, _ = unquote(v[:e+1]) // an escaped version is skipped, not decoded
+		return valQuoted, text, tailOK(v[e+1:])
 	}
-	if strings.ContainsRune("|>&*!%@`[{#-?,]}", rune(rest[0])) {
-		return "", false
+	if strings.ContainsRune(plainStart, rune(v[0])) || v == "-" || strings.HasPrefix(v, "- ") ||
+		strings.Contains(uncommented, ": ") || strings.HasSuffix(uncommented, ":") {
+		return 0, "", false
 	}
-	if i := strings.Index(rest, " #"); i >= 0 {
-		rest = strings.TrimSpace(rest[:i])
-	}
-	if strings.Contains(rest, ": ") || rest == "~" || strings.EqualFold(rest, "null") {
-		return "", false
-	}
-	return rest, true
+	return valPlain, uncommented, true
 }
 
-// yamlVersions walks the top-level entries block line by line. A field is
-// matched only at the item's own field indent, so block scalar content
-// (always indented deeper) cannot spoof one.
+// yamlVersions validates every line against Helm's grammar and collects the
+// version field of each item of entries[chart]. A field is matched only at
+// the item's own field indent, and never inside a scalar.
 func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), maxIndexLine)
@@ -398,78 +512,160 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 		seekEntries = iota
 		seekChart
 		inChart
+		done
 	)
-	state, childIndent, keyIndent, itemIndent, fieldIndent := seekEntries, -1, 0, -1, 0
-	blockIndent := -1
-	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), " \t")
-		content := strings.TrimLeft(line, " ")
-		if content == "" || content[0] == '#' {
-			continue
+	var (
+		state                                        = seekEntries
+		entriesSeen, chartSeen, versionSeen          bool
+		childIndent, keyIndent, itemIndent, fieldInd = -1, 0, -1, -1
+		// the multi-line scalar still open, the column owning it, its quote
+		open, owner = valEmpty, 0
+		quote       byte
+		// a plain version is final only once no continuation line follows
+		pending    string
+		hasPending bool
+	)
+	commit := func() error {
+		if !hasPending {
+			return nil
 		}
+		hasPending = false
+		if pending == "~" || strings.EqualFold(pending, "null") {
+			return nil
+		}
+		return s.add(pending)
+	}
+	for n := 1; sc.Scan(); n++ {
+		// A view of the scanner's buffer, valid until the next Scan: copying
+		// every line of a 64 MiB index would churn the heap.
+		b := sc.Bytes()
+		line := strings.TrimSuffix(unsafe.String(unsafe.SliceData(b), len(b)), "\r")
+		if n == 1 {
+			line = strings.TrimPrefix(line, "\ufeff")
+		}
+		if strings.ContainsFunc(line, badRune) {
+			return errIndexUnsupported
+		}
+		content := strings.TrimLeft(line, " ")
 		ind := len(line) - len(content)
-		if blockIndent >= 0 && ind > blockIndent {
-			// block scalar text: any quote here is prose, not YAML
-		} else {
-			blockIndent = -1
-			open, block := scalarStart(content)
-			if open {
+		content = strings.TrimRight(content, " ")
+		if open == valBlock {
+			if content == "" || ind > owner {
+				continue // block scalar text, tabs included
+			}
+			open = valEmpty
+		}
+		if strings.ContainsRune(line, '\t') {
+			return errIndexUnsupported
+		}
+		switch open {
+		case valOpen:
+			if content == "" {
+				continue
+			}
+			if ind <= owner {
 				return errIndexUnsupported
 			}
-			if block {
-				blockIndent = ind
+			if e := quoteEnd(content, quote, 0); e >= 0 {
+				if !tailOK(content[e+1:]) {
+					return errIndexUnsupported
+				}
+				open = valEmpty
+			}
+			continue
+		case valPlain:
+			if content == "" {
+				continue
+			}
+			if ind > owner {
+				if hasPending {
+					return errIndexUnsupported // a version folded onto more lines
+				}
+				continue
+			}
+			open = valEmpty
+			if err := commit(); err != nil {
+				return err
 			}
 		}
+		if content == "" || content[0] == '#' || (n == 1 && content == "---") {
+			continue
+		}
+		l, ok := parseYAMLLine(content, ind)
+		if !ok || (ind == 0 && !l.hasKey) || (ind == 0 && l.dash) {
+			return errIndexUnsupported
+		}
+		kind, text, ok := classifyValue(l.val)
+		if !ok {
+			return errIndexUnsupported
+		}
+		if kind == valPlain || kind == valOpen || kind == valBlock {
+			open, owner = kind, l.col
+			if !l.hasKey {
+				owner = ind
+			}
+			quote = l.val[0]
+		}
+
+		if ind == 0 {
+			if l.key == "entries" {
+				if entriesSeen {
+					return errIndexUnsupported
+				}
+				entriesSeen, state, childIndent = true, done, -1
+				if kind == valEmpty {
+					state = seekChart
+				}
+			} else if state != seekEntries {
+				state = done
+			}
+			continue
+		}
+		if state == inChart && (ind < keyIndent || (ind == keyIndent && !l.dash)) {
+			state = seekChart
+		}
 		switch state {
-		case seekEntries:
-			if ind == 0 && (content == "entries:" || strings.HasPrefix(content, "entries: #")) {
-				state = seekChart
-			}
 		case seekChart:
-			if ind == 0 {
-				return nil
-			}
 			if childIndent < 0 {
 				childIndent = ind
 			}
-			if ind != childIndent {
-				continue
-			}
-			key, rest, ok := yamlKey(content)
-			if !ok || key != chart {
-				continue
-			}
-			if rest != "" && rest[0] != '#' {
-				return errIndexUnsupported
-			}
-			state, keyIndent = inChart, ind
-		case inChart:
-			dash := content == "-" || strings.HasPrefix(content, "- ")
-			switch {
-			case itemIndent < 0:
-				if ind < keyIndent || (ind == keyIndent && !dash) {
-					return nil
+			if ind == childIndent && !l.dash && l.hasKey && l.key == chart {
+				if chartSeen {
+					return errIndexUnsupported
 				}
-				if !dash {
+				chartSeen = true
+				if kind == valEmpty {
+					state, keyIndent, itemIndent = inChart, ind, -1
+				}
+			}
+		case inChart:
+			if itemIndent < 0 {
+				if !l.dash {
 					return errIndexUnsupported
 				}
 				itemIndent = ind
-			case ind < itemIndent || (ind == itemIndent && !dash):
-				return nil
 			}
-			if ind == itemIndent && dash {
-				rest := strings.TrimLeft(content[1:], " ")
-				fieldIndent = ind + 1 + (len(content) - 1 - len(rest))
-				content, ind = rest, fieldIndent
-			}
-			if ind != fieldIndent || content == "" {
+			if l.dash && ind == itemIndent {
+				fieldInd, versionSeen = -1, false
+				if l.hasKey {
+					fieldInd = l.col
+				}
+			} else if l.dash || ind != fieldInd {
 				continue
 			}
-			if key, rest, ok := yamlKey(content); ok && key == "version" {
-				if v, ok := yamlVersionValue(rest); ok {
-					if err := s.add(v); err != nil {
-						return err
-					}
+			if !l.hasKey || l.key != "version" {
+				continue
+			}
+			if versionSeen {
+				return errIndexUnsupported
+			}
+			versionSeen = true
+			switch kind {
+			case valPlain:
+				pending, hasPending = strings.Clone(text), true
+			case valQuoted:
+				if err := s.add(text); err != nil {
+					return err
 				}
 			}
 		}
@@ -480,56 +676,8 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 		}
 		return err
 	}
-	return nil
-}
-
-// scalarStart inspects the value a line opens, after any "- " or "? "
-// prefixes and a "key:". open reports a quoted scalar that does not close on
-// this line (continuation lines could then pose as keys); block reports a
-// literal or folded block scalar, whose deeper lines are prose.
-func scalarStart(content string) (open, block bool) {
-	for strings.HasPrefix(content, "- ") || strings.HasPrefix(content, "? ") {
-		content = strings.TrimLeft(content[2:], " ")
+	if open == valOpen {
+		return errIndexUnsupported
 	}
-	if content == "" {
-		return
-	}
-	if content[0] != '"' && content[0] != '\'' {
-		if _, rest, ok := yamlKey(content); ok {
-			content = rest
-		}
-	} else if end := quoteEnd(content); end > 0 {
-		// quoted key: look past it for "key": value
-		if after := strings.TrimLeft(content[end+1:], " "); strings.HasPrefix(after, ":") {
-			content = strings.TrimLeft(after[1:], " ")
-		}
-	}
-	if content == "" {
-		return
-	}
-	switch content[0] {
-	case '|', '>':
-		return false, true
-	case '"', '\'':
-		return quoteEnd(content) < 0, false
-	}
-	return
-}
-
-// quoteEnd returns the index of the quote closing the scalar that opens
-// content, or -1 when it does not close on this line.
-func quoteEnd(content string) int {
-	q := content[0]
-	for i := 1; i < len(content); i++ {
-		switch {
-		case q == '"' && content[i] == '\\':
-			i++
-		case content[i] != q:
-		case q == '\'' && i+1 < len(content) && content[i+1] == '\'':
-			i++
-		default:
-			return i
-		}
-	}
-	return -1
+	return commit()
 }

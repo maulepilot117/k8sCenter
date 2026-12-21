@@ -2,6 +2,7 @@ package helm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	sigsyaml "sigs.k8s.io/yaml"
 )
 
 // allowLoopback lets a loopback httptest server through the injected validator
@@ -141,7 +145,9 @@ func TestRepoVersions_StalledBodyIsUnreachable(t *testing.T) {
 	t.Cleanup(func() { indexTimeout = old })
 	for name, part := range map[string]string{
 		"yaml": "entries:\n  web:\n  - version: 1.0.0\n",
-		"json": `{"entries":{"web":[{"version":"1.0.0"},`,
+		// Stalls before the first non-whitespace byte, so the parser sees no document yet.
+		"whitespace": "  \n",
+		"json":       `{"entries":{"web":[{"version":"1.0.0"},`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := serve(t, func(w http.ResponseWriter, r *http.Request) {
@@ -269,7 +275,7 @@ func TestParseIndex_Extracts(t *testing.T) {
 		{"multi-line hides chart", "entries:\n  other:\n  - description: \"foo\n  web:\n  - version: 9.9.9\n  x\"\n    version: 1.0.0\n", nil, errIndexUnsupported},
 		{"multi-line hides chart sq", "entries:\n  other:\n  - description: 'foo\n  web:\n  - version: 9.9.9\n  x'\n    version: 1.0.0\n", nil, errIndexUnsupported},
 		{"multi-line before entries", "generated: \"a\nentries:\n  web:\n  - version: 9.9.9\n  \"\n", nil, errIndexUnsupported},
-		{"multi-line after dash", "entries:\n  web:\n  - \"a\n    version: 9.9.9\"\n", nil, errIndexUnsupported},
+		{"multi-line after dash", "entries:\n  web:\n  - \"a\n    version: 9.9.9\"\n", nil, nil},
 		{"escaped quotes close", "entries:\n  web:\n  - description: \"a \\\" b\"\n    note: 'it''s'\n    version: 1.0.0\n", []string{"1.0.0"}, nil},
 		{"quote in block scalar ok", "entries:\n  web:\n  - description: |\n      \"open\n    version: 1.0.0\n", []string{"1.0.0"}, nil},
 		{"json cut mid-token", `{"entries":{"web":[{"version":"1.0.0"}`, nil, errAnyParse},
@@ -287,5 +293,134 @@ func TestParseIndex_Extracts(t *testing.T) {
 				t.Fatalf("got %v %v", got, err)
 			}
 		})
+	}
+}
+
+// spoofBodies try to make the extractor report a version that is not a real
+// version field of a "web" entry. Each must be refused, or match yaml.v3
+// (no versions when yaml.v3 cannot decode it).
+var spoofBodies = []string{
+	// quoted scalars spanning lines
+	"entries:\n  web:\n  - description: \"foo\n    version: 9.9.9\n    bar\"\n    version: 1.0.0\n",
+	"entries:\n  web:\n  - description: 'foo\n    version: 9.9.9\n    bar'\n    version: 1.0.0\n",
+	"entries:\n  other:\n  - description: \"foo\n  web:\n  - version: 9.9.9\n  x\"\n    version: 1.0.0\n",
+	"generated: \"a\nentries:\n  web:\n  - version: 9.9.9\n  \"\n",
+	"entries:\n  web:\n  - \"a\n    version: 9.9.9\"\n",
+	// a block scalar earlier in the item must not exempt later siblings
+	"entries:\n  web:\n  - description: |\n      x\n    note: \"foo\n    version: 9.9.9\n    bar\"\n    version: 1.0.0\n",
+	"entries:\n  other:\n  - description: |\n      x\n    note: \"foo\n  web:\n  - version: 9.9.9\n  x\"\n    version: 1.0.0\n",
+	// quote openers hidden behind an anchor, a tag or a tab
+	"entries:\n  web:\n  - note: &a \"foo\n    version: 9.9.9\n    bar\"\n    version: 1.0.0\n",
+	"entries:\n  web:\n  - note: !!str \"foo\n    version: 9.9.9\n    bar\"\n    version: 1.0.0\n",
+	"entries:\n  web:\n  - note:\t\"foo\n    version: 9.9.9\n    bar\"\n    version: 1.0.0\n",
+	// flow collections spanning lines
+	"entries:\n  web:\n  - annotations: {a: b,\n    version: 9.9.9\n    }\n    version: 1.0.0\n",
+	"entries:\n  web:\n  - urls: [\n    version: 9.9.9\n    ]\n    version: 1.0.0\n",
+	"entries:\n  web:\n  - annotations: {a: b,\n    version: 9.9.9}\n",
+	// a plain version continued on the next line is longer than its first line
+	"entries:\n  web:\n  - version: 1.0.0\n      junk\n",
+	// Unicode line breaks split lines for YAML but not for a line scanner
+	"entries:\n  web:\n  - version: 1.0.0\u2028junk\n",
+	"entries:\n  web:\n  - description: |\n      x\u2028  other:\u2028  - a: b\n    version: 1.0.0\n",
+	// duplicates are ambiguous
+	"entries:\n  web:\n  - version: 9.9.9\n    version: 1.0.0\n",
+	"entries:\n  web:\n  - version: 9.9.9\n  web:\n  - version: 1.0.0\n",
+	`{"entries":{"web":[{"version":"9.9.9","version":"1.0.0"}]}}`,
+	`{"entries":{"web":[{"version":"9.9.9"}],"web":[{"version":"1.0.0"}]}}`,
+}
+
+func nonEmpty(vs []string) []string {
+	return slices.DeleteFunc(slices.Clone(vs), func(v string) bool { return v == "" })
+}
+
+func TestParseIndex_Spoofs(t *testing.T) {
+	for i, body := range spoofBodies {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			got, err := parseIndex(strings.NewReader(body), "web")
+			if errors.Is(err, errIndexUnsupported) {
+				return
+			}
+			ref, _ := refYAMLVersions([]byte(body), "web")
+			if err != nil || !slices.Equal(got, nonEmpty(ref)) {
+				t.Fatalf("got %q %v, yaml.v3 %q", got, err, ref)
+			}
+		})
+	}
+}
+
+// helmIndexEntry and helmIndex mirror repo.ChartVersion and repo.IndexFile
+// (helm.sh/helm/v4/pkg/repo/v1), whose WriteFile is sigs.k8s.io/yaml.Marshal
+// and WriteJSONFile json.MarshalIndent. Importing the repo package itself
+// would pull ORAS, kustomize and wazero into go.mod.
+type helmIndexEntry struct {
+	*chartv2.Metadata
+	URLs    []string  `json:"urls"`
+	Created time.Time `json:"created"`
+	Digest  string    `json:"digest,omitempty"`
+}
+
+type helmIndex struct {
+	APIVersion  string                       `json:"apiVersion"`
+	Generated   time.Time                    `json:"generated"`
+	Entries     map[string][]*helmIndexEntry `json:"entries"`
+	Annotations map[string]string            `json:"annotations,omitempty"`
+}
+
+func helmGeneratedIndex() helmIndex {
+	long := strings.Repeat("word ", 40)
+	at := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	full := &helmIndexEntry{Metadata: &chartv2.Metadata{
+		Name: "web", Version: "1.0.0", APIVersion: "v2", AppVersion: "1.10",
+		// folds as a multi-line double-quoted scalar with escapes
+		Description: long + "\ttab \"q\" 'sq' version: 9.9.9 #z" + long,
+		// a literal block holding YAML-looking text
+		Home:     "line1\nline2: \"x\"\n  version: 9.9.9\n- version: 9.9.9\n",
+		Icon:     "line1\n\tline2",
+		Keywords: []string{"a: b", "#c", "- d", "'e", "\"f", "", "true", "123", long, "x'" + long + "'y", "\"" + long},
+		Annotations: map[string]string{
+			"artifacthub.io/changes": "- kind: added\n  description: version: 9.9.9\n",
+			"x.io/long":              long + "é" + long, "y": "{a: b}", "z": "[1]", "123": "&a", "w": "*b", "v": "|x",
+			"u": " lead", "t": "trail ", "r": "null", "q": "~", "p": long + "\\" + long, "o": "a\n\nb\n",
+		},
+		Maintainers:  []*chartv2.Maintainer{{Name: "n", Email: "e@x"}, {Name: "version: 9.9.9"}},
+		Dependencies: []*chartv2.Dependency{{Name: "d", Version: ">=1.0.0 <2", Repository: "https://x", Tags: []string{}}},
+	}, URLs: []string{"https://example.com/web-1.0.0.tgz"}, Created: at, Digest: "abc"}
+	return helmIndex{
+		APIVersion: "v1", Generated: at, Annotations: map[string]string{"k": long},
+		Entries: map[string][]*helmIndexEntry{
+			"web": {
+				full,
+				{Metadata: &chartv2.Metadata{Name: "web", Version: "1.2.0-rc.1+b", APIVersion: "v2"}, URLs: []string{}},
+				{Metadata: &chartv2.Metadata{Name: "web", Version: "1.10", Description: long + long}},
+				{Metadata: &chartv2.Metadata{Name: "web", Version: "1e3"}},
+			},
+			"123":   {{Metadata: &chartv2.Metadata{Name: "123", Version: "0.1"}}},
+			"other": {{Metadata: &chartv2.Metadata{Name: "other", Version: "9.9.9", Description: long}}},
+		},
+	}
+}
+
+// The grammar the extractor accepts must cover what Helm writes.
+func TestParseIndex_HelmGenerated(t *testing.T) {
+	idx := helmGeneratedIndex()
+	y, err := sigsyaml.Marshal(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := json.MarshalIndent(idx, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{"yaml": y, "json": j} {
+		for _, chart := range []string{"web", "123", "other", "missing"} {
+			got, err := parseIndex(strings.NewReader(string(body)), chart)
+			ref, ok := refYAMLVersions(body, chart)
+			if err != nil || !ok || !slices.Equal(got, nonEmpty(ref)) {
+				t.Fatalf("%s/%s: got %q %v, yaml.v3 %q (decodes=%v)\n%s", name, chart, got, err, ref, ok, body)
+			}
+		}
+	}
+	if got, _ := parseIndex(strings.NewReader(string(y)), "web"); !slices.Equal(got, []string{"1.0.0", "1.2.0-rc.1+b", "1.10", "1e3"}) {
+		t.Fatalf("web: %q", got)
 	}
 }

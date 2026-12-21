@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+	sigsyaml "sigs.k8s.io/yaml"
 )
 
 // refYAMLVersions is the reference decoder for the differential oracle.
@@ -27,7 +28,7 @@ func refYAMLVersions(body []byte, chart string) ([]string, bool) {
 
 // FuzzParseIndex: index bodies come from user-typed URLs. Oracles: no panic;
 // every returned version is non-empty; for small bodies yaml.v3 also decodes,
-// every version returned is one yaml.v3 saw for that chart. Hermetic.
+// the versions returned are a subsequence of yaml.v3's for that chart. Hermetic.
 func FuzzParseIndex(f *testing.F) {
 	f.Add([]byte(sampleIndex), "web")
 	f.Add([]byte(strings.ReplaceAll(sampleIndex, "\n", "\r\n")), "web")
@@ -45,6 +46,12 @@ func FuzzParseIndex(f *testing.F) {
 	f.Add([]byte(`{"entries":{"web":[{"version":"1.0.0"}`), "web")
 	f.Add([]byte("entries: [1,2]"), "web")
 	f.Add([]byte("&a [*a]"), "")
+	for _, b := range spoofBodies {
+		f.Add([]byte(b), "web")
+	}
+	if y, err := sigsyaml.Marshal(helmGeneratedIndex()); err == nil {
+		f.Add(y, "web")
+	}
 	f.Fuzz(func(t *testing.T, body []byte, chart string) {
 		got, err := parseIndex(strings.NewReader(string(body)), chart)
 		for _, v := range got {
@@ -55,11 +62,16 @@ func FuzzParseIndex(f *testing.F) {
 		if err != nil || len(body) > 64<<10 {
 			return
 		}
+		// The result must be a subsequence of yaml.v3's: missing versions are
+		// allowed, extra, reordered, duplicated or altered ones are not.
 		if ref, ok := refYAMLVersions(body, chart); ok {
+			rest := nonEmpty(ref)
 			for _, v := range got {
-				if !slices.Contains(ref, v) {
-					t.Fatalf("version %q not in yaml.v3 result %q", v, ref)
+				i := slices.Index(rest, v)
+				if i < 0 {
+					t.Fatalf("got %q, not a subsequence of yaml.v3 result %q", got, ref)
 				}
+				rest = rest[i+1:]
 			}
 		}
 	})
