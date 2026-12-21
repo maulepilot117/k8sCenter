@@ -146,6 +146,21 @@ func (cr *ClusterRouter) ClientForCluster(ctx context.Context, clusterID, userna
 	return cr.remoteTypedClient(ctx, clusterID, username, groups)
 }
 
+// RESTConfigForCluster returns an impersonating rest.Config for the given
+// cluster, for callers (the Helm SDK) that build their own clients. The result
+// is an independent copy. Same F#18 fail-closed policy as ClientForCluster.
+func (cr *ClusterRouter) RESTConfigForCluster(ctx context.Context, clusterID, username string, groups []string) (*rest.Config, error) {
+	if clusterID == "" || clusterID == "local" {
+		cfg := cr.localFactory.BaseConfig()
+		cfg.Impersonate = rest.ImpersonationConfig{UserName: username, Groups: groups}
+		return cfg, nil
+	}
+	if err := cr.requireClusterStore(clusterID); err != nil {
+		return nil, err
+	}
+	return cr.remoteConfig(ctx, clusterID, username, groups)
+}
+
 // DynamicClientForCluster returns an impersonating dynamic client for the given cluster.
 // See ClientForCluster for the F#18 fail-closed policy on nil clusterStore.
 func (cr *ClusterRouter) DynamicClientForCluster(ctx context.Context, clusterID, username string, groups []string) (dynamic.Interface, error) {

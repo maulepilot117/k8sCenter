@@ -71,6 +71,7 @@ type Handler struct {
 	ah      artifactHub   // nil: Artifact Hub search and links unavailable
 	audit   audit.Logger
 	checker checkTrigger // nil until the version checker runs
+	restCfg RESTConfigs  // nil until wired: no upgrade or rollback
 
 	checkMu   sync.Mutex
 	lastCheck time.Time
@@ -97,6 +98,9 @@ func NewHandler(clients k8s.ClusterClients, logger *slog.Logger, st *Store, ah *
 
 // SetChecker wires the background version checker.
 func (h *Handler) SetChecker(c checkTrigger) { h.checker = c }
+
+// SetRESTConfigs wires the impersonating REST config source for the Helm SDK.
+func (h *Handler) SetRESTConfigs(r RESTConfigs) { h.restCfg = r }
 
 // EvictRemoteCache drops every identity's cached release lists for
 // clusterID. Registered as a ClusterRouter evict hook.
