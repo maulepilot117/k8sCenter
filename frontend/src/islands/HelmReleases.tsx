@@ -3,14 +3,17 @@ import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { StatusDot } from "@/components/ui/StatusDot.tsx";
-import { ApiError, apiGet } from "@/lib/api.ts";
+import { ApiError, apiGet, apiPost } from "@/lib/api.ts";
+import { useAuth } from "@/lib/auth.ts";
 import {
   type HelmReleaseSummary,
   helmReleaseHref,
+  helmSourceHref,
   helmStatusTone,
 } from "@/lib/helm-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
+import { showToast } from "@/src/lib/toast-store.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
@@ -20,6 +23,7 @@ const COLUMNS: Column[] = [
   { key: "chart", label: "Chart" },
   { key: "chartVersion", label: "Chart Version", width: "120px" },
   { key: "appVersion", label: "App Version", width: "120px" },
+  { key: "latest", label: "Latest", width: "170px" },
   { key: "status", label: "Status", width: "150px" },
   { key: "revision", label: "Revision", width: "80px", align: "right" },
   { key: "updated", label: "Updated", width: "100px" },
@@ -28,8 +32,64 @@ const COLUMNS: Column[] = [
 const ALL_NAMESPACES_FORBIDDEN =
   "You don't have access to list Helm releases in every namespace. Pick a namespace to see the releases you can access.";
 
+const linkClass = "text-brand hover:underline";
+
+/** The Latest cell; nothing at all when the backend has no tracking. */
+function LatestCell({ r }: { r: HelmReleaseSummary }) {
+  const t = r.tracking;
+  if (!t) return null;
+  const href = helmSourceHref(r.namespace, r.name);
+  // "unlinked" is a removed link, treated like no source at all.
+  if (t.status === "none" || t.status === "unlinked") {
+    return (
+      <a href={href} className={linkClass}>
+        No source
+      </a>
+    );
+  }
+  if (t.status === "pending") {
+    return <span className="text-text-muted">Checking…</span>;
+  }
+  if (t.status === "ambiguous") {
+    return (
+      <a href={href} className={linkClass}>
+        Pick source
+      </a>
+    );
+  }
+  if (t.status === "unreachable") {
+    return (
+      <span style={{ color: "var(--warning)" }}>Artifact Hub unreachable</span>
+    );
+  }
+  if (!t.latest) return <span className="text-text-muted">—</span>;
+  if (!t.comparable) {
+    return (
+      <span className="text-text-muted">
+        <span className="font-mono">{t.latest}</span> · Can't compare
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className="font-mono">{t.latest}</span>
+      {t.updateAvailable && (
+        <span
+          className="rounded-full px-2 py-0.5 text-xs font-medium"
+          style={{ background: "var(--accent)", color: "var(--bg-base)" }}
+        >
+          Update
+        </span>
+      )}
+    </span>
+  );
+}
+
 export default function HelmReleases() {
   const isClient = useIsClient();
+  const user = useSignalValue(useAuth().user);
+  const isAdmin = !!user?.roles?.includes("admin");
+  const [checking, setChecking] = useState(false);
   const namespace = useSignalValue(selectedNamespace);
   const [releases, setReleases] = useState<HelmReleaseSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -72,6 +132,21 @@ export default function HelmReleases() {
 
   if (!isClient) return null;
 
+  const checkNow = async () => {
+    setChecking(true);
+    try {
+      await apiPost("/v1/helm/check");
+      showToast("Version check started", "success");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Could not start the check",
+        "error",
+      );
+    } finally {
+      setChecking(false);
+    }
+  };
+
   const q = search.toLowerCase();
   const filtered = q
     ? releases.filter(
@@ -82,9 +157,19 @@ export default function HelmReleases() {
 
   return (
     <div className="p-6">
-      <h1 className="text-2xl font-bold text-text-primary mb-1">
-        Helm Releases
-      </h1>
+      <div className="flex items-center justify-between mb-1">
+        <h1 className="text-2xl font-bold text-text-primary">Helm Releases</h1>
+        {isAdmin && (
+          <button
+            type="button"
+            disabled={checking}
+            onClick={checkNow}
+            className="rounded-md border border-border-primary px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover disabled:opacity-50"
+          >
+            Check now
+          </button>
+        )}
+      </div>
       <p className="text-sm text-text-muted mb-6">
         {filtered.length} of {releases.length} releases
       </p>
@@ -133,6 +218,7 @@ export default function HelmReleases() {
               chart: r.chart,
               chartVersion: <span className="font-mono">{r.chartVersion}</span>,
               appVersion: <span className="font-mono">{r.appVersion}</span>,
+              latest: <LatestCell r={r} />,
               status: (
                 <span className="inline-flex items-center gap-2">
                   <StatusDot status={helmStatusTone(r.status)} size={8} />

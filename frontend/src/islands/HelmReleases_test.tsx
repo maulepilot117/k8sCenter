@@ -65,3 +65,32 @@ test("a slow response for the old namespace does not replace the new one", async
   expect(body().queryByText("stale")).toBeNull();
   expect(body().getByText("fresh")).toBeTruthy();
 });
+
+function listWith(tracking: Record<string, unknown>) {
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ data: [{ ...release("web", "team-a"), tracking }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as unknown as typeof fetch;
+}
+
+const base = { updateAvailable: false, comparable: true, lastSeen: "" };
+
+test("shows Update when a newer version exists", async () => {
+  listWith({
+    ...base,
+    status: "linked",
+    latest: "2.0.0",
+    updateAvailable: true,
+  });
+  render(<HelmReleases />);
+  await waitFor(() => body().getByText("2.0.0"));
+  expect(body().getByText("Update")).toBeTruthy();
+});
+
+test("shows Pick source for an ambiguous match", async () => {
+  listWith({ ...base, status: "ambiguous" });
+  render(<HelmReleases />);
+  const link = await waitFor(() => body().getByText("Pick source"));
+  expect(link.getAttribute("href")).toBe("/helm/team-a/web#source");
+});

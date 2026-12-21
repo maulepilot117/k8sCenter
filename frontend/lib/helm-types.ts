@@ -14,6 +14,51 @@ export interface HelmReleaseSummary {
   /** Absent when the release is too large or damaged to read. */
   applyMethod?: "ssa" | "csa";
   updated: string;
+  /** Absent when the backend has no PostgreSQL. */
+  tracking?: HelmTracking;
+}
+
+export interface HelmSourceCandidate {
+  ref: string;
+  displayName: string;
+  publisher: string;
+  verified: boolean;
+}
+
+export interface HelmTracking {
+  source?: {
+    kind: "artifacthub" | "repo";
+    ref: string;
+    method: "matched" | "manual";
+  };
+  /** pending | unlinked | linked | ambiguous | none | unreachable | error */
+  status: string;
+  latest?: string;
+  updateAvailable: boolean;
+  comparable: boolean;
+  checkedAt?: string;
+  lastSeen: string;
+  candidates?: HelmSourceCandidate[];
+}
+
+/** GET /helm/releases/{ns}/{name}/source. */
+export interface HelmSourceInfo {
+  link?: {
+    kind: "artifacthub" | "repo";
+    ref: string;
+    chart: string;
+    method: "matched" | "manual";
+    linkedBy: string;
+    linkedAt: string;
+  };
+  candidates: HelmSourceCandidate[];
+}
+
+/** GET /helm/artifacthub/search rows. */
+export interface HelmSearchResult {
+  ref: string;
+  repo: { displayName: string; verified: boolean };
+  version: string;
 }
 
 export interface HelmRevision {
@@ -55,4 +100,9 @@ export function helmStatusTone(
 
 export function helmReleaseHref(namespace: string, name: string): string {
   return `/helm/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
+}
+
+/** Where the detail page's Source section is, for list links. */
+export function helmSourceHref(namespace: string, name: string): string {
+  return `${helmReleaseHref(namespace, name)}#source`;
 }

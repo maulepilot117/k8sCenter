@@ -14,6 +14,8 @@ export type NotifSource =
   | "velero"
   | "certmanager"
   | "external_secrets"
+  /** A newer chart version for a Helm release. */
+  | "helm"
   /**
    * Rubrik backup events (R24). The feed returns a Rubrik row only to admins
    * and holders of its namespace's Rubrik read grant (KTD11), and its live
@@ -120,6 +122,7 @@ export const NOTIF_SOURCES: NotifSource[] = [
   "velero",
   "certmanager",
   "external_secrets",
+  "helm",
   "rubrik",
   "security",
 ];
@@ -147,7 +150,7 @@ export const NOTIF_SOURCE_CATEGORIES: ReadonlyArray<{
   },
   {
     label: "Operations",
-    sources: ["alert", "audit", "gitops", "velero", "rubrik"],
+    sources: ["alert", "audit", "gitops", "helm", "velero", "rubrik"],
   },
 ];
 
@@ -178,6 +181,7 @@ export const SOURCE_LABELS: Record<NotifSource, string> = {
   velero: "Backup",
   certmanager: "Certificate",
   external_secrets: "External Secrets",
+  helm: "Helm",
   rubrik: "Rubrik",
   // "Security" already names vulnerability scans; these are about the
   // reader's own account.
