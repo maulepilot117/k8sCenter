@@ -66,6 +66,7 @@ export const CAPABILITY_OPERATION_IDS = [
   "helm.tracking",
   "helm.upgrade",
   "helm.rollback",
+  "helm.install",
   "scanning.read",
   "resources.read",
   "pod.exec",

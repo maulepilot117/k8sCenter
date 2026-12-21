@@ -17,6 +17,7 @@ import (
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
@@ -66,6 +67,11 @@ func (f *fakeOps) current(_ context.Context, _ string, rev int) (*releasev1.Rele
 	f.mu.Unlock()
 	if f.currentFn != nil {
 		return f.currentFn(n), nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cur == nil {
+		return nil, driver.ErrReleaseNotFound
 	}
 	return f.cur, nil
 }

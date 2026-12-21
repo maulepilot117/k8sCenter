@@ -97,11 +97,11 @@ func (h *Handler) canWriteStorage(w http.ResponseWriter, ctx context.Context, us
 	return true
 }
 
-// LastWrite is the latest upgrade or rollback started here on a release.
-// Success shows as the release's revision moving past FromRevision; a write
-// that failed before Helm recorded a revision shows only here.
+// LastWrite is the latest write started here on a release. Success shows as
+// the release's revision moving past FromRevision (0 for an install); a
+// write that failed before Helm recorded a revision shows only here.
 type LastWrite struct {
-	Action       string    `json:"action"` // "upgrade" or "rollback"
+	Action       string    `json:"action"` // "install", "upgrade", "rollback" or "uninstall"
 	State        string    `json:"state"`  // "running", "succeeded" or "failed"
 	FromRevision int       `json:"fromRevision"`
 	At           time.Time `json:"at"`
@@ -158,12 +158,13 @@ func failureText(err error) string {
 
 // startWrite runs fn in the background and answers 202 with the revision it
 // replaces, unless the pre-accept budget already ran out (504) or two writes
-// are running (503). kind is "upgrade" or "rollback". The start and the
+// are running (503). kind is "install", "upgrade", "rollback" or
+// "uninstall"; an install's d has revision 0. The start and the
 // outcome are audited and kept as the release's LastWrite; fn's error is
 // logged, never sent anywhere a user reads it.
 func (h *Handler) startWrite(w http.ResponseWriter, r *http.Request, user *auth.User, clusterID, kind string, action audit.Action, d *ReleaseDetail, detail string, fn func(ctx context.Context) error) {
 	if timedOut(r.Context()) {
-		if kind == "upgrade" {
+		if kind == "install" || kind == "upgrade" { // the budget went on the chart download
 			writeSourceTimeout(w)
 		} else {
 			writeClusterTimeout(w)

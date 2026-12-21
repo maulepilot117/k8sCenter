@@ -240,19 +240,8 @@ func (h *Handler) HandleVersions(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		versions, err = src.versions(ctx, d.Chart)
 	}
-	switch {
-	case errors.Is(err, errNoArtifactHub):
-		httputil.WriteError(w, http.StatusServiceUnavailable, "Artifact Hub is not available", "")
-		return
-	case errors.Is(err, errRepoGone):
-		httputil.WriteError(w, http.StatusUnprocessableEntity, "The linked repository was removed", "")
-		return
-	case errors.Is(err, ErrUnreachable):
-		httputil.WriteError(w, http.StatusBadGateway, "Chart source unreachable", "")
-		return
-	case err != nil:
-		h.logger.Info("helm source versions read failed", "source", link.Ref, "error", err)
-		httputil.WriteError(w, http.StatusBadGateway, "Chart source could not be read", "")
+	if err != nil {
+		h.writeVersionsError(w, link.Ref, err)
 		return
 	}
 	httputil.WriteData(w, UpgradeVersions{Deployed: d.ChartVersion, Versions: newestFirst(d.ChartVersion, versions)})

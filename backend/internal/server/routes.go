@@ -1252,6 +1252,13 @@ func (s *Server) registerHelmRoutes(ar chi.Router) {
 		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/rollback/preview", h.HandleRollbackPreview)
 		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/rollback", h.HandleRollback)
 		hr.Get("/artifacthub/search", h.HandleSearchArtifactHub)
+		// Install: a source's versions and default values need only a
+		// signed-in user; the preview renders on the cluster and the install
+		// changes it, so both need a step-up.
+		hr.Post("/charts/versions", h.HandleChartVersions)
+		hr.Post("/charts/defaults", h.HandleChartDefaults)
+		hr.With(s.requireStepUp).Post("/install/preview", h.HandleInstallPreview)
+		hr.With(s.requireStepUp).Post("/install", h.HandleInstall)
 		// Repository names and URLs for the install and link pickers.
 		hr.Get("/repositories", h.HandleListRepositories)
 		// Admin-only and limited to one run a minute inside the handler.

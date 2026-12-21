@@ -376,6 +376,16 @@ var capabilityOperations = []capabilityOp{
 		AuthVerb: "update", AuthGroup: "", AuthResource: "secrets",
 	},
 	{
+		// Helm install: preview and install run the Helm SDK as the user on
+		// the selected cluster, as helm.upgrade does, with a chart from
+		// Artifact Hub, a repository URL, an OCI reference or an admin
+		// repository. Never creates the namespace. Step-up required. No
+		// Probe; namespaced.
+		ID: "helm.install", Label: "Install Helm charts",
+		LocalSupported: true, RemoteSupported: true,
+		AuthVerb: "create", AuthGroup: "", AuthResource: "secrets",
+	},
+	{
 		// Helm rollback: as helm.upgrade, to an earlier revision of the
 		// release's own history. No Probe; namespaced.
 		ID: "helm.rollback", Label: "Roll back Helm releases",

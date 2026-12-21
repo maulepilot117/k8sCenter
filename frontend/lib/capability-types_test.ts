@@ -98,6 +98,7 @@ test("CAPABILITY_OPERATION_IDS matches the expected literal set (self-consistenc
     "flux.notifications",
     "gateway.read",
     "gitops.applications",
+    "helm.install",
     "helm.list",
     "helm.rollback",
     "helm.tracking",

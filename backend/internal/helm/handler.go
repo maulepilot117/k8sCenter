@@ -193,6 +193,13 @@ func (h *Handler) HandleListReleases(w http.ResponseWriter, r *http.Request) {
 // readReleaseAsUser reads the release named in the URL as the user, writing the
 // error response itself when it fails.
 func (h *Handler) readReleaseAsUser(w http.ResponseWriter, r *http.Request) (*auth.User, string, *ReleaseDetail, bool) {
+	return h.readReleaseAs(w, r, false)
+}
+
+// readReleaseAs is readReleaseAsUser; withLastWrite answers a release the
+// user's read did not find with its LastWrite, when one was started here
+// (an install that failed before Helm recorded a revision).
+func (h *Handler) readReleaseAs(w http.ResponseWriter, r *http.Request, withLastWrite bool) (*auth.User, string, *ReleaseDetail, bool) {
 	user, ok := httputil.RequireUser(w, r)
 	if !ok {
 		return nil, "", nil, false
@@ -206,8 +213,13 @@ func (h *Handler) readReleaseAsUser(w http.ResponseWriter, r *http.Request) (*au
 	}
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	d, err := GetRelease(ctx, client.CoreV1(), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
+	ns, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
+	d, err := GetRelease(ctx, client.CoreV1(), ns, name)
+	lw := h.writes.get(ReleaseKey{clusterID, ns, name})
 	switch {
+	case errors.Is(err, ErrReleaseNotFound) && withLastWrite && lw != nil:
+		httputil.WriteErrorWithReason(w, http.StatusNotFound, "Release not found", "release_not_found", map[string]any{"lastWrite": lw})
+		return nil, "", nil, false
 	case errors.Is(err, ErrReleaseNotFound):
 		httputil.WriteError(w, http.StatusNotFound, "Helm release not found", "")
 		return nil, "", nil, false
@@ -221,7 +233,7 @@ func (h *Handler) readReleaseAsUser(w http.ResponseWriter, r *http.Request) (*au
 
 // HandleGetRelease serves GET /helm/releases/{namespace}/{name}.
 func (h *Handler) HandleGetRelease(w http.ResponseWriter, r *http.Request) {
-	user, clusterID, d, ok := h.readReleaseAsUser(w, r)
+	user, clusterID, d, ok := h.readReleaseAs(w, r, true)
 	if !ok {
 		return
 	}
@@ -444,63 +456,12 @@ func (h *Handler) HandleLinkSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	switch body.Kind {
-	case SourceRepo:
-		if err := ValidateRepoURL(ctx, body.Ref); errors.Is(err, ErrRepoURLNotAllowed) {
-			h.logger.Info("helm repository URL refused", "cluster", clusterID, "error", err)
-			httputil.WriteError(w, http.StatusBadRequest, ErrRepoURLNotAllowed.Error(), "")
-			return
-		} else if err != nil { // a shape error: it names only what the user typed
-			httputil.WriteError(w, http.StatusBadRequest, err.Error(), "")
-			return
-		}
-	case SourceArtifactHub:
-		if !ahRefPattern.MatchString(body.Ref) {
-			httputil.WriteError(w, http.StatusBadRequest, "Artifact Hub ref must be repository/package", "")
-			return
-		}
-		if h.ah == nil {
-			httputil.WriteError(w, http.StatusServiceUnavailable, "Artifact Hub is not available", "")
-			return
-		}
-		// The package must exist; a manual pick need not carry the deployed version.
-		if _, err := h.ah.Package(ctx, body.Ref); errors.Is(err, ErrUnreachable) {
-			httputil.WriteError(w, http.StatusBadGateway, "Artifact Hub unreachable", "")
-			return
-		} else if err != nil {
-			httputil.WriteError(w, http.StatusBadRequest, "Artifact Hub has no package "+body.Ref, "")
-			return
-		}
-	case SourceRepository:
-		id, err := strconv.ParseInt(body.Ref, 10, 64)
-		if err == nil && h.repos != nil {
-			_, _, err = h.repos.Get(ctx, id)
-		} else if err == nil {
-			err = ErrRepoNotFound
-		}
-		var numErr *strconv.NumError
-		if errors.Is(err, ErrRepoNotFound) || errors.As(err, &numErr) {
-			httputil.WriteError(w, http.StatusBadRequest, msgUnknownRepo, "")
-			return
-		} else if err != nil {
-			h.logger.Warn("helm repository read failed", "error", err)
-			httputil.WriteError(w, http.StatusInternalServerError, "failed to read the repository", "")
-			return
-		}
-		body.Ref = strconv.FormatInt(id, 10) // canonical, so a repository delete drops the link
-	case SourceOCI:
-		if err := validateOCIRef(ctx, body.Ref); errors.Is(err, ErrRepoURLNotAllowed) {
-			h.logger.Info("helm OCI reference refused", "cluster", clusterID, "error", err)
-			httputil.WriteError(w, http.StatusBadRequest, msgRepoAddress, "")
-			return
-		} else if err != nil {
-			httputil.WriteError(w, http.StatusBadRequest, err.Error(), "")
-			return
-		}
-	default:
-		httputil.WriteError(w, http.StatusBadRequest, `source kind must be "artifacthub", "repo", "repository" or "oci"`, "")
+	src := ChartSource{Kind: body.Kind, Ref: body.Ref}
+	if err := h.validateSource(ctx, &src); err != nil {
+		writeSourceError(w, err)
 		return
 	}
+	body.Ref = src.Ref
 
 	k := ReleaseKey{clusterID, d.Namespace, d.Name}
 	link := &Link{Kind: body.Kind, Ref: body.Ref, Chart: d.Chart, Method: LinkManual, LinkedBy: user.Username}
