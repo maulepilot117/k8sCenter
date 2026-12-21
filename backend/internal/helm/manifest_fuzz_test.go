@@ -15,9 +15,14 @@ func FuzzMaskSecrets(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, value []byte, other string) {
 		secret := "SENTINEL" + base64.StdEncoding.EncodeToString(value)
-		m := "kind: Secret\ndata:\n  k: " + secret + "\n---\n" + other
-		if strings.Contains(maskSecrets(m), secret) {
-			t.Fatalf("secret value leaked for %q", value)
+		for _, m := range []string{
+			"kind: Secret\ndata:\n  k: " + secret + "\n---\n" + other,
+			"kind: List\nitems:\n- kind: Secret\n  data:\n    k: " + secret + "\n---\n" + other,
+			"kind: Secret\ndata:\n  k: {n: [" + secret + "]}\n",
+		} {
+			if strings.Contains(maskSecrets(m), secret) {
+				t.Fatalf("secret value leaked for %q in %q", value, m)
+			}
 		}
 	})
 }

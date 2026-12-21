@@ -307,8 +307,9 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 	case err != nil:
 		d.ResourcesError = manifestParseError
 	default:
-		d.Resources, d.ManagedBy = refs, managed
+		d.Resources = refs
 	}
+	d.ManagedBy = managed // kept on a failed scan too: what was seen still says who owns it
 	return d, nil
 }
 
@@ -319,8 +320,9 @@ type manifestObject struct {
 	Metadata   struct {
 		Name        string            `json:"name"`
 		Namespace   string            `json:"namespace"`
-		Labels      map[string]string `json:"labels"`
-		Annotations map[string]string `json:"annotations"`
+		// Values are decoded loosely: one non-string value must not hide the object.
+		Labels      map[string]any `json:"labels"`
+		Annotations map[string]any `json:"annotations"`
 	} `json:"metadata"`
 }
 
@@ -354,14 +356,14 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 		if err := dec.Decode(&raw); err == io.EOF {
 			break
 		} else if err != nil {
-			return nil, nil, err
+			return nil, managed, err
 		}
 		if docs >= maxResources {
-			return nil, nil, errTooManyResources
+			return nil, managed, errTooManyResources
 		}
 		parsed += len(raw)
 		if err := k8syaml.CheckExpansionRatio(len(data), parsed); err != nil {
-			return nil, nil, err
+			return nil, managed, err
 		}
 		var o manifestObject
 		if json.Unmarshal(raw, &o) != nil || o.Kind == "" {
@@ -402,11 +404,13 @@ func scopeRefs(m meta.RESTMapper, namespace string, refs []ResourceRef) {
 // helm-controller labels, then Argo CD's tracking-id annotation, then its
 // legacy instance label.
 func managedByObject(o *manifestObject) *ManagedBy {
-	l, a := o.Metadata.Labels, o.Metadata.Annotations
-	if n := l["helm.toolkit.fluxcd.io/name"]; n != "" {
-		return &ManagedBy{Tool: "flux", Namespace: l["helm.toolkit.fluxcd.io/namespace"], Name: n}
+	str := func(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+	l := func(k string) string { return str(o.Metadata.Labels, k) }
+	a := func(k string) string { return str(o.Metadata.Annotations, k) }
+	if n := l("helm.toolkit.fluxcd.io/name"); n != "" {
+		return &ManagedBy{Tool: "flux", Namespace: l("helm.toolkit.fluxcd.io/namespace"), Name: n}
 	}
-	if id := a["argocd.argoproj.io/tracking-id"]; id != "" {
+	if id := a("argocd.argoproj.io/tracking-id"); id != "" {
 		app, _, _ := strings.Cut(id, ":")
 		// An Argo CD app name is a DNS label, so "_" can only be the separator
 		// of the namespace-qualified form.
@@ -418,7 +422,7 @@ func managedByObject(o *manifestObject) *ManagedBy {
 			return &ManagedBy{Tool: "argocd", Namespace: ns, Name: name}
 		}
 	}
-	if n := l["argocd.argoproj.io/instance"]; n != "" {
+	if n := l("argocd.argoproj.io/instance"); n != "" {
 		return &ManagedBy{Tool: "argocd", Name: n}
 	}
 	return nil

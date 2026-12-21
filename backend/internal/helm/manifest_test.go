@@ -100,3 +100,48 @@ func TestGetRelease_CountsUnreadableRevisions(t *testing.T) {
 		t.Errorf("UnreadableRevisions = %d", d.UnreadableRevisions)
 	}
 }
+
+func TestMaskSecrets_WrapperKinds(t *testing.T) {
+	for _, m := range []string{
+		"kind: List\nitems:\n- kind: Secret\n  data:\n    p: hunter2\n  stringData:\n    q: hunter3\n",
+		"kind: SecretList\nitems:\n- kind: Secret\n  data:\n    p: hunter2\n  stringData:\n    q: hunter3\n",
+	} {
+		out := maskSecrets(m)
+		if strings.Contains(out, "hunter") || strings.Count(out, "(masked, sha256:") != 2 {
+			t.Errorf("out:\n%s", out)
+		}
+	}
+}
+
+func TestMaskSecrets_NonScalarValue(t *testing.T) {
+	out := maskSecrets("kind: Secret\ndata:\n  p: {inner: hunter2}\n")
+	if strings.Contains(out, "hunter2") {
+		t.Errorf("out:\n%s", out)
+	}
+}
+
+func TestGetRelease_ManagedByKeptWhenScanFails(t *testing.T) {
+	m := managedManifest("  labels:\n    helm.toolkit.fluxcd.io/name: web\n") + "---\nkind: [unclosed\n"
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ResourcesError == "" || d.ManagedBy == nil || d.ManagedBy.Tool != "flux" {
+		t.Errorf("detail = %+v", d)
+	}
+}
+
+func TestGetRelease_NonStringMetadataValueKeepsObject(t *testing.T) {
+	m := managedManifest("  annotations:\n    foo: 1\n  labels:\n    helm.toolkit.fluxcd.io/name: web\n")
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Resources) != 1 || d.ManagedBy == nil || d.ManagedBy.Tool != "flux" {
+		t.Errorf("detail = %+v", d)
+	}
+}

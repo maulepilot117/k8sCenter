@@ -51,25 +51,49 @@ func maskDocument(n int, doc []byte) string {
 	if err := sigsyaml.Unmarshal(doc, &obj); err != nil {
 		return bad
 	}
-	if obj["kind"] != "Secret" {
+	if !maskTree(obj) {
 		return string(doc)
-	}
-	for _, key := range []string{"data", "stringData"} {
-		switch v := obj[key].(type) {
-		case nil:
-		case map[string]any:
-			for k, val := range v {
-				v[k] = maskValue(val)
-			}
-		default:
-			obj[key] = maskValue(v)
-		}
 	}
 	b, err := sigsyaml.Marshal(obj)
 	if err != nil {
 		return bad
 	}
 	return string(b)
+}
+
+// maskTree masks the data and stringData of every Secret under v, at any
+// depth (a List or SecretList wraps them in items), and reports whether it
+// found one.
+func maskTree(v any) (found bool) {
+	switch t := v.(type) {
+	case map[string]any:
+		if t["kind"] == "Secret" {
+			found = true
+			for _, key := range []string{"data", "stringData"} {
+				switch d := t[key].(type) {
+				case nil:
+				case map[string]any:
+					for k, val := range d {
+						d[k] = maskValue(val)
+					}
+				default:
+					t[key] = maskValue(d)
+				}
+			}
+		}
+		for _, c := range t {
+			if maskTree(c) {
+				found = true
+			}
+		}
+	case []any:
+		for _, c := range t {
+			if maskTree(c) {
+				found = true
+			}
+		}
+	}
+	return found
 }
 
 func maskValue(v any) string {
@@ -90,8 +114,8 @@ func unifiedDiff(from, to, fromName, toName string) (diff string, truncated bool
 		A: difflib.SplitLines(from), B: difflib.SplitLines(to),
 		FromFile: fromName, ToFile: toName, Context: 3,
 	})
-	if err != nil {
-		return "", false
+	if err != nil { // not reachable for string inputs; fail loud rather than read as "no changes"
+		return "# diff could not be computed\n", false
 	}
 	if len(d) <= maxDiffBytes {
 		return d, false
