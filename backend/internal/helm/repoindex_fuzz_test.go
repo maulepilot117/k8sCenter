@@ -38,6 +38,11 @@ func FuzzParseIndex(f *testing.F) {
 	f.Add([]byte("x:\r\n-\r\n-\r\n"), "web")
 	f.Add([]byte("x:\n? ab\n? cd\n"), "web")
 	f.Add([]byte("x:\n- - - a\n"), "web")
+	f.Add([]byte("entries:\n  web:\n  - description: \"foo\n    version: 9.9.9\n    bar\"\n    version: 1.0.0\n"), "web")
+	f.Add([]byte("entries:\n  web:\n  - description: 'foo\n    version: 9.9.9\n    bar'\n    version: 1.0.0\n"), "web")
+	f.Add([]byte("entries:\n  other:\n  - description: \"foo\n  web:\n  - version: 9.9.9\n  x\"\n    version: 1.0.0\n"), "web")
+	f.Add([]byte("generated: \"a\nentries:\n  web:\n  - version: 9.9.9\n  \"\n"), "web")
+	f.Add([]byte(`{"entries":{"web":[{"version":"1.0.0"}`), "web")
 	f.Add([]byte("entries: [1,2]"), "web")
 	f.Add([]byte("&a [*a]"), "")
 	f.Fuzz(func(t *testing.T, body []byte, chart string) {

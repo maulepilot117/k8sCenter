@@ -133,6 +133,30 @@ func TestRepoVersions_ClientTimeoutIsUnreachable(t *testing.T) {
 	}
 }
 
+// A repo that sends headers and part of a body, then stalls, is an outage.
+func TestRepoVersions_StalledBodyIsUnreachable(t *testing.T) {
+	allowLoopback(t)
+	old := indexTimeout
+	indexTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { indexTimeout = old })
+	for name, part := range map[string]string{
+		"yaml": "entries:\n  web:\n  - version: 1.0.0\n",
+		"json": `{"entries":{"web":[{"version":"1.0.0"},`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, part)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			})
+			_, err := RepoVersions(context.Background(), u, "web")
+			if !errors.Is(err, ErrUnreachable) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
 func TestValidateRepoURL_RejectsPrivateAndUserinfo(t *testing.T) {
 	for _, raw := range []string{"http://169.254.169.254/", "https://u:p@x.io/", "file:///", "https://x.io/?a=1", "https://x.io/#f"} {
 		if err := ValidateRepoURL(context.Background(), raw); err == nil {
@@ -220,6 +244,8 @@ func TestParseIndex_MemoryBounded(t *testing.T) {
 	}
 }
 
+var errAnyParse = errors.New("any parse error")
+
 func TestParseIndex_Extracts(t *testing.T) {
 	cases := []struct {
 		name, body string
@@ -238,6 +264,16 @@ func TestParseIndex_Extracts(t *testing.T) {
 		{"no entries", "apiVersion: v1\n", nil, nil},
 		{"flow items unsupported", "entries:\n  web: [{version: 1.0.0}]\n", nil, errIndexUnsupported},
 		{"json", `{"apiVersion":"v1","entries":{"other":[{"version":"9"}],"web":[{"name":"w","version":"1.0.0","x":{"version":"7"}},{"version":"2.0.0"}]}}`, []string{"1.0.0", "2.0.0"}, nil},
+		{"multi-line dq", "entries:\n  web:\n  - description: \"foo\n    version: 9.9.9\n    bar\"\n    version: 1.0.0\n", nil, errIndexUnsupported},
+		{"multi-line sq", "entries:\n  web:\n  - description: 'foo\n    version: 9.9.9\n    bar'\n    version: 1.0.0\n", nil, errIndexUnsupported},
+		{"multi-line hides chart", "entries:\n  other:\n  - description: \"foo\n  web:\n  - version: 9.9.9\n  x\"\n    version: 1.0.0\n", nil, errIndexUnsupported},
+		{"multi-line hides chart sq", "entries:\n  other:\n  - description: 'foo\n  web:\n  - version: 9.9.9\n  x'\n    version: 1.0.0\n", nil, errIndexUnsupported},
+		{"multi-line before entries", "generated: \"a\nentries:\n  web:\n  - version: 9.9.9\n  \"\n", nil, errIndexUnsupported},
+		{"multi-line after dash", "entries:\n  web:\n  - \"a\n    version: 9.9.9\"\n", nil, errIndexUnsupported},
+		{"escaped quotes close", "entries:\n  web:\n  - description: \"a \\\" b\"\n    note: 'it''s'\n    version: 1.0.0\n", []string{"1.0.0"}, nil},
+		{"quote in block scalar ok", "entries:\n  web:\n  - description: |\n      \"open\n    version: 1.0.0\n", []string{"1.0.0"}, nil},
+		{"json cut mid-token", `{"entries":{"web":[{"version":"1.0.0"}`, nil, errAnyParse},
+		{"json cut between tokens", `{"entries":{"web":[{"version":"1.0.0"},`, nil, errAnyParse},
 		{"json no entries", `{"a":1}`, nil, nil},
 	}
 	for _, c := range cases {
@@ -247,7 +283,7 @@ func TestParseIndex_Extracts(t *testing.T) {
 				chart = "nope"
 			}
 			got, err := parseIndex(strings.NewReader(c.body), chart)
-			if !errors.Is(err, c.err) || !slices.Equal(got, c.want) {
+			if !(errors.Is(err, c.err) || (c.err == errAnyParse && err != nil)) || !slices.Equal(got, c.want) {
 				t.Fatalf("got %v %v", got, err)
 			}
 		})

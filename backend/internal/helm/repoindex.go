@@ -103,12 +103,18 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 	}
 	cr := &countingReader{r: io.LimitReader(res.Body, maxIndexBytes+1)}
 	out, err := parseIndex(cr, chart)
-	if err != nil {
+	if err != nil && cr.err == nil {
 		// Learn whether the body overflowed the cap, which outranks a format error.
 		_, _ = io.Copy(io.Discard, cr)
 	}
 	if cr.n > maxIndexBytes {
 		return nil, errIndexTooLarge
+	}
+	if err != nil && cr.err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("reading index: %w", ctx.Err())
+		}
+		return nil, fmt.Errorf("%w: reading index: %w", ErrUnreachable, cr.err)
 	}
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("reading index: %w", ctx.Err())
@@ -117,13 +123,17 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 }
 
 type countingReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	err error // first transport read error, io.EOF excluded
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	if err != nil && err != io.EOF && c.err == nil {
+		c.err = err
+	}
 	return n, err
 }
 
@@ -201,7 +211,7 @@ func jsonVersions(r io.Reader, chart string, s *versionSink) error {
 	if errors.Is(err, errIndexUnsupported) || errors.Is(err, errIndexTooLarge) {
 		return err
 	}
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil {
 		return fmt.Errorf("parsing repository index: %w", err)
 	}
 	return nil
@@ -390,6 +400,7 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 		inChart
 	)
 	state, childIndent, keyIndent, itemIndent, fieldIndent := seekEntries, -1, 0, -1, 0
+	blockIndent := -1
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), " \t")
 		content := strings.TrimLeft(line, " ")
@@ -397,6 +408,18 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 			continue
 		}
 		ind := len(line) - len(content)
+		if blockIndent >= 0 && ind > blockIndent {
+			// block scalar text: any quote here is prose, not YAML
+		} else {
+			blockIndent = -1
+			open, block := scalarStart(content)
+			if open {
+				return errIndexUnsupported
+			}
+			if block {
+				blockIndent = ind
+			}
+		}
 		switch state {
 		case seekEntries:
 			if ind == 0 && (content == "entries:" || strings.HasPrefix(content, "entries: #")) {
@@ -458,4 +481,55 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 		return err
 	}
 	return nil
+}
+
+// scalarStart inspects the value a line opens, after any "- " or "? "
+// prefixes and a "key:". open reports a quoted scalar that does not close on
+// this line (continuation lines could then pose as keys); block reports a
+// literal or folded block scalar, whose deeper lines are prose.
+func scalarStart(content string) (open, block bool) {
+	for strings.HasPrefix(content, "- ") || strings.HasPrefix(content, "? ") {
+		content = strings.TrimLeft(content[2:], " ")
+	}
+	if content == "" {
+		return
+	}
+	if content[0] != '"' && content[0] != '\'' {
+		if _, rest, ok := yamlKey(content); ok {
+			content = rest
+		}
+	} else if end := quoteEnd(content); end > 0 {
+		// quoted key: look past it for "key": value
+		if after := strings.TrimLeft(content[end+1:], " "); strings.HasPrefix(after, ":") {
+			content = strings.TrimLeft(after[1:], " ")
+		}
+	}
+	if content == "" {
+		return
+	}
+	switch content[0] {
+	case '|', '>':
+		return false, true
+	case '"', '\'':
+		return quoteEnd(content) < 0, false
+	}
+	return
+}
+
+// quoteEnd returns the index of the quote closing the scalar that opens
+// content, or -1 when it does not close on this line.
+func quoteEnd(content string) int {
+	q := content[0]
+	for i := 1; i < len(content); i++ {
+		switch {
+		case q == '"' && content[i] == '\\':
+			i++
+		case content[i] != q:
+		case q == '\'' && i+1 < len(content) && content[i+1] == '\'':
+			i++
+		default:
+			return i
+		}
+	}
+	return -1
 }
