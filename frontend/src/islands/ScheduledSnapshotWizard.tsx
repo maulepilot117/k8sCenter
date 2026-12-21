@@ -274,12 +274,12 @@ export default function ScheduledSnapshotWizard({
           <p
             style={{
               fontSize: "15px",
-              fontWeight: 600,
+              fontWeight: 500,
               color: "var(--warning)",
               margin: "0 0 8px",
             }}
           >
-            VolumeSnapshot CRDs Not Installed
+            VolumeSnapshot CRDs not installed
           </p>
           <p style={{ fontSize: "13px", color: "var(--warning)", margin: 0 }}>
             VolumeSnapshot support is required for scheduled snapshots.
@@ -445,7 +445,7 @@ export default function ScheduledSnapshotWizard({
                     style={{
                       padding: "6px 14px",
                       fontSize: "12px",
-                      fontWeight: 600,
+                      fontWeight: 500,
                       borderRadius: "8px",
                       border: `1px solid ${
                         active ? "var(--accent)" : "var(--border-subtle)"

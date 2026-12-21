@@ -113,12 +113,12 @@ test("lists snapshots with source, class, size and status", async () => {
   await settle();
   expect(calls[0]?.url).toContain("/v1/storage/snapshots");
   const text = view.container.textContent ?? "";
-  expect(text).toContain("Volume Snapshots (3)");
+  expect(text).toContain("Volume snapshots (3)");
   expect(text).toContain("snap-a");
   expect(text).toContain("csi-class");
   expect(text).toContain("Ready");
   expect(text).toContain("Pending");
-  expect(text).toContain("N/A");
+  expect(text).toContain("—");
   expect(text).toContain("Error");
   expect(text).toContain("boom");
   const links = Array.from(
@@ -135,9 +135,9 @@ test("shows the empty state when there are no snapshots", async () => {
   stubApi({ snapshots: [] });
   const view = render(<SnapshotList />);
   await settle();
-  expect(view.container.textContent).toContain("No Volume Snapshots");
-  body().getByRole("button", { name: "Create Snapshot" });
-  body().getByRole("button", { name: "Schedule Snapshots" });
+  expect(view.container.textContent).toContain("No volume snapshots");
+  body().getByRole("button", { name: "Create snapshot" });
+  body().getByRole("button", { name: "Schedule snapshots" });
 });
 
 test("explains that the snapshot CRDs are missing", async () => {
@@ -145,9 +145,9 @@ test("explains that the snapshot CRDs are missing", async () => {
   const view = render(<SnapshotList />);
   await settle();
   expect(view.container.textContent).toContain(
-    "VolumeSnapshot CRDs Not Installed",
+    "Volume snapshots are not available",
   );
-  expect(view.container.textContent).not.toContain("Create Snapshot");
+  expect(view.container.textContent).not.toContain("Create snapshot");
 });
 
 test("shows the error when loading fails", async () => {

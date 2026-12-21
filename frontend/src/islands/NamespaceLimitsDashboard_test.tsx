@@ -132,10 +132,10 @@ test("shows the KPI tiles and one row per namespace", async () => {
   expect(urls).toContain("/api/v1/limits/status");
   expect(urls).toContain("/api/v1/limits/namespaces");
   expect(rowNames(root)).toEqual(["alpha", "beta", "gamma", "delta"]);
-  expect(tileValue(root, "With Quota")).toBe("3");
+  expect(tileValue(root, "With quota")).toBe("3");
   expect(tileValue(root, "Warning")).toBe("1");
   expect(tileValue(root, "Critical")).toBe("1");
-  expect(tileValue(root, "No Quota")).toBe("1");
+  expect(tileValue(root, "No quota")).toBe("1");
   expect(root.textContent).toContain("97.0%");
 });
 
@@ -167,7 +167,7 @@ test("filters by status and by name", async () => {
   await act(async () => {
     fireEvent.change(box, { target: { value: "nothing" } });
   });
-  expect(root.textContent).toContain("No namespaces found");
+  expect(root.textContent).toContain("No namespaces match");
 });
 
 test("pages at 50 namespaces and a filter returns to page 1", async () => {
@@ -211,12 +211,12 @@ test("clicking a row opens the detail panel and clicking it again closes it", as
   });
   await settle();
   expect(urls).toContain("/api/v1/limits/namespaces/alpha");
-  expect(root.textContent).toContain("Namespace Details");
-  expect(root.textContent).toContain("ResourceQuotas (1)");
+  expect(root.textContent).toContain("Namespace details");
+  expect(root.textContent).toContain("Resource quotas (1)");
   expect(root.textContent).toContain("requests.cpu: 2/4");
-  expect(root.textContent).toContain("LimitRanges (1)");
+  expect(root.textContent).toContain("Limit ranges (1)");
   expect(root.textContent).toContain("cpu: 500m");
-  expect(root.textContent).toContain("80% / 90%");
+  expect(root.textContent).toContain("Warns at 80%, critical at 90%");
 
   await act(async () => {
     fireEvent.click(root.querySelectorAll("tbody tr")[1]);
@@ -227,7 +227,7 @@ test("clicking a row opens the detail panel and clicking it again closes it", as
   await act(async () => {
     fireEvent.click(root.querySelectorAll("tbody tr")[1]);
   });
-  expect(root.textContent).not.toContain("Namespace Details");
+  expect(root.textContent).not.toContain("Namespace details");
 });
 
 test("the close button hides the panel", async () => {
@@ -240,7 +240,7 @@ test("the close button hides the panel", async () => {
   await act(async () => {
     fireEvent.click(body().getByLabelText("Close panel"));
   });
-  expect(root.textContent).not.toContain("Namespace Details");
+  expect(root.textContent).not.toContain("Namespace details");
 });
 
 test("a failed detail request shows an error in the panel", async () => {
@@ -278,12 +278,12 @@ test("shows an error banner when the list fails to load", async () => {
   expect(view.container.querySelector("table")).toBeNull();
 });
 
-test("Create Limits opens the wizard", async () => {
+test("Create limits opens the wizard", async () => {
   summaries = [ns("alpha")];
   const root = await mount();
   expect(root.textContent).not.toContain("Create Namespace Limits");
   await act(async () => {
-    fireEvent.click(body().getByRole("button", { name: "Create Limits" }));
+    fireEvent.click(body().getByRole("button", { name: "Create limits" }));
   });
   expect(document.body.textContent).toContain("Create Namespace Limits");
 });

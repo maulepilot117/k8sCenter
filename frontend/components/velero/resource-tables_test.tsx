@@ -80,9 +80,9 @@ test("backups: headers, cells and healthy chip for a completed backup", () => {
   expect(cells[0].textContent).toBe("nightly-1velero");
   expect(cells[1].textContent).toBe("Velero");
   expect(cells[2].textContent).toBe("Completed");
-  expect((cells[2].firstElementChild as HTMLElement).style.color).toBe(
-    "var(--success)",
-  );
+  expect(
+    cells[2].querySelector<HTMLElement>("[style*='--success']"),
+  ).not.toBeNull();
   expect(cells[3].textContent).toBe("nightly");
   expect(cells[4].textContent).not.toBe("—");
   expect(cells[4].textContent).not.toBe("");
@@ -179,9 +179,9 @@ test("restores: headers and cells, backup falls back to schedule then dash", () 
   expect(first[0].textContent).toBe("restore-1velero");
   expect(first[1].textContent).toBe("Velero");
   expect(first[2].textContent).toBe("Completed");
-  expect((first[2].firstElementChild as HTMLElement).style.color).toBe(
-    "var(--success)",
-  );
+  expect(
+    first[2].querySelector<HTMLElement>("[style*='--success']"),
+  ).not.toBeNull();
   expect(first[3].textContent).toBe("b1");
   expect(first[4].textContent).not.toBe("—");
   expect(first[5].textContent).toBe("10/12");

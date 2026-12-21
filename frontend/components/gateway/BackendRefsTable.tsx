@@ -13,7 +13,7 @@ export default function BackendRefsTable({
   return (
     <div className="mt-4">
       <h3 className="text-sm font-medium text-text-secondary mb-2">
-        Backend References
+        Backend references
       </h3>
       <div className="rounded-lg border border-border-primary overflow-hidden">
         <table className="min-w-full divide-y divide-border-subtle">
@@ -70,7 +70,9 @@ export default function BackendRefsTable({
                 </td>
                 <td className="px-4 py-2 text-sm">
                   <span
-                    className={ref.resolved ? "text-success" : "text-danger"}
+                    className={
+                      ref.resolved ? "text-text-secondary" : "text-danger"
+                    }
                   >
                     {ref.resolved ? "Yes" : "No"}
                   </span>

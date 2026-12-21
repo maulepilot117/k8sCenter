@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
-import BarRow from "@/components/charts/BarRow.tsx";
-import Donut from "@/components/charts/Donut.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import PVCWizard from "@/src/islands/PVCWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import SnapshotList from "@/src/islands/SnapshotList.tsx";
 import StorageClassWizard from "@/src/islands/StorageClassWizard.tsx";
-import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
+import {
+  countSubtitle,
+  formatCount,
+  resourceCounts,
+} from "@/src/lib/resource-counts.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 function resolveTab(currentPath: string): {
@@ -76,6 +78,43 @@ function resolveTab(currentPath: string): {
   };
 }
 
+/** One storage count, linking to its list. An unknown count reads "—". */
+function CountTile({
+  label,
+  value,
+  href,
+}: {
+  label: string;
+  value: string | null;
+  href: string;
+}) {
+  return (
+    <a
+      href={href}
+      style={{ flex: "1 1 200px", color: "inherit", textDecoration: "none" }}
+    >
+      <WidgetShell padding={16}>
+        <div style={{ fontSize: "13px", color: "var(--text-muted)" }}>
+          {label}
+        </div>
+        <div
+          style={{
+            marginTop: "4px",
+            fontSize: "24px",
+            fontWeight: 500,
+            lineHeight: "32px",
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
+            color: "var(--text-primary)",
+          }}
+        >
+          {value ?? "—"}
+        </div>
+      </WidgetShell>
+    </a>
+  );
+}
+
 export default function StorageDashboard({
   currentPath,
 }: {
@@ -100,41 +139,15 @@ export default function StorageDashboard({
   const { kind, title, createHref, clusterScoped, isOverview, isSnapshots } =
     resolveTab(currentPath);
 
-  // Derive counts from shared store — no separate fetch needed.
-  const counts = useSignalValue(resourceCounts);
-  const countsReady = counts !== null;
-
-  const totalPVCs = counts?.persistentvolumeclaims ?? counts?.pvcs ?? 0;
-  const totalPVs = counts?.persistentvolumes ?? counts?.pvs ?? 0;
-  const storageClasses = counts?.storageclasses ?? 0;
-
-  // For the PVC donut we need phase breakdown — that requires a list fetch.
-  // On the Overview we keep the donut with totals only (no invented phase split).
-  // The subtitle for list pages derives from the relevant count.
+  // Re-render when the counts the subtitle and tiles read arrive.
+  useSignalValue(resourceCounts);
 
   const pageTitle = isOverview ? "Storage" : title;
   const subtitle = isOverview
-    ? "Manage persistent volumes, claims, storage classes, and snapshots"
+    ? "Persistent volumes, claims and storage classes"
     : isSnapshots
-      ? "Volume snapshots"
-      : countsReady
-        ? `${formatCount(kind) ?? 0} ${title.toLowerCase()}`
-        : `Loading ${title.toLowerCase()}…`;
-
-  // Overview donut: show total PVCs as a single neutral segment
-  // (no invented phase split — real phases require a list fetch that's
-  // preserved in the ResourceTable below).
-  const pvcDonutSegments =
-    totalPVCs > 0
-      ? [{ value: totalPVCs, color: "var(--accent)", label: "Total" }]
-      : [
-          {
-            value: 1,
-            color: "var(--accent)",
-            label: "No PVCs",
-            placeholder: true,
-          },
-        ];
+      ? "Point-in-time copies of persistent volumes"
+      : countSubtitle(kind, title.toLowerCase());
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
@@ -252,145 +265,22 @@ export default function StorageDashboard({
               gap: "var(--grid-gap, 20px)",
             }}
           >
-            {/* Overview charts row — glass widgets */}
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: "var(--grid-gap, 12px)",
-              }}
-            >
-              {/* PVC total donut */}
-              <WidgetShell
-                title="PVC Health"
-                style={{ flex: "1 1 220px", minWidth: "200px" }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "20px",
-                  }}
-                >
-                  <Donut
-                    segments={
-                      !countsReady
-                        ? [
-                            {
-                              value: 1,
-                              color: "var(--bg-elevated)",
-                              label: "Loading",
-                              placeholder: true,
-                            },
-                          ]
-                        : pvcDonutSegments
-                    }
-                    size={96}
-                    thickness={14}
-                    center={
-                      <div style={{ textAlign: "center" }}>
-                        <div
-                          style={{
-                            fontSize: "20px",
-                            fontWeight: 700,
-                            fontFamily: "var(--font-mono)",
-                            color: "var(--text-primary)",
-                            fontVariantNumeric: "tabular-nums",
-                          }}
-                        >
-                          {!countsReady ? "—" : totalPVCs}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: "10px",
-                            fontWeight: 500,
-                            letterSpacing: "0.05em",
-                            textTransform: "uppercase",
-                            color: "var(--text-muted)",
-                          }}
-                        >
-                          total
-                        </div>
-                      </div>
-                    }
-                  />
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "6px",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "7px",
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: "8px",
-                          height: "8px",
-                          borderRadius: "50%",
-                          background: "var(--accent)",
-                          flexShrink: 0,
-                        }}
-                      />
-                      <span
-                        style={{
-                          fontSize: "12px",
-                          color: "var(--text-muted)",
-                          minWidth: "44px",
-                        }}
-                      >
-                        Claims
-                      </span>
-                      <span
-                        style={{
-                          fontSize: "12px",
-                          fontWeight: 500,
-                          fontFamily: "var(--font-mono)",
-                          color: "var(--text-primary)",
-                          fontVariantNumeric: "tabular-nums",
-                        }}
-                      >
-                        {!countsReady ? "—" : totalPVCs}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </WidgetShell>
-
-              {/* Storage resources bar chart */}
-              <WidgetShell
-                title="Storage Resources"
-                style={{ flex: "2 1 320px", minWidth: "280px" }}
-              >
-                <div style={{ paddingTop: "4px" }}>
-                  <BarRow
-                    label="PVCs"
-                    value={!countsReady ? 0 : totalPVCs}
-                    max={Math.max(totalPVCs, 1)}
-                    suffix={!countsReady ? "—" : String(totalPVCs)}
-                    color="var(--accent)"
-                  />
-                  <BarRow
-                    label="Volumes"
-                    value={!countsReady ? 0 : totalPVs}
-                    max={Math.max(totalPVs, 1)}
-                    suffix={!countsReady ? "—" : String(totalPVs)}
-                    color="var(--success)"
-                  />
-                  <BarRow
-                    label="StorageClasses"
-                    value={!countsReady ? 0 : storageClasses}
-                    max={Math.max(storageClasses, 1)}
-                    suffix={!countsReady ? "—" : String(storageClasses)}
-                    color="var(--accent-secondary, var(--info))"
-                  />
-                </div>
-              </WidgetShell>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
+              <CountTile
+                label="Persistent volume claims"
+                value={formatCount("pvcs")}
+                href="/storage/pvcs"
+              />
+              <CountTile
+                label="Persistent volumes"
+                value={formatCount("pvs")}
+                href="/cluster/pvs"
+              />
+              <CountTile
+                label="Storage classes"
+                value={formatCount("storageclasses")}
+                href="/cluster/storageclasses"
+              />
             </div>
 
             {/* PVC list — solid surface */}

@@ -146,7 +146,14 @@ function WorkloadRow({ w }: { w: WorkloadMTLS }) {
         <MTLSStateBadge state={w.state} />
       </td>
       <td style={{ padding: "8px 12px" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            gap: "4px",
+          }}
+        >
           <MTLSSourceBadge source={w.source} />
           {defaultSubLine && (
             <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
@@ -177,6 +184,25 @@ function WorkloadRow({ w }: { w: WorkloadMTLS }) {
   );
 }
 
+function Chevron() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="16"
+      height="16"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ display: "block" }}
+    >
+      <path d="M5 8l5 5 5-5" />
+    </svg>
+  );
+}
+
 /** The drill-down table for a namespace card's workloads. */
 function WorkloadTable({ workloads }: { workloads: WorkloadMTLS[] }) {
   return (
@@ -194,10 +220,8 @@ function WorkloadTable({ workloads }: { workloads: WorkloadMTLS[] }) {
             <th
               style={{
                 padding: "8px 12px",
-                fontSize: "11px",
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.07em",
+                fontSize: "12px",
+                fontWeight: 500,
                 color: "var(--text-muted)",
                 textAlign: "left",
               }}
@@ -207,10 +231,8 @@ function WorkloadTable({ workloads }: { workloads: WorkloadMTLS[] }) {
             <th
               style={{
                 padding: "8px 12px",
-                fontSize: "11px",
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.07em",
+                fontSize: "12px",
+                fontWeight: 500,
                 color: "var(--text-muted)",
                 textAlign: "left",
               }}
@@ -220,10 +242,8 @@ function WorkloadTable({ workloads }: { workloads: WorkloadMTLS[] }) {
             <th
               style={{
                 padding: "8px 12px",
-                fontSize: "11px",
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.07em",
+                fontSize: "12px",
+                fontWeight: 500,
                 color: "var(--text-muted)",
                 textAlign: "left",
               }}
@@ -233,28 +253,24 @@ function WorkloadTable({ workloads }: { workloads: WorkloadMTLS[] }) {
             <th
               style={{
                 padding: "8px 12px",
-                fontSize: "11px",
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.07em",
+                fontSize: "12px",
+                fontWeight: 500,
                 color: "var(--text-muted)",
                 textAlign: "left",
               }}
             >
-              Istio Mode
+              Istio mode
             </th>
             <th
               style={{
                 padding: "8px 12px",
-                fontSize: "11px",
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.07em",
+                fontSize: "12px",
+                fontWeight: 500,
                 color: "var(--text-muted)",
                 textAlign: "left",
               }}
             >
-              Source Detail
+              Source detail
             </th>
           </tr>
         </thead>
@@ -288,7 +304,7 @@ function NamespacePostureCard({
 
   if (classification === "green") {
     pillColor = "var(--success)";
-    pillLabel = `${card.active} of ${card.active} active`;
+    pillLabel = `${card.active} of ${totalMeshed} active`;
   } else if (classification === "yellow") {
     pillColor = "var(--warning)";
     pillLabel = `${card.active} of ${totalMeshed} active`;
@@ -302,7 +318,14 @@ function NamespacePostureCard({
   }
 
   return (
-    <WidgetShell style={{ overflow: "hidden", padding: 0 }}>
+    <WidgetShell
+      style={{
+        overflow: "hidden",
+        padding: 0,
+        // The open card holds a table, which needs the full row.
+        gridColumn: expanded ? "1 / -1" : undefined,
+      }}
+    >
       <button
         type="button"
         style={{
@@ -320,7 +343,7 @@ function NamespacePostureCard({
         aria-expanded={expanded}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+          <span style={{ fontWeight: 500, color: "var(--text-primary)" }}>
             {card.namespace}
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -329,7 +352,7 @@ function NamespacePostureCard({
                 display: "inline-flex",
                 alignItems: "center",
                 padding: "2px 8px",
-                borderRadius: "9999px",
+                borderRadius: "6px",
                 fontSize: "11px",
                 fontWeight: 500,
                 fontVariantNumeric: "tabular-nums",
@@ -354,7 +377,7 @@ function NamespacePostureCard({
             transition: "transform 0.15s ease",
           }}
         >
-          ▾
+          <Chevron />
         </span>
       </button>
       {expanded && (
@@ -398,7 +421,7 @@ function NotInMeshSection({
         aria-expanded={expanded}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          <span style={{ fontWeight: 600, color: "var(--text-muted)" }}>
+          <span style={{ fontWeight: 500, color: "var(--text-muted)" }}>
             Not in mesh
           </span>
           <span
@@ -420,7 +443,7 @@ function NotInMeshSection({
             transition: "transform 0.15s ease",
           }}
         >
-          ▾
+          <Chevron />
         </span>
       </button>
       {expanded && (
@@ -455,7 +478,7 @@ function ErrorBanner({
         border: `1px solid color-mix(in srgb, ${color} 30%, transparent)`,
       }}
     >
-      <span style={{ color, fontWeight: 600, flexShrink: 0 }}>
+      <span style={{ color, fontWeight: 500, flexShrink: 0 }}>
         {isWarn ? "Notice" : "Error"}
       </span>
       <span style={{ color: "var(--text-primary)" }}>{message}</span>
@@ -583,7 +606,7 @@ export default function MTLSPosture() {
             margin: 0,
           }}
         >
-          mTLS Posture
+          mTLS posture
         </h1>
         {!loading && (
           <Button
@@ -604,7 +627,7 @@ export default function MTLSPosture() {
           marginBottom: "24px",
         }}
       >
-        Per-namespace mutual TLS posture across your service mesh.
+        Which workloads encrypt traffic to each other, by namespace
       </p>
 
       {/* Namespace filter */}
@@ -705,7 +728,7 @@ export default function MTLSPosture() {
         <WidgetShell>
           <div style={{ textAlign: "center", padding: "48px 24px" }}>
             <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>
-              No workloads in mesh.
+              No workloads in a mesh
             </p>
           </div>
         </WidgetShell>

@@ -205,6 +205,32 @@ function styledReplicaDots(
   );
 }
 
+interface PodSelector {
+  matchLabels?: Record<string, string>;
+  matchExpressions?: { key: string; operator: string; values?: string[] }[];
+}
+
+/**
+ * The pods a policy selects. The shared "app.kubernetes.io/" prefix is left out
+ * so the part that tells rows apart fits; the full selector is in the title.
+ */
+function selectorCell(selector?: PodSelector): ReactNode {
+  const pairs = [
+    ...Object.entries(selector?.matchLabels ?? {}).map(([k, v]) => `${k}=${v}`),
+    ...(selector?.matchExpressions ?? []).map((e) =>
+      [e.key, e.operator, e.values?.join("|")].filter(Boolean).join(" "),
+    ),
+  ];
+  if (pairs.length === 0) return styledMono("All pods");
+  return createElement(
+    "div",
+    { title: pairs.join(", "), className: "line-clamp-2" },
+    styledMono(
+      pairs.map((p) => p.replace(/^app\.kubernetes\.io\//, "")).join(", "),
+    ),
+  );
+}
+
 /** Registry paths truncate to the part every image shares, so show the end. */
 function styledImage(image: string): ReactNode {
   const short = image.split("@")[0].split("/").pop() ?? image;
@@ -599,35 +625,15 @@ const networkpolicyColumns: Column<K8sResource>[] = [
   {
     key: "podSelector",
     label: "Applies to",
+    width: "minmax(0, 2fr)",
     render: (r) => {
-      const labels = (r as NetworkPolicy).spec?.podSelector?.matchLabels;
-      if (!labels || Object.keys(labels).length === 0) {
-        return styledMono("All pods");
-      }
-      const text = Object.entries(labels)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(", ");
-      return createElement(
-        "span",
-        {
-          style: {
-            fontFamily: "var(--font-mono, monospace)",
-            fontSize: "12px",
-            color: "var(--text-secondary)",
-            maxWidth: "200px",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-            display: "block",
-          },
-        },
-        text,
-      );
+      return selectorCell((r as NetworkPolicy).spec?.podSelector);
     },
   },
   {
     key: "policyTypes",
     label: "Policy types",
+    width: "112px",
     render: (r) => {
       const types = (r as NetworkPolicy).spec?.policyTypes ?? ["Ingress"];
       return styledMono(types.join(", "));
@@ -868,18 +874,21 @@ const pvColumns: Column<K8sResource>[] = [
   {
     key: "capacity",
     label: "Capacity",
+    width: "72px",
     render: (r) =>
       styledMono((r as PersistentVolume).spec?.capacity?.storage ?? "-"),
   },
   {
     key: "accessModes",
     label: "Access modes",
+    width: "104px",
     render: (r) =>
       styledMono((r as PersistentVolume).spec?.accessModes?.join(", ") ?? "-"),
   },
   {
     key: "reclaimPolicy",
     label: "Reclaim policy",
+    width: "88px",
     render: (r) =>
       styledMono(
         (r as PersistentVolume).spec?.persistentVolumeReclaimPolicy ?? "-",
@@ -901,15 +910,23 @@ const pvColumns: Column<K8sResource>[] = [
   {
     key: "storageClass",
     label: "Storage class",
+    width: "104px",
     render: (r) =>
       styledMono((r as PersistentVolume).spec?.storageClassName ?? "-"),
   },
   {
     key: "claim",
     label: "Claim",
+    width: "minmax(0, 2fr)",
     render: (r) => {
       const ref = (r as PersistentVolume).spec?.claimRef;
-      return styledMono(ref ? `${ref.namespace}/${ref.name}` : "-");
+      if (!ref) return styledMono("-");
+      const text = `${ref.namespace}/${ref.name}`;
+      return createElement(
+        "div",
+        { title: text, className: "line-clamp-2" },
+        styledMono(text),
+      );
     },
   },
   ageCol,
@@ -1036,21 +1053,13 @@ const ciliumnetworkpolicyColumns: Column<K8sResource>[] = [
   namespaceCol,
   {
     key: "endpointSelector",
-    label: "Endpoint selector",
-    render: (r) => {
-      const spec = (
-        r as K8sResource & {
-          spec?: {
-            endpointSelector?: { matchLabels?: Record<string, string> };
-          };
-        }
-      ).spec;
-      const labels = spec?.endpointSelector?.matchLabels;
-      if (!labels || Object.keys(labels).length === 0) return "All";
-      return Object.entries(labels)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(", ");
-    },
+    label: "Applies to",
+    width: "minmax(0, 2fr)",
+    render: (r) =>
+      selectorCell(
+        (r as K8sResource & { spec?: { endpointSelector?: PodSelector } }).spec
+          ?.endpointSelector,
+      ),
   },
   {
     key: "rules",

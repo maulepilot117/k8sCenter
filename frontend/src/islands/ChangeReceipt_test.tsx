@@ -204,8 +204,8 @@ test("before any poll answers, applied + pending reads as two badges", async () 
   }) as typeof globalThis.fetch;
   const root = await mount();
   const colors = badgeColors(root);
-  expect(colors.get("Applied")).toBe("var(--success)");
-  expect(colors.get("Verification pending")).toBe("var(--text-muted)");
+  expect(colors.get("Applied")).toBe("var(--text-secondary)");
+  expect(colors.get("Verification pending")).toBe("var(--text-secondary)");
   expect(root.textContent).toContain("Checking the live objects");
 });
 
@@ -224,7 +224,7 @@ test("polling stops at the first final state and re-reads the receipt", async ()
   expect(calls.filter((c) => c.url === `/api/v1/changes/${ID}`)).toHaveLength(
     2,
   );
-  expect(badgeColors(root).get("Verified")).toBe("var(--success)");
+  expect(badgeColors(root).get("Verified")).toBe("var(--text-secondary)");
   expect(root.textContent).not.toContain("Checking the live objects");
 });
 
@@ -270,7 +270,7 @@ test("inconclusive verification is neutral and spells out its reason", async () 
   const root = await mount();
   const colors = badgeColors(root);
 
-  expect(colors.get("Verification inconclusive")).toBe("var(--text-muted)");
+  expect(colors.get("Verification inconclusive")).toBe("var(--text-secondary)");
   expect(root.textContent).toContain("Why verification is inconclusive:");
   expect(root.textContent).toContain(
     "This kind has no supported readiness postcondition, so k8sCenter cannot verify it.",
@@ -536,7 +536,7 @@ test("polling continues through verifying replies and stops at the final one", a
 
   // Three passes, then nothing more: the loop ended at the final state.
   expect(verificationCalls()).toHaveLength(3);
-  expect(badgeColors(root).get("Verified")).toBe("var(--success)");
+  expect(badgeColors(root).get("Verified")).toBe("var(--text-secondary)");
   expect(root.textContent).not.toContain("Checking the live objects");
 });
 

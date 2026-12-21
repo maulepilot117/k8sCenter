@@ -40,7 +40,7 @@ export default function CiliumSubsystems() {
 
   if (error) {
     return (
-      <Card title="Cilium Subsystems">
+      <Card title="Cilium subsystems">
         <PanelStateNotice
           state={panelState(failure, "Cilium subsystem status")}
           onRetry={refetch}
@@ -52,7 +52,7 @@ export default function CiliumSubsystems() {
   const resp = data;
   if (!resp?.configured) {
     return (
-      <Card title="Cilium Subsystems" className="opacity-50">
+      <Card title="Cilium subsystems" className="opacity-50">
         <p className="text-sm text-text-muted">Subsystem data not available.</p>
       </Card>
     );
@@ -65,14 +65,12 @@ export default function CiliumSubsystems() {
     coverage?.some((c) => c.source === "ciliumnodes") ?? false;
 
   return (
-    <Card title="Cilium Subsystems">
+    <Card title="Cilium subsystems">
       <SourceCoverageNotice coverage={coverage} labels={COVERAGE_LABELS} />
       <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
         {/* Encryption */}
         <div>
-          <p className="text-xs font-medium text-text-muted uppercase tracking-wider mb-2">
-            Encryption
-          </p>
+          <p className="text-xs font-medium text-text-muted mb-2">Encryption</p>
           {encryption.enabled ? (
             <div className="space-y-1.5">
               <div className="flex justify-between text-sm">
@@ -93,7 +91,7 @@ export default function CiliumSubsystems() {
                 encryption.wireGuardNodes.length > 0 && (
                   <div className="mt-3 pt-2 border-t border-border-subtle">
                     <p className="text-xs text-text-muted mb-1.5">
-                      WireGuard Peers
+                      WireGuard peers
                     </p>
                     <div className="space-y-2">
                       {encryption.wireGuardNodes.map((wgn) => (
@@ -133,19 +131,16 @@ export default function CiliumSubsystems() {
 
         {/* Service Mesh */}
         <div>
-          <p className="text-xs font-medium text-text-muted uppercase tracking-wider mb-2">
-            Service Mesh
+          <p className="text-xs font-medium text-text-muted mb-2">
+            Service mesh
           </p>
           {mesh.enabled ? (
             <div className="space-y-1.5">
               <div className="flex justify-between text-sm">
                 <span className="text-text-muted">Engine</span>
-                <StatusBadge
-                  label={
-                    mesh.engine.charAt(0).toUpperCase() + mesh.engine.slice(1)
-                  }
-                  tone="ok"
-                />
+                <span className="text-text-primary capitalize">
+                  {mesh.engine}
+                </span>
               </div>
               {mesh.deploymentMode && (
                 <div className="flex justify-between text-sm">
@@ -171,7 +166,7 @@ export default function CiliumSubsystems() {
 
         {/* ClusterMesh */}
         <div>
-          <p className="text-xs font-medium text-text-muted uppercase tracking-wider mb-2">
+          <p className="text-xs font-medium text-text-muted mb-2">
             ClusterMesh
           </p>
           {clusterMesh.enabled ? (
@@ -213,9 +208,7 @@ export default function CiliumSubsystems() {
 
         {/* Endpoints */}
         <div>
-          <p className="text-xs font-medium text-text-muted uppercase tracking-wider mb-2">
-            Endpoints
-          </p>
+          <p className="text-xs font-medium text-text-muted mb-2">Endpoints</p>
           {endpoints ? (
             <EndpointsSummary endpoints={endpoints} />
           ) : (
@@ -245,14 +238,14 @@ function EndpointsSummary({ endpoints }: { endpoints: EndpointCounts }) {
         </span>
       </div>
       {/* State breakdown */}
-      <div className="flex gap-3 text-xs">
+      <div className="flex flex-wrap gap-3 text-xs">
         {endpoints.ready > 0 && (
           <span className="flex items-center gap-1">
             <span
               className="w-2 h-2 rounded-full inline-block"
               style={{ background: "var(--success)" }}
             />
-            {endpoints.ready}
+            {endpoints.ready} ready
           </span>
         )}
         {endpoints.notReady > 0 && (
@@ -261,7 +254,7 @@ function EndpointsSummary({ endpoints }: { endpoints: EndpointCounts }) {
               className="w-2 h-2 rounded-full inline-block"
               style={{ background: "var(--warning)" }}
             />
-            {endpoints.notReady}
+            {endpoints.notReady} not ready
           </span>
         )}
         {endpoints.disconnecting > 0 && (
@@ -270,7 +263,7 @@ function EndpointsSummary({ endpoints }: { endpoints: EndpointCounts }) {
               className="w-2 h-2 rounded-full inline-block"
               style={{ background: "var(--error)" }}
             />
-            {endpoints.disconnecting}
+            {endpoints.disconnecting} disconnecting
           </span>
         )}
         {endpoints.waiting > 0 && (
@@ -279,7 +272,7 @@ function EndpointsSummary({ endpoints }: { endpoints: EndpointCounts }) {
               className="w-2 h-2 rounded-full inline-block"
               style={{ background: "var(--text-muted)" }}
             />
-            {endpoints.waiting}
+            {endpoints.waiting} waiting
           </span>
         )}
       </div>

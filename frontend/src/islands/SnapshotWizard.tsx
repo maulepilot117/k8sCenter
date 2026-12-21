@@ -238,12 +238,12 @@ export default function SnapshotWizard({
           <p
             style={{
               fontSize: "15px",
-              fontWeight: 600,
+              fontWeight: 500,
               color: "var(--warning)",
               margin: "0 0 8px",
             }}
           >
-            VolumeSnapshot CRDs Not Installed
+            VolumeSnapshot CRDs not installed
           </p>
           <p style={{ fontSize: "13px", color: "var(--warning)", margin: 0 }}>
             This cluster does not have the snapshot.storage.k8s.io CRDs

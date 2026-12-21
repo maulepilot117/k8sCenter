@@ -20,7 +20,7 @@ export default function BgpStatus() {
 
   if (error) {
     return (
-      <Card title="BGP Peering">
+      <Card title="BGP peering">
         <PanelStateNotice
           state={panelState(failure, "BGP status")}
           onRetry={refetch}
@@ -32,7 +32,7 @@ export default function BgpStatus() {
   const resp = data;
   if (!resp?.configured) {
     return (
-      <Card title="BGP Peering" className="opacity-50">
+      <Card title="BGP peering" className="opacity-50">
         <p className="text-sm text-text-muted">BGP is not configured.</p>
       </Card>
     );
@@ -45,13 +45,13 @@ export default function BgpStatus() {
   const allEstablished = established === peers.length && peers.length > 0;
 
   return (
-    <Card title="BGP Peering">
+    <Card title="BGP peering">
       <div className="flex justify-between items-center -mt-2 mb-3">
         <StatusBadge
           label={
             allEstablished
-              ? "All Established"
-              : `${established}/${peers.length} Established`
+              ? "All established"
+              : `${established}/${peers.length} established`
           }
           tone={allEstablished ? "ok" : established > 0 ? "warn" : "crit"}
         />
@@ -75,11 +75,14 @@ export default function BgpStatus() {
               <span className="font-mono text-text-primary">
                 {peer.peerAddress}
               </span>
-              <span className="text-xs text-text-muted">AS {peer.peerASN}</span>
+              <span className="text-xs text-text-muted">
+                AS {peer.peerASN} from {peer.node}
+              </span>
             </div>
             <div className="flex items-center gap-3 text-xs text-text-muted">
               <span>
-                ↑{peer.routesAdvertised} ↓{peer.routesReceived}
+                {peer.routesAdvertised} advertised, {peer.routesReceived}{" "}
+                received
               </span>
             </div>
           </div>

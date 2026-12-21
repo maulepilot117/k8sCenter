@@ -240,12 +240,12 @@ export default function RestoreSnapshotWizard({
           <p
             style={{
               fontSize: "15px",
-              fontWeight: 600,
+              fontWeight: 500,
               color: "var(--warning)",
               margin: "0 0 8px",
             }}
           >
-            VolumeSnapshot CRDs Not Installed
+            VolumeSnapshot CRDs not installed
           </p>
           <p style={{ fontSize: "13px", color: "var(--warning)", margin: 0 }}>
             VolumeSnapshot support is required for restore operations.
@@ -280,7 +280,7 @@ export default function RestoreSnapshotWizard({
           <p
             style={{
               fontSize: "14px",
-              fontWeight: 600,
+              fontWeight: 500,
               color: "var(--error)",
               margin: "0 0 6px",
             }}

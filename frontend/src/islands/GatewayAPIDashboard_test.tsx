@@ -150,7 +150,7 @@ test("a deep-linked kind opens its list once the status is known", async () => {
 test("a cluster without the CRDs says Gateway API is not detected", async () => {
   serve([["/v1/gateway/status", 200, { available: false }], SUMMARY]);
   render(<GatewayAPIDashboard />);
-  await waitFor(() => body().getByText("Gateway API Not Detected"));
+  await waitFor(() => body().getByText("Gateway API not detected"));
 });
 
 test("a failed status load says so", async () => {
@@ -201,4 +201,33 @@ test("a detail refetches when its name changes", async () => {
   await waitFor(() => body().getByText("one"));
   view.rerender(<GatewayClassDetail name="two" />);
   await waitFor(() => body().getByText("two"));
+});
+
+test("a gateway is failed only when its controller says so", async () => {
+  const row = (name: string, ...statuses: string[]) => ({
+    name,
+    namespace: "web",
+    gatewayClassName: "istio",
+    conditions: statuses.map((status, i) => ({
+      type: ["Accepted", "Programmed"][i],
+      status,
+    })),
+  });
+  serve([
+    STATUS,
+    SUMMARY,
+    [
+      "/v1/gateway/gateways",
+      200,
+      [row("good", "True", "True"), row("half", "True", "False"), row("new")],
+    ],
+  ]);
+  render(<GatewayAPIDashboard />);
+  fireEvent.click(await waitFor(() => body().getByText("Gateways")));
+  await waitFor(() => body().getByText("half"));
+  const statusOf = (name: string) =>
+    body().getByText(name).closest("[role=row]")?.textContent;
+  expect(statusOf("good")).toContain("Accepted");
+  expect(statusOf("half")).toContain("Not ready");
+  expect(statusOf("new")).toContain("Not reported");
 });

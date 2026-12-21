@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import PDBWizard from "@/src/islands/PDBWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
+import { countSubtitle, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 export default function PDBsDashboard() {
@@ -21,10 +21,11 @@ export default function PDBsDashboard() {
     }
   }, []);
 
-  const countsReady = useSignalValue(resourceCounts) !== null;
-  const subtitle = countsReady
-    ? `${formatCount("poddisruptionbudgets") ?? 0} pod disruption budgets`
-    : "Loading pod disruption budgets…";
+  useSignalValue(resourceCounts);
+  const subtitle = countSubtitle(
+    "poddisruptionbudgets",
+    "pod disruption budgets",
+  );
 
   return (
     <div className="flex flex-col h-full">
@@ -52,7 +53,7 @@ export default function PDBsDashboard() {
               lineHeight: 1.2,
             }}
           >
-            PodDisruptionBudgets
+            Pod Disruption Budgets
           </h1>
           <p
             style={{
@@ -101,7 +102,7 @@ export default function PDBsDashboard() {
       <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         <ResourceTable
           kind="pdbs"
-          title="PodDisruptionBudgets"
+          title="Pod Disruption Budgets"
           createHref="/scaling/pdbs/new"
           hideHeader
         />

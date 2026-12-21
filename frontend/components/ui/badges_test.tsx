@@ -8,7 +8,6 @@ const { ErrorBanner } = await import("./ErrorBanner.tsx");
 const { StatusBadge: CertStatusBadge, ExpiryBadge } = await import(
   "./CertificateBadges.tsx"
 );
-const { ProtocolBadge } = await import("./GatewayBadges.tsx");
 const { ToolBadge } = await import("./GitOpsBadges.tsx");
 const { MeshBadge } = await import("./MeshBadges.tsx");
 const { SeverityDot, SourceBadge } = await import("./NotifCenterBadges.tsx");
@@ -46,13 +45,6 @@ test("certificate badges", () => {
   );
   expect(classOf("Ready")).toBe(COLOR_BADGE_CLASS);
   expect(classOf("—")).toBe("text-xs text-text-muted");
-});
-
-test("ProtocolBadge keeps its pill and protocol colour classes", () => {
-  render(<ProtocolBadge protocol="HTTPS" />);
-  expect(classOf("HTTPS")).toBe(
-    "inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium text-success bg-success/10",
-  );
 });
 
 test("ToolBadge, MeshBadge, EngineBadge, ProviderTypeBadge use ColorBadge", () => {

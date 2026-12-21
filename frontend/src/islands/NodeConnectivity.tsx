@@ -39,7 +39,7 @@ export default function NodeConnectivity() {
 
   if (error) {
     return (
-      <Card title="Node Connectivity">
+      <Card title="Node connectivity">
         <PanelStateNotice
           state={panelState(failure, "node connectivity")}
           onRetry={refetch}
@@ -51,7 +51,7 @@ export default function NodeConnectivity() {
   const resp = data;
   if (!resp?.configured) {
     return (
-      <Card title="Node Connectivity" className="opacity-50">
+      <Card title="Node connectivity" className="opacity-50">
         <p className="text-sm text-text-muted">
           Connectivity data not available.
         </p>
@@ -62,7 +62,7 @@ export default function NodeConnectivity() {
   // Exec disabled — show placeholder
   if (resp.nodes.length === 0) {
     return (
-      <Card title="Node Connectivity">
+      <Card title="Node connectivity">
         <p className="text-sm text-text-muted">
           Enable{" "}
           <code className="text-xs bg-elevated px-1 py-0.5 rounded">
@@ -88,7 +88,7 @@ export default function NodeConnectivity() {
   };
 
   return (
-    <Card title="Node Connectivity">
+    <Card title="Node connectivity">
       <div className="space-y-1.5">
         {resp.nodes.map((node: NodeHealth) => (
           <div
@@ -116,7 +116,7 @@ export default function NodeConnectivity() {
                 </span>
                 {node.message && (
                   <span className="text-xs text-text-muted">
-                    — {node.message}
+                    {node.message}
                   </span>
                 )}
               </div>
@@ -126,7 +126,7 @@ export default function NodeConnectivity() {
       </div>
       {resp.partial && (
         <p className="text-xs text-text-muted mt-2">
-          Partial data — some agent pods failed to respond.
+          Some agent pods did not respond, so this list is incomplete
         </p>
       )}
       {lastFetchedAt && (

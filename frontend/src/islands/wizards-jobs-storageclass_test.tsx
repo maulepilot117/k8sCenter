@@ -355,7 +355,7 @@ test("ScheduledSnapshot: a blank custom schedule blocks Next", async () => {
 test("ScheduledSnapshot: missing VolumeSnapshot CRDs show the notice instead of the form", async () => {
   snapshotsAvailable = false;
   render(<ScheduledSnapshotWizard onClose={() => {}} />);
-  await waitFor(() => body().getByText("VolumeSnapshot CRDs Not Installed"));
+  await waitFor(() => body().getByText("VolumeSnapshot CRDs not installed"));
   expect(body().queryByPlaceholderText("e.g. daily-db-backup")).toBeNull();
 });
 

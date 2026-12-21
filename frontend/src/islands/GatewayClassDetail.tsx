@@ -58,17 +58,15 @@ export default function GatewayClassDetailIsland({ name }: Props) {
     <div className="space-y-6">
       <a
         href="/networking/gateway-api?kind=gatewayclasses"
-        className="text-sm text-brand hover:underline"
+        className="block w-fit text-sm text-brand hover:underline"
       >
         &larr; Back to Gateway Classes
       </a>
 
-      <h2 className="text-2xl font-bold text-text-primary">{gc.name}</h2>
+      <h1 className="m-0 text-2xl font-medium text-text-primary">{gc.name}</h1>
 
       <div className="rounded-lg border border-border-primary bg-elevated p-5">
-        <h3 className="text-sm font-semibold text-text-primary mb-4">
-          Details
-        </h3>
+        <h2 className="text-sm font-medium text-text-primary mb-4">Details</h2>
         <dl className="grid grid-cols-2 gap-4 text-sm">
           <div>
             <dt className="text-text-muted">Controller</dt>

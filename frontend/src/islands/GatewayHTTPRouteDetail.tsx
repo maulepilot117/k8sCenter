@@ -64,7 +64,7 @@ export default function GatewayHTTPRouteDetailIsland({
       {/* Back link */}
       <a
         href="/networking/gateway-api?kind=httproutes"
-        className="text-sm text-brand hover:underline"
+        className="block w-fit text-sm text-brand hover:underline"
       >
         &larr; Back to HTTP Routes
       </a>
@@ -82,7 +82,7 @@ export default function GatewayHTTPRouteDetailIsland({
       {/* Hostnames */}
       {detail.hostnames && detail.hostnames.length > 0 && (
         <div>
-          <h2 className="text-sm font-semibold text-text-primary mb-2">
+          <h2 className="text-sm font-medium text-text-primary mb-2">
             Hostnames
           </h2>
           <div className="flex flex-wrap gap-2">
@@ -104,7 +104,7 @@ export default function GatewayHTTPRouteDetailIsland({
       {/* Rules */}
       {detail.rules && detail.rules.length > 0 && (
         <div className="space-y-4">
-          <h2 className="text-sm font-semibold text-text-primary">
+          <h2 className="text-sm font-medium text-text-primary">
             Rules ({detail.rules.length})
           </h2>
           {detail.rules.map((rule, ri) => (
@@ -128,10 +128,10 @@ export default function GatewayHTTPRouteDetailIsland({
                       <thead className="bg-surface">
                         <tr>
                           <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                            Path Type
+                            Path type
                           </th>
                           <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                            Path Value
+                            Path value
                           </th>
                           <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
                             Method
@@ -140,7 +140,7 @@ export default function GatewayHTTPRouteDetailIsland({
                             Headers
                           </th>
                           <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                            Query Params
+                            Query params
                           </th>
                         </tr>
                       </thead>
@@ -188,7 +188,7 @@ export default function GatewayHTTPRouteDetailIsland({
                         <span className="font-medium text-text-primary">
                           {f.type}
                         </span>{" "}
-                        — {f.details}
+                        {f.details}
                       </li>
                     ))}
                   </ul>

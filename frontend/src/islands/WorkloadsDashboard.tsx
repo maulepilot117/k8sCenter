@@ -7,7 +7,7 @@ import JobWizard from "@/src/islands/JobWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import StatefulSetWizard from "@/src/islands/StatefulSetWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
+import { countSubtitle, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 const workloadsSection = DOMAIN_SECTIONS.find((s) => s.id === "workloads")!;
@@ -78,13 +78,11 @@ export default function WorkloadsDashboard({
   }, [WizardComponent]);
 
   // Derive subtitle from live counts in the shared store.
-  const countsReady = useSignalValue(resourceCounts) !== null;
+  useSignalValue(resourceCounts);
 
   // Build subtitle: "N deployments" — omit degraded clause until we have
   // real degraded data (not invented). The resource table itself shows status.
-  const subtitle = countsReady
-    ? `${formatCount(kind) ?? 0} ${title.toLowerCase()}`
-    : `Loading ${title.toLowerCase()}…`;
+  const subtitle = countSubtitle(kind, title.toLowerCase());
 
   return (
     <div className="flex flex-col h-full">

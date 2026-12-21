@@ -64,7 +64,7 @@ export default function GatewayGRPCRouteDetailIsland({
       {/* Back link */}
       <a
         href="/networking/gateway-api?kind=grpcroutes"
-        className="text-sm text-brand hover:underline"
+        className="block w-fit text-sm text-brand hover:underline"
       >
         &larr; Back to gRPC Routes
       </a>
@@ -85,7 +85,7 @@ export default function GatewayGRPCRouteDetailIsland({
       {/* Rules */}
       {detail.rules && detail.rules.length > 0 && (
         <div className="space-y-4">
-          <h2 className="text-sm font-semibold text-text-primary">
+          <h2 className="text-sm font-medium text-text-primary">
             Rules ({detail.rules.length})
           </h2>
           {detail.rules.map((rule, ri) => (

@@ -7,7 +7,7 @@ import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import ServiceWizard from "@/src/islands/ServiceWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
-import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
+import { countSubtitle, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 type WizardComponent = ComponentType<{ onClose: () => void }> | null;
@@ -116,16 +116,15 @@ export default function NetworkingDashboard({
     }
   }, [WizardComponent]);
 
-  const countsReady = useSignalValue(resourceCounts) !== null;
+  // Re-render when the counts the subtitle reads arrive.
+  useSignalValue(resourceCounts);
   const pageTitle = isCni ? "Network" : title;
 
   const subtitle = isCni
-    ? "Manage services, ingresses, network policies, and endpoints"
+    ? "CNI health, pod addresses, BGP peers and node connectivity"
     : isFlows
-      ? "Live network flow visualization"
-      : countsReady
-        ? `${formatCount(kind) ?? 0} ${title.toLowerCase()}`
-        : `Loading ${title.toLowerCase()}…`;
+      ? "Traffic between workloads, as Hubble sees it"
+      : countSubtitle(kind, title.toLowerCase());
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>

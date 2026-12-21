@@ -70,6 +70,16 @@ export function formatCount(kind: string): string | null {
     : String(n);
 }
 
+/**
+ * A list page's subtitle, e.g. "7 deployments". Null when the kind's count is
+ * unknown, so the page leaves it out rather than reading "0".
+ */
+export function countSubtitle(kind: string, noun: string): string | null {
+  if (resourceCounts.value === null) return `Loading ${noun}…`;
+  const count = formatCount(kind);
+  return count === null ? null : `${count} ${noun}`;
+}
+
 /** Counts from another cluster are wrong data for this one: drop them now. */
 function dropCountsFromOtherCluster(cluster: string) {
   if (countsCluster !== cluster) {

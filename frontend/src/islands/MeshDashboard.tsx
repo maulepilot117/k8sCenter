@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
-import { MeshBadge } from "@/components/ui/MeshBadges.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { meshApi } from "@/lib/mesh-api.ts";
@@ -62,7 +61,7 @@ export default function MeshDashboard() {
             color: "var(--text-primary)",
           }}
         >
-          Service Mesh
+          Service mesh
         </h1>
         {!loading && (
           <Button
@@ -82,7 +81,7 @@ export default function MeshDashboard() {
           color: "var(--text-muted)",
         }}
       >
-        Service mesh health — Istio &amp; Linkerd control-plane status.
+        Istio and Linkerd control planes
       </p>
 
       {/* Loading state */}
@@ -147,7 +146,7 @@ export default function MeshDashboard() {
             style={{
               margin: "0 0 8px",
               fontSize: "16px",
-              fontWeight: 600,
+              fontWeight: 500,
               color: "var(--text-primary)",
             }}
           >
@@ -216,7 +215,7 @@ export default function MeshDashboard() {
               textDecoration: "none",
             }}
           >
-            View Mesh Routing &rarr;
+            View mesh routing &rarr;
           </a>
           <a
             href="/networking/mesh/mtls"
@@ -226,7 +225,7 @@ export default function MeshDashboard() {
               textDecoration: "none",
             }}
           >
-            View mTLS Posture &rarr;
+            View mTLS posture &rarr;
           </a>
         </div>
       )}
@@ -248,15 +247,10 @@ function MeshInfoCard({ mesh, info, lastChecked }: MeshInfoCardProps) {
       title={meshLabel}
       action={
         <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-          {new Date(lastChecked).toLocaleString()}
+          Checked {new Date(lastChecked).toLocaleString()}
         </span>
       }
     >
-      {/* Mesh identity badge row */}
-      <div style={{ marginBottom: "14px" }}>
-        <MeshBadge mesh={mesh} />
-      </div>
-
       {/* Key-value grid — solid, not glass */}
       <dl
         style={{
@@ -269,10 +263,8 @@ function MeshInfoCard({ mesh, info, lastChecked }: MeshInfoCardProps) {
       >
         <dt
           style={{
-            fontSize: "11px",
-            fontWeight: 600,
-            textTransform: "uppercase",
-            letterSpacing: "0.04em",
+            fontSize: "12px",
+            fontWeight: 500,
             color: "var(--text-muted)",
             margin: 0,
           }}
@@ -292,10 +284,8 @@ function MeshInfoCard({ mesh, info, lastChecked }: MeshInfoCardProps) {
 
         <dt
           style={{
-            fontSize: "11px",
-            fontWeight: 600,
-            textTransform: "uppercase",
-            letterSpacing: "0.04em",
+            fontSize: "12px",
+            fontWeight: 500,
             color: "var(--text-muted)",
             margin: 0,
           }}
@@ -306,7 +296,7 @@ function MeshInfoCard({ mesh, info, lastChecked }: MeshInfoCardProps) {
           style={{
             fontSize: "12px",
             fontWeight: 500,
-            fontFamily: "monospace",
+            fontFamily: "var(--font-mono)",
             color: "var(--text-primary)",
             margin: 0,
           }}
@@ -318,10 +308,8 @@ function MeshInfoCard({ mesh, info, lastChecked }: MeshInfoCardProps) {
           <>
             <dt
               style={{
-                fontSize: "11px",
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
+                fontSize: "12px",
+                fontWeight: 500,
                 color: "var(--text-muted)",
                 margin: 0,
               }}

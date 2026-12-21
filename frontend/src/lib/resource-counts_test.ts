@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  countSubtitle,
   fetchCounts,
   formatCount,
   getCount,
@@ -161,4 +162,11 @@ describe("getCount", () => {
     expect(formatCount("secrets")).toBeNull();
     expect(getCount("configmaps")).toBe(4);
   });
+});
+
+test("countSubtitle leaves out a kind the backend did not count", () => {
+  expect(countSubtitle("pods", "pods")).toBe("Loading pods…");
+  resourceCounts.value = { pods: 0 };
+  expect(countSubtitle("pods", "pods")).toBe("0 pods");
+  expect(countSubtitle("ciliumnetworkpolicies", "policies")).toBeNull();
 });

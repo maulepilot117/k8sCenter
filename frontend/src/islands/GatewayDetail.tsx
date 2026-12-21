@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import ConditionsTable from "@/components/gateway/ConditionsTable.tsx";
-import { ProtocolBadge } from "@/components/ui/GatewayBadges.tsx";
 import { SourceCoverageNotice } from "@/components/ui/SourceCoverageNotice.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { apiGet } from "@/lib/api.ts";
@@ -64,13 +63,15 @@ export default function GatewayDetailIsland({ namespace, name }: Props) {
     <div className="space-y-6">
       <a
         href="/networking/gateway-api?kind=gateways"
-        className="text-sm text-brand hover:underline"
+        className="block w-fit text-sm text-brand hover:underline"
       >
         &larr; Back to Gateways
       </a>
 
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="text-2xl font-bold text-text-primary">{gw.name}</h2>
+        <h1 className="m-0 text-2xl font-medium text-text-primary">
+          {gw.name}
+        </h1>
         <span className="rounded-full bg-surface px-2.5 py-0.5 text-xs font-medium text-text-secondary">
           {gw.namespace}
         </span>
@@ -78,12 +79,10 @@ export default function GatewayDetailIsland({ namespace, name }: Props) {
 
       {/* Details */}
       <div className="rounded-lg border border-border-primary bg-elevated p-5">
-        <h3 className="text-sm font-semibold text-text-primary mb-4">
-          Details
-        </h3>
+        <h2 className="text-sm font-medium text-text-primary mb-4">Details</h2>
         <dl className="grid grid-cols-2 gap-4 text-sm">
           <div>
-            <dt className="text-text-muted">Gateway Class</dt>
+            <dt className="text-text-muted">Gateway class</dt>
             <dd>
               <a
                 href={`/networking/gateway-api/gatewayclasses/${gw.gatewayClassName}`}
@@ -111,9 +110,9 @@ export default function GatewayDetailIsland({ namespace, name }: Props) {
       {/* Listeners */}
       {gw.listeners && gw.listeners.length > 0 && (
         <div className="rounded-lg border border-border-primary">
-          <h3 className="text-sm font-semibold text-text-primary px-4 py-3 border-b border-border-primary">
+          <h2 className="text-sm font-medium text-text-primary px-4 py-3 border-b border-border-primary">
             Listeners ({gw.listeners.length})
-          </h3>
+          </h2>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
@@ -131,13 +130,13 @@ export default function GatewayDetailIsland({ namespace, name }: Props) {
                     Hostname
                   </th>
                   <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                    TLS Mode
+                    TLS mode
                   </th>
                   <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                    Cert Ref
+                    Certificate
                   </th>
                   <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                    Attached Routes
+                    Attached routes
                   </th>
                   <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
                     Status
@@ -159,7 +158,9 @@ export default function GatewayDetailIsland({ namespace, name }: Props) {
                         {l.port}
                       </td>
                       <td className="px-3 py-2">
-                        <ProtocolBadge protocol={l.protocol} />
+                        <span className="font-mono text-xs text-text-secondary">
+                          {l.protocol}
+                        </span>
                       </td>
                       <td className="px-3 py-2 text-text-secondary">
                         {l.hostname || "*"}
@@ -177,12 +178,12 @@ export default function GatewayDetailIsland({ namespace, name }: Props) {
                         {accepted ? (
                           <span
                             className={
-                              isHealthy ? "text-success" : "text-danger"
+                              isHealthy ? "text-text-secondary" : "text-danger"
                             }
                           >
                             {isHealthy
                               ? "Accepted"
-                              : accepted.reason || "Not Accepted"}
+                              : accepted.reason || "Not accepted"}
                           </span>
                         ) : (
                           <span className="text-text-muted">-</span>
@@ -207,9 +208,9 @@ export default function GatewayDetailIsland({ namespace, name }: Props) {
       {/* Attached Routes */}
       {gw.attachedRoutes && gw.attachedRoutes.length > 0 && (
         <div className="rounded-lg border border-border-primary">
-          <h3 className="text-sm font-semibold text-text-primary px-4 py-3 border-b border-border-primary">
-            Attached Routes ({gw.attachedRoutes.length})
-          </h3>
+          <h2 className="text-sm font-medium text-text-primary px-4 py-3 border-b border-border-primary">
+            Attached routes ({gw.attachedRoutes.length})
+          </h2>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
