@@ -39,6 +39,8 @@ type fakeOps struct {
 	// currentFn, when set, answers the nth (0-based) current call instead of cur.
 	currentFn func(n int) *releasev1.Release
 	nCurrent  int
+	// byRev, when set, answers a current call for a nonzero revision.
+	byRev map[int]*releasev1.Release
 }
 
 func (f *fakeOps) record(c string) {
@@ -53,8 +55,11 @@ func (f *fakeOps) called() []string {
 	return slices.Clone(f.calls)
 }
 
-func (f *fakeOps) current(_ context.Context, _ string, _ int) (*releasev1.Release, error) {
+func (f *fakeOps) current(_ context.Context, _ string, rev int) (*releasev1.Release, error) {
 	f.record("current")
+	if r, ok := f.byRev[rev]; ok && rev != 0 {
+		return r, nil
+	}
 	f.mu.Lock()
 	n := f.nCurrent
 	f.nCurrent++
