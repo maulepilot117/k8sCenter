@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
-import { ApiError, apiGet, apiPut } from "@/lib/api.ts";
-import type {
-  HelmSearchResult,
-  HelmSourceCandidate,
-  HelmTracking,
+import { useEffect, useRef, useState } from "react";
+import { apiGet, apiPut } from "@/lib/api.ts";
+import {
+  type HelmSearchResult,
+  type HelmSourceCandidate,
+  type HelmTracking,
+  helmErrorMessage,
 } from "@/lib/helm-types.ts";
 
 const SEARCH_DEBOUNCE_MS = 400;
@@ -37,6 +38,44 @@ export default function HelmSourcePicker({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Same pattern as ConfirmDialog: a document-level Escape, focus moved in on
+  // open and handed back to whatever opened the dialog on close.
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    searchRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      opener?.focus();
+    };
+  }, []);
+
+  const trapTab = (e: React.KeyboardEvent) => {
+    if (e.key !== "Tab") return;
+    const els = Array.from(
+      dialogRef.current?.querySelectorAll<HTMLElement>(
+        "input:not([disabled]), button:not([disabled])",
+      ) ?? [],
+    );
+    if (els.length === 0) return;
+    const first = els[0];
+    const last = els[els.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   useEffect(() => {
     const q = query.trim();
@@ -60,9 +99,7 @@ export default function HelmSourcePicker({
         .catch((err) => {
           if (stale) return;
           setResults([]);
-          setSearchError(
-            err instanceof Error ? err.message : "Artifact Hub search failed",
-          );
+          setSearchError(helmErrorMessage(err, "Artifact Hub search failed"));
         });
     }, SEARCH_DEBOUNCE_MS);
     return () => {
@@ -71,6 +108,10 @@ export default function HelmSourcePicker({
     };
   }, [query]);
 
+  // A hit that is already a stored candidate would be a second radio for it.
+  const searchResults = results.filter(
+    (r) => !candidates.some((c) => c.ref === r.ref),
+  );
   const trimmedUrl = url.trim();
   const choice: Choice | null = trimmedUrl
     ? { kind: "repo", ref: trimmedUrl }
@@ -91,16 +132,17 @@ export default function HelmSourcePicker({
       );
       onSaved(res.data);
     } catch (err) {
-      setError(
-        err instanceof ApiError || err instanceof Error
-          ? err.message
-          : "Failed to save the source",
-      );
+      setError(helmErrorMessage(err, "Failed to save the source"));
       setSaving(false);
     }
   };
 
-  const radio = (ref: string, label: string, detail: string) => (
+  const radio = (
+    ref: string,
+    label: string,
+    detail: string,
+    verified: boolean,
+  ) => (
     <label
       key={ref}
       className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-text-primary hover:bg-hover cursor-pointer"
@@ -116,6 +158,11 @@ export default function HelmSourcePicker({
       />
       <span className="font-mono">{label}</span>
       <span className="text-text-muted">{detail}</span>
+      {verified && (
+        <span className="rounded px-1.5 py-0.5 text-xs font-medium bg-success-dim text-success">
+          Verified
+        </span>
+      )}
     </label>
   );
 
@@ -123,9 +170,10 @@ export default function HelmSourcePicker({
     <div
       className="glass-scrim fixed inset-0 z-50 flex items-center justify-center"
       onClick={onClose}
-      onKeyDown={(e) => e.key === "Escape" && onClose()}
     >
       <div
+        ref={dialogRef}
+        onKeyDown={trapTab}
         role="dialog"
         aria-modal="true"
         aria-label="Choose a chart source"
@@ -142,11 +190,7 @@ export default function HelmSourcePicker({
               Possible matches
             </legend>
             {candidates.map((c) =>
-              radio(
-                c.ref,
-                c.ref,
-                `${c.publisher}${c.verified ? " (verified)" : ""}`,
-              ),
+              radio(c.ref, c.ref, c.publisher, c.verified),
             )}
           </fieldset>
         )}
@@ -160,25 +204,26 @@ export default function HelmSourcePicker({
           </label>
           <input
             id="helm-ah-search"
+            ref={searchRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
             className="w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary"
           />
           {searchError && (
-            <p className="mt-1 text-xs" style={{ color: "var(--warning)" }}>
-              {searchError}
-            </p>
+            <p className="mt-1 text-xs text-warning">{searchError}</p>
           )}
-          <div className="mt-1 max-h-40 overflow-y-auto">
-            {results.map((r) =>
+          <fieldset className="mt-1 max-h-40 overflow-y-auto">
+            <legend className="sr-only">Artifact Hub results</legend>
+            {searchResults.map((r) =>
               radio(
                 r.ref,
                 r.ref,
-                `${r.repo.displayName}${r.repo.verified ? " (verified)" : ""} ${r.version}`,
+                `${r.repo.displayName} ${r.version}`,
+                r.repo.verified,
               ),
             )}
-          </div>
+          </fieldset>
         </div>
 
         <div className="mb-4">
@@ -197,17 +242,13 @@ export default function HelmSourcePicker({
             className="w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary"
           />
           {urlInvalid && (
-            <p className="mt-1 text-xs" style={{ color: "var(--error)" }}>
+            <p className="mt-1 text-xs text-error">
               Enter an http:// or https:// URL.
             </p>
           )}
         </div>
 
-        {error && (
-          <p className="mb-3 text-sm" style={{ color: "var(--error)" }}>
-            {error}
-          </p>
-        )}
+        {error && <p className="mb-3 text-sm text-error">{error}</p>}
 
         <div className="flex justify-end gap-3">
           <button
@@ -221,8 +262,7 @@ export default function HelmSourcePicker({
             type="button"
             disabled={!choice || urlInvalid || saving}
             onClick={save}
-            className="cursor-pointer rounded-md px-4 py-2 text-sm font-medium disabled:opacity-50"
-            style={{ background: "var(--accent)", color: "var(--bg-base)" }}
+            className="cursor-pointer rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base) disabled:opacity-50"
           >
             {saving ? "Saving..." : "Save"}
           </button>

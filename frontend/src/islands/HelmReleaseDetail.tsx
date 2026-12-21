@@ -8,6 +8,8 @@ import {
   type HelmReleaseDetail as Detail,
   type HelmSourceInfo,
   type HelmTracking,
+  helmErrorMessage,
+  helmStatusExplanation,
   helmStatusTone,
 } from "@/lib/helm-types.ts";
 import { resourceHref } from "@/lib/k8s-links.ts";
@@ -72,10 +74,7 @@ function SourceSection({
       setUnlinking(false);
       onChanged();
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Failed to unlink the source",
-        "error",
-      );
+      showToast(helmErrorMessage(err, "Failed to unlink the source"), "error");
     } finally {
       setBusy(false);
     }
@@ -92,6 +91,11 @@ function SourceSection({
   return (
     <section id="source" className="mb-8">
       <h2 className="text-lg font-semibold text-text-primary mb-3">Source</h2>
+      {helmStatusExplanation(t.status) && (
+        <p className="text-sm text-text-secondary mb-3">
+          {helmStatusExplanation(t.status)}
+        </p>
+      )}
       <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm mb-3">
         <Field
           label="Source"

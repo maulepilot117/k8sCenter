@@ -150,6 +150,20 @@ test("api() answers a 204 with an empty envelope", async () => {
   expect(calls[0].headers.get("X-Requested-With")).toBe("XMLHttpRequest");
 });
 
+test("api() resolves a 202 with an empty body", async () => {
+  stubFetch([() => new Response(null, { status: 202 })]);
+  const res = await api("/v1/helm/check", { method: "POST" });
+  expect(res).toEqual({ data: undefined } as unknown as typeof res);
+});
+
+test("api() still parses a 202 with a JSON body", async () => {
+  stubFetch([
+    () => new Response(JSON.stringify({ data: { id: "x" } }), { status: 202 }),
+  ]);
+  const res = await api<{ id: string }>("/v1/things", { method: "POST" });
+  expect(res.data.id).toBe("x");
+});
+
 test("api() turns a non-JSON error body into an ApiError with the status text", async () => {
   stubFetch([
     () =>

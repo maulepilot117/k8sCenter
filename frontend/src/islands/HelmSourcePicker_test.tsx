@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import "react";
+import { useState } from "react";
 import {
   act,
   body,
@@ -91,4 +91,100 @@ test("a repository URL PUTs kind repo", async () => {
     kind: "repo",
     ref: "https://charts.example.com",
   });
+});
+
+function Harness({ onClose }: { onClose: () => void }) {
+  const [shown, setShown] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setShown(true)}>
+        Opener
+      </button>
+      {shown && (
+        <HelmSourcePicker
+          namespace="team-a"
+          name="web"
+          chart="nginx"
+          candidates={CANDIDATES}
+          onSaved={() => {}}
+          onClose={() => {
+            onClose();
+            setShown(false);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+test("opening focuses the search input; Escape closes; focus returns to the opener", async () => {
+  mockFetch([]);
+  let closed = 0;
+  render(<Harness onClose={() => closed++} />);
+  const opener = body().getByText("Opener");
+  opener.focus();
+  fireEvent.click(opener);
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      body().getByLabelText("Search Artifact Hub"),
+    ),
+  );
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  await waitFor(() => expect(closed).toBe(1));
+  await waitFor(() => expect(document.activeElement).toBe(opener));
+});
+
+test("Tab from the last control wraps to the first inside the dialog", async () => {
+  mockFetch([]);
+  open();
+  fireEvent.click(body().getByLabelText(/Bitnami/));
+  const dialog = body().getByRole("dialog") as HTMLElement;
+  const focusable = dialog.querySelectorAll<HTMLElement>("input, button");
+  const last = focusable[focusable.length - 1]; // Save, enabled once picked
+  last.focus();
+  fireEvent.keyDown(last, { key: "Tab" });
+  expect(document.activeElement).toBe(focusable[0]);
+});
+
+test("verified candidates carry a badge and a search hit that is a candidate is not repeated", async () => {
+  globalThis.fetch = (async () =>
+    json([
+      {
+        ref: "bitnami/nginx",
+        repo: { displayName: "Bitnami", verified: true },
+        version: "1",
+      },
+      {
+        ref: "third/nginx",
+        repo: { displayName: "Third", verified: false },
+        version: "2",
+      },
+    ])) as unknown as typeof fetch;
+  open();
+  expect(body().getByText("Verified")).toBeTruthy();
+  await waitFor(() => body().getByLabelText(/third\/nginx/), { timeout: 2000 });
+  expect(body().getAllByLabelText(/bitnami\/nginx/).length).toBe(1);
+});
+
+test("a server error shows its detail", async () => {
+  globalThis.fetch = (async (_i: RequestInfo | URL, init?: RequestInit) =>
+    init?.method === "PUT"
+      ? new Response(
+          JSON.stringify({
+            error: {
+              code: 400,
+              message: "repo URL must be https",
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        )
+      : json([])) as unknown as typeof fetch;
+  open();
+  fireEvent.change(body().getByLabelText("Repository URL"), {
+    target: { value: "http://x.example" },
+  });
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Save" }));
+  });
+  await waitFor(() => body().getByText("repo URL must be https"));
 });

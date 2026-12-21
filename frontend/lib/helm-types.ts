@@ -1,6 +1,7 @@
 // Wire types for /v1/helm/releases (backend/internal/helm/types.go).
 
 import type { StatusValue } from "@/components/ui/StatusDot.tsx";
+import { ApiError } from "@/lib/api.ts";
 
 export interface HelmReleaseSummary {
   name: string;
@@ -105,4 +106,30 @@ export function helmReleaseHref(namespace: string, name: string): string {
 /** Where the detail page's Source section is, for list links. */
 export function helmSourceHref(namespace: string, name: string): string {
   return `${helmReleaseHref(namespace, name)}#source`;
+}
+
+/** The server's own message for an error, not "API error 429: ...". */
+export function helmErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.detail || fallback;
+  return err instanceof Error ? err.message : fallback;
+}
+
+/** What a tracking status means, for the detail page's Source section. */
+export function helmStatusExplanation(status: string): string | null {
+  switch (status) {
+    case "ambiguous":
+      return "Pick a source — several packages match this chart.";
+    case "none":
+      return "No source found for this chart.";
+    case "unlinked":
+      return "Unlinked — no source is being tracked.";
+    case "unreachable":
+      return "Artifact Hub unreachable.";
+    case "pending":
+      return "Checking…";
+    case "error":
+      return "The last version check failed.";
+    default:
+      return null;
+  }
 }

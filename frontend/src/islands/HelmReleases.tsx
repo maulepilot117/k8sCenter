@@ -7,6 +7,7 @@ import { ApiError, apiGet, apiPost } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
   type HelmReleaseSummary,
+  helmErrorMessage,
   helmReleaseHref,
   helmSourceHref,
   helmStatusTone,
@@ -58,9 +59,7 @@ function LatestCell({ r }: { r: HelmReleaseSummary }) {
     );
   }
   if (t.status === "unreachable") {
-    return (
-      <span style={{ color: "var(--warning)" }}>Artifact Hub unreachable</span>
-    );
+    return <span className="text-warning">Artifact Hub unreachable</span>;
   }
   if (!t.latest) return <span className="text-text-muted">—</span>;
   if (!t.comparable) {
@@ -74,10 +73,7 @@ function LatestCell({ r }: { r: HelmReleaseSummary }) {
     <span className="inline-flex items-center gap-2">
       <span className="font-mono">{t.latest}</span>
       {t.updateAvailable && (
-        <span
-          className="rounded-full px-2 py-0.5 text-xs font-medium"
-          style={{ background: "var(--accent)", color: "var(--bg-base)" }}
-        >
+        <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-medium text-(--bg-base)">
           Update
         </span>
       )}
@@ -138,10 +134,7 @@ export default function HelmReleases() {
       await apiPost("/v1/helm/check");
       showToast("Version check started", "success");
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Could not start the check",
-        "error",
-      );
+      showToast(helmErrorMessage(err, "Could not start the check"), "error");
     } finally {
       setChecking(false);
     }
