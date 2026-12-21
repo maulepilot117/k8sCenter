@@ -72,6 +72,7 @@ type Handler struct {
 
 	store   trackingStore // nil without a database: no tracking
 	ah      artifactHub   // nil: Artifact Hub search and links unavailable
+	repos   repoGetter    // nil: no admin repositories; repository links are gone
 	audit   audit.Logger
 	checker checkTrigger  // nil until the version checker runs
 	restCfg RESTConfigs   // nil until wired: no upgrade or rollback

@@ -170,8 +170,8 @@ func (h *Handler) downloadChart(w http.ResponseWriter, ctx context.Context, link
 	}
 	status, msg := http.StatusUnprocessableEntity, ""
 	switch {
-	case errors.Is(err, ErrOCIUnsupported):
-		msg = "OCI charts are not supported yet"
+	case errors.Is(err, errRepoGone):
+		msg = "The linked repository was removed"
 	case errors.Is(err, errChartNotInSource):
 		msg = "The source does not offer this version"
 	case errors.Is(err, errChartMismatch):
@@ -236,21 +236,17 @@ func (h *Handler) HandleVersions(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), fetchTimeout)
 	defer cancel()
 	var versions []string
-	var err error
-	switch link.Kind {
-	case SourceArtifactHub:
-		if h.ah == nil {
-			httputil.WriteError(w, http.StatusServiceUnavailable, "Artifact Hub is not available", "")
-			return
-		}
-		var p *AHPackage
-		if p, err = h.ah.Package(ctx, link.Ref); err == nil {
-			versions = p.Versions
-		}
-	default:
-		versions, err = RepoVersions(ctx, link.Ref, d.Chart)
+	src, err := h.resolve(ctx, link.Kind, link.Ref)
+	if err == nil {
+		versions, err = src.versions(ctx, d.Chart)
 	}
 	switch {
+	case errors.Is(err, errNoArtifactHub):
+		httputil.WriteError(w, http.StatusServiceUnavailable, "Artifact Hub is not available", "")
+		return
+	case errors.Is(err, errRepoGone):
+		httputil.WriteError(w, http.StatusUnprocessableEntity, "The linked repository was removed", "")
+		return
 	case errors.Is(err, ErrUnreachable):
 		httputil.WriteError(w, http.StatusBadGateway, "Chart source unreachable", "")
 		return

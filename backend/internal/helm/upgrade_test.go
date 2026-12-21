@@ -363,7 +363,7 @@ func TestUpgradeSourceErrors(t *testing.T) {
 		status int
 		msg    string
 	}{
-		{ErrOCIUnsupported, http.StatusUnprocessableEntity, "OCI charts are not supported yet"},
+		{errRepoGone, http.StatusUnprocessableEntity, "The linked repository was removed"},
 		{fmt.Errorf("x: %w", errChartNotInSource), http.StatusUnprocessableEntity, "The source does not offer this version"},
 		{errChartMismatch, http.StatusUnprocessableEntity, "The source served a different chart than requested"},
 		{errChartTooLarge, http.StatusUnprocessableEntity, "The chart is too large"},

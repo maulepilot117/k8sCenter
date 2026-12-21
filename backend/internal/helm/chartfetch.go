@@ -30,8 +30,6 @@ var (
 )
 
 var (
-	// ErrOCIUnsupported: the linked source publishes the chart only as an OCI artifact.
-	ErrOCIUnsupported   = errors.New("charts in OCI registries are not supported yet")
 	errChartNotInSource = errors.New("the linked source does not list that chart version")
 	errChartMismatch    = errors.New("the downloaded chart is not the expected name and version")
 	errChartTooLarge    = errors.New("chart archive too large")
@@ -51,10 +49,11 @@ func parseChartURL(r io.Reader, chart, version string) (string, error) {
 }
 
 // RepoChartURL returns where repoURL's index says chart at version is
-// published; a relative URL resolves against the repository.
-func RepoChartURL(ctx context.Context, repoURL, chart, version string) (string, error) {
+// published; a relative URL resolves against the repository. creds, when
+// set, go to the index request only.
+func RepoChartURL(ctx context.Context, repoURL, chart, version string, creds *RepoCredentials) (string, error) {
 	s := versionSink{want: version}
-	if err := streamIndex(ctx, repoURL, chart, &s); err != nil {
+	if err := streamIndex(ctx, repoURL, chart, creds, &s); err != nil {
 		return "", err
 	}
 	if s.found == "" {
@@ -74,15 +73,17 @@ func RepoChartURL(ctx context.Context, repoURL, chart, version string) (string, 
 // FetchChart downloads and loads the chart archive at chartURL and checks it
 // is wantName at wantVersion. The address is checked like a repository's. It
 // also returns the sha256 (hex) of the archive bytes, which pins a reviewed
-// chart to the one applied.
-func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string) (chart.Charter, string, error) {
+// chart to the one applied. An oci:// URL is fetched from its registry, any
+// tag on it ignored. creds are sent as given: the caller passes them only
+// for a URL on the repository's own origin.
+func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string, creds *RepoCredentials) (chart.Charter, string, error) {
 	u, err := url.Parse(chartURL)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: invalid chart URL: %w", errChartUnreadable, err)
 	}
 	switch {
 	case u.Scheme == "oci":
-		return nil, "", ErrOCIUnsupported
+		return FetchOCIChart(ctx, chartURL, wantName, wantVersion, creds)
 	case u.Scheme != "http" && u.Scheme != "https", u.User != nil:
 		return nil, "", fmt.Errorf("%w: chart URL must be http or https without credentials", errChartUnreadable)
 	}
@@ -96,6 +97,7 @@ func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string) (ch
 		return nil, "", fmt.Errorf("building chart request: %w", err)
 	}
 	req.Header.Set("User-Agent", indexUserAgent)
+	setCreds(req, creds)
 	res, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, errRedirectBlocked) || ctx.Err() != nil {
@@ -123,6 +125,12 @@ func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string) (ch
 	if len(body) > maxChartBytes {
 		return nil, "", errChartTooLarge
 	}
+	return loadChart(body, wantName, wantVersion)
+}
+
+// loadChart loads a chart archive within the decompression budget, checks it
+// is wantName at wantVersion and returns it with the sha256 (hex) of body.
+func loadChart(body []byte, wantName, wantVersion string) (chart.Charter, string, error) {
 	// Per-call budget: the package-level limit is shared and never mutated here.
 	budget := archive.NewBudgetedReader(maxChartDecompressed, archive.MaxChartTarEntryCount)
 	files, err := archive.LoadArchiveFilesWithBudget(bytes.NewReader(body), budget)
@@ -153,23 +161,9 @@ func archiveErr(what string, err error) error {
 // chartFor downloads chartName at version from the release's linked source.
 // chartName is the deployed chart, not a name the link carries.
 func (h *Handler) chartFor(ctx context.Context, link *Link, chartName, version string) (chart.Charter, string, error) {
-	var (
-		u   string
-		err error
-	)
-	switch link.Kind {
-	case SourceArtifactHub:
-		if h.ah == nil {
-			return nil, "", errors.New("artifact hub is not available")
-		}
-		u, err = h.ah.ChartURL(ctx, link.Ref, version)
-	case SourceRepo:
-		u, err = RepoChartURL(ctx, link.Ref, chartName, version)
-	default:
-		return nil, "", fmt.Errorf("unknown source kind %q", link.Kind)
-	}
+	src, err := h.resolve(ctx, link.Kind, link.Ref)
 	if err != nil {
 		return nil, "", err
 	}
-	return FetchChart(ctx, u, chartName, version)
+	return src.chart(ctx, chartName, version)
 }

@@ -78,22 +78,50 @@ func safeClient(maxRedirs int, timeout time.Duration) *http.Client {
 			if err := validateURL(req.Context(), req.URL.String()); err != nil {
 				return fmt.Errorf("%w: %w", errRedirectBlocked, err)
 			}
+			// Go keeps Authorization on a redirect to the same hostname at
+			// another port or scheme; credentials stay with their origin.
+			if !sameOrigin(req.URL, via[0].URL) {
+				req.Header.Del("Authorization")
+			}
 			return nil
 		},
 	}
 }
 
+// sameOrigin reports whether a and b share scheme, host and port.
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "http") {
+			return "80"
+		}
+		return "443"
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+}
+
+// setCreds sets basic auth on one request; nil sets nothing. Credentials go
+// per request, never on a transport, so no other request can carry them.
+func setCreds(req *http.Request, creds *RepoCredentials) {
+	if creds != nil {
+		req.SetBasicAuth(creds.Username, creds.Password)
+	}
+}
+
 // RepoVersions returns the versions of chart listed in <repoURL>/index.yaml.
-func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) {
+// creds, when set, go to the index request only.
+func RepoVersions(ctx context.Context, repoURL, chart string, creds *RepoCredentials) ([]string, error) {
 	var s versionSink
-	if err := streamIndex(ctx, repoURL, chart, &s); err != nil {
+	if err := streamIndex(ctx, repoURL, chart, creds, &s); err != nil {
 		return nil, err
 	}
 	return s.out, nil
 }
 
 // streamIndex fetches <repoURL>/index.yaml and streams entries[chart] into s.
-func streamIndex(ctx context.Context, repoURL, chart string, s *versionSink) error {
+func streamIndex(ctx context.Context, repoURL, chart string, creds *RepoCredentials, s *versionSink) error {
 	if err := ValidateRepoURL(ctx, repoURL); err != nil {
 		return err
 	}
@@ -105,6 +133,7 @@ func streamIndex(ctx context.Context, repoURL, chart string, s *versionSink) err
 		return fmt.Errorf("building index request: %w", err)
 	}
 	req.Header.Set("User-Agent", indexUserAgent)
+	setCreds(req, creds)
 	res, err := client.Do(req)
 	if err != nil {
 		// The client's own Timeout also matches DeadlineExceeded, so only the

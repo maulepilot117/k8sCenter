@@ -39,6 +39,7 @@ type Notifier interface {
 type Checker struct {
 	store    *Store
 	ah       *ArtifactHub
+	repos    repoGetter // nil: no admin repositories
 	notif    Notifier
 	sa       kubernetes.Interface // service account; reader namespaces only
 	readerNS []string
@@ -56,6 +57,13 @@ func NewChecker(store *Store, ah *ArtifactHub, notif Notifier, sa kubernetes.Int
 		store: store, ah: ah, notif: notif, sa: sa, readerNS: readerNamespaces, logger: logger,
 		all: make(chan struct{}, 1),
 		one: make(chan ReleaseKey, pendingOnes),
+	}
+}
+
+// SetRepoStore wires the admin repositories, so repository links resolve.
+func (c *Checker) SetRepoStore(r *RepoStore) {
+	if r != nil { // a typed nil in an interface is not nil
+		c.repos = r
 	}
 }
 
@@ -296,16 +304,13 @@ func (c *Checker) versions(ctx context.Context, link *Link, cache map[sourceKey]
 	fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 	var f fetched
-	switch link.Kind {
-	case SourceArtifactHub:
-		var p *AHPackage
-		if p, f.err = c.ah.Package(fctx, link.Ref); f.err == nil {
-			f.versions = p.Versions
-		}
-	case SourceRepo:
-		f.versions, f.err = RepoVersions(fctx, link.Ref, link.Chart)
-	default:
-		f.err = fmt.Errorf("unknown source kind %q", link.Kind)
+	var ah artifactHub
+	if c.ah != nil { // keep a nil client a nil interface
+		ah = c.ah
+	}
+	var src *resolvedSource
+	if src, f.err = resolveSource(fctx, c.repos, ah, link.Kind, link.Ref); f.err == nil {
+		f.versions, f.err = src.versions(fctx, link.Chart)
 	}
 	if ctx.Err() == nil { // a cancelled pass caches nothing it would reuse
 		cache[key] = f

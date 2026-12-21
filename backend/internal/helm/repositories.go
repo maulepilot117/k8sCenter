@@ -43,7 +43,7 @@ type Repository struct {
 // RepoCredentials are a repository's decrypted credentials.
 type RepoCredentials struct{ Username, Password string }
 
-// RepoStore persists admin repositories; username and password are encrypted at rest.
+// RepoStore persists admin repositories; the password is encrypted at rest, the username is not.
 type RepoStore struct {
 	pool *pgxpool.Pool
 	key  string

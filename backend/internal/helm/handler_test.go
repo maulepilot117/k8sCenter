@@ -335,13 +335,17 @@ func (f *fakeStore) ReplaceLink(_ context.Context, k ReleaseKey, link *Link) err
 }
 
 type stubAH struct {
-	pkgs    []AHPackage
-	err     error
-	missing bool
+	pkgs     []AHPackage
+	err      error
+	missing  bool
+	chartURL string // what ChartURL answers; "" is errChartNotInSource
 }
 
 func (f *stubAH) ChartURL(context.Context, string, string) (string, error) {
-	return "", errChartNotInSource
+	if f.chartURL == "" {
+		return "", errChartNotInSource
+	}
+	return f.chartURL, nil
 }
 func (f *stubAH) Search(context.Context, string) ([]AHPackage, error) { return f.pkgs, f.err }
 func (f *stubAH) Package(_ context.Context, ref string) (*AHPackage, error) {
