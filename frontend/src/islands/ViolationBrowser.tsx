@@ -143,7 +143,6 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
   return (
     <div
       style={{
-        padding: "24px",
         display: "flex",
         flexDirection: "column",
         gap: "20px",

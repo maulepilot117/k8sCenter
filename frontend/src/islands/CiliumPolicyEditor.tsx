@@ -28,7 +28,7 @@ interface PolicyWarning {
  * The page root's classes, shared by the SSR placeholder and the client root
  * so the page keeps its width when the editor replaces the placeholder.
  */
-const EDITOR_PAGE_CLASS = "p-6 max-w-5xl";
+const EDITOR_PAGE_CLASS = "max-w-5xl";
 
 const VALID_ENTITIES = [
   "world",

@@ -77,7 +77,7 @@ const STATUS_URL = "/v1/velero/assurance/status";
 const EXCEPTIONS_URL = "/v1/velero/assurance/exceptions";
 const POLICIES_URL = "/v1/velero/assurance/policies";
 
-const ROOT_CLASS = "flex flex-col gap-5 p-6";
+const ROOT_CLASS = "flex flex-col gap-5";
 const ROOT_TEST_ID = "backup-assurance";
 
 function toFailure(err: unknown): RequestFailure {

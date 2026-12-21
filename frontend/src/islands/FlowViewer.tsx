@@ -373,21 +373,7 @@ export default function FlowViewer() {
     };
   }, [namespace, verdict]);
 
-  if (!isClient) {
-    return (
-      <div>
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            color: "var(--text-primary)",
-          }}
-        >
-          Network Flows
-        </h1>
-      </div>
-    );
-  }
+  if (!isClient) return null;
 
   return (
     <div>
@@ -400,16 +386,6 @@ export default function FlowViewer() {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              color: "var(--text-primary)",
-            }}
-          >
-            Network Flows
-          </h1>
           {wsState === "live" && (
             <span
               style={{

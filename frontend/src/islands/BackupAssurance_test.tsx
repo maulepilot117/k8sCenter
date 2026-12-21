@@ -787,7 +787,7 @@ test("the server-side placeholder is an empty root with the same attributes", as
   await settle();
   const root = container.firstElementChild as HTMLElement;
   expect(root.getAttribute("data-testid")).toBe("backup-assurance");
-  expect(root.className).toBe("flex flex-col gap-5 p-6");
+  expect(root.className).toBe("flex flex-col gap-5");
   expect(root.childElementCount).toBe(0);
   expect(calls).toHaveLength(0);
 });
