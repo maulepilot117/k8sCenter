@@ -2,6 +2,7 @@ package helm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -231,5 +232,51 @@ func TestStore_LinkThenUnlink(t *testing.T) {
 	}
 	if got[k].LastSeen.IsZero() {
 		t.Fatal("snapshot must remain")
+	}
+}
+
+func TestStore_ReplaceLinkKeepsLastNotified(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	k := ReleaseKey{"", ns, "web"}
+	if err := s.ReplaceLink(t.Context(), k, &Link{Kind: "repo", Ref: "https://x", Method: "manual"}); !errors.Is(err, ErrNoSnapshot) {
+		t.Fatalf("no snapshot: err = %v, want ErrNoSnapshot", err)
+	}
+	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLink(t.Context(), k, &Link{Kind: "artifacthub", Ref: "old/p", Chart: "nginx", Method: "matched"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCheck(t.Context(), k, CheckState{Status: "linked", Latest: "2.0.0", Detail: "d", LastNotified: "2.0.0",
+		Candidates: []Candidate{{Ref: "r/p"}}}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() Tracking {
+		t.Helper()
+		got, err := s.Tracking(t.Context(), "", []ReleaseKey{k})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got[k]
+	}
+
+	if err := s.ReplaceLink(t.Context(), k, &Link{Kind: "artifacthub", Ref: "new/p", Chart: "nginx", Method: "manual", LinkedBy: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	tr := read()
+	if tr.Link == nil || tr.Link.Ref != "new/p" || tr.Link.Method != "manual" || tr.Link.LinkedBy != "u" {
+		t.Errorf("link = %+v", tr.Link)
+	}
+	if st := tr.State; st == nil || st.Status != StatusPending || st.Latest != "" || st.Detail != "" || len(st.Candidates) != 0 || st.LastNotified != "2.0.0" {
+		t.Errorf("state after relink = %+v", st)
+	}
+
+	if err := s.ReplaceLink(t.Context(), k, nil); err != nil {
+		t.Fatal(err)
+	}
+	tr = read()
+	if tr.Link != nil || tr.State == nil || tr.State.Status != StatusUnlinked || tr.State.LastNotified != "2.0.0" {
+		t.Errorf("after unlink: link %+v state %+v", tr.Link, tr.State)
 	}
 }

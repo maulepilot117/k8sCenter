@@ -42,7 +42,7 @@ type trackingStore interface {
 	UpsertSnapshots(ctx context.Context, clusterID string, rels []ReleaseSummary) error
 	PruneSnapshots(ctx context.Context, clusterID, namespace string, keep []ReleaseSummary) error
 	Tracking(ctx context.Context, clusterID string, keys []ReleaseKey) (map[ReleaseKey]Tracking, error)
-	SetLink(ctx context.Context, k ReleaseKey, link *Link) error
+	ReplaceLink(ctx context.Context, k ReleaseKey, link *Link) error
 }
 
 // artifactHub is the part of *ArtifactHub the handler uses.
@@ -225,25 +225,28 @@ func (h *Handler) upsert(ctx context.Context, clusterID string, rels []ReleaseSu
 }
 
 // record stores what a fresh, successful list of namespace ("" = every
-// namespace) saw and prunes the releases that list no longer holds. A list
-// with an unreadable release is incomplete for tracking, so it prunes nothing:
-// pruning also drops links and check state.
+// namespace) saw and prunes the releases that list no longer holds, including
+// uninstalled ones. A list with an unreadable release (no chart) is incomplete,
+// so it prunes nothing: pruning also drops links and check state.
 func (h *Handler) record(ctx context.Context, clusterID, namespace string, rels []ReleaseSummary) {
 	if h.store == nil {
 		return
 	}
 	seen := make([]ReleaseSummary, 0, len(rels))
+	complete := true
 	for _, r := range rels {
-		if trackable(r) {
+		if r.Chart == "" {
+			complete = false
+		} else if trackable(r) {
 			seen = append(seen, r)
 		}
 	}
-	if !h.upsert(ctx, clusterID, seen) || len(seen) != len(rels) {
+	if !h.upsert(ctx, clusterID, seen) || !complete {
 		return
 	}
 	ctx, cancel := recordCtx(ctx)
 	defer cancel()
-	if err := h.store.PruneSnapshots(ctx, clusterID, namespace, rels); err != nil {
+	if err := h.store.PruneSnapshots(ctx, clusterID, namespace, seen); err != nil {
 		h.logger.Warn("helm snapshot prune failed", "cluster", clusterID, "error", err)
 	}
 }
@@ -271,15 +274,18 @@ func (h *Handler) attachTracking(ctx context.Context, clusterID string, rels []R
 }
 
 // trackingView builds what a client sees of t for a release deployed at
-// chartVersion. A release never checked is "pending".
+// chartVersion. A release not checked since it was seen or linked is pending.
 func trackingView(chartVersion string, t Tracking) *TrackingView {
-	v := &TrackingView{Status: "pending", LastSeen: t.LastSeen}
+	v := &TrackingView{Status: StatusPending, LastSeen: t.LastSeen}
 	if t.Link != nil {
 		v.Source = &SourceView{Kind: t.Link.Kind, Ref: t.Link.Ref, Method: t.Link.Method}
 	}
 	if s := t.State; s != nil {
-		at := s.CheckedAt
-		v.Status, v.Latest, v.Candidates, v.CheckedAt = s.Status, s.Latest, s.Candidates, &at
+		v.Status, v.Latest, v.Candidates = s.Status, s.Latest, s.Candidates
+		if s.Status != StatusPending && s.Status != StatusUnlinked { // a link change, not a check
+			at := s.CheckedAt
+			v.CheckedAt = &at
+		}
 	}
 	if v.Latest != "" {
 		// Latest skips a non-semver candidate, so check both sides parse.
@@ -332,7 +338,8 @@ func (h *Handler) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 	k := ReleaseKey{clusterID, d.Namespace, d.Name}
 	tr, err := h.store.Tracking(r.Context(), clusterID, []ReleaseKey{k})
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "failed to read the release source", err.Error())
+		h.logger.Warn("helm source read failed", "cluster", clusterID, "error", err)
+		httputil.WriteError(w, http.StatusInternalServerError, "failed to read the release source", "")
 		return
 	}
 	info := SourceInfo{Link: tr[k].Link, Candidates: []Candidate{}}
@@ -361,8 +368,7 @@ func (h *Handler) HandleLinkSource(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "invalid request body", "")
 		return
 	}
-	if !trackable(d.ReleaseSummary) {
-		httputil.WriteError(w, http.StatusBadRequest, "this release cannot be tracked: its chart could not be read or it is uninstalled", "")
+	if !requireTrackable(w, d) {
 		return
 	}
 	ctx := r.Context()
@@ -396,18 +402,7 @@ func (h *Handler) HandleLinkSource(w http.ResponseWriter, r *http.Request) {
 
 	k := ReleaseKey{clusterID, d.Namespace, d.Name}
 	link := &Link{Kind: body.Kind, Ref: body.Ref, Chart: d.Chart, Method: LinkManual, LinkedBy: user.Username}
-	// A link needs a snapshot row (SetLink is a no-op without one), and a nil
-	// link clears the old check state so the next check uses the new source.
-	err := h.store.UpsertSnapshots(ctx, clusterID, []ReleaseSummary{d.ReleaseSummary})
-	if err == nil {
-		err = h.store.SetLink(ctx, k, nil)
-	}
-	if err == nil {
-		err = h.store.SetLink(ctx, k, link)
-	}
-	h.auditSource(r, user, clusterID, audit.ActionHelmSourceLink, d, body.Ref, err)
-	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "failed to link the release source", err.Error())
+	if !h.replaceLink(w, r, user, d, k, link, body.Ref) {
 		return
 	}
 	if h.checker != nil {
@@ -419,30 +414,55 @@ func (h *Handler) HandleLinkSource(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleUnlinkSource serves DELETE /helm/releases/{namespace}/{name}/source.
+// The release is marked unlinked, which the checker does not auto-match, and
+// no check is triggered: the user removed the link because it was wrong.
 func (h *Handler) HandleUnlinkSource(w http.ResponseWriter, r *http.Request) {
 	if !h.requireStore(w) {
 		return
 	}
 	user, clusterID, d, ok := h.readReleaseAsUser(w, r)
-	if !ok {
+	if !ok || !requireTrackable(w, d) {
 		return
 	}
-	ctx := r.Context()
 	k := ReleaseKey{clusterID, d.Namespace, d.Name}
 	ref := ""
-	if tr, err := h.store.Tracking(ctx, clusterID, []ReleaseKey{k}); err == nil && tr[k].Link != nil {
+	if tr, err := h.store.Tracking(r.Context(), clusterID, []ReleaseKey{k}); err == nil && tr[k].Link != nil {
 		ref = tr[k].Link.Ref
 	}
-	err := h.store.SetLink(ctx, k, nil)
-	h.auditSource(r, user, clusterID, audit.ActionHelmSourceUnlink, d, ref, err)
-	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "failed to unlink the release source", err.Error())
-		return
+	if h.replaceLink(w, r, user, d, k, nil, ref) {
+		w.WriteHeader(http.StatusNoContent)
 	}
-	if h.checker != nil {
-		h.checker.TriggerOne(k)
+}
+
+func requireTrackable(w http.ResponseWriter, d *ReleaseDetail) bool {
+	if !trackable(d.ReleaseSummary) {
+		httputil.WriteError(w, http.StatusBadRequest, "this release cannot be tracked: its chart could not be read or it is uninstalled", "")
+		return false
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return true
+}
+
+// replaceLink records d as seen (ReplaceLink needs its snapshot row), then
+// sets or removes its link, audits the attempt and writes any error response.
+func (h *Handler) replaceLink(w http.ResponseWriter, r *http.Request, user *auth.User, d *ReleaseDetail, k ReleaseKey, link *Link, ref string) bool {
+	ctx := r.Context()
+	action := audit.ActionHelmSourceLink
+	if link == nil {
+		action = audit.ActionHelmSourceUnlink
+	}
+	err := h.store.UpsertSnapshots(ctx, k.ClusterID, []ReleaseSummary{d.ReleaseSummary})
+	if err == nil {
+		err = h.store.ReplaceLink(ctx, k, link)
+	}
+	h.auditSource(r, user, k.ClusterID, action, d, ref, err)
+	switch {
+	case errors.Is(err, ErrNoSnapshot): // pruned between the upsert and the link
+		httputil.WriteError(w, http.StatusConflict, "the release changed while its source was being saved; try again", "")
+	case err != nil:
+		h.logger.Warn("helm source link failed", "cluster", k.ClusterID, "action", action, "error", err)
+		httputil.WriteError(w, http.StatusInternalServerError, "failed to save the release source", "")
+	}
+	return err == nil
 }
 
 // ahSearchResult is the part of an Artifact Hub package a client is sent.
@@ -474,7 +494,8 @@ func (h *Handler) HandleSearchArtifactHub(w http.ResponseWriter, r *http.Request
 		httputil.WriteError(w, http.StatusBadGateway, "Artifact Hub unreachable", "")
 		return
 	} else if err != nil {
-		httputil.WriteError(w, http.StatusBadGateway, "Artifact Hub search failed", err.Error())
+		h.logger.Warn("artifact hub search failed", "error", err)
+		httputil.WriteError(w, http.StatusBadGateway, "Artifact Hub search failed", "")
 		return
 	}
 	out := make([]ahSearchResult, len(pkgs))

@@ -3,6 +3,7 @@ package helm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -55,6 +56,15 @@ type Candidate struct {
 	Publisher   string `json:"publisher"`
 	Verified    bool   `json:"verified"`
 }
+
+// Check statuses set by a link change rather than a check.
+const (
+	StatusPending  = "pending"  // linked, not checked since
+	StatusUnlinked = "unlinked" // the user removed the link; do not auto-match
+)
+
+// ErrNoSnapshot is returned by ReplaceLink for a release with no snapshot.
+var ErrNoSnapshot = errors.New("helm release has no snapshot")
 
 // CheckState is the outcome of the last version check.
 type CheckState struct {
@@ -267,4 +277,49 @@ func (s *Store) SaveCheck(ctx context.Context, k ReleaseKey, st CheckState) erro
 		return fmt.Errorf("save helm check: %w", err)
 	}
 	return nil
+}
+
+// ReplaceLink, in one transaction, sets k's link (nil removes it) and resets
+// its check state to StatusPending (StatusUnlinked for nil), keeping
+// last_notified so a version already announced is not announced again. The
+// snapshot row is locked so a concurrent prune cannot drop it mid-way.
+func (s *Store) ReplaceLink(ctx context.Context, k ReleaseKey, link *Link) error {
+	cid := normCluster(k.ClusterID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin helm link: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	var one int
+	err = tx.QueryRow(ctx, `SELECT 1 FROM helm_release_snapshots WHERE cluster_id=$1 AND namespace=$2 AND release=$3 FOR UPDATE`,
+		cid, k.Namespace, k.Release).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNoSnapshot
+	} else if err != nil {
+		return fmt.Errorf("lock helm snapshot: %w", err)
+	}
+	status := StatusUnlinked
+	if link == nil {
+		_, err = tx.Exec(ctx, `DELETE FROM helm_source_links WHERE cluster_id=$1 AND namespace=$2 AND release=$3`, cid, k.Namespace, k.Release)
+	} else {
+		status = StatusPending
+		_, err = tx.Exec(ctx, `
+			INSERT INTO helm_source_links (cluster_id, namespace, release, kind, ref, chart, method, linked_by, linked_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())
+			ON CONFLICT (cluster_id, namespace, release) DO UPDATE SET
+				kind=EXCLUDED.kind, ref=EXCLUDED.ref, chart=EXCLUDED.chart, method=EXCLUDED.method,
+				linked_by=EXCLUDED.linked_by, linked_at=now()`,
+			cid, k.Namespace, k.Release, string(link.Kind), link.Ref, link.Chart, string(link.Method), link.LinkedBy)
+	}
+	if err != nil {
+		return fmt.Errorf("save helm link: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO helm_version_checks (cluster_id, namespace, release, status) VALUES ($1,$2,$3,$4)
+		ON CONFLICT (cluster_id, namespace, release) DO UPDATE SET
+			status=EXCLUDED.status, latest='', checked_at=now(), detail='', candidates='[]'`,
+		cid, k.Namespace, k.Release, status); err != nil {
+		return fmt.Errorf("reset helm check: %w", err)
+	}
+	return tx.Commit(ctx)
 }
