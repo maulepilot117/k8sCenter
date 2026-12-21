@@ -48,8 +48,8 @@ Scoped checks (single file or directory) MISS pre-existing issues in sibling fil
 ## Model Routing (subagents)
 
 When dispatching subagents (per Rule 5 SUB-AGENT SWARMING):
-- **Haiku** (`claude-haiku-4-5`): pure data-gathering — file reads, Grep, Glob, log inspection, "find all callers of X" sweeps. ~20x cheaper than Opus per input token.
-- **Sonnet** (`claude-sonnet-4-6`): code generation in well-scoped files, test writing, single-file refactors with clear contracts.
+- **Haiku** (`claude-haiku-5-5`): pure data-gathering — file reads, Grep, Glob, log inspection, "find all callers of X" sweeps. ~20x cheaper than Opus per input token.
+- **Sonnet** (`claude-sonnet-5-5`): code generation in well-scoped files, test writing, single-file refactors with clear contracts.
 - **Opus** (parent only by default): synthesis, architecture decisions, multi-file refactors with cross-cutting impact, code review, plan authoring.
 
 Default: do not spawn an Opus subagent unless the task explicitly requires synthesis across >3 files. The `Explore` agent type already runs on Haiku — use it for "where is X" lookups instead of dispatching general-purpose Opus.

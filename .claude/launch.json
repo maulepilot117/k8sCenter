@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "frontend-dev",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["--cwd=C:/Users/whstu/Documents/code-projects/k8sCenter/frontend", "run", "dev", "--force"],
+      "port": 5173
+    }
+  ]
+}
