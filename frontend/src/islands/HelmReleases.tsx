@@ -11,6 +11,7 @@ import {
   helmReleaseHref,
   helmSourceHref,
   helmStatusTone,
+  helmUnreachableLabel,
 } from "@/lib/helm-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
@@ -35,6 +36,14 @@ const ALL_NAMESPACES_FORBIDDEN =
 
 const linkClass = "text-brand hover:underline";
 
+function UpdateBadge() {
+  return (
+    <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-medium text-(--bg-base)">
+      Update
+    </span>
+  );
+}
+
 /** The Latest cell; nothing at all when the backend has no tracking. */
 function LatestCell({ r }: { r: HelmReleaseSummary }) {
   const t = r.tracking;
@@ -49,7 +58,7 @@ function LatestCell({ r }: { r: HelmReleaseSummary }) {
     );
   }
   if (t.status === "pending") {
-    return <span className="text-text-muted">Checking…</span>;
+    return <span className="text-text-muted">Not checked yet</span>;
   }
   if (t.status === "ambiguous") {
     return (
@@ -59,7 +68,16 @@ function LatestCell({ r }: { r: HelmReleaseSummary }) {
     );
   }
   if (t.status === "unreachable") {
-    return <span className="text-warning">Artifact Hub unreachable</span>;
+    // The last known latest is still worth showing, marked as not current.
+    const label = helmUnreachableLabel(t.source?.kind);
+    if (!t.latest) return <span className="text-warning">{label}</span>;
+    return (
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <span className="font-mono">{t.latest}</span>
+        {t.updateAvailable && <UpdateBadge />}
+        <span className="text-xs text-warning">{label}</span>
+      </span>
+    );
   }
   if (!t.latest) return <span className="text-text-muted">—</span>;
   if (!t.comparable) {
@@ -72,11 +90,7 @@ function LatestCell({ r }: { r: HelmReleaseSummary }) {
   return (
     <span className="inline-flex items-center gap-2">
       <span className="font-mono">{t.latest}</span>
-      {t.updateAvailable && (
-        <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-medium text-(--bg-base)">
-          Update
-        </span>
-      )}
+      {t.updateAvailable && <UpdateBadge />}
     </span>
   );
 }

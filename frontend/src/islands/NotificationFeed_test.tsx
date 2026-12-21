@@ -558,3 +558,23 @@ test("an id-only Rubrik frame refetches, and the new row comes from the feed", a
     "k8sCenter could not read from Rubrik Security Cloud.",
   ]);
 });
+
+test("a Helm alert opens its release, naming a remote cluster", async () => {
+  const { notifActionUrl } = await import("@/lib/notif-action.ts");
+  const helm = (o: Record<string, unknown>) =>
+    notifActionUrl(
+      asNote(
+        note(8, {
+          source: "helm",
+          resourceNamespace: "team-a",
+          resourceName: "web",
+          ...o,
+        }),
+      ),
+    );
+  expect(helm({})).toBe("/helm/team-a/web");
+  expect(helm({ clusterId: "local" })).toBe("/helm/team-a/web");
+  expect(helm({ clusterId: "c-remote" })).toBe(
+    "/helm/team-a/web?cluster=c-remote",
+  );
+});

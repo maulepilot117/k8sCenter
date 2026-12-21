@@ -573,3 +573,28 @@ func TestSameVersion(t *testing.T) {
 		}
 	}
 }
+
+// M9: an alert about a remote cluster's release names that cluster and
+// carries its id, so the feed can link to it there.
+func TestChecker_RemoteAlertNamesCluster(t *testing.T) {
+	st := testStore(t)
+	pkg := newFakePackage(t, "bitnami", "nginx", "1.3.0", "1.2.3")
+	n := &fakeNotifier{}
+	c := NewChecker(st, pkg.ah, n, nil, nil, quietLogger())
+	ns := uniqueNS(t, "a")
+	cid := "rc-" + ns
+	registerCluster(t, st, cid)
+	if _, err := st.UpsertSnapshots(t.Context(), cid, []ReleaseSummary{rel(ns, "web")}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.DeleteCluster(context.Background(), cid) })
+	k := ReleaseKey{cid, ns, "web"}
+	if err := st.ReplaceLink(t.Context(), k, ahLink); err != nil {
+		t.Fatal(err)
+	}
+	c.checkKey(t.Context(), k)
+	got := n.in(ns)
+	if len(got) != 1 || got[0].ClusterID != cid || got[0].Title != "web: chart nginx 1.3.0 available on cluster "+cid {
+		t.Fatalf("notifications = %+v", got)
+	}
+}

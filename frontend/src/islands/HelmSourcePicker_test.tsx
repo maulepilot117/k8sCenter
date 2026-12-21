@@ -188,3 +188,18 @@ test("a server error shows its detail", async () => {
   });
   await waitFor(() => body().getByText("repo URL must be https"));
 });
+
+test("a plain-HTTP repository URL notes the NetworkPolicy port", () => {
+  mockFetch([]);
+  open();
+  const note = /need egress on port 80/;
+  expect(body().queryByText(note)).toBeNull();
+  fireEvent.change(body().getByLabelText("Repository URL"), {
+    target: { value: "http://charts.example.com" },
+  });
+  expect(body().getByText(note)).toBeTruthy();
+  fireEvent.change(body().getByLabelText("Repository URL"), {
+    target: { value: "https://charts.example.com" },
+  });
+  expect(body().queryByText(note)).toBeNull();
+});

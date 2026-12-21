@@ -246,6 +246,12 @@ export default function HelmSourcePicker({
               Enter an http:// or https:// URL.
             </p>
           )}
+          {/^http:\/\//i.test(trimmedUrl) && (
+            <p className="mt-1 text-xs text-warning">
+              Plain HTTP repositories need egress on port 80, which the default
+              NetworkPolicy does not allow.
+            </p>
+          )}
         </div>
 
         {error && <p className="mb-3 text-sm text-error">{error}</p>}

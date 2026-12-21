@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
@@ -14,8 +15,10 @@ import {
 } from "@/lib/helm-types.ts";
 import { resourceHref } from "@/lib/k8s-links.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
+import { selectedCluster } from "@/src/lib/cluster.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
+import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import HelmSourcePicker from "./HelmSourcePicker.tsx";
 
 const HISTORY_COLUMNS: Column[] = [
@@ -91,9 +94,9 @@ function SourceSection({
   return (
     <section id="source" className="mb-8">
       <h2 className="text-lg font-semibold text-text-primary mb-3">Source</h2>
-      {helmStatusExplanation(t.status) && (
+      {helmStatusExplanation(t.status, t.source?.kind) && (
         <p className="text-sm text-text-secondary mb-3">
-          {helmStatusExplanation(t.status)}
+          {helmStatusExplanation(t.status, t.source?.kind)}
         </p>
       )}
       <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm mb-3">
@@ -157,11 +160,15 @@ function SourceSection({
 export default function HelmReleaseDetail({
   namespace,
   name,
+  linkCluster,
 }: {
   namespace: string;
   name: string;
+  /** The remote cluster a notification link is about, from `?cluster=`. */
+  linkCluster?: string;
 }) {
   const isClient = useIsClient();
+  const cluster = useSignalValue(selectedCluster);
   const [release, setRelease] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<HelmSourceInfo | null>(null);
@@ -205,6 +212,13 @@ export default function HelmReleaseDetail({
       <a href="/helm" className="text-sm text-brand hover:underline">
         &larr; Helm releases
       </a>
+
+      {linkCluster && linkCluster !== cluster && (
+        <Alert variant="info" className="mt-3">
+          This link is about a release on another cluster, not the one selected
+          now. Choose that cluster in the cluster picker to see it.
+        </Alert>
+      )}
 
       {error && (
         <p className="text-sm py-4" style={{ color: "var(--error)" }}>

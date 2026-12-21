@@ -37,6 +37,7 @@ type Snapshot struct {
 	ClusterID, Namespace, Release, Chart, ChartVersion, AppVersion, Icon string
 	Match                                                                MatchMeta
 	LastSeen                                                             time.Time
+	ClusterName                                                          string // a remote cluster's display name; "" for the local cluster
 }
 
 // Link ties a release to its upstream source.
@@ -168,9 +169,11 @@ func (s *Store) DeleteCluster(ctx context.Context, clusterID string) error {
 // a delete that failed to remove them) are skipped, so they are never checked.
 func (s *Store) Snapshots(ctx context.Context) ([]Snapshot, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT h.cluster_id, h.namespace, h.release, h.chart, h.chart_version, h.app_version, h.icon, h.match, h.last_seen_at
+		SELECT h.cluster_id, h.namespace, h.release, h.chart, h.chart_version, h.app_version, h.icon, h.match, h.last_seen_at,
+		       COALESCE(NULLIF(c.display_name, ''), c.name, '')
 		FROM helm_release_snapshots h
-		WHERE h.cluster_id = '' OR EXISTS (SELECT 1 FROM clusters c WHERE c.id = h.cluster_id)
+		LEFT JOIN clusters c ON c.id = h.cluster_id
+		WHERE h.cluster_id = '' OR c.id IS NOT NULL
 		ORDER BY h.cluster_id, h.namespace, h.release`)
 	if err != nil {
 		return nil, fmt.Errorf("list helm snapshots: %w", err)
@@ -180,7 +183,7 @@ func (s *Store) Snapshots(ctx context.Context) ([]Snapshot, error) {
 	for rows.Next() {
 		var sn Snapshot
 		var match []byte
-		if err := rows.Scan(&sn.ClusterID, &sn.Namespace, &sn.Release, &sn.Chart, &sn.ChartVersion, &sn.AppVersion, &sn.Icon, &match, &sn.LastSeen); err != nil {
+		if err := rows.Scan(&sn.ClusterID, &sn.Namespace, &sn.Release, &sn.Chart, &sn.ChartVersion, &sn.AppVersion, &sn.Icon, &match, &sn.LastSeen, &sn.ClusterName); err != nil {
 			return nil, fmt.Errorf("scan helm snapshot: %w", err)
 		}
 		if err := json.Unmarshal(match, &sn.Match); err != nil {

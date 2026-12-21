@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -240,10 +241,14 @@ func (c *Checker) checkRelease(ctx context.Context, s Snapshot, seen Tracking, c
 	var alert *notifications.Notification
 	if ok && newer && !sameVersion(latest, prev.LastNotified) {
 		st.LastNotified = latest
+		title := fmt.Sprintf("%s: chart %s %s available", s.Release, s.Chart, latest)
+		if s.ClusterID != "" { // remote: say where, as the feed lists every cluster's alerts
+			title += " on cluster " + cmp.Or(s.ClusterName, s.ClusterID)
+		}
 		alert = &notifications.Notification{
 			Source:       notifications.SourceHelm,
 			Severity:     notifications.SeverityInfo,
-			Title:        fmt.Sprintf("%s: chart %s %s available", s.Release, s.Chart, latest),
+			Title:        title,
 			Message:      fmt.Sprintf("Deployed %s. Source: %s.", s.ChartVersion, link.Ref),
 			ResourceKind: "HelmRelease",
 			ResourceNS:   s.Namespace,

@@ -67,7 +67,11 @@ export function notifActionUrl(
       return "/external-secrets/dashboard";
     case "helm":
       if (n.resourceNamespace && n.resourceName) {
-        return helmReleaseHref(n.resourceNamespace, n.resourceName);
+        return helmReleaseHref(
+          n.resourceNamespace,
+          n.resourceName,
+          n.clusterId,
+        );
       }
       return "/helm";
     case "rubrik": {

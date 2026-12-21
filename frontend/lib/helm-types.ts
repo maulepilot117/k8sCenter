@@ -2,6 +2,7 @@
 
 import type { StatusValue } from "@/components/ui/StatusDot.tsx";
 import { ApiError } from "@/lib/api.ts";
+import { LOCAL_CLUSTER_ID } from "@/src/lib/cluster.ts";
 
 export interface HelmReleaseSummary {
   name: string;
@@ -99,8 +100,17 @@ export function helmStatusTone(
   return "neutral";
 }
 
-export function helmReleaseHref(namespace: string, name: string): string {
-  return `/helm/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
+/** A release's page; a remote `cluster` is named so the page can say when
+ * it is not the selected one (notification links). */
+export function helmReleaseHref(
+  namespace: string,
+  name: string,
+  cluster?: string,
+): string {
+  const path = `/helm/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
+  return cluster && cluster !== LOCAL_CLUSTER_ID
+    ? `${path}?cluster=${encodeURIComponent(cluster)}`
+    : path;
 }
 
 /** Where the detail page's Source section is, for list links. */
@@ -114,8 +124,19 @@ export function helmErrorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+/** Which upstream could not be reached: the linked repository, else Artifact
+ * Hub (which also finds a source when there is no link). */
+export function helmUnreachableLabel(sourceKind?: string): string {
+  return sourceKind === "repo"
+    ? "Repository unreachable"
+    : "Artifact Hub unreachable";
+}
+
 /** What a tracking status means, for the detail page's Source section. */
-export function helmStatusExplanation(status: string): string | null {
+export function helmStatusExplanation(
+  status: string,
+  sourceKind?: string,
+): string | null {
   switch (status) {
     case "ambiguous":
       return "Pick a source — several packages match this chart.";
@@ -124,9 +145,9 @@ export function helmStatusExplanation(status: string): string | null {
     case "unlinked":
       return "Unlinked — no source is being tracked.";
     case "unreachable":
-      return "Artifact Hub unreachable.";
+      return `${helmUnreachableLabel(sourceKind)}.`;
     case "pending":
-      return "Checking…";
+      return "Not checked yet.";
     case "error":
       return "The last version check failed.";
     default:
