@@ -168,6 +168,17 @@ func (s *Store) PruneSnapshots(ctx context.Context, clusterID, namespace string,
 	return nil
 }
 
+// DeleteSnapshot deletes k's snapshot, after its release was uninstalled;
+// its link and check go with it. A missing snapshot is not an error.
+func (s *Store) DeleteSnapshot(ctx context.Context, k ReleaseKey) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM helm_release_snapshots WHERE cluster_id = $1 AND namespace = $2 AND release = $3`,
+		normCluster(k.ClusterID), k.Namespace, k.Release)
+	if err != nil {
+		return fmt.Errorf("delete helm snapshot: %w", err)
+	}
+	return nil
+}
+
 // DeleteCluster deletes every snapshot of a deleted remote cluster; their
 // links and checks go with them. The local cluster's rows are never touched.
 func (s *Store) DeleteCluster(ctx context.Context, clusterID string) error {

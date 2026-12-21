@@ -382,7 +382,7 @@ func (h *Handler) HandleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if !h.canWriteStorage(w, ctx, user, clusterID, body.Namespace) {
+	if !h.canWriteStorage(w, ctx, user, clusterID, body.Namespace, storageWriteVerbs) {
 		return
 	}
 	ops, ok := h.opsFor(w, r, user, clusterID, body.Namespace)

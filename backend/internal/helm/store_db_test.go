@@ -407,3 +407,36 @@ func TestStore_UpsertReportsNewRows(t *testing.T) {
 		t.Fatalf("one old, one new: inserted=%v err=%v, want true", got, err)
 	}
 }
+
+func TestStore_DeleteSnapshotCascadesOnlyThatRelease(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	k, other := ReleaseKey{"", ns, "web"}, ReleaseKey{"", ns, "db"}
+	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web"), rel(ns, "db")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []ReleaseKey{k, other} {
+		if err := s.SetLink(t.Context(), key, &Link{Kind: "repo", Ref: "https://r", Method: "manual", LinkedBy: "u"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveCheck(t.Context(), key, CheckState{Status: "linked", Latest: "2.0.0"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteSnapshot(t.Context(), k); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSnapshot(t.Context(), k); err != nil { // already gone is not an error
+		t.Fatal(err)
+	}
+	got, err := s.Tracking(t.Context(), "", []ReleaseKey{k, other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got[k]; ok {
+		t.Errorf("deleted release still tracked: %+v", got[k])
+	}
+	if o, ok := got[other]; !ok || o.Link == nil || o.State == nil {
+		t.Errorf("other release lost its tracking: %+v", got)
+	}
+}

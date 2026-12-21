@@ -102,6 +102,7 @@ test("CAPABILITY_OPERATION_IDS matches the expected literal set (self-consistenc
     "helm.list",
     "helm.rollback",
     "helm.tracking",
+    "helm.uninstall",
     "helm.upgrade",
     "incidents.capture",
     "limits.read",

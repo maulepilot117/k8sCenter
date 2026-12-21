@@ -93,6 +93,7 @@ type releaseOps interface {
 	rollback(ctx context.Context, name string, revision int) error
 	dryRunInstall(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (*releasev1.Release, error)
 	install(ctx context.Context, name string, ch chart.Charter, vals map[string]any) error
+	uninstall(ctx context.Context, name string) error
 }
 
 // sdkOps is releaseOps over one action.Configuration, never shared across requests.
@@ -167,6 +168,17 @@ func (o *sdkOps) dryRunInstall(ctx context.Context, name string, ch chart.Charte
 	i := o.newInstall(name)
 	i.DryRunStrategy = action.DryRunServer
 	return asV1(i.RunWithContext(ctx, ch, vals))
+}
+
+// uninstall removes the release and its whole history, waiting for its
+// resources to go. Uninstall.Run takes no context: a shutdown cannot cancel
+// it, and it ends at its own Timeout.
+func (o *sdkOps) uninstall(_ context.Context, name string) error {
+	u := action.NewUninstall(o.cfg)
+	u.KeepHistory = false
+	u.WaitStrategy, u.Timeout = kube.StatusWatcherStrategy, sdkWaitTimeout
+	_, err := u.Run(name)
+	return err
 }
 
 func (o *sdkOps) install(ctx context.Context, name string, ch chart.Charter, vals map[string]any) error {

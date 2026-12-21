@@ -1251,6 +1251,8 @@ func (s *Server) registerHelmRoutes(ar chi.Router) {
 		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/upgrade", h.HandleUpgrade)
 		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/rollback/preview", h.HandleRollbackPreview)
 		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/rollback", h.HandleRollback)
+		// A POST, not a DELETE: it carries expectRevision and runs in the background.
+		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/uninstall", h.HandleUninstall)
 		hr.Get("/artifacthub/search", h.HandleSearchArtifactHub)
 		// Install: a source's versions and default values need only a
 		// signed-in user; the preview renders on the cluster and the install

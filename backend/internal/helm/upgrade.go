@@ -349,7 +349,7 @@ func (h *Handler) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusBadRequest, "version and chartDigest are required", "")
 		return
 	}
-	if !h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace) {
+	if !h.canWriteStorage(w, r.Context(), user, clusterID, d.Namespace, storageWriteVerbs) {
 		return
 	}
 	link, ok := h.sourceLink(w, r, clusterID, d)

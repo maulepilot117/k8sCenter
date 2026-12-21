@@ -279,6 +279,16 @@ func (f *fakeStore) DeleteCluster(_ context.Context, clusterID string) error {
 	return nil
 }
 
+func (f *fakeStore) DeleteSnapshot(_ context.Context, k ReleaseKey) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	nk := fkey(k.ClusterID, k.Namespace, k.Release)
+	delete(f.snaps, nk)
+	delete(f.links, nk)
+	delete(f.states, nk)
+	return nil
+}
+
 func (f *fakeStore) PruneSnapshots(_ context.Context, clusterID, namespace string, keep []ReleaseSummary, _ time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

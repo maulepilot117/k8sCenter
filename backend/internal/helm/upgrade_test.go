@@ -94,6 +94,11 @@ func (f *fakeOps) rollback(context.Context, string, int) error {
 	return nil
 }
 
+func (f *fakeOps) uninstall(context.Context, string) error {
+	f.record("uninstall")
+	return f.upErr
+}
+
 func testChart(name, version string) *chartv2.Chart {
 	return &chartv2.Chart{
 		Metadata: &chartv2.Metadata{

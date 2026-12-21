@@ -44,6 +44,7 @@ type trackingStore interface {
 	UpsertSnapshots(ctx context.Context, clusterID string, rels []ReleaseSummary) (bool, error)
 	PruneSnapshots(ctx context.Context, clusterID, namespace string, keep []ReleaseSummary, listedAt time.Time) error
 	DeleteCluster(ctx context.Context, clusterID string) error
+	DeleteSnapshot(ctx context.Context, k ReleaseKey) error
 	Tracking(ctx context.Context, clusterID string, keys []ReleaseKey) (map[ReleaseKey]Tracking, error)
 	ReplaceLink(ctx context.Context, k ReleaseKey, link *Link) error
 }

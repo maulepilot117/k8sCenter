@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,16 +71,20 @@ func (h *Handler) SetAccessChecker(a accessChecker) { h.access = a }
 // Helm records it failed rather than leaving it pending.
 func (h *Handler) SetBaseContext(ctx context.Context) { h.baseCtx = ctx }
 
-// canWriteStorage checks, as the user on clusterID, that they may create and
-// update Secrets in namespace, where Helm records a new revision. Without
-// that a write would fail before any revision exists, which the client's
+// storageWriteVerbs are what Helm needs on Secrets to record a new revision
+// (install, upgrade, rollback); an uninstall needs "delete".
+var storageWriteVerbs = []string{"create", "update"}
+
+// canWriteStorage checks, as the user on clusterID, that they may use verbs
+// on Secrets in namespace, where Helm keeps the release's revisions. Without
+// that a write would fail before its storage changed, which the client's
 // progress poll could not see.
-func (h *Handler) canWriteStorage(w http.ResponseWriter, ctx context.Context, user *auth.User, clusterID, namespace string) bool {
+func (h *Handler) canWriteStorage(w http.ResponseWriter, ctx context.Context, user *auth.User, clusterID, namespace string, verbs []string) bool {
 	if h.access == nil {
 		httputil.WriteError(w, http.StatusServiceUnavailable, "Helm upgrade and rollback are not available", "")
 		return false
 	}
-	for _, verb := range []string{"create", "update"} {
+	for _, verb := range verbs {
 		ok, err := h.access.CanAccessGroupResource(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups, verb, "", "secrets", namespace)
 		switch {
 		case err != nil && timedOut(ctx):
@@ -90,7 +95,7 @@ func (h *Handler) canWriteStorage(w http.ResponseWriter, ctx context.Context, us
 			httputil.WriteError(w, http.StatusBadGateway, "Your permissions on this cluster could not be checked", "")
 			return false
 		case !ok:
-			httputil.WriteErrorWithReason(w, http.StatusForbidden, "You need permission to create and update Secrets in this namespace to change a Helm release", "forbidden_storage", nil)
+			httputil.WriteErrorWithReason(w, http.StatusForbidden, "You need permission to "+strings.Join(verbs, " and ")+" Secrets in this namespace to change a Helm release", "forbidden_storage", nil)
 			return false
 		}
 	}
