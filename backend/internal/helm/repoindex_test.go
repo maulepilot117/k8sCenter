@@ -121,15 +121,14 @@ func TestRepoVersions_CancelIsNotUnreachable(t *testing.T) {
 	}
 }
 
-// Only one index tree may be in memory at a time; a waiter honours ctx.
-func TestRepoVersions_DecodeSlotHonoursContext(t *testing.T) {
+// A client timeout (hung repo) is an outage, unlike the caller's own cancel.
+func TestRepoVersions_ClientTimeoutIsUnreachable(t *testing.T) {
 	allowLoopback(t)
-	u := serve(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, sampleIndex) })
-	indexSlot <- struct{}{}
-	defer func() { <-indexSlot }()
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := RepoVersions(ctx, u, "web"); !errors.Is(err, context.DeadlineExceeded) {
+	old := indexTimeout
+	indexTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { indexTimeout = old })
+	u := serve(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	if _, err := RepoVersions(context.Background(), u, "web"); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -142,17 +141,17 @@ func TestValidateRepoURL_RejectsPrivateAndUserinfo(t *testing.T) {
 	}
 }
 
-func benignIndex() string {
+func benignIndex(size int) string {
 	var b strings.Builder
 	b.WriteString("apiVersion: v1\nentries:\n")
-	for i := 0; b.Len() < maxIndexBytes-1024; i++ {
-		fmt.Fprintf(&b, "  chart%d:\n  - version: 1.0.%d\n    description: some chart description text\n    created: 2024-01-01T00:00:00Z\n    urls: [https://example.com/c%d.tgz]\n", i, i, i)
+	for i := 0; b.Len() < size; i++ {
+		fmt.Fprintf(&b, "  chart%d:\n  - apiVersion: v2\n    version: 1.0.%d\n    description: some chart description text\n    created: 2024-01-01T00:00:00Z\n    urls:\n    - https://example.com/c%d.tgz\n", i, i, i)
 	}
 	return b.String()
 }
 
-func capBody(prefix, item, sep, suffix string) string {
-	return prefix + strings.Repeat(item+sep, (maxIndexBytes-len(prefix))/(len(item)+len(sep))-1) + item + suffix
+func repeatTo(prefix, item string, size int) string {
+	return prefix + strings.Repeat(item, (size-len(prefix))/len(item))
 }
 
 // peakHeap runs f while sampling HeapInuse, and returns the peak growth in MiB.
@@ -186,49 +185,71 @@ func peakHeap(f func()) uint64 {
 	return (peak.Load() - base.HeapInuse) >> 20
 }
 
-// A cap-sized body must not blow up the 256 MiB backend: either it parses
-// within the heap bound or it is rejected before parsing.
+const mib4 = 4 << 20
+
+// Memory is bounded by construction: no body shape, at any size up to the
+// cap, may cost more than a small constant of heap.
 func TestParseIndex_MemoryBounded(t *testing.T) {
+	pre := "entries:\n  web:\n  - version: 1.0.0\n"
 	bodies := map[string]string{
-		"flow":  capBody("x: [", "a", ",", "]"),
-		"block": capBody("x:\n", "- a", "\n", ""),
-		"alias": capBody("a: &a [x]\nb: [", "*a", ",", "]"),
+		"flow":         repeatTo("x: [", "a,", mib4) + "a]",
+		"block":        repeatTo("x:\n", "- a\n", mib4),
+		"alias":        repeatTo("a: &a [x]\nb: [", "*a,", mib4) + "*a]",
+		"crlf-empty":   repeatTo("x:\r\n", "-\r\n", mib4),
+		"explicit-key": repeatTo("x:\n", "? 0123456789abcdef\n", mib4),
+		"nested-seq":   repeatTo("x:\n", strings.Repeat("- ", 60)+"a\n", mib4),
+		"under-chart":  repeatTo(pre, "  - - - - a\n", mib4),
+		"json-deep":    "{" + strings.Repeat("[", mib4),
+		"json-array":   repeatTo(`{"entries":{"web":[`, `{"version":"1"},`, mib4) + `{"version":"2"}]}}`,
+		"json-string":  `{"entries":{"web":[{"version":"` + strings.Repeat("a", mib4) + `"}]}}`,
+		"long-line":    "entries:\n  web:\n  - version: " + strings.Repeat("a", mib4),
+		"benign-64MiB": benignIndex(maxIndexBytes - 1024),
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
 			var err error
-			peak := peakHeap(func() { _, err = parseIndex([]byte(body), "web") })
+			peak := peakHeap(func() { _, err = parseIndex(strings.NewReader(body), "chart1") })
 			t.Logf("%s: %d bytes, peak +%d MiB, err=%v", name, len(body), peak, err)
-			if err != nil && !errors.Is(err, errIndexTooComplex) {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if peak > 96 {
+			if peak > 16 {
 				t.Fatalf("peak %d MiB", peak)
 			}
-		})
-	}
-	// Just under the node budget: parses, and must still fit the heap bound.
-	for name, body := range map[string]string{
-		"flow-at-budget":  "x: [" + strings.Repeat("a,", maxIndexNodes-10) + "a]",
-		"block-at-budget": "x:\n" + strings.Repeat("- a\n", maxIndexNodes-10),
-		"alias-at-budget": "a: &a [x]\nb: [" + strings.Repeat("*a,", maxIndexNodes/2-10) + "*a]",
-	} {
-		t.Run(name, func(t *testing.T) {
-			var err error
-			peak := peakHeap(func() { _, err = parseIndex([]byte(body), "web") })
-			t.Logf("%s: %d bytes, nodes %d, peak +%d MiB", name, len(body), indexNodeCount([]byte(body)), peak)
-			if err != nil || peak > 96 {
-				t.Fatalf("err=%v peak=%d MiB", err, peak)
+			if name == "benign-64MiB" && err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
-	t.Run("benign", func(t *testing.T) {
-		body := benignIndex()
-		var err error
-		peak := peakHeap(func() { _, err = parseIndex([]byte(body), "chart1") })
-		t.Logf("benign: %d bytes, nodes %d, flow nodes %d, peak +%d MiB", len(body), indexNodeCount([]byte(body)), indexNodeCount([]byte(bodies["flow"])), peak)
-		if err != nil || peak > 96 {
-			t.Fatalf("err=%v peak=%d MiB", err, peak)
-		}
-	})
+}
+
+func TestParseIndex_Extracts(t *testing.T) {
+	cases := []struct {
+		name, body string
+		want       []string
+		err        error
+	}{
+		{"helm layout", sampleIndex, []string{"1.2.0", "v1.3.0"}, nil},
+		{"crlf", strings.ReplaceAll(sampleIndex, "\n", "\r\n"), []string{"1.2.0", "v1.3.0"}, nil},
+		{"deeper items", "entries:\n  web:\n    - version: 1.0.0\n      name: web\n    - name: web\n      version: 2.0.0\n", []string{"1.0.0", "2.0.0"}, nil},
+		{"quoted key and values", "entries:\n  \"web\":\n  - version: \"1.0.0\"\n  - version: '2.0.0' # c\n  - version: 3.0.0 # c\n", []string{"1.0.0", "2.0.0", "3.0.0"}, nil},
+		{"block scalar cannot spoof", "entries:\n  web:\n  - description: |\n      version: 9.9.9\n    version: 1.0.0\n", []string{"1.0.0"}, nil},
+		{"nested field ignored", "entries:\n  web:\n  - maintainers:\n    - version: 9.9.9\n    version: 1.0.0\n", []string{"1.0.0"}, nil},
+		{"stops at next chart", "entries:\n  web:\n  - version: 1.0.0\n  zed:\n  - version: 2.0.0\n", []string{"1.0.0"}, nil},
+		{"top-level after entries", "entries:\n  web:\n  - version: 1.0.0\ngenerated: x\n  - version: 5.0.0\n", []string{"1.0.0"}, nil},
+		{"chart missing", sampleIndex, nil, nil},
+		{"no entries", "apiVersion: v1\n", nil, nil},
+		{"flow items unsupported", "entries:\n  web: [{version: 1.0.0}]\n", nil, errIndexUnsupported},
+		{"json", `{"apiVersion":"v1","entries":{"other":[{"version":"9"}],"web":[{"name":"w","version":"1.0.0","x":{"version":"7"}},{"version":"2.0.0"}]}}`, []string{"1.0.0", "2.0.0"}, nil},
+		{"json no entries", `{"a":1}`, nil, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			chart := "web"
+			if c.name == "chart missing" {
+				chart = "nope"
+			}
+			got, err := parseIndex(strings.NewReader(c.body), chart)
+			if !errors.Is(err, c.err) || !slices.Equal(got, c.want) {
+				t.Fatalf("got %v %v", got, err)
+			}
+		})
+	}
 }

@@ -1,7 +1,9 @@
 package helm
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,8 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/kubecenter/kubecenter/internal/k8s"
 )
@@ -20,18 +20,19 @@ import (
 // of 2M items peaked at ~390 MiB).
 const maxIndexNodes = 300_000
 
+var errIndexUnsupported = errors.New("unsupported repository index format; link its Artifact Hub package instead")
+
 const (
-	maxIndexBytes  = 4 << 20 // yaml.v3 allocates ~24x the input (10 MiB measured 241 MiB)
-	indexTimeout   = 10 * time.Second
+	maxIndexBytes  = 64 << 20 // streamed, so memory does not scale with it
 	maxIndexRedirs = 3
 	indexUserAgent = "k8sCenter"
 )
 
 var (
 	errRedirectBlocked = errors.New("redirect blocked")
-	errIndexTooComplex = errors.New("repository index too complex; link its Artifact Hub package instead")
-	indexSlot          = make(chan struct{}, 1)
 )
+
+var indexTimeout = 30 * time.Second
 
 var errIndexTooLarge = errors.New("repository index too large; link its Artifact Hub package instead")
 
@@ -86,7 +87,9 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 	req.Header.Set("User-Agent", indexUserAgent)
 	res, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, errRedirectBlocked) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// The client's own Timeout also matches DeadlineExceeded, so only the
+		// caller's ctx decides whether this is a cancel rather than an outage.
+		if errors.Is(err, errRedirectBlocked) || ctx.Err() != nil {
 			return nil, fmt.Errorf("fetching index: %w", err)
 		}
 		return nil, fmt.Errorf("%w: fetching index: %w", ErrUnreachable, err)
@@ -98,63 +101,361 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("repository index returned HTTP %d", res.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxIndexBytes+1))
+	cr := &countingReader{r: io.LimitReader(res.Body, maxIndexBytes+1)}
+	out, err := parseIndex(cr, chart)
 	if err != nil {
-		return nil, fmt.Errorf("%w: reading index: %w", ErrUnreachable, err)
+		// Learn whether the body overflowed the cap, which outranks a format error.
+		_, _ = io.Copy(io.Discard, cr)
 	}
-	if len(body) > maxIndexBytes {
+	if cr.n > maxIndexBytes {
 		return nil, errIndexTooLarge
 	}
-	select {
-	case indexSlot <- struct{}{}:
-		defer func() { <-indexSlot }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("reading index: %w", ctx.Err())
 	}
-	return parseIndex(body, chart)
+	return out, err
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // parseIndex decodes only entries[chart][].version; empty versions are dropped.
-func parseIndex(body []byte, chart string) ([]string, error) {
-	if indexNodeCount(body) > maxIndexNodes {
-		return nil, errIndexTooComplex
+
+const (
+	maxIndexLine    = 1 << 20 // longest line or JSON token read; bounds buffering
+	maxIndexVersion = 128
+	maxIndexResults = 10_000
+	maxJSONDepth    = 64
+)
+
+type versionSink struct{ out []string }
+
+func (s *versionSink) add(v string) error {
+	if v == "" || len(v) > maxIndexVersion {
+		return nil
 	}
-	var idx struct {
-		Entries map[string][]struct {
-			Version string `yaml:"version"`
-		} `yaml:"entries"`
+	if len(s.out) >= maxIndexResults {
+		return errIndexTooLarge
 	}
-	if err := yaml.Unmarshal(body, &idx); err != nil {
-		return nil, fmt.Errorf("parsing repository index: %w", err)
-	}
-	var out []string
-	for _, e := range idx.Entries[chart] {
-		if e.Version != "" {
-			out = append(out, e.Version)
-		}
-	}
-	return out, nil
+	s.out = append(s.out, v)
+	return nil
 }
 
-// indexNodeCount cheaply over-estimates YAML node count in one linear pass:
-// flow separators and openers, mapping colons, aliases and block "- " items.
-func indexNodeCount(body []byte) int {
-	n, lineStart := 0, true
-	for i, c := range body {
-		switch c {
-		case ',', '[', '{', ':', '*':
-			n++
-		case '-':
-			if lineStart && (i+1 == len(body) || body[i+1] == ' ' || body[i+1] == '\n') {
-				n++
-			}
-		case '\n':
-			lineStart = true
-			continue
-		case ' ':
+// parseIndex streams entries[chart][].version out of a Helm index without
+// building a tree, so memory is bounded by construction, not by input shape.
+// It reads JSON, or block-style YAML as Helm writes it.
+func parseIndex(r io.Reader, chart string) ([]string, error) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		b, err := br.Peek(1)
+		if err != nil {
+			return nil, nil
+		}
+		if b[0] == ' ' || b[0] == '\t' || b[0] == '\r' || b[0] == '\n' {
+			_, _ = br.ReadByte()
 			continue
 		}
-		lineStart = false
+		var s versionSink
+		if b[0] == '{' {
+			err = jsonVersions(br, chart, &s)
+		} else {
+			err = yamlVersions(br, chart, &s)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return s.out, nil
 	}
-	return n
+}
+
+// guardReader fails a read once the decoder holds more than maxIndexLine
+// bytes it has not consumed, which only a single huge token causes.
+type guardReader struct {
+	r    io.Reader
+	dec  *json.Decoder
+	read int64
+}
+
+func (g *guardReader) Read(p []byte) (int, error) {
+	if g.read-g.dec.InputOffset() > maxIndexLine {
+		return 0, errIndexUnsupported
+	}
+	n, err := g.r.Read(p)
+	g.read += int64(n)
+	return n, err
+}
+
+func jsonVersions(r io.Reader, chart string, s *versionSink) error {
+	g := &guardReader{r: r}
+	dec := json.NewDecoder(g)
+	g.dec = dec
+	err := jsonWalk(dec, chart, s)
+	if errors.Is(err, errIndexUnsupported) || errors.Is(err, errIndexTooLarge) {
+		return err
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("parsing repository index: %w", err)
+	}
+	return nil
+}
+
+func isDelim(t json.Token, d json.Delim) bool { v, ok := t.(json.Delim); return ok && v == d }
+
+// skipValue consumes the rest of the value that began with tok.
+func skipValue(dec *json.Decoder, tok json.Token) error {
+	depth := 0
+	for {
+		if d, ok := tok.(json.Delim); ok {
+			if d == '{' || d == '[' {
+				depth++
+				if depth > maxJSONDepth {
+					return errIndexUnsupported
+				}
+			} else {
+				depth--
+			}
+		}
+		if depth == 0 {
+			return nil
+		}
+		var err error
+		if tok, err = dec.Token(); err != nil {
+			return err
+		}
+	}
+}
+
+// objectKeys calls fn for each key of the object whose '{' was just read;
+// fn must consume the value.
+func objectKeys(dec *json.Decoder, fn func(key string) error) error {
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := kt.(string)
+		if err := fn(key); err != nil {
+			return err
+		}
+	}
+	_, err := dec.Token()
+	return err
+}
+
+// skipNext consumes the next whole value.
+func skipNext(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	return skipValue(dec, tok)
+}
+
+func jsonWalk(dec *json.Decoder, chart string, s *versionSink) error {
+	if tok, err := dec.Token(); err != nil || !isDelim(tok, '{') {
+		return err
+	}
+	return objectKeys(dec, func(key string) error {
+		if key != "entries" {
+			return skipNext(dec)
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if !isDelim(tok, '{') {
+			return skipValue(dec, tok)
+		}
+		return objectKeys(dec, func(key string) error {
+			tok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			if key != chart || !isDelim(tok, '[') {
+				return skipValue(dec, tok)
+			}
+			for dec.More() {
+				tok, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				if !isDelim(tok, '{') {
+					if err := skipValue(dec, tok); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := objectKeys(dec, func(key string) error {
+					tok, err := dec.Token()
+					if err != nil {
+						return err
+					}
+					if v, ok := tok.(string); ok && key == "version" {
+						return s.add(v)
+					}
+					return skipValue(dec, tok)
+				}); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		})
+	})
+}
+
+func indentOf(line string) int { return len(line) - len(strings.TrimLeft(line, " ")) }
+
+// yamlKey returns the key of a "key:" line, unquoted, and the text after the colon.
+func yamlKey(content string) (key, rest string, ok bool) {
+	if content == "" {
+		return
+	}
+	if q := content[0]; q == '"' || q == '\'' {
+		end := strings.IndexByte(content[1:], q)
+		if end < 0 || strings.ContainsAny(content[1:1+end], `\`) {
+			return
+		}
+		key, content = content[1:1+end], content[end+2:]
+		if !strings.HasPrefix(content, ":") {
+			return
+		}
+		return key, strings.TrimSpace(content[1:]), true
+	}
+	i := strings.Index(content, ":")
+	for i >= 0 && i+1 < len(content) && content[i+1] != ' ' {
+		next := strings.Index(content[i+1:], ":")
+		if next < 0 {
+			i = -1
+			break
+		}
+		i += 1 + next
+	}
+	if i < 0 {
+		return
+	}
+	return content[:i], strings.TrimSpace(content[i+1:]), true
+}
+
+// yamlVersionValue reads a scalar version value; ok is false for anything
+// that is not a plain or simply quoted single-line string.
+func yamlVersionValue(rest string) (string, bool) {
+	if rest == "" {
+		return "", false
+	}
+	if q := rest[0]; q == '"' || q == '\'' {
+		end := strings.IndexByte(rest[1:], q)
+		if end < 0 {
+			return "", false
+		}
+		v := rest[1 : 1+end]
+		if strings.ContainsAny(v, `\`) || (q == '\'' && strings.Contains(rest[1+end:], "''")) {
+			return "", false
+		}
+		tail := strings.TrimSpace(rest[2+end:])
+		if tail != "" && tail[0] != '#' {
+			return "", false
+		}
+		return v, true
+	}
+	if strings.ContainsRune("|>&*!%@`[{#-?,]}", rune(rest[0])) {
+		return "", false
+	}
+	if i := strings.Index(rest, " #"); i >= 0 {
+		rest = strings.TrimSpace(rest[:i])
+	}
+	if strings.Contains(rest, ": ") || rest == "~" || strings.EqualFold(rest, "null") {
+		return "", false
+	}
+	return rest, true
+}
+
+// yamlVersions walks the top-level entries block line by line. A field is
+// matched only at the item's own field indent, so block scalar content
+// (always indented deeper) cannot spoof one.
+func yamlVersions(r io.Reader, chart string, s *versionSink) error {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64<<10), maxIndexLine)
+	const (
+		seekEntries = iota
+		seekChart
+		inChart
+	)
+	state, childIndent, keyIndent, itemIndent, fieldIndent := seekEntries, -1, 0, -1, 0
+	for sc.Scan() {
+		line := strings.TrimRight(sc.Text(), " \t")
+		content := strings.TrimLeft(line, " ")
+		if content == "" || content[0] == '#' {
+			continue
+		}
+		ind := len(line) - len(content)
+		switch state {
+		case seekEntries:
+			if ind == 0 && (content == "entries:" || strings.HasPrefix(content, "entries: #")) {
+				state = seekChart
+			}
+		case seekChart:
+			if ind == 0 {
+				return nil
+			}
+			if childIndent < 0 {
+				childIndent = ind
+			}
+			if ind != childIndent {
+				continue
+			}
+			key, rest, ok := yamlKey(content)
+			if !ok || key != chart {
+				continue
+			}
+			if rest != "" && rest[0] != '#' {
+				return errIndexUnsupported
+			}
+			state, keyIndent = inChart, ind
+		case inChart:
+			dash := content == "-" || strings.HasPrefix(content, "- ")
+			switch {
+			case itemIndent < 0:
+				if ind < keyIndent || (ind == keyIndent && !dash) {
+					return nil
+				}
+				if !dash {
+					return errIndexUnsupported
+				}
+				itemIndent = ind
+			case ind < itemIndent || (ind == itemIndent && !dash):
+				return nil
+			}
+			if ind == itemIndent && dash {
+				rest := strings.TrimLeft(content[1:], " ")
+				fieldIndent = ind + 1 + (len(content) - 1 - len(rest))
+				content, ind = rest, fieldIndent
+			}
+			if ind != fieldIndent || content == "" {
+				continue
+			}
+			if key, rest, ok := yamlKey(content); ok && key == "version" {
+				if v, ok := yamlVersionValue(rest); ok {
+					if err := s.add(v); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return errIndexUnsupported
+		}
+		return err
+	}
+	return nil
 }
