@@ -194,9 +194,28 @@ export function helmErrorMessage(err: unknown, fallback: string): string {
 /** Which upstream could not be reached: the linked repository, else Artifact
  * Hub (which also finds a source when there is no link). */
 export function helmUnreachableLabel(sourceKind?: string): string {
-  return sourceKind === "repo"
+  return sourceKind && sourceKind !== "artifacthub"
     ? "Repository unreachable"
     : "Artifact Hub unreachable";
+}
+
+/** "Kind: what" for a source link. `repoName` is the admin repository's name
+ * for a `repository` link; without it the id shows. */
+export function helmSourceLabel(
+  kind: string,
+  ref: string,
+  repoName?: string,
+): string {
+  switch (kind) {
+    case "repo":
+      return `Repository: ${ref}`;
+    case "repository":
+      return `Repository: ${repoName ?? `#${ref}`}`;
+    case "oci":
+      return `OCI registry: ${ref}`;
+    default:
+      return `Artifact Hub: ${ref}`;
+  }
 }
 
 /** What a tracking status means, for the detail page's Source section. */

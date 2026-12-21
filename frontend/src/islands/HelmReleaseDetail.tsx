@@ -8,9 +8,11 @@ import { ApiError, apiDelete, apiGet } from "@/lib/api.ts";
 import {
   type HelmReleaseDetail as Detail,
   type HelmManagedBy,
+  type HelmRepositoryOption,
   type HelmSourceInfo,
   type HelmTracking,
   helmErrorMessage,
+  helmSourceLabel,
   helmStatusExplanation,
   helmStatusTone,
 } from "@/lib/helm-types.ts";
@@ -108,6 +110,25 @@ function SourceSection({
   const [picking, setPicking] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [repoName, setRepoName] = useState<string | undefined>();
+  const linkedRepoId =
+    t.source?.kind === "repository" ? t.source.ref : undefined;
+
+  useEffect(() => {
+    if (!linkedRepoId) return;
+    let stale = false;
+    apiGet<HelmRepositoryOption[]>("/v1/helm/repositories")
+      .then((res) => {
+        const hit = Array.isArray(res.data)
+          ? res.data.find((r) => String(r.id) === linkedRepoId)
+          : undefined;
+        if (!stale) setRepoName(hit?.name);
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [linkedRepoId]);
   const base = `/v1/helm/releases/${encodeURIComponent(release.namespace)}/${encodeURIComponent(release.name)}/source`;
 
   const unlink = async () => {
@@ -145,7 +166,7 @@ function SourceSection({
           label="Source"
           value={
             t.source
-              ? `${t.source.kind === "repo" ? "Repository" : "Artifact Hub"}: ${t.source.ref}`
+              ? helmSourceLabel(t.source.kind, t.source.ref, repoName)
               : "None"
           }
         />

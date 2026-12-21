@@ -3,6 +3,7 @@ import {
   helmReleaseHref,
   helmStatusExplanation,
   helmStatusTone,
+  helmUnreachableLabel,
 } from "./helm-types.ts";
 
 test("helmStatusTone maps Helm statuses to status tones", () => {
@@ -44,4 +45,10 @@ test("helmReleaseHref names a remote cluster", () => {
   );
   expect(helmReleaseHref("a", "web", "local")).toBe("/helm/a/web");
   expect(helmReleaseHref("a", "web", "")).toBe("/helm/a/web");
+});
+
+test("helmUnreachableLabel names the repository for every kind but artifacthub", () => {
+  expect(helmUnreachableLabel("repository")).toBe("Repository unreachable");
+  expect(helmUnreachableLabel("oci")).toBe("Repository unreachable");
+  expect(helmUnreachableLabel("artifacthub")).toBe("Artifact Hub unreachable");
 });
