@@ -281,6 +281,9 @@ func TestParseIndex_Extracts(t *testing.T) {
 		{"json cut mid-token", `{"entries":{"web":[{"version":"1.0.0"}`, nil, errAnyParse},
 		{"json cut between tokens", `{"entries":{"web":[{"version":"1.0.0"},`, nil, errAnyParse},
 		{"json no entries", `{"a":1}`, nil, nil},
+		{"json leading whitespace", " \r\n\t{\"entries\":{\"web\":[{\"version\":\"1.0.0\"}]}}", []string{"1.0.0"}, nil},
+		{"whitespace only", " \n\t\r\n", nil, nil},
+		{"leading blank lines", "\n\nentries:\n  web:\n  - version: 1.0.0\n", []string{"1.0.0"}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -322,6 +325,11 @@ var spoofBodies = []string{
 	// Unicode line breaks split lines for YAML but not for a line scanner
 	"entries:\n  web:\n  - version: 1.0.0\u2028junk\n",
 	"entries:\n  web:\n  - description: |\n      x\u2028  other:\u2028  - a: b\n    version: 1.0.0\n",
+	// leading whitespace is part of the first line's indent
+	"  entries:\n  web:\n  - version: 9.9.9\n",
+	" entries:\n web:\n - version: 9.9.9\n",
+	"\n  entries:\n  web:\n  - version: 9.9.9\n",
+	" 0: \nentries:\n web:\n - version: 0", // found by FuzzParseIndex: root indented past column 0
 	// duplicates are ambiguous
 	"entries:\n  web:\n  - version: 9.9.9\n    version: 1.0.0\n",
 	"entries:\n  web:\n  - version: 9.9.9\n  web:\n  - version: 1.0.0\n",

@@ -162,29 +162,36 @@ func (s *versionSink) add(v string) error {
 // errIndexUnsupported. Empty versions are dropped.
 func parseIndex(r io.Reader, chart string) ([]string, error) {
 	br := bufio.NewReaderSize(r, 64<<10)
-	for {
-		b, err := br.Peek(1)
-		if err == io.EOF {
-			return nil, nil
+	// Sniff the first non-whitespace byte without consuming anything: leading
+	// spaces are part of the first YAML line's indent.
+	isJSON := false
+	for i := 1; ; i++ {
+		b, err := br.Peek(i)
+		if len(b) < i {
+			if err == io.EOF {
+				return nil, nil // empty, or whitespace only
+			}
+			if err != bufio.ErrBufferFull {
+				return nil, err
+			}
+			break // whitespace fills the buffer: not JSON as Helm writes it
 		}
-		if err != nil {
-			return nil, err
+		if c := b[i-1]; c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			isJSON = c == '{'
+			break
 		}
-		if b[0] == ' ' || b[0] == '\t' || b[0] == '\r' || b[0] == '\n' {
-			_, _ = br.ReadByte()
-			continue
-		}
-		var s versionSink
-		if b[0] == '{' {
-			err = jsonVersions(br, chart, &s)
-		} else {
-			err = yamlVersions(br, chart, &s)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return s.out, nil
 	}
+	var s versionSink
+	var err error
+	if isJSON {
+		err = jsonVersions(br, chart, &s)
+	} else {
+		err = yamlVersions(br, chart, &s)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.out, nil
 }
 
 // guardReader fails a read once the decoder holds more than maxIndexLine
@@ -515,9 +522,9 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 		done
 	)
 	var (
-		state                                        = seekEntries
-		entriesSeen, chartSeen, versionSeen          bool
-		childIndent, keyIndent, itemIndent, fieldInd = -1, 0, -1, -1
+		state                                         = seekEntries
+		rootSeen, entriesSeen, chartSeen, versionSeen bool
+		childIndent, keyIndent, itemIndent, fieldInd  = -1, 0, -1, -1
 		// the multi-line scalar still open, the column owning it, its quote
 		open, owner = valEmpty, 0
 		quote       byte
@@ -607,7 +614,11 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 			quote = l.val[0]
 		}
 
+		if ind > 0 && !rootSeen {
+			return errIndexUnsupported // Helm writes the root mapping at column 0
+		}
 		if ind == 0 {
+			rootSeen = true
 			if l.key == "entries" {
 				if entriesSeen {
 					return errIndexUnsupported
