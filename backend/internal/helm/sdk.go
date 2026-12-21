@@ -21,6 +21,11 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
+// Apply as the field manager the Helm CLI uses (cmd/helm sets the same), so a
+// release the CLI installed upgrades without SSA conflicts; left unset, Helm
+// names the manager after our binary and every field the chart changes conflicts.
+func init() { kube.ManagedFieldsManager = "helm" }
+
 // RESTConfigs yields a rest.Config that acts as the signed-in user on a
 // cluster; *k8s.ClusterRouter implements it.
 type RESTConfigs interface {
