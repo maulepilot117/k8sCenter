@@ -1,0 +1,133 @@
+import { afterAll, expect, mock, test } from "bun:test";
+import {
+  act,
+  body,
+  fireEvent,
+  json,
+  render,
+  setupDom,
+  waitFor,
+} from "@/src/test-utils/render.tsx";
+
+const bunFetch = globalThis.fetch;
+setupDom({ browser: true });
+const realYamlEditor = { ...(await import("./YamlEditor.tsx")) };
+mock.module("./YamlEditor.tsx", () => ({
+  default: (props: { value: string; onChange?: (v: string) => void }) => (
+    <textarea
+      aria-label="values"
+      value={props.value}
+      onChange={(e) => props.onChange?.(e.currentTarget.value)}
+    />
+  ),
+}));
+const { default: HelmUpgradeReview } = await import("./HelmUpgradeReview.tsx");
+afterAll(() => {
+  globalThis.fetch = bunFetch;
+  mock.module("./YamlEditor.tsx", () => realYamlEditor);
+});
+
+const preview = (v: string) => ({
+  fromVersion: "1.0.0",
+  toVersion: v,
+  revision: 4,
+  values: "a: 1\n",
+  valuesDiff: "+a: 1",
+  valuesDiffTruncated: false,
+  manifestDiff: "",
+  manifestDiffTruncated: false,
+  changelog: "Fixed things",
+  home: "https://example.com",
+});
+
+interface Post {
+  path: string;
+  body: Record<string, unknown>;
+}
+
+function serve(posts: Post[], applyError?: Response) {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method !== "POST") {
+      return json({ deployed: "1.0.0", versions: ["1.3.0", "1.2.0"] });
+    }
+    const b = JSON.parse(String(init.body));
+    posts.push({ path, body: b });
+    if (path.endsWith("/preview")) return json(preview(b.version));
+    return applyError ?? json({ revision: 4 }, 202);
+  }) as unknown as typeof fetch;
+}
+
+function open(onStarted = () => {}) {
+  render(
+    <HelmUpgradeReview
+      namespace="team-a"
+      name="web"
+      revision={4}
+      currentVersion="1.0.0"
+      onClose={() => {}}
+      onStarted={onStarted}
+    />,
+  );
+}
+
+test("previews the newest version first; edits disable confirm until Preview again; confirm posts the values", async () => {
+  const posts: Post[] = [];
+  serve(posts);
+  let started = 0;
+  open(() => started++);
+  const confirm = (await waitFor(() =>
+    body().getByRole("button", { name: "Upgrade to 1.3.0" }),
+  )) as HTMLButtonElement;
+  expect(posts[0].body.version).toBe("1.3.0");
+  expect(confirm.disabled).toBe(false);
+  body().getByText("Fixed things");
+  expect(body().getByRole("link", { name: "Home" }).getAttribute("rel")).toBe(
+    "noopener noreferrer",
+  );
+
+  fireEvent.change(body().getByLabelText("values"), {
+    target: { value: "a: 2\n" },
+  });
+  expect(confirm.disabled).toBe(true);
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Preview again" }));
+  });
+  await waitFor(() => expect(posts.length).toBe(2));
+  expect(posts[1].body).toEqual({ version: "1.3.0", values: "a: 2\n" });
+  await waitFor(() => expect(confirm.disabled).toBe(false));
+
+  await act(async () => {
+    fireEvent.click(confirm);
+  });
+  await waitFor(() => expect(started).toBe(1));
+  expect(posts[2].body).toEqual({
+    version: "1.3.0",
+    values: "a: 2\n",
+    expectRevision: 4,
+  });
+});
+
+test("a 409 release_changed shows its message", async () => {
+  serve(
+    [],
+    new Response(
+      JSON.stringify({
+        error: {
+          code: 409,
+          message: "Release changed",
+          reason: "release_changed",
+        },
+      }),
+      { status: 409, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+  open();
+  const confirm = await waitFor(() =>
+    body().getByRole("button", { name: "Upgrade to 1.3.0" }),
+  );
+  await act(async () => {
+    fireEvent.click(confirm);
+  });
+  await waitFor(() => body().getByText("Release changed"));
+});

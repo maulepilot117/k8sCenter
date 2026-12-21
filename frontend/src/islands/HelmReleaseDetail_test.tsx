@@ -1,8 +1,9 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import "react";
 import {
   act,
   body,
+  fireEvent,
   json,
   render,
   setupDom,
@@ -12,10 +13,15 @@ import {
 const bunFetch = globalThis.fetch;
 setupDom({ browser: true });
 
+const realYamlEditor = { ...(await import("./YamlEditor.tsx")) };
+mock.module("./YamlEditor.tsx", () => ({
+  default: () => <textarea aria-label="values" />,
+}));
 const { default: HelmReleaseDetail } = await import("./HelmReleaseDetail.tsx");
 const { selectedCluster } = await import("@/src/lib/cluster.ts");
 
 afterAll(() => {
+  mock.module("./YamlEditor.tsx", () => realYamlEditor);
   globalThis.fetch = bunFetch;
 });
 
@@ -77,4 +83,110 @@ test("an unreachable repository is named in the Source section", async () => {
   render(<HelmReleaseDetail namespace="team-a" name="web" />);
   await waitFor(() => body().getByText("Repository unreachable."));
   expect(body().queryByText(NOTICE)).toBeNull();
+});
+
+const rev = (revision: number, status: string, description = "") => ({
+  revision,
+  status,
+  chartVersion: revision > 1 ? "1.3.0" : "1.0.0",
+  appVersion: "1",
+  description,
+  updated: new Date().toISOString(),
+});
+
+const BASE = {
+  ...RELEASE,
+  revision: 2,
+  history: [rev(2, "deployed"), rev(1, "superseded")],
+};
+
+test("a Flux-managed release shows the notice and no Upgrade or Roll back", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).endsWith("/source")
+      ? json({ candidates: [] })
+      : json({
+          ...BASE,
+          managedBy: { tool: "flux", namespace: "flux-system", name: "web" },
+        })) as unknown as typeof fetch;
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() => body().getByText("Managed by Flux; change it there."));
+  expect(body().queryByRole("button", { name: "Upgrade" })).toBeNull();
+  expect(body().queryByRole("button", { name: "Roll back" })).toBeNull();
+  expect(
+    body().getByRole("link", { name: "This application" }).getAttribute("href"),
+  ).toBe(`/gitops/applications/${encodeURIComponent("flux:flux-system:web")}`);
+});
+
+// Serves versions, preview and apply; `current` is what the detail GET returns.
+function serveUpgrade(state: { current: unknown; gets: number }) {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.endsWith("/source")) return json({ candidates: [] });
+    if (path.endsWith("/versions")) {
+      return json({ deployed: "1.0.0", versions: ["1.3.0"] });
+    }
+    if (path.endsWith("/upgrade/preview")) {
+      return json({
+        fromVersion: "1.0.0",
+        toVersion: "1.3.0",
+        revision: 2,
+        values: "",
+        valuesDiff: "",
+        valuesDiffTruncated: false,
+        manifestDiff: "",
+        manifestDiffTruncated: false,
+        changelog: "",
+        home: "",
+      });
+    }
+    if (init?.method === "POST") return json({ revision: 2 }, 202);
+    state.gets++;
+    return json(state.current);
+  }) as unknown as typeof fetch;
+}
+
+async function startUpgrade() {
+  render(<HelmReleaseDetail namespace="team-a" name="web" pollMs={10} />);
+  fireEvent.click(
+    await waitFor(() => body().getByRole("button", { name: "Upgrade" })),
+  );
+  const confirm = await waitFor(() =>
+    body().getByRole("button", { name: "Upgrade to 1.3.0" }),
+  );
+  await act(async () => {
+    fireEvent.click(confirm);
+  });
+}
+
+test("after a 202 it polls until the revision advances, then reports the upgrade", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  await waitFor(() => body().getByText("Upgrading…"));
+  state.current = {
+    ...BASE,
+    revision: 3,
+    history: [rev(3, "deployed"), ...BASE.history],
+  };
+  await waitFor(() => body().getByText("Upgraded to 1.3.0"));
+});
+
+test("a failed final status reports the history description", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  state.current = {
+    ...BASE,
+    revision: 3,
+    status: "failed",
+    history: [rev(3, "failed", "timed out waiting"), ...BASE.history],
+  };
+  await waitFor(() => body().getByText("Upgrade failed: timed out waiting"));
+});
+
+test("Roll back appears only on older revisions", async () => {
+  serveUpgrade({ current: BASE, gets: 0 });
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() => body().getByRole("button", { name: "Roll back" }));
+  expect(body().getAllByRole("button", { name: "Roll back" }).length).toBe(1);
 });
