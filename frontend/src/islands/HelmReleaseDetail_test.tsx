@@ -174,9 +174,13 @@ async function startUpgrade(maxWaitMs?: number) {
   fireEvent.click(
     await waitFor(() => body().getByRole("button", { name: "Upgrade" })),
   );
-  const confirm = await waitFor(() =>
-    body().getByRole("button", { name: "Upgrade to 1.3.0" }),
-  );
+  const confirm = await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  });
   await act(async () => {
     fireEvent.click(confirm);
   });
