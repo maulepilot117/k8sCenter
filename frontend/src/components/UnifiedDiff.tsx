@@ -23,15 +23,17 @@ export function UnifiedDiff({
   if (diff === "" && !truncated) {
     return <p className="text-sm text-text-muted">No changes</p>;
   }
+  const lines = diff.split("\n");
+  const hunk = firstHunk(lines);
   return (
     <div>
       {diff === "" ? (
         <p className="text-sm text-text-muted">No changes</p>
       ) : (
         <pre className="max-h-80 overflow-auto rounded-md border border-border-primary bg-surface p-3 font-mono text-xs text-text-primary">
-          {diff.split("\n").map((line, i, lines) => (
+          {lines.map((line, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: lines are static and repeat
-            <div key={i} className={tone(line, i < firstHunk(lines))}>
+            <div key={i} className={tone(line, i < hunk)}>
               {line}
             </div>
           ))}
