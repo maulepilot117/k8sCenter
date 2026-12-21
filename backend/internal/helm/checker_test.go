@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -317,6 +318,30 @@ func TestChecker_UnparseableNoAlert(t *testing.T) {
 	}
 	if s := state(t, st, k).State; s.Status != "linked" || s.Latest != "1.3.0" || s.LastNotified != "" {
 		t.Fatalf("state = %+v", s)
+	}
+}
+
+// A linked repository whose index does not list the chart is a failed check,
+// not an up-to-date release.
+func TestChecker_SourceWithoutChartIsError(t *testing.T) {
+	allowLoopback(t)
+	st := testStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "apiVersion: v1\nentries:\n  redis:\n    - version: 9.0.0\n")
+	}))
+	t.Cleanup(srv.Close)
+	n := &fakeNotifier{}
+	c := NewChecker(st, NewArtifactHub("http://127.0.0.1:1"), n, nil, nil, quietLogger())
+	ns := uniqueNS(t, "a")
+	k := seed(t, st, ns, "web", "1.2.3", &Link{Kind: SourceRepo, Ref: srv.URL, Chart: "nginx", Method: LinkManual})
+
+	c.checkKey(t.Context(), k)
+	s := state(t, st, k).State
+	if s == nil || s.Status != StatusError || s.Latest != "" || !strings.Contains(s.Detail, "nginx") {
+		t.Fatalf("state = %+v, want error naming the missing chart", s)
+	}
+	if got := n.in(ns); len(got) != 0 {
+		t.Fatalf("emitted %+v", got)
 	}
 }
 

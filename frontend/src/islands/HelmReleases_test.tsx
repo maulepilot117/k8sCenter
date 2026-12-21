@@ -124,3 +124,10 @@ test("an unreachable Artifact Hub with nothing stored says only that", async () 
   render(<HelmReleases />);
   await waitFor(() => body().getByText("Artifact Hub unreachable"));
 });
+
+test("a failed check says so instead of looking current", async () => {
+  listWith({ ...base, status: "error", latest: "2.0.0" });
+  render(<HelmReleases />);
+  const link = await waitFor(() => body().getByText("Check failed"));
+  expect(link.getAttribute("href")).toBe("/helm/team-a/web#source");
+});

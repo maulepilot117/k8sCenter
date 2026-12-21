@@ -200,13 +200,13 @@ func (c *Checker) checkRelease(ctx context.Context, s Snapshot, seen Tracking, c
 		case ctx.Err() != nil:
 			return
 		case err != nil: // any Artifact Hub failure, its rate limit included
-			st = CheckState{Status: "unreachable", Latest: prev.Latest, Candidates: prev.Candidates}
+			st = CheckState{Status: StatusUnreachable, Latest: prev.Latest, Candidates: prev.Candidates}
 		case winner != nil:
 			newLink, link = winner, winner
 		case len(cands) > 0:
-			st = CheckState{Status: "ambiguous", Candidates: cands}
+			st = CheckState{Status: StatusAmbiguous, Candidates: cands}
 		default:
-			st = CheckState{Status: "none"}
+			st = CheckState{Status: StatusNone}
 		}
 		if link == nil {
 			st.LastNotified = prev.LastNotified
@@ -215,16 +215,22 @@ func (c *Checker) checkRelease(ctx context.Context, s Snapshot, seen Tracking, c
 		}
 	}
 
-	st := CheckState{Status: "linked", Latest: prev.Latest, LastNotified: prev.LastNotified}
+	st := CheckState{Status: StatusLinked, Latest: prev.Latest, LastNotified: prev.LastNotified}
 	versions, err := c.versions(ctx, link, cache)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		st.Status, st.Detail = "error", err.Error()
+		st.Status, st.Detail = StatusError, err.Error()
 		if errors.Is(err, ErrUnreachable) || errors.Is(err, context.DeadlineExceeded) {
-			st.Status = "unreachable"
+			st.Status = StatusUnreachable
 		}
+		c.commit(ctx, k, seen, newLink, st, nil)
+		return
+	}
+	if len(versions) == 0 { // wrong repository or renamed chart: never "up to date"
+		st.Status, st.Latest = StatusError, ""
+		st.Detail = fmt.Sprintf("chart %s not found in the source", link.Chart)
 		c.commit(ctx, k, seen, newLink, st, nil)
 		return
 	}

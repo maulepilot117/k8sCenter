@@ -58,10 +58,15 @@ type Candidate struct {
 	Verified    bool   `json:"verified"`
 }
 
-// Check statuses set by a link change rather than a check.
+// Check statuses. The frontend mirrors them in HelmTrackingStatus.
 const (
-	StatusPending  = "pending"  // linked, not checked since
-	StatusUnlinked = "unlinked" // the user removed the link; do not auto-match
+	StatusPending     = "pending"     // linked, not checked since
+	StatusUnlinked    = "unlinked"    // the user removed the link; do not auto-match
+	StatusLinked      = "linked"      // checked against the source
+	StatusAmbiguous   = "ambiguous"   // several packages fit; the user picks
+	StatusNone        = "none"        // no package fits
+	StatusUnreachable = "unreachable" // the source could not be reached
+	StatusError       = "error"       // the source answered but the check failed
 )
 
 // ErrNoSnapshot is returned by ReplaceLink for a release with no snapshot.
@@ -69,7 +74,7 @@ var ErrNoSnapshot = errors.New("helm release has no snapshot")
 
 // CheckState is the outcome of the last version check.
 type CheckState struct {
-	Status       string // "linked", "ambiguous", "none", "unreachable", "error"
+	Status       string // one of the Status constants
 	Latest       string
 	CheckedAt    time.Time
 	Detail       string

@@ -27,14 +27,23 @@ export interface HelmSourceCandidate {
   verified: boolean;
 }
 
+/** Mirrors the Status constants in backend/internal/helm/store.go. */
+export type HelmTrackingStatus =
+  | "pending"
+  | "unlinked"
+  | "linked"
+  | "ambiguous"
+  | "none"
+  | "unreachable"
+  | "error";
+
 export interface HelmTracking {
   source?: {
     kind: "artifacthub" | "repo";
     ref: string;
     method: "matched" | "manual";
   };
-  /** pending | unlinked | linked | ambiguous | none | unreachable | error */
-  status: string;
+  status: HelmTrackingStatus;
   latest?: string;
   updateAvailable: boolean;
   comparable: boolean;
@@ -134,7 +143,7 @@ export function helmUnreachableLabel(sourceKind?: string): string {
 
 /** What a tracking status means, for the detail page's Source section. */
 export function helmStatusExplanation(
-  status: string,
+  status: HelmTrackingStatus,
   sourceKind?: string,
 ): string | null {
   switch (status) {

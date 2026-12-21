@@ -79,6 +79,14 @@ function LatestCell({ r }: { r: HelmReleaseSummary }) {
       </span>
     );
   }
+  if (t.status === "error") {
+    // A stored latest may be stale or wrong (missing chart), so show none.
+    return (
+      <a href={href} className="text-warning hover:underline">
+        Check failed
+      </a>
+    );
+  }
   if (!t.latest) return <span className="text-text-muted">—</span>;
   if (!t.comparable) {
     return (
