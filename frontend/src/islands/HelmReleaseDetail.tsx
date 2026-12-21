@@ -1,15 +1,25 @@
 import { useEffect, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { StatusDot } from "@/components/ui/StatusDot.tsx";
-import { ApiError, apiGet } from "@/lib/api.ts";
+import { ApiError, apiDelete, apiGet } from "@/lib/api.ts";
 import {
   type HelmReleaseDetail as Detail,
+  type HelmSourceInfo,
+  type HelmTracking,
+  helmErrorMessage,
+  helmStatusExplanation,
   helmStatusTone,
 } from "@/lib/helm-types.ts";
 import { resourceHref } from "@/lib/k8s-links.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
+import { selectedCluster } from "@/src/lib/cluster.ts";
+import { showToast } from "@/src/lib/toast-store.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
+import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+import HelmSourcePicker from "./HelmSourcePicker.tsx";
 
 const HISTORY_COLUMNS: Column[] = [
   { key: "revision", label: "Revision", width: "80px", align: "right" },
@@ -44,24 +54,142 @@ function Field({ label, value }: { label: string; value: string | number }) {
   );
 }
 
+function SourceSection({
+  release,
+  info,
+  onChanged,
+}: {
+  release: Detail;
+  info: HelmSourceInfo | null;
+  onChanged: (tracking?: HelmTracking) => void;
+}) {
+  const t = release.tracking as HelmTracking;
+  const [picking, setPicking] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const base = `/v1/helm/releases/${encodeURIComponent(release.namespace)}/${encodeURIComponent(release.name)}/source`;
+
+  const unlink = async () => {
+    setBusy(true);
+    try {
+      await apiDelete(base);
+      showToast("Source unlinked", "success");
+      setUnlinking(false);
+      onChanged();
+    } catch (err) {
+      showToast(helmErrorMessage(err, "Failed to unlink the source"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const how = t.source
+    ? t.source.method === "matched"
+      ? "matched automatically"
+      : `set by ${info?.link?.linkedBy ?? "a user"}`
+    : null;
+  const btn =
+    "rounded-md border border-border-primary px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover";
+
+  return (
+    <section id="source" className="mb-8">
+      <h2 className="text-lg font-semibold text-text-primary mb-3">Source</h2>
+      {helmStatusExplanation(t.status, t.source?.kind) && (
+        <p className="text-sm text-text-secondary mb-3">
+          {helmStatusExplanation(t.status, t.source?.kind)}
+        </p>
+      )}
+      <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm mb-3">
+        <Field
+          label="Source"
+          value={
+            t.source
+              ? `${t.source.kind === "repo" ? "Repository" : "Artifact Hub"}: ${t.source.ref}`
+              : "None"
+          }
+        />
+        {how && <Field label="Linked" value={how} />}
+        <Field label="Latest version" value={t.latest || "—"} />
+        <Field
+          label="Last checked"
+          value={t.checkedAt ? timeAgo(t.checkedAt) : "Never"}
+        />
+        <Field label="Last seen" value={timeAgo(t.lastSeen)} />
+      </dl>
+      <div className="flex gap-3">
+        <button type="button" className={btn} onClick={() => setPicking(true)}>
+          Change source
+        </button>
+        {t.source && (
+          <button
+            type="button"
+            className={btn}
+            onClick={() => setUnlinking(true)}
+          >
+            Unlink
+          </button>
+        )}
+      </div>
+      {picking && (
+        <HelmSourcePicker
+          namespace={release.namespace}
+          name={release.name}
+          chart={release.chart}
+          candidates={info?.candidates ?? t.candidates ?? []}
+          onClose={() => setPicking(false)}
+          onSaved={(tracking) => {
+            setPicking(false);
+            onChanged(tracking);
+          }}
+        />
+      )}
+      {unlinking && (
+        <ConfirmDialog
+          title="Unlink source"
+          message="Stop tracking versions for this release? It will not be matched automatically again."
+          confirmLabel="Unlink"
+          loading={busy}
+          onConfirm={unlink}
+          onCancel={() => setUnlinking(false)}
+        />
+      )}
+    </section>
+  );
+}
+
 export default function HelmReleaseDetail({
   namespace,
   name,
+  linkCluster,
 }: {
   namespace: string;
   name: string;
+  /** The remote cluster a notification link is about, from `?cluster=`. */
+  linkCluster?: string;
 }) {
   const isClient = useIsClient();
+  const cluster = useSignalValue(selectedCluster);
   const [release, setRelease] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<HelmSourceInfo | null>(null);
+  const [reloads, setReloads] = useState(0);
 
+  const path = `/v1/helm/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `reloads` only re-runs the load after a link change
   useEffect(() => {
     if (!isClient) return;
-    apiGet<Detail>(
-      `/v1/helm/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`,
-    )
-      .then((res) => setRelease(res.data))
+    // A reload or a route change makes an answer still in flight stale.
+    let cancelled = false;
+    // The source endpoint 404s or errors without PostgreSQL; the section is
+    // then hidden because the release carries no tracking either.
+    apiGet<HelmSourceInfo>(`${path}/source`)
+      .then((res) => !cancelled && setInfo(res.data))
+      .catch(() => !cancelled && setInfo(null));
+    apiGet<Detail>(path)
+      .then((res) => !cancelled && setRelease(res.data))
       .catch((err) => {
+        if (cancelled) return;
         if (err instanceof ApiError && err.status === 404) {
           setError("Helm release not found.");
         } else {
@@ -72,7 +200,10 @@ export default function HelmReleaseDetail({
           );
         }
       });
-  }, [isClient, namespace, name]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isClient, path, reloads]);
 
   if (!isClient) return null;
 
@@ -81,6 +212,13 @@ export default function HelmReleaseDetail({
       <a href="/helm" className="text-sm text-brand hover:underline">
         &larr; Helm releases
       </a>
+
+      {linkCluster && linkCluster !== cluster && (
+        <Alert variant="info" className="mt-3">
+          This link is about a release on another cluster, not the one selected
+          now. Choose that cluster in the cluster picker to see it.
+        </Alert>
+      )}
 
       {error && (
         <p className="text-sm py-4" style={{ color: "var(--error)" }}>
@@ -131,6 +269,18 @@ export default function HelmReleaseDetail({
               }
             />
           </dl>
+
+          {release.tracking && (
+            <SourceSection
+              release={release}
+              info={info}
+              onChanged={(tracking) => {
+                if (tracking) setRelease({ ...release, tracking });
+                // The saved or removed link changes the candidates and who set it.
+                setReloads((n) => n + 1);
+              }}
+            />
+          )}
 
           <h2 className="text-lg font-semibold text-text-primary mb-3">
             History

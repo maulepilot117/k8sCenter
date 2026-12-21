@@ -1,4 +1,5 @@
 import { LOCAL_CLUSTER_ID } from "@/src/lib/cluster.ts";
+import { helmReleaseHref } from "./helm-types.ts";
 import type { AppNotification } from "./notif-center-types.ts";
 
 interface NotifActionOpts {
@@ -64,6 +65,15 @@ export function notifActionUrl(
         )}/${encodeURIComponent(n.resourceName)}`;
       }
       return "/external-secrets/dashboard";
+    case "helm":
+      if (n.resourceNamespace && n.resourceName) {
+        return helmReleaseHref(
+          n.resourceNamespace,
+          n.resourceName,
+          n.clusterId,
+        );
+      }
+      return "/helm";
     case "rubrik": {
       // Every Rubrik event (a failed snapshot, SLA compliance, the RSC
       // connection, a monitoring gap) opens the Backups page, which lists

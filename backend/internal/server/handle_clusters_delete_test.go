@@ -31,6 +31,7 @@ func TestHandleDeleteCluster_StatusCodes(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := &captureAudit{}
+			var forgot []string
 			s := &Server{
 				Config:      &config.Config{ClusterID: "local"},
 				Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -41,6 +42,7 @@ func TestHandleDeleteCluster_StatusCodes(t *testing.T) {
 					}
 					return tc.err
 				},
+				forgetHelmCluster: func(_ context.Context, id string) { forgot = append(forgot, id) },
 			}
 			rctx := chi.NewRouteContext()
 			rctx.URLParams.Add("clusterID", "c-1")
@@ -59,6 +61,10 @@ func TestHandleDeleteCluster_StatusCodes(t *testing.T) {
 			}
 			if got := len(rec.entries); got != tc.wantAudit {
 				t.Errorf("audit entries = %d, want %d", got, tc.wantAudit)
+			}
+			// Helm tracking rows go only when the cluster really went.
+			if wantForgot := tc.wantAudit; len(forgot) != wantForgot || (wantForgot == 1 && forgot[0] != "c-1") {
+				t.Errorf("helm rows forgotten for %v, want %d call(s) for c-1", forgot, wantForgot)
 			}
 		})
 	}

@@ -181,37 +181,39 @@ func TestRubrikClause(t *testing.T) {
 func TestFeedClause(t *testing.T) {
 	// An admin sees every other row, but only their own security alerts, so
 	// there is always a predicate.
-	clause, args := feedClause(FeedScope{AllNamespaces: true, Rubrik: RubrikScope{All: true}, SecurityUser: "u1"}, 2)
-	want := "((n.source NOT IN ('rubrik', 'security') AND TRUE) OR (n.source = 'rubrik' AND TRUE) OR (n.source = 'security' AND n.target_user_id = $2))"
+	clause, args := feedClause(FeedScope{AllNamespaces: true, Rubrik: RubrikScope{All: true}, Helm: HelmScope{All: true}, SecurityUser: "u1"}, 2)
+	want := "((n.source NOT IN ('rubrik', 'helm', 'security') AND TRUE) OR (n.source = 'rubrik' AND TRUE) OR (n.source = 'helm' AND TRUE) OR (n.source = 'security' AND n.target_user_id = $2))"
 	if clause != want || len(args) != 1 || args[0] != "u1" {
 		t.Fatalf("admin: got %q %v\nwant %q [u1]", clause, args, want)
 	}
 
 	// Non-Rubrik rows keep the namespace clause at the first index, Rubrik
-	// rows get their own clause after it, and without a security user no
-	// security row passes.
+	// and Helm rows get their own clauses after it, and without a security
+	// user no security row passes.
 	clause, args = feedClause(FeedScope{Namespaces: []string{"team-a"}}, 2)
 	nsClause, _, _ := namespaceClause(false, []string{"team-a"}, 2)
 	rubrik, _, _ := rubrikClause(RubrikScope{}, 3)
-	want = "((n.source NOT IN ('rubrik', 'security') AND " + nsClause + ") OR (n.source = 'rubrik' AND " + rubrik + ") OR (n.source = 'security' AND FALSE))"
+	helm, _, _ := helmClause(HelmScope{}, 6)
+	want = "((n.source NOT IN ('rubrik', 'helm', 'security') AND " + nsClause + ") OR (n.source = 'rubrik' AND " + rubrik + ") OR (n.source = 'helm' AND " + helm + ") OR (n.source = 'security' AND FALSE))"
 	if clause != want {
 		t.Errorf("clause = %q\nwant %q", clause, want)
 	}
-	if len(args) != 4 || !slices.Equal(args[0].([]string), []string{"team-a"}) {
-		t.Errorf("args = %v, want the namespaces then the three Rubrik values", args)
+	if len(args) != 6 || !slices.Equal(args[0].([]string), []string{"team-a"}) || len(args[5].([]string)) != 0 {
+		t.Errorf("args = %v, want the namespaces, the three Rubrik values, then the two Helm values", args)
 	}
 
-	// The security user is bound after the Rubrik values.
+	// The security user is bound after the Helm values.
 	clause, args = feedClause(FeedScope{Namespaces: []string{"team-a"}, SecurityUser: "u1"}, 2)
-	if !strings.HasSuffix(clause, "(n.source = 'security' AND n.target_user_id = $6))") || len(args) != 5 || args[4] != "u1" {
+	if !strings.HasSuffix(clause, "(n.source = 'security' AND n.target_user_id = $8))") || len(args) != 7 || args[6] != "u1" {
 		t.Errorf("with a security user: got %q %v", clause, args)
 	}
 
-	// An admin's namespace scope with no Rubrik scope still hides Rubrik
-	// rows: the two are decided separately.
+	// An admin's namespace scope with no Rubrik or Helm scope still hides
+	// those rows: each is decided separately.
 	clause, args = feedClause(FeedScope{AllNamespaces: true}, 2)
-	if !strings.HasPrefix(clause, "((n.source NOT IN ('rubrik', 'security') AND TRUE) OR (n.source = 'rubrik' AND (n.resource_ns") || len(args) != 3 {
-		t.Errorf("all namespaces, no Rubrik scope: got %q %v", clause, args)
+	if !strings.HasPrefix(clause, "((n.source NOT IN ('rubrik', 'helm', 'security') AND TRUE) OR (n.source = 'rubrik' AND (n.resource_ns") ||
+		!strings.Contains(clause, "(n.source = 'helm' AND (n.resource_ns <> '' AND (n.cluster_id = '' OR n.cluster_id = $5) AND n.resource_ns = ANY($6)))") || len(args) != 5 {
+		t.Errorf("all namespaces, no Rubrik or Helm scope: got %q %v", clause, args)
 	}
 }
 
@@ -388,7 +390,7 @@ func TestFeed_RubrikMarkAllReadLeavesHiddenRowsUnread(t *testing.T) {
 	past := createdAt(t, s, r.local).Add(-time.Hour)
 	reader := uniqueName(t)
 
-	if err := s.MarkAllRead(t.Context(), reader, RubrikScope{Namespaces: []RubrikNamespace{{r.nsA, past}}}, ""); err != nil {
+	if err := s.MarkAllRead(t.Context(), reader, RubrikScope{Namespaces: []RubrikNamespace{{r.nsA, past}}}, HelmScope{}, ""); err != nil {
 		t.Fatalf("MarkAllRead: %v", err)
 	}
 	read := readIDs(t, s, reader, r.all()...)
@@ -412,12 +414,12 @@ func TestFeed_RubrikMarkRead(t *testing.T) {
 	// A hidden row is not marked, and the call still succeeds, so the
 	// answer does not tell the caller the row exists.
 	for _, id := range []string{r.local2, r.remote, r.noNamespace} {
-		if err := s.MarkRead(t.Context(), reader, id, scopeA, ""); err != nil {
+		if err := s.MarkRead(t.Context(), reader, id, scopeA, HelmScope{}, ""); err != nil {
 			t.Fatalf("MarkRead(hidden %s): %v", id, err)
 		}
 	}
 	for _, id := range []string{r.local, r.diagnostic} {
-		if err := s.MarkRead(t.Context(), reader, id, scopeA, ""); err != nil {
+		if err := s.MarkRead(t.Context(), reader, id, scopeA, HelmScope{}, ""); err != nil {
 			t.Fatalf("MarkRead(visible %s): %v", id, err)
 		}
 	}
@@ -429,7 +431,7 @@ func TestFeed_RubrikMarkRead(t *testing.T) {
 	}
 
 	// An admin marks any Rubrik row.
-	if err := s.MarkRead(t.Context(), reader, r.remote, RubrikScope{All: true}, ""); err != nil {
+	if err := s.MarkRead(t.Context(), reader, r.remote, RubrikScope{All: true}, HelmScope{All: true}, ""); err != nil {
 		t.Fatalf("MarkRead(admin): %v", err)
 	}
 	if !readIDs(t, s, reader, r.remote)[r.remote] {
@@ -437,7 +439,7 @@ func TestFeed_RubrikMarkRead(t *testing.T) {
 	}
 
 	// An id that names no row still fails, as it did before the filter.
-	if err := s.MarkRead(t.Context(), reader, "00000000-0000-4000-8000-000000000000", scopeA, ""); err == nil {
+	if err := s.MarkRead(t.Context(), reader, "00000000-0000-4000-8000-000000000000", scopeA, HelmScope{}, ""); err == nil {
 		t.Error("MarkRead of an unknown id succeeded, want the foreign-key error")
 	}
 }

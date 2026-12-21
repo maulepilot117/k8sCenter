@@ -65,3 +65,69 @@ test("a slow response for the old namespace does not replace the new one", async
   expect(body().queryByText("stale")).toBeNull();
   expect(body().getByText("fresh")).toBeTruthy();
 });
+
+function listWith(tracking: Record<string, unknown>) {
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ data: [{ ...release("web", "team-a"), tracking }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as unknown as typeof fetch;
+}
+
+const base = { updateAvailable: false, comparable: true, lastSeen: "" };
+
+test("shows Update when a newer version exists", async () => {
+  listWith({
+    ...base,
+    status: "linked",
+    latest: "2.0.0",
+    updateAvailable: true,
+  });
+  render(<HelmReleases />);
+  await waitFor(() => body().getByText("2.0.0"));
+  expect(body().getByText("Update")).toBeTruthy();
+});
+
+test("shows Pick source for an ambiguous match", async () => {
+  listWith({ ...base, status: "ambiguous" });
+  render(<HelmReleases />);
+  const link = await waitFor(() => body().getByText("Pick source"));
+  expect(link.getAttribute("href")).toBe("/helm/team-a/web#source");
+});
+
+test("a release not checked yet says so", async () => {
+  listWith({ ...base, status: "pending" });
+  render(<HelmReleases />);
+  await waitFor(() => body().getByText("Not checked yet"));
+});
+
+test("an unreachable repository is named, and the stored latest still shows", async () => {
+  listWith({
+    ...base,
+    status: "unreachable",
+    source: {
+      kind: "repo",
+      ref: "https://charts.example.com",
+      method: "manual",
+    },
+    latest: "2.0.0",
+    updateAvailable: true,
+  });
+  render(<HelmReleases />);
+  await waitFor(() => body().getByText("2.0.0"));
+  expect(body().getByText("Update")).toBeTruthy();
+  expect(body().getByText("Repository unreachable")).toBeTruthy();
+});
+
+test("an unreachable Artifact Hub with nothing stored says only that", async () => {
+  listWith({ ...base, status: "unreachable" });
+  render(<HelmReleases />);
+  await waitFor(() => body().getByText("Artifact Hub unreachable"));
+});
+
+test("a failed check says so instead of looking current", async () => {
+  listWith({ ...base, status: "error", latest: "2.0.0" });
+  render(<HelmReleases />);
+  const link = await waitFor(() => body().getByText("Check failed"));
+  expect(link.getAttribute("href")).toBe("/helm/team-a/web#source");
+});

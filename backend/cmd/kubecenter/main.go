@@ -880,7 +880,12 @@ func main() {
 	limitsHandler := limits.NewHandler(informerMgr, accessChecker, logger)
 	limitsHandler.Clients = clusterRouter
 	clusterRouter.RegisterEvictHook(limitsHandler.EvictRemoteCache)
-	helmHandler := helm.NewHandler(clusterRouter, logger)
+	var helmStore *helm.Store
+	if dbPool != nil {
+		helmStore = helm.NewStore(dbPool)
+	}
+	helmArtifactHub := helm.NewArtifactHub(helm.ArtifactHubAPI)
+	helmHandler := helm.NewHandler(clusterRouter, logger, helmStore, helmArtifactHub, auditLogger)
 	clusterRouter.RegisterEvictHook(helmHandler.EvictRemoteCache)
 
 	// Velero backup/restore handler
@@ -987,6 +992,15 @@ func main() {
 		// Limits checker — monitors quotas and dispatches threshold notifications
 		limitsChecker = limits.NewChecker(limitsHandler, notifService, limits.DefaultCheckInterval, logger)
 		limitsChecker.Start(ctx)
+
+		// Helm version checker: on whenever PostgreSQL is. The service
+		// account reads releases only in rbac.secretsReaderNamespaces; every
+		// other release is checked from what users' reads recorded. Helm
+		// alerts go to the release list's audience (Secret list access).
+		helmChecker := helm.NewChecker(helmStore, helmArtifactHub, notifService, baseCS, cfg.Helm.SecretsReaderNamespaces, logger)
+		helmChecker.Start(ctx)
+		helmHandler.SetChecker(helmChecker)
+		notifCenterHandler.Helm = helm.NewVisibility(accessChecker)
 	}
 
 	// Cert-Manager integration

@@ -20,6 +20,7 @@ const SOURCE_COLORS: Record<NotifSource, string> = {
   velero: "var(--accent)",
   certmanager: "var(--success)",
   external_secrets: "var(--accent-secondary)",
+  helm: "var(--accent)",
   // Not --success: a source badge on "Rubrik snapshot failed" must not read
   // as a good outcome; the severity dot carries the outcome.
   rubrik: "var(--accent-secondary)",

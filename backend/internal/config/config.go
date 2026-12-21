@@ -32,6 +32,16 @@ type Config struct {
 	CORS        CORSConfig        `koanf:"cors"`
 	CiliumAgent CiliumAgentConfig `koanf:"ciliumagent"`
 	Rubrik      RubrikConfig      `koanf:"rubrik"`
+	Helm        HelmConfig        `koanf:"helm"`
+}
+
+// HelmConfig configures Helm release tracking.
+type HelmConfig struct {
+	// SecretsReaderNamespaces are the namespaces where the service account
+	// may read Secrets (rbac.secretsReaderNamespaces), so the version checker
+	// reads their releases itself and sees command-line installs there
+	// (KUBECENTER_HELM_SECRETSREADERNAMESPACES, comma-separated).
+	SecretsReaderNamespaces []string `koanf:"secretsreadernamespaces"`
 }
 
 // AuditConfig holds configuration for audit logging.

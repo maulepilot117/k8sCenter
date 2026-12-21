@@ -4,7 +4,14 @@ import ChromeLayout from "../../../layouts/ChromeLayout.astro";
 
 const namespace = decodeURIComponent(Astro.params.namespace as string);
 const name = decodeURIComponent(Astro.params.name as string);
+// A notification link names the remote cluster the release is on.
+const cluster = Astro.url.searchParams.get("cluster") ?? undefined;
 ---
 <ChromeLayout>
-  <HelmReleaseDetail client:load namespace={namespace} name={name} />
+  <HelmReleaseDetail
+    client:load
+    namespace={namespace}
+    name={name}
+    linkCluster={cluster}
+  />
 </ChromeLayout>

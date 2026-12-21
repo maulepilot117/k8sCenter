@@ -332,9 +332,11 @@ func (s *NotificationService) broadcast(n Notification, id string) {
 // carries nothing; the frame only tells clients to refetch, and the feed's
 // Rubrik filter decides what they get back. A security row's payload is the
 // id alone for the same reason: the feed shows it to one user (KTD12), and
-// its title would tell everyone else that someone's account changed.
+// its title would tell everyone else that someone's account changed. A Helm
+// row's payload is the id alone too: its title names a release, and the feed
+// shows it only to those who can read that release's namespace.
 func broadcastPayload(n Notification) json.RawMessage {
-	if n.Source == SourceRubrik || n.Source == SourceSecurity {
+	if n.Source == SourceRubrik || n.Source == SourceSecurity || n.Source == SourceHelm {
 		refresh, _ := json.Marshal(map[string]any{"id": n.ID})
 		return json.RawMessage(refresh)
 	}

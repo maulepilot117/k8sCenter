@@ -99,6 +99,7 @@ test("CAPABILITY_OPERATION_IDS matches the expected literal set (self-consistenc
     "gateway.read",
     "gitops.applications",
     "helm.list",
+    "helm.tracking",
     "incidents.capture",
     "limits.read",
     "logs.search",

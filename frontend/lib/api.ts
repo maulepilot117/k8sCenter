@@ -281,6 +281,12 @@ export async function api<T>(
     return { data: undefined as unknown as T } as APIResponse<T>;
   }
 
+  // A bare 202 (e.g. POST /helm/check) carries no body either.
+  if (res.status === 202) {
+    const text = await res.text();
+    return (text ? JSON.parse(text) : { data: undefined }) as APIResponse<T>;
+  }
+
   return await res.json();
 }
 

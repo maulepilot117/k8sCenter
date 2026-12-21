@@ -36,7 +36,10 @@ type Handler struct {
 	Namespaces corev1listers.NamespaceLister
 	// Rubrik decides which namespaces' Rubrik rows a non-admin may see
 	// (KTD11). Without it, Rubrik rows are admin-only.
-	Rubrik      RubrikVisibility
+	Rubrik RubrikVisibility
+	// Helm decides which namespaces' Helm rows a non-admin may see. Without
+	// it, Helm rows are admin-only.
+	Helm        HelmVisibility
 	AuditLogger audit.Logger
 	Logger      *slog.Logger
 }
@@ -51,6 +54,15 @@ type Handler struct {
 // answer.
 type RubrikVisibility interface {
 	AllowedNamespaces(ctx context.Context, user *auth.User, clusterID string, candidates []string) (allowed map[string]time.Time, admin bool, err error)
+}
+
+// HelmVisibility is the Helm package's answer to which local namespaces'
+// Helm rows a user may see: those where they can list Secrets, as the
+// release list requires. Defined here so this package does not import helm.
+// admin is true for a user who sees every row; one failed check fails the
+// whole answer.
+type HelmVisibility interface {
+	SecretNamespaces(ctx context.Context, user *auth.User, candidates []string) (allowed []string, admin bool, err error)
 }
 
 // --- Feed endpoints (all authenticated users) ---
@@ -75,6 +87,7 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 		Namespaces:    namespaces,
 		AllNamespaces: all,
 		Rubrik:        h.rubrikScope(r, user),
+		Helm:          h.helmScope(r, user),
 		SecurityUser:  securityUser(user),
 		Source:        Source(r.URL.Query().Get("source")),
 		Severity:      Severity(r.URL.Query().Get("severity")),
@@ -138,7 +151,7 @@ func (h *Handler) HandleUnreadCount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scope := FeedScope{Namespaces: namespaces, AllNamespaces: all, Rubrik: h.rubrikScope(r, user), SecurityUser: securityUser(user)}
+	scope := FeedScope{Namespaces: namespaces, AllNamespaces: all, Rubrik: h.rubrikScope(r, user), Helm: h.helmScope(r, user), SecurityUser: securityUser(user)}
 	count, err := h.Service.store.UnreadCount(r.Context(), user.KubernetesUsername, scope)
 	if err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to count unread", "")
@@ -164,7 +177,7 @@ func (h *Handler) HandleMarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Service.store.MarkRead(r.Context(), user.KubernetesUsername, id, h.rubrikScope(r, user), securityUser(user)); err != nil {
+	if err := h.Service.store.MarkRead(r.Context(), user.KubernetesUsername, id, h.rubrikScope(r, user), h.helmScope(r, user), securityUser(user)); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to mark read", "")
 		return
 	}
@@ -180,7 +193,7 @@ func (h *Handler) HandleMarkAllRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Service.store.MarkAllRead(r.Context(), user.KubernetesUsername, h.rubrikScope(r, user), securityUser(user)); err != nil {
+	if err := h.Service.store.MarkAllRead(r.Context(), user.KubernetesUsername, h.rubrikScope(r, user), h.helmScope(r, user), securityUser(user)); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to mark all read", "")
 		return
 	}
@@ -600,7 +613,7 @@ func (h *Handler) rubrikScopeFrom(ctx context.Context, user *auth.User, candidat
 	if auth.IsAdmin(user) {
 		return RubrikScope{All: true}
 	}
-	if !rubrikProviderSet(h.Rubrik) {
+	if !providerSet(h.Rubrik) {
 		return RubrikScope{}
 	}
 	names, err := candidates(ctx)
@@ -630,9 +643,46 @@ func (h *Handler) rubrikScopeFrom(ctx context.Context, user *auth.User, candidat
 	return scope
 }
 
-// rubrikProviderSet reports whether p is a usable provider. An interface
+// helmScope returns the Helm rows user may see in the feed. Like rubrikScope
+// it never fails: when the scope cannot be computed, Helm rows are hidden.
+func (h *Handler) helmScope(r *http.Request, user *auth.User) HelmScope {
+	return h.helmScopeFrom(r.Context(), user, h.Service.store.HelmFeedNamespaces)
+}
+
+// helmScopeFrom is helmScope with the candidate namespaces taken from
+// candidates. Admins see every Helm row; anyone else sees the local
+// cluster's rows in the candidates where the provider says they can list
+// Secrets. Without a provider, or when candidates or the provider fail, or
+// the provider calls a non-admin an admin, no Helm row is admitted.
+func (h *Handler) helmScopeFrom(ctx context.Context, user *auth.User, candidates func(context.Context) ([]string, error)) HelmScope {
+	if auth.IsAdmin(user) {
+		return HelmScope{All: true}
+	}
+	if !providerSet(h.Helm) {
+		return HelmScope{}
+	}
+	names, err := candidates(ctx)
+	if err != nil {
+		h.Logger.Warn("helm feed namespaces failed; hiding Helm rows", "user", user.KubernetesUsername, "error", err)
+		return HelmScope{}
+	}
+	if len(names) == 0 {
+		return HelmScope{}
+	}
+	allowed, admin, err := h.Helm.SecretNamespaces(ctx, user, names)
+	if err != nil {
+		h.Logger.Warn("helm feed visibility failed; hiding Helm rows", "user", user.KubernetesUsername, "error", err)
+		return HelmScope{}
+	}
+	if admin {
+		return HelmScope{}
+	}
+	return HelmScope{Namespaces: allowed}
+}
+
+// providerSet reports whether p is a usable provider. An interface
 // holding a nil pointer is not nil, and calling it would panic.
-func rubrikProviderSet(p RubrikVisibility) bool {
+func providerSet(p any) bool {
 	if p == nil {
 		return false
 	}

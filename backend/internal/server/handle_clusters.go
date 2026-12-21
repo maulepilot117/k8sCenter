@@ -325,6 +325,12 @@ func (s *Server) handleDeleteCluster(w http.ResponseWriter, r *http.Request) {
 	// The binding row goes with the cluster (FK cascade); drop its cached
 	// Prometheus client too.
 	s.evictMetricsClient(id)
+	// Its Helm releases are no longer checked or alerted on.
+	if s.forgetHelmCluster != nil {
+		s.forgetHelmCluster(r.Context(), id)
+	} else if s.HelmHandler != nil {
+		s.HelmHandler.ForgetCluster(r.Context(), id)
+	}
 
 	// Audit log
 	user, _ := auth.UserFromContext(r.Context())

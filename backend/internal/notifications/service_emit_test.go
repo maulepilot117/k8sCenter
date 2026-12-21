@@ -57,6 +57,7 @@ var allSources = []Source{
 	SourceExternalSecrets,
 	SourceRubrik,
 	SourceSecurity,
+	SourceHelm,
 }
 
 func TestAllSources_MatchesTypesGo(t *testing.T) {
@@ -203,7 +204,7 @@ func newTestService(st *Store) (*NotificationService, *recordingBroadcaster) {
 // idOnlyBroadcast reports a source whose live push is the row id alone:
 // Rubrik (KTD11) and security alerts (KTD12).
 func idOnlyBroadcast(src Source) bool {
-	return src == SourceRubrik || src == SourceSecurity
+	return src == SourceRubrik || src == SourceSecurity || src == SourceHelm
 }
 
 // assertBroadcast checks that exactly one feed event was broadcast for the

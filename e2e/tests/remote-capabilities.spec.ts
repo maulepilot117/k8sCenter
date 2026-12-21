@@ -189,6 +189,7 @@ test.describe.serial("Remote cluster capabilities", () => {
       "cluster.info",
       "limits.read",
       "helm.list",
+      "helm.tracking",
       "scanning.read",
     ]) {
       expect(byId.get(id)?.platformSupported, id).toBe(true);
