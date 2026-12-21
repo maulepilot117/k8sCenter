@@ -646,3 +646,54 @@ func TestChecker_RemoteAlertNamesCluster(t *testing.T) {
 		t.Fatalf("notifications = %+v", got)
 	}
 }
+
+// An admin repository carrying the deployed version is linked before Artifact
+// Hub is asked, and its index is fetched once for the match and the check.
+func TestChecker_RepositoryMatchedBeforeArtifactHub(t *testing.T) {
+	allowLoopback(t)
+	st := testStore(t)
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, "apiVersion: v1\nentries:\n  nginx:\n    - version: 1.3.0\n    - version: 1.2.3\n")
+	}))
+	t.Cleanup(srv.Close)
+	f, ah := newFakeAH(t, "nginx", 0, fxPkg{repo: "bitnami", name: "nginx", home: "https://h", source: "https://s1", versions: []string{"1.2.3"}})
+	rs := newFakeRepoStore()
+	id, _ := rs.Create(t.Context(), Repository{Name: "internal", Kind: RepoHTTP, URL: srv.URL}, "", "a")
+	c := NewChecker(st, ah, &fakeNotifier{}, nil, nil, quietLogger())
+	c.repos = rs
+	k := seed(t, st, uniqueNS(t, "a"), "web", "1.2.3", nil)
+	c.checkKey(t.Context(), k)
+
+	tr := state(t, st, k)
+	if tr.Link == nil || tr.Link.Kind != SourceRepository || tr.Link.Ref != fmt.Sprint(id) || tr.Link.Method != LinkMatched {
+		t.Fatalf("link = %+v, want the admin repository", tr.Link)
+	}
+	if tr.State.Status != StatusLinked || tr.State.Latest != "1.3.0" {
+		t.Fatalf("state = %+v", tr.State)
+	}
+	if hits.Load() != 1 || f.requests.Load() != 0 {
+		t.Fatalf("index fetched %d times, Artifact Hub asked %d times; want 1 and 0", hits.Load(), f.requests.Load())
+	}
+}
+
+// Every repository failing and Artifact Hub having no match is unreachable, not none.
+func TestChecker_RepositoriesDownAndNoArtifactHubMatchIsUnreachable(t *testing.T) {
+	allowLoopback(t)
+	st := testStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	_, ah := newFakeAH(t, "nginx", 0)
+	rs := newFakeRepoStore()
+	_, _ = rs.Create(t.Context(), Repository{Name: "internal", Kind: RepoHTTP, URL: srv.URL}, "", "a")
+	c := NewChecker(st, ah, &fakeNotifier{}, nil, nil, quietLogger())
+	c.repos = rs
+	k := seed(t, st, uniqueNS(t, "a"), "web", "1.2.3", nil)
+	c.checkKey(t.Context(), k)
+	if tr := state(t, st, k); tr.Link != nil || tr.State == nil || tr.State.Status != StatusUnreachable {
+		t.Fatalf("tracking = %+v %+v, want unreachable", tr.Link, tr.State)
+	}
+}

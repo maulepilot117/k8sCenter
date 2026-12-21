@@ -3,11 +3,53 @@ package helm
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 const maxMatchChecks = 10
+
+// sourceVersions lists the versions link's source publishes. The checker
+// passes its per-pass cached lookup, so a pass reads each repository's
+// index once per chart.
+type sourceVersions func(ctx context.Context, link *Link) ([]string, error)
+
+// matchRepositories finds the admin repositories publishing snap's chart at
+// exactly snap.ChartVersion: one is a link, several are candidates
+// (ambiguous), none falls through to Artifact Hub. A repository that fails
+// to answer is skipped; the error is returned only when every one failed.
+func matchRepositories(ctx context.Context, versions sourceVersions, repos []Repository, snap Snapshot) (*Link, []Candidate, error) {
+	var carriers []Repository
+	failed := 0
+	var lastErr error
+	for _, r := range repos {
+		ref := strconv.FormatInt(r.ID, 10)
+		vs, err := versions(ctx, &Link{Kind: SourceRepository, Ref: ref, Chart: snap.Chart})
+		switch {
+		case errors.Is(err, errChartNotInSource): // answered: not here
+		case err != nil:
+			failed, lastErr = failed+1, err
+		case slices.Contains(vs, snap.ChartVersion):
+			carriers = append(carriers, r)
+		}
+	}
+	switch len(carriers) {
+	case 0:
+		if failed > 0 && failed == len(repos) {
+			return nil, nil, lastErr
+		}
+		return nil, nil, nil
+	case 1:
+		return &Link{Kind: SourceRepository, Ref: strconv.FormatInt(carriers[0].ID, 10), Chart: snap.Chart, Method: LinkMatched}, nil, nil
+	}
+	out := make([]Candidate, len(carriers))
+	for i, r := range carriers {
+		out[i] = Candidate{Kind: SourceRepository, Ref: strconv.FormatInt(r.ID, 10), DisplayName: r.Name}
+	}
+	return nil, out, nil
+}
 
 // Match finds the Artifact Hub package a release was installed from. It
 // links only on a clear winner among packages that published the deployed

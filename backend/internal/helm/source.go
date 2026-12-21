@@ -73,7 +73,7 @@ func (h *Handler) resolve(ctx context.Context, kind SourceKind, ref string) (*re
 // SetRepoStore wires the admin repositories; nil leaves none.
 func (h *Handler) SetRepoStore(r *RepoStore) {
 	if r != nil { // a typed nil in an interface is not nil
-		h.repos = r
+		h.repos, h.repoAdmin = r, r
 	}
 }
 

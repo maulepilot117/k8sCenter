@@ -70,13 +70,15 @@ type Handler struct {
 	// namespaced list is read live, so the cache key stays (cluster, identity).
 	all *remotecache.Cache[[]ReleaseSummary]
 
-	store   trackingStore // nil without a database: no tracking
-	ah      artifactHub   // nil: Artifact Hub search and links unavailable
-	repos   repoGetter    // nil: no admin repositories; repository links are gone
-	audit   audit.Logger
-	checker checkTrigger  // nil until the version checker runs
-	restCfg RESTConfigs   // nil until wired: no upgrade or rollback
-	access  accessChecker // nil until wired: writes refused
+	store trackingStore // nil without a database: no tracking
+	ah    artifactHub   // nil: Artifact Hub search and links unavailable
+	repos repoGetter    // nil: no admin repositories; repository links are gone
+	// repoAdmin lists and edits admin repositories; nil without a database.
+	repoAdmin repoAdmin
+	audit     audit.Logger
+	checker   checkTrigger  // nil until the version checker runs
+	restCfg   RESTConfigs   // nil until wired: no upgrade or rollback
+	access    accessChecker // nil until wired: writes refused
 	// baseCtx is what background writes derive from (SetBaseContext).
 	baseCtx context.Context
 	writes  writeLog
@@ -469,8 +471,34 @@ func (h *Handler) HandleLinkSource(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteError(w, http.StatusBadRequest, "Artifact Hub has no package "+body.Ref, "")
 			return
 		}
+	case SourceRepository:
+		id, err := strconv.ParseInt(body.Ref, 10, 64)
+		if err == nil && h.repos != nil {
+			_, _, err = h.repos.Get(ctx, id)
+		} else if err == nil {
+			err = ErrRepoNotFound
+		}
+		var numErr *strconv.NumError
+		if errors.Is(err, ErrRepoNotFound) || errors.As(err, &numErr) {
+			httputil.WriteError(w, http.StatusBadRequest, msgUnknownRepo, "")
+			return
+		} else if err != nil {
+			h.logger.Warn("helm repository read failed", "error", err)
+			httputil.WriteError(w, http.StatusInternalServerError, "failed to read the repository", "")
+			return
+		}
+		body.Ref = strconv.FormatInt(id, 10) // canonical, so a repository delete drops the link
+	case SourceOCI:
+		if err := validateOCIRef(ctx, body.Ref); errors.Is(err, ErrRepoURLNotAllowed) {
+			h.logger.Info("helm OCI reference refused", "cluster", clusterID, "error", err)
+			httputil.WriteError(w, http.StatusBadRequest, msgRepoAddress, "")
+			return
+		} else if err != nil {
+			httputil.WriteError(w, http.StatusBadRequest, err.Error(), "")
+			return
+		}
 	default:
-		httputil.WriteError(w, http.StatusBadRequest, `source kind must be "artifacthub" or "repo"`, "")
+		httputil.WriteError(w, http.StatusBadRequest, `source kind must be "artifacthub", "repo", "repository" or "oci"`, "")
 		return
 	}
 
