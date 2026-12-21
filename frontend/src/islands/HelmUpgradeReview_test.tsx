@@ -78,12 +78,17 @@ test("previews the newest version first; edits disable confirm until Preview aga
   serve(posts);
   let started = 0;
   open(() => started++);
-  const confirm = (await waitFor(() =>
-    body().getByRole("button", { name: "Upgrade to 1.3.0" }),
-  )) as HTMLButtonElement;
+  const confirm = (await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  })) as HTMLButtonElement;
+  // The button is drawn once a version is chosen; wait for its preview to land.
+  await waitFor(() => body().getByText("Fixed things"));
   expect(posts[0].body.version).toBe("1.3.0");
   expect(confirm.disabled).toBe(false);
-  body().getByText("Fixed things");
   expect(body().getByRole("link", { name: "Home" }).getAttribute("rel")).toBe(
     "noopener noreferrer",
   );
@@ -130,9 +135,13 @@ test("a 409 release_changed shows its message", async () => {
     () => {},
     () => conflicts++,
   );
-  const confirm = await waitFor(() =>
-    body().getByRole("button", { name: "Upgrade to 1.3.0" }),
-  );
+  const confirm = await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  });
   await act(async () => {
     fireEvent.click(confirm);
   });
@@ -162,9 +171,13 @@ test("a failed Preview again keeps the edited text, the diffs and the error, wit
     return json({ revision: 4 }, 202);
   }) as unknown as typeof fetch;
   open();
-  const confirm = (await waitFor(() =>
-    body().getByRole("button", { name: "Upgrade to 1.3.0" }),
-  )) as HTMLButtonElement;
+  const confirm = (await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  })) as HTMLButtonElement;
   fireEvent.change(body().getByLabelText("values"), {
     target: { value: "a: [\n" },
   });
@@ -229,9 +242,13 @@ test("Escape and the backdrop do not close the review while the upgrade is being
       onStarted={() => {}}
     />,
   );
-  const confirm = await waitFor(() =>
-    body().getByRole("button", { name: "Upgrade to 1.3.0" }),
-  );
+  const confirm = await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  });
   await act(async () => {
     fireEvent.click(confirm);
   });

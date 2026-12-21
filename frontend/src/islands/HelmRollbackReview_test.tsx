@@ -48,9 +48,13 @@ test("confirm posts the target revision with the previewed revision as expectRev
       onStarted={() => started++}
     />,
   );
-  const btn = (await waitFor(() =>
-    body().getByRole("button", { name: "Roll back to revision 1" }),
-  )) as HTMLButtonElement;
+  const btn = (await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Roll back to revision 1",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  })) as HTMLButtonElement;
   expect(posts[0].path).toContain("/rollback/preview");
   expect(posts[0].body).toEqual({ revision: 1 });
   await act(async () => {
@@ -87,9 +91,13 @@ test("a 409 shows the server message", async () => {
       onConflict={() => conflicts++}
     />,
   );
-  const btn = await waitFor(() =>
-    body().getByRole("button", { name: "Roll back to revision 1" }),
-  );
+  const btn = await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Roll back to revision 1",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  });
   await act(async () => {
     fireEvent.click(btn);
   });
