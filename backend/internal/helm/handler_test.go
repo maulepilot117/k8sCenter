@@ -339,6 +339,9 @@ type stubAH struct {
 	missing bool
 }
 
+func (f *stubAH) ChartURL(context.Context, string, string) (string, error) {
+	return "", errChartNotInSource
+}
 func (f *stubAH) Search(context.Context, string) ([]AHPackage, error) { return f.pkgs, f.err }
 func (f *stubAH) Package(_ context.Context, ref string) (*AHPackage, error) {
 	if f.err != nil {

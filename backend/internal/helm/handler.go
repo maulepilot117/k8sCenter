@@ -50,6 +50,7 @@ type trackingStore interface {
 type artifactHub interface {
 	Search(ctx context.Context, chart string) ([]AHPackage, error)
 	Package(ctx context.Context, ref string) (*AHPackage, error)
+	ChartURL(ctx context.Context, ref, version string) (string, error)
 }
 
 // checkTrigger starts version checks: every release, or one.

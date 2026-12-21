@@ -38,6 +38,7 @@ jobs:
           - { pkg: ./internal/helm/, target: FuzzParseSearch }
           - { pkg: ./internal/helm/, target: FuzzParsePackage }
           - { pkg: ./internal/helm/, target: FuzzParseIndex }
+          - { pkg: ./internal/helm/, target: FuzzRepoChartURL }
           - { pkg: ./internal/helm/, target: FuzzMaskSecrets }
           - { pkg: ./internal/policy/, target: FuzzPolicyNormalizers }
           - { pkg: ./internal/externalsecrets/, target: FuzzExternalSecretsNormalizers }
