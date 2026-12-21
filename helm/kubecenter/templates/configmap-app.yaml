@@ -25,6 +25,9 @@ data:
   # The Helm version checker reads releases in these namespaces itself.
   KUBECENTER_HELM_SECRETSREADERNAMESPACES: {{ join "," . | quote }}
   {{- end }}
+  # Lets the backend refuse to upgrade or roll back its own release.
+  KUBECENTER_HELM_SELFRELEASENAME: {{ .Release.Name | quote }}
+  KUBECENTER_HELM_SELFRELEASENAMESPACE: {{ .Release.Namespace | quote }}
   {{- if .Values.monitoring.namespace }}
   KUBECENTER_MONITORING_NAMESPACE: {{ .Values.monitoring.namespace | quote }}
   {{- end }}

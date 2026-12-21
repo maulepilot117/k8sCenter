@@ -4,10 +4,11 @@
 // decodes a release Secret anyone with write access to its namespace could
 // have planted without limit. Do not swap the driver back in for reads.
 //
-// Nothing here returns release values, rendered manifest text, NOTES.txt or
-// hook bodies: charts put Secret data and passwords in all of them. Only
-// release metadata and the list of objects a release created leave this
-// package.
+// The read path returns no release values, rendered manifest text, NOTES.txt
+// or hook bodies: charts put Secret data and passwords in all of them. Only
+// release metadata and the list of objects a release created leave it. The
+// step-up preview handlers in upgrade.go and rollback.go are the only place
+// values and manifests leave the backend, and they mask Secret data first.
 package helm
 
 import (
@@ -92,4 +93,17 @@ type ReleaseDetail struct {
 	History        []Revision    `json:"history"` // newest first
 	Resources      []ResourceRef `json:"resources"`
 	ResourcesError string        `json:"resourcesError,omitempty"`
+	// ManagedBy names the GitOps tool (or k8sCenter itself) that owns the
+	// release, which would undo a change made here; nil when none does.
+	ManagedBy *ManagedBy `json:"managedBy,omitempty"`
+	// UnreadableRevisions counts history entries too large or damaged to decode.
+	UnreadableRevisions int `json:"-"`
+}
+
+// ManagedBy identifies what manages a release. Tool is "flux", "argocd" or
+// "k8scenter".
+type ManagedBy struct {
+	Tool      string `json:"tool"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name,omitempty"`
 }

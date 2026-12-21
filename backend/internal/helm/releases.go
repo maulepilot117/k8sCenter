@@ -267,6 +267,9 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 		if err != nil {
 			return err
 		}
+		if rel == nil {
+			d.UnreadableRevisions++
+		}
 		sum := summarize(s, rel)
 		desc := ""
 		if rel != nil {
@@ -297,14 +300,14 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 		d.FirstDeployed = &fd
 	}
 	d.Description = best.Info.Description
-	refs, err := resourceRefs(best.Manifest)
+	refs, managed, err := scanManifest(best.Manifest)
 	switch {
 	case errors.Is(err, errTooManyResources):
 		d.ResourcesError = tooManyResources
 	case err != nil:
 		d.ResourcesError = manifestParseError
 	default:
-		d.Resources = refs
+		d.Resources, d.ManagedBy = refs, managed
 	}
 	return d, nil
 }
@@ -314,8 +317,10 @@ type manifestObject struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Metadata   struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
+		Name        string            `json:"name"`
+		Namespace   string            `json:"namespace"`
+		Labels      map[string]string `json:"labels"`
+		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 }
 
@@ -326,12 +331,20 @@ type manifestObject struct {
 // 2 MiB and 100-document limits, so maxResources replaces those. Documents
 // without a kind (comments, empty documents) are skipped.
 func resourceRefs(manifest string) ([]ResourceRef, error) {
+	refs, _, err := scanManifest(manifest)
+	return refs, err
+}
+
+// scanManifest is resourceRefs plus the first Flux or Argo CD owner any
+// object's labels or annotations name (nil when none does).
+func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
+	var managed *ManagedBy
 	if strings.TrimSpace(manifest) == "" {
-		return []ResourceRef{}, nil
+		return []ResourceRef{}, nil, nil
 	}
 	data := []byte(manifest)
 	if err := k8syaml.CheckUnsafeTags(data); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dec := k8sutilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
 	out := []ResourceRef{}
@@ -341,25 +354,28 @@ func resourceRefs(manifest string) ([]ResourceRef, error) {
 		if err := dec.Decode(&raw); err == io.EOF {
 			break
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if docs >= maxResources {
-			return nil, errTooManyResources
+			return nil, nil, errTooManyResources
 		}
 		parsed += len(raw)
 		if err := k8syaml.CheckExpansionRatio(len(data), parsed); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var o manifestObject
 		if json.Unmarshal(raw, &o) != nil || o.Kind == "" {
 			continue
+		}
+		if managed == nil {
+			managed = managedByObject(&o)
 		}
 		out = append(out, ResourceRef{
 			APIVersion: o.APIVersion, Kind: o.Kind,
 			Namespace: o.Metadata.Namespace, Name: o.Metadata.Name,
 		})
 	}
-	return out, nil
+	return out, managed, nil
 }
 
 // scopeRefs gives each namespaced object that names no namespace the
@@ -380,4 +396,30 @@ func scopeRefs(m meta.RESTMapper, namespace string, refs []ResourceRef) {
 			r.Namespace = namespace
 		}
 	}
+}
+
+// managedByObject reports the GitOps tool whose marker o carries: Flux's
+// helm-controller labels, then Argo CD's tracking-id annotation, then its
+// legacy instance label.
+func managedByObject(o *manifestObject) *ManagedBy {
+	l, a := o.Metadata.Labels, o.Metadata.Annotations
+	if n := l["helm.toolkit.fluxcd.io/name"]; n != "" {
+		return &ManagedBy{Tool: "flux", Namespace: l["helm.toolkit.fluxcd.io/namespace"], Name: n}
+	}
+	if id := a["argocd.argoproj.io/tracking-id"]; id != "" {
+		app, _, _ := strings.Cut(id, ":")
+		// An Argo CD app name is a DNS label, so "_" can only be the separator
+		// of the namespace-qualified form.
+		ns, name, ok := strings.Cut(app, "_")
+		if !ok {
+			ns, name = "", app
+		}
+		if name != "" {
+			return &ManagedBy{Tool: "argocd", Namespace: ns, Name: name}
+		}
+	}
+	if n := l["argocd.argoproj.io/instance"]; n != "" {
+		return &ManagedBy{Tool: "argocd", Name: n}
+	}
+	return nil
 }
