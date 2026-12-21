@@ -884,6 +884,11 @@ func main() {
 	if dbPool != nil {
 		helmStore = helm.NewStore(dbPool)
 	}
+	var helmRepoStore *helm.RepoStore
+	if dbPool != nil {
+		helmRepoStore = helm.NewRepoStore(dbPool, dbEncKey)
+	}
+	_ = helmRepoStore // wired into the handler in Task 3
 	helmArtifactHub := helm.NewArtifactHub(helm.ArtifactHubAPI)
 	helmHandler := helm.NewHandler(clusterRouter, logger, helmStore, helmArtifactHub, auditLogger)
 	helmHandler.SetRESTConfigs(clusterRouter)

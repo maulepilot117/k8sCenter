@@ -19,14 +19,17 @@ type SourceKind string
 const (
 	SourceArtifactHub SourceKind = "artifacthub"
 	SourceRepo        SourceKind = "repo"
+	SourceOCI         SourceKind = "oci"        // Ref is oci://host/path/chart, without a tag
+	SourceRepository  SourceKind = "repository" // Ref is an admin repository's id in decimal
 )
 
 // LinkMethod says how a link was made.
 type LinkMethod string
 
 const (
-	LinkMatched LinkMethod = "matched"
-	LinkManual  LinkMethod = "manual"
+	LinkMatched   LinkMethod = "matched"
+	LinkManual    LinkMethod = "manual"
+	LinkInstalled LinkMethod = "installed"
 )
 
 // ReleaseKey identifies one release. ClusterID "" or "local" is the local cluster.
@@ -52,10 +55,11 @@ type Link struct {
 
 // Candidate is one possible source when a match is ambiguous.
 type Candidate struct {
-	Ref         string `json:"ref"`
-	DisplayName string `json:"displayName"`
-	Publisher   string `json:"publisher"`
-	Verified    bool   `json:"verified"`
+	Kind        SourceKind `json:"kind,omitempty"` // empty means Artifact Hub
+	Ref         string     `json:"ref"`
+	DisplayName string     `json:"displayName"`
+	Publisher   string     `json:"publisher"`
+	Verified    bool       `json:"verified"`
 }
 
 // Check statuses. The frontend mirrors them in HelmTrackingStatus.
