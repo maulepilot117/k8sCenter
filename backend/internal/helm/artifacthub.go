@@ -28,7 +28,8 @@ const (
 	ahImageBase    = "https://artifacthub.io/image/"
 )
 
-// ErrUnreachable covers network errors, 429 and 5xx from Artifact Hub.
+// ErrUnreachable covers network errors, 429 and 5xx from Artifact Hub, and a
+// rate-limit wait that cannot finish before the deadline.
 var ErrUnreachable = errors.New("artifact hub unreachable")
 
 // AHPackage is a Helm package on Artifact Hub.
@@ -173,7 +174,7 @@ func (a *ArtifactHub) get(ctx context.Context, path string) (ahResponse, error) 
 		if ctx.Err() != nil {
 			return ahResponse{}, ctx.Err()
 		}
-		return ahResponse{}, fmt.Errorf("artifact hub rate limit: %w", err)
+		return ahResponse{}, fmt.Errorf("%w: rate limit: %w", ErrUnreachable, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {

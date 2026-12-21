@@ -21,6 +21,10 @@ data:
   {{- with .Values.backend.config.clientIPProxyCIDRs }}
   KUBECENTER_SERVER_CLIENTIPPROXYCIDRS: {{ join "," . | quote }}
   {{- end }}
+  {{- with .Values.rbac.secretsReaderNamespaces }}
+  # The Helm version checker reads releases in these namespaces itself.
+  KUBECENTER_HELM_SECRETSREADERNAMESPACES: {{ join "," . | quote }}
+  {{- end }}
   {{- if .Values.monitoring.namespace }}
   KUBECENTER_MONITORING_NAMESPACE: {{ .Values.monitoring.namespace | quote }}
   {{- end }}

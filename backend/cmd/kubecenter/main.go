@@ -992,6 +992,15 @@ func main() {
 		// Limits checker — monitors quotas and dispatches threshold notifications
 		limitsChecker = limits.NewChecker(limitsHandler, notifService, limits.DefaultCheckInterval, logger)
 		limitsChecker.Start(ctx)
+
+		// Helm version checker: on whenever PostgreSQL is. The service
+		// account reads releases only in rbac.secretsReaderNamespaces; every
+		// other release is checked from what users' reads recorded. Helm
+		// alerts go to the release list's audience (Secret list access).
+		helmChecker := helm.NewChecker(helmStore, helmArtifactHub, notifService, baseCS, cfg.Helm.SecretsReaderNamespaces, logger)
+		helmChecker.Start(ctx)
+		helmHandler.SetChecker(helmChecker)
+		notifCenterHandler.Helm = helm.NewVisibility(accessChecker)
 	}
 
 	// Cert-Manager integration

@@ -323,3 +323,81 @@ func (s *Store) ReplaceLink(ctx context.Context, k ReleaseKey, link *Link) error
 	}
 	return tx.Commit(ctx)
 }
+
+// CommitCheck saves st as k's check state, and link (when not nil) as its
+// link, only if k is still as the check saw it in seen: the same link (kind,
+// ref and link time), not unlinked by the user when it had none, and the
+// same last_notified. The snapshot row is locked as ReplaceLink locks it, so
+// a link change by a user or a second checker cannot interleave; a check
+// never undoes a user's link change, and a version is announced at most once.
+// It reports whether it saved; a pruned release is not saved either.
+func (s *Store) CommitCheck(ctx context.Context, k ReleaseKey, seen Tracking, link *Link, st CheckState) (bool, error) {
+	cid := normCluster(k.ClusterID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin helm check: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	var kind, ref, status, notified *string
+	var linkedAt *time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT l.kind, l.ref, l.linked_at, c.status, c.last_notified
+		FROM helm_release_snapshots h
+		LEFT JOIN helm_source_links l USING (cluster_id, namespace, release)
+		LEFT JOIN helm_version_checks c USING (cluster_id, namespace, release)
+		WHERE h.cluster_id=$1 AND h.namespace=$2 AND h.release=$3
+		FOR UPDATE OF h`, cid, k.Namespace, k.Release).Scan(&kind, &ref, &linkedAt, &status, &notified)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("lock helm snapshot: %w", err)
+	}
+	seenNotified := ""
+	if seen.State != nil {
+		seenNotified = seen.State.LastNotified
+	}
+	switch {
+	case deref(notified) != seenNotified:
+		return false, nil
+	case seen.Link == nil && (kind != nil || deref(status) == StatusUnlinked):
+		return false, nil
+	case seen.Link != nil && (kind == nil || SourceKind(*kind) != seen.Link.Kind || *ref != seen.Link.Ref || !linkedAt.Equal(seen.Link.LinkedAt)):
+		return false, nil
+	}
+	if link != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO helm_source_links (cluster_id, namespace, release, kind, ref, chart, method, linked_by, linked_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())`,
+			cid, k.Namespace, k.Release, string(link.Kind), link.Ref, link.Chart, string(link.Method), link.LinkedBy); err != nil {
+			return false, fmt.Errorf("save helm link: %w", err)
+		}
+	}
+	cands := st.Candidates
+	if cands == nil {
+		cands = []Candidate{}
+	}
+	b, err := json.Marshal(cands)
+	if err != nil {
+		return false, fmt.Errorf("encode helm candidates: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO helm_version_checks (cluster_id, namespace, release, status, latest, checked_at, detail, last_notified, candidates)
+		VALUES ($1,$2,$3,$4,$5,now(),$6,$7,$8)
+		ON CONFLICT (cluster_id, namespace, release) DO UPDATE SET
+			status=EXCLUDED.status, latest=EXCLUDED.latest, checked_at=now(), detail=EXCLUDED.detail,
+			last_notified=EXCLUDED.last_notified, candidates=EXCLUDED.candidates`,
+		cid, k.Namespace, k.Release, st.Status, st.Latest, st.Detail, st.LastNotified, b); err != nil {
+		return false, fmt.Errorf("save helm check: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit helm check: %w", err)
+	}
+	return true, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}

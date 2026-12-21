@@ -488,7 +488,10 @@ rbac:
   # When non-empty, render kubecenter-secrets-reader ClusterRole AND
   # bind it via RoleBinding in each listed namespace. Without this,
   # the UI's secret-reveal feature returns Forbidden for tenants
-  # outside the install namespace.
+  # outside the install namespace. The Helm version checker also reads
+  # the releases in these namespaces with the service account, so
+  # command-line installs and upgrades there are tracked without a page
+  # visit.
   secretsReaderNamespaces: []
   # - team-a
   # - team-b

@@ -518,3 +518,16 @@ func TestDataEncryptionKey(t *testing.T) {
 		t.Errorf("with an encryption key = %q; want it", got)
 	}
 }
+
+// The Helm chart renders rbac.secretsReaderNamespaces as one comma-joined
+// env var.
+func TestLoadHelmSecretsReaderNamespaces(t *testing.T) {
+	t.Setenv("KUBECENTER_HELM_SECRETSREADERNAMESPACES", "apps, infra")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := strings.Join(cfg.Helm.SecretsReaderNamespaces, " "); got != "apps infra" {
+		t.Errorf("Helm.SecretsReaderNamespaces = %q", cfg.Helm.SecretsReaderNamespaces)
+	}
+}

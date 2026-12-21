@@ -325,12 +325,31 @@ func securityClause(securityUser string, argIdx int) (clause string, args []any)
 	return fmt.Sprintf("n.target_user_id = $%d", argIdx), []any{securityUser}
 }
 
+// helmSource is SourceHelm as a SQL literal, like rubrikSource.
+const helmSource = "'" + string(SourceHelm) + "'"
+
+// helmClause returns the predicate a Helm row must meet to be visible in
+// scope, bound from $argIdx, and the values to bind. ok is false only for
+// scope.All. A row passes when it is on the local cluster and its namespace
+// is listed; an empty list passes no row.
+func helmClause(scope HelmScope, argIdx int) (clause string, args []any, ok bool) {
+	if scope.All {
+		return "", nil, false
+	}
+	names := scope.Namespaces
+	if names == nil {
+		names = []string{}
+	}
+	clause = fmt.Sprintf("(n.resource_ns <> '' AND (n.cluster_id = '' OR n.cluster_id = $%d) AND n.resource_ns = ANY($%d))", argIdx, argIdx+1)
+	return clause, []any{k8s.LocalClusterID, names}, true
+}
+
 // feedClause returns the feed's visibility predicate for scope, bound from
-// $argIdx, and the values to bind. Rows from every source but Rubrik and
-// security keep namespaceClause unchanged, Rubrik rows meet rubrikClause
-// instead, and security rows meet securityClause. There is always a
-// predicate: even an admin, who sees every other row, sees only their own
-// security alerts.
+// $argIdx, and the values to bind. Rows from every source but Rubrik, Helm
+// and security keep namespaceClause unchanged, Rubrik rows meet rubrikClause
+// instead, Helm rows helmClause, and security rows securityClause. There is
+// always a predicate: even an admin, who sees every other row, sees only
+// their own security alerts.
 func feedClause(scope FeedScope, argIdx int) (clause string, args []any) {
 	general, nsArg, nsOK := namespaceClause(scope.AllNamespaces, scope.Namespaces, argIdx)
 	if nsOK {
@@ -344,16 +363,22 @@ func feedClause(scope FeedScope, argIdx int) (clause string, args []any) {
 		rubrik = "TRUE"
 	}
 	args = append(args, rubrikArgs...)
-	security, securityArgs := securityClause(scope.SecurityUser, argIdx+len(rubrikArgs))
+	argIdx += len(rubrikArgs)
+	helm, helmArgs, helmOK := helmClause(scope.Helm, argIdx)
+	if !helmOK {
+		helm = "TRUE"
+	}
+	args = append(args, helmArgs...)
+	security, securityArgs := securityClause(scope.SecurityUser, argIdx+len(helmArgs))
 	args = append(args, securityArgs...)
-	clause = fmt.Sprintf("((n.source NOT IN (%s, %s) AND %s) OR (n.source = %s AND %s) OR (n.source = %s AND %s))",
-		rubrikSource, securitySource, general, rubrikSource, rubrik, securitySource, security)
+	clause = fmt.Sprintf("((n.source NOT IN (%s, %s, %s) AND %s) OR (n.source = %s AND %s) OR (n.source = %s AND %s) OR (n.source = %s AND %s))",
+		rubrikSource, helmSource, securitySource, general, rubrikSource, rubrik, helmSource, helm, securitySource, security)
 	return clause, args
 }
 
 // scope returns the FeedScope opts carries.
 func (opts ListOpts) scope() FeedScope {
-	return FeedScope{Namespaces: opts.Namespaces, AllNamespaces: opts.AllNamespaces, Rubrik: opts.Rubrik, SecurityUser: opts.SecurityUser}
+	return FeedScope{Namespaces: opts.Namespaces, AllNamespaces: opts.AllNamespaces, Rubrik: opts.Rubrik, Helm: opts.Helm, SecurityUser: opts.SecurityUser}
 }
 
 // UnreadCount returns the number of unread notifications for a user that
@@ -452,6 +477,25 @@ func (s *Store) RubrikFeedNamespaces(ctx context.Context) ([]string, error) {
 	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("rubrik feed namespaces: %w", err)
+	}
+	return names, nil
+}
+
+// HelmFeedNamespaces returns the distinct namespaces of the local cluster's
+// Helm rows: the candidates whose Secret access the feed asks about. Remote
+// clusters' rows are admin-only, so they name no candidate.
+func (s *Store) HelmFeedNamespaces(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT resource_ns FROM nc_notifications
+		WHERE source = `+helmSource+` AND resource_ns <> ''
+		  AND (cluster_id = '' OR cluster_id = $1)
+		ORDER BY resource_ns`, k8s.LocalClusterID)
+	if err != nil {
+		return nil, fmt.Errorf("helm feed namespaces: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("helm feed namespaces: %w", err)
 	}
 	return names, nil
 }

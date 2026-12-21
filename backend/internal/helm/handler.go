@@ -212,26 +212,33 @@ func recordCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // upsert records rels as seen. A store error is logged, never returned.
 func (h *Handler) upsert(ctx context.Context, clusterID string, rels []ReleaseSummary) bool {
-	if h.store == nil {
-		return false
+	return h.store != nil && upsertReleases(ctx, h.store, h.logger, clusterID, rels)
+}
+
+// record stores what a fresh, successful list of namespace saw (recordList).
+func (h *Handler) record(ctx context.Context, clusterID, namespace string, rels []ReleaseSummary) {
+	if h.store != nil {
+		recordList(ctx, h.store, h.logger, clusterID, namespace, rels)
 	}
+}
+
+// upsertReleases records rels as seen, logging rather than returning a store
+// error.
+func upsertReleases(ctx context.Context, st trackingStore, logger *slog.Logger, clusterID string, rels []ReleaseSummary) bool {
 	ctx, cancel := recordCtx(ctx)
 	defer cancel()
-	if err := h.store.UpsertSnapshots(ctx, clusterID, rels); err != nil {
-		h.logger.Warn("helm snapshot record failed", "cluster", clusterID, "error", err)
+	if err := st.UpsertSnapshots(ctx, clusterID, rels); err != nil {
+		logger.Warn("helm snapshot record failed", "cluster", clusterID, "error", err)
 		return false
 	}
 	return true
 }
 
-// record stores what a fresh, successful list of namespace ("" = every
+// recordList stores what a fresh, successful list of namespace ("" = every
 // namespace) saw and prunes the releases that list no longer holds, including
 // uninstalled ones. A list with an unreadable release (no chart) is incomplete,
 // so it prunes nothing: pruning also drops links and check state.
-func (h *Handler) record(ctx context.Context, clusterID, namespace string, rels []ReleaseSummary) {
-	if h.store == nil {
-		return
-	}
+func recordList(ctx context.Context, st trackingStore, logger *slog.Logger, clusterID, namespace string, rels []ReleaseSummary) {
 	seen := make([]ReleaseSummary, 0, len(rels))
 	complete := true
 	for _, r := range rels {
@@ -241,13 +248,13 @@ func (h *Handler) record(ctx context.Context, clusterID, namespace string, rels 
 			seen = append(seen, r)
 		}
 	}
-	if !h.upsert(ctx, clusterID, seen) || !complete {
+	if !upsertReleases(ctx, st, logger, clusterID, seen) || !complete {
 		return
 	}
 	ctx, cancel := recordCtx(ctx)
 	defer cancel()
-	if err := h.store.PruneSnapshots(ctx, clusterID, namespace, seen); err != nil {
-		h.logger.Warn("helm snapshot prune failed", "cluster", clusterID, "error", err)
+	if err := st.PruneSnapshots(ctx, clusterID, namespace, seen); err != nil {
+		logger.Warn("helm snapshot prune failed", "cluster", clusterID, "error", err)
 	}
 }
 

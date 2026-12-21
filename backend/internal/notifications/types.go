@@ -33,6 +33,10 @@ const (
 	// its live push carries only the row id. Emit it with
 	// NotificationService.EmitSecurityAlert.
 	SourceSecurity Source = "security"
+	// SourceHelm is a newer chart version for a Helm release. The feed
+	// shows it to the release list's audience: admins, and users who can
+	// list Secrets in its namespace on the local cluster (HelmScope).
+	SourceHelm Source = "helm"
 )
 
 // Valid reports whether s is a known Source enum value. Used by the rule
@@ -45,7 +49,7 @@ func (s Source) Valid() bool {
 	case SourceAlert, SourcePolicy, SourceGitOps, SourceDiagnostic,
 		SourceScan, SourceCluster, SourceAudit, SourceLimits,
 		SourceVelero, SourceCertManager, SourceExternalSecrets, SourceRubrik,
-		SourceSecurity:
+		SourceSecurity, SourceHelm:
 		return true
 	}
 	return false
@@ -289,7 +293,7 @@ type RubrikNamespace struct {
 // only). The zero value therefore admits no namespaced rows: an unset or
 // empty Namespaces fails closed rather than reading as "no filter".
 //
-// Rubrik rows follow Rubrik alone.
+// Rubrik rows follow Rubrik alone, and Helm rows Helm alone.
 //
 // Security rows (SourceSecurity, KTD12) follow SecurityUser alone: a row is
 // visible only when it targets SecurityUser, the caller's local user id.
@@ -299,17 +303,30 @@ type FeedScope struct {
 	Namespaces    []string
 	AllNamespaces bool
 	Rubrik        RubrikScope
+	Helm          HelmScope
 	SecurityUser  string
 }
 
+// HelmScope is the feed's scope for rows from SourceHelm: the release list's
+// audience. The zero value admits no Helm row, so a failed check fails
+// closed.
+type HelmScope struct {
+	// All admits every Helm row (admins).
+	All bool
+	// Namespaces admits a local-cluster Helm row in a listed namespace (one
+	// where the user can list Secrets). Remote rows are admin-only.
+	Namespaces []string
+}
+
 // ListOpts controls notification feed pagination and filtering. Its
-// Namespaces, AllNamespaces, Rubrik and SecurityUser fields are the
+// Namespaces, AllNamespaces, Rubrik, Helm and SecurityUser fields are the
 // FeedScope.
 type ListOpts struct {
 	UserID        string
 	Namespaces    []string
 	AllNamespaces bool
 	Rubrik        RubrikScope
+	Helm          HelmScope
 	SecurityUser  string
 	Source        Source
 	Severity      Severity
