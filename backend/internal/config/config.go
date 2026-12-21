@@ -42,6 +42,11 @@ type HelmConfig struct {
 	// reads their releases itself and sees command-line installs there
 	// (KUBECENTER_HELM_SECRETSREADERNAMESPACES, comma-separated).
 	SecretsReaderNamespaces []string `koanf:"secretsreadernamespaces"`
+	// SelfReleaseName and SelfReleaseNamespace name the Helm release that
+	// deployed k8sCenter, so it can refuse to upgrade or roll back itself
+	// (KUBECENTER_HELM_SELFRELEASENAME, KUBECENTER_HELM_SELFRELEASENAMESPACE).
+	SelfReleaseName      string `koanf:"selfreleasename"`
+	SelfReleaseNamespace string `koanf:"selfreleasenamespace"`
 }
 
 // AuditConfig holds configuration for audit logging.

@@ -1,0 +1,147 @@
+package helm
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"helm.sh/helm/v4/pkg/release/common"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+func secretManifest(pw string) string {
+	return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\ndata:\n  password: " + pw + "\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\ndata:\n  key: visible\n"
+}
+
+func TestMaskSecrets_HidesValuesShowsChange(t *testing.T) {
+	a, b := maskSecrets(secretManifest("a")), maskSecrets(secretManifest("b"))
+	for _, out := range []string{a, b} {
+		if strings.Contains(out, "password: a") || strings.Contains(out, "password: b") {
+			t.Errorf("value leaked:\n%s", out)
+		}
+		if !strings.Contains(out, "key: visible") {
+			t.Errorf("ConfigMap data changed:\n%s", out)
+		}
+	}
+	if a == b {
+		t.Error("digests of different values are equal")
+	}
+	if !strings.Contains(a, "(masked, sha256:") {
+		t.Errorf("no placeholder:\n%s", a)
+	}
+}
+
+func TestMaskSecrets_StringDataAndOrder(t *testing.T) {
+	m := "kind: ConfigMap\nmetadata:\n  name: first\n---\nkind: Secret\nstringData:\n  k: topsecret\n"
+	out := maskSecrets(m)
+	if strings.Contains(out, "topsecret") || strings.Index(out, "first") > strings.Index(out, "stringData") {
+		t.Errorf("out:\n%s", out)
+	}
+}
+
+func TestMaskSecrets_UnparsableDocument(t *testing.T) {
+	out := maskSecrets("kind: Secret\ndata: [unclosed\n  password: hunter2\n")
+	if !strings.Contains(out, "# document 1 could not be parsed") || strings.Contains(out, "hunter2") {
+		t.Errorf("out:\n%s", out)
+	}
+}
+
+func TestUnifiedDiff_Truncates(t *testing.T) {
+	from := strings.Repeat("old line of text\n", 200000)
+	to := strings.Repeat("new line of text\n", 200000)
+	d, trunc := unifiedDiff(from, to, "a", "b")
+	if !trunc || len(d) > 1<<20 {
+		t.Errorf("truncated=%v len=%d", trunc, len(d))
+	}
+	if d, trunc := unifiedDiff("x\n", "y\n", "a", "b"); trunc || !strings.Contains(d, "-x") || !strings.Contains(d, "+y") {
+		t.Errorf("small diff = %q (%v)", d, trunc)
+	}
+}
+
+func managedManifest(meta string) string {
+	return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n" + meta
+}
+
+func TestGetRelease_ManagedBy(t *testing.T) {
+	cases := []struct {
+		name string
+		meta string
+		want *ManagedBy
+	}{
+		{"flux", "  labels:\n    helm.toolkit.fluxcd.io/name: web\n    helm.toolkit.fluxcd.io/namespace: flux-system\n", &ManagedBy{Tool: "flux", Namespace: "flux-system", Name: "web"}},
+		{"argo tracking id", "  annotations:\n    argocd.argoproj.io/tracking-id: apps_web:apps/Deployment:a/web\n", &ManagedBy{Tool: "argocd", Namespace: "apps", Name: "web"}},
+		{"argo tracking id without namespace", "  annotations:\n    argocd.argoproj.io/tracking-id: web:apps/Deployment:a/web\n", &ManagedBy{Tool: "argocd", Name: "web"}},
+		{"argo instance label", "  labels:\n    argocd.argoproj.io/instance: web\n", &ManagedBy{Tool: "argocd", Name: "web"}},
+		{"none", "", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cs := fake.NewClientset()
+			store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", managedManifest(c.meta), nil))
+			d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (d.ManagedBy == nil) != (c.want == nil) || (c.want != nil && *d.ManagedBy != *c.want) {
+				t.Errorf("ManagedBy = %+v, want %+v", d.ManagedBy, c.want)
+			}
+		})
+	}
+}
+
+func TestGetRelease_CountsUnreadableRevisions(t *testing.T) {
+	cs := fake.NewClientset(gzipBombSecret(t, "a", "big", 2))
+	store(t, cs, mkRelease("a", "big", 1, common.StatusSuperseded, "1", "", nil))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.UnreadableRevisions != 1 {
+		t.Errorf("UnreadableRevisions = %d", d.UnreadableRevisions)
+	}
+}
+
+func TestMaskSecrets_WrapperKinds(t *testing.T) {
+	for _, m := range []string{
+		"kind: List\nitems:\n- kind: Secret\n  data:\n    p: hunter2\n  stringData:\n    q: hunter3\n",
+		"kind: SecretList\nitems:\n- kind: Secret\n  data:\n    p: hunter2\n  stringData:\n    q: hunter3\n",
+	} {
+		out := maskSecrets(m)
+		if strings.Contains(out, "hunter") || strings.Count(out, "(masked, sha256:") != 2 {
+			t.Errorf("out:\n%s", out)
+		}
+	}
+}
+
+func TestMaskSecrets_NonScalarValue(t *testing.T) {
+	out := maskSecrets("kind: Secret\ndata:\n  p: {inner: hunter2}\n")
+	if strings.Contains(out, "hunter2") {
+		t.Errorf("out:\n%s", out)
+	}
+}
+
+func TestGetRelease_ManagedByKeptWhenScanFails(t *testing.T) {
+	m := managedManifest("  labels:\n    helm.toolkit.fluxcd.io/name: web\n") + "---\nkind: [unclosed\n"
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ResourcesError == "" || d.ManagedBy == nil || d.ManagedBy.Tool != "flux" {
+		t.Errorf("detail = %+v", d)
+	}
+}
+
+func TestGetRelease_NonStringMetadataValueKeepsObject(t *testing.T) {
+	m := managedManifest("  annotations:\n    foo: 1\n  labels:\n    helm.toolkit.fluxcd.io/name: web\n")
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Resources) != 1 || d.ManagedBy == nil || d.ManagedBy.Tool != "flux" {
+		t.Errorf("detail = %+v", d)
+	}
+}

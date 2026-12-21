@@ -14,7 +14,9 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-chi/chi/v5"
+	"helm.sh/helm/v4/pkg/chart"
 	"helm.sh/helm/v4/pkg/release/common"
+	"k8s.io/client-go/rest"
 
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -50,6 +52,7 @@ type trackingStore interface {
 type artifactHub interface {
 	Search(ctx context.Context, chart string) ([]AHPackage, error)
 	Package(ctx context.Context, ref string) (*AHPackage, error)
+	ChartURL(ctx context.Context, ref, version string) (string, error)
 }
 
 // checkTrigger starts version checks: every release, or one.
@@ -70,7 +73,18 @@ type Handler struct {
 	store   trackingStore // nil without a database: no tracking
 	ah      artifactHub   // nil: Artifact Hub search and links unavailable
 	audit   audit.Logger
-	checker checkTrigger // nil until the version checker runs
+	checker checkTrigger  // nil until the version checker runs
+	restCfg RESTConfigs   // nil until wired: no upgrade or rollback
+	access  accessChecker // nil until wired: writes refused
+	// baseCtx is what background writes derive from (SetBaseContext).
+	baseCtx context.Context
+	writes  writeLog
+
+	// selfName/selfNamespace name k8sCenter's own release on the local cluster.
+	selfName, selfNamespace string
+	// Test seams: the Helm SDK over one request's REST config, and the chart download.
+	newOps     func(cfg *rest.Config, namespace string) (releaseOps, error)
+	fetchChart func(ctx context.Context, link *Link, chartName, version string) (chart.Charter, string, error)
 
 	checkMu   sync.Mutex
 	lastCheck time.Time
@@ -84,6 +98,11 @@ func NewHandler(clients k8s.ClusterClients, logger *slog.Logger, st *Store, ah *
 		logger:  logger,
 		all:     remotecache.New[[]ReleaseSummary](remotecache.DefaultTTL, remotecache.DefaultMaxEntries, logger),
 		audit:   auditLog,
+		baseCtx: context.Background(),
+	}
+	h.fetchChart = h.chartFor
+	h.newOps = func(cfg *rest.Config, namespace string) (releaseOps, error) {
+		return newSDKOps(cfg, namespace, logger)
 	}
 	// A typed nil in an interface is not nil; keep the fields truly nil.
 	if st != nil {
@@ -97,6 +116,9 @@ func NewHandler(clients k8s.ClusterClients, logger *slog.Logger, st *Store, ah *
 
 // SetChecker wires the background version checker.
 func (h *Handler) SetChecker(c checkTrigger) { h.checker = c }
+
+// SetRESTConfigs wires the impersonating REST config source for the Helm SDK.
+func (h *Handler) SetRESTConfigs(r RESTConfigs) { h.restCfg = r }
 
 // EvictRemoteCache drops every identity's cached release lists for
 // clusterID. Registered as a ClusterRouter evict hook.
@@ -213,6 +235,10 @@ func (h *Handler) HandleGetRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	h.attachTracking(ctx, clusterID, one)
 	d.Tracking = one[0].Tracking
+	if d.ManagedBy == nil && h.isSelf(clusterID, d) {
+		d.ManagedBy = &ManagedBy{Tool: "k8scenter"}
+	}
+	d.LastWrite = h.writes.get(ReleaseKey{clusterID, d.Namespace, d.Name})
 	httputil.WriteData(w, d)
 }
 
@@ -344,17 +370,22 @@ func (h *Handler) requireStore(w http.ResponseWriter) bool {
 }
 
 func (h *Handler) auditSource(r *http.Request, user *auth.User, clusterID string, action audit.Action, d *ReleaseDetail, ref string, err error) {
-	if h.audit == nil {
-		return
-	}
 	result := audit.ResultSuccess
 	if err != nil {
 		result = audit.ResultFailure
 	}
-	_ = h.audit.Log(r.Context(), audit.Entry{
-		Timestamp: time.Now(), ClusterID: clusterID, User: user.Username, SourceIP: r.RemoteAddr,
+	h.auditEntry(r.Context(), r.RemoteAddr, user, clusterID, action, d, ref, result)
+}
+
+// auditEntry records action on release d. A logger error is ignored.
+func (h *Handler) auditEntry(ctx context.Context, sourceIP string, user *auth.User, clusterID string, action audit.Action, d *ReleaseDetail, detail string, result audit.Result) {
+	if h.audit == nil {
+		return
+	}
+	_ = h.audit.Log(ctx, audit.Entry{
+		Timestamp: time.Now(), ClusterID: clusterID, User: user.Username, SourceIP: sourceIP,
 		Action: action, ResourceKind: "HelmRelease", ResourceNamespace: d.Namespace, ResourceName: d.Name,
-		Result: result, Detail: ref,
+		Result: result, Detail: detail,
 	})
 }
 

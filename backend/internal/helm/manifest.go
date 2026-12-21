@@ -1,0 +1,128 @@
+package helm
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/pmezard/go-difflib/difflib"
+	k8sutilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	sigsyaml "sigs.k8s.io/yaml"
+
+	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
+)
+
+// maxDiffBytes caps a unified diff so a huge manifest cannot fill a response.
+const maxDiffBytes = 1 << 20
+
+// maskSecrets returns manifest with every Secret's data and stringData value
+// replaced by a placeholder carrying a short digest of the original, so a
+// diff shows that a value changed without showing it. Other documents pass
+// through as written; a document that cannot be parsed is replaced outright,
+// since it could hold a Secret.
+func maskSecrets(manifest string) string {
+	rd := k8sutilyaml.NewYAMLReader(bufio.NewReader(strings.NewReader(manifest)))
+	var out strings.Builder
+	for n := 1; ; n++ {
+		doc, err := rd.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			fmt.Fprintf(&out, "---\n# document %d could not be parsed\n", n)
+			break
+		}
+		out.WriteString("---\n")
+		out.WriteString(maskDocument(n, doc))
+	}
+	return out.String()
+}
+
+func maskDocument(n int, doc []byte) string {
+	bad := fmt.Sprintf("# document %d could not be parsed\n", n)
+	if k8syaml.CheckUnsafeTags(doc) != nil {
+		return bad
+	}
+	var obj map[string]any
+	if err := sigsyaml.Unmarshal(doc, &obj); err != nil {
+		return bad
+	}
+	if !maskTree(obj) {
+		return string(doc)
+	}
+	b, err := sigsyaml.Marshal(obj)
+	if err != nil {
+		return bad
+	}
+	return string(b)
+}
+
+// maskTree masks the data and stringData of every Secret under v, at any
+// depth (a List or SecretList wraps them in items), and reports whether it
+// found one.
+func maskTree(v any) (found bool) {
+	switch t := v.(type) {
+	case map[string]any:
+		if t["kind"] == "Secret" {
+			found = true
+			for _, key := range []string{"data", "stringData"} {
+				switch d := t[key].(type) {
+				case nil:
+				case map[string]any:
+					for k, val := range d {
+						d[k] = maskValue(val)
+					}
+				default:
+					t[key] = maskValue(d)
+				}
+			}
+		}
+		for _, c := range t {
+			if maskTree(c) {
+				found = true
+			}
+		}
+	case []any:
+		for _, c := range t {
+			if maskTree(c) {
+				found = true
+			}
+		}
+	}
+	return found
+}
+
+func maskValue(v any) string {
+	raw, ok := v.(string)
+	if !ok {
+		b, _ := json.Marshal(v)
+		raw = string(b)
+	}
+	sum := sha256.Sum256([]byte(raw))
+	return "(masked, sha256:" + hex.EncodeToString(sum[:4]) + ")"
+}
+
+// unifiedDiff renders the difference between two manifests with 3 lines of
+// context. Output past maxDiffBytes is cut at a line boundary and reported
+// through truncated.
+func unifiedDiff(from, to, fromName, toName string) (diff string, truncated bool) {
+	d, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+		A: difflib.SplitLines(from), B: difflib.SplitLines(to),
+		FromFile: fromName, ToFile: toName, Context: 3,
+	})
+	if err != nil { // not reachable for string inputs; fail loud rather than read as "no changes"
+		return "# diff could not be computed\n", false
+	}
+	if len(d) <= maxDiffBytes {
+		return d, false
+	}
+	d = d[:maxDiffBytes]
+	if i := strings.LastIndexByte(d, '\n'); i >= 0 {
+		d = d[:i+1]
+	}
+	return d, true
+}

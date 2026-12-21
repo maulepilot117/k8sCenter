@@ -76,3 +76,20 @@ func FuzzParseIndex(f *testing.F) {
 		}
 	})
 }
+
+// FuzzRepoChartURL: the chart URL comes out of an attacker-controlled index.
+// Oracles: no panic; the URL is "" or text of the body (a JSON escape may
+// decode to text the body does not hold verbatim). Hermetic.
+func FuzzRepoChartURL(f *testing.F) {
+	f.Add([]byte("entries:\n  web:\n  - version: 1.2.0\n    urls:\n    - charts/web-1.2.0.tgz\n"), "web", "1.2.0")
+	f.Add([]byte("entries:\n  web:\n  - urls:\n    - \"a.tgz\"\n    version: v1.2.0\n"), "web", "1.2.0")
+	f.Add([]byte(`{"entries":{"web":[{"urls":["a/b.tgz"],"version":"1.2.0"}]}}`), "web", "1.2.0")
+	f.Add([]byte(`{"entries":{"web":[{"urls":[1,{"x":[]},"b.tgz"],"version":"1.2.0"}]}}`), "web", "1.2.0")
+	f.Add([]byte("entries:\n  web:\n  - version: 1.2.0\n    urls: []\n"), "web", "1.2.0")
+	f.Fuzz(func(t *testing.T, body []byte, chart, version string) {
+		got, _ := parseChartURL(strings.NewReader(string(body)), chart, version)
+		if got != "" && !strings.Contains(string(body), got) && !strings.Contains(string(body), `\`) {
+			t.Fatalf("url %q is not in the body", got)
+		}
+	})
+}

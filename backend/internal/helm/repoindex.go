@@ -22,6 +22,7 @@ var errIndexUnsupported = errors.New("unsupported repository index format; link 
 const (
 	maxIndexBytes  = 64 << 20 // streamed, so memory does not scale with it
 	maxIndexRedirs = 3
+	maxChartURLLen = 2048
 	indexUserAgent = "k8sCenter"
 )
 
@@ -64,16 +65,14 @@ func ValidateRepoURL(ctx context.Context, raw string) error {
 // what the host resolves to, so a client is sent only this error's text.
 var ErrRepoURLNotAllowed = errors.New("Repository URL must be a public http(s) address") //nolint:staticcheck // shown to users as is
 
-// RepoVersions returns the versions of chart listed in <repoURL>/index.yaml.
-func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) {
-	if err := ValidateRepoURL(ctx, repoURL); err != nil {
-		return nil, err
-	}
-	client := &http.Client{
-		Timeout:   indexTimeout,
+// safeClient is the HTTP client for fetching from a user-linked source: no
+// proxy, the SSRF-safe dialer, and every redirect hop re-validated.
+func safeClient(maxRedirs int, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
 		Transport: &http.Transport{DialContext: dialContext, Proxy: nil},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > maxIndexRedirs {
+			if len(via) > maxRedirs {
 				return fmt.Errorf("%w: too many redirects", errRedirectBlocked)
 			}
 			if err := validateURL(req.Context(), req.URL.String()); err != nil {
@@ -82,11 +81,28 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 			return nil
 		},
 	}
+}
+
+// RepoVersions returns the versions of chart listed in <repoURL>/index.yaml.
+func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) {
+	var s versionSink
+	if err := streamIndex(ctx, repoURL, chart, &s); err != nil {
+		return nil, err
+	}
+	return s.out, nil
+}
+
+// streamIndex fetches <repoURL>/index.yaml and streams entries[chart] into s.
+func streamIndex(ctx context.Context, repoURL, chart string, s *versionSink) error {
+	if err := ValidateRepoURL(ctx, repoURL); err != nil {
+		return err
+	}
+	client := safeClient(maxIndexRedirs, indexTimeout)
 	defer client.CloseIdleConnections()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(repoURL, "/")+"/index.yaml", nil)
 	if err != nil {
-		return nil, fmt.Errorf("building index request: %w", err)
+		return fmt.Errorf("building index request: %w", err)
 	}
 	req.Header.Set("User-Agent", indexUserAgent)
 	res, err := client.Do(req)
@@ -94,38 +110,38 @@ func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) 
 		// The client's own Timeout also matches DeadlineExceeded, so only the
 		// caller's ctx decides whether this is a cancel rather than an outage.
 		if errors.Is(err, errRedirectBlocked) || ctx.Err() != nil {
-			return nil, fmt.Errorf("fetching index: %w", err)
+			return fmt.Errorf("fetching index: %w", err)
 		}
-		return nil, fmt.Errorf("%w: fetching index: %w", ErrUnreachable, err)
+		return fmt.Errorf("%w: fetching index: %w", ErrUnreachable, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
-		return nil, fmt.Errorf("%w: HTTP %d", ErrUnreachable, res.StatusCode)
+		return fmt.Errorf("%w: HTTP %d", ErrUnreachable, res.StatusCode)
 	}
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("repository index returned HTTP %d", res.StatusCode)
+		return fmt.Errorf("repository index returned HTTP %d", res.StatusCode)
 	}
 	cr := &countingReader{r: io.LimitReader(res.Body, maxIndexBytes+1)}
-	out, err := parseIndex(cr, chart)
+	err = parseIndexInto(cr, chart, s)
 	if err != nil && cr.err == nil {
 		// Learn whether the body overflowed the cap, which outranks a format error.
 		_, _ = io.Copy(io.Discard, cr)
 	}
 	if cr.n > maxIndexBytes {
-		return nil, errIndexTooLarge
+		return errIndexTooLarge
 	}
 	// A transport failure decides the outcome even when the parser saw no
 	// document yet (a repo that stalls before its first byte).
 	if cr.err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("reading index: %w", ctx.Err())
+			return fmt.Errorf("reading index: %w", ctx.Err())
 		}
-		return nil, fmt.Errorf("%w: reading index: %w", ErrUnreachable, cr.err)
+		return fmt.Errorf("%w: reading index: %w", ErrUnreachable, cr.err)
 	}
 	if err != nil && ctx.Err() != nil {
-		return nil, fmt.Errorf("reading index: %w", ctx.Err())
+		return fmt.Errorf("reading index: %w", ctx.Err())
 	}
-	return out, err
+	return err
 }
 
 type countingReader struct {
@@ -150,7 +166,17 @@ const (
 	maxJSONDepth    = 64
 )
 
-type versionSink struct{ out []string }
+type versionSink struct {
+	out []string
+	// want, when set, captures the first urls item of the entry at that
+	// version into found. Bounded: one string, whatever the index holds.
+	want, found string
+	curMatch    bool
+	curURL      string
+}
+
+// itemStart begins a chart entry.
+func (s *versionSink) itemStart() { s.curMatch, s.curURL = false, "" }
 
 func (s *versionSink) add(v string) error {
 	if v == "" || len(v) > maxIndexVersion {
@@ -160,7 +186,24 @@ func (s *versionSink) add(v string) error {
 		return errIndexTooLarge
 	}
 	s.out = append(s.out, strings.Clone(v)) // v may view the scanner's buffer
+	if s.want != "" && sameVersion(v, s.want) {
+		s.curMatch = true
+		if s.found == "" {
+			s.found = s.curURL
+		}
+	}
 	return nil
+}
+
+// url records the entry's first urls item, in either field order.
+func (s *versionSink) url(u string) {
+	if u == "" || len(u) > maxChartURLLen || s.curURL != "" {
+		return
+	}
+	s.curURL = strings.Clone(u)
+	if s.curMatch && s.found == "" {
+		s.found = s.curURL
+	}
 }
 
 // parseIndex streams entries[chart][].version out of a Helm index without
@@ -168,6 +211,14 @@ func (s *versionSink) add(v string) error {
 // It reads JSON, or YAML in the block style Helm writes; anything else is
 // errIndexUnsupported. Empty versions are dropped.
 func parseIndex(r io.Reader, chart string) ([]string, error) {
+	var s versionSink
+	if err := parseIndexInto(r, chart, &s); err != nil {
+		return nil, err
+	}
+	return s.out, nil
+}
+
+func parseIndexInto(r io.Reader, chart string, s *versionSink) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	// Sniff the first non-whitespace byte without consuming anything: leading
 	// spaces are part of the first YAML line's indent.
@@ -176,10 +227,10 @@ func parseIndex(r io.Reader, chart string) ([]string, error) {
 		b, err := br.Peek(i)
 		if len(b) < i {
 			if err == io.EOF {
-				return nil, nil // empty, or whitespace only
+				return nil // empty, or whitespace only
 			}
 			if err != bufio.ErrBufferFull {
-				return nil, err
+				return err
 			}
 			break // whitespace fills the buffer: not JSON as Helm writes it
 		}
@@ -188,17 +239,10 @@ func parseIndex(r io.Reader, chart string) ([]string, error) {
 			break
 		}
 	}
-	var s versionSink
-	var err error
 	if isJSON {
-		err = jsonVersions(br, chart, &s)
-	} else {
-		err = yamlVersions(br, chart, &s)
+		return jsonVersions(br, chart, s)
 	}
-	if err != nil {
-		return nil, err
-	}
-	return s.out, nil
+	return yamlVersions(br, chart, s)
 }
 
 // guardReader fails a read once the decoder holds more than maxIndexLine
@@ -338,6 +382,7 @@ func jsonWalk(dec *json.Decoder, chart string, s *versionSink) error {
 					continue
 				}
 				versionSeen := false
+				s.itemStart()
 				if err := objectKeys(dec, func(key string) error {
 					if key == "version" {
 						if err := once(&versionSeen); err != nil {
@@ -346,6 +391,21 @@ func jsonWalk(dec *json.Decoder, chart string, s *versionSink) error {
 					}
 					tok, err := dec.Token()
 					if err != nil {
+						return err
+					}
+					if key == "urls" && isDelim(tok, '[') {
+						for dec.More() {
+							t, err := dec.Token()
+							if err != nil {
+								return err
+							}
+							if u, ok := t.(string); ok {
+								s.url(u)
+							} else if err := skipValue(dec, t); err != nil {
+								return err
+							}
+						}
+						_, err = dec.Token()
 						return err
 					}
 					if v, ok := tok.(string); ok && key == "version" {
@@ -538,6 +598,7 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 		// a plain version is final only once no continuation line follows
 		pending    string
 		hasPending bool
+		inURLs     bool // the item's "urls:" sequence is open
 	)
 	commit := func() error {
 		if !hasPending {
@@ -664,13 +725,22 @@ func yamlVersions(r io.Reader, chart string, s *versionSink) error {
 				itemIndent = ind
 			}
 			if l.dash && ind == itemIndent {
-				fieldInd, versionSeen = -1, false
+				fieldInd, versionSeen, inURLs = -1, false, false
+				s.itemStart()
 				if l.hasKey {
 					fieldInd = l.col
 				}
+			} else if l.dash && inURLs && !l.hasKey && ind >= fieldInd {
+				// shortcut: a plain url folded onto continuation lines is read
+				// truncated and then fails to download; upgrade if a repo does it.
+				if kind == valPlain || kind == valQuoted {
+					s.url(text)
+				}
+				continue
 			} else if l.dash || ind != fieldInd {
 				continue
 			}
+			inURLs = l.hasKey && l.key == "urls" && kind == valEmpty
 			if !l.hasKey || l.key != "version" {
 				continue
 			}

@@ -1,8 +1,9 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import "react";
 import {
   act,
   body,
+  fireEvent,
   json,
   render,
   setupDom,
@@ -12,10 +13,15 @@ import {
 const bunFetch = globalThis.fetch;
 setupDom({ browser: true });
 
+const realYamlEditor = { ...(await import("./YamlEditor.tsx")) };
+mock.module("./YamlEditor.tsx", () => ({
+  default: () => <textarea aria-label="values" />,
+}));
 const { default: HelmReleaseDetail } = await import("./HelmReleaseDetail.tsx");
 const { selectedCluster } = await import("@/src/lib/cluster.ts");
 
 afterAll(() => {
+  mock.module("./YamlEditor.tsx", () => realYamlEditor);
   globalThis.fetch = bunFetch;
 });
 
@@ -77,4 +83,228 @@ test("an unreachable repository is named in the Source section", async () => {
   render(<HelmReleaseDetail namespace="team-a" name="web" />);
   await waitFor(() => body().getByText("Repository unreachable."));
   expect(body().queryByText(NOTICE)).toBeNull();
+});
+
+const rev = (revision: number, status: string, description = "") => ({
+  revision,
+  status,
+  chartVersion: revision > 1 ? "1.3.0" : "1.0.0",
+  appVersion: "1",
+  description,
+  updated: new Date().toISOString(),
+});
+
+const BASE = {
+  ...RELEASE,
+  revision: 2,
+  history: [rev(2, "deployed"), rev(1, "superseded")],
+};
+
+test("a Flux-managed release shows the notice and no Upgrade or Roll back", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).endsWith("/source")
+      ? json({ candidates: [] })
+      : json({
+          ...BASE,
+          managedBy: { tool: "flux", namespace: "flux-system", name: "web" },
+        })) as unknown as typeof fetch;
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() => body().getByText("Managed by Flux; change it there."));
+  expect(body().queryByRole("button", { name: "Upgrade" })).toBeNull();
+  expect(body().queryByRole("button", { name: "Roll back" })).toBeNull();
+  expect(
+    body().getByRole("link", { name: "This application" }).getAttribute("href"),
+  ).toBe(
+    `/gitops/applications/${encodeURIComponent("flux-hr:flux-system:web")}`,
+  );
+});
+
+test("an Argo CD-managed release links its application by its argo id", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).endsWith("/source")
+      ? json({ candidates: [] })
+      : json({
+          ...BASE,
+          managedBy: { tool: "argocd", namespace: "argocd", name: "web" },
+        })) as unknown as typeof fetch;
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() => body().getByText(/change it there/));
+  expect(
+    body().getByRole("link", { name: "This application" }).getAttribute("href"),
+  ).toBe(`/gitops/applications/${encodeURIComponent("argo:argocd:web")}`);
+});
+
+// Serves versions, preview and apply; `current` is what the detail GET returns.
+function serveUpgrade(state: { current: unknown; gets: number }) {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.endsWith("/source")) return json({ candidates: [] });
+    if (path.endsWith("/versions")) {
+      return json({ deployed: "1.0.0", versions: ["1.3.0"] });
+    }
+    if (path.endsWith("/upgrade/preview")) {
+      return json({
+        fromVersion: "1.0.0",
+        toVersion: "1.3.0",
+        revision: 2,
+        values: "",
+        valuesDiff: "",
+        valuesDiffTruncated: false,
+        manifestDiff: "",
+        manifestDiffTruncated: false,
+        changelog: "",
+        home: "",
+      });
+    }
+    if (init?.method === "POST") return json({ revision: 2 }, 202);
+    state.gets++;
+    return json(state.current);
+  }) as unknown as typeof fetch;
+}
+
+async function startUpgrade(maxWaitMs?: number) {
+  const view = render(
+    <HelmReleaseDetail
+      namespace="team-a"
+      name="web"
+      pollMs={10}
+      maxWaitMs={maxWaitMs}
+    />,
+  );
+  fireEvent.click(
+    await waitFor(() => body().getByRole("button", { name: "Upgrade" })),
+  );
+  const confirm = await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  });
+  await act(async () => {
+    fireEvent.click(confirm);
+  });
+  return view;
+}
+
+test("after a 202 it polls until the revision advances, then reports the upgrade", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  await waitFor(() => body().getByText("Upgrading…"));
+  state.current = {
+    ...BASE,
+    revision: 3,
+    history: [rev(3, "deployed"), ...BASE.history],
+  };
+  await waitFor(() => body().getByText("Upgraded to 1.3.0"));
+});
+
+test("a failed final status reports the history description", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  state.current = {
+    ...BASE,
+    revision: 3,
+    status: "failed",
+    history: [rev(3, "failed", "timed out waiting"), ...BASE.history],
+  };
+  await waitFor(() => body().getByText("Upgrade failed: timed out waiting"));
+});
+
+test("a write that failed before Helm recorded a revision stops polling and says why", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  await waitFor(() => body().getByText("Upgrading…"));
+  // An older failure of another run is not this one.
+  state.current = {
+    ...BASE,
+    lastWrite: {
+      action: "upgrade",
+      state: "failed",
+      fromRevision: 1,
+      at: "",
+      message: "old",
+    },
+  };
+  await act(async () => {
+    await sleep(40);
+  });
+  body().getByText("Upgrading…");
+  state.current = {
+    ...BASE,
+    lastWrite: {
+      action: "upgrade",
+      state: "failed",
+      fromRevision: 2,
+      at: "",
+      message:
+        "The release changed before the change started; nothing was changed",
+    },
+  };
+  await waitFor(() =>
+    body().getByText(
+      "Upgrade failed: The release changed before the change started; nothing was changed",
+    ),
+  );
+  const after = state.gets;
+  await act(async () => {
+    await sleep(80);
+  });
+  expect(state.gets).toBe(after);
+});
+
+test("Roll back appears only on older revisions", async () => {
+  serveUpgrade({ current: BASE, gets: 0 });
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() => body().getByRole("button", { name: "Roll back" }));
+  expect(body().getAllByRole("button", { name: "Roll back" }).length).toBe(1);
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("a pending-upgrade status keeps polling and keeps saying Upgrading", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  state.current = {
+    ...BASE,
+    revision: 3,
+    status: "pending-upgrade",
+    history: [rev(3, "pending-upgrade"), ...BASE.history],
+  };
+  await waitFor(() => body().getByText("Upgrading…"));
+  const before = state.gets;
+  await act(async () => {
+    await sleep(80);
+  });
+  expect(state.gets).toBeGreaterThan(before + 1);
+  body().getByText("Upgrading…");
+});
+
+test("unmounting stops the polling", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  const view = await startUpgrade();
+  await waitFor(() => body().getByText("Upgrading…"));
+  view.unmount();
+  const after = state.gets;
+  await act(async () => {
+    await sleep(80);
+  });
+  expect(state.gets).toBe(after);
+});
+
+test("polling ends at the wait cap", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade(60);
+  await waitFor(() => body().getByText(/Still waiting/));
+  const after = state.gets;
+  await act(async () => {
+    await sleep(80);
+  });
+  expect(state.gets).toBe(after);
 });

@@ -37,6 +37,7 @@ var ErrUnreachable = errors.New("artifact hub unreachable")
 // AHPackage is a Helm package on Artifact Hub.
 type AHPackage struct {
 	Ref, Name, Version, HomeURL, Icon string // Ref is repo.name + "/" + name
+	ContentURL                        string // the chart archive, package-version responses only
 	Links                             []string
 	Maintainers                       []string // names
 	Versions                          []string
@@ -149,6 +150,18 @@ func (a *ArtifactHub) packageVersion(ctx context.Context, ref, version string) (
 	return nil, fmt.Errorf("artifact hub package %s %s: HTTP %d", ref, version, resp.status)
 }
 
+// ChartURL returns where the package's archive for version is published.
+func (a *ArtifactHub) ChartURL(ctx context.Context, ref, version string) (string, error) {
+	p, err := a.packageVersion(ctx, ref, version)
+	if err != nil {
+		return "", err
+	}
+	if p == nil || p.ContentURL == "" {
+		return "", errChartNotInSource
+	}
+	return p.ContentURL, nil
+}
+
 // ahVersion drops the "v" a chart version may carry: Artifact Hub stores
 // versions as parsed semver, so "v1.14.0" is served only as "1.14.0".
 func ahVersion(v string) string {
@@ -183,7 +196,7 @@ func (r ahResult) size() int {
 	for i := range r.pkgs {
 		p := &r.pkgs[i]
 		n += 256 + len(p.Ref) + len(p.Name) + len(p.Version) + len(p.HomeURL) + len(p.Icon) +
-			len(p.Repo.Name) + len(p.Repo.DisplayName) + len(p.Repo.URL) + len(p.Repo.Org)
+			len(p.ContentURL) + len(p.Repo.Name) + len(p.Repo.DisplayName) + len(p.Repo.URL) + len(p.Repo.Org)
 		for _, l := range [][]string{p.Links, p.Maintainers, p.Versions} {
 			for _, s := range l {
 				n += 16 + len(s)
@@ -263,6 +276,7 @@ type ahPackageJSON struct {
 	Version     string      `json:"version"`
 	HomeURL     string      `json:"home_url"`
 	LogoImageID string      `json:"logo_image_id"`
+	ContentURL  string      `json:"content_url"`
 	Official    bool        `json:"official"`
 	Repository  *ahRepoJSON `json:"repository"`
 	Links       []struct {
@@ -282,6 +296,7 @@ func (j *ahPackageJSON) toPackage() (*AHPackage, bool) {
 	}
 	p := &AHPackage{
 		Ref: j.Repository.Name + "/" + j.Name, Name: j.Name, Version: j.Version, HomeURL: j.HomeURL,
+		ContentURL: j.ContentURL,
 	}
 	if j.LogoImageID != "" {
 		p.Icon = ahImageBase + j.LogoImageID

@@ -1,0 +1,258 @@
+import { afterAll, expect, mock, test } from "bun:test";
+import {
+  act,
+  body,
+  fireEvent,
+  json,
+  render,
+  setupDom,
+  waitFor,
+} from "@/src/test-utils/render.tsx";
+
+const bunFetch = globalThis.fetch;
+setupDom({ browser: true });
+const realYamlEditor = { ...(await import("./YamlEditor.tsx")) };
+mock.module("./YamlEditor.tsx", () => ({
+  default: (props: { value: string; onChange?: (v: string) => void }) => (
+    <textarea
+      aria-label="values"
+      value={props.value}
+      onChange={(e) => props.onChange?.(e.currentTarget.value)}
+    />
+  ),
+}));
+const { default: HelmUpgradeReview } = await import("./HelmUpgradeReview.tsx");
+afterAll(() => {
+  globalThis.fetch = bunFetch;
+  mock.module("./YamlEditor.tsx", () => realYamlEditor);
+});
+
+const preview = (v: string) => ({
+  fromVersion: "1.0.0",
+  toVersion: v,
+  revision: 4,
+  values: "a: 1\n",
+  valuesDiff: "+a: 1",
+  valuesDiffTruncated: false,
+  manifestDiff: "",
+  manifestDiffTruncated: false,
+  changelog: "Fixed things",
+  home: "https://example.com",
+  chartDigest: `sha-${v}`,
+});
+
+interface Post {
+  path: string;
+  body: Record<string, unknown>;
+}
+
+function serve(posts: Post[], applyError?: Response) {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method !== "POST") {
+      return json({ deployed: "1.0.0", versions: ["1.3.0", "1.2.0"] });
+    }
+    const b = JSON.parse(String(init.body));
+    posts.push({ path, body: b });
+    if (path.endsWith("/preview")) return json(preview(b.version));
+    return applyError ?? json({ revision: 4 }, 202);
+  }) as unknown as typeof fetch;
+}
+
+function open(onStarted = () => {}, onConflict = () => {}) {
+  render(
+    <HelmUpgradeReview
+      namespace="team-a"
+      name="web"
+      revision={4}
+      currentVersion="1.0.0"
+      onClose={() => {}}
+      onStarted={onStarted}
+      onConflict={onConflict}
+    />,
+  );
+}
+
+test("previews the newest version first; edits disable confirm until Preview again; confirm posts the values", async () => {
+  const posts: Post[] = [];
+  serve(posts);
+  let started = 0;
+  open(() => started++);
+  const confirm = (await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  })) as HTMLButtonElement;
+  // The button is drawn once a version is chosen; wait for its preview to land.
+  await waitFor(() => body().getByText("Fixed things"));
+  expect(posts[0].body.version).toBe("1.3.0");
+  expect(confirm.disabled).toBe(false);
+  expect(body().getByRole("link", { name: "Home" }).getAttribute("rel")).toBe(
+    "noopener noreferrer",
+  );
+
+  fireEvent.change(body().getByLabelText("values"), {
+    target: { value: "a: 2\n" },
+  });
+  expect(confirm.disabled).toBe(true);
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Preview again" }));
+  });
+  await waitFor(() => expect(posts.length).toBe(2));
+  expect(posts[1].body).toEqual({ version: "1.3.0", values: "a: 2\n" });
+  await waitFor(() => expect(confirm.disabled).toBe(false));
+
+  await act(async () => {
+    fireEvent.click(confirm);
+  });
+  await waitFor(() => expect(started).toBe(1));
+  expect(posts[2].body).toEqual({
+    version: "1.3.0",
+    values: "a: 2\n",
+    expectRevision: 4,
+    chartDigest: "sha-1.3.0",
+  });
+});
+
+test("a 409 release_changed shows its message", async () => {
+  serve(
+    [],
+    new Response(
+      JSON.stringify({
+        error: {
+          code: 409,
+          message: "Release changed",
+          reason: "release_changed",
+        },
+      }),
+      { status: 409, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+  let conflicts = 0;
+  open(
+    () => {},
+    () => conflicts++,
+  );
+  const confirm = await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  });
+  await act(async () => {
+    fireEvent.click(confirm);
+  });
+  await waitFor(() => body().getByText("Release changed"));
+  expect(conflicts).toBe(1);
+});
+
+function bad(message: string, reason: string, status = 400) {
+  return new Response(
+    JSON.stringify({ error: { code: status, message, reason } }),
+    { status, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+test("a failed Preview again keeps the edited text, the diffs and the error, with Confirm disabled", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method !== "POST") {
+      return json({ deployed: "1.0.0", versions: ["1.3.0", "1.2.0"] });
+    }
+    const b = JSON.parse(String(init.body));
+    if (path.endsWith("/preview")) {
+      return b.values === undefined
+        ? json(preview(b.version))
+        : bad("bad values", "invalid_values");
+    }
+    return json({ revision: 4 }, 202);
+  }) as unknown as typeof fetch;
+  open();
+  const confirm = (await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  })) as HTMLButtonElement;
+  fireEvent.change(body().getByLabelText("values"), {
+    target: { value: "a: [\n" },
+  });
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Preview again" }));
+  });
+  await waitFor(() => body().getByText("bad values"));
+  expect((body().getByLabelText("values") as HTMLTextAreaElement).value).toBe(
+    "a: [\n",
+  );
+  body().getByRole("button", { name: "Preview again" });
+  body().getByText("+a: 1");
+  expect(confirm.disabled).toBe(true);
+});
+
+test("Confirm stays disabled until the preview of a newly chosen version lands", async () => {
+  let release: (r: Response) => void = () => {};
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method !== "POST") {
+      return json({ deployed: "1.0.0", versions: ["1.3.0", "1.2.0"] });
+    }
+    const b = JSON.parse(String(init.body));
+    if (path.endsWith("/preview") && b.version === "1.2.0") {
+      return new Promise<Response>((r) => {
+        release = r;
+      });
+    }
+    return path.endsWith("/preview") ? json(preview(b.version)) : json({}, 202);
+  }) as unknown as typeof fetch;
+  open();
+  await waitFor(() => body().getByRole("button", { name: "Upgrade to 1.3.0" }));
+  fireEvent.change(body().getByLabelText(/Version/), {
+    target: { value: "1.2.0" },
+  });
+  const confirm = body().getByRole("button", {
+    name: "Upgrade to 1.2.0",
+  }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  await act(async () => {
+    release(json(preview("1.2.0")));
+  });
+  await waitFor(() => expect(confirm.disabled).toBe(false));
+});
+
+test("Escape and the backdrop do not close the review while the upgrade is being sent", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method !== "POST")
+      return json({ deployed: "1", versions: ["1.3.0"] });
+    if (path.endsWith("/preview")) return json(preview("1.3.0"));
+    return new Promise<Response>(() => {});
+  }) as unknown as typeof fetch;
+  let closed = 0;
+  render(
+    <HelmUpgradeReview
+      namespace="team-a"
+      name="web"
+      revision={4}
+      currentVersion="1.0.0"
+      onClose={() => closed++}
+      onStarted={() => {}}
+    />,
+  );
+  const confirm = await waitFor(() => {
+    const b = body().getByRole("button", {
+      name: "Upgrade to 1.3.0",
+    }) as HTMLButtonElement;
+    expect(b.disabled).toBe(false); // the preview has landed
+    return b;
+  });
+  await act(async () => {
+    fireEvent.click(confirm);
+  });
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(body().getByRole("dialog").parentElement as Element);
+  expect(closed).toBe(0);
+});

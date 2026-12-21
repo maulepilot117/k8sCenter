@@ -95,6 +95,64 @@ export interface HelmReleaseDetail extends HelmReleaseSummary {
   history: HelmRevision[];
   resources: HelmResourceRef[];
   resourcesError?: string;
+  /** Set when a GitOps tool (or k8sCenter itself) owns the release. */
+  managedBy?: HelmManagedBy;
+  /** The latest upgrade or rollback started here, kept for an hour. */
+  lastWrite?: HelmLastWrite;
+}
+
+export interface HelmLastWrite {
+  action: "upgrade" | "rollback";
+  state: "running" | "succeeded" | "failed";
+  /** The revision the write replaces. */
+  fromRevision: number;
+  at: string;
+  /** Why it failed, in fixed text. */
+  message?: string;
+}
+
+export interface HelmManagedBy {
+  tool: "flux" | "argocd" | "k8scenter";
+  namespace?: string;
+  name?: string;
+}
+
+/** GET .../versions: newest first. */
+export interface HelmUpgradeVersions {
+  deployed: string;
+  versions: string[];
+}
+
+export interface HelmUpgradePreview {
+  fromVersion: string;
+  toVersion: string;
+  /** The revision the preview diffed; sent back as expectRevision. */
+  revision: number;
+  values: string;
+  valuesDiff: string;
+  valuesDiffTruncated: boolean;
+  manifestDiff: string;
+  manifestDiffTruncated: boolean;
+  changelog: string;
+  home: string;
+  /** sha256 of the chart archive reviewed; sent back so the apply uses it. */
+  chartDigest: string;
+}
+
+export interface HelmRollbackPreview {
+  fromRevision: number;
+  toRevision: number;
+  fromVersion: string;
+  toVersion: string;
+  valuesDiff: string;
+  valuesDiffTruncated: boolean;
+  manifestDiff: string;
+  manifestDiffTruncated: boolean;
+}
+
+/** 202 from upgrade and rollback: the revision being replaced. */
+export interface HelmWriteAccepted {
+  revision: number;
 }
 
 /** The status-dot tone for a Helm release status. */

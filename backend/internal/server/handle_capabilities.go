@@ -365,6 +365,24 @@ var capabilityOperations = []capabilityOp{
 		AuthVerb: "list", AuthGroup: "", AuthResource: "secrets",
 	},
 	{
+		// Helm upgrade: preview and apply run the Helm SDK as the user on the
+		// selected cluster, from an impersonating REST config
+		// (ClusterRouter.RESTConfigForCluster, internal/helm sdk.go); the
+		// chart comes from the release's linked source. Step-up required.
+		// Read-only for GitOps-managed releases and k8sCenter's own (local).
+		// No Probe; namespaced.
+		ID: "helm.upgrade", Label: "Upgrade Helm releases",
+		LocalSupported: true, RemoteSupported: true,
+		AuthVerb: "update", AuthGroup: "", AuthResource: "secrets",
+	},
+	{
+		// Helm rollback: as helm.upgrade, to an earlier revision of the
+		// release's own history. No Probe; namespaced.
+		ID: "helm.rollback", Label: "Roll back Helm releases",
+		LocalSupported: true, RemoteSupported: true,
+		AuthVerb: "update", AuthGroup: "", AuthResource: "secrets",
+	},
+	{
 		// Trivy and Kubescape vulnerability reports are
 		// read as the user on the selected cluster, with scanner presence
 		// detected there. The local discovery loop still probes scanner

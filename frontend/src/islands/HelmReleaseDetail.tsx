@@ -7,6 +7,7 @@ import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { ApiError, apiDelete, apiGet } from "@/lib/api.ts";
 import {
   type HelmReleaseDetail as Detail,
+  type HelmManagedBy,
   type HelmSourceInfo,
   type HelmTracking,
   helmErrorMessage,
@@ -17,9 +18,12 @@ import { resourceHref } from "@/lib/k8s-links.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { selectedCluster } from "@/src/lib/cluster.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
+import { useHelmProgress } from "@/src/lib/use-helm-progress.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+import HelmRollbackReview from "./HelmRollbackReview.tsx";
 import HelmSourcePicker from "./HelmSourcePicker.tsx";
+import HelmUpgradeReview from "./HelmUpgradeReview.tsx";
 
 const HISTORY_COLUMNS: Column[] = [
   { key: "revision", label: "Revision", width: "80px", align: "right" },
@@ -28,6 +32,7 @@ const HISTORY_COLUMNS: Column[] = [
   { key: "appVersion", label: "App Version", width: "120px" },
   { key: "updated", label: "Updated", width: "100px" },
   { key: "description", label: "Description" },
+  { key: "actions", label: "", width: "100px" },
 ];
 
 const RESOURCE_COLUMNS: Column[] = [
@@ -42,6 +47,42 @@ function Status({ status }: { status: string }) {
       <StatusDot status={helmStatusTone(status)} size={8} />
       {status}
     </span>
+  );
+}
+
+const TOOL_LABEL = { flux: "Flux", argocd: "Argo CD" } as const;
+// The GitOps composite-id prefix of each tool's application (gitops toolPrefixForApp).
+const TOOL_ID_PREFIX = { flux: "flux-hr", argocd: "argo" } as const;
+
+function ManagedNotice({ managedBy }: { managedBy: HelmManagedBy }) {
+  if (managedBy.tool === "k8scenter") {
+    return (
+      <Alert variant="info" className="mb-6">
+        This is k8sCenter's own release; upgrade it with Helm or your GitOps
+        tool.
+      </Alert>
+    );
+  }
+  const { namespace, name, tool } = managedBy;
+  const appHref =
+    namespace && name
+      ? `/gitops/applications/${encodeURIComponent(`${TOOL_ID_PREFIX[tool]}:${namespace}:${name}`)}`
+      : null;
+  return (
+    <Alert variant="info" className="mb-6">
+      Managed by {TOOL_LABEL[tool]}; change it there.{" "}
+      <a href="/gitops/applications" className="text-brand hover:underline">
+        GitOps applications
+      </a>
+      {appHref && (
+        <>
+          {" "}
+          <a href={appHref} className="text-brand hover:underline">
+            This application
+          </a>
+        </>
+      )}
+    </Alert>
   );
 }
 
@@ -161,11 +202,17 @@ export default function HelmReleaseDetail({
   namespace,
   name,
   linkCluster,
+  pollMs = 3000,
+  maxWaitMs,
 }: {
   namespace: string;
   name: string;
   /** The remote cluster a notification link is about, from `?cluster=`. */
   linkCluster?: string;
+  /** Detail poll interval after an upgrade or rollback starts. */
+  pollMs?: number;
+  /** How long to poll before giving up; 10 minutes by default. */
+  maxWaitMs?: number;
 }) {
   const isClient = useIsClient();
   const cluster = useSignalValue(selectedCluster);
@@ -173,6 +220,8 @@ export default function HelmReleaseDetail({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<HelmSourceInfo | null>(null);
   const [reloads, setReloads] = useState(0);
+  const [upgrading, setUpgrading] = useState(false);
+  const [rollbackTo, setRollbackTo] = useState<number | null>(null);
 
   const path = `/v1/helm/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
 
@@ -205,7 +254,19 @@ export default function HelmReleaseDetail({
     };
   }, [isClient, path, reloads]);
 
+  const { progress, start } = useHelmProgress(
+    path,
+    pollMs,
+    setRelease,
+    maxWaitMs,
+  );
+
   if (!isClient) return null;
+
+  const reload = () => setReloads((n) => n + 1);
+  const writable =
+    !!release && !release.managedBy && progress?.phase !== "running";
+  const canUpgrade = writable && !!release?.tracking?.source;
 
   return (
     <div className="p-6">
@@ -270,6 +331,42 @@ export default function HelmReleaseDetail({
             />
           </dl>
 
+          {release.managedBy && <ManagedNotice managedBy={release.managedBy} />}
+
+          {progress && (
+            <Alert
+              variant={
+                progress.phase === "failed" || progress.phase === "timeout"
+                  ? "error"
+                  : progress.phase === "done"
+                    ? "success"
+                    : "info"
+              }
+              className="mb-6"
+            >
+              {progress.phase === "running" &&
+                (progress.kind === "upgrade" ? "Upgrading…" : "Rolling back…")}
+              {progress.phase === "done" &&
+                (progress.kind === "upgrade"
+                  ? `Upgraded to ${progress.target}`
+                  : `Rolled back to revision ${progress.target}`)}
+              {progress.phase === "failed" &&
+                `${progress.kind === "upgrade" ? "Upgrade" : "Rollback"} failed: ${progress.detail ?? ""}`}
+              {progress.phase === "timeout" &&
+                "Still waiting for the release to settle; reload to check."}
+            </Alert>
+          )}
+
+          {canUpgrade && (
+            <button
+              type="button"
+              onClick={() => setUpgrading(true)}
+              className="mb-6 cursor-pointer rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base)"
+            >
+              Upgrade
+            </button>
+          )}
+
           {release.tracking && (
             <SourceSection
               release={release}
@@ -301,6 +398,16 @@ export default function HelmReleaseDetail({
                   description: (
                     <span className="text-text-secondary">{h.description}</span>
                   ),
+                  actions:
+                    writable && h.revision < release.revision ? (
+                      <button
+                        type="button"
+                        onClick={() => setRollbackTo(h.revision)}
+                        className="text-brand hover:underline"
+                      >
+                        Roll back
+                      </button>
+                    ) : null,
                 },
               }))}
             />
@@ -341,6 +448,35 @@ export default function HelmReleaseDetail({
             />
           )}
         </>
+      )}
+
+      {release && upgrading && (
+        <HelmUpgradeReview
+          namespace={namespace}
+          name={name}
+          revision={release.revision}
+          currentVersion={release.chartVersion}
+          onClose={() => setUpgrading(false)}
+          onConflict={reload}
+          onStarted={(replaced, version) => {
+            setUpgrading(false);
+            start("upgrade", replaced, version);
+          }}
+        />
+      )}
+      {release && rollbackTo !== null && (
+        <HelmRollbackReview
+          namespace={namespace}
+          name={name}
+          revision={release.revision}
+          target={rollbackTo}
+          onClose={() => setRollbackTo(null)}
+          onConflict={reload}
+          onStarted={(replaced) => {
+            start("rollback", replaced, String(rollbackTo));
+            setRollbackTo(null);
+          }}
+        />
       )}
     </div>
   );
