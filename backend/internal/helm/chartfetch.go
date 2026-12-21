@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"helm.sh/helm/v4/pkg/chart"
 	"helm.sh/helm/v4/pkg/chart/loader/archive"
@@ -16,9 +17,14 @@ import (
 )
 
 const (
-	maxChartBytes        = 20 << 20  // compressed archive
-	maxChartDecompressed = 100 << 20 // everything the archive expands to
-	maxChartRedirs       = 5
+	maxChartBytes  = 20 << 20 // compressed archive
+	maxChartRedirs = 5
+)
+
+// Test seams.
+var (
+	maxChartDecompressed int64 = 100 << 20 // everything the archive expands to
+	chartTimeout               = 2 * time.Minute
 )
 
 var (
@@ -27,6 +33,9 @@ var (
 	errChartNotInSource = errors.New("the linked source does not list that chart version")
 	errChartMismatch    = errors.New("the downloaded chart is not the expected name and version")
 	errChartTooLarge    = errors.New("chart archive too large")
+	// errChartUnreadable covers every other fault of the source: a bad chart
+	// URL, a refusal status, an archive or chart that will not load.
+	errChartUnreadable = errors.New("the linked source did not serve a readable chart")
 )
 
 // parseChartURL streams an index and returns the first urls item of
@@ -65,18 +74,18 @@ func RepoChartURL(ctx context.Context, repoURL, chart, version string) (string, 
 func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string) (chart.Charter, error) {
 	u, err := url.Parse(chartURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid chart URL: %w", err)
+		return nil, fmt.Errorf("%w: invalid chart URL: %w", errChartUnreadable, err)
 	}
 	switch {
 	case u.Scheme == "oci":
 		return nil, ErrOCIUnsupported
 	case u.Scheme != "http" && u.Scheme != "https", u.User != nil:
-		return nil, errors.New("chart URL must be http or https without credentials")
+		return nil, fmt.Errorf("%w: chart URL must be http or https without credentials", errChartUnreadable)
 	}
 	if err := validateURL(ctx, chartURL); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrRepoURLNotAllowed, err)
 	}
-	client := safeClient(maxChartRedirs)
+	client := safeClient(maxChartRedirs, chartTimeout)
 	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, chartURL, nil)
 	if err != nil {
@@ -95,7 +104,7 @@ func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string) (ch
 		return nil, fmt.Errorf("%w: HTTP %d", ErrUnreachable, res.StatusCode)
 	}
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("chart download returned HTTP %d", res.StatusCode)
+		return nil, fmt.Errorf("%w: chart download returned HTTP %d", errChartUnreadable, res.StatusCode)
 	}
 	if res.ContentLength > maxChartBytes {
 		return nil, errChartTooLarge
@@ -114,16 +123,26 @@ func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string) (ch
 	budget := archive.NewBudgetedReader(maxChartDecompressed, archive.MaxChartTarEntryCount)
 	files, err := archive.LoadArchiveFilesWithBudget(bytes.NewReader(body), budget)
 	if err != nil {
-		return nil, fmt.Errorf("unable to read chart archive: %w", err)
+		return nil, archiveErr("unable to read chart archive", err)
 	}
 	c, err := c2load.LoadFilesWithBudget(files, budget)
 	if err != nil {
-		return nil, fmt.Errorf("unable to load chart: %w", err)
+		return nil, archiveErr("unable to load chart", err)
 	}
 	if c.Metadata == nil || c.Metadata.Name != wantName || !sameVersion(c.Metadata.Version, wantVersion) {
 		return nil, errChartMismatch
 	}
 	return c, nil
+}
+
+// archiveErr classifies a loader failure. Helm reports a budget overflow as a
+// plain error, so it is recognised by its text ("exceeds maximum decompressed
+// size", "more than N tar entries"); anything else is an unreadable chart.
+func archiveErr(what string, err error) error {
+	if m := err.Error(); strings.Contains(m, "maximum decompressed size") || strings.Contains(m, "tar entries") {
+		return fmt.Errorf("%w: %w", errChartTooLarge, err)
+	}
+	return fmt.Errorf("%w: %s: %w", errChartUnreadable, what, err)
 }
 
 // chartFor downloads chartName at version from the release's linked source.

@@ -144,3 +144,34 @@ func TestArtifactHubChartURL(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestFetchChart_DecompressedOverflowIsTooLarge(t *testing.T) {
+	allowLoopback(t)
+	old := maxChartDecompressed
+	maxChartDecompressed = 1 << 10
+	t.Cleanup(func() { maxChartDecompressed = old })
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := strings.Repeat("a", 64<<10) // compresses to a few dozen bytes
+	tw.WriteHeader(&tar.Header{Name: "nginx/Chart.yaml", Mode: 0o644, Size: int64(len(body))})
+	tw.Write([]byte(body))
+	tw.Close()
+	gz.Close()
+	u := serve(t, func(w http.ResponseWriter, r *http.Request) { w.Write(buf.Bytes()) })
+	if _, err := FetchChart(context.Background(), u+"/c.tgz", "nginx", "1.3.0"); !errors.Is(err, errChartTooLarge) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestFetchChart_SourceFailuresAreUnreadable(t *testing.T) {
+	allowLoopback(t)
+	ctx := context.Background()
+	nf := serve(t, func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	junk := serve(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("not a gzip")) })
+	for name, u := range map[string]string{"404": nf + "/c.tgz", "garbage": junk + "/c.tgz", "scheme": "ftp://x/c.tgz", "unparsable": "http://[::1/c.tgz"} {
+		if _, err := FetchChart(ctx, u, "nginx", "1.3.0"); !errors.Is(err, errChartUnreadable) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}

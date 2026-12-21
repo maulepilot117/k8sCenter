@@ -67,9 +67,9 @@ var ErrRepoURLNotAllowed = errors.New("Repository URL must be a public http(s) a
 
 // safeClient is the HTTP client for fetching from a user-linked source: no
 // proxy, the SSRF-safe dialer, and every redirect hop re-validated.
-func safeClient(maxRedirs int) *http.Client {
+func safeClient(maxRedirs int, timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout:   indexTimeout,
+		Timeout:   timeout,
 		Transport: &http.Transport{DialContext: dialContext, Proxy: nil},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > maxRedirs {
@@ -97,7 +97,7 @@ func streamIndex(ctx context.Context, repoURL, chart string, s *versionSink) err
 	if err := ValidateRepoURL(ctx, repoURL); err != nil {
 		return err
 	}
-	client := safeClient(maxIndexRedirs)
+	client := safeClient(maxIndexRedirs, indexTimeout)
 	defer client.CloseIdleConnections()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(repoURL, "/")+"/index.yaml", nil)
