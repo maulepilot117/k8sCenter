@@ -36,6 +36,9 @@ type fakeOps struct {
 	cur   *releasev1.Release
 	dry   *releasev1.Release
 	upErr error
+	// currentFn, when set, answers the nth (0-based) current call instead of cur.
+	currentFn func(n int) *releasev1.Release
+	nCurrent  int
 }
 
 func (f *fakeOps) record(c string) {
@@ -52,6 +55,13 @@ func (f *fakeOps) called() []string {
 
 func (f *fakeOps) current(_ context.Context, _ string, _ int) (*releasev1.Release, error) {
 	f.record("current")
+	f.mu.Lock()
+	n := f.nCurrent
+	f.nCurrent++
+	f.mu.Unlock()
+	if f.currentFn != nil {
+		return f.currentFn(n), nil
+	}
 	return f.cur, nil
 }
 
@@ -175,6 +185,10 @@ func TestUpgradeApply_Busy(t *testing.T) {
 		mkRelease("a", "web", 1, common.StatusDeployed, "1", "", nil),
 		mkRelease("a", "web", 2, common.StatusPendingUpgrade, "2", "", nil))
 	wantRefusal(t, f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 2}), http.StatusConflict, "release_busy")
+	wantRefusal(t, f.preview(t, "local", UpgradePreviewRequest{Version: "2"}), http.StatusConflict, "release_busy")
+	if c := f.ops.called(); len(c) != 0 {
+		t.Errorf("SDK calls = %v, want none", c)
+	}
 }
 
 func TestUpgradePreview_UnreadableRefusedBeforeSDK(t *testing.T) {
@@ -202,10 +216,16 @@ metadata:
 `
 	f := newUpgradeFixture(t, mkRelease("a", "web", 1, common.StatusDeployed, "1", flux, nil))
 	wantRefusal(t, f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}), http.StatusConflict, "release_read_only")
+	if c := f.ops.called(); len(c) != 0 {
+		t.Errorf("flux: SDK calls = %v, want none", c)
+	}
 
 	f = newUpgradeFixture(t, deployedWeb())
 	f.h.SetSelfRelease("web", "a")
 	wantRefusal(t, f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}), http.StatusConflict, "release_read_only")
+	if c := f.ops.called(); len(c) != 0 {
+		t.Errorf("self: SDK calls = %v, want none", c)
+	}
 	rr := do(t, testUser, "local", "/helm/releases/a/web", f.h.HandleGetRelease, webParams)
 	var got struct{ Data ReleaseDetail }
 	_ = json.Unmarshal(rr.Body.Bytes(), &got)
@@ -295,6 +315,7 @@ func TestUpgradeApply_AcceptedThenAudited(t *testing.T) {
 	f := newUpgradeFixture(t,
 		mkRelease("a", "web", 1, common.StatusSuperseded, "1", "", nil),
 		mkRelease("a", "web", 2, common.StatusDeployed, "1", "", nil))
+	f.ops.cur.Version = 2
 	rr := f.apply(t, "local", UpgradeRequest{Version: "2", Values: "replicas: 2", ExpectRevision: 2})
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", rr.Code, rr.Body)
@@ -375,5 +396,81 @@ func TestUpgrade_EmptyKubernetesUserRefused(t *testing.T) {
 	rr := doReq(t, &u, "local", http.MethodPost, "/x", jsonBody(t, UpgradePreviewRequest{Version: "2"}), f.h.HandleUpgradePreview, webParams)
 	if rr.Code != http.StatusForbidden || len(f.ops.called()) != 0 {
 		t.Fatalf("status %d, calls %v", rr.Code, f.ops.called())
+	}
+}
+
+func TestUpgrade_UnscannableManifestUnreadable(t *testing.T) {
+	f := newUpgradeFixture(t, mkRelease("a", "web", 1, common.StatusDeployed, "1", "kind: [unclosed", nil))
+	wantRefusal(t, f.preview(t, "local", UpgradePreviewRequest{Version: "2"}), http.StatusUnprocessableEntity, "release_unreadable")
+	wantRefusal(t, f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}), http.StatusUnprocessableEntity, "release_unreadable")
+	if c := f.ops.called(); len(c) != 0 {
+		t.Errorf("SDK calls = %v, want none", c)
+	}
+}
+
+func TestUpgradePreview_RevisionIsTheOneDiffed(t *testing.T) {
+	f := newUpgradeFixture(t, deployedWeb())
+	f.ops.cur.Version = 3 // the SDK read a newer revision than the bounded read
+	rr := f.preview(t, "local", UpgradePreviewRequest{Version: "2"})
+	var resp struct{ Data UpgradePreview }
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if rr.Code != http.StatusOK || resp.Data.Revision != 3 || !strings.Contains(resp.Data.ValuesDiff, "revision 3") {
+		t.Errorf("status %d, preview = %+v", rr.Code, resp.Data)
+	}
+}
+
+func TestUpgradeApply_ReleaseChangedDuringDownload(t *testing.T) {
+	f := newUpgradeFixture(t, deployedWeb())
+	fetch := f.h.fetchChart
+	f.h.fetchChart = func(ctx context.Context, l *Link, name, version string) (chart.Charter, error) {
+		f.ops.mu.Lock()
+		f.ops.cur.Version = 2 // another upgrade completed meanwhile
+		f.ops.mu.Unlock()
+		return fetch(ctx, l, name, version)
+	}
+	wantRefusal(t, f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}), http.StatusConflict, "release_changed")
+	if c := f.ops.called(); slices.Contains(c, "upgrade") {
+		t.Errorf("SDK calls = %v", c)
+	}
+
+	f = newUpgradeFixture(t, deployedWeb())
+	f.ops.cur.Info.Status = common.StatusPendingRollback
+	wantRefusal(t, f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}), http.StatusConflict, "release_busy")
+}
+
+func TestUpgradeApply_ReleaseChangedAfterAccept(t *testing.T) {
+	f := newUpgradeFixture(t, deployedWeb())
+	f.ops.currentFn = func(n int) *releasev1.Release {
+		r := *f.ops.cur
+		r.Version = 1 + n // the second read, in the background, sees revision 2
+		return &r
+	}
+	if rr := f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}); rr.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	e := waitAudit(t, f.au, 2)
+	if len(e) != 2 || e[1].Result != audit.ResultFailure {
+		t.Fatalf("audit = %+v", e)
+	}
+	if c := f.ops.called(); slices.Contains(c, "upgrade") {
+		t.Errorf("SDK calls = %v, want no upgrade", c)
+	}
+}
+
+func TestDownloadChart_FullSlotsAnswer503WhenTheRequestEnds(t *testing.T) {
+	for range cap(chartSlots) {
+		chartSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(chartSlots) {
+			<-chartSlots
+		}
+	}()
+	f := newUpgradeFixture(t, deployedWeb())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rr := httptest.NewRecorder()
+	if _, ok := f.h.downloadChart(rr, ctx, &Link{Kind: SourceRepo}, "web-chart", "2"); ok || rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("ok %v, status %d: %s", ok, rr.Code, rr.Body)
 	}
 }

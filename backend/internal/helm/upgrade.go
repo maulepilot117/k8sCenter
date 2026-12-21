@@ -297,9 +297,10 @@ func (h *Handler) HandleUpgradePreview(w http.ResponseWriter, r *http.Request) {
 
 	meta := chartMeta(ch)
 	values, _ := sigsyaml.Marshal(overrides)
-	from, to := fmt.Sprintf("revision %d (%s)", d.Revision, d.ChartVersion), "version "+meta.Version
+	// The revision the SDK read and diffed is the one the client may apply over.
+	from, to := fmt.Sprintf("revision %d (%s)", cur.Version, d.ChartVersion), "version "+meta.Version
 	p := UpgradePreview{
-		FromVersion: d.ChartVersion, ToVersion: meta.Version, Revision: d.Revision,
+		FromVersion: d.ChartVersion, ToVersion: meta.Version, Revision: cur.Version,
 		Values: string(values), Home: meta.Home,
 		Changelog: strings.ToValidUTF8(truncate(meta.Annotations["artifacthub.io/changes"], maxChangelog), ""),
 	}
@@ -350,11 +351,15 @@ func (h *Handler) HandleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ch, ok := h.downloadChart(w, r.Context(), link, d.Chart, body.Version)
-	if !ok {
+	// The download can take minutes: check nothing else changed the release meanwhile.
+	if !ok || !h.recheck(w, r.Context(), ops, clusterID, d, "Upgrade") {
 		return
 	}
 	detail := d.ChartVersion + " -> " + chartMeta(ch).Version
 	h.runAsync(r, user, clusterID, audit.ActionHelmUpgrade, d, detail, func(ctx context.Context) error {
+		if err := stillAt(ctx, ops, d.Name, d.Revision); err != nil {
+			return err
+		}
 		return ops.upgrade(ctx, d.Name, ch, vals)
 	})
 	httputil.WriteJSON(w, http.StatusAccepted, api.Response{Data: WriteAccepted{Revision: d.Revision}})

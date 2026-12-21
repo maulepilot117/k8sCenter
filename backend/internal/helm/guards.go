@@ -55,22 +55,71 @@ func (h *Handler) writeGuard(w http.ResponseWriter, d *ReleaseDetail, clusterID 
 	case d.ManagedBy != nil || h.isSelf(clusterID, d):
 		httputil.WriteErrorWithReason(w, http.StatusConflict, "This release is managed elsewhere and is read-only here", "release_read_only", nil)
 	case d.Revision != expectRevision:
-		httputil.WriteErrorWithReason(w, http.StatusConflict, "The release changed since it was reviewed; review it again", "release_changed", nil)
-	case strings.HasPrefix(d.Status, "pending-"):
-		httputil.WriteErrorWithReason(w, http.StatusConflict, "Another operation on this release is still running", "release_busy", nil)
+		writeChanged(w)
 	default:
 		return previewGuard(w, d)
 	}
 	return false
 }
 
-// previewGuard refuses a release Helm's unbounded driver must not read.
+// previewGuard refuses a release with an operation still pending, and one
+// Helm's unbounded driver must not read.
 func previewGuard(w http.ResponseWriter, d *ReleaseDetail) bool {
+	if strings.HasPrefix(d.Status, "pending-") {
+		writeBusy(w)
+		return false
+	}
 	if unreadable(d) {
 		httputil.WriteErrorWithReason(w, http.StatusUnprocessableEntity, "Part of this release could not be read, so it cannot be changed here", "release_unreadable", nil)
 		return false
 	}
 	return true
+}
+
+func writeChanged(w http.ResponseWriter) {
+	httputil.WriteErrorWithReason(w, http.StatusConflict, "The release changed since it was reviewed; review it again", "release_changed", nil)
+}
+
+func writeBusy(w http.ResponseWriter) {
+	httputil.WriteErrorWithReason(w, http.StatusConflict, "Another operation on this release is still running", "release_busy", nil)
+}
+
+var (
+	errReleaseChanged = errors.New("the release changed after it was checked")
+	errReleaseBusy    = errors.New("another operation on the release is pending")
+)
+
+// stillAt re-reads the latest revision of name through ops and fails with
+// errReleaseChanged unless it is still revision, or errReleaseBusy when an
+// operation on it is pending. Helm's own lock refuses only a pending release,
+// so this is what stops a write landing on a release another user changed
+// after writeGuard ran.
+func stillAt(ctx context.Context, ops releaseOps, name string, revision int) error {
+	cur, err := ops.current(ctx, name, 0)
+	switch {
+	case err != nil:
+		return err
+	case cur.Version != revision:
+		return errReleaseChanged
+	case cur.Info != nil && cur.Info.Status.IsPending():
+		return errReleaseBusy
+	}
+	return nil
+}
+
+// recheck runs stillAt for d before a write is accepted, writing any refusal.
+func (h *Handler) recheck(w http.ResponseWriter, ctx context.Context, ops releaseOps, clusterID string, d *ReleaseDetail, what string) bool {
+	switch err := stillAt(ctx, ops, d.Name, d.Revision); {
+	case err == nil:
+		return true
+	case errors.Is(err, errReleaseChanged):
+		writeChanged(w)
+	case errors.Is(err, errReleaseBusy):
+		writeBusy(w)
+	default:
+		h.writeSDKError(w, clusterID, what, err)
+	}
+	return false
 }
 
 // requireKubeUser refuses a user with no Kubernetes identity: the local REST
