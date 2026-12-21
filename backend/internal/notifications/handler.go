@@ -177,7 +177,7 @@ func (h *Handler) HandleMarkRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Service.store.MarkRead(r.Context(), user.KubernetesUsername, id, h.rubrikScope(r, user), securityUser(user)); err != nil {
+	if err := h.Service.store.MarkRead(r.Context(), user.KubernetesUsername, id, h.rubrikScope(r, user), h.helmScope(r, user), securityUser(user)); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to mark read", "")
 		return
 	}
@@ -193,7 +193,7 @@ func (h *Handler) HandleMarkAllRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Service.store.MarkAllRead(r.Context(), user.KubernetesUsername, h.rubrikScope(r, user), securityUser(user)); err != nil {
+	if err := h.Service.store.MarkAllRead(r.Context(), user.KubernetesUsername, h.rubrikScope(r, user), h.helmScope(r, user), securityUser(user)); err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to mark all read", "")
 		return
 	}

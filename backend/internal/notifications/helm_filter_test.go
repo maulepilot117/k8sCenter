@@ -148,3 +148,35 @@ func TestFeed_HelmRowsBySecretAccess(t *testing.T) {
 		t.Errorf("provider error: listed %v, want none", got)
 	}
 }
+
+// A non-admin cannot mark a Helm row read outside their scope, one at a
+// time or all at once.
+func TestMarkRead_HelmScope(t *testing.T) {
+	s := testNotifStore(t)
+	nsA, nsB := uniqueName(t), uniqueName(t)
+	insert := func(ns string) string {
+		n := baseNotification(t)
+		n.Source, n.Severity, n.ResourceNS = SourceHelm, SeverityInfo, ns
+		return mustInsert(t, s, n)
+	}
+	visible, hidden := insert(nsA), insert(nsB)
+	scope := HelmScope{Namespaces: []string{nsA}}
+
+	reader := uniqueName(t)
+	for _, id := range []string{visible, hidden} {
+		if err := s.MarkRead(t.Context(), reader, id, RubrikScope{}, scope, ""); err != nil {
+			t.Fatalf("MarkRead %s: %v", id, err)
+		}
+	}
+	if read := readIDs(t, s, reader, visible, hidden); !read[visible] || read[hidden] {
+		t.Errorf("mark-read: read = %v, want only the visible row", read)
+	}
+
+	all := uniqueName(t)
+	if err := s.MarkAllRead(t.Context(), all, RubrikScope{}, scope, ""); err != nil {
+		t.Fatal(err)
+	}
+	if read := readIDs(t, s, all, visible, hidden); !read[visible] || read[hidden] {
+		t.Errorf("mark-all-read: read = %v, want only the visible row", read)
+	}
+}

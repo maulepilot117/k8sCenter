@@ -160,23 +160,23 @@ func TestFeed_SecurityMarkRead(t *testing.T) {
 	r := insertSecurityRows(t, s)
 	ctx := t.Context()
 
-	if err := s.MarkRead(ctx, r.adminRead, r.aliceRow, RubrikScope{All: true}, r.admin); err != nil {
+	if err := s.MarkRead(ctx, r.adminRead, r.aliceRow, RubrikScope{All: true}, HelmScope{All: true}, r.admin); err != nil {
 		t.Fatalf("admin marking alice's alert: %v", err)
 	}
-	if err := s.MarkRead(ctx, r.bobRead, r.aliceRow, RubrikScope{}, ""); err != nil {
+	if err := s.MarkRead(ctx, r.bobRead, r.aliceRow, RubrikScope{}, HelmScope{}, ""); err != nil {
 		t.Fatalf("a caller with no local account marking alice's alert: %v", err)
 	}
 	if readMarks(t, s, r.adminRead, r.aliceRow)+readMarks(t, s, r.bobRead, r.aliceRow) != 0 {
 		t.Error("another user marked alice's alert read")
 	}
-	if err := s.MarkRead(ctx, r.aliceRead, r.aliceRow, RubrikScope{}, r.alice); err != nil {
+	if err := s.MarkRead(ctx, r.aliceRead, r.aliceRow, RubrikScope{}, HelmScope{}, r.alice); err != nil {
 		t.Fatalf("alice marking her alert: %v", err)
 	}
 	if readMarks(t, s, r.aliceRead, r.aliceRow) != 1 {
 		t.Error("alice could not mark her own alert read")
 	}
 
-	if err := s.MarkAllRead(ctx, r.bobRead, RubrikScope{All: true}, r.bob); err != nil {
+	if err := s.MarkAllRead(ctx, r.bobRead, RubrikScope{All: true}, HelmScope{All: true}, r.bob); err != nil {
 		t.Fatalf("MarkAllRead: %v", err)
 	}
 	if readMarks(t, s, r.bobRead, r.aliceRow) != 0 {
@@ -185,7 +185,7 @@ func TestFeed_SecurityMarkRead(t *testing.T) {
 	if readMarks(t, s, r.bobRead, r.bobRow) != 1 {
 		t.Error("mark-all-read skipped the caller's own alert")
 	}
-	if err := s.MarkAllRead(ctx, r.adminRead, RubrikScope{All: true}, ""); err != nil {
+	if err := s.MarkAllRead(ctx, r.adminRead, RubrikScope{All: true}, HelmScope{All: true}, ""); err != nil {
 		t.Fatalf("MarkAllRead without a local account: %v", err)
 	}
 	if readMarks(t, s, r.adminRead, r.bobRow) != 0 {

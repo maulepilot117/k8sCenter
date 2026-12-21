@@ -402,19 +402,23 @@ func (s *Store) UnreadCount(ctx context.Context, userID string, scope FeedScope)
 }
 
 // MarkRead marks a single notification as read for a user. A Rubrik row
-// outside rubrik, or a security row not for securityUser (the caller's
+// outside rubrik, a Helm row outside helm, or a security row not for securityUser (the caller's
 // local user id, empty for none), is left unread, and the call still
 // succeeds, as it does for a visible row. Other rows keep the unfiltered
 // behaviour, so an id that names no row still fails on the foreign key, as
-// it always has. That difference tells a caller a hidden Rubrik or security
+// it always has. That difference tells a caller a hidden Rubrik, Helm or security
 // id exists, which reveals nothing new: the live push already sends every
 // such row's id to every subscriber.
-func (s *Store) MarkRead(ctx context.Context, userID, notificationID string, rubrik RubrikScope, securityUser string) error {
+func (s *Store) MarkRead(ctx context.Context, userID, notificationID string, rubrik RubrikScope, helm HelmScope, securityUser string) error {
 	hidden := fmt.Sprintf("(n.source = %s AND n.target_user_id IS DISTINCT FROM NULLIF($3::text, ''))", securitySource)
 	args := []any{userID, notificationID, securityUser}
-	if clause, rubrikArgs, ok := rubrikClause(rubrik, 4); ok {
+	if clause, rubrikArgs, ok := rubrikClause(rubrik, len(args)+1); ok {
 		hidden += fmt.Sprintf(" OR (n.source = %s AND NOT COALESCE(%s, FALSE))", rubrikSource, clause)
 		args = append(args, rubrikArgs...)
+	}
+	if clause, helmArgs, ok := helmClause(helm, len(args)+1); ok {
+		hidden += fmt.Sprintf(" OR (n.source = %s AND NOT COALESCE(%s, FALSE))", helmSource, clause)
+		args = append(args, helmArgs...)
 	}
 	query := fmt.Sprintf(`
 		INSERT INTO nc_reads (user_id, notification_id)
@@ -430,10 +434,10 @@ func (s *Store) MarkRead(ctx context.Context, userID, notificationID string, rub
 }
 
 // MarkAllRead marks all notifications as read for a user (batched to avoid
-// WAL pressure). Rubrik rows outside rubrik, and security rows not for
-// securityUser, stay unread. Other rows keep the unfiltered behaviour they
-// have always had here.
-func (s *Store) MarkAllRead(ctx context.Context, userID string, rubrik RubrikScope, securityUser string) error {
+// WAL pressure). Rubrik rows outside rubrik, Helm rows outside helm, and
+// security rows not for securityUser, stay unread. Other rows keep the
+// unfiltered behaviour they have always had here.
+func (s *Store) MarkAllRead(ctx context.Context, userID string, rubrik RubrikScope, helm HelmScope, securityUser string) error {
 	query := fmt.Sprintf(`
 			INSERT INTO nc_reads (user_id, notification_id)
 			SELECT $1, n.id FROM nc_notifications n
@@ -442,10 +446,15 @@ func (s *Store) MarkAllRead(ctx context.Context, userID string, rubrik RubrikSco
 			  AND n.created_at > now() - INTERVAL '90 days'
 			  AND (n.source <> %s OR n.target_user_id = NULLIF($2::text, ''))`, securitySource)
 	args := []any{userID, securityUser}
-	if clause, rubrikArgs, ok := rubrikClause(rubrik, 3); ok {
+	if clause, rubrikArgs, ok := rubrikClause(rubrik, len(args)+1); ok {
 		query += fmt.Sprintf(`
 			  AND (n.source <> %s OR %s)`, rubrikSource, clause)
 		args = append(args, rubrikArgs...)
+	}
+	if clause, helmArgs, ok := helmClause(helm, len(args)+1); ok {
+		query += fmt.Sprintf(`
+			  AND (n.source <> %s OR %s)`, helmSource, clause)
+		args = append(args, helmArgs...)
 	}
 	query += `
 			LIMIT 5000`

@@ -390,7 +390,7 @@ func TestFeed_RubrikMarkAllReadLeavesHiddenRowsUnread(t *testing.T) {
 	past := createdAt(t, s, r.local).Add(-time.Hour)
 	reader := uniqueName(t)
 
-	if err := s.MarkAllRead(t.Context(), reader, RubrikScope{Namespaces: []RubrikNamespace{{r.nsA, past}}}, ""); err != nil {
+	if err := s.MarkAllRead(t.Context(), reader, RubrikScope{Namespaces: []RubrikNamespace{{r.nsA, past}}}, HelmScope{}, ""); err != nil {
 		t.Fatalf("MarkAllRead: %v", err)
 	}
 	read := readIDs(t, s, reader, r.all()...)
@@ -414,12 +414,12 @@ func TestFeed_RubrikMarkRead(t *testing.T) {
 	// A hidden row is not marked, and the call still succeeds, so the
 	// answer does not tell the caller the row exists.
 	for _, id := range []string{r.local2, r.remote, r.noNamespace} {
-		if err := s.MarkRead(t.Context(), reader, id, scopeA, ""); err != nil {
+		if err := s.MarkRead(t.Context(), reader, id, scopeA, HelmScope{}, ""); err != nil {
 			t.Fatalf("MarkRead(hidden %s): %v", id, err)
 		}
 	}
 	for _, id := range []string{r.local, r.diagnostic} {
-		if err := s.MarkRead(t.Context(), reader, id, scopeA, ""); err != nil {
+		if err := s.MarkRead(t.Context(), reader, id, scopeA, HelmScope{}, ""); err != nil {
 			t.Fatalf("MarkRead(visible %s): %v", id, err)
 		}
 	}
@@ -431,7 +431,7 @@ func TestFeed_RubrikMarkRead(t *testing.T) {
 	}
 
 	// An admin marks any Rubrik row.
-	if err := s.MarkRead(t.Context(), reader, r.remote, RubrikScope{All: true}, ""); err != nil {
+	if err := s.MarkRead(t.Context(), reader, r.remote, RubrikScope{All: true}, HelmScope{All: true}, ""); err != nil {
 		t.Fatalf("MarkRead(admin): %v", err)
 	}
 	if !readIDs(t, s, reader, r.remote)[r.remote] {
@@ -439,7 +439,7 @@ func TestFeed_RubrikMarkRead(t *testing.T) {
 	}
 
 	// An id that names no row still fails, as it did before the filter.
-	if err := s.MarkRead(t.Context(), reader, "00000000-0000-4000-8000-000000000000", scopeA, ""); err == nil {
+	if err := s.MarkRead(t.Context(), reader, "00000000-0000-4000-8000-000000000000", scopeA, HelmScope{}, ""); err == nil {
 		t.Error("MarkRead of an unknown id succeeded, want the foreign-key error")
 	}
 }

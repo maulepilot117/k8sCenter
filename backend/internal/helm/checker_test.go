@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/time/rate"
 	"helm.sh/helm/v4/pkg/release/common"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -449,5 +450,87 @@ func TestVisibility_SecretNamespaces(t *testing.T) {
 	}
 	if _, admin, _ := v.SecretNamespaces(t.Context(), &auth.User{Roles: []string{"admin"}}, []string{"a"}); !admin {
 		t.Error("admin not reported as admin")
+	}
+}
+
+// lockSnapshot opens a transaction holding k's snapshot row lock, as
+// ReplaceLink does, so a CommitCheck started now has to wait for it.
+func lockSnapshot(t *testing.T, st *Store, k ReleaseKey) pgx.Tx {
+	t.Helper()
+	tx, err := st.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	var one int
+	if err := tx.QueryRow(t.Context(), `SELECT 1 FROM helm_release_snapshots WHERE cluster_id=$1 AND namespace=$2 AND release=$3 FOR UPDATE`,
+		k.ClusterID, k.Namespace, k.Release).Scan(&one); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+type commitResult struct {
+	ok  bool
+	err error
+}
+
+// startCommit runs CommitCheck in the background and gives it time to block
+// on the row lock.
+func startCommit(st *Store, k ReleaseKey, seen Tracking, link *Link, cs CheckState) <-chan commitResult {
+	done := make(chan commitResult, 1)
+	go func() {
+		ok, err := st.CommitCheck(context.Background(), k, seen, link, cs)
+		done <- commitResult{ok, err}
+	}()
+	time.Sleep(200 * time.Millisecond)
+	return done
+}
+
+// An unlink that commits while a check waits on the lock wins: the check
+// reads the state after the lock, not before it.
+func TestStore_CommitCheckSeesUnlinkCommittedWhileWaiting(t *testing.T) {
+	st := testStore(t)
+	ns := uniqueNS(t, "a")
+	k := seed(t, st, ns, "web", "1.2.3", ahLink)
+	seen := state(t, st, k)
+
+	tx := lockSnapshot(t, st, k)
+	done := startCommit(st, k, seen, nil, CheckState{Status: "linked", Latest: "1.3.0", LastNotified: "1.3.0"})
+	if _, err := tx.Exec(t.Context(), `DELETE FROM helm_source_links WHERE cluster_id=$1 AND namespace=$2 AND release=$3`, k.ClusterID, k.Namespace, k.Release); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), `UPDATE helm_version_checks SET status=$4 WHERE cluster_id=$1 AND namespace=$2 AND release=$3`, k.ClusterID, k.Namespace, k.Release, StatusUnlinked); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil || r.ok {
+		t.Fatalf("CommitCheck over a concurrent unlink: saved=%v err=%v, want refused", r.ok, r.err)
+	}
+	if tr := state(t, st, k); tr.Link != nil || tr.State.Status != StatusUnlinked {
+		t.Fatalf("tracking = %+v %+v, want unlinked with no link", tr.Link, tr.State)
+	}
+}
+
+// Two checks announcing the same version: exactly one saves.
+func TestStore_CommitCheckAnnouncesOnceUnderContention(t *testing.T) {
+	st := testStore(t)
+	ns := uniqueNS(t, "a")
+	k := seed(t, st, ns, "web", "1.2.3", ahLink)
+	seen := state(t, st, k)
+	cs := CheckState{Status: "linked", Latest: "1.3.0", LastNotified: "1.3.0"}
+
+	tx := lockSnapshot(t, st, k)
+	a := startCommit(st, k, seen, nil, cs)
+	b := startCommit(st, k, seen, nil, cs)
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ra, rb := <-a, <-b
+	if ra.err != nil || rb.err != nil || ra.ok == rb.ok {
+		t.Fatalf("saved a=%v (%v), b=%v (%v); want exactly one", ra.ok, ra.err, rb.ok, rb.err)
 	}
 }

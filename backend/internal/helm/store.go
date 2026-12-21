@@ -338,19 +338,28 @@ func (s *Store) CommitCheck(ctx context.Context, k ReleaseKey, seen Tracking, li
 		return false, fmt.Errorf("begin helm check: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
-	var kind, ref, status, notified *string
-	var linkedAt *time.Time
-	err = tx.QueryRow(ctx, `
-		SELECT l.kind, l.ref, l.linked_at, c.status, c.last_notified
-		FROM helm_release_snapshots h
-		LEFT JOIN helm_source_links l USING (cluster_id, namespace, release)
-		LEFT JOIN helm_version_checks c USING (cluster_id, namespace, release)
-		WHERE h.cluster_id=$1 AND h.namespace=$2 AND h.release=$3
-		FOR UPDATE OF h`, cid, k.Namespace, k.Release).Scan(&kind, &ref, &linkedAt, &status, &notified)
+	// Lock first, then read in a separate statement: under READ COMMITTED a
+	// statement's snapshot predates its wait for the lock, and ReplaceLink
+	// does not update the locked row, so reading the link and check in the
+	// locking statement would see them as they were before the wait.
+	var one int
+	err = tx.QueryRow(ctx, `SELECT 1 FROM helm_release_snapshots WHERE cluster_id=$1 AND namespace=$2 AND release=$3 FOR UPDATE`,
+		cid, k.Namespace, k.Release).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
 		return false, fmt.Errorf("lock helm snapshot: %w", err)
+	}
+	var kind, ref, status, notified *string
+	var linkedAt *time.Time
+	if err := tx.QueryRow(ctx, `
+		SELECT l.kind, l.ref, l.linked_at, c.status, c.last_notified
+		FROM helm_release_snapshots h
+		LEFT JOIN helm_source_links l USING (cluster_id, namespace, release)
+		LEFT JOIN helm_version_checks c USING (cluster_id, namespace, release)
+		WHERE h.cluster_id=$1 AND h.namespace=$2 AND h.release=$3`,
+		cid, k.Namespace, k.Release).Scan(&kind, &ref, &linkedAt, &status, &notified); err != nil {
+		return false, fmt.Errorf("read helm tracking: %w", err)
 	}
 	seenNotified := ""
 	if seen.State != nil {
