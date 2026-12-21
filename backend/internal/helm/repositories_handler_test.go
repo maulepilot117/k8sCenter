@@ -282,3 +282,28 @@ func TestLinkSource_RepositoryAndOCI(t *testing.T) {
 		}
 	}
 }
+
+// A tag or digest on an OCI ref would make every fetch fail: the version is appended.
+func TestOCIRef_TagOrDigestRefused(t *testing.T) {
+	h, rs, _, _ := repoHandler(t)
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	for _, ref := range []string{"oci://93.184.216.34/charts/nginx:1.0", "oci://93.184.216.34/charts/nginx" + digest} {
+		rr := doReq(t, testUser, "local", http.MethodPut, "/", `{"kind":"oci","ref":"`+ref+`"}`, h.HandleLinkSource, webParams)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "without a tag or digest") {
+			t.Errorf("link %s: status %d body %s", ref, rr.Code, rr.Body)
+		}
+		rr = doReq(t, adminUser, "local", http.MethodPost, "/", `{"name":"x","kind":"oci","url":"`+ref+`"}`, h.HandleCreateRepository, nil)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "without a tag or digest") {
+			t.Errorf("repository %s: status %d body %s", ref, rr.Code, rr.Body)
+		}
+	}
+	if len(rs.repos) != 0 {
+		t.Errorf("refused repository stored: %v", rs.repos)
+	}
+	if rr := doReq(t, testUser, "local", http.MethodPut, "/", `{"kind":"oci","ref":"oci://93.184.216.34/charts/nginx"}`, h.HandleLinkSource, webParams); rr.Code != http.StatusOK {
+		t.Errorf("untagged link: status %d %s", rr.Code, rr.Body)
+	}
+	if rr := doReq(t, adminUser, "local", http.MethodPost, "/", `{"name":"x","kind":"oci","url":"oci://93.184.216.34/charts"}`, h.HandleCreateRepository, nil); rr.Code != http.StatusCreated {
+		t.Errorf("untagged repository: status %d %s", rr.Code, rr.Body)
+	}
+}

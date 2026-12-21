@@ -41,18 +41,20 @@ const (
 	maxRepoPasswordLen = 4096
 )
 
-// validateOCIRef checks raw is oci://host[:port]/path with a public host.
+// validateOCIRef checks raw is oci://host[:port]/path, without a tag or
+// digest, with a public host.
 // A refused address wraps ErrRepoURLNotAllowed; any other error names only
 // what was typed.
 func validateOCIRef(ctx context.Context, raw string) error {
 	rest, ok := strings.CutPrefix(raw, "oci://")
 	u, err := url.Parse(raw)
-	shapeErr := errors.New("url must be oci://host[:port]/path")
+	shapeErr := errors.New("url must be oci://host[:port]/path without a tag or digest")
 	if !ok || err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery ||
 		u.String() != raw || strings.Trim(u.Path, "/") == "" {
 		return shapeErr
 	}
-	if _, err := registry.ParseReference(rest); err != nil {
+	// The fetch appends :<version>, so a tag or digest here never resolves.
+	if ref, err := registry.ParseReference(rest); err != nil || ref.Reference != "" {
 		return shapeErr
 	}
 	if err := validateURL(ctx, "https://"+u.Host); err != nil {
