@@ -213,6 +213,28 @@ test("a failed final status reports the history description", async () => {
   await waitFor(() => body().getByText("Upgrade failed: timed out waiting"));
 });
 
+test("a failed revision Helm recorded wins over the server's generic failure", async () => {
+  const state = { current: BASE as unknown, gets: 0 };
+  serveUpgrade(state);
+  await startUpgrade();
+  state.current = {
+    ...BASE,
+    revision: 3,
+    status: "failed",
+    history: [rev(3, "failed", "timed out waiting"), ...BASE.history],
+    lastWrite: {
+      action: "upgrade",
+      state: "failed",
+      fromRevision: 2,
+      at: "",
+      message: "Helm reported an error; the server log has the details",
+    },
+  };
+  await waitFor(() => body().getByText("Upgrade failed: timed out waiting"));
+  // The page shows the new revision, not the one it had before the upgrade.
+  await waitFor(() => body().getByText("timed out waiting")); // history row 3
+});
+
 test("a write that failed before Helm recorded a revision stops polling and says why", async () => {
   const state = { current: BASE as unknown, gets: 0 };
   serveUpgrade(state);
