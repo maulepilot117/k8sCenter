@@ -358,10 +358,12 @@ function bridgeConnection(
    */
   const resetIdle = () => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(
-      () => closeBoth(1000, "idle timeout"),
-      opts.idleTimeoutMs,
-    );
+    idleTimer = setTimeout(() => {
+      closeBoth(1000, "idle timeout");
+      // A peer that stopped answering pings will not answer the close frame
+      // either, and close() would hold the socket until its handshake times out.
+      clientWs.terminate();
+    }, opts.idleTimeoutMs);
   };
   resetIdle();
 
