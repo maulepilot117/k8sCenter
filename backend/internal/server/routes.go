@@ -1238,6 +1238,10 @@ func (s *Server) registerHelmRoutes(ar chi.Router) {
 		rel.Get("/releases/{namespace}/{name}/source", h.HandleGetSource)
 		rel.Put("/releases/{namespace}/{name}/source", h.HandleLinkSource)
 		rel.Delete("/releases/{namespace}/{name}/source", h.HandleUnlinkSource)
+		rel.Get("/releases/{namespace}/{name}/versions", h.HandleVersions)
+		// Previews reveal values and manifests; applies change the release.
+		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/upgrade/preview", h.HandleUpgradePreview)
+		rel.With(s.requireStepUp).Post("/releases/{namespace}/{name}/upgrade", h.HandleUpgrade)
 		hr.Get("/artifacthub/search", h.HandleSearchArtifactHub)
 		// Admin-only and limited to one run a minute inside the handler.
 		hr.With(middleware.RequireAdmin).Post("/check", h.HandleCheckNow)

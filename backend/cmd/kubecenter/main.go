@@ -887,6 +887,7 @@ func main() {
 	helmArtifactHub := helm.NewArtifactHub(helm.ArtifactHubAPI)
 	helmHandler := helm.NewHandler(clusterRouter, logger, helmStore, helmArtifactHub, auditLogger)
 	helmHandler.SetRESTConfigs(clusterRouter)
+	helmHandler.SetSelfRelease(cfg.Helm.SelfReleaseName, cfg.Helm.SelfReleaseNamespace)
 	clusterRouter.RegisterEvictHook(helmHandler.EvictRemoteCache)
 
 	// Velero backup/restore handler

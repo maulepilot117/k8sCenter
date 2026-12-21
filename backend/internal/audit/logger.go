@@ -69,6 +69,12 @@ const (
 	// the source ref.
 	ActionHelmSourceLink   Action = "helm_source_link"
 	ActionHelmSourceUnlink Action = "helm_source_unlink"
+	// Helm upgrade and rollback: a preview that showed a release's values and
+	// manifests (helm_values_reveal), and a write, audited when it starts and
+	// again with its outcome. Detail names the versions or revisions.
+	ActionHelmValuesReveal Action = "helm_values_reveal"
+	ActionHelmUpgrade      Action = "helm_upgrade"
+	ActionHelmRollback     Action = "helm_rollback"
 
 	// Step-up re-verification (passkey plan KTD5). ActionStepUp records a
 	// window being opened (success), a failed re-verification (failure) or

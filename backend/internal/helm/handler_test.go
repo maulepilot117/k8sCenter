@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -353,11 +354,23 @@ func (f *stubAH) Package(_ context.Context, ref string) (*AHPackage, error) {
 	return &AHPackage{Ref: ref}, nil
 }
 
-type fakeAudit struct{ entries []audit.Entry }
+type fakeAudit struct {
+	mu      sync.Mutex
+	entries []audit.Entry
+}
 
 func (f *fakeAudit) Log(_ context.Context, e audit.Entry) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.entries = append(f.entries, e)
 	return nil
+}
+
+// snapshot copies the entries, for tests that read while a goroutine logs.
+func (f *fakeAudit) snapshot() []audit.Entry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.entries)
 }
 
 type fakeChecker struct {
