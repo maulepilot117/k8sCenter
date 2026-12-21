@@ -67,8 +67,8 @@ const (
 	// Helm version tracking: a user linked a release to an upstream chart
 	// source, or removed the link. ResourceKind is HelmRelease; Detail is
 	// the source ref.
-	ActionHelmSourceLink   Action = "helm.source.link"
-	ActionHelmSourceUnlink Action = "helm.source.unlink"
+	ActionHelmSourceLink   Action = "helm_source_link"
+	ActionHelmSourceUnlink Action = "helm_source_unlink"
 
 	// Step-up re-verification (passkey plan KTD5). ActionStepUp records a
 	// window being opened (success), a failed re-verification (failure) or

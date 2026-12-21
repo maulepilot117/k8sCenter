@@ -425,6 +425,12 @@ networkPolicy:
     # backend dependencies not covered above.
     extraAllowedCIDRs: []
     # - 10.20.30.0/24
+    # Helm version tracking reaches artifacthub.io on 443 and every
+    # repository URL a release is linked to. The default API-server rule
+    # opens 443 to public addresses only while kubernetesApiCIDRs is empty;
+    # with it set, list those hosts' CIDRs here. A plain-HTTP repository
+    # needs port 80, which the default rules do not open: list its CIDR
+    # here too, or it shows as unreachable.
     # Let the backend reach auth.passkeys.providerMetadataURL on 443 at any
     # public address. Only matters when kubernetesApiCIDRs is set (otherwise
     # 443 is already open). The FIDO service

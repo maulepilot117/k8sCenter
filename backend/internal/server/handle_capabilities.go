@@ -352,6 +352,19 @@ var capabilityOperations = []capabilityOp{
 		AuthVerb: "list", AuthGroup: "", AuthResource: "secrets",
 	},
 	{
+		// Helm version tracking and source linking: the latest-version
+		// column, the source picker and GET/PUT/DELETE .../source read the
+		// release as the user on the selected cluster (internal/helm
+		// handler.go readReleaseAsUser), and the background checker checks
+		// every recorded release of every registered cluster. Only chart
+		// names and versions leave the cluster. Remote Helm alerts go only
+		// to admins (the feed's Helm visibility asks local Secret access),
+		// through the channels an admin configured. No Probe; namespaced.
+		ID: "helm.tracking", Label: "Helm version tracking",
+		LocalSupported: true, RemoteSupported: true,
+		AuthVerb: "list", AuthGroup: "", AuthResource: "secrets",
+	},
+	{
 		// Trivy and Kubescape vulnerability reports are
 		// read as the user on the selected cluster, with scanner presence
 		// detected there. The local discovery loop still probes scanner

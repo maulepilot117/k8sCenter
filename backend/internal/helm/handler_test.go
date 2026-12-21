@@ -607,7 +607,7 @@ func TestLinkSource_AuditsAndResetsStateKeepingNotified(t *testing.T) {
 		t.Fatalf("audit entries = %+v", au.entries)
 	}
 	e := au.entries[0]
-	if e.Action != "helm.source.link" || e.ResourceKind != "HelmRelease" || e.ResourceNamespace != "a" || e.ResourceName != "web" ||
+	if e.Action != "helm_source_link" || e.ResourceKind != "HelmRelease" || e.ResourceNamespace != "a" || e.ResourceName != "web" ||
 		e.ClusterID != "remote-1" || e.User != testUser.Username || e.Detail != "bitnami/web" || e.Result != audit.ResultSuccess {
 		t.Errorf("audit entry = %+v", e)
 	}
@@ -640,7 +640,7 @@ func TestUnlinkSource_MarksUnlinkedWithoutCheck(t *testing.T) {
 	if len(ch.one) != 0 || ch.all != 0 {
 		t.Errorf("unlink triggered a check: %+v", ch)
 	}
-	if len(au.entries) != 1 || au.entries[0].Action != "helm.source.unlink" || au.entries[0].Detail != "bitnami/web" || au.entries[0].Result != audit.ResultSuccess {
+	if len(au.entries) != 1 || au.entries[0].Action != "helm_source_unlink" || au.entries[0].Detail != "bitnami/web" || au.entries[0].Result != audit.ResultSuccess {
 		t.Errorf("unlink audit = %+v", au.entries)
 	}
 
@@ -671,7 +671,7 @@ func TestLinkSource_StoreFailureAuditedAndHidden(t *testing.T) {
 	if rr.Code != http.StatusInternalServerError || strings.Contains(rr.Body.String(), "secret internal detail") {
 		t.Errorf("status %d body %s, want 500 without the internal error", rr.Code, rr.Body)
 	}
-	if len(au.entries) != 1 || au.entries[0].Result != audit.ResultFailure || au.entries[0].Action != "helm.source.link" {
+	if len(au.entries) != 1 || au.entries[0].Result != audit.ResultFailure || au.entries[0].Action != "helm_source_link" {
 		t.Errorf("failure audit = %+v", au.entries)
 	}
 }
