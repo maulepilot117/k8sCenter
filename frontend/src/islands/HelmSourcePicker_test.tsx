@@ -31,6 +31,10 @@ function mockFetch(puts: Put[]) {
       puts.push({ path, body: JSON.parse(String(init.body)) });
       return json({ status: "pending", updateAvailable: false });
     }
+    if (path.includes("/v1/helm/repositories"))
+      return json([
+        { id: 7, name: "acme", kind: "http", url: "https://charts.acme.test" },
+      ]);
     return json([]);
   }) as unknown as typeof fetch;
 }
@@ -231,4 +235,35 @@ test("a plain-HTTP repository URL notes the NetworkPolicy port", () => {
     target: { value: "https://charts.example.com" },
   });
   expect(body().queryByText(note)).toBeNull();
+});
+
+test("picker links a repository by id", async () => {
+  const puts: Put[] = [];
+  mockFetch(puts);
+  open();
+  fireEvent.click(body().getByRole("tab", { name: "Repository" }));
+  fireEvent.click(await body().findByLabelText(/acme/));
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Save" }));
+  });
+  await waitFor(() => expect(puts.length).toBe(1));
+  expect(puts[0].body).toEqual({ kind: "repository", ref: "7" });
+});
+
+test("picker links an OCI reference", async () => {
+  const puts: Put[] = [];
+  mockFetch(puts);
+  open();
+  fireEvent.click(body().getByRole("tab", { name: "Repository" }));
+  fireEvent.change(body().getByLabelText("OCI reference"), {
+    target: { value: "oci://ghcr.io/acme/charts/web" },
+  });
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Save" }));
+  });
+  await waitFor(() => expect(puts.length).toBe(1));
+  expect(puts[0].body).toEqual({
+    kind: "oci",
+    ref: "oci://ghcr.io/acme/charts/web",
+  });
 });

@@ -39,7 +39,7 @@ export type HelmTrackingStatus =
 
 export interface HelmTracking {
   source?: {
-    kind: "artifacthub" | "repo";
+    kind: "artifacthub" | "repo" | "repository" | "oci";
     ref: string;
     method: "matched" | "manual";
   };
@@ -55,7 +55,7 @@ export interface HelmTracking {
 /** GET /helm/releases/{ns}/{name}/source. */
 export interface HelmSourceInfo {
   link?: {
-    kind: "artifacthub" | "repo";
+    kind: "artifacthub" | "repo" | "repository" | "oci";
     ref: string;
     chart: string;
     method: "matched" | "manual";
@@ -220,4 +220,21 @@ export function helmStatusExplanation(
     default:
       return null;
   }
+}
+
+/** GET /v1/helm/repositories rows (no credentials). */
+export interface HelmRepositoryOption {
+  id: number;
+  name: string;
+  kind: "http" | "oci";
+  url: string;
+}
+
+/** GET /v1/settings/helm-repositories rows (admin). */
+export interface HelmRepository extends HelmRepositoryOption {
+  username: string;
+  hasPassword: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
