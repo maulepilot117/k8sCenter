@@ -7,6 +7,7 @@ import ClusterSwitcher from "@/src/islands/ClusterSwitcher.tsx";
 import ElevatedIndicator from "@/src/islands/ElevatedIndicator.tsx";
 import NavToggle from "@/src/islands/NavToggle.tsx";
 import NotificationBell from "@/src/islands/NotificationBell.tsx";
+import QuickActionsFab from "@/src/islands/QuickActionsFab.tsx";
 import ThemeToggle from "@/src/islands/ThemeToggle.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
@@ -110,7 +111,7 @@ export default function TopBarV2() {
             cursor: "pointer",
           }}
         >
-          <option value="all">All Namespaces</option>
+          <option value="all">All namespaces</option>
           {namespaces.map((ns) => (
             <option key={ns} value={ns}>
               {ns}
@@ -150,7 +151,7 @@ export default function TopBarV2() {
             <circle cx="9" cy="9" r="6" />
             <path d="M13.5 13.5L17 17" />
           </svg>
-          <span>Search...</span>
+          <span>Search</span>
           <span
             style={{
               marginLeft: "auto",
@@ -170,6 +171,9 @@ export default function TopBarV2() {
       <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
         {/* Open step-up window, when there is one */}
         <ElevatedIndicator />
+
+        {/* Create and apply shortcuts */}
+        <QuickActionsFab />
 
         {/* Light / dark */}
         <ThemeToggle />

@@ -358,26 +358,6 @@ body {
   }
 }
 
-@keyframes pulse-glow {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 var(--accent-glow);
-  }
-  50% {
-    box-shadow: 0 0 12px 4px var(--accent-glow);
-  }
-}
-
-@keyframes status-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.5;
-  }
-}
-
 /* ── Spring easing (approximation of spring with damping 15, stiffness 100) ── */
 /* Use for gauge fills and value transitions — natural deceleration */
 

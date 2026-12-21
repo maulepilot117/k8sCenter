@@ -177,7 +177,7 @@ export default function SetupWizard() {
           <div className="mx-auto mb-6 w-16 h-16">
             <Logo />
           </div>
-          <h1 className="text-2xl font-bold text-text-primary">
+          <h1 className="text-2xl font-medium text-text-primary">
             Welcome to k8sCenter
           </h1>
           <p className="mt-3 text-text-secondary">

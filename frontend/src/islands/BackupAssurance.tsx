@@ -506,7 +506,7 @@ export default function BackupAssurance() {
 
       <header className="glass-bar flex flex-wrap items-start justify-between gap-4 rounded-2xl px-5 py-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary">
+          <h1 className="text-2xl font-medium tracking-[-0.01em] text-text-primary">
             Backup Assurance
           </h1>
           <p className="mt-1 text-sm text-text-muted">

@@ -375,11 +375,11 @@ export default function FlowViewer() {
 
   if (!isClient) {
     return (
-      <div style={{ padding: "24px" }}>
+      <div>
         <h1
           style={{
             fontSize: "24px",
-            fontWeight: 700,
+            fontWeight: 500,
             color: "var(--text-primary)",
           }}
         >
@@ -390,7 +390,7 @@ export default function FlowViewer() {
   }
 
   return (
-    <div style={{ padding: "24px" }}>
+    <div>
       <div
         style={{
           display: "flex",
@@ -404,7 +404,7 @@ export default function FlowViewer() {
             style={{
               margin: 0,
               fontSize: "24px",
-              fontWeight: 700,
+              fontWeight: 500,
               color: "var(--text-primary)",
             }}
           >

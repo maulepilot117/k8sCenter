@@ -1,15 +1,12 @@
 ---
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import AlertsPage from "../../islands/AlertsPage.tsx";
 import ChromeLayout from "../../layouts/ChromeLayout.astro";
 ---
 <ChromeLayout>
-  <div class="p-6 space-y-6">
-        <div>
-          <h1 class="text-2xl font-bold text-text-primary">Alerts</h1>
-          <p class="mt-1 text-sm text-text-secondary">
-            Active alerts and alert history
-          </p>
-        </div>
+        <PageHeader
+          title="Alerts"
+          description="Active alerts and alert history"
+        />
         <AlertsPage client:load />
-      </div>
 </ChromeLayout>

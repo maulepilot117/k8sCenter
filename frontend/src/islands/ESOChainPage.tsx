@@ -18,9 +18,9 @@ export default function ESOChainPage({
   const ns = namespace.trim();
 
   return (
-    <div className="p-6">
+    <div>
       <div className="flex items-start justify-between mb-1">
-        <h1 className="text-2xl font-bold text-text-primary">ESO Chain</h1>
+        <h1 className="text-2xl font-medium text-text-primary">ESO Chain</h1>
       </div>
       <p className="text-sm text-text-muted mb-6">
         Visualize the path from a SecretStore through ExternalSecrets to the

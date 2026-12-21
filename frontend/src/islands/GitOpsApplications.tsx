@@ -149,11 +149,13 @@ export default function GitOpsApplications() {
   );
 
   return (
-    <div className="p-6">
+    <div>
       {/* Page header */}
       <div className="flex items-center justify-between mb-1">
         <div className="flex items-center gap-2">
-          <h1 className="text-2xl font-bold text-text-primary">Applications</h1>
+          <h1 className="text-2xl font-medium text-text-primary">
+            Applications
+          </h1>
           <LiveBadge />
         </div>
         {!loading && (

@@ -237,7 +237,7 @@ export default function ChangeReceipt({
         <a href="/changes" className="text-xs font-medium text-accent">
           ← All recorded changes
         </a>
-        <h1 className="m-0 text-2xl font-bold tracking-tight text-text-primary">
+        <h1 className="m-0 text-2xl font-medium tracking-[-0.01em] text-text-primary">
           Change receipt
         </h1>
         <p className="m-0 break-all font-mono text-xs text-text-muted">{id}</p>

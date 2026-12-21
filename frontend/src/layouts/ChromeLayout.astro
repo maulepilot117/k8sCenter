@@ -3,7 +3,6 @@ import AlertBanner from "../islands/AlertBanner.tsx";
 import CommandPalette from "../islands/CommandPalette.tsx";
 import IconRail from "../islands/IconRail.tsx";
 import KeyboardShortcuts from "../islands/KeyboardShortcuts.tsx";
-import QuickActionsFab from "../islands/QuickActionsFab.tsx";
 import SecondaryNav from "../islands/SecondaryNav.tsx";
 import StepUpDialog from "../islands/StepUpDialog.tsx";
 import ToastProvider from "../islands/ToastProvider.tsx";
@@ -79,7 +78,6 @@ const bypass = shouldBypassChrome(pathname);
       <StepUpDialog client:load />
       <KeyboardShortcuts client:load />
       <CommandPalette client:load />
-      <QuickActionsFab client:load />
     </div>
     </>
   )}

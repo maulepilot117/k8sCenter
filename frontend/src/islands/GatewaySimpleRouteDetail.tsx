@@ -62,7 +62,7 @@ export default function GatewaySimpleRouteDetailIsland({
   }
 
   if (error) {
-    return <p className="text-sm text-danger p-6">{error}</p>;
+    return <p className="text-sm text-danger">{error}</p>;
   }
 
   if (!data) return null;
@@ -70,7 +70,7 @@ export default function GatewaySimpleRouteDetailIsland({
   const detail = data;
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       {/* Back link */}
       <a
         href={`/networking/gateway-api?kind=${kind}`}
@@ -81,7 +81,9 @@ export default function GatewaySimpleRouteDetailIsland({
 
       {/* Header */}
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-bold text-text-primary">{detail.name}</h1>
+        <h1 className="text-2xl font-medium text-text-primary">
+          {detail.name}
+        </h1>
         <span className="inline-block rounded-full px-3 py-1 text-xs font-medium bg-elevated border border-border-primary text-text-secondary">
           {kindLabel}
         </span>

@@ -155,7 +155,6 @@ test("QuickActionsFab opens, links its actions, and closes", () => {
     "New Deployment": "/workloads/deployments/new",
     "New Service": "/networking/services/new",
     "Apply YAML": "/tools/yaml-apply",
-    "Scale Resource": "#",
   });
 
   fireEvent.click(ui.getByRole("link", { name: "Apply YAML" }));
@@ -201,7 +200,7 @@ test("QuickActionsFab closes on a press outside it, not on one inside its menu",
   fireEvent.click(ui.getByRole("button", { name: "Open quick actions" }));
 
   fireEvent.mouseDown(ui.getByRole("link", { name: "Apply YAML" }));
-  expect(ui.getAllByRole("link").length).toBe(4);
+  expect(ui.getAllByRole("link").length).toBe(3);
 
   fireEvent.mouseDown(document.body);
   expect(ui.queryAllByRole("link").length).toBe(0);

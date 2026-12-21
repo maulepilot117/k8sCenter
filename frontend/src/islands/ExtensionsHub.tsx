@@ -113,8 +113,8 @@ export default function ExtensionsHub() {
         <h1
           style={{
             fontSize: "24px",
-            fontWeight: 700,
-            letterSpacing: "-0.02em",
+            fontWeight: 500,
+            letterSpacing: "-0.01em",
             color: "var(--text-primary)",
             margin: 0,
           }}

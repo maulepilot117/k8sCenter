@@ -1,4 +1,5 @@
 ---
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import NamespaceTopology from "../../islands/NamespaceTopology.tsx";
 import ChromeLayout from "../../layouts/ChromeLayout.astro";
 
@@ -11,19 +12,13 @@ const defaultOverlay =
 const focusedNodeId = Astro.url.searchParams.get("focus") ?? undefined;
 ---
 <ChromeLayout>
-  <div class="p-6 space-y-6">
-        <div>
-          <h1 class="text-2xl font-bold text-text-primary">
-            Resource Topology
-          </h1>
-          <p class="mt-1 text-sm text-text-secondary">
-            Dependency graph showing resource relationships and health
-          </p>
-        </div>
+        <PageHeader
+          title="Resource Topology"
+          description="Dependency graph showing resource relationships and health"
+        />
         <NamespaceTopology client:load
           namespace={namespace}
           defaultOverlay={defaultOverlay}
           focusedNodeId={focusedNodeId}
         />
-      </div>
 </ChromeLayout>

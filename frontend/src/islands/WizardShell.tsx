@@ -68,20 +68,17 @@ export default function WizardShell({
     display: "flex",
     alignItems: "center",
     gap: "8px",
-    padding: "9px 20px",
+    padding: "8px 20px",
     borderRadius: "9px",
     border: "none",
     cursor: primaryDisabled ? "not-allowed" : "pointer",
     opacity: primaryDisabled ? 0.5 : 1,
-    color: "var(--text-on-accent)",
+    color: "var(--bg-base)",
     fontSize: "13px",
-    fontWeight: 650,
+    fontWeight: 500,
     fontFamily: "inherit",
     textDecoration: "none",
-    background:
-      "linear-gradient(135deg, var(--accent), var(--accent-secondary))",
-    boxShadow:
-      "0 8px 20px -8px color-mix(in srgb, var(--accent) 60%, transparent)",
+    background: "var(--accent)",
   };
   const primaryContent = (
     <>

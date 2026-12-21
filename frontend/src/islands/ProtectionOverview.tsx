@@ -334,9 +334,9 @@ export default function ProtectionOverview() {
   }
 
   return (
-    <div data-testid="protection-overview" className="flex flex-col gap-4 p-1">
+    <div data-testid="protection-overview" className="flex flex-col gap-4">
       <div>
-        <h1 className="m-0 text-[18px] font-bold text-text-primary">
+        <h1 className="m-0 text-2xl font-medium text-text-primary">
           Protection overview
         </h1>
         <p className="m-0 mt-1 text-[13px] text-text-muted">

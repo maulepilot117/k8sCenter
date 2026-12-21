@@ -124,7 +124,7 @@ function Header({
     <header className={CHROME}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-2">
-          <h1 className="m-0 text-2xl font-bold tracking-tight text-text-primary">
+          <h1 className="m-0 text-2xl font-medium tracking-[-0.01em] text-text-primary">
             {incident.title}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-sm text-text-secondary">

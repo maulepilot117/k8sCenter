@@ -44,7 +44,7 @@ export default function MeshDashboard() {
   const noMesh = !loading && !error && !istioInstalled && !linkerdInstalled;
 
   return (
-    <div style={{ padding: "24px" }}>
+    <div>
       {/* Page header */}
       <div
         style={{
@@ -58,7 +58,7 @@ export default function MeshDashboard() {
           style={{
             margin: 0,
             fontSize: "24px",
-            fontWeight: 700,
+            fontWeight: 500,
             color: "var(--text-primary)",
           }}
         >

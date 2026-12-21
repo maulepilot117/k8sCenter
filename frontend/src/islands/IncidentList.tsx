@@ -732,7 +732,7 @@ export default function IncidentList() {
     <div className={ROOT_CLASS}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h1 className="m-0 text-2xl font-bold tracking-tight text-text-primary">
+          <h1 className="m-0 text-2xl font-medium tracking-[-0.01em] text-text-primary">
             Incidents
           </h1>
           <p className="m-0 text-sm text-text-muted">

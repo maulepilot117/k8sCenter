@@ -14,7 +14,7 @@ export default function Segmented({
     <div
       style={{
         display: "flex",
-        gap: "6px",
+        gap: "4px",
         padding: "4px",
         borderRadius: "11px",
         background: "var(--bg-elevated)",
@@ -27,19 +27,21 @@ export default function Segmented({
           <button
             key={o}
             type="button"
+            aria-pressed={sel}
             onClick={() => onChange(o)}
             style={{
               flex: 1,
-              padding: "9px 8px",
+              padding: "8px",
               borderRadius: "8px",
               border: "none",
               cursor: "pointer",
-              fontSize: "12.5px",
-              fontWeight: 600,
+              fontSize: "13px",
+              fontWeight: 500,
               fontFamily: "inherit",
-              transition: "all 120ms ease",
-              background: sel ? "var(--accent)" : "transparent",
-              color: sel ? "var(--text-on-accent)" : "var(--text-secondary)",
+              transition: "background 120ms ease, color 120ms ease",
+              background: sel ? "var(--bg-hover)" : "transparent",
+              boxShadow: sel ? "inset 0 0 0 1px var(--border-primary)" : "none",
+              color: sel ? "var(--text-primary)" : "var(--text-secondary)",
             }}
           >
             {o}

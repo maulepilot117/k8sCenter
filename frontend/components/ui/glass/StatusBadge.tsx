@@ -44,8 +44,8 @@ export default function StatusBadge({
     <span
       style={{
         fontSize: "11px",
-        fontWeight: 650,
-        padding: "3px 9px",
+        fontWeight: 500,
+        padding: "4px 8px",
         borderRadius: "6px",
         color: t.color,
         background: t.bg,

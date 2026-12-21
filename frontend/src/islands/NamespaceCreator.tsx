@@ -30,7 +30,7 @@ export default function NamespaceCreator() {
   if (!isClient) {
     return (
       <div className={ROOT_CLASS}>
-        <h1 className="text-2xl font-semibold text-text-primary">
+        <h1 className="text-2xl font-medium text-text-primary">
           Create Namespace
         </h1>
       </div>
@@ -97,7 +97,7 @@ export default function NamespaceCreator() {
   return (
     <div className={ROOT_CLASS}>
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-semibold text-text-primary">
+        <h1 className="text-2xl font-medium text-text-primary">
           Create Namespace
         </h1>
         <a

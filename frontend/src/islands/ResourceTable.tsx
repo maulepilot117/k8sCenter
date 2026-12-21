@@ -946,7 +946,7 @@ export default function ResourceTableIsland({
               style={{
                 margin: 0,
                 fontSize: "24px",
-                fontWeight: 700,
+                fontWeight: 500,
                 color: "var(--text-primary)",
                 lineHeight: 1.2,
               }}

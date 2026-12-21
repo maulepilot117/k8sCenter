@@ -35,7 +35,7 @@ export function NotificationPageHeader({
     <>
       <div className="flex items-center justify-between mb-1">
         <div className="flex items-center gap-2">
-          <h1 className="text-2xl font-bold text-text-primary">{kind}s</h1>
+          <h1 className="text-2xl font-medium text-text-primary">{kind}s</h1>
           <LiveBadge />
         </div>
         <div className="flex items-center gap-2">

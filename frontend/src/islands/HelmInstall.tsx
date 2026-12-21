@@ -247,11 +247,11 @@ export default function HelmInstall() {
     : [namespace, ...namespaces];
 
   return (
-    <div className="p-6 max-w-3xl">
+    <div className="max-w-3xl">
       <a href="/helm" className="text-sm text-brand hover:underline">
         &larr; Helm releases
       </a>
-      <h1 className="mt-2 mb-6 text-2xl font-bold text-text-primary">
+      <h1 className="mt-2 mb-6 text-2xl font-medium text-text-primary">
         Install chart
       </h1>
 

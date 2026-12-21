@@ -250,7 +250,7 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
   /* Error state */
   if (error || !detail) {
     return (
-      <div className="p-6">
+      <div>
         <div className="text-center py-12 rounded-lg border border-border-primary bg-elevated">
           <p className="text-text-muted mb-4">
             {error ?? "Application not found"}

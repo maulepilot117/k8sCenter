@@ -37,8 +37,8 @@ export default function SettingsDashboard({
             style={{
               margin: 0,
               fontSize: "24px",
-              fontWeight: 700,
-              letterSpacing: "-0.02em",
+              fontWeight: 500,
+              letterSpacing: "-0.01em",
               color: "var(--text-primary)",
             }}
           >

@@ -72,7 +72,7 @@ export default function ESOClusterStoreDetail({ name }: Props) {
   }
 
   if (error) {
-    return <p className="text-sm text-danger p-6">{error}</p>;
+    return <p className="text-sm text-danger">{error}</p>;
   }
 
   if (!data) return null;
@@ -80,9 +80,9 @@ export default function ESOClusterStoreDetail({ name }: Props) {
   const store = data;
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-bold text-text-primary">{store.name}</h1>
+        <h1 className="text-2xl font-medium text-text-primary">{store.name}</h1>
         <StatusBadge status={store.status} />
         <ProviderBadge provider={store.provider} />
         <span className="text-xs text-text-muted">Cluster-scoped</span>
