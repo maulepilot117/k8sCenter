@@ -52,10 +52,14 @@ func ValidateRepoURL(ctx context.Context, raw string) error {
 		return errors.New("repository URL must not carry credentials, a query or a fragment")
 	}
 	if err := validateURL(ctx, raw); err != nil {
-		return fmt.Errorf("repository URL not allowed: %w", err)
+		return fmt.Errorf("%w: %w", ErrRepoURLNotAllowed, err)
 	}
 	return nil
 }
+
+// ErrRepoURLNotAllowed wraps an address check failure. Its cause can name
+// what the host resolves to, so a client is sent only this error's text.
+var ErrRepoURLNotAllowed = errors.New("Repository URL must be a public http(s) address") //nolint:staticcheck // shown to users as is
 
 // RepoVersions returns the versions of chart listed in <repoURL>/index.yaml.
 func RepoVersions(ctx context.Context, repoURL, chart string) ([]string, error) {

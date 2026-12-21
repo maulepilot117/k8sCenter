@@ -89,7 +89,7 @@ func (f *fakePackage) set(down bool, versions ...string) {
 	if len(versions) > 0 {
 		f.versions = versions
 	}
-	f.ah.cache = newTTLCache(ahCacheTTL, ahCacheEntries)
+	f.ah.cache = newTTLCache(ahCacheTTL, ahCacheEntries, ahCacheBytes)
 }
 
 func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -99,7 +99,7 @@ func seed(t *testing.T, st *Store, ns, name, version string, link *Link) Release
 	t.Helper()
 	r := rel(ns, name)
 	r.ChartVersion = version
-	if err := st.UpsertSnapshots(t.Context(), "", []ReleaseSummary{r}); err != nil {
+	if _, err := st.UpsertSnapshots(t.Context(), "", []ReleaseSummary{r}); err != nil {
 		t.Fatal(err)
 	}
 	k := ReleaseKey{"", ns, name}
@@ -532,5 +532,44 @@ func TestStore_CommitCheckAnnouncesOnceUnderContention(t *testing.T) {
 	ra, rb := <-a, <-b
 	if ra.err != nil || rb.err != nil || ra.ok == rb.ok {
 		t.Fatalf("saved a=%v (%v), b=%v (%v); want exactly one", ra.ok, ra.err, rb.ok, rb.err)
+	}
+}
+
+// M6: a version announced as "v1.3.0" (say, from a repo index before a
+// relink to Artifact Hub, which drops the "v") is not announced again as "1.3.0".
+func TestChecker_VPrefixedNotifiedNotRepeated(t *testing.T) {
+	st := testStore(t)
+	pkg := newFakePackage(t, "bitnami", "nginx", "1.3.0", "1.2.3")
+	n := &fakeNotifier{}
+	c := NewChecker(st, pkg.ah, n, nil, nil, quietLogger())
+	ns := uniqueNS(t, "a")
+	k := seed(t, st, ns, "web", "1.2.3", ahLink)
+	if err := st.SaveCheck(t.Context(), k, CheckState{Status: StatusPending, LastNotified: "v1.3.0"}); err != nil {
+		t.Fatal(err)
+	}
+	c.checkKey(t.Context(), k)
+	if got := n.in(ns); len(got) != 0 {
+		t.Fatalf("re-announced an already announced version: %+v", got)
+	}
+	if s := state(t, st, k).State; s == nil || s.Status != "linked" || s.Latest != "1.3.0" {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+func TestSameVersion(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"v1.3.0", "1.3.0", true},
+		{"1.3", "1.3.0", true},
+		{"1.3.0", "1.3.1", false},
+		{"", "1.3.0", false},
+		{"nightly", "nightly", true},
+		{"vnext", "next", false},
+	} {
+		if got := sameVersion(c.a, c.b); got != c.want {
+			t.Errorf("sameVersion(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
 	}
 }

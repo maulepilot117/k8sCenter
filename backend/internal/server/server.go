@@ -181,6 +181,9 @@ type Server struct {
 	// deleteClusterRecord removes a cluster registration. Nil in production,
 	// which uses ClusterStore.Delete; tests set a fake.
 	deleteClusterRecord func(ctx context.Context, id string) error
+	// forgetHelmCluster removes a deleted cluster's Helm tracking rows. Nil in
+	// production, which uses HelmHandler.ForgetCluster; tests set a fake.
+	forgetHelmCluster func(ctx context.Context, id string)
 
 	// ComplianceIdentityStore persists per-cluster compliance identities
 	// (/clusters/{id}/compliance-identity). Nil without a database: those

@@ -22,3 +22,15 @@ func Latest(deployed string, available []string) (latest string, newer bool, ok 
 	}
 	return best, bestV.GreaterThan(cur), true
 }
+
+// sameVersion reports whether a and b name one version: equal as semantic
+// versions when both parse ("v1.3.0" and "1.3.0"), else equal once a
+// leading "v" is dropped, as Artifact Hub drops it.
+func sameVersion(a, b string) bool {
+	va, errA := semver.NewVersion(a)
+	vb, errB := semver.NewVersion(b)
+	if errA == nil && errB == nil {
+		return va.Equal(vb)
+	}
+	return ahVersion(a) == ahVersion(b)
+}

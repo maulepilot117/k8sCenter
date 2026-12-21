@@ -247,6 +247,7 @@ type fakeStore struct {
 	upserts int
 	prunes  []string // namespace scope of each prune
 	linkErr error    // when set, ReplaceLink fails with it
+	deleted []string // cluster ids passed to DeleteCluster
 }
 
 func newFakeStore() *fakeStore {
@@ -255,13 +256,25 @@ func newFakeStore() *fakeStore {
 
 func fkey(clusterID, ns, name string) ReleaseKey { return ReleaseKey{normCluster(clusterID), ns, name} }
 
-func (f *fakeStore) UpsertSnapshots(_ context.Context, clusterID string, rels []ReleaseSummary) error {
+func (f *fakeStore) UpsertSnapshots(_ context.Context, clusterID string, rels []ReleaseSummary) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.upserts++
+	inserted := false
 	for _, r := range rels {
-		f.snaps[fkey(clusterID, r.Namespace, r.Name)] = r
+		k := fkey(clusterID, r.Namespace, r.Name)
+		if _, ok := f.snaps[k]; !ok {
+			inserted = true
+		}
+		f.snaps[k] = r
 	}
+	return inserted, nil
+}
+
+func (f *fakeStore) DeleteCluster(_ context.Context, clusterID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, clusterID)
 	return nil
 }
 
@@ -536,6 +549,22 @@ func TestLinkSource_RejectsPrivateRepoURL(t *testing.T) {
 	}
 }
 
+// I1: an address check failure answers a fixed message: the DNS answer
+// (an internal IP) stays in the log, not in the response.
+func TestLinkSource_PrivateRepoURLHidesTheAddress(t *testing.T) {
+	h, _ := trackedHandler(t, seeded(t))
+	rr := doReq(t, testUser, "local", http.MethodPut, "/helm/releases/a/web/source", `{"kind":"repo","ref":"https://10.43.12.7/charts"}`, h.HandleLinkSource, webParams)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "Repository URL must be a public http(s) address") ||
+		strings.Contains(rr.Body.String(), "10.43") {
+		t.Errorf("status %d body %s, want 400 with the fixed message and no address", rr.Code, rr.Body)
+	}
+	// A shape error reveals nothing and keeps its own message.
+	rr = doReq(t, testUser, "local", http.MethodPut, "/helm/releases/a/web/source", `{"kind":"repo","ref":"https://u:p@charts.example.com"}`, h.HandleLinkSource, webParams)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "credentials") {
+		t.Errorf("shape error: status %d body %s", rr.Code, rr.Body)
+	}
+}
+
 func TestLinkSource_UnknownArtifactHubPackage(t *testing.T) {
 	h, fs := trackedHandler(t, seeded(t))
 	h.ah = &stubAH{missing: true}
@@ -741,5 +770,60 @@ func TestCheckNow_AdminOnlyAndRateLimited(t *testing.T) {
 	}
 	if ch.all != 1 {
 		t.Errorf("Trigger called %d times, want 1", ch.all)
+	}
+}
+
+// I3: forgetting a deleted cluster deletes its rows; without a store it is a no-op.
+func TestForgetCluster(t *testing.T) {
+	h, fs := trackedHandler(t, seeded(t))
+	h.ForgetCluster(t.Context(), "c-1")
+	if len(fs.deleted) != 1 || fs.deleted[0] != "c-1" {
+		t.Errorf("DeleteCluster calls = %v, want [c-1]", fs.deleted)
+	}
+	newTestHandler(t, &fakeClients{cs: seeded(t)}).ForgetCluster(t.Context(), "c-1") // no store: must not panic
+}
+
+// I4: a list that sees a release for the first time starts a check; a list
+// that sees nothing new does not.
+func TestList_NewReleaseTriggersCheck(t *testing.T) {
+	h, _ := trackedHandler(t, seeded(t))
+	ch := &fakeChecker{}
+	h.SetChecker(ch)
+	do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil)
+	if ch.all != 1 {
+		t.Fatalf("first list: Trigger called %d times, want 1", ch.all)
+	}
+	h.all.EvictCluster("local")
+	do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil)
+	do(t, testUser, "local", "/helm/releases?namespace=a", h.HandleListReleases, nil)
+	if ch.all != 1 {
+		t.Errorf("unchanged re-lists: Trigger called %d times, want still 1", ch.all)
+	}
+	// A release first seen on its detail page is checked on its own.
+	store(t, h.clients.(*fakeClients).cs, mkRelease("a", "fresh", 1, common.StatusDeployed, "1", "", nil))
+	do(t, testUser, "local", "/helm/releases/a/fresh", h.HandleGetRelease, map[string]string{"namespace": "a", "name": "fresh"})
+	if len(ch.one) != 1 || ch.one[0] != (ReleaseKey{"local", "a", "fresh"}) {
+		t.Errorf("detail of a new release: TriggerOne %v", ch.one)
+	}
+	// Without a checker nothing panics.
+	h2, _ := trackedHandler(t, seeded(t))
+	do(t, testUser, "local", "/helm/releases", h2.HandleListReleases, nil)
+}
+
+// M5: a release with no store row has no tracking, not a made-up pending
+// state with a zero last-seen time.
+func TestAttachTracking_NoRowNoTracking(t *testing.T) {
+	h, fs := trackedHandler(t, seeded(t))
+	fs.snaps[fkey("local", "a", "web")] = ReleaseSummary{Namespace: "a", Name: "web"}
+	rels := []ReleaseSummary{
+		{Namespace: "a", Name: "web", Chart: "c", Status: "deployed"},
+		{Namespace: "a", Name: "unrecorded", Chart: "c", Status: "deployed"},
+	}
+	h.attachTracking(t.Context(), "local", rels)
+	if rels[0].Tracking == nil {
+		t.Error("recorded release has no tracking")
+	}
+	if rels[1].Tracking != nil {
+		t.Errorf("unrecorded release has tracking %+v, want nil", rels[1].Tracking)
 	}
 }

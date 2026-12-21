@@ -98,7 +98,7 @@ func snapshotsIn(t *testing.T, s *Store, ns string) map[ReleaseKey]Snapshot {
 func TestStore_SnapshotRoundTrip(t *testing.T) {
 	s := testStore(t)
 	ns := uniqueNS(t, "a")
-	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
+	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
 		t.Fatal(err)
 	}
 	got := snapshotsIn(t, s, ns)[ReleaseKey{"", ns, "web"}]
@@ -112,7 +112,7 @@ func TestStore_SnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("LastSeen %v", got.LastSeen)
 	}
 	// "local" is the same cluster as "".
-	if err := s.UpsertSnapshots(t.Context(), "local", []ReleaseSummary{rel(ns, "web")}); err != nil {
+	if _, err := s.UpsertSnapshots(t.Context(), "local", []ReleaseSummary{rel(ns, "web")}); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(snapshotsIn(t, s, ns)); n != 1 {
@@ -120,11 +120,23 @@ func TestStore_SnapshotRoundTrip(t *testing.T) {
 	}
 }
 
+// registerCluster adds a clusters row for id, as registering a remote
+// cluster does: Snapshots skips the releases of clusters with none.
+func registerCluster(t *testing.T, s *Store, id string) {
+	t.Helper()
+	if _, err := s.pool.Exec(t.Context(), `INSERT INTO clusters (id, name, api_server_url, auth_data)
+		VALUES ($1, $1, 'https://example.invalid', '\x00'::bytea) ON CONFLICT (id) DO NOTHING`, id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.pool.Exec(context.Background(), `DELETE FROM clusters WHERE id = $1`, id) })
+}
+
 func TestStore_SameReleaseTwoClusters(t *testing.T) {
 	s := testStore(t)
 	ns := uniqueNS(t, "a")
+	registerCluster(t, s, "c2")
 	for _, c := range []string{"", "c2"} {
-		if err := s.UpsertSnapshots(t.Context(), c, []ReleaseSummary{rel(ns, "web")}); err != nil {
+		if _, err := s.UpsertSnapshots(t.Context(), c, []ReleaseSummary{rel(ns, "web")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -154,7 +166,7 @@ func TestStore_SameReleaseTwoClusters(t *testing.T) {
 func TestStore_PruneNamespaceKeepsOthers(t *testing.T) {
 	s := testStore(t)
 	a, b := uniqueNS(t, "a"), uniqueNS(t, "b")
-	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(a, "x"), rel(a, "y"), rel(b, "x")}); err != nil {
+	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(a, "x"), rel(a, "y"), rel(b, "x")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PruneSnapshots(t.Context(), "", a, []ReleaseSummary{rel(a, "x")}); err != nil {
@@ -172,7 +184,7 @@ func TestStore_PruneCascades(t *testing.T) {
 	s := testStore(t)
 	ns := uniqueNS(t, "a")
 	k := ReleaseKey{"", ns, "web"}
-	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
+	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetLink(t.Context(), k, &Link{Kind: "repo", Ref: "https://r", Method: "manual", LinkedBy: "u"}); err != nil {
@@ -197,7 +209,7 @@ func TestStore_LinkThenUnlink(t *testing.T) {
 	s := testStore(t)
 	ns := uniqueNS(t, "a")
 	k := ReleaseKey{"", ns, "web"}
-	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
+	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetLink(t.Context(), k, &Link{Kind: "artifacthub", Ref: "r/p", Chart: "nginx", Method: "manual", LinkedBy: "u"}); err != nil {
@@ -242,7 +254,7 @@ func TestStore_ReplaceLinkKeepsLastNotified(t *testing.T) {
 	if err := s.ReplaceLink(t.Context(), k, &Link{Kind: "repo", Ref: "https://x", Method: "manual"}); !errors.Is(err, ErrNoSnapshot) {
 		t.Fatalf("no snapshot: err = %v, want ErrNoSnapshot", err)
 	}
-	if err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
+	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetLink(t.Context(), k, &Link{Kind: "artifacthub", Ref: "old/p", Chart: "nginx", Method: "matched"}); err != nil {
@@ -278,5 +290,88 @@ func TestStore_ReplaceLinkKeepsLastNotified(t *testing.T) {
 	tr = read()
 	if tr.Link != nil || tr.State == nil || tr.State.Status != StatusUnlinked || tr.State.LastNotified != "2.0.0" {
 		t.Errorf("after unlink: link %+v state %+v", tr.Link, tr.State)
+	}
+}
+
+// I3: deleting a cluster removes its releases, links and checks, and only its.
+func TestStore_DeleteClusterRemovesOnlyThatCluster(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	gone, other := "gone-"+ns, "other-"+ns
+	for _, c := range []string{"", gone, other} {
+		if _, err := s.UpsertSnapshots(t.Context(), c, []ReleaseSummary{rel(ns, "web")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReplaceLink(t.Context(), ReleaseKey{c, ns, "web"}, &Link{Kind: SourceArtifactHub, Ref: "r/p", Chart: "nginx", Method: LinkManual}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, c := range []string{"", other} {
+			_ = s.PruneSnapshots(context.Background(), c, ns, nil)
+		}
+	})
+	if err := s.DeleteCluster(t.Context(), gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteCluster(t.Context(), "local"); err != nil { // never the local cluster's rows
+		t.Fatal(err)
+	}
+	for _, table := range []string{"helm_release_snapshots", "helm_source_links", "helm_version_checks"} {
+		var n int
+		if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM `+table+` WHERE cluster_id = $1`, gone).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("%s: %d rows left for the deleted cluster", table, n)
+		}
+	}
+	for _, c := range []string{"", other} {
+		k := ReleaseKey{c, ns, "web"}
+		tr, err := s.Tracking(t.Context(), c, []ReleaseKey{k})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr[k].Link == nil || tr[k].State == nil {
+			t.Errorf("cluster %q lost its release: %+v", c, tr[k])
+		}
+	}
+}
+
+// I3: the checker reads no release of a cluster that is not registered (an
+// orphan of a cluster deleted before DeleteCluster ran on delete).
+func TestStore_SnapshotsSkipUnregisteredClusters(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	reg, orphan := "reg-"+ns, "orphan-"+ns
+	registerCluster(t, s, reg)
+	for _, c := range []string{"", reg, orphan} {
+		if _, err := s.UpsertSnapshots(t.Context(), c, []ReleaseSummary{rel(ns, "web")}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = s.DeleteCluster(context.Background(), c)
+			_ = s.PruneSnapshots(context.Background(), c, ns, nil)
+		})
+	}
+	got := snapshotsIn(t, s, ns)
+	if _, ok := got[ReleaseKey{orphan, ns, "web"}]; ok || len(got) != 2 {
+		t.Errorf("snapshots = %v, want the local and the registered cluster's only", got)
+	}
+}
+
+// I4: UpsertSnapshots reports whether it inserted a row.
+func TestStore_UpsertReportsNewRows(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	t.Cleanup(func() { _ = s.PruneSnapshots(context.Background(), "", ns, nil) })
+	for i, want := range []bool{true, false} {
+		got, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")})
+		if err != nil || got != want {
+			t.Fatalf("upsert %d: inserted=%v err=%v, want %v", i, got, err, want)
+		}
+	}
+	if got, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web"), rel(ns, "db")}); err != nil || !got {
+		t.Fatalf("one old, one new: inserted=%v err=%v, want true", got, err)
 	}
 }

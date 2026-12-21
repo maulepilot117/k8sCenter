@@ -39,8 +39,9 @@ var ahRefPattern = regexp.MustCompile(`^[a-z0-9-]+/[a-z0-9-]+$`)
 
 // trackingStore is the part of *Store the handler uses.
 type trackingStore interface {
-	UpsertSnapshots(ctx context.Context, clusterID string, rels []ReleaseSummary) error
+	UpsertSnapshots(ctx context.Context, clusterID string, rels []ReleaseSummary) (bool, error)
 	PruneSnapshots(ctx context.Context, clusterID, namespace string, keep []ReleaseSummary) error
+	DeleteCluster(ctx context.Context, clusterID string) error
 	Tracking(ctx context.Context, clusterID string, keys []ReleaseKey) (map[ReleaseKey]Tracking, error)
 	ReplaceLink(ctx context.Context, k ReleaseKey, link *Link) error
 }
@@ -101,6 +102,21 @@ func (h *Handler) SetChecker(c checkTrigger) { h.checker = c }
 // clusterID. Registered as a ClusterRouter evict hook.
 func (h *Handler) EvictRemoteCache(clusterID string) {
 	h.all.EvictCluster(clusterID)
+}
+
+// ForgetCluster deletes the tracking rows of a deleted cluster, so the
+// checker stops checking and alerting on its releases. Called on cluster
+// delete only (not from the evict hook, which also fires on a credential
+// update). A store error is logged.
+func (h *Handler) ForgetCluster(ctx context.Context, clusterID string) {
+	if h.store == nil {
+		return
+	}
+	ctx, cancel := recordCtx(ctx)
+	defer cancel()
+	if err := h.store.DeleteCluster(ctx, clusterID); err != nil {
+		h.logger.Warn("helm tracking rows of a deleted cluster not removed", "cluster", clusterID, "error", err)
+	}
 }
 
 // HandleListReleases serves GET /helm/releases[?namespace=].
@@ -190,8 +206,8 @@ func (h *Handler) HandleGetRelease(w http.ResponseWriter, r *http.Request) {
 		h.logger.Debug("helm resource scoping skipped", "cluster", clusterID, "error", err)
 	}
 	one := []ReleaseSummary{d.ReleaseSummary}
-	if trackable(d.ReleaseSummary) {
-		h.upsert(ctx, clusterID, one)
+	if trackable(d.ReleaseSummary) && h.upsert(ctx, clusterID, one) && h.checker != nil {
+		h.checker.TriggerOne(ReleaseKey{clusterID, d.Namespace, d.Name})
 	}
 	h.attachTracking(ctx, clusterID, one)
 	d.Tracking = one[0].Tracking
@@ -210,35 +226,45 @@ func recordCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 }
 
-// upsert records rels as seen. A store error is logged, never returned.
+// upsert records rels as seen and reports whether any was new. A store error
+// is logged, never returned.
 func (h *Handler) upsert(ctx context.Context, clusterID string, rels []ReleaseSummary) bool {
-	return h.store != nil && upsertReleases(ctx, h.store, h.logger, clusterID, rels)
+	if h.store == nil {
+		return false
+	}
+	_, inserted := upsertReleases(ctx, h.store, h.logger, clusterID, rels)
+	return inserted
 }
 
 // record stores what a fresh, successful list of namespace saw (recordList).
+// A release seen for the first time starts a check, so it does not wait for
+// the next scheduled pass.
 func (h *Handler) record(ctx context.Context, clusterID, namespace string, rels []ReleaseSummary) {
-	if h.store != nil {
-		recordList(ctx, h.store, h.logger, clusterID, namespace, rels)
+	if h.store != nil && recordList(ctx, h.store, h.logger, clusterID, namespace, rels) && h.checker != nil {
+		h.checker.Trigger()
 	}
 }
 
 // upsertReleases records rels as seen, logging rather than returning a store
-// error.
-func upsertReleases(ctx context.Context, st trackingStore, logger *slog.Logger, clusterID string, rels []ReleaseSummary) bool {
+// error. It reports whether the write went through and whether any release
+// was new.
+func upsertReleases(ctx context.Context, st trackingStore, logger *slog.Logger, clusterID string, rels []ReleaseSummary) (ok, inserted bool) {
 	ctx, cancel := recordCtx(ctx)
 	defer cancel()
-	if err := st.UpsertSnapshots(ctx, clusterID, rels); err != nil {
+	inserted, err := st.UpsertSnapshots(ctx, clusterID, rels)
+	if err != nil {
 		logger.Warn("helm snapshot record failed", "cluster", clusterID, "error", err)
-		return false
+		return false, false
 	}
-	return true
+	return true, inserted
 }
 
 // recordList stores what a fresh, successful list of namespace ("" = every
 // namespace) saw and prunes the releases that list no longer holds, including
 // uninstalled ones. A list with an unreadable release (no chart) is incomplete,
-// so it prunes nothing: pruning also drops links and check state.
-func recordList(ctx context.Context, st trackingStore, logger *slog.Logger, clusterID, namespace string, rels []ReleaseSummary) {
+// so it prunes nothing: pruning also drops links and check state. It reports
+// whether any release was recorded for the first time.
+func recordList(ctx context.Context, st trackingStore, logger *slog.Logger, clusterID, namespace string, rels []ReleaseSummary) bool {
 	seen := make([]ReleaseSummary, 0, len(rels))
 	complete := true
 	for _, r := range rels {
@@ -248,18 +274,20 @@ func recordList(ctx context.Context, st trackingStore, logger *slog.Logger, clus
 			seen = append(seen, r)
 		}
 	}
-	if !upsertReleases(ctx, st, logger, clusterID, seen) || !complete {
-		return
+	ok, inserted := upsertReleases(ctx, st, logger, clusterID, seen)
+	if !ok || !complete {
+		return inserted
 	}
 	ctx, cancel := recordCtx(ctx)
 	defer cancel()
 	if err := st.PruneSnapshots(ctx, clusterID, namespace, seen); err != nil {
 		logger.Warn("helm snapshot prune failed", "cluster", clusterID, "error", err)
 	}
+	return inserted
 }
 
-// attachTracking sets each trackable release's Tracking from one store read.
-// A store error leaves tracking off rather than failing the request.
+// attachTracking sets each trackable, recorded release's Tracking from one
+// store read. A store error leaves tracking off rather than failing the request.
 func (h *Handler) attachTracking(ctx context.Context, clusterID string, rels []ReleaseSummary) {
 	if h.store == nil || len(rels) == 0 {
 		return
@@ -274,8 +302,9 @@ func (h *Handler) attachTracking(ctx context.Context, clusterID string, rels []R
 		return
 	}
 	for i := range rels {
-		if trackable(rels[i]) {
-			rels[i].Tracking = trackingView(rels[i].ChartVersion, tr[keys[i]])
+		// No row: never recorded (a failed write), so there is nothing to show.
+		if t, ok := tr[keys[i]]; ok && trackable(rels[i]) {
+			rels[i].Tracking = trackingView(rels[i].ChartVersion, t)
 		}
 	}
 }
@@ -381,7 +410,11 @@ func (h *Handler) HandleLinkSource(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	switch body.Kind {
 	case SourceRepo:
-		if err := ValidateRepoURL(ctx, body.Ref); err != nil {
+		if err := ValidateRepoURL(ctx, body.Ref); errors.Is(err, ErrRepoURLNotAllowed) {
+			h.logger.Info("helm repository URL refused", "cluster", clusterID, "error", err)
+			httputil.WriteError(w, http.StatusBadRequest, ErrRepoURLNotAllowed.Error(), "")
+			return
+		} else if err != nil { // a shape error: it names only what the user typed
 			httputil.WriteError(w, http.StatusBadRequest, err.Error(), "")
 			return
 		}
@@ -457,7 +490,7 @@ func (h *Handler) replaceLink(w http.ResponseWriter, r *http.Request, user *auth
 	if link == nil {
 		action = audit.ActionHelmSourceUnlink
 	}
-	err := h.store.UpsertSnapshots(ctx, k.ClusterID, []ReleaseSummary{d.ReleaseSummary})
+	_, err := h.store.UpsertSnapshots(ctx, k.ClusterID, []ReleaseSummary{d.ReleaseSummary})
 	if err == nil {
 		err = h.store.ReplaceLink(ctx, k, link)
 	}

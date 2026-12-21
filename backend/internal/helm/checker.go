@@ -238,7 +238,7 @@ func (c *Checker) checkRelease(ctx context.Context, s Snapshot, seen Tracking, c
 	}
 	st.Latest = latest
 	var alert *notifications.Notification
-	if ok && newer && latest != prev.LastNotified {
+	if ok && newer && !sameVersion(latest, prev.LastNotified) {
 		st.LastNotified = latest
 		alert = &notifications.Notification{
 			Source:       notifications.SourceHelm,

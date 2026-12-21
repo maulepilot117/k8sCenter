@@ -15,6 +15,9 @@ func TestLatest(t *testing.T) {
 		{"nothing newer", "1.2.0", []string{"1.1.0"}, "1.2.0", false, true},
 		{"unparseable deployed", "latest", []string{"1.0.0"}, "", false, false},
 		{"garbage ignored", "1.2.0", []string{"garbage"}, "1.2.0", false, true},
+		// Review Focus 2.
+		{"calendar version", "2024.01.15", []string{"2023.12.31", "2024.02.01"}, "2024.02.01", true, true},
+		{"stable skips a newer rc", "1.2.2", []string{"1.2.3-rc.1"}, "1.2.2", false, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

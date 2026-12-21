@@ -96,34 +96,39 @@ func normCluster(id string) string {
 	return id
 }
 
-// UpsertSnapshots records rels as seen now on clusterID.
-func (s *Store) UpsertSnapshots(ctx context.Context, clusterID string, rels []ReleaseSummary) error {
+// UpsertSnapshots records rels as seen now on clusterID, reporting whether
+// any of them was seen for the first time.
+func (s *Store) UpsertSnapshots(ctx context.Context, clusterID string, rels []ReleaseSummary) (bool, error) {
 	if len(rels) == 0 {
-		return nil
+		return false, nil
 	}
 	cid := normCluster(clusterID)
 	batch := &pgx.Batch{}
 	for _, r := range rels {
 		match, err := json.Marshal(r.Match)
 		if err != nil {
-			return fmt.Errorf("encode match metadata: %w", err)
+			return false, fmt.Errorf("encode match metadata: %w", err)
 		}
 		batch.Queue(`
 			INSERT INTO helm_release_snapshots (cluster_id, namespace, release, chart, chart_version, app_version, icon, match, last_seen_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())
 			ON CONFLICT (cluster_id, namespace, release) DO UPDATE SET
 				chart = EXCLUDED.chart, chart_version = EXCLUDED.chart_version, app_version = EXCLUDED.app_version,
-				icon = EXCLUDED.icon, match = EXCLUDED.match, last_seen_at = now()`,
+				icon = EXCLUDED.icon, match = EXCLUDED.match, last_seen_at = now()
+			RETURNING (xmax = 0)`,
 			cid, r.Namespace, r.Name, r.Chart, r.ChartVersion, r.AppVersion, r.Icon, match)
 	}
 	br := s.pool.SendBatch(ctx, batch)
 	defer br.Close()
+	inserted := false
 	for range rels {
-		if _, err := br.Exec(); err != nil {
-			return fmt.Errorf("upsert helm snapshot: %w", err)
+		var ins bool // xmax 0: the row was inserted, not updated
+		if err := br.QueryRow().Scan(&ins); err != nil {
+			return false, fmt.Errorf("upsert helm snapshot: %w", err)
 		}
+		inserted = inserted || ins
 	}
-	return nil
+	return inserted, nil
 }
 
 // PruneSnapshots deletes the snapshots of clusterID (limited to namespace
@@ -145,11 +150,28 @@ func (s *Store) PruneSnapshots(ctx context.Context, clusterID, namespace string,
 	return nil
 }
 
-// Snapshots returns every snapshot on every cluster.
+// DeleteCluster deletes every snapshot of a deleted remote cluster; their
+// links and checks go with them. The local cluster's rows are never touched.
+func (s *Store) DeleteCluster(ctx context.Context, clusterID string) error {
+	cid := normCluster(clusterID)
+	if cid == "" {
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM helm_release_snapshots WHERE cluster_id = $1`, cid); err != nil {
+		return fmt.Errorf("delete helm snapshots of cluster: %w", err)
+	}
+	return nil
+}
+
+// Snapshots returns every snapshot of the local cluster and of every
+// registered remote cluster. Rows of a cluster no longer registered (left by
+// a delete that failed to remove them) are skipped, so they are never checked.
 func (s *Store) Snapshots(ctx context.Context) ([]Snapshot, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT cluster_id, namespace, release, chart, chart_version, app_version, icon, match, last_seen_at
-		FROM helm_release_snapshots ORDER BY cluster_id, namespace, release`)
+		SELECT h.cluster_id, h.namespace, h.release, h.chart, h.chart_version, h.app_version, h.icon, h.match, h.last_seen_at
+		FROM helm_release_snapshots h
+		WHERE h.cluster_id = '' OR EXISTS (SELECT 1 FROM clusters c WHERE c.id = h.cluster_id)
+		ORDER BY h.cluster_id, h.namespace, h.release`)
 	if err != nil {
 		return nil, fmt.Errorf("list helm snapshots: %w", err)
 	}
@@ -220,63 +242,6 @@ func (s *Store) Tracking(ctx context.Context, clusterID string, keys []ReleaseKe
 		out[byNorm[ReleaseKey{normCluster(clusterID), ns, name}]] = t
 	}
 	return out, rows.Err()
-}
-
-// SetLink saves link for k, or with nil deletes the link and the check state
-// so the next check matches afresh. A release with no snapshot is a no-op.
-func (s *Store) SetLink(ctx context.Context, k ReleaseKey, link *Link) error {
-	cid := normCluster(k.ClusterID)
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin helm link: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
-	if link == nil {
-		if _, err := tx.Exec(ctx, `DELETE FROM helm_version_checks WHERE cluster_id=$1 AND namespace=$2 AND release=$3`, cid, k.Namespace, k.Release); err != nil {
-			return fmt.Errorf("clear helm check: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM helm_source_links WHERE cluster_id=$1 AND namespace=$2 AND release=$3`, cid, k.Namespace, k.Release); err != nil {
-			return fmt.Errorf("delete helm link: %w", err)
-		}
-		return tx.Commit(ctx)
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO helm_source_links (cluster_id, namespace, release, kind, ref, chart, method, linked_by, linked_at)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8,now()
-		WHERE EXISTS (SELECT 1 FROM helm_release_snapshots WHERE cluster_id=$1 AND namespace=$2 AND release=$3)
-		ON CONFLICT (cluster_id, namespace, release) DO UPDATE SET
-			kind=EXCLUDED.kind, ref=EXCLUDED.ref, chart=EXCLUDED.chart, method=EXCLUDED.method,
-			linked_by=EXCLUDED.linked_by, linked_at=now()`,
-		cid, k.Namespace, k.Release, string(link.Kind), link.Ref, link.Chart, string(link.Method), link.LinkedBy); err != nil {
-		return fmt.Errorf("save helm link: %w", err)
-	}
-	return tx.Commit(ctx)
-}
-
-// SaveCheck stores the outcome of a version check for k, stamping CheckedAt now.
-// A release with no snapshot is a no-op.
-func (s *Store) SaveCheck(ctx context.Context, k ReleaseKey, st CheckState) error {
-	cands := st.Candidates
-	if cands == nil {
-		cands = []Candidate{}
-	}
-	b, err := json.Marshal(cands)
-	if err != nil {
-		return fmt.Errorf("encode helm candidates: %w", err)
-	}
-	cid := normCluster(k.ClusterID)
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO helm_version_checks (cluster_id, namespace, release, status, latest, checked_at, detail, last_notified, candidates)
-		SELECT $1,$2,$3,$4,$5,now(),$6,$7,$8
-		WHERE EXISTS (SELECT 1 FROM helm_release_snapshots WHERE cluster_id=$1 AND namespace=$2 AND release=$3)
-		ON CONFLICT (cluster_id, namespace, release) DO UPDATE SET
-			status=EXCLUDED.status, latest=EXCLUDED.latest, checked_at=now(), detail=EXCLUDED.detail,
-			last_notified=EXCLUDED.last_notified, candidates=EXCLUDED.candidates`,
-		cid, k.Namespace, k.Release, st.Status, st.Latest, st.Detail, st.LastNotified, b)
-	if err != nil {
-		return fmt.Errorf("save helm check: %w", err)
-	}
-	return nil
 }
 
 // ReplaceLink, in one transaction, sets k's link (nil removes it) and resets

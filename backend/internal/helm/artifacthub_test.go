@@ -250,9 +250,9 @@ func TestArtifactHub_CancelledContextReturnsPromptly(t *testing.T) {
 }
 
 func TestTTLCache_CapAndExpiry(t *testing.T) {
-	c := newTTLCache(time.Hour, 3)
+	c := newTTLCache(time.Hour, 3, 1<<20)
 	for i := 0; i < 5; i++ {
-		c.put(fmt.Sprint(i), ahResponse{status: 200})
+		c.put(fmt.Sprint(i), ahResult{status: 200})
 	}
 	if n := len(c.m); n > 3 {
 		t.Fatalf("cache holds %d entries, cap 3", n)
@@ -261,9 +261,57 @@ func TestTTLCache_CapAndExpiry(t *testing.T) {
 		t.Fatal("newest entry evicted")
 	}
 	c.ttl = -time.Second
-	c.put("old", ahResponse{status: 200})
+	c.put("old", ahResult{status: 200})
 	if _, ok := c.get("old"); ok {
 		t.Fatal("expired entry served")
+	}
+}
+
+// I2: the cache holds a byte budget as well as an entry cap.
+func TestTTLCache_ByteBudget(t *testing.T) {
+	big := func() ahResult {
+		return ahResult{status: 200, pkgs: []AHPackage{{HomeURL: strings.Repeat("h", 300)}}}
+	}
+	if sz := big().size(); sz < 300 || sz > 1000 {
+		t.Fatalf("size of a 300-byte entry = %d", sz)
+	}
+	c := newTTLCache(time.Hour, 100, 3*big().size())
+	for i := 0; i < 10; i++ {
+		c.put(fmt.Sprint(i), big())
+		if c.bytes > c.budget {
+			t.Fatalf("after %d puts the cache holds %d bytes, budget %d", i+1, c.bytes, c.budget)
+		}
+	}
+	if n := len(c.m); n != 3 {
+		t.Errorf("cache holds %d entries, want the 3 the budget fits", n)
+	}
+	if _, ok := c.get("9"); !ok {
+		t.Error("newest entry evicted")
+	}
+	c.put("huge", ahResult{status: 200, pkgs: []AHPackage{{HomeURL: strings.Repeat("h", 4*big().size())}}})
+	if _, ok := c.get("huge"); ok || c.bytes > c.budget {
+		t.Errorf("an entry over the whole budget was cached (bytes %d)", c.bytes)
+	}
+}
+
+// I2: a cached package is the parsed package, not the body: a large readme
+// in the response does not stay in memory.
+func TestArtifactHub_CachesParsedPackageNotBody(t *testing.T) {
+	p := fxPkg{repo: "r", name: "app", versions: []string{"1.0.0"}}
+	readme := strings.Repeat("r", 1<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := p.versionBody("1.0.0")
+		fmt.Fprint(w, body[:len(body)-1]+`,"readme":"`+readme+`"}`)
+	}))
+	t.Cleanup(srv.Close)
+	ah := NewArtifactHub(srv.URL)
+	ah.limiter = rate.NewLimiter(rate.Inf, 1)
+	got, err := ah.Package(context.Background(), "r/app")
+	if err != nil || got.Ref != "r/app" || len(got.Versions) != 1 {
+		t.Fatalf("package = %+v, %v", got, err)
+	}
+	if ah.cache.bytes > 16<<10 || len(ah.cache.m) != 1 {
+		t.Errorf("cache holds %d bytes in %d entries after one package with a 1 MiB readme", ah.cache.bytes, len(ah.cache.m))
 	}
 }
 
