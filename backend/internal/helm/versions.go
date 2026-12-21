@@ -23,6 +23,21 @@ func Latest(deployed string, available []string) (latest string, newer bool, ok 
 	return best, bestV.GreaterThan(cur), true
 }
 
+// announced reports whether latest is covered by lastNotified: no newer as
+// semantic versions, so a version pulled and restored, or an older one
+// appearing, is never news twice. Otherwise it falls back to sameVersion.
+func announced(latest, lastNotified string) bool {
+	if lastNotified == "" {
+		return false
+	}
+	vl, errL := semver.NewVersion(latest)
+	vn, errN := semver.NewVersion(lastNotified)
+	if errL == nil && errN == nil {
+		return !vl.GreaterThan(vn)
+	}
+	return sameVersion(latest, lastNotified)
+}
+
 // sameVersion reports whether a and b name one version: equal as semantic
 // versions when both parse ("v1.3.0" and "1.3.0"), else equal once a
 // leading "v" is dropped, as Artifact Hub drops it.

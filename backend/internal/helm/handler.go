@@ -40,7 +40,7 @@ var ahRefPattern = regexp.MustCompile(`^[a-z0-9-]+/[a-z0-9-]+$`)
 // trackingStore is the part of *Store the handler uses.
 type trackingStore interface {
 	UpsertSnapshots(ctx context.Context, clusterID string, rels []ReleaseSummary) (bool, error)
-	PruneSnapshots(ctx context.Context, clusterID, namespace string, keep []ReleaseSummary) error
+	PruneSnapshots(ctx context.Context, clusterID, namespace string, keep []ReleaseSummary, listedAt time.Time) error
 	DeleteCluster(ctx context.Context, clusterID string) error
 	Tracking(ctx context.Context, clusterID string, keys []ReleaseKey) (map[ReleaseKey]Tracking, error)
 	ReplaceLink(ctx context.Context, k ReleaseKey, link *Link) error
@@ -140,14 +140,16 @@ func (h *Handler) HandleListReleases(w http.ResponseWriter, r *http.Request) {
 
 	var releases []ReleaseSummary
 	if ns := r.URL.Query().Get("namespace"); ns != "" {
+		listedAt := time.Now()
 		if releases, err = read(ctx, ns); err == nil {
-			h.record(ctx, clusterID, ns, releases)
+			h.record(ctx, clusterID, ns, releases, listedAt)
 		}
 	} else {
 		releases, err = h.all.Get(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups, func(ctx context.Context) ([]ReleaseSummary, error) {
+			listedAt := time.Now()
 			rels, err := read(ctx, "")
 			if err == nil {
-				h.record(ctx, clusterID, "", rels)
+				h.record(ctx, clusterID, "", rels, listedAt)
 			}
 			return rels, err
 		})
@@ -239,8 +241,8 @@ func (h *Handler) upsert(ctx context.Context, clusterID string, rels []ReleaseSu
 // record stores what a fresh, successful list of namespace saw (recordList).
 // A release seen for the first time starts a check, so it does not wait for
 // the next scheduled pass.
-func (h *Handler) record(ctx context.Context, clusterID, namespace string, rels []ReleaseSummary) {
-	if h.store != nil && recordList(ctx, h.store, h.logger, clusterID, namespace, rels) && h.checker != nil {
+func (h *Handler) record(ctx context.Context, clusterID, namespace string, rels []ReleaseSummary, listedAt time.Time) {
+	if h.store != nil && recordList(ctx, h.store, h.logger, clusterID, namespace, rels, listedAt) && h.checker != nil {
 		h.checker.Trigger()
 	}
 }
@@ -260,11 +262,11 @@ func upsertReleases(ctx context.Context, st trackingStore, logger *slog.Logger, 
 }
 
 // recordList stores what a fresh, successful list of namespace ("" = every
-// namespace) saw and prunes the releases that list no longer holds, including
-// uninstalled ones. A list with an unreadable release (no chart) is incomplete,
+// namespace), started at listedAt, saw and prunes the releases that list no
+// longer holds, including uninstalled ones. A list with an unreadable release (no chart) is incomplete,
 // so it prunes nothing: pruning also drops links and check state. It reports
 // whether any release was recorded for the first time.
-func recordList(ctx context.Context, st trackingStore, logger *slog.Logger, clusterID, namespace string, rels []ReleaseSummary) bool {
+func recordList(ctx context.Context, st trackingStore, logger *slog.Logger, clusterID, namespace string, rels []ReleaseSummary, listedAt time.Time) bool {
 	seen := make([]ReleaseSummary, 0, len(rels))
 	complete := true
 	for _, r := range rels {
@@ -280,7 +282,7 @@ func recordList(ctx context.Context, st trackingStore, logger *slog.Logger, clus
 	}
 	ctx, cancel := recordCtx(ctx)
 	defer cancel()
-	if err := st.PruneSnapshots(ctx, clusterID, namespace, seen); err != nil {
+	if err := st.PruneSnapshots(ctx, clusterID, namespace, seen, listedAt); err != nil {
 		logger.Warn("helm snapshot prune failed", "cluster", clusterID, "error", err)
 	}
 	return inserted

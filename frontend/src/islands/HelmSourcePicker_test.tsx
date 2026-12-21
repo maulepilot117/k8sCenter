@@ -166,6 +166,35 @@ test("verified candidates carry a badge and a search hit that is a candidate is 
   expect(body().getAllByLabelText(/bitnami\/nginx/).length).toBe(1);
 });
 
+test("a search pick hidden by a new query is not saved", async () => {
+  const puts: Put[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      puts.push({ path: String(input), body: JSON.parse(String(init.body)) });
+      return json({ status: "pending", updateAvailable: false });
+    }
+    const ref = String(input).includes("redis") ? "third/redis" : "third/nginx";
+    return json([
+      { ref, repo: { displayName: "Third", verified: false }, version: "1" },
+    ]);
+  }) as unknown as typeof fetch;
+  open();
+  await waitFor(() => body().getByLabelText(/third\/nginx/), { timeout: 2000 });
+  fireEvent.click(body().getByLabelText(/third\/nginx/));
+  fireEvent.change(body().getByLabelText("Search Artifact Hub"), {
+    target: { value: "redis" },
+  });
+  await waitFor(() => body().getByLabelText(/third\/redis/), { timeout: 2000 });
+  const save = body().getByRole("button", {
+    name: "Save",
+  }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  await act(async () => {
+    fireEvent.click(save);
+  });
+  expect(puts.length).toBe(0);
+});
+
 test("a server error shows its detail", async () => {
   globalThis.fetch = (async (_i: RequestInfo | URL, init?: RequestInit) =>
     init?.method === "PUT"

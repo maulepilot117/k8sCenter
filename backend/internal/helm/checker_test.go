@@ -109,7 +109,7 @@ func seed(t *testing.T, st *Store, ns, name, version string, link *Link) Release
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { _ = st.PruneSnapshots(context.Background(), "", ns, nil) })
+	t.Cleanup(func() { _ = st.PruneSnapshots(context.Background(), "", ns, nil, time.Now().Add(time.Hour)) })
 	return k
 }
 
@@ -178,6 +178,29 @@ func TestChecker_CLIUpgradeNoRepeat(t *testing.T) {
 	}
 	if s := state(t, st, k).State; s.LastNotified != "1.3.0" || s.Status != "linked" {
 		t.Fatalf("state = %+v", s)
+	}
+}
+
+// A version pulled from the source and later restored is not announced a
+// second time, and an older version showing up meanwhile is not news.
+func TestChecker_YankedAndRestoredNotRepeated(t *testing.T) {
+	st := testStore(t)
+	pkg := newFakePackage(t, "bitnami", "nginx", "1.3.0", "1.2.3")
+	n := &fakeNotifier{}
+	c := NewChecker(st, pkg.ah, n, nil, nil, quietLogger())
+	ns := uniqueNS(t, "a")
+	k := seed(t, st, ns, "web", "1.2.3", ahLink)
+	c.checkKey(t.Context(), k)
+
+	pkg.set(false, "1.2.5", "1.2.3") // 1.3.0 yanked
+	c.checkKey(t.Context(), k)
+	pkg.set(false, "1.3.0", "1.2.5", "1.2.3") // and restored
+	c.checkKey(t.Context(), k)
+	if got := n.in(ns); len(got) != 1 {
+		t.Fatalf("emitted %d notifications, want only the first 1.3.0: %+v", len(got), got)
+	}
+	if s := state(t, st, k).State; s.LastNotified != "1.3.0" {
+		t.Fatalf("state = %+v, want last notified kept at 1.3.0", s)
 	}
 }
 

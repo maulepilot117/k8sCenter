@@ -112,11 +112,18 @@ export default function HelmSourcePicker({
   const searchResults = results.filter(
     (r) => !candidates.some((c) => c.ref === r.ref),
   );
+  // A pick counts only while its radio is on screen: a new query can hide it.
+  const shownPick =
+    picked &&
+    (candidates.some((c) => c.ref === picked) ||
+      searchResults.some((r) => r.ref === picked))
+      ? picked
+      : null;
   const trimmedUrl = url.trim();
   const choice: Choice | null = trimmedUrl
     ? { kind: "repo", ref: trimmedUrl }
-    : picked
-      ? { kind: "artifacthub", ref: picked }
+    : shownPick
+      ? { kind: "artifacthub", ref: shownPick }
       : null;
   // Only the basic shape here; the server does the real SSRF check.
   const urlInvalid = trimmedUrl !== "" && !/^https?:\/\/\S+$/i.test(trimmedUrl);
@@ -150,7 +157,7 @@ export default function HelmSourcePicker({
       <input
         type="radio"
         name="helm-source"
-        checked={!trimmedUrl && picked === ref}
+        checked={!trimmedUrl && shownPick === ref}
         onChange={() => {
           setPicked(ref);
           setUrl("");

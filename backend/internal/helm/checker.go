@@ -125,6 +125,7 @@ func (c *Checker) refresh(ctx context.Context, ns string) {
 	if c.sa == nil {
 		return
 	}
+	listedAt := time.Now()
 	lctx, cancel := context.WithTimeout(ctx, readTimeout)
 	rels, err := ListReleases(lctx, c.sa.CoreV1(), ns)
 	cancel()
@@ -132,7 +133,7 @@ func (c *Checker) refresh(ctx context.Context, ns string) {
 		c.logger.Warn("helm reader namespace refresh failed", "namespace", ns, "error", err)
 		return
 	}
-	recordList(ctx, c.store, c.logger, "", ns, rels)
+	recordList(ctx, c.store, c.logger, "", ns, rels, listedAt)
 }
 
 type sourceKey struct {
@@ -245,7 +246,7 @@ func (c *Checker) checkRelease(ctx context.Context, s Snapshot, seen Tracking, c
 	}
 	st.Latest = latest
 	var alert *notifications.Notification
-	if ok && newer && !sameVersion(latest, prev.LastNotified) {
+	if ok && newer && !announced(latest, prev.LastNotified) {
 		st.LastNotified = latest
 		title := fmt.Sprintf("%s: chart %s %s available", s.Release, s.Chart, latest)
 		if s.ClusterID != "" { // remote: say where, as the feed lists every cluster's alerts

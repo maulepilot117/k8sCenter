@@ -169,7 +169,7 @@ func TestStore_PruneNamespaceKeepsOthers(t *testing.T) {
 	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(a, "x"), rel(a, "y"), rel(b, "x")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PruneSnapshots(t.Context(), "", a, []ReleaseSummary{rel(a, "x")}); err != nil {
+	if err := s.PruneSnapshots(t.Context(), "", a, []ReleaseSummary{rel(a, "x")}, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(snapshotsIn(t, s, a)); n != 1 {
@@ -178,6 +178,38 @@ func TestStore_PruneNamespaceKeepsOthers(t *testing.T) {
 	if n := len(snapshotsIn(t, s, b)); n != 1 {
 		t.Fatalf("namespace b must be untouched, got %d", n)
 	}
+}
+
+// A prune works from a list read earlier: a release recorded or linked after
+// that read must survive it, or a just-saved link is cascaded away.
+func TestStore_PruneSparesRowsSeenAfterTheList(t *testing.T) {
+	s := testStore(t)
+	ns := uniqueNS(t, "a")
+	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "old"), rel(ns, "relinked")}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	listedAt := time.Now()
+	time.Sleep(50 * time.Millisecond)
+	if _, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "late")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLink(t.Context(), ReleaseKey{"", ns, "relinked"}, &Link{Kind: "repo", Ref: "https://r", Method: "manual", LinkedBy: "u"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PruneSnapshots(t.Context(), "", ns, nil, listedAt); err != nil {
+		t.Fatal(err)
+	}
+	got := snapshotsIn(t, s, ns)
+	if _, ok := got[ReleaseKey{"", ns, "old"}]; ok {
+		t.Fatal("old: last seen before the list, must be pruned")
+	}
+	for _, name := range []string{"late", "relinked"} {
+		if _, ok := got[ReleaseKey{"", ns, name}]; !ok {
+			t.Fatalf("%s: recorded or linked after the list, must survive the prune", name)
+		}
+	}
+	t.Cleanup(func() { _ = s.PruneSnapshots(context.Background(), "", ns, nil, time.Now().Add(time.Hour)) })
 }
 
 func TestStore_PruneCascades(t *testing.T) {
@@ -193,7 +225,7 @@ func TestStore_PruneCascades(t *testing.T) {
 	if err := s.SaveCheck(t.Context(), k, CheckState{Status: "linked", Latest: "2.0.0"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PruneSnapshots(t.Context(), "", ns, nil); err != nil {
+	if err := s.PruneSnapshots(t.Context(), "", ns, nil, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Tracking(t.Context(), "", []ReleaseKey{k})
@@ -308,7 +340,7 @@ func TestStore_DeleteClusterRemovesOnlyThatCluster(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		for _, c := range []string{"", other} {
-			_ = s.PruneSnapshots(context.Background(), c, ns, nil)
+			_ = s.PruneSnapshots(context.Background(), c, ns, nil, time.Now().Add(time.Hour))
 		}
 	})
 	if err := s.DeleteCluster(t.Context(), gone); err != nil {
@@ -351,7 +383,7 @@ func TestStore_SnapshotsSkipUnregisteredClusters(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			_ = s.DeleteCluster(context.Background(), c)
-			_ = s.PruneSnapshots(context.Background(), c, ns, nil)
+			_ = s.PruneSnapshots(context.Background(), c, ns, nil, time.Now().Add(time.Hour))
 		})
 	}
 	got := snapshotsIn(t, s, ns)
@@ -364,7 +396,7 @@ func TestStore_SnapshotsSkipUnregisteredClusters(t *testing.T) {
 func TestStore_UpsertReportsNewRows(t *testing.T) {
 	s := testStore(t)
 	ns := uniqueNS(t, "a")
-	t.Cleanup(func() { _ = s.PruneSnapshots(context.Background(), "", ns, nil) })
+	t.Cleanup(func() { _ = s.PruneSnapshots(context.Background(), "", ns, nil, time.Now().Add(time.Hour)) })
 	for i, want := range []bool{true, false} {
 		got, err := s.UpsertSnapshots(t.Context(), "", []ReleaseSummary{rel(ns, "web")})
 		if err != nil || got != want {

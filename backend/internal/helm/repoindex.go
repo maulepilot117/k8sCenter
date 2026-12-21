@@ -51,6 +51,9 @@ func ValidateRepoURL(ctx context.Context, raw string) error {
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return errors.New("repository URL must not carry credentials, a query or a fragment")
 	}
+	if u.String() != raw { // alerts quote the URL into Slack mrkdwn: no raw <, >, | or spaces
+		return errors.New("repository URL must be percent-encoded (no spaces or characters such as < > |)")
+	}
 	if err := validateURL(ctx, raw); err != nil {
 		return fmt.Errorf("%w: %w", ErrRepoURLNotAllowed, err)
 	}

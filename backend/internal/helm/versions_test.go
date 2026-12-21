@@ -28,3 +28,22 @@ func TestLatest(t *testing.T) {
 		})
 	}
 }
+
+func TestAnnounced(t *testing.T) {
+	for _, c := range []struct {
+		latest, last string
+		want         bool
+	}{
+		{"1.3.0", "", false},
+		{"1.3.0", "1.3.0", true},
+		{"1.3.0", "v1.3.0", true},
+		{"1.2.5", "1.3.0", true}, // older than announced: not news
+		{"1.3.1", "1.3.0", false},
+		{"nightly", "nightly", true},
+		{"nightly", "1.3.0", false},
+	} {
+		if got := announced(c.latest, c.last); got != c.want {
+			t.Errorf("announced(%q, %q) = %v, want %v", c.latest, c.last, got, c.want)
+		}
+	}
+}

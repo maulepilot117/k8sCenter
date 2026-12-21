@@ -278,7 +278,7 @@ func (f *fakeStore) DeleteCluster(_ context.Context, clusterID string) error {
 	return nil
 }
 
-func (f *fakeStore) PruneSnapshots(_ context.Context, clusterID, namespace string, keep []ReleaseSummary) error {
+func (f *fakeStore) PruneSnapshots(_ context.Context, clusterID, namespace string, keep []ReleaseSummary, _ time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prunes = append(f.prunes, namespace)
@@ -536,6 +536,7 @@ func TestLinkSource_RejectsPrivateRepoURL(t *testing.T) {
 	for _, body := range []string{
 		`{"kind":"repo","ref":"https://10.0.0.1/charts"}`,
 		`{"kind":"repo","ref":"https://127.0.0.1/charts"}`,
+		`{"kind":"repo","ref":"https://93.184.216.34/<!channel>"}`,
 		`{"kind":"artifacthub","ref":"Not/A Ref"}`,
 		`{"kind":"oci","ref":"x"}`,
 	} {

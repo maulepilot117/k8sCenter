@@ -171,6 +171,25 @@ func TestValidateRepoURL_RejectsPrivateAndUserinfo(t *testing.T) {
 	}
 }
 
+// A stored repo URL is quoted in alerts that Slack renders as mrkdwn, so a
+// URL whose path holds markup characters is refused; percent-encoded is fine.
+func TestValidateRepoURL_RefusesUnencodedMarkup(t *testing.T) {
+	for _, raw := range []string{
+		"https://93.184.216.34/<!channel>",
+		"https://93.184.216.34/<https://phish.example|Approve upgrade>",
+		"https://93.184.216.34/a b",
+	} {
+		if err := ValidateRepoURL(context.Background(), raw); err == nil {
+			t.Errorf("%q accepted", raw)
+		}
+	}
+	for _, raw := range []string{"https://93.184.216.34/charts", "https://93.184.216.34/a%20b/", "http://93.184.216.34"} {
+		if err := ValidateRepoURL(context.Background(), raw); err != nil {
+			t.Errorf("%q refused: %v", raw, err)
+		}
+	}
+}
+
 func benignIndex(size int) string {
 	var b strings.Builder
 	b.WriteString("apiVersion: v1\nentries:\n")

@@ -139,7 +139,11 @@ func (s *Store) UpsertSnapshots(ctx context.Context, clusterID string, rels []Re
 
 // PruneSnapshots deletes the snapshots of clusterID (limited to namespace
 // unless it is "") that are not in keep. Their links and checks go with them.
-func (s *Store) PruneSnapshots(ctx context.Context, clusterID, namespace string, keep []ReleaseSummary) error {
+// keep comes from a list started at listedAt, so a release recorded or linked
+// since then is spared: that list could not have seen it.
+// shortcut: compares the backend clock with PostgreSQL's; skew of a few
+// seconds narrows the fence, fetch now() from the database if that ever bites.
+func (s *Store) PruneSnapshots(ctx context.Context, clusterID, namespace string, keep []ReleaseSummary, listedAt time.Time) error {
 	nss, names := make([]string, len(keep)), make([]string, len(keep))
 	for i, r := range keep {
 		nss[i], names[i] = r.Namespace, r.Name
@@ -147,9 +151,13 @@ func (s *Store) PruneSnapshots(ctx context.Context, clusterID, namespace string,
 	_, err := s.pool.Exec(ctx, `
 		DELETE FROM helm_release_snapshots h
 		WHERE h.cluster_id = $1 AND ($2 = '' OR h.namespace = $2)
+		  AND h.last_seen_at < $5
 		  AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::text[]) AS k(ns, name)
-		                  WHERE k.ns = h.namespace AND k.name = h.release)`,
-		normCluster(clusterID), namespace, nss, names)
+		                  WHERE k.ns = h.namespace AND k.name = h.release)
+		  AND NOT EXISTS (SELECT 1 FROM helm_source_links l
+		                  WHERE l.cluster_id = h.cluster_id AND l.namespace = h.namespace
+		                    AND l.release = h.release AND l.linked_at >= $5)`,
+		normCluster(clusterID), namespace, nss, names, listedAt)
 	if err != nil {
 		return fmt.Errorf("prune helm snapshots: %w", err)
 	}
