@@ -425,3 +425,14 @@ func TestTruncate_CopiesWhatItKeeps(t *testing.T) {
 		t.Errorf("kept %d bytes, want a copy of %d", len(got), maxField)
 	}
 }
+
+// Planted release Secrets must not grow the cache past its limit.
+func TestSummaryCache_IsBounded(t *testing.T) {
+	c := newSummaryCache()
+	for i := range maxCachedSummaries + 1 {
+		c.add(summaryKey{uid: types.UID(fmt.Sprint(i)), resourceVersion: "1"}, ReleaseSummary{})
+	}
+	if n := len(c.lru.Keys()); n != maxCachedSummaries {
+		t.Errorf("%d entries, want %d", n, maxCachedSummaries)
+	}
+}

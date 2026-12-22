@@ -2,10 +2,12 @@ package yaml
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"runtime"
 	"strings"
 	"testing"
 
+	yamlv2 "go.yaml.in/yaml/v2"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -135,6 +137,9 @@ func TestParseMultiDoc_RefusesBombs(t *testing.T) {
 		"after a JSON object":  {"{}\n" + cmHead + "data: {a: &a " + big + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n", ""},
 		"split over documents": {strings.Repeat(doc, 20), "expands to more than"},
 		"dense YAML":           {cmHead + "data: [0" + strings.Repeat(",0", MaxItems) + "]\n", ErrTooManyItems.Error()},
+		"dense, NEL breaks":    {cmHead + "data:\n" + strings.Repeat("-\u0085", MaxItems+1), ErrTooManyItems.Error()},
+		"dense, LS breaks":     {cmHead + "data:\n" + strings.Repeat("-\u2028", MaxItems+1), ErrTooManyItems.Error()},
+		"dense, PS breaks":     {cmHead + "data:\n" + strings.Repeat("?\u2029", MaxItems+1), ErrTooManyItems.Error()},
 		"dense JSON":           {`{"data":[0` + strings.Repeat(",0", MaxItems) + `]}`, ErrTooManyItems.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -166,12 +171,64 @@ func TestParseMultiDoc_Accepts(t *testing.T) {
 		"flow-style YAML":      {"{apiVersion: v1, kind: ConfigMap, metadata: {name: x}}", 1},
 		"empty documents":      {"---\n# c\n---\n" + cmHead + "---\n", 1},
 		"at the item limit":    {cmHead + "data: [" + strings.Repeat("0,", MaxItems-6) + "0]\n", 1},
+		"addresses in text":    {cmHead + "spec: {}\ndata:\n  a: |\n" + strings.Repeat("    2001:db8:1:2::/64\n", 45_000), 1},
+		"commas in text":       {cmHead + "data:\n  a: \"" + strings.Repeat("a,", MaxItems+1) + "\"\n", 1},
+		"commas in JSON text":  {`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"},"data":{"a":"` + strings.Repeat("a,", MaxItems+1) + `"}}`, 1},
 		"long value, no alias": {cmHead + "data: {a: '*&" + strings.Repeat("x", 1<<20) + "'}\n", 1},
 	} {
 		docs, err := ParseMultiDoc([]byte(tc.body))
 		if err != nil || len(docs) != tc.want {
 			t.Errorf("%s: %d documents, err %v; want %d", name, len(docs), err, tc.want)
 		}
+	}
+}
+
+// The item count bounds memory only if no way of writing items escapes it:
+// repeat random snippets and compare it with what the parser builds.
+func TestYAMLItems_CoversWhatTheParserBuilds(t *testing.T) {
+	var nodes func(v any) int
+	nodes = func(v any) int {
+		n := 1
+		switch t := v.(type) {
+		case []any:
+			for _, e := range t {
+				n += nodes(e)
+			}
+		case yamlv2.MapSlice:
+			for _, e := range t {
+				n += nodes(e.Key) + nodes(e.Value)
+			}
+		}
+		return n
+	}
+	chars := []string{"a", "b", "'c'", `"d"`, ":", ":", ",", ",", "-", "?", "[", "]", "{", "}", " ", " ", "\n", "\n  ", "\t", "\u0085", "\u2028", "\u2029", "|", "#", "!"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	parsed := 0
+	for i := range 60_000 {
+		snippet := ""
+		for range 1 + rng.IntN(7) {
+			snippet += chars[rng.IntN(len(chars))]
+		}
+		if i == 0 {
+			snippet = "'a':1," // a map of its own for each, inside a list
+		}
+		body := strings.Repeat(snippet, 40)
+		for _, doc := range []string{"k:\n  " + body, "k: [" + body + "]", "k: {" + body + "}"} {
+			var v yamlv2.MapSlice
+			if yamlv2.Unmarshal([]byte(doc), &v) != nil {
+				continue
+			}
+			built := nodes(v)
+			if built > 40 {
+				parsed++
+			}
+			if got := yamlItems([]byte(doc)); built > 2*got+3 {
+				t.Fatalf("%q repeated builds %d nodes but counts %d items", snippet, built, got)
+			}
+		}
+	}
+	if parsed < 100 {
+		t.Errorf("only %d dense documents parsed, too few to mean anything", parsed)
 	}
 }
 

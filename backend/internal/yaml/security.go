@@ -68,25 +68,55 @@ func CheckSecurity(data []byte) error {
 	return nil
 }
 
-// CheckItems fails with ErrTooManyItems if doc, YAML or JSON, could hold more
-// than MaxItems items. It counts the characters that can start or separate
-// one, so it needs no parsing.
+// CheckItems fails with ErrTooManyItems if the YAML document doc could hold
+// more than MaxItems items, without parsing it.
 func CheckItems(doc []byte) error {
-	n := 0
-	for i, c := range doc {
-		switch c {
-		case ',', '[', '{', ':':
-			n++
-		case '-', '?': // indicators only before white space
-			if i+1 == len(doc) || doc[i+1] <= ' ' {
-				n++
-			}
-		}
-	}
-	if n > MaxItems {
+	if yamlItems(doc) > MaxItems {
 		return ErrTooManyItems
 	}
 	return nil
+}
+
+// yamlItems counts the characters in doc that can start or separate an item.
+// It does not track quotes, so text with a bracket before its commas counts too
+// high, but the parser builds at most about two nodes for each one counted.
+func yamlItems(doc []byte) int {
+	n, seps, bare := 0, 0, 0
+	for i, c := range doc {
+		switch c {
+		case '[', '{':
+			seps++
+		case ',': // separates only inside brackets
+			if seps > 0 {
+				seps++
+			}
+		case '-', '?', ':':
+			// Indicators before white space, which for the parser includes the
+			// non-ASCII line breaks NEL, LS and PS.
+			if i+1 == len(doc) || doc[i+1] <= ' ' || doc[i+1] >= 0x80 {
+				n++
+			} else if c != '-' {
+				bare++ // also one inside brackets, at most once per separator
+			}
+		}
+	}
+	return n + seps + min(bare, seps)
+}
+
+// JSONItems counts the separators outside strings in b, which must be JSON.
+func JSONItems(b []byte) int {
+	n, quoted := 0, false
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == ',' || c == '[' || c == '{' || c == ':'):
+			n++
+		}
+	}
+	return n
 }
 
 // CheckDocument bounds the memory one YAML document takes to convert to JSON:

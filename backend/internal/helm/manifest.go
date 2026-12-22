@@ -34,8 +34,8 @@ const maxMaskedValues = 20_000
 // maskSecrets returns manifest with every Secret's data and stringData value
 // replaced by a placeholder carrying a short digest of the original, so a
 // diff shows that a value changed without showing it. Other documents pass
-// through as written; a document that cannot be parsed is replaced outright,
-// since it could hold a Secret.
+// through as written; a document that cannot be parsed or is over a limit is
+// replaced outright, since it could hold a Secret.
 func maskSecrets(manifest string) string {
 	rd := k8sutilyaml.NewYAMLReader(bufio.NewReader(strings.NewReader(manifest)))
 	var out strings.Builder
@@ -58,7 +58,9 @@ func maskSecrets(manifest string) string {
 }
 
 func maskDocument(n int, doc []byte) string {
-	bad := fmt.Sprintf("# document %d could not be parsed\n", n)
+	// The digest makes a refused document that changed show up in a diff.
+	sum := sha256.Sum256(doc)
+	bad := fmt.Sprintf("# document %d could not be shown (sha256:%s)\n", n, hex.EncodeToString(sum[:4]))
 	if k8syaml.CheckUnsafeTags(doc) != nil || k8syaml.CheckDocument(doc) != nil {
 		return bad
 	}

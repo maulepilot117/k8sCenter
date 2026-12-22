@@ -241,6 +241,7 @@ func TestResourceRefs_PlantedManifestsStaySmall(t *testing.T) {
 		"nested block items":  {head + "spec:\n" + strings.Repeat("- - - - 0\n", 400<<10), k8syaml.ErrTooManyItems},
 		"block pairs":         {head + "spec:\n" + strings.Repeat("  a: b\n", 1<<20), k8syaml.ErrTooManyItems},
 		"explicit keys":       {head + "spec:\n" + strings.Repeat("  ? a\n", 1<<20), k8syaml.ErrTooManyItems},
+		"items before NEL":    {head + "spec:\n" + strings.Repeat("-\u0085", 2<<20) + "\n", k8syaml.ErrTooManyItems},
 		"JSON label":          {`{"kind":"C","metadata":{"labels":{"a":[0` + strings.Repeat(",0", 2<<20) + `]}}}`, k8syaml.ErrTooManyItems},
 		"aliases":             {head + "spec: {a: " + alias, nil},
 		"aliases in metadata": {head + "  labels: {a: " + alias, nil},

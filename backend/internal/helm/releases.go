@@ -182,7 +182,7 @@ func decodeRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error
 		return nil, errReleaseTooLarge
 	}
 	// Skipped here, but Helm builds them all when it reads this release.
-	if jsonItems(b) > k8syaml.MaxItems {
+	if k8syaml.JSONItems(b) > k8syaml.MaxItems {
 		return nil, k8syaml.ErrTooManyItems
 	}
 	var rel storedRelease
@@ -193,22 +193,6 @@ func decodeRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error
 		return nil, errors.New("release has no info")
 	}
 	return &rel, nil
-}
-
-// jsonItems counts the separators outside strings in b, which must be JSON.
-func jsonItems(b []byte) int {
-	n, quoted := 0, false
-	for i := 0; i < len(b); i++ {
-		switch c := b[i]; {
-		case quoted && c == '\\':
-			i++
-		case c == '"':
-			quoted = !quoted
-		case !quoted && (c == ',' || c == '[' || c == '{' || c == ':'):
-			n++
-		}
-	}
-	return n
 }
 
 // readRelease decodes s, returning nil for a release too large or damaged to
@@ -380,8 +364,10 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 	if err := decodeSlots.Acquire(ctx, 1); err != nil {
 		return nil, err
 	}
-	refs, managed, err := scanManifest(best.Manifest)
-	decodeSlots.Release(1)
+	refs, managed, err := func() ([]ResourceRef, *ManagedBy, error) {
+		defer decodeSlots.Release(1) // on a panic too: the server recovers it
+		return scanManifest(best.Manifest)
+	}()
 	switch {
 	case errors.Is(err, errTooManyResources):
 		d.ResourcesError = tooManyResources

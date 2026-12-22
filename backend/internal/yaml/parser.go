@@ -80,15 +80,15 @@ func ParseMultiDoc(data []byte) ([]*unstructured.Unstructured, error) {
 // for a stream of JSON objects.
 func documentJSON(doc []byte) ([]json.RawMessage, error) {
 	if k8syaml.IsJSONBuffer(doc) {
-		if err := CheckItems(doc); err != nil {
-			return nil, err
-		}
 		var raws []json.RawMessage
 		dec := json.NewDecoder(bytes.NewReader(doc))
 		for {
 			var raw json.RawMessage
 			err := dec.Decode(&raw)
 			if err == io.EOF {
+				if JSONItems(doc) > MaxItems {
+					return nil, ErrTooManyItems
+				}
 				return raws, nil
 			}
 			if err != nil {

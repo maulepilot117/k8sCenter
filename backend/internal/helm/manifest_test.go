@@ -42,7 +42,7 @@ func TestMaskSecrets_StringDataAndOrder(t *testing.T) {
 
 func TestMaskSecrets_UnparsableDocument(t *testing.T) {
 	out := maskSecrets("kind: Secret\ndata: [unclosed\n  password: hunter2\n")
-	if !strings.Contains(out, "# document 1 could not be parsed") || strings.Contains(out, "hunter2") {
+	if !strings.Contains(out, "# document 1 could not be shown") || strings.Contains(out, "hunter2") {
 		t.Errorf("out:\n%s", out)
 	}
 }
@@ -156,7 +156,7 @@ func TestMaskSecrets_BoundsBombs(t *testing.T) {
 	} {
 		var out string
 		peak := peakHeap(func() { out = maskSecrets(bomb + ok) })
-		if !strings.Contains(out, "document 1 could not be parsed") || !strings.Contains(out, "name: fine") || len(out) > 1<<10 {
+		if !strings.Contains(out, "document 1 could not be shown") || !strings.Contains(out, "name: fine") || len(out) > 1<<10 {
 			t.Errorf("%s: %d bytes out, want the bomb replaced and the next document kept", name, len(out))
 		}
 		if peak > 100 {
@@ -188,8 +188,29 @@ func TestMaskSecrets_ValueLimit(t *testing.T) {
 	if out := maskSecrets(secretOf(maxMaskedValues - 1)); strings.Count(out, "masked, sha256:") != maxMaskedValues-1 {
 		t.Errorf("at the limit: %.80q", out)
 	}
-	if out := maskSecrets(secretOf(maxMaskedValues)); out != "---\n# document 1 could not be parsed\n" {
+	if out := maskSecrets(secretOf(maxMaskedValues)); !strings.HasPrefix(out, "---\n# document 1 could not be shown (sha256:") || strings.Count(out, "\n") != 2 {
 		t.Errorf("over the limit: %.80q", out)
+	}
+}
+
+// A document refused in both versions must not read as "no changes".
+func TestMaskSecrets_RefusedDocumentsStillDiffer(t *testing.T) {
+	alias := "kind: ConfigMap\ndata: {a: &a " + strings.Repeat("x", 100<<10) + ", b: [*a" + strings.Repeat(", *a", 2000) + "], c: %s}\n"
+	for name, v := range map[string][2]string{
+		"masked values": {secretOf(maxMaskedValues), strings.Replace(secretOf(maxMaskedValues), "z: b", "z: c", 1)},
+		"aliases":       {fmt.Sprintf(alias, "old"), fmt.Sprintf(alias, "new")},
+		"not YAML":      {"a: [old\n", "a: [new\n"},
+	} {
+		from, to := maskSecrets(v[0]), maskSecrets(v[1])
+		if !strings.Contains(from, "could not be shown") {
+			t.Fatalf("%s: not refused: %.80q", name, from)
+		}
+		if d, _ := unifiedDiff(from, to, "a", "b"); !strings.Contains(d, "+# document 1") {
+			t.Errorf("%s: changed document gives diff %q", name, d)
+		}
+		if d, _ := unifiedDiff(from, maskSecrets(v[0]), "a", "b"); d != "" {
+			t.Errorf("%s: unchanged document gives diff %q", name, d)
+		}
 	}
 }
 
