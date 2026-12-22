@@ -1,9 +1,12 @@
+import { useId } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
 import { Select } from "@/components/ui/Select.tsx";
 import {
+  ENV_VAR_NAME_REGEX,
+  MAX_PORT,
   PROTOCOL_OPTIONS,
-  WIZARD_INPUT_CLASS,
 } from "@/lib/wizard-constants.ts";
 import type { EnvVarEntry, PortEntry } from "@/lib/wizard-types.ts";
 import { useRowKeys } from "@/src/lib/use-row-keys.ts";
@@ -24,11 +27,73 @@ interface ContainerFormProps {
 
 type EnvSourceType = "literal" | "configmap" | "secret";
 
-/** Derive the UI source type from an EnvVarEntry. */
+/**
+ * Derive the UI source type from an EnvVarEntry. A chosen source whose name is
+ * still empty is the one ref that is "" while the other is absent.
+ */
 function envSourceType(e: EnvVarEntry): EnvSourceType {
   if (e.configMapRef) return "configmap";
   if (e.secretRef) return "secret";
+  if (e.configMapRef === "" && e.secretRef === undefined) return "configmap";
+  if (e.secretRef === "" && e.configMapRef === undefined) return "secret";
   return "literal";
+}
+
+/**
+ * Why a label or data list cannot be sent as typed: the payload is a map, so a
+ * row without a key and a repeated key would both vanish from it.
+ */
+export function keyValueError(
+  entries: Array<{ key: string; value: string }>,
+): string | undefined {
+  const seen = new Set<string>();
+  for (const { key, value } of entries) {
+    const k = key.trim();
+    if (!k) {
+      if (value) return "A row has a value but no key";
+      continue;
+    }
+    if (seen.has(k)) return `Duplicate key "${k}"`;
+    seen.add(k);
+  }
+}
+
+/**
+ * Field errors for port and env var rows. A half-filled row is an error
+ * because the preview payload leaves out rows with no port or no name.
+ */
+export function containerRowErrors(
+  ports: Array<{ name?: string; containerPort: number; protocol: string }>,
+  envVars: Array<{
+    name: string;
+    value?: string;
+    configMapRef?: string;
+    secretRef?: string;
+    ref?: string;
+    key?: string;
+  }>,
+): Record<string, string> {
+  const errs: Record<string, string> = {};
+  ports.forEach((p, i) => {
+    const field = `ports[${i}].containerPort`;
+    if (p.containerPort) {
+      if (p.containerPort < 1 || p.containerPort > MAX_PORT) {
+        errs[field] = `Must be 1-${MAX_PORT}`;
+      }
+    } else if (p.name || p.protocol !== "TCP") {
+      errs[field] = "Port is required";
+    }
+  });
+  envVars.forEach((e, i) => {
+    const field = `envVars[${i}].name`;
+    if (e.name) {
+      if (!ENV_VAR_NAME_REGEX.test(e.name))
+        errs[field] = "Invalid env var name";
+    } else if (e.value || e.configMapRef || e.secretRef || e.ref || e.key) {
+      errs[field] = "Name is required";
+    }
+  });
+  return errs;
 }
 
 export function ContainerForm({
@@ -44,6 +109,7 @@ export function ContainerForm({
   errors,
   onChange,
 }: ContainerFormProps) {
+  const uid = useId();
   const portKeys = useRowKeys(ports.length);
   const envKeys = useRowKeys(envVars.length);
 
@@ -92,10 +158,12 @@ export function ContainerForm({
       entry.key = "";
     } else if (source === "configmap") {
       entry.value = "";
-      entry.secretRef = "";
+      entry.configMapRef ??= "";
+      delete (entry as Partial<EnvVarEntry>).secretRef;
     } else if (source === "secret") {
       entry.value = "";
-      entry.configMapRef = "";
+      entry.secretRef ??= "";
+      delete (entry as Partial<EnvVarEntry>).configMapRef;
     }
     updated[index] = entry;
     onChange("envVars", updated);
@@ -123,67 +191,54 @@ export function ContainerForm({
     { value: "secret", label: "Secret" },
   ];
 
+  const resourceFields = [
+    ["requestCpu", "CPU request", requestCpu, "100m"],
+    ["requestMemory", "Memory request", requestMemory, "128Mi"],
+    ["limitCpu", "CPU limit", limitCpu, "500m"],
+    ["limitMemory", "Memory limit", limitMemory, "256Mi"],
+  ] as const;
+
   return (
     <div className="space-y-8 max-w-2xl">
-      {/* Image */}
-      <div className="space-y-1">
-        <label className="block text-sm font-medium text-text-secondary">
-          Container Image <span className="text-danger">*</span>
-        </label>
-        <input
-          type="text"
-          value={image}
-          onChange={(e) => onChange("image", e.currentTarget.value)}
-          placeholder="nginx:latest"
-          className={WIZARD_INPUT_CLASS}
-        />
-        {errors.image && <p className="text-sm text-danger">{errors.image}</p>}
-      </div>
+      <Input
+        id={`${uid}-image`}
+        label="Container image"
+        value={image}
+        onChange={(e) => onChange("image", e.currentTarget.value)}
+        placeholder="nginx:latest"
+        error={errors.image}
+        required
+      />
 
-      {/* Command */}
-      <div className="space-y-1">
-        <label className="block text-sm font-medium text-text-secondary">
-          Command
-        </label>
-        <input
-          type="text"
-          value={command}
-          onChange={(e) => onChange("command", e.currentTarget.value)}
-          placeholder="e.g. /bin/sh -c (space-separated)"
-          className={WIZARD_INPUT_CLASS}
-        />
-        <p className="text-xs text-text-muted">
-          Override the container entrypoint. Split by spaces.
-        </p>
-      </div>
+      <Input
+        id={`${uid}-command`}
+        label="Command"
+        value={command}
+        onChange={(e) => onChange("command", e.currentTarget.value)}
+        placeholder="/bin/sh -c"
+        description="Overrides the image entrypoint. Split on spaces; quotes do not group words."
+      />
 
-      {/* Args */}
-      <div className="space-y-1">
-        <label className="block text-sm font-medium text-text-secondary">
-          Arguments
-        </label>
-        <input
-          type="text"
-          value={args}
-          onChange={(e) => onChange("args", e.currentTarget.value)}
-          placeholder='e.g. echo"hello world" (space-separated)'
-          className={WIZARD_INPUT_CLASS}
-        />
-        <p className="text-xs text-text-muted">
-          Arguments passed to the command. Split by spaces.
-        </p>
-      </div>
+      <Input
+        id={`${uid}-args`}
+        label="Arguments"
+        value={args}
+        onChange={(e) => onChange("args", e.currentTarget.value)}
+        placeholder="--port 8080"
+        description="Passed to the command. Split on spaces; quotes do not group words."
+      />
 
-      {/* Container Ports */}
       <div className="space-y-3">
-        <label className="block text-sm font-medium text-text-secondary">
-          Container Ports
-        </label>
+        <h3 className="text-sm font-medium text-text-secondary">
+          Container ports
+        </h3>
         {ports.map((port, i) => (
           <div key={portKeys.keyAt(i)} className="flex items-end gap-2">
-            <div className="w-28">
+            <div className="w-32">
               <Input
+                id={`${uid}-port-${portKeys.keyAt(i)}`}
                 label={i === 0 ? "Port" : undefined}
+                aria-label={i === 0 ? undefined : `Port ${i + 1}`}
                 type="number"
                 value={port.containerPort ? String(port.containerPort) : ""}
                 onChange={(e) =>
@@ -199,9 +254,11 @@ export function ContainerForm({
                 error={errors[`ports[${i}].containerPort`]}
               />
             </div>
-            <div className="w-24">
+            <div className="w-28">
               <Select
+                id={`${uid}-protocol-${portKeys.keyAt(i)}`}
                 label={i === 0 ? "Protocol" : undefined}
+                aria-label={i === 0 ? undefined : `Protocol ${i + 1}`}
                 value={port.protocol}
                 onChange={(e) =>
                   updatePort(i, "protocol", e.currentTarget.value)
@@ -216,183 +273,115 @@ export function ContainerForm({
             />
           </div>
         ))}
-        {ports.length < 20 && (
-          <button
-            type="button"
-            onClick={addPort}
-            className="text-sm text-brand hover:text-brand/80"
-          >
-            + Add Port
-          </button>
-        )}
+        {ports.length < 20 && <AddButton onClick={addPort}>Add port</AddButton>}
       </div>
 
-      {/* Environment Variables */}
       <div className="space-y-3">
-        <label className="block text-sm font-medium text-text-secondary">
-          Environment Variables
-        </label>
+        <h3 className="text-sm font-medium text-text-secondary">
+          Environment variables
+        </h3>
         {envVars.map((env, i) => {
           const source = envSourceType(env);
+          const id = `${uid}-env-${envKeys.keyAt(i)}`;
+          const refField =
+            source === "configmap" ? "configMapRef" : "secretRef";
           return (
-            <div key={envKeys.keyAt(i)} className="flex items-end gap-2">
-              <div className="w-36">
-                <Input
-                  label={i === 0 ? "Name" : undefined}
-                  value={env.name}
-                  onChange={(e) =>
-                    updateEnvVar(i, "name", e.currentTarget.value)
-                  }
-                  placeholder="MY_VAR"
-                  error={errors[`envVars[${i}].name`]}
-                />
-              </div>
-              <div className="w-28">
-                <Select
-                  label={i === 0 ? "Source" : undefined}
-                  value={source}
-                  onChange={(e) => changeEnvSource(i, e.currentTarget.value)}
-                  options={ENV_SOURCE_OPTIONS}
+            <div
+              key={envKeys.keyAt(i)}
+              className="space-y-2 border-l border-border-primary pl-3"
+            >
+              <div className="flex items-end gap-2">
+                <div className="min-w-0 flex-1">
+                  <Input
+                    id={`${id}-name`}
+                    label="Name"
+                    value={env.name}
+                    onChange={(e) =>
+                      updateEnvVar(i, "name", e.currentTarget.value)
+                    }
+                    placeholder="MY_VAR"
+                    error={errors[`envVars[${i}].name`]}
+                  />
+                </div>
+                <div className="w-36">
+                  <Select
+                    id={`${id}-source`}
+                    label="Source"
+                    value={source}
+                    onChange={(e) => changeEnvSource(i, e.currentTarget.value)}
+                    options={ENV_SOURCE_OPTIONS}
+                  />
+                </div>
+                <RemoveButton
+                  onClick={() => removeEnvVar(i)}
+                  title="Remove env var"
+                  className="p-2 mb-1"
                 />
               </div>
               {source === "literal" ? (
-                <div className="flex-1">
+                <Input
+                  id={`${id}-value`}
+                  label="Value"
+                  value={env.value}
+                  onChange={(e) =>
+                    updateEnvVar(i, "value", e.currentTarget.value)
+                  }
+                  placeholder="value"
+                />
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
                   <Input
-                    label={i === 0 ? "Value" : undefined}
-                    value={env.value}
+                    id={`${id}-ref`}
+                    label={source === "configmap" ? "ConfigMap" : "Secret"}
+                    value={env[refField] ?? ""}
                     onChange={(e) =>
-                      updateEnvVar(i, "value", e.currentTarget.value)
+                      updateEnvVar(i, refField, e.currentTarget.value)
                     }
-                    placeholder="value"
+                    placeholder={
+                      source === "configmap" ? "configmap-name" : "secret-name"
+                    }
+                  />
+                  <Input
+                    id={`${id}-key`}
+                    label="Key"
+                    value={env.key}
+                    onChange={(e) =>
+                      updateEnvVar(i, "key", e.currentTarget.value)
+                    }
+                    placeholder="data-key"
                   />
                 </div>
-              ) : (
-                <>
-                  <div className="flex-1">
-                    <Input
-                      label={
-                        i === 0
-                          ? source === "configmap"
-                            ? "ConfigMap"
-                            : "Secret"
-                          : undefined
-                      }
-                      value={
-                        source === "configmap"
-                          ? env.configMapRef
-                          : env.secretRef
-                      }
-                      onChange={(e) =>
-                        updateEnvVar(
-                          i,
-                          source === "configmap" ? "configMapRef" : "secretRef",
-                          e.currentTarget.value,
-                        )
-                      }
-                      placeholder={
-                        source === "configmap"
-                          ? "configmap-name"
-                          : "secret-name"
-                      }
-                    />
-                  </div>
-                  <div className="w-28">
-                    <Input
-                      label={i === 0 ? "Key" : undefined}
-                      value={env.key}
-                      onChange={(e) =>
-                        updateEnvVar(i, "key", e.currentTarget.value)
-                      }
-                      placeholder="data-key"
-                    />
-                  </div>
-                </>
               )}
-              <RemoveButton
-                onClick={() => removeEnvVar(i)}
-                title="Remove env var"
-                className="p-2 mb-1"
-              />
             </div>
           );
         })}
         {envVars.length < 50 && (
-          <button
-            type="button"
-            onClick={addEnvVar}
-            className="text-sm text-brand hover:text-brand/80"
-          >
-            + Add Environment Variable
-          </button>
+          <AddButton onClick={addEnvVar}>Add environment variable</AddButton>
         )}
       </div>
 
-      {/* Resource Limits */}
       <div className="space-y-3">
-        <label className="block text-sm font-medium text-text-secondary">
-          Resource Requests & Limits
-        </label>
+        <h3 className="text-sm font-medium text-text-secondary">
+          Resource requests and limits
+        </h3>
         <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-1">
-            <label className="block text-xs text-text-muted">CPU Request</label>
-            <input
-              type="text"
-              value={requestCpu}
-              onChange={(e) => onChange("requestCpu", e.currentTarget.value)}
-              placeholder="100m"
-              className={WIZARD_INPUT_CLASS}
+          {resourceFields.map(([field, label, value, placeholder]) => (
+            <Input
+              key={field}
+              id={`${uid}-${field}`}
+              label={label}
+              value={value}
+              onChange={(e) => onChange(field, e.currentTarget.value)}
+              placeholder={placeholder}
+              error={errors[field]}
             />
-            {errors.requestCpu && (
-              <p className="text-sm text-danger">{errors.requestCpu}</p>
-            )}
-          </div>
-          <div className="space-y-1">
-            <label className="block text-xs text-text-muted">
-              Memory Request
-            </label>
-            <input
-              type="text"
-              value={requestMemory}
-              onChange={(e) => onChange("requestMemory", e.currentTarget.value)}
-              placeholder="128Mi"
-              className={WIZARD_INPUT_CLASS}
-            />
-            {errors.requestMemory && (
-              <p className="text-sm text-danger">{errors.requestMemory}</p>
-            )}
-          </div>
-          <div className="space-y-1">
-            <label className="block text-xs text-text-muted">CPU Limit</label>
-            <input
-              type="text"
-              value={limitCpu}
-              onChange={(e) => onChange("limitCpu", e.currentTarget.value)}
-              placeholder="500m"
-              className={WIZARD_INPUT_CLASS}
-            />
-            {errors.limitCpu && (
-              <p className="text-sm text-danger">{errors.limitCpu}</p>
-            )}
-          </div>
-          <div className="space-y-1">
-            <label className="block text-xs text-text-muted">
-              Memory Limit
-            </label>
-            <input
-              type="text"
-              value={limitMemory}
-              onChange={(e) => onChange("limitMemory", e.currentTarget.value)}
-              placeholder="256Mi"
-              className={WIZARD_INPUT_CLASS}
-            />
-            {errors.limitMemory && (
-              <p className="text-sm text-danger">{errors.limitMemory}</p>
-            )}
-          </div>
+          ))}
         </div>
         <p className="text-xs text-text-muted">
-          Use k8s resource format: CPU (e.g. 100m, 0.5, 1), Memory (e.g. 128Mi,
-          1Gi).
+          CPU such as <span className="font-mono">100m</span> or{" "}
+          <span className="font-mono">0.5</span>; memory such as{" "}
+          <span className="font-mono">128Mi</span> or{" "}
+          <span className="font-mono">1Gi</span>.
         </p>
       </div>
     </div>

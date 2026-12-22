@@ -41,8 +41,8 @@ export interface ExternalSecretWizardStoreOption {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Store & data" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Store and data" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function newDataItem(): ExternalSecretWizardDataItem {
@@ -82,6 +82,7 @@ export default function ExternalSecretWizard({
 
   const [stores, setStores] = useState<ExternalSecretWizardStoreOption[]>([]);
   const [storesLoading, setStoresLoading] = useState(true);
+  const [storesError, setStoresError] = useState("");
 
   const [previewYaml, setPreviewYaml] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -124,6 +125,13 @@ export default function ExternalSecretWizard({
           console.warn("Failed to load ClusterSecretStores:", clResult.reason);
         }
         setStores(list);
+        const failed = [
+          nsResult.status === "rejected" ? "SecretStores" : "",
+          clResult.status === "rejected" ? "ClusterSecretStores" : "",
+        ].filter(Boolean);
+        if (failed.length) {
+          setStoresError(`Could not load ${failed.join(" or ")}.`);
+        }
       })
       .finally(() => {
         if (!cancelled) setStoresLoading(false);
@@ -142,6 +150,16 @@ export default function ExternalSecretWizard({
         ...prev,
         storeRefKind: value as "SecretStore" | "ClusterSecretStore",
         storeRefName: "",
+      }));
+      return;
+    }
+    // A SecretStore from the previous namespace cannot be referenced.
+    if (field === "namespace") {
+      setForm((prev) => ({
+        ...prev,
+        namespace: value as string,
+        storeRefName:
+          prev.storeRefKind === "SecretStore" ? "" : prev.storeRefName,
       }));
       return;
     }
@@ -302,7 +320,7 @@ export default function ExternalSecretWizard({
     <WizardShell
       title="Create ExternalSecret"
       icon={keyIcon}
-      subtitle={`Step ${currentStep + 1} of ${STEPS.length}`}
+      subtitle={form.namespace}
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -329,6 +347,7 @@ export default function ExternalSecretWizard({
           namespaces={namespaceList}
           stores={stores}
           storesLoading={storesLoading}
+          storesError={storesError}
           onUpdate={updateField}
           onUpdateData={updateData}
           onAddDataItem={addDataItem}

@@ -125,6 +125,11 @@ afterAll(() => {
   globalThis.fetch = bunFetch;
 });
 
+/** The active entry in the step rail. */
+function currentStep(): string {
+  return document.querySelector('[aria-current="step"]')?.textContent ?? "";
+}
+
 function type(el: HTMLElement, value: string) {
   fireEvent.input(el, { target: { value } });
 }
@@ -210,11 +215,40 @@ test("User: a too-short password blocks Continue", async () => {
 test("User: a reserved k8s group blocks Continue", async () => {
   render(<UserWizard onClose={() => {}} />);
   fillUser();
-  click(body().getByRole("button", { name: /Advanced: Kubernetes Identity/ }));
+  click(body().getByRole("button", { name: /Advanced: Kubernetes identity/ }));
   type(
     body().getByPlaceholderText("system:authenticated"),
     "dev,system:masters",
   );
+  await next();
+  body().getByText("Cannot include 'system:masters' (bypasses all RBAC)");
+});
+
+test("User: closing Advanced drops the typed k8s username from the review", async () => {
+  render(<UserWizard onClose={() => {}} />);
+  fillUser();
+  const advanced = () =>
+    click(
+      body().getByRole("button", { name: /Advanced: Kubernetes identity/ }),
+    );
+  advanced();
+  type(body().getByPlaceholderText("jane.doe"), "jane-k8s");
+  advanced();
+  await next();
+  await waitFor(() => body().getByText("Summary"));
+  expect(body().queryByText("jane-k8s")).toBeNull();
+});
+
+test("User: a blocking error in a closed Advanced section opens it", async () => {
+  render(<UserWizard onClose={() => {}} />);
+  fillUser();
+  const advanced = () =>
+    click(
+      body().getByRole("button", { name: /Advanced: Kubernetes identity/ }),
+    );
+  advanced();
+  type(body().getByPlaceholderText("system:authenticated"), "system:masters");
+  advanced();
   await next();
   body().getByText("Cannot include 'system:masters' (bypasses all RBAC)");
 });
@@ -230,13 +264,13 @@ test("User: Create User posts the typed username, roles and k8s identity, and th
   render(<UserWizard onClose={() => {}} />);
   fillUser();
   click(body().getByLabelText("Admin role"));
-  click(body().getByRole("button", { name: /Advanced: Kubernetes Identity/ }));
+  click(body().getByRole("button", { name: /Advanced: Kubernetes identity/ }));
   type(body().getByPlaceholderText("jane.doe"), "jane-k8s");
   type(body().getByPlaceholderText("system:authenticated"), "dev, ops");
   await next();
   await waitFor(() => body().getByText("Summary"));
   expect(document.body.textContent).not.toContain(PASSWORD);
-  await next(/^Create User/);
+  await next(/^Create user/);
   const sent = await sentTo("/v1/users");
   expect(sent.username).toBe("jane.doe");
   expect(sent.password).toBe(PASSWORD);
@@ -246,7 +280,7 @@ test("User: Create User posts the typed username, roles and k8s identity, and th
   expect(callTo("/v1/users")?.method).toBe("POST");
   for (const c of calls) expect(c.url).not.toContain(PASSWORD);
   for (const line of logged) expect(line).not.toContain(PASSWORD);
-  await waitFor(() => body().getByText("User Created"));
+  await waitFor(() => body().getByText("User created"));
   expect(document.body.textContent).not.toContain(PASSWORD);
 });
 
@@ -264,9 +298,9 @@ test("User: a failed create shows the error and stays on review", async () => {
   render(<UserWizard onClose={() => {}} />);
   fillUser();
   await next();
-  await next(/^Create User/);
+  await next(/^Create user/);
   await waitFor(() => body().getByText(/user exists/));
-  expect(body().queryByText("User Created")).toBeNull();
+  expect(body().queryByText("User created")).toBeNull();
 });
 
 // ------------------------------------------------------------ Velero backup
@@ -275,7 +309,7 @@ test("VeleroBackup: a valid name then Continue advances and posts the preview", 
   render(<VeleroBackupWizard onClose={() => {}} />);
   type(body().getByPlaceholderText("my-backup"), "my-backup-1");
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
+  await waitFor(() => expect(currentStep()).toContain("Review"));
   expect(callTo("/v1/wizards/velero-backup/preview")).toBeDefined();
 });
 
@@ -284,7 +318,7 @@ test("VeleroBackup: an invalid name shows its error and does not advance", async
   type(body().getByPlaceholderText("my-backup"), "Not A Label");
   await next();
   body().getByText("Must be a valid DNS label (lowercase, hyphens allowed)");
-  body().getByText("Step 1 of 2", { exact: false });
+  expect(currentStep()).toContain("Configure");
   expect(callTo("/v1/wizards/velero-backup/preview")).toBeUndefined();
 });
 
@@ -292,11 +326,11 @@ test("VeleroBackup: the preview carries the typed name, selected namespaces, sto
   render(<VeleroBackupWizard onClose={() => {}} />);
   type(body().getByPlaceholderText("my-backup"), "typed-backup");
   await waitFor(() => body().getByText(/gcs-alt/));
-  selectOptions(body().getByLabelText("Include Namespaces"), [
+  selectOptions(body().getByLabelText("Include namespaces"), [
     "prod",
     "staging",
   ]);
-  fireEvent.change(body().getByLabelText("Storage Location"), {
+  fireEvent.change(body().getByLabelText("Storage location"), {
     target: { value: "gcs-alt" },
   });
   fireEvent.change(body().getByLabelText("Retention (TTL)"), {
@@ -367,7 +401,7 @@ test("VeleroBackup: file-system backup without a ready node-agent warns", async 
 test("VeleroSchedule: with node-agent running, the schedule's backups use file-system backup", async () => {
   render(<VeleroScheduleWizard onClose={() => {}} />);
   await waitFor(() => expect(callTo("/v1/velero/status")).toBeDefined());
-  type(body().getByLabelText(/Schedule Name/), "nightly");
+  type(body().getByLabelText(/Schedule name/), "nightly");
   await next();
   const sent = await sentTo("/v1/wizards/velero-schedule/preview");
   expect(sent.defaultVolumesToFsBackup).toBe(true);
@@ -449,7 +483,7 @@ test("VeleroBackup: a status arriving after Continue leaves the previewed choice
   await act(async () => {
     click(body().getByRole("button", { name: /^Back/ }));
   });
-  await waitFor(() => body().getByText("Step 1 of 2", { exact: false }));
+  await waitFor(() => expect(currentStep()).toContain("Configure"));
   expect(
     (body().getByLabelText("Volume data") as HTMLSelectElement).value,
   ).toBe("fs-backup");
@@ -466,7 +500,7 @@ test("VeleroSchedule: snapshots and none send the matching template flags", asyn
     fireEvent.change(body().getByLabelText("Volume data"), {
       target: { value: method },
     });
-    type(body().getByLabelText(/Schedule Name/), `sched-${method}`);
+    type(body().getByLabelText(/Schedule name/), `sched-${method}`);
     await next();
     const sent = await sentTo("/v1/wizards/velero-schedule/preview");
     expect(sent.snapshotVolumes).toBe(snap);
@@ -490,7 +524,7 @@ test("VeleroBackup: the default storage location is preselected", async () => {
   render(<VeleroBackupWizard onClose={() => {}} />);
   await waitFor(() =>
     expect(
-      (body().getByLabelText("Storage Location") as HTMLSelectElement).value,
+      (body().getByLabelText("Storage location") as HTMLSelectElement).value,
     ).toBe("s3-main"),
   );
   type(body().getByPlaceholderText("my-backup"), "default-loc");
@@ -508,19 +542,32 @@ test("VeleroBackup: typing marks the wizard dirty", () => {
 
 // ----------------------------------------------------------- Velero restore
 
+test("Velero: the form and the review say which namespaces are covered", async () => {
+  render(<VeleroScheduleWizard onClose={() => {}} />);
+  body().getByText("0 selected. Every namespace will be backed up.");
+  await waitFor(() => body().getByRole("option", { name: "prod" }));
+  selectOptions(body().getByLabelText("Include namespaces"), ["prod"]);
+  const only =
+    "Only 1 namespace will be backed up: prod. All other namespaces are left out.";
+  body().getByText(`1 selected. ${only}`);
+  type(body().getByPlaceholderText("daily-backup"), "nightly");
+  await next();
+  await waitFor(() => body().getByText(only));
+});
+
 async function pickBackup(name = "nightly-1") {
   await waitFor(() => body().getByText(/nightly-1/));
-  fireEvent.change(body().getByLabelText("Source Backup *"), {
+  fireEvent.change(body().getByLabelText("Source backup"), {
     target: { value: name },
   });
 }
 
 test("VeleroRestore: a chosen backup then Continue advances", async () => {
   render(<VeleroRestoreWizard onClose={() => {}} />);
-  body().getByText("Step 1 of 2", { exact: false });
+  expect(currentStep()).toContain("Configure");
   await pickBackup();
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
+  await waitFor(() => expect(currentStep()).toContain("Review"));
 });
 
 test("VeleroRestore: no backup and no name shows both errors and does not advance", async () => {
@@ -528,7 +575,7 @@ test("VeleroRestore: no backup and no name shows both errors and does not advanc
   await next();
   body().getByText("Backup is required");
   body().getByText("Must be a valid DNS label");
-  body().getByText("Step 1 of 2", { exact: false });
+  expect(currentStep()).toContain("Configure");
   expect(callTo("/v1/wizards/velero-restore/preview")).toBeUndefined();
 });
 
@@ -546,9 +593,7 @@ test("VeleroRestore: choosing a backup derives the restore name, and the preview
   ) as HTMLInputElement;
   await waitFor(() => expect(nameInput.value).toMatch(/^nightly-1-restore-/));
   type(nameInput, "typed-restore");
-  selectOptions(body().getByLabelText("Include Namespaces (optional)"), [
-    "dev",
-  ]);
+  selectOptions(body().getByLabelText("Include namespaces"), ["dev"]);
   click(body().getByLabelText("Restore persistent volumes"));
   await next();
   const sent = await sentTo("/v1/wizards/velero-restore/preview");
@@ -558,11 +603,28 @@ test("VeleroRestore: choosing a backup derives the restore name, and the preview
   expect(sent.restorePVs).toBe(false);
 });
 
+test("VeleroRestore: a namespace the backup names but the cluster lost can be chosen", async () => {
+  const stub = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+    String(input).endsWith("/v1/velero/backups")
+      ? json([
+          {
+            name: "nightly-1",
+            phase: "Completed",
+            includedNamespaces: ["deleted-ns"],
+          },
+        ])
+      : stub(input as string, init)) as typeof fetch;
+  render(<VeleroRestoreWizard onClose={() => {}} />);
+  await pickBackup();
+  body().getByRole("option", { name: "deleted-ns" });
+});
+
 test("VeleroRestore: a backup named in the page's parameter is preselected", async () => {
   render(<VeleroRestoreWizard onClose={() => {}} backup="nightly-1" />);
   await waitFor(() =>
     expect(
-      (body().getByLabelText("Source Backup *") as HTMLSelectElement).value,
+      (body().getByLabelText("Source backup") as HTMLSelectElement).value,
     ).toBe("nightly-1"),
   );
   expect(
@@ -583,7 +645,7 @@ test("VeleroSchedule: a valid name then Continue advances and posts the preview"
   render(<VeleroScheduleWizard onClose={() => {}} />);
   type(body().getByPlaceholderText("daily-backup"), "nightly");
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
+  await waitFor(() => expect(currentStep()).toContain("Review"));
   expect(callTo("/v1/wizards/velero-schedule/preview")).toBeDefined();
 });
 
@@ -593,7 +655,7 @@ test("VeleroSchedule: an empty name shows its error and does not advance", async
   body().getByText(
     "Must be a valid DNS label (lowercase, hyphens allowed, 1-63 chars)",
   );
-  body().getByText("Step 1 of 2", { exact: false });
+  expect(currentStep()).toContain("Configure");
 });
 
 test("VeleroSchedule: a cron field without five parts blocks Continue", async () => {
@@ -621,7 +683,7 @@ test("VeleroSchedule: a preset fills the cron field and the preview carries the 
     (body().getByPlaceholderText("0 0 * * *") as HTMLInputElement).value,
   ).toBe("0 0 * * 0");
   await waitFor(() => body().getByText(/prod/));
-  selectOptions(body().getByLabelText("Include Namespaces"), ["prod"]);
+  selectOptions(body().getByLabelText("Include namespaces"), ["prod"]);
   click(body().getByLabelText(/Create paused/));
   await next();
   const sent = await sentTo("/v1/wizards/velero-schedule/preview");

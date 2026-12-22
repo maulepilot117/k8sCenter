@@ -45,7 +45,6 @@ let deleteGate: Promise<void> | null = null;
 let getGates: Array<Promise<void>> = [];
 
 let view: ReturnType<typeof render> | null = null;
-const originalConfirm = globalThis.confirm;
 let originalFetch: typeof globalThis.fetch | undefined;
 let calls: Call[] = [];
 let replies: Record<string, Reply> = {};
@@ -93,7 +92,6 @@ beforeEach(() => {
 
 afterEach(() => {
   if (originalFetch) globalThis.fetch = originalFetch;
-  globalThis.confirm = originalConfirm;
   setAccessToken(null);
 });
 
@@ -109,6 +107,15 @@ function form(clusterId: string) {
 function renderForm(clusterId: string) {
   if (view) view.rerender(form(clusterId));
   else view = render(form(clusterId));
+}
+
+const dialog = (root: HTMLElement) =>
+  root.querySelector('[role="dialog"]') as HTMLElement;
+
+/** Presses the form's button, then the confirming button of its dialog. */
+async function confirmed(root: HTMLElement) {
+  await click(button(root, "Remove binding"));
+  await click(button(dialog(root), "Remove metrics binding"));
 }
 
 async function mount() {
@@ -325,13 +332,10 @@ test("an unreachable Alertmanager shows a fixed sentence", async () => {
 test("the remove confirmation names the Alertmanager URL and token", async () => {
   replies.GET = { status: 200, body: { data: BINDING } };
   replies.DELETE = { status: 204 };
-  let asked = "";
-  globalThis.confirm = (m?: string) => {
-    asked = m ?? "";
-    return true;
-  };
   const root = await mount();
   await click(button(root, "Remove binding"));
+  const asked = dialog(root).textContent;
+  await click(button(dialog(root), "Remove metrics binding"));
   expect(asked).toContain("Alertmanager URL and token");
   expect(calls.some((c) => c.method === "DELETE")).toBe(true);
   expect(badges.at(-1)).toEqual(["c1", "not-configured"]);
@@ -500,9 +504,8 @@ test("an unreachable Prometheus shows a fixed sentence, and other failures the f
 test("removing the binding clears the form and drops the Remove button", async () => {
   replies.GET = { status: 200, body: { data: BINDING } };
   replies.DELETE = { status: 204 };
-  globalThis.confirm = () => true;
   const root = await mount();
-  await click(button(root, "Remove binding"));
+  await confirmed(root);
   expect(byLabel(root, PROM_URL).value).toBe("");
   expect(byLabel(root, AM_URL).value).toBe("");
   expect(toasts.at(-1)).toEqual({
@@ -514,9 +517,9 @@ test("removing the binding clears the form and drops the Remove button", async (
 
 test("declining the remove confirmation sends nothing", async () => {
   replies.GET = { status: 200, body: { data: BINDING } };
-  globalThis.confirm = () => false;
   const root = await mount();
   await click(button(root, "Remove binding"));
+  await click(button(dialog(root), "Cancel"));
   expect(calls.some((c) => c.method === "DELETE")).toBe(false);
   expect(byLabel(root, PROM_URL).value).toBe("https://prom.example.com");
 });
@@ -527,9 +530,8 @@ test("a failed remove keeps the form and its badge as they were", async () => {
     status: 500,
     body: { error: { code: 500, message: "internal detail" } },
   };
-  globalThis.confirm = () => true;
   const root = await mount();
-  await click(button(root, "Remove binding"));
+  await confirmed(root);
   expect(toasts.at(-1)).toEqual({
     message: "Failed to remove the binding",
     type: "error",
@@ -541,7 +543,6 @@ test("a failed remove keeps the form and its badge as they were", async () => {
 
 test("a remove that finishes after the form moved to another cluster badges its own cluster and leaves the new form alone", async () => {
   replies.GET = { status: 200, body: { data: BINDING } };
-  globalThis.confirm = () => true;
   const root = await mount();
 
   let release = () => {};
@@ -549,7 +550,7 @@ test("a remove that finishes after the form moved to another cluster badges its 
     release = r;
   });
   replies.DELETE = { status: 204 };
-  await click(button(root, "Remove binding"));
+  await confirmed(root);
 
   replies.GET = {
     status: 200,
@@ -604,4 +605,12 @@ test("a load that answers after the form moved to another cluster leaves the new
   await settle();
   expect(byLabel(root, PROM_URL).value).toBe("https://prom-c2.example.com");
   expect(badges).toEqual([["c2", "configured"]]);
+});
+
+test("after a failed load, Save stays off so stored values are not replaced", async () => {
+  replies.GET = { status: 500, body: {} };
+  const root = await mount();
+  await type(byLabel(root, PROM_URL), "https://prom.example.com");
+  expect(button(root, "Save").disabled).toBe(true);
+  expect(root.textContent).toContain("could not be loaded");
 });

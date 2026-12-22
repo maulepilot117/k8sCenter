@@ -37,9 +37,7 @@ export interface ESOTemplate {
 const akeylessTemplate: ESOTemplate = {
   displayName: "Akeyless",
   notes:
-    "Akeyless Vault SaaS / self-hosted gateway. Authenticate via JWT, " +
-    "Kubernetes, or static access ID + access key. Free-text item path; " +
-    "Akeyless paths are slash-separated (e.g. `/apps/prod/db-password`).",
+    "Signs in with Kubernetes auth, or with an access ID and a key, password or token held in a Secret.",
   docsURL: "https://external-secrets.io/latest/provider/akeyless/",
   yaml: `# Source: https://external-secrets.io/latest/provider/akeyless/
 apiVersion: external-secrets.io/v1
@@ -74,9 +72,7 @@ spec:
 const bitwardenTemplate: ESOTemplate = {
   displayName: "Bitwarden Secrets Manager",
   notes:
-    "Bitwarden Secrets Manager — separate product from the password manager. " +
-    "Authenticate with a machine-account access token. Each secret lives in " +
-    "a project; the ExternalSecret references secrets by UUID, not by name.",
+    "Signs in with a machine account access token. Separate from the Bitwarden password manager, and needs ESO's Bitwarden SDK server.",
   docsURL:
     "https://external-secrets.io/latest/provider/bitwarden-secrets-manager/",
   yaml: `# Source: https://external-secrets.io/latest/provider/bitwarden-secrets-manager/
@@ -90,6 +86,8 @@ spec:
     bitwardensecretsmanager:
       apiURL: https://api.bitwarden.com # REPLACE: self-hosted API URL if applicable
       identityURL: https://identity.bitwarden.com # REPLACE: self-hosted identity URL if applicable
+      # ESO reaches Bitwarden through its SDK server over HTTPS. Set caBundle
+      # or caProvider here for that server's certificate.
       organizationID: # REPLACE: Bitwarden organization UUID
       projectID: # REPLACE: Bitwarden project UUID — scopes the access token's reach
       auth:
@@ -103,9 +101,7 @@ spec:
 const conjurTemplate: ESOTemplate = {
   displayName: "CyberArk Conjur",
   notes:
-    "CyberArk Conjur Open Source / Enterprise. Authenticate with an apiKey or " +
-    "JWT (workload identity). Free-text variable path — Conjur paths are " +
-    "policy-scoped (e.g. `prod/db/password`).",
+    "Signs in with an API key from a Secret, or with a service account JWT.",
   docsURL: "https://external-secrets.io/latest/provider/conjur/",
   yaml: `# Source: https://external-secrets.io/latest/provider/conjur/
 apiVersion: external-secrets.io/v1
@@ -146,9 +142,7 @@ spec:
 const infisicalTemplate: ESOTemplate = {
   displayName: "Infisical",
   notes:
-    "Infisical Cloud or self-hosted. Authenticate via Universal Auth " +
-    "(machine identity client ID + secret). The store binds to a single " +
-    "Infisical project + environment + secrets path.",
+    "Signs in with Universal Auth, a machine identity client ID and secret. One project, environment and path per store.",
   docsURL: "https://external-secrets.io/latest/provider/infisical/",
   yaml: `# Source: https://external-secrets.io/latest/provider/infisical/
 apiVersion: external-secrets.io/v1
@@ -178,9 +172,7 @@ spec:
 const pulumiTemplate: ESOTemplate = {
   displayName: "Pulumi ESC",
   notes:
-    "Pulumi Environments, Secrets & Configuration. Authenticate with a " +
-    "Pulumi access token. Each ExternalSecret references a path inside a " +
-    "named environment — see Pulumi ESC's `pulumi env` CLI for path syntax.",
+    "Signs in with a Pulumi access token held in a Secret. One ESC project and environment per store.",
   docsURL: "https://external-secrets.io/latest/provider/pulumi/",
   yaml: `# Source: https://external-secrets.io/latest/provider/pulumi/
 apiVersion: external-secrets.io/v1
@@ -205,9 +197,7 @@ spec:
 const passboltTemplate: ESOTemplate = {
   displayName: "Passbolt",
   notes:
-    "Passbolt CE / Pro. Authenticate with a GPG private key + passphrase " +
-    "stored in a Kubernetes Secret. Resources are referenced by Passbolt " +
-    "resource ID (UUID).",
+    "Signs in with a GPG private key and passphrase held in a Secret. Resources are read by UUID.",
   docsURL: "https://external-secrets.io/latest/provider/passbolt/",
   yaml: `# Source: https://external-secrets.io/latest/provider/passbolt/
 apiVersion: external-secrets.io/v1
@@ -232,9 +222,7 @@ spec:
 const keeperTemplate: ESOTemplate = {
   displayName: "Keeper Secrets Manager",
   notes:
-    "Keeper Secrets Manager. Authenticate with a base64-encoded KSM " +
-    "configuration blob (generated via `ksm config export --format json | base64`). " +
-    "Records are referenced by record UID.",
+    "Signs in with a base64 Secrets Manager config held in a Secret. One shared folder, records read by UID.",
   docsURL: "https://external-secrets.io/latest/provider/keepersecurity/",
   yaml: `# Source: https://external-secrets.io/latest/provider/keepersecurity/
 apiVersion: external-secrets.io/v1
@@ -247,7 +235,7 @@ spec:
     keepersecurity:
       authRef:
         name: keeper-config # REPLACE: Secret in this namespace
-        key: config # base64-encoded KSM config JSON
+        key: config # base64 of: ksm config export --format json
       folderID: # REPLACE: Keeper shared-folder UID this store may read
 `,
 };
@@ -255,8 +243,7 @@ spec:
 const onboardbaseTemplate: ESOTemplate = {
   displayName: "Onboardbase",
   notes:
-    "Onboardbase. Authenticate with an API key + passcode. Each store binds " +
-    "to a single Onboardbase project + environment.",
+    "Signs in with an API key and passcode held in a Secret. One project and environment per store.",
   docsURL: "https://external-secrets.io/latest/provider/onboardbase/",
   yaml: `# Source: https://external-secrets.io/latest/provider/onboardbase/
 apiVersion: external-secrets.io/v1
@@ -283,9 +270,7 @@ spec:
 const oracleVaultTemplate: ESOTemplate = {
   displayName: "Oracle Cloud Vault",
   notes:
-    "Oracle Cloud Infrastructure (OCI) Vault. Authenticate via OCI principal " +
-    "(workload identity / instance principal — preferred) or with API-key " +
-    "credentials in a Secret. References are by OCID.",
+    "Signs in with workload identity or an instance principal, or with an API key held in a Secret.",
   docsURL: "https://external-secrets.io/latest/provider/oracle-vault/",
   yaml: `# Source: https://external-secrets.io/latest/provider/oracle-vault/
 apiVersion: external-secrets.io/v1
@@ -299,7 +284,7 @@ spec:
       region: # REPLACE: OCI region, e.g. us-phoenix-1
       vault: # REPLACE: target Vault OCID (ocid1.vault.oc1...)
       # Pick exactly one of principalType (preferred) or auth (static creds).
-      principalType: Workload # one of: Workload, Instance, UserPrincipal
+      principalType: Workload # one of: Workload, InstancePrincipal, UserPrincipal
       # auth:
       #   tenancy: ocid1.tenancy.oc1...
       #   user: ocid1.user.oc1...
@@ -316,9 +301,7 @@ spec:
 const alibabaTemplate: ESOTemplate = {
   displayName: "Alibaba Cloud KMS",
   notes:
-    "Alibaba Cloud Key Management Service Secret. Authenticate with " +
-    "AccessKey ID + AccessKey secret stored in a Kubernetes Secret. References " +
-    "are by Alibaba secret name within the configured region.",
+    "Signs in with an AccessKey ID and AccessKey secret held in a Secret. One KMS region per store.",
   docsURL: "https://external-secrets.io/latest/provider/alibaba/",
   yaml: `# Source: https://external-secrets.io/latest/provider/alibaba/
 apiVersion: external-secrets.io/v1
@@ -344,10 +327,7 @@ spec:
 const webhookTemplate: ESOTemplate = {
   displayName: "Generic webhook",
   notes:
-    "Generic webhook provider — fetches secrets from any HTTP endpoint that " +
-    "speaks JSON. Use this for in-house secret backends or any provider " +
-    "without a dedicated ESO integration. The `result.jsonPath` selects which " +
-    "field of the response body to use as the secret value.",
+    "Calls any HTTP endpoint that returns JSON, with a token from a Secret in a header. For backends ESO has no provider for.",
   docsURL: "https://external-secrets.io/latest/provider/webhook/",
   yaml: `# Source: https://external-secrets.io/latest/provider/webhook/
 apiVersion: external-secrets.io/v1
@@ -366,8 +346,10 @@ spec:
         Authorization: "Bearer {{ .auth.token }}"
       result:
         jsonPath: "$.data.value" # REPLACE: jsonpath selecting the secret value in the response body
+      # Exposed to templates as .auth.<key>. The Secret needs the label
+      # external-secrets.io/type: webhook
       secrets:
-        - name: token
+        - name: auth
           secretRef:
             name: webhook-creds # REPLACE: Secret in this namespace
             key: token

@@ -45,19 +45,22 @@ export function ConfirmDialog({
     };
     globalThis.addEventListener("keydown", handler);
 
-    // Auto-focus the input or the confirm button
-    const el = dialogRef.current;
-    if (el) {
-      const focusTarget = el.querySelector<HTMLElement>(
-        "[data-autofocus], input",
-      );
-      (
-        focusTarget ?? el.querySelector<HTMLElement>("button:last-of-type")
-      )?.focus();
-    }
-
     return () => globalThis.removeEventListener("keydown", handler);
   }, [onCancel]);
+
+  // A dangerous action starts on Cancel, so a stray Enter cannot confirm it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: focuses once on open; a parent re-render must not pull focus back
+  useEffect(() => {
+    dialogRef.current
+      ?.querySelector<HTMLElement>(
+        typeToConfirm
+          ? "input"
+          : danger
+            ? "button:first-of-type"
+            : "button:last-of-type",
+      )
+      ?.focus();
+  }, []);
 
   return (
     <div
@@ -83,11 +86,18 @@ export function ConfirmDialog({
         )}
         {typeToConfirm && (
           <div className="mt-4">
-            <label className="block text-sm text-text-secondary">
-              Type <strong>{typeToConfirm}</strong> to confirm
+            <label
+              htmlFor={`${idPrefix.current}-input`}
+              className="block text-sm text-text-secondary"
+            >
+              Type{" "}
+              <strong className="font-medium text-text-primary">
+                {typeToConfirm}
+              </strong>{" "}
+              to confirm
             </label>
             <input
-              data-autofocus
+              id={`${idPrefix.current}-input`}
               type="text"
               value={input}
               onChange={(e: ChangeEvent<HTMLInputElement>) =>

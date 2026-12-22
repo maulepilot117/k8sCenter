@@ -49,18 +49,17 @@ const AUTH_METHODS: {
   {
     id: "serviceAccount",
     label: "ServiceAccount",
-    description: "Impersonate a named ServiceAccount in the source namespace.",
+    description: "ESO signs in with a named ServiceAccount's token.",
   },
   {
     id: "token",
-    label: "Bearer Token",
+    label: "Bearer token",
     description: "A static bearer token stored in a local Kubernetes Secret.",
   },
   {
     id: "cert",
-    label: "TLS Cert",
-    description:
-      "Mutual-TLS with a client certificate + key pair from Secrets.",
+    label: "TLS certificate",
+    description: "Mutual TLS with a certificate and key from Secrets.",
   },
 ];
 
@@ -176,27 +175,22 @@ export function KubernetesForm({
 
   return (
     <div className="space-y-5">
-      {/* Contextual banner — explains what this provider does */}
-      <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-        The Kubernetes provider reads Secrets from{" "}
-        <span className="font-medium text-text-secondary">
-          another namespace
-        </span>{" "}
-        (or cluster) via service-account impersonation. Set{" "}
-        <span className="font-mono text-xs">Remote namespace</span> to the
-        source namespace, then choose how ESO authenticates to that apiserver.
-      </div>
+      <p className="text-sm text-text-muted">
+        Reads Secrets from another namespace or cluster. To read from this
+        cluster&apos;s API server, add its CA under Advanced. Credentials stay
+        in Kubernetes Secrets that must already exist. Enter their names and
+        keys here, never the credential itself.
+      </p>
 
-      {/* Remote namespace — most important field, shown prominently */}
+      {/* Remote namespace */}
       <div className="grid grid-cols-2 gap-4">
         <Input
           id="k8s-remote-namespace"
           label="Remote namespace"
-          required
           value={getStr(spec, "remoteNamespace")}
           onChange={(e) => patchTop("remoteNamespace", e.currentTarget.value)}
           placeholder="secrets-ns"
-          description="Namespace in the source cluster where Secrets live. Defaults to 'default' in ESO when omitted."
+          description="The namespace to read Secrets from. ESO uses default when blank."
           error={errors.remoteNamespace}
         />
       </div>
@@ -204,16 +198,16 @@ export function KubernetesForm({
       {/* Optional server block */}
       <details className="group">
         <summary className="cursor-pointer select-none text-sm font-medium text-text-secondary hover:text-text-primary">
-          Advanced: custom apiserver URL
+          Advanced: API server URL and CA
         </summary>
         <div className="mt-3 grid grid-cols-2 gap-4 rounded-md border border-border-primary p-4">
           <Input
             id="k8s-server-url"
-            label="Apiserver URL (optional)"
+            label="API server URL (optional)"
             value={(srv.url as string) ?? ""}
             onChange={(e) => patchServer({ url: e.currentTarget.value })}
             placeholder="https://apiserver.example.com:6443"
-            description="Leave blank to use the in-cluster apiserver. Must use https."
+            description="Blank means this cluster's API server. Must use https."
             error={errors["server.url"]}
           />
           <Input
@@ -222,7 +216,7 @@ export function KubernetesForm({
             value={(srv.caBundle as string) ?? ""}
             onChange={(e) => patchServer({ caBundle: e.currentTarget.value })}
             placeholder="LS0tLS1CRUdJTi…"
-            description="Base64-encoded CA bundle for the target apiserver. Leave blank to use the cluster's default CA."
+            description="Base64 CA for the API server. Blank trusts only public CAs, which does not cover this cluster's own."
             error={errors["server.caBundle"]}
           />
         </div>
@@ -230,12 +224,14 @@ export function KubernetesForm({
 
       {/* Auth method picker */}
       <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Authentication method
-          <span aria-hidden="true" className="text-danger ml-0.5">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">
+            Authentication method
+          </h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
+        </div>
         <div className="grid gap-2 sm:grid-cols-3">
           {AUTH_METHODS.map((m) => {
             const active = method === m.id;
@@ -306,9 +302,11 @@ function ServiceAccountAuthFields({
 }: ServiceAccountAuthFieldsProps) {
   const name = (block.name as string) ?? "";
   const audiences = (block.audiences as string[] | undefined) ?? [];
-  const audiencesStr = audiences.join(", ");
+  // Held as typed: re-joining the parsed list would swallow a trailing comma.
+  const [audiencesStr, setAudiencesStr] = useState(audiences.join(", "));
 
   function handleAudiencesInput(raw: string) {
+    setAudiencesStr(raw);
     const trimmed = raw.trim();
     if (trimmed === "") {
       // Remove audiences entirely when empty so the YAML stays minimal.
@@ -326,8 +324,10 @@ function ServiceAccountAuthFields({
   }
 
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">ServiceAccount</h4>
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
+        ServiceAccount
+      </h4>
       <div className="grid grid-cols-2 gap-3">
         <Input
           id="k8s-sa-name"
@@ -336,7 +336,7 @@ function ServiceAccountAuthFields({
           value={name}
           onChange={(e) => onPatch({ name: e.currentTarget.value })}
           placeholder="eso-reader"
-          description="The SA in the source namespace whose token ESO presents to the apiserver."
+          description="It needs permission to read Secrets in the remote namespace."
           error={errors["auth.serviceAccount.name"]}
         />
         <Input
@@ -362,8 +362,8 @@ interface TokenAuthFieldsProps {
 function TokenAuthFields({ block, errors, onPatchRef }: TokenAuthFieldsProps) {
   const ref = (block.bearerToken as SecretRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
         Bearer token Secret reference
       </h4>
       <div className="grid grid-cols-2 gap-3">
@@ -406,9 +406,9 @@ function CertAuthFields({
   const clientCert = (block.clientCert as SecretRef) ?? {};
   const clientKey = (block.clientKey as SecretRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-4">
+    <div className="space-y-4">
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Client certificate
         </h4>
         <div className="grid grid-cols-2 gap-3">
@@ -437,7 +437,7 @@ function CertAuthFields({
         </div>
       </div>
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Client key
         </h4>
         <div className="grid grid-cols-2 gap-3">

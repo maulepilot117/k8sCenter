@@ -62,7 +62,7 @@ export default function StepRail({
                   }`}
                 >
                   <span
-                    className={`flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${
+                    className={`flex items-center justify-center w-6 h-6 rounded-full text-xs font-medium ${
                       isCurrent
                         ? "bg-brand"
                         : isCompleted
@@ -107,7 +107,7 @@ export default function StepRail({
   return (
     <div
       style={{
-        width: "218px",
+        width: "216px",
         flexShrink: 0,
         padding: "20px 16px",
         borderRight: "1px solid var(--border-subtle)",
@@ -129,8 +129,8 @@ export default function StepRail({
               display: "flex",
               alignItems: "center",
               gap: "12px",
-              padding: "10px",
-              borderRadius: "10px",
+              padding: "8px",
+              borderRadius: "8px",
               border: "none",
               cursor: "pointer",
               background: "transparent",
@@ -139,15 +139,15 @@ export default function StepRail({
           >
             <span
               style={{
-                width: "26px",
-                height: "26px",
+                width: "24px",
+                height: "24px",
                 borderRadius: "50%",
                 flexShrink: 0,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 fontSize: "12px",
-                fontWeight: 700,
+                fontWeight: 500,
                 background:
                   status === "done"
                     ? "var(--accent)"
@@ -186,13 +186,13 @@ export default function StepRail({
               style={{
                 display: "flex",
                 flexDirection: "column",
-                gap: "1px",
+                gap: "2px",
               }}
             >
               <span
                 style={{
                   fontSize: "13px",
-                  fontWeight: 600,
+                  fontWeight: 500,
                   color:
                     status === "upcoming"
                       ? "var(--text-muted)"

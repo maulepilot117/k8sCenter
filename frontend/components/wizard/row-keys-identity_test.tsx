@@ -42,10 +42,6 @@ function define<T>(c: Case<T>): Case<unknown> {
   return c as unknown as Case<unknown>;
 }
 
-/** The unlabelled remove button that sits beside a row's input. */
-const siblingButtons = (inputs: HTMLElement[]) =>
-  inputs.map((el) => el.parentElement?.querySelector("button") as HTMLElement);
-
 const port = (i: number): PortEntry => ({
   containerPort: 80 + i,
   protocol: "TCP",
@@ -227,7 +223,7 @@ const cases: Case<unknown>[] = [
       />
     ),
     inputs: () => body().getAllByPlaceholderText("namespace"),
-    removes: () => siblingButtons(body().getAllByPlaceholderText("namespace")),
+    removes: () => body().getAllByTitle(/^Remove excluded namespace/),
   }),
   define({
     name: "PolicyConfigStep string-list param",
@@ -243,8 +239,7 @@ const cases: Case<unknown>[] = [
       />
     ),
     inputs: () => body().getAllByPlaceholderText(/^Value \d+$/),
-    removes: () =>
-      siblingButtons(body().getAllByPlaceholderText(/^Value \d+$/)),
+    removes: () => body().getAllByTitle(/^Remove value/),
   }),
 ];
 

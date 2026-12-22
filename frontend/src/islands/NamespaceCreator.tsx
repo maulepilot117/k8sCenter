@@ -1,7 +1,10 @@
 import { type FormEvent, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { KeyValueListEditor } from "@/components/ui/KeyValueListEditor.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import { keyValueError } from "@/components/wizard/ContainerForm.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { NS_NAME_REGEX } from "@/lib/wizard-constants.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -11,7 +14,7 @@ const NAMESPACE_LIST = "/cluster/namespaces";
 /** One root class for the SSR placeholder and the form: hydration keeps the
  * server-rendered root's props, so a root that differed would keep the
  * placeholder's classes. */
-const ROOT_CLASS = "max-w-lg";
+const ROOT_CLASS = "max-w-2xl";
 
 /** Where a successful create goes: the new namespace's detail page. */
 export function createdNamespaceHref(name: string): string {
@@ -30,9 +33,7 @@ export default function NamespaceCreator() {
   if (!isClient) {
     return (
       <div className={ROOT_CLASS}>
-        <h1 className="text-2xl font-medium text-text-primary">
-          Create Namespace
-        </h1>
+        <PageHeader title="Create Namespace" />
       </div>
     );
   }
@@ -45,7 +46,7 @@ export default function NamespaceCreator() {
     if (name.startsWith("kube-")) {
       return 'Names starting with "kube-" are reserved for Kubernetes system namespaces';
     }
-    return null;
+    return keyValueError(labels) ?? null;
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -96,27 +97,20 @@ export default function NamespaceCreator() {
 
   return (
     <div className={ROOT_CLASS}>
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-medium text-text-primary">
-          Create Namespace
-        </h1>
+      <PageHeader title="Create Namespace">
         <a
           href={NAMESPACE_LIST}
           className="text-sm text-text-muted hover:text-text-secondary"
         >
           Back to list
         </a>
-      </div>
+      </PageHeader>
 
-      {error && (
-        <div className="mb-4 rounded-md bg-danger-dim p-4 border border-danger">
-          <p className="text-sm text-danger">{error}</p>
-        </div>
-      )}
+      {error && <Alert className="mb-4">{error}</Alert>}
 
       <form onSubmit={handleSubmit} className="space-y-6">
         <Input
-          label="Namespace Name"
+          label="Name"
           value={name}
           onChange={(e) => setName(e.currentTarget.value)}
           placeholder="my-namespace"
@@ -124,17 +118,17 @@ export default function NamespaceCreator() {
         />
 
         <KeyValueListEditor
-          label="Labels (optional)"
+          label="Labels"
           entries={labels}
           onUpdate={updateLabel}
           onAdd={addLabel}
           onRemove={removeLabel}
-          addLabel="+ Add Label"
+          addLabel="Add label"
         />
 
         <div className="flex items-center gap-4">
           <Button type="submit" variant="primary" disabled={submitting}>
-            {submitting ? "Creating..." : "Create Namespace"}
+            {submitting ? "Creating…" : "Create Namespace"}
           </Button>
           <button
             type="button"

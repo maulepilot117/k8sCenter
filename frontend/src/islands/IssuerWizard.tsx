@@ -32,9 +32,9 @@ interface IssuerWizardProps {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Type", sub: "SelfSigned or ACME" },
-  { label: "Configure", sub: "Name & settings" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Type", sub: "Self-signed or ACME" },
+  { label: "Configure", sub: "Name and settings" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialAcme(): IssuerWizardForm["acme"] {
@@ -80,8 +80,8 @@ spec:
   }
   // acme
   const solver = f.acme.ingressClassName
-    ? `\n        ingressClassName: ${f.acme.ingressClassName}`
-    : "";
+    ? `\n          ingressClassName: ${f.acme.ingressClassName}`
+    : " {}";
   return `apiVersion: cert-manager.io/v1
 kind: ${kind}
 metadata:
@@ -94,7 +94,7 @@ spec:
       name: ${f.acme.privateKeySecretRefName || "<secret-name>"}
     solvers:
       - http01:
-          ingress:{}${solver}`;
+          ingress:${solver}`;
 }
 
 export default function IssuerWizard({ scope, onClose }: IssuerWizardProps) {
@@ -262,7 +262,11 @@ export default function IssuerWizard({ scope, onClose }: IssuerWizardProps) {
   return (
     <WizardShell
       title={heading}
-      subtitle={`Step ${step + 1} of 3`}
+      subtitle={
+        scope === "cluster"
+          ? "Cluster-wide certificate issuer"
+          : `Namespace ${f.namespace}`
+      }
       icon={
         <svg
           width="21"
@@ -289,19 +293,9 @@ export default function IssuerWizard({ scope, onClose }: IssuerWizardProps) {
       yaml={step < 2 ? buildManifest(f, scope) : undefined}
     >
       {step === 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div className="flex max-w-2xl flex-col gap-2">
           <IssuerTypePickerStep selected={f.type} onSelect={selectType} />
-          {errors.type && (
-            <p
-              style={{
-                fontSize: "11.5px",
-                color: "var(--error)",
-                marginTop: "4px",
-              }}
-            >
-              {errors.type}
-            </p>
-          )}
+          {errors.type && <p className="text-xs text-danger">{errors.type}</p>}
         </div>
       )}
 
@@ -322,11 +316,7 @@ export default function IssuerWizard({ scope, onClose }: IssuerWizardProps) {
           onYamlChange={setPreviewYaml}
           loading={previewLoading}
           error={previewError}
-          detailBasePath={
-            scope === "cluster"
-              ? "/security/certificates/cluster-issuers"
-              : "/security/certificates/issuers"
-          }
+          listPath="/security/certificates/issuers"
         />
       )}
     </WizardShell>

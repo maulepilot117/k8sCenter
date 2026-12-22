@@ -1,16 +1,17 @@
 import { useCallback, useRef, useState } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { NamespaceSelect } from "@/components/ui/NamespaceSelect.tsx";
 import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
-import { ContainerForm } from "@/components/wizard/ContainerForm.tsx";
+import {
+  ContainerForm,
+  containerRowErrors,
+  keyValueError,
+} from "@/components/wizard/ContainerForm.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
-import {
-  DNS_LABEL_REGEX,
-  ENV_VAR_NAME_REGEX,
-  MAX_PORT,
-} from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX } from "@/lib/wizard-constants.ts";
 import type { EnvVarEntry, PortEntry } from "@/lib/wizard-types.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
@@ -44,8 +45,8 @@ interface DaemonSetFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Container, nodes & update" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Container, nodes and update" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(): DaemonSetFormState {
@@ -76,7 +77,7 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState(false);
 
-  const [namespaceList] = useNamespaces();
+  const [namespaceList, setNamespaceList] = useNamespaces();
 
   const [previewYaml, setPreviewYaml] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -133,19 +134,9 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
     if (!f.namespace) errs.namespace = "Required";
     if (!f.image) errs.image = "Required";
 
-    f.ports.forEach((p, i) => {
-      if (
-        p.containerPort &&
-        (p.containerPort < 1 || p.containerPort > MAX_PORT)
-      ) {
-        errs[`ports[${i}].containerPort`] = `Must be 1-${MAX_PORT}`;
-      }
-    });
-    f.envVars.forEach((e, i) => {
-      if (e.name && !ENV_VAR_NAME_REGEX.test(e.name)) {
-        errs[`envVars[${i}].name`] = "Invalid env var name";
-      }
-    });
+    Object.assign(errs, containerRowErrors(f.ports, f.envVars));
+    const selector = keyValueError(f.nodeSelector);
+    if (selector) errs.nodeSelector = selector;
 
     setErrors(errs);
     return Object.keys(errs).length === 0;
@@ -245,7 +236,7 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
   return (
     <WizardShell
       title="Create DaemonSet"
-      subtitle={form.namespace || "default"}
+      subtitle={`Namespace ${form.namespace || "default"}`}
       icon={
         <svg
           width="21"
@@ -279,7 +270,7 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
       {currentStep === 0 && (
         <div className="space-y-8">
           {/* Name & Namespace */}
-          <div className="max-w-lg space-y-4">
+          <div className="max-w-2xl space-y-4">
             <Input
               label="Name"
               value={form.name}
@@ -294,6 +285,11 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
               namespaces={namespaceList}
               error={errors.namespace}
               onChange={(ns) => updateField("namespace", ns)}
+              onNamespaceCreated={(ns) => {
+                setNamespaceList((prev) =>
+                  prev.includes(ns) ? prev : [...prev, ns].sort(),
+                );
+              }}
             />
           </div>
 
@@ -314,11 +310,11 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
 
           {/* Node Selector */}
           <div className="max-w-2xl space-y-3">
-            <label className="block text-sm font-medium text-text-secondary">
-              Node Selector
-            </label>
+            <h3 className="text-sm font-medium text-text-secondary">
+              Node selector
+            </h3>
             <p className="text-xs text-text-muted">
-              Optional. Constrain the DaemonSet to nodes matching these labels.
+              Optional. Pods run only on nodes that carry all of these labels.
             </p>
             {form.nodeSelector.map((entry, i) => (
               <div
@@ -327,7 +323,9 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
               >
                 <div className="flex-1">
                   <Input
+                    id={`node-key-${nodeSelectorKeys.keyAt(i)}`}
                     label={i === 0 ? "Key" : undefined}
+                    aria-label={i === 0 ? undefined : `Key ${i + 1}`}
                     value={entry.key}
                     onChange={(e) =>
                       updateNodeSelector(i, "key", e.currentTarget.value)
@@ -337,7 +335,9 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
                 </div>
                 <div className="flex-1">
                   <Input
+                    id={`node-value-${nodeSelectorKeys.keyAt(i)}`}
                     label={i === 0 ? "Value" : undefined}
+                    aria-label={i === 0 ? undefined : `Value ${i + 1}`}
                     value={entry.value}
                     onChange={(e) =>
                       updateNodeSelector(i, "value", e.currentTarget.value)
@@ -353,30 +353,24 @@ export default function DaemonSetWizard({ onClose }: { onClose?: () => void }) {
               </div>
             ))}
             {form.nodeSelector.length < 50 && (
-              <button
-                type="button"
-                onClick={addNodeSelector}
-                className="text-sm text-brand hover:text-brand/80"
-              >
-                + Add Node Selector
-              </button>
+              <AddButton onClick={addNodeSelector}>Add node selector</AddButton>
+            )}
+            {errors.nodeSelector && (
+              <p className="text-sm text-danger">{errors.nodeSelector}</p>
             )}
           </div>
 
           {/* Max Unavailable */}
-          <div className="max-w-lg">
+          <div className="max-w-2xl">
             <Input
-              label="Max Unavailable"
+              label="Max unavailable"
               value={form.maxUnavailable}
               onChange={(e) =>
                 updateField("maxUnavailable", e.currentTarget.value)
               }
               placeholder="1 or 25%"
+              description="How many pods a rolling update may take down at once, as a count or a percentage. Leave empty for the cluster default."
             />
-            <p className="mt-1 text-xs text-text-muted">
-              Maximum number of pods that can be unavailable during a rolling
-              update. Accepts an integer or percentage.
-            </p>
           </div>
         </div>
       )}

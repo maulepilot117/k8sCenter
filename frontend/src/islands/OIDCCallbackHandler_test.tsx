@@ -57,7 +57,7 @@ test("shows progress while the exchange runs, then goes to the dashboard", async
       : data({ user: { id: "u1", username: "a", roles: [] } }),
   );
   render(<OIDCCallbackHandler />);
-  body().getByText("Completing sign in...");
+  body().getByText("Completing sign-in…");
   await settle();
   expect(urls[0]).toContain("/auth/oidc-token-exchange");
   expect(location.pathname).toBe("/");

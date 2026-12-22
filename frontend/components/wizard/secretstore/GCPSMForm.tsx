@@ -64,19 +64,19 @@ const AUTH_METHODS: {
     id: "workloadIdentity",
     label: "Workload Identity",
     description:
-      "GKE Workload Identity — maps a Kubernetes ServiceAccount to a GCP service account.",
+      "GKE Workload Identity maps a Kubernetes ServiceAccount to a GCP one.",
   },
   {
     id: "secretRef",
-    label: "SA Key (JSON)",
+    label: "Service account key",
     description:
-      "Service Account JSON key stored in a Kubernetes Secret. Simpler but less secure than Workload Identity.",
+      "A JSON key in a Kubernetes Secret. Long-lived, unlike Workload Identity.",
   },
   {
     id: "default",
-    label: "Default Credentials",
+    label: "Default credentials",
     description:
-      "Use the node/pod identity (Application Default Credentials or GKE metadata server). No extra config required.",
+      "The identity ESO's pod or node already has. Nothing to configure.",
   },
 ];
 
@@ -166,11 +166,11 @@ export function GCPSMForm({ spec, errors, onUpdateSpec }: GCPSMFormProps) {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-        Configure the GCP Secret Manager connection. The project ID is the only
-        required field. Credentials are referenced by name from Kubernetes
-        Secrets — this wizard never holds GCP credentials directly.
-      </div>
+      <p className="text-sm text-text-muted">
+        The Google Cloud project and how ESO signs in. Credentials stay in
+        Kubernetes Secrets that must already exist. Enter their names and keys
+        here, never the credential itself.
+      </p>
 
       {/* Top-level GCP SM fields */}
       <div className="grid grid-cols-2 gap-4">
@@ -197,12 +197,14 @@ export function GCPSMForm({ spec, errors, onUpdateSpec }: GCPSMFormProps) {
 
       {/* Auth method picker */}
       <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Authentication method
-          <span aria-hidden="true" className="text-danger ml-0.5">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">
+            Authentication method
+          </h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
+        </div>
         <div className="grid gap-2 sm:grid-cols-3">
           {AUTH_METHODS.map((m) => {
             const active = method === m.id;
@@ -243,13 +245,13 @@ export function GCPSMForm({ spec, errors, onUpdateSpec }: GCPSMFormProps) {
         />
       )}
       {method === "default" && (
-        <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-          No additional configuration required. ESO will use Application Default
-          Credentials — typically the GKE node service account or a
-          metadata-server-provided identity. Ensure the identity has{" "}
-          <code className="font-mono">secretmanager.versions.access</code>{" "}
-          permission on the target project.
-        </div>
+        <p className="text-sm text-text-muted">
+          No additional configuration required. ESO uses Application Default
+          Credentials, usually the GKE node service account or an identity from
+          the metadata server. That identity needs{" "}
+          <span className="font-mono">secretmanager.versions.access</span> on
+          the project.
+        </p>
       )}
     </div>
   );
@@ -290,9 +292,9 @@ function WorkloadIdentityFields({
   }
 
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-4">
+    <div className="space-y-4">
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Kubernetes ServiceAccount
         </h4>
         <Input
@@ -310,10 +312,10 @@ function WorkloadIdentityFields({
         />
       </div>
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Cluster details{" "}
-          <span className="text-text-muted font-normal">
-            (optional — read from metadata server if omitted)
+          <span className="font-normal text-text-muted">
+            (optional, read from the metadata server if blank)
           </span>
         </h4>
         <div className="grid grid-cols-3 gap-3">
@@ -370,13 +372,13 @@ function SAKeyFields({ block, errors, onPatchRef }: SAKeyFieldsProps) {
     {}) as { name?: string; key?: string };
 
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
         Service Account key Secret reference
       </h4>
       <p className="text-xs text-text-muted">
         The Kubernetes Secret containing the GCP Service Account JSON key file
-        (downloaded from IAM &amp; Admin → Service Accounts → Keys).
+        (downloaded under IAM and Admin, Service Accounts, Keys).
       </p>
       <div className="grid grid-cols-2 gap-3">
         <Input

@@ -344,12 +344,12 @@ test.describe("Namespace Limits", () => {
     await openDashboard(page);
     await page.getByRole("button", { name: "Create limits" }).click();
     await expect(
-      page.getByText("Create Namespace Limits", { exact: true }),
+      page.getByText("Create namespace limits", { exact: true }),
     ).toBeVisible();
 
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(
-      page.getByText("Create Namespace Limits", { exact: true }),
+      page.getByText("Create namespace limits", { exact: true }),
     ).toBeHidden();
     await expect(page).toHaveURL(new RegExp(`${DASHBOARD}$`));
   });
@@ -372,7 +372,7 @@ test.describe("Namespace Limits", () => {
     test.beforeEach(async ({ page }) => {
       await page.goto(WIZARD);
       await expect(
-        page.getByText("Create Namespace Limits", { exact: true }),
+        page.getByText("Create namespace limits", { exact: true }),
       ).toBeVisible();
     });
 

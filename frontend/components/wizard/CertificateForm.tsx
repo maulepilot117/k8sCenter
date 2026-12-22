@@ -9,6 +9,7 @@ interface CertificateFormProps {
   errors: Record<string, string>;
   issuers: Issuer[];
   issuersLoading: boolean;
+  issuersFailed?: boolean;
   namespaces: string[];
   onUpdate: (field: string, value: unknown) => void;
   onUpdatePrivateKey: (field: string, value: unknown) => void;
@@ -24,6 +25,7 @@ export function CertificateForm({
   errors,
   issuers,
   issuersLoading,
+  issuersFailed,
   namespaces,
   onUpdate,
   onUpdatePrivateKey,
@@ -35,7 +37,14 @@ export function CertificateForm({
     form.privateKey.algorithm === "ECDSA" ? ECDSA_SIZES : RSA_SIZES;
 
   const clusterIssuers = issuers.filter((i) => i.scope === "Cluster");
-  const namespacedIssuers = issuers.filter((i) => i.scope === "Namespaced");
+  // An Issuer only signs Certificates in its own namespace.
+  const namespacedIssuers = issuers.filter(
+    (i) => i.scope === "Namespaced" && i.namespace === form.namespace,
+  );
+  const noIssuers =
+    !issuersLoading &&
+    !issuersFailed &&
+    clusterIssuers.length + namespacedIssuers.length === 0;
 
   return (
     <div className="space-y-5">
@@ -62,7 +71,7 @@ export function CertificateForm({
 
       <Input
         id="cert-secret-name"
-        label="Secret Name"
+        label="Secret name"
         required
         value={form.secretName}
         onChange={(e) =>
@@ -85,10 +94,17 @@ export function CertificateForm({
           )
         }
         disabled={issuersLoading}
+        description={
+          issuersFailed
+            ? "Could not list issuers."
+            : noIssuers
+              ? "No Issuer in this namespace and no ClusterIssuer."
+              : undefined
+        }
         error={errors.issuerRef}
       >
         <option value="">
-          {issuersLoading ? "Loading issuers..." : "Select an issuer"}
+          {issuersLoading ? "Loading issuers…" : "Select an issuer"}
         </option>
         {clusterIssuers.length > 0 && (
           <optgroup label="ClusterIssuers">
@@ -100,10 +116,10 @@ export function CertificateForm({
           </optgroup>
         )}
         {namespacedIssuers.length > 0 && (
-          <optgroup label="Issuers (namespaced)">
+          <optgroup label="Issuers in this namespace">
             {namespacedIssuers.map((i) => (
               <option key={i.uid} value={issuerOptionValue(i)}>
-                {i.name} / {i.namespace} ({i.type})
+                {i.name} ({i.type})
               </option>
             ))}
           </optgroup>
@@ -112,19 +128,19 @@ export function CertificateForm({
 
       <Input
         id="cert-dns-names"
-        label="DNS Names"
+        label="DNS names"
         value={form.dnsNamesInput}
         onChange={(e) =>
           onUpdate("dnsNamesInput", (e.currentTarget as HTMLInputElement).value)
         }
         placeholder="example.com, www.example.com"
-        description="Comma-separated. At least one of DNS Names or Common Name is required."
+        description="Comma-separated. At least one DNS name or a common name is required."
         error={errors.dnsNames}
       />
 
       <Input
         id="cert-common-name"
-        label="Common Name"
+        label="Common name"
         value={form.commonName}
         onChange={(e) =>
           onUpdate("commonName", (e.currentTarget as HTMLInputElement).value)
@@ -132,7 +148,7 @@ export function CertificateForm({
         placeholder="example.com"
       />
 
-      <details className="rounded-md border border-border-primary bg-surface/50 p-4">
+      <details className="rounded-md border border-border-primary bg-surface p-4">
         <summary className="cursor-pointer text-sm font-medium text-text-primary">
           Advanced options
         </summary>
@@ -155,7 +171,7 @@ export function CertificateForm({
             />
             <Input
               id="cert-renew-before"
-              label="Renew Before"
+              label="Renew before"
               value={form.renewBefore}
               onChange={(e) =>
                 onUpdate(
@@ -187,7 +203,7 @@ export function CertificateForm({
             />
             <Select
               id="cert-pk-size"
-              label="Key Size"
+              label="Key size"
               value={String(form.privateKey.size)}
               onChange={(e) =>
                 onUpdatePrivateKey(
@@ -227,7 +243,10 @@ export function CertificateForm({
                   )
                 }
               />
-              <span>Issue as CA certificate (isCA: true)</span>
+              <span>
+                Issue as a CA certificate (
+                <span className="font-mono">isCA</span>)
+              </span>
             </label>
           </div>
         </div>

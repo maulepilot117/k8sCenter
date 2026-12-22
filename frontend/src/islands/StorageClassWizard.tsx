@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
 import Field from "@/components/ui/form/Field.tsx";
 import Select from "@/components/ui/form/Select.tsx";
 import TextField from "@/components/ui/form/TextField.tsx";
-import Toggle from "@/components/ui/form/Toggle.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import { useLatest } from "@/src/lib/use-latest.ts";
@@ -34,9 +36,9 @@ interface FormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Basics", sub: "Name & provisioner" },
-  { label: "Parameters", sub: "Driver config & options" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Basics", sub: "Name and provisioner" },
+  { label: "Parameters", sub: "Driver config and options" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(): FormState {
@@ -191,7 +193,7 @@ export default function StorageClassWizard({
   return (
     <WizardShell
       title="Create StorageClass"
-      subtitle={`Step ${step + 1} of 3`}
+      subtitle="Cluster-wide storage settings"
       icon={
         <svg
           width="21"
@@ -220,57 +222,25 @@ export default function StorageClassWizard({
       yaml={step < 2 ? buildManifest(f) : undefined}
     >
       {step === 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-            maxWidth: "480px",
-          }}
-        >
+        <div className="flex max-w-2xl flex-col gap-4">
           {/* Preset quick-start */}
           {presetNames.length > 0 && (
             <div>
-              <div
-                style={{
-                  fontSize: "12px",
-                  fontWeight: 600,
-                  color: "var(--text-secondary)",
-                  marginBottom: "8px",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.04em",
-                }}
-              >
-                Quick Start (optional)
+              <div className="mb-2 text-sm font-medium text-text-secondary">
+                Quick start (optional)
               </div>
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <div className="flex flex-wrap gap-2">
                 {presetNames.map((driver) => (
                   <button
                     key={driver}
                     type="button"
+                    aria-pressed={f.provisioner === driver}
                     onClick={() => applyPreset(driver)}
-                    style={{
-                      padding: "6px 14px",
-                      fontSize: "12px",
-                      borderRadius: "8px",
-                      border: `1px solid ${
-                        f.provisioner === driver
-                          ? "var(--accent)"
-                          : "var(--border-subtle)"
-                      }`,
-                      background:
-                        f.provisioner === driver
-                          ? "var(--accent-dim)"
-                          : "transparent",
-                      color:
-                        f.provisioner === driver
-                          ? "var(--accent)"
-                          : "var(--text-secondary)",
-                      cursor: "pointer",
-                      fontWeight: 600,
-                      fontFamily: "inherit",
-                      transition: "all 0.15s",
-                    }}
+                    className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
+                      f.provisioner === driver
+                        ? "border-brand bg-brand/10 text-text-primary"
+                        : "border-border-primary text-text-secondary hover:border-text-muted"
+                    }`}
                   >
                     {presets[driver].displayName}
                   </button>
@@ -286,15 +256,7 @@ export default function StorageClassWizard({
               placeholder="e.g. fast-storage"
             />
             {errors.name && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.name}
-              </p>
+              <p className="text-xs text-danger">{errors.name}</p>
             )}
           </Field>
 
@@ -306,19 +268,11 @@ export default function StorageClassWizard({
               placeholder="e.g. ebs.csi.aws.com"
             />
             {errors.provisioner && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.provisioner}
-              </p>
+              <p className="text-xs text-danger">{errors.provisioner}</p>
             )}
           </Field>
 
-          <Field label="Reclaim Policy">
+          <Field label="Reclaim policy">
             <Select
               value={f.reclaimPolicy}
               options={["Delete", "Retain"]}
@@ -326,7 +280,7 @@ export default function StorageClassWizard({
             />
           </Field>
 
-          <Field label="Volume Binding Mode">
+          <Field label="Volume binding mode">
             <Select
               value={f.volumeBindingMode}
               options={["Immediate", "WaitForFirstConsumer"]}
@@ -334,84 +288,21 @@ export default function StorageClassWizard({
             />
           </Field>
 
-          <div
-            style={{ display: "flex", flexDirection: "column", gap: "12px" }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "16px",
-                padding: "12px 14px",
-                borderRadius: "10px",
-                background: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  Allow Volume Expansion
-                </div>
-                <div
-                  style={{
-                    fontSize: "12px",
-                    color: "var(--text-muted)",
-                    marginTop: "1px",
-                  }}
-                >
-                  Permit resizing PVCs backed by this class
-                </div>
-              </div>
-              <Toggle
-                checked={f.allowVolumeExpansion}
-                onChange={(v) => updateField("allowVolumeExpansion", v)}
-              />
-            </div>
-
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "16px",
-                padding: "12px 14px",
-                borderRadius: "10px",
-                background: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  Set as Default
-                </div>
-                <div
-                  style={{
-                    fontSize: "12px",
-                    color: "var(--text-muted)",
-                    marginTop: "1px",
-                  }}
-                >
-                  Use this StorageClass when none is specified
-                </div>
-              </div>
-              <Toggle
-                checked={f.isDefault}
-                onChange={(v) => updateField("isDefault", v)}
-              />
-            </div>
+          <div className="flex flex-col gap-3">
+            <CheckOption
+              id="sc-allow-expansion"
+              label="Allow volume expansion"
+              hint="Permit resizing PVCs backed by this class"
+              checked={f.allowVolumeExpansion}
+              onChange={(v) => updateField("allowVolumeExpansion", v)}
+            />
+            <CheckOption
+              id="sc-default"
+              label="Set as default"
+              hint="Use this StorageClass when none is specified"
+              checked={f.isDefault}
+              onChange={(v) => updateField("isDefault", v)}
+            />
           </div>
         </div>
       )}
@@ -426,7 +317,7 @@ export default function StorageClassWizard({
           onYamlChange={setPreviewYaml}
           loading={previewLoading}
           error={previewError}
-          detailBasePath="/storage/overview"
+          detailBasePath="/cluster/storageclasses"
         />
       )}
     </WizardShell>
@@ -486,242 +377,149 @@ function ParametersStep({
     onChange("mountOptions", updated);
   };
 
-  const inputStyle = {
-    width: "100%",
-    padding: "8px 12px",
-    border: "1px solid var(--border-subtle)",
-    borderRadius: "8px",
-    background: "var(--bg-elevated)",
-    color: "var(--text-primary)",
-    fontSize: "13px",
-    fontFamily: "inherit",
-    outline: "none",
-  };
-
-  const removeBtn = {
-    padding: "6px 10px",
-    border: "none",
-    background: "transparent",
-    color: "var(--text-muted)",
-    cursor: "pointer",
-    fontSize: "16px",
-    lineHeight: 1,
-    borderRadius: "6px",
-    fontFamily: "inherit",
-  };
-
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "28px",
-        maxWidth: "540px",
-      }}
-    >
-      {/* Parameters */}
-      <div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: "10px",
-          }}
-        >
-          <span
-            style={{
-              fontSize: "13px",
-              fontWeight: 600,
-              color: "var(--text-secondary)",
-              textTransform: "uppercase",
-              letterSpacing: "0.04em",
-            }}
-          >
-            Parameters
-          </span>
-          <button
-            type="button"
-            onClick={addParameter}
-            style={{
-              padding: "5px 12px",
-              fontSize: "12px",
-              fontWeight: 600,
-              border: "1px solid var(--border-subtle)",
-              borderRadius: "7px",
-              background: "transparent",
-              color: "var(--text-secondary)",
-              cursor: "pointer",
-              fontFamily: "inherit",
-            }}
-          >
-            + Add
-          </button>
-        </div>
-
+    <div className="flex max-w-2xl flex-col gap-6">
+      <section className="space-y-2">
+        <h2 className="text-sm font-medium text-text-secondary">Parameters</h2>
         {form.parameters.length === 0 && (
-          <p
-            style={{
-              fontSize: "13px",
-              color: "var(--text-muted)",
-              padding: "8px 0",
-            }}
-          >
-            {preset
-              ? "Preset parameters were applied from Quick Start."
-              : "No parameters yet. Add driver-specific key-value pairs."}
+          <p className="text-sm text-text-muted">
+            No parameters. Add the key and value pairs your driver needs.
           </p>
         )}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          {form.parameters.map((p, i) => {
-            const presetParam = preset?.parameters[p.key];
-            return (
-              <div
-                key={parameterKeys.keyAt(i)}
-                style={{
-                  display: "flex",
-                  gap: "8px",
-                  alignItems: "flex-start",
-                }}
-              >
-                <div style={{ flex: 1 }}>
+        {form.parameters.map((p, i) => {
+          const presetParam = preset?.parameters[p.key];
+          return (
+            <div
+              key={parameterKeys.keyAt(i)}
+              className="flex items-start gap-2"
+            >
+              <div className="min-w-0 flex-1">
+                <input
+                  type="text"
+                  value={p.key}
+                  onChange={(e) =>
+                    updateParameter(i, "key", e.currentTarget.value)
+                  }
+                  placeholder="Key"
+                  aria-label={`Parameter ${i + 1} key`}
+                  title={p.key}
+                  className={`${FORM_CONTROL_CLASS} font-mono`}
+                />
+                {presetParam && (
+                  <p className="mt-1 text-xs text-text-muted">
+                    {presetParam.description}
+                  </p>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                {presetParam?.options ? (
+                  <select
+                    value={p.value}
+                    onChange={(e) =>
+                      updateParameter(i, "value", e.currentTarget.value)
+                    }
+                    aria-label={`Parameter ${i + 1} value`}
+                    className={FORM_CONTROL_CLASS}
+                  >
+                    {/* A value outside the list must not show as the first one. */}
+                    {!presetParam.options.includes(p.value) && (
+                      <option value={p.value}>
+                        {p.value || "Select a value"}
+                      </option>
+                    )}
+                    {presetParam.options.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
                   <input
                     type="text"
-                    value={p.key}
+                    value={p.value}
                     onChange={(e) =>
-                      updateParameter(i, "key", e.currentTarget.value)
+                      updateParameter(i, "value", e.currentTarget.value)
                     }
-                    placeholder="Key"
-                    style={inputStyle}
+                    placeholder="Value"
+                    aria-label={`Parameter ${i + 1} value`}
+                    title={p.value}
+                    className={`${FORM_CONTROL_CLASS} font-mono`}
                   />
-                  {presetParam && (
-                    <p
-                      style={{
-                        fontSize: "11px",
-                        color: "var(--text-muted)",
-                        marginTop: "3px",
-                      }}
-                    >
-                      {presetParam.description}
-                    </p>
-                  )}
-                </div>
-                <div style={{ flex: 1 }}>
-                  {presetParam?.options ? (
-                    <select
-                      value={p.value}
-                      onChange={(e) =>
-                        updateParameter(i, "value", e.currentTarget.value)
-                      }
-                      style={inputStyle}
-                    >
-                      {presetParam.options.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type="text"
-                      value={p.value}
-                      onChange={(e) =>
-                        updateParameter(i, "value", e.currentTarget.value)
-                      }
-                      placeholder="Value"
-                      style={inputStyle}
-                    />
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => removeParameter(i)}
-                  style={removeBtn}
-                >
-                  ×
-                </button>
+                )}
               </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Mount Options */}
-      <div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: "10px",
-          }}
-        >
-          <span
-            style={{
-              fontSize: "13px",
-              fontWeight: 600,
-              color: "var(--text-secondary)",
-              textTransform: "uppercase",
-              letterSpacing: "0.04em",
-            }}
-          >
-            Mount Options
-          </span>
-          <button
-            type="button"
-            onClick={addMountOption}
-            style={{
-              padding: "5px 12px",
-              fontSize: "12px",
-              fontWeight: 600,
-              border: "1px solid var(--border-subtle)",
-              borderRadius: "7px",
-              background: "transparent",
-              color: "var(--text-secondary)",
-              cursor: "pointer",
-              fontFamily: "inherit",
-            }}
-          >
-            + Add
-          </button>
-        </div>
-
-        {form.mountOptions.length === 0 && (
-          <p
-            style={{
-              fontSize: "13px",
-              color: "var(--text-muted)",
-              padding: "8px 0",
-            }}
-          >
-            No mount options configured.
-          </p>
-        )}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          {form.mountOptions.map((o, i) => (
-            <div
-              key={mountOptionKeys.keyAt(i)}
-              style={{ display: "flex", gap: "8px" }}
-            >
-              <input
-                type="text"
-                value={o.value}
-                onChange={(e) => updateMountOption(i, e.currentTarget.value)}
-                placeholder="e.g. debug, noatime"
-                style={{ ...inputStyle, flex: 1 }}
+              <RemoveButton
+                onClick={() => removeParameter(i)}
+                title={`Remove parameter ${p.key || i + 1}`}
+                className="mt-1.5"
               />
-              <button
-                type="button"
-                onClick={() => removeMountOption(i)}
-                style={removeBtn}
-              >
-                ×
-              </button>
             </div>
-          ))}
-        </div>
+          );
+        })}
+        <AddButton onClick={addParameter}>Add parameter</AddButton>
+      </section>
+
+      <section className="space-y-2">
+        <h2 className="text-sm font-medium text-text-secondary">
+          Mount options
+        </h2>
+        {form.mountOptions.length === 0 && (
+          <p className="text-sm text-text-muted">No mount options.</p>
+        )}
+        {form.mountOptions.map((o, i) => (
+          <div
+            key={mountOptionKeys.keyAt(i)}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={o.value}
+              onChange={(e) => updateMountOption(i, e.currentTarget.value)}
+              placeholder="e.g. debug, noatime"
+              aria-label={`Mount option ${i + 1}`}
+              className={`${FORM_CONTROL_CLASS} flex-1 font-mono`}
+            />
+            <RemoveButton
+              onClick={() => removeMountOption(i)}
+              title={`Remove mount option ${o.value || i + 1}`}
+            />
+          </div>
+        ))}
+        <AddButton onClick={addMountOption}>Add mount option</AddButton>
+      </section>
+    </div>
+  );
+}
+
+function CheckOption({
+  id,
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex items-start gap-2">
+      <input
+        id={id}
+        type="checkbox"
+        checked={checked}
+        aria-describedby={`${id}-hint`}
+        onChange={(e) => onChange(e.currentTarget.checked)}
+        className="mt-0.5 rounded border-border-primary"
+      />
+      <div>
+        <label htmlFor={id} className="text-sm font-medium text-text-primary">
+          {label}
+        </label>
+        <p id={`${id}-hint`} className="text-xs text-text-muted">
+          {hint}
+        </p>
       </div>
     </div>
   );

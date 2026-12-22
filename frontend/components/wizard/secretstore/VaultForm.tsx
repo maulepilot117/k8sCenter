@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Input } from "@/components/ui/Input.tsx";
 import type { ProviderFormProps } from "@/lib/eso-types.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 
 /**
  * Vault provider form for SecretStoreWizard. Writes into the wizard's
@@ -57,24 +58,22 @@ const AUTH_METHODS: {
     id: "kubernetes",
     label: "Kubernetes",
     description:
-      "Vault's Kubernetes auth method using the pod's service account JWT.",
+      "Vault's Kubernetes auth method, using ESO's own service account token.",
   },
   {
     id: "appRole",
     label: "AppRole",
-    description:
-      "RoleID + SecretID pair, with the SecretID stored in a Secret.",
+    description: "A RoleID, and a SecretID stored in a Secret.",
   },
   {
     id: "jwt",
     label: "JWT / OIDC",
-    description:
-      "JWT or OIDC token, either from a Secret or a service account.",
+    description: "A JWT or OIDC token stored in a Secret.",
   },
   {
     id: "cert",
     label: "TLS Cert",
-    description: "Mutual-TLS authentication using a client certificate.",
+    description: "Mutual TLS with a client certificate.",
   },
 ];
 
@@ -155,12 +154,11 @@ export function VaultForm({ spec, errors, onUpdateSpec }: ProviderFormProps) {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-        Configure the Vault server connection and authentication method.
-        Credentials must already exist as Kubernetes Secrets in this namespace;
-        this wizard only references them — it never holds Vault credentials
-        directly.
-      </div>
+      <p className="text-sm text-text-muted">
+        Where Vault is and how ESO signs in. Credentials stay in Kubernetes
+        Secrets that must already exist. Enter their names and keys here, never
+        the credential itself.
+      </p>
 
       {/* Top-level Vault fields */}
       <div className="grid grid-cols-2 gap-4">
@@ -195,7 +193,7 @@ export function VaultForm({ spec, errors, onUpdateSpec }: ProviderFormProps) {
           </label>
           <select
             id="vault-version"
-            className="block w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary"
+            className={FORM_CONTROL_CLASS}
             value={getStr(spec, "version") || "v2"}
             onChange={(e) => patchTop("version", e.currentTarget.value)}
           >
@@ -219,13 +217,15 @@ export function VaultForm({ spec, errors, onUpdateSpec }: ProviderFormProps) {
 
       {/* Auth method picker */}
       <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Authentication method
-          <span aria-hidden="true" className="text-danger ml-0.5">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">
+            Authentication method
+          </h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+        </div>
+        <div className="grid gap-2 sm:grid-cols-3">
           {AUTH_METHODS.map((m) => {
             const active = method === m.id;
             return (
@@ -330,8 +330,8 @@ interface TokenAuthFieldsProps {
 function TokenAuthFields({ block, errors, onPatchRef }: TokenAuthFieldsProps) {
   const ref = (block.tokenSecretRef as SecretRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
         Token Secret reference
       </h4>
       <div className="grid grid-cols-2 gap-3">
@@ -372,8 +372,10 @@ function KubernetesAuthFields({
   const mountPath = (block.mountPath as string) ?? "";
   const role = (block.role as string) ?? "";
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">Kubernetes auth</h4>
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
+        Kubernetes auth
+      </h4>
       <div className="grid grid-cols-2 gap-3">
         <Input
           id="vault-k8s-mount"
@@ -392,7 +394,7 @@ function KubernetesAuthFields({
           value={role}
           onChange={(e) => onPatch({ role: e.currentTarget.value })}
           placeholder="my-app"
-          description="Vault role bound to this service account."
+          description="Vault role bound to ESO's service account."
           error={errors["auth.kubernetes.role"]}
         />
       </div>
@@ -417,8 +419,8 @@ function AppRoleAuthFields({
   const roleId = (block.roleId as string) ?? "";
   const secretRef = (block.secretRef as SecretRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">AppRole auth</h4>
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">AppRole auth</h4>
       <div className="grid grid-cols-2 gap-3">
         <Input
           id="vault-approle-path"
@@ -436,11 +438,11 @@ function AppRoleAuthFields({
           value={roleId}
           onChange={(e) => onPatch({ roleId: e.currentTarget.value })}
           placeholder="abc-123-…"
-          description="The literal RoleID from `vault read auth/approle/role/<name>/role-id`."
+          description="The RoleID itself, from auth/approle/role/NAME/role-id."
           error={errors["auth.appRole.roleId"]}
         />
       </div>
-      <h4 className="text-sm font-medium text-text-primary">
+      <h4 className="text-sm font-medium text-text-secondary">
         SecretID Secret reference
       </h4>
       <div className="grid grid-cols-2 gap-3">
@@ -484,8 +486,10 @@ function JWTAuthFields({
   const role = (block.role as string) ?? "";
   const secretRef = (block.secretRef as SecretRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">JWT / OIDC auth</h4>
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
+        JWT / OIDC auth
+      </h4>
       <div className="grid grid-cols-2 gap-3">
         <Input
           id="vault-jwt-path"
@@ -504,7 +508,7 @@ function JWTAuthFields({
           placeholder="my-role"
         />
       </div>
-      <h4 className="text-sm font-medium text-text-primary">
+      <h4 className="text-sm font-medium text-text-secondary">
         JWT Secret reference
       </h4>
       <div className="grid grid-cols-2 gap-3">
@@ -547,9 +551,9 @@ function CertAuthFields({
   const clientCert = (block.clientCert as SecretRef) ?? {};
   const secretRef = (block.secretRef as SecretRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-4">
+    <div className="space-y-4">
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Client certificate
         </h4>
         <div className="grid grid-cols-2 gap-3">
@@ -578,7 +582,7 @@ function CertAuthFields({
         </div>
       </div>
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Client key
         </h4>
         <div className="grid grid-cols-2 gap-3">

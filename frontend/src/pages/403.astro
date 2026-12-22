@@ -14,6 +14,6 @@ import ErrorSurface from "../layouts/ErrorSurface.astro";
 Astro.response.status = 403;
 Astro.response.headers.set("x-rendered-error-surface", "1");
 ---
-<ChromeLayout title="k8sCenter — Access denied">
+<ChromeLayout title="Access denied">
   <ErrorSurface status={403} />
 </ChromeLayout>

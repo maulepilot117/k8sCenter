@@ -1,9 +1,13 @@
 import { useCallback, useRef, useState } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { NamespaceSelect } from "@/components/ui/NamespaceSelect.tsx";
 import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
 import { Select } from "@/components/ui/Select.tsx";
-import { ContainerForm } from "@/components/wizard/ContainerForm.tsx";
+import {
+  ContainerForm,
+  containerRowErrors,
+} from "@/components/wizard/ContainerForm.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
@@ -15,10 +19,8 @@ import {
 import {
   ACCESS_MODES,
   DNS_LABEL_REGEX,
-  ENV_VAR_NAME_REGEX,
-  MAX_PORT,
+  FORM_CONTROL_CLASS,
   MAX_REPLICAS,
-  WIZARD_INPUT_CLASS,
 } from "@/lib/wizard-constants.ts";
 import type {
   EnvVarEntry,
@@ -65,9 +67,9 @@ interface StatefulSetFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Basics", sub: "Name & service" },
-  { label: "Container & Volumes", sub: "Image, ports & PVCs" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Basics", sub: "Name and service" },
+  { label: "Container and volumes", sub: "Image, ports and PVCs" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const POD_MANAGEMENT_OPTIONS = [
@@ -110,7 +112,7 @@ export default function StatefulSetWizard({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState(false);
 
-  const [namespaceList] = useNamespaces();
+  const [namespaceList, setNamespaceList] = useNamespaces();
   const storageClasses = useStorageClasses();
   const features = useWizardFeatures(form.namespace);
   const maxUnavailableAllowed = features.statefulSetMaxUnavailable !== false;
@@ -171,19 +173,7 @@ export default function StatefulSetWizard({
     if (step === 1) {
       if (!f.image) errs.image = "Required";
 
-      f.ports.forEach((p, i) => {
-        if (
-          p.containerPort &&
-          (p.containerPort < 1 || p.containerPort > MAX_PORT)
-        ) {
-          errs[`ports[${i}].containerPort`] = `Must be 1-${MAX_PORT}`;
-        }
-      });
-      f.envVars.forEach((e, i) => {
-        if (e.name && !ENV_VAR_NAME_REGEX.test(e.name)) {
-          errs[`envVars[${i}].name`] = "Invalid env var name";
-        }
-      });
+      Object.assign(errs, containerRowErrors(f.ports, f.envVars));
 
       // Validate volume claim templates
       f.volumeClaimTemplates.forEach((vct, i) => {
@@ -321,7 +311,7 @@ export default function StatefulSetWizard({
   return (
     <WizardShell
       title="Create StatefulSet"
-      subtitle={`${form.namespace || "default"}`}
+      subtitle={`Namespace ${form.namespace || "default"}`}
       icon={
         <svg
           width="21"
@@ -354,7 +344,7 @@ export default function StatefulSetWizard({
     >
       {/* Step 1: Basics */}
       {currentStep === 0 && (
-        <div className="max-w-lg space-y-4">
+        <div className="max-w-2xl space-y-4">
           <Input
             label="Name"
             value={form.name}
@@ -369,20 +359,22 @@ export default function StatefulSetWizard({
             namespaces={namespaceList}
             error={errors.namespace}
             onChange={(ns) => updateField("namespace", ns)}
+            onNamespaceCreated={(ns) => {
+              setNamespaceList((prev) =>
+                prev.includes(ns) ? prev : [...prev, ns].sort(),
+              );
+            }}
           />
 
           <Input
-            label="Headless Service Name"
+            label="Headless Service name"
             value={form.serviceName}
             onChange={(e) => updateField("serviceName", e.currentTarget.value)}
             placeholder="my-statefulset-headless"
             error={errors.serviceName}
             required
+            description="The headless Service that governs this StatefulSet. This wizard does not create it."
           />
-          <p className="-mt-2 text-xs text-text-muted">
-            The headless Service that governs this StatefulSet. Must exist or be
-            created separately.
-          </p>
 
           <Input
             label="Replicas"
@@ -394,10 +386,11 @@ export default function StatefulSetWizard({
             min={0}
             max={1000}
             error={errors.replicas}
+            description="0 is created as 1 replica."
           />
 
           <Select
-            label="Pod Management Policy"
+            label="Pod management policy"
             value={form.podManagementPolicy}
             onChange={(e) =>
               updateField("podManagementPolicy", e.currentTarget.value)
@@ -406,7 +399,7 @@ export default function StatefulSetWizard({
           />
 
           <Input
-            label="Max Unavailable During Updates"
+            label="Max unavailable during updates"
             value={form.maxUnavailable}
             onChange={(e) =>
               updateField("maxUnavailable", e.currentTarget.value)
@@ -414,12 +407,12 @@ export default function StatefulSetWizard({
             placeholder="1 or 25%"
             disabled={!maxUnavailableAllowed}
             error={errors.maxUnavailable}
+            description={
+              maxUnavailableAllowed
+                ? "How many pods a rolling update may take down at once. Leave empty for one at a time."
+                : FEATURE_REQUIREMENTS.statefulSetMaxUnavailable
+            }
           />
-          <p className="-mt-2 text-xs text-text-muted">
-            {maxUnavailableAllowed
-              ? "How many pods a rolling update may take down at once. Leave empty for one at a time."
-              : FEATURE_REQUIREMENTS.statefulSetMaxUnavailable}
-          </p>
         </div>
       )}
 
@@ -444,7 +437,7 @@ export default function StatefulSetWizard({
           <div className="max-w-2xl space-y-4">
             <div>
               <h3 className="text-sm font-medium text-text-secondary">
-                Volume Claim Templates
+                Volume claim templates
               </h3>
               <p className="mt-1 text-xs text-text-muted">
                 Persistent storage for each pod replica. Each pod gets its own
@@ -475,7 +468,8 @@ export default function StatefulSetWizard({
                 </div>
 
                 <Input
-                  label="Volume Name"
+                  id={`vct-${vctKeys.keyAt(i)}-name`}
+                  label="Volume name"
                   value={vct.name}
                   onChange={(e) => {
                     const updated = [...form.volumeClaimTemplates];
@@ -490,37 +484,42 @@ export default function StatefulSetWizard({
                   required
                 />
 
-                <div>
-                  <label className="block text-sm font-medium text-text-secondary">
-                    Storage Class
-                  </label>
-                  <select
-                    value={vct.storageClassName}
-                    onChange={(e) => {
-                      const updated = [...form.volumeClaimTemplates];
-                      updated[i] = {
-                        ...updated[i],
-                        storageClassName: e.currentTarget.value,
-                      };
-                      updateField("volumeClaimTemplates", updated);
-                    }}
-                    className={WIZARD_INPUT_CLASS}
-                  >
-                    <option value="">Default (cluster default)</option>
-                    {storageClasses.map((sc: StorageClassItem) => (
-                      <option key={sc.metadata.name} value={sc.metadata.name}>
-                        {sc.metadata.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <Select
+                  id={`vct-${vctKeys.keyAt(i)}-class`}
+                  label="StorageClass"
+                  value={vct.storageClassName}
+                  onChange={(e) => {
+                    const updated = [...form.volumeClaimTemplates];
+                    updated[i] = {
+                      ...updated[i],
+                      storageClassName: e.currentTarget.value,
+                    };
+                    updateField("volumeClaimTemplates", updated);
+                  }}
+                >
+                  <option value="">Cluster default</option>
+                  {storageClasses.map((sc: StorageClassItem) => (
+                    <option key={sc.metadata.name} value={sc.metadata.name}>
+                      {sc.metadata.name}
+                    </option>
+                  ))}
+                </Select>
 
-                <div>
-                  <label className="block text-sm font-medium text-text-secondary">
-                    Size <span className="text-error">*</span>
-                  </label>
-                  <div className="mt-1 flex gap-2">
+                <div className="space-y-1">
+                  <div className="flex items-baseline gap-0.5">
+                    <label
+                      htmlFor={`vct-${vctKeys.keyAt(i)}-size`}
+                      className="block text-sm font-medium text-text-secondary"
+                    >
+                      Size
+                    </label>
+                    <span aria-hidden="true" className="text-sm text-danger">
+                      *
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
                     <input
+                      id={`vct-${vctKeys.keyAt(i)}-size`}
                       type="number"
                       min="1"
                       value={vct.sizeValue}
@@ -532,9 +531,10 @@ export default function StatefulSetWizard({
                         };
                         updateField("volumeClaimTemplates", updated);
                       }}
-                      className="w-32 rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
+                      className={`${FORM_CONTROL_CLASS} max-w-32`}
                     />
                     <select
+                      aria-label="Size unit"
                       value={vct.sizeUnit}
                       onChange={(e) => {
                         const updated = [...form.volumeClaimTemplates];
@@ -544,7 +544,7 @@ export default function StatefulSetWizard({
                         };
                         updateField("volumeClaimTemplates", updated);
                       }}
-                      className="rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary"
+                      className={`${FORM_CONTROL_CLASS} max-w-24`}
                     >
                       <option value="Mi">Mi</option>
                       <option value="Gi">Gi</option>
@@ -552,21 +552,25 @@ export default function StatefulSetWizard({
                     </select>
                   </div>
                   {errors[`vct[${i}].size`] && (
-                    <p className="mt-1 text-xs text-error">
+                    <p className="text-sm text-danger">
                       {errors[`vct[${i}].size`]}
                     </p>
                   )}
                 </div>
 
-                <div>
-                  <label className="block text-sm font-medium text-text-secondary">
-                    Access Mode
-                  </label>
+                <fieldset>
+                  <legend className="text-sm font-medium text-text-secondary">
+                    Access mode
+                  </legend>
                   <div className="mt-2 space-y-1">
                     {ACCESS_MODES.map((mode) => (
                       <label
                         key={mode.value}
-                        className="flex items-center gap-3 rounded-md border border-border-primary px-3 py-1.5 cursor-pointer hover:bg-surface /50"
+                        className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 ${
+                          vct.accessMode === mode.value
+                            ? "border-brand"
+                            : "border-border-primary"
+                        }`}
                       >
                         <input
                           type="radio"
@@ -594,13 +598,12 @@ export default function StatefulSetWizard({
                       </label>
                     ))}
                   </div>
-                </div>
+                </fieldset>
               </div>
             ))}
 
             {form.volumeClaimTemplates.length < 20 && (
-              <button
-                type="button"
+              <AddButton
                 onClick={() =>
                   updateField("volumeClaimTemplates", [
                     ...form.volumeClaimTemplates,
@@ -616,10 +619,9 @@ export default function StatefulSetWizard({
                     },
                   ])
                 }
-                className="text-sm text-brand hover:text-brand/80"
               >
-                + Add Volume Claim Template
-              </button>
+                Add volume claim template
+              </AddButton>
             )}
           </div>
         </div>

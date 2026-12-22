@@ -1,6 +1,9 @@
 import { useEffect } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { ValidationResults } from "@/components/ui/ValidationResults.tsx";
 import type { TemplateOnlyProvider } from "@/lib/eso-types.ts";
 import {
@@ -82,32 +85,27 @@ export default function SecretStoreFromTemplateEditor({ provider }: Props) {
 
   return (
     <div className="space-y-4">
-      <header>
-        <h1 className="text-2xl font-medium text-text-primary">
-          Create {template.displayName} SecretStore
-        </h1>
-        <p className="mt-1 text-sm text-text-muted">{template.notes}</p>
-        <p className="mt-2 text-sm text-text-muted">
-          Schema reference:{" "}
-          <a
-            href={template.docsURL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-accent hover:underline"
-          >
-            {template.docsURL}
-          </a>
-        </p>
-      </header>
+      <PageHeader
+        title={`Create ${template.displayName} SecretStore`}
+        description={template.notes}
+      />
+      <p className="text-sm text-text-muted">
+        Schema reference:{" "}
+        <a
+          href={template.docsURL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="break-all text-accent hover:underline"
+        >
+          {template.docsURL}
+        </a>
+      </p>
 
-      <div className="rounded-md border border-warning/30 bg-warning/10 p-3">
-        <p className="text-sm text-text-primary">
-          Fill every <code className="font-mono text-xs"># REPLACE:</code>{" "}
-          marker before applying. Templates are pre-filled with the field shape
-          ESO expects, but the placeholder values will be rejected by the
-          cluster API.
-        </p>
-      </div>
+      <Alert variant="warning">
+        Check every line marked <code className="font-mono"># REPLACE:</code>{" "}
+        before applying. Some placeholders, such as example URLs, can be
+        accepted by the cluster and only fail when ESO connects.
+      </Alert>
 
       {errorText && <ErrorBanner message={errorText} />}
 
@@ -119,22 +117,17 @@ export default function SecretStoreFromTemplateEditor({ provider }: Props) {
           Cancel
         </a>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={handleValidate}
             disabled={isWorking}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border-primary bg-surface px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {validatingNow ? "Validating..." : "Validate"}
-          </button>
-          <button
-            type="button"
-            onClick={handleApply}
-            disabled={isWorking}
-            className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-base hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {applyingNow ? "Applying..." : "Apply"}
-          </button>
+            {validatingNow ? "Validating…" : "Validate"}
+          </Button>
+          <Button size="sm" onClick={handleApply} disabled={isWorking}>
+            {applyingNow ? "Applying…" : "Apply"}
+          </Button>
         </div>
       </div>
 
@@ -181,9 +174,6 @@ function navigateOnSingleSecretStore(res: ApplyResponse): void {
 function ApplyResultPanel({ response }: { response: ApplyResponse }) {
   const { summary, results } = response;
   const hasFailed = summary.failed > 0;
-  const borderColor = hasFailed ? "border-warning/30" : "border-success/30";
-  const bgColor = hasFailed ? "bg-warning/10" : "bg-success/10";
-  const textColor = hasFailed ? "text-warning" : "text-success";
 
   const summaryParts: string[] = [];
   if (summary.created > 0) summaryParts.push(`${summary.created} created`);
@@ -196,8 +186,18 @@ function ApplyResultPanel({ response }: { response: ApplyResponse }) {
   if (summary.failed > 0) summaryParts.push(`${summary.failed} failed`);
 
   return (
-    <div className={`rounded-md border ${borderColor} ${bgColor} p-4`}>
-      <p className={`text-sm font-medium ${textColor}`}>
+    <div
+      className={`rounded-md border p-4 ${
+        hasFailed
+          ? "border-warning/30 bg-warning/10"
+          : "border-border-primary bg-surface"
+      }`}
+    >
+      <p
+        className={`text-sm font-medium ${
+          hasFailed ? "text-warning" : "text-text-primary"
+        }`}
+      >
         {summary.total} resource{summary.total !== 1 ? "s" : ""} processed:{" "}
         {summaryParts.join(", ")}
       </p>
@@ -215,17 +215,7 @@ function ApplyResultPanel({ response }: { response: ApplyResponse }) {
               {r.action === "failed" ? (
                 <span className="text-danger">failed: {r.error}</span>
               ) : (
-                <span
-                  className={
-                    r.action === "created"
-                      ? "text-success"
-                      : r.action === "configured"
-                        ? "text-accent"
-                        : "text-text-muted"
-                  }
-                >
-                  {r.action}
-                </span>
+                <span className="text-text-muted">{r.action}</span>
               )}
             </li>
           ))}

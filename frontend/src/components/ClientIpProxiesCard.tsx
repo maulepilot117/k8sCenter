@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { ApiError, api, apiGet } from "@/lib/api.ts";
 import { STEP_UP_CANCELLED } from "@/lib/step-up.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 
 /** GET/PUT /v1/settings/client-ip-proxies. */
 export interface ClientIpProxies {
@@ -139,7 +140,7 @@ export function ClientIpProxiesCard() {
                 rows={3}
                 value={text}
                 onChange={(e) => setText(e.currentTarget.value)}
-                className="block w-full rounded-md border border-border-primary bg-surface px-3 py-2 font-mono text-sm text-text-primary shadow-sm transition-colors focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/50"
+                className={`${FORM_CONTROL_CLASS} font-mono`}
               />
               <p className="text-xs text-text-muted">
                 CIDR blocks, one per line, such as 10.42.5.0/24. Leave empty to

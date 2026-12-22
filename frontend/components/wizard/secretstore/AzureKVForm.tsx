@@ -60,20 +60,18 @@ const AUTH_TYPES: {
   {
     id: "ManagedIdentity",
     label: "Managed Identity",
-    description:
-      "Use the AKS-assigned managed identity. No credentials required.",
+    description: "The managed identity AKS assigns. No credentials to store.",
   },
   {
     id: "ServicePrincipal",
     label: "Service Principal",
     description:
-      "App registration with client ID + secret stored in a K8s Secret.",
+      "An app registration, with its client ID and secret in a Secret.",
   },
   {
     id: "WorkloadIdentity",
     label: "Workload Identity",
-    description:
-      "AKS Workload Identity via a federated service account (no long-lived secret).",
+    description: "A federated service account. No long-lived secret.",
   },
 ];
 
@@ -159,12 +157,11 @@ export function AzureKVForm({ spec, errors, onUpdateSpec }: AzureKVFormProps) {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-        Configure the Azure Key Vault connection and authentication method.
-        Credentials must already exist as Kubernetes Secrets in this namespace;
-        this wizard only references them — it never holds Azure credentials
-        directly.
-      </div>
+      <p className="text-sm text-text-muted">
+        The vault and how ESO signs in. Credentials stay in Kubernetes Secrets
+        that must already exist. Enter their names and keys here, never the
+        credential itself.
+      </p>
 
       {/* Vault URL */}
       <Input
@@ -180,12 +177,14 @@ export function AzureKVForm({ spec, errors, onUpdateSpec }: AzureKVFormProps) {
 
       {/* Auth type picker */}
       <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Authentication type
-          <span aria-hidden="true" className="text-danger ml-0.5">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">
+            Authentication type
+          </h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
+        </div>
         <div className="grid gap-2 sm:grid-cols-3">
           {AUTH_TYPES.map((t) => {
             const active = authType === t.id;
@@ -259,8 +258,8 @@ function ManagedIdentityFields({
   onPatchIdentityId,
 }: ManagedIdentityFieldsProps) {
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
         Managed Identity
       </h4>
       <p className="text-xs text-text-muted">
@@ -301,8 +300,8 @@ function ServicePrincipalFields({
   const clientId = (authSecretRef.clientId as SecretRef) ?? {};
   const clientSecret = (authSecretRef.clientSecret as SecretRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-4">
-      <h4 className="text-sm font-medium text-text-primary">
+    <div className="space-y-4">
+      <h4 className="text-sm font-medium text-text-secondary">
         Service Principal
       </h4>
 
@@ -318,7 +317,7 @@ function ServicePrincipalFields({
       />
 
       <div>
-        <h5 className="text-sm font-medium text-text-primary mb-2">
+        <h5 className="text-sm font-medium text-text-secondary mb-2">
           Client ID Secret reference
         </h5>
         <div className="grid grid-cols-2 gap-3">
@@ -344,7 +343,7 @@ function ServicePrincipalFields({
       </div>
 
       <div>
-        <h5 className="text-sm font-medium text-text-primary mb-2">
+        <h5 className="text-sm font-medium text-text-secondary mb-2">
           Client Secret reference
         </h5>
         <div className="grid grid-cols-2 gap-3">
@@ -396,8 +395,8 @@ function WorkloadIdentityFields({
   onPatchSaName,
 }: WorkloadIdentityFieldsProps) {
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
         Workload Identity
       </h4>
 
@@ -418,7 +417,7 @@ function WorkloadIdentityFields({
         value={saName}
         onChange={(e) => onPatchSaName(e.currentTarget.value)}
         placeholder="eso-workload-sa"
-        description="The K8s ServiceAccount annotated with the Azure federated identity."
+        description="The Kubernetes ServiceAccount annotated with the Azure federated identity."
         error={errors["serviceAccountRef.name"]}
       />
     </div>

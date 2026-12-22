@@ -18,6 +18,9 @@ export function shouldBypassChrome(pathname: string): boolean {
     // An enroll-only session's one page (the require-passkeys policy): the
     // chrome's islands would be refused and send it back here in a loop.
     pathname === "/passkey-required" ||
+    // Public: app store reviewers and visitors read it signed out, and the
+    // chrome's islands would send them to the sign-in page.
+    pathname === "/privacy" ||
     pathname.startsWith("/auth/")
   );
 }

@@ -44,7 +44,6 @@ type Reply = { status: number; body?: unknown };
 let putGate: Promise<void> | null = null;
 let getGates: Array<Promise<void>> = [];
 let deleteGate: Promise<void> | null = null;
-const originalConfirm = globalThis.confirm;
 
 let view: ReturnType<typeof render> | null = null;
 let originalFetch: typeof globalThis.fetch | undefined;
@@ -105,7 +104,6 @@ beforeEach(() => {
 
 afterEach(() => {
   if (originalFetch) globalThis.fetch = originalFetch;
-  globalThis.confirm = originalConfirm;
   setAccessToken(null);
 });
 
@@ -121,6 +119,15 @@ function form(clusterId: string) {
 function renderForm(clusterId: string) {
   if (view) view.rerender(form(clusterId));
   else view = render(form(clusterId));
+}
+
+const dialog = (root: HTMLElement) =>
+  root.querySelector('[role="dialog"]') as HTMLElement;
+
+/** Presses the form's button, then the confirming button of its dialog. */
+async function confirmed(root: HTMLElement) {
+  await click(button(root, "Remove binding"));
+  await click(button(dialog(root), "Remove Loki binding"));
 }
 
 async function mount() {
@@ -317,13 +324,10 @@ test("an unexpected failure shows the fallback, not the server text", async () =
 test("removing the binding confirms, deletes and reports not-configured", async () => {
   replies.GET = { status: 200, body: { data: BINDING } };
   replies.DELETE = { status: 204 };
-  let asked = "";
-  globalThis.confirm = (m?: string) => {
-    asked = m ?? "";
-    return true;
-  };
   const root = await mount();
   await click(button(root, "Remove binding"));
+  const asked = dialog(root).textContent;
+  await click(button(dialog(root), "Remove Loki binding"));
   expect(asked).toContain("token and tenant");
   expect(calls.some((c) => c.method === "DELETE")).toBe(true);
   expect(badges.at(-1)).toEqual(["c1", "not-configured"]);
@@ -475,9 +479,9 @@ test("a load that answers after the form moved to another cluster leaves the new
 
 test("declining the remove confirmation sends nothing", async () => {
   replies.GET = { status: 200, body: { data: BINDING } };
-  globalThis.confirm = () => false;
   const root = await mount();
   await click(button(root, "Remove binding"));
+  await click(button(dialog(root), "Cancel"));
   expect(calls.some((c) => c.method === "DELETE")).toBe(false);
   expect(byLabel(root, URL_FIELD).value).toBe("https://loki.example.com");
 });
@@ -485,9 +489,8 @@ test("declining the remove confirmation sends nothing", async () => {
 test("a binding another admin already removed is reported as removed", async () => {
   replies.GET = { status: 200, body: { data: BINDING } };
   replies.DELETE = NOT_CONFIGURED;
-  globalThis.confirm = () => true;
   const root = await mount();
-  await click(button(root, "Remove binding"));
+  await confirmed(root);
   expect(badges.at(-1)).toEqual(["c1", "not-configured"]);
   expect(toasts.at(-1)).toEqual({
     message: "Loki binding removed",
@@ -507,9 +510,8 @@ test("a failed remove keeps the form and its badge as they were", async () => {
       },
     },
   };
-  globalThis.confirm = () => true;
   const root = await mount();
-  await click(button(root, "Remove binding"));
+  await confirmed(root);
   expect(toasts.at(-1)).toEqual({
     message: "the Loki binding could not be read or saved",
     type: "error",
@@ -521,7 +523,6 @@ test("a failed remove keeps the form and its badge as they were", async () => {
 
 test("a remove that finishes after the form moved to another cluster badges its own cluster and leaves the new form alone", async () => {
   replies.GET = { status: 200, body: { data: BINDING } };
-  globalThis.confirm = () => true;
   const root = await mount();
 
   let release = () => {};
@@ -529,7 +530,7 @@ test("a remove that finishes after the form moved to another cluster badges its 
     release = r;
   });
   replies.DELETE = { status: 204 };
-  await click(button(root, "Remove binding"));
+  await confirmed(root);
 
   replies.GET = {
     status: 200,

@@ -63,7 +63,7 @@ test("Vault: default fields, two auth switches, typing", () => {
   body().getByLabelText("Auth path");
   expect(body().queryByText("Token Secret reference")).toBeNull();
 
-  click(/^TLS Cert/);
+  click(/^TLS (Cert|certificate)/);
   expect(calls.at(-1)).toEqual({
     server: "https://v:8200",
     auth: { cert: { clientCert: {}, secretRef: {} } },
@@ -109,7 +109,7 @@ test("Kubernetes: switch methods and type", () => {
     (body().getByLabelText("ServiceAccount name") as HTMLInputElement).value,
   ).toBe("sa");
 
-  click(/^Bearer Token/);
+  click(/^Bearer token/);
   expect(calls.at(-1)).toEqual({
     remoteNamespace: "ns",
     auth: { token: { bearerToken: {} } },
@@ -117,7 +117,7 @@ test("Kubernetes: switch methods and type", () => {
   body().getByText("Bearer token Secret reference");
   expect(body().queryByLabelText("ServiceAccount name")).toBeNull();
 
-  click(/^TLS Cert/);
+  click(/^TLS (Cert|certificate)/);
   expect(calls.at(-1)).toEqual({
     remoteNamespace: "ns",
     auth: { cert: { clientCert: {}, clientKey: {} } },
@@ -141,6 +141,15 @@ test("Kubernetes: audiences split on commas", () => {
   });
 });
 
+test("Kubernetes: a trailing comma survives typing", () => {
+  harness(KubernetesForm, { auth: { serviceAccount: { name: "sa" } } });
+  type("Token audiences (optional)", "a,");
+  expect(
+    (body().getByLabelText("Token audiences (optional)") as HTMLInputElement)
+      .value,
+  ).toBe("a,");
+});
+
 test("GCP SM: default, workload identity, key, back to default", () => {
   const { calls } = harness(GCPSMForm, { projectID: "p" });
   body().getByText(/No additional configuration required/);
@@ -153,7 +162,7 @@ test("GCP SM: default, workload identity, key, back to default", () => {
   body().getByLabelText("ServiceAccount name");
   expect(body().queryByText(/No additional configuration/)).toBeNull();
 
-  click(/^SA Key/);
+  click(/^Service account key/);
   expect(calls.at(-1)).toEqual({
     projectID: "p",
     auth: { secretRef: { secretAccessKeySecretRef: {} } },
@@ -166,7 +175,7 @@ test("GCP SM: default, workload identity, key, back to default", () => {
     auth: { secretRef: { secretAccessKeySecretRef: {} } },
   });
 
-  click(/^Default Credentials/);
+  click(/^Default credentials/);
   expect(calls.at(-1)).toEqual({ projectID: "q" });
   body().getByText(/No additional configuration required/);
 });
@@ -187,7 +196,7 @@ test("1Password: token ref and vault rows", () => {
     auth: { secretRef: { connectTokenSecretRef: { name: "tok" } } },
   });
 
-  click("+ Add vault");
+  click("Add vault");
   expect(calls.at(-1)?.vaults).toEqual({ prod: 2 });
   const removes = body().getAllByRole("button", { name: /Remove vault row/ });
   expect(removes).toHaveLength(2);
@@ -200,7 +209,5 @@ test("1Password: token ref and vault rows", () => {
 
   fireEvent.click(removes[0]);
   expect(calls.at(-1)?.vaults).toEqual({ dev: 1 });
-  expect(
-    body().getAllByRole("button", { name: /Remove vault row/ }),
-  ).toHaveLength(1);
+  expect(body().queryByRole("button", { name: /Remove vault row/ })).toBeNull();
 });

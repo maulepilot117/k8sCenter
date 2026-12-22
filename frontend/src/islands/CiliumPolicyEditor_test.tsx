@@ -78,7 +78,7 @@ function fillPolicy(root: HTMLElement) {
     "80, 443",
   );
   act(() => {
-    fireEvent.click(body().getByText("+ Add Rule"));
+    fireEvent.click(body().getByText("Add rule"));
   });
   // Rule 2: egress deny to a CIDR
   const rule2 = Array.from(root.querySelectorAll("tbody tr"))[1] as HTMLElement;
@@ -96,50 +96,48 @@ function fillPolicy(root: HTMLElement) {
   type(rule2.querySelector('input[placeholder="80,443"]') as HTMLElement, "53");
 }
 
-// The preview pins the editor's current one-space indentation.
+// Parsed, so the preview must be real YAML and not only look like it.
 test("the preview shows the YAML for the form", async () => {
   const view = render(<CiliumPolicyEditor />);
   await settle();
   fillPolicy(view.container as HTMLElement);
   act(() => {
-    fireEvent.click(body().getByText("Show"));
+    fireEvent.click(body().getByText("Show YAML preview"));
   });
   await waitFor(() => {
     expect(view.container.querySelector("pre")?.textContent).toContain(
       "web-policy",
     );
   });
-  expect(view.container.querySelector("pre")?.textContent).toBe(
-    [
-      "apiVersion: cilium.io/v2",
-      "kind: CiliumNetworkPolicy",
-      "metadata:",
-      " name: web-policy",
-      " namespace: default",
-      "spec:",
-      " endpointSelector:",
-      " matchLabels:",
-      " app: web",
-      " ingress:",
-      " -fromEndpoints:",
-      " - matchLabels:",
-      " env: prod",
-      " toPorts:",
-      " - ports:",
-      ' - port:"80"',
-      " protocol: TCP",
-      ' - port:"443"',
-      " protocol: TCP",
-      " egressDeny:",
-      " -toCIDR:",
-      " - 10.0.0.0/8",
-      " - 192.168.0.0/16",
-      " toPorts:",
-      " - ports:",
-      ' - port:"53"',
-      " protocol: UDP",
-    ].join("\n"),
-  );
+  expect(
+    Bun.YAML.parse(view.container.querySelector("pre")?.textContent ?? ""),
+  ).toEqual({
+    apiVersion: "cilium.io/v2",
+    kind: "CiliumNetworkPolicy",
+    metadata: { name: "web-policy", namespace: "default" },
+    spec: {
+      endpointSelector: { matchLabels: { app: "web" } },
+      ingress: [
+        {
+          fromEndpoints: [{ matchLabels: { env: "prod" } }],
+          toPorts: [
+            {
+              ports: [
+                { port: "80", protocol: "TCP" },
+                { port: "443", protocol: "TCP" },
+              ],
+            },
+          ],
+        },
+      ],
+      egressDeny: [
+        {
+          toCIDR: ["10.0.0.0/8", "192.168.0.0/16"],
+          toPorts: [{ ports: [{ port: "53", protocol: "UDP" }] }],
+        },
+      ],
+    },
+  });
 });
 
 test("creating the policy posts the payload built from the form", async () => {
@@ -147,7 +145,7 @@ test("creating the policy posts the payload built from the form", async () => {
   await settle();
   fillPolicy(view.container as HTMLElement);
   act(() => {
-    fireEvent.click(body().getByText("Create Policy"));
+    fireEvent.click(body().getByText("Create policy"));
   });
   await waitFor(() => {
     expect(body().getByText(/Policy created successfully/)).toBeTruthy();
@@ -193,10 +191,35 @@ test("an invalid port is reported and nothing is posted", async () => {
     "99999",
   );
   act(() => {
-    fireEvent.click(body().getByText("Create Policy"));
+    fireEvent.click(body().getByText("Create policy"));
   });
   await waitFor(() => {
     expect(root.textContent).toContain("Rule 1: invalid port");
   });
+  expect(posts).toHaveLength(0);
+});
+
+test("a mistyped port or a label value without a key is refused", async () => {
+  const view = render(<CiliumPolicyEditor />);
+  await settle();
+  const root = view.container as HTMLElement;
+  const input = (placeholder: string) =>
+    root.querySelector(`input[placeholder="${placeholder}"]`) as HTMLElement;
+  type(input("my-policy"), "p");
+  type(input("80,443"), "8o80");
+  act(() => {
+    fireEvent.click(body().getByText("Create policy"));
+  });
+  await waitFor(() =>
+    expect(root.textContent).toContain('invalid port "8o80"'),
+  );
+  type(input("80,443"), "80");
+  type(input("value"), "orphan");
+  act(() => {
+    fireEvent.click(body().getByText("Create policy"));
+  });
+  await waitFor(() =>
+    expect(root.textContent).toContain("every value needs a key"),
+  );
   expect(posts).toHaveLength(0);
 });

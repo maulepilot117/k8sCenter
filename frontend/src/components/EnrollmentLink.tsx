@@ -57,7 +57,7 @@ export function EnrollmentLink({
         It works once
         {Number.isNaN(expires.getTime())
           ? ""
-          : ` and expires ${expires.toLocaleString()}`}
+          : ` and expires ${expires.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`}
         . Anyone with it can add a passkey to this account, so send it over a
         channel you trust. It is not shown again; issuing a new link replaces
         it.

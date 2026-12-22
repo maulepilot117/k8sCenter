@@ -44,7 +44,7 @@ export function DeploymentBasicsStep({
   };
 
   return (
-    <div className="space-y-6 max-w-lg">
+    <div className="space-y-6 max-w-2xl">
       <Input
         label="Name"
         value={name}
@@ -63,7 +63,7 @@ export function DeploymentBasicsStep({
       />
 
       <Input
-        label="Container Image"
+        label="Container image"
         value={image}
         onChange={(e) => onChange("image", e.currentTarget.value)}
         placeholder="nginx:1.25"
@@ -81,16 +81,22 @@ export function DeploymentBasicsStep({
         min={0}
         max={1000}
         error={errors.replicas}
+        description="0 is created as 1 replica."
       />
 
-      <KeyValueListEditor
-        label="Labels"
-        entries={labels}
-        onUpdate={updateLabel}
-        onAdd={addLabel}
-        onRemove={removeLabel}
-        addLabel="+ Add Label"
-      />
+      <div className="space-y-1">
+        <KeyValueListEditor
+          label="Labels"
+          entries={labels}
+          onUpdate={updateLabel}
+          onAdd={addLabel}
+          onRemove={removeLabel}
+          addLabel="Add label"
+        />
+        {errors.labels && (
+          <p className="text-sm text-danger">{errors.labels}</p>
+        )}
+      </div>
     </div>
   );
 }

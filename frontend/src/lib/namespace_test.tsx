@@ -76,8 +76,8 @@ test("a create wizard hydrates without an error when the browser restored a name
       },
     },
   );
-  expect(html).toContain(`namespace ${DEFAULT_NAMESPACE}`);
+  expect(html).toContain(`Namespace ${DEFAULT_NAMESPACE}`);
   expect(errors).toEqual([]);
-  expect(container.textContent).toContain("namespace team-a");
+  expect(container.textContent).toContain("Namespace team-a");
   done();
 });

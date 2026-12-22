@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import { PolicyConfigStep } from "@/components/wizard/PolicyConfigStep.tsx";
 import { PolicyTemplateStep } from "@/components/wizard/PolicyTemplateStep.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
@@ -21,9 +22,9 @@ export interface PolicyWizardForm {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Template", sub: "Choose policy type" },
-  { label: "Configure", sub: "Engine & parameters" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Template", sub: "Choose a policy type" },
+  { label: "Configure", sub: "Engine and parameters" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialForm(): PolicyWizardForm {
@@ -52,6 +53,8 @@ export default function PolicyWizard({ onClose }: { onClose?: () => void }) {
   const previewGen = useRef(0);
   const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
 
+  const [statusError, setStatusError] = useState<string | null>(null);
+
   useDirtyGuard(dirty);
 
   useEffect(() => {
@@ -64,8 +67,8 @@ export default function PolicyWizard({ onClose }: { onClose?: () => void }) {
           setForm((prev) => ({ ...prev, engine }));
         }
       })
-      .catch(() => {
-        // Engine status unavailable — leave as null
+      .catch((err) => {
+        setStatusError(err instanceof Error ? err.message : "request failed");
       });
   }, []);
 
@@ -141,9 +144,18 @@ export default function PolicyWizard({ onClose }: { onClose?: () => void }) {
         errs.targetKinds = "Select at least one target kind";
       }
 
+      const blank = "Fill or remove every row";
+      if (f.excludedNamespaces.some((ns) => !ns.trim())) {
+        errs.excludedNamespaces = blank;
+      }
+
       const tmpl = getTemplate(f.templateId);
       if (tmpl) {
         for (const pf of tmpl.paramFields) {
+          const value = f.params[pf.key];
+          if (Array.isArray(value) && value.some((v) => !String(v).trim())) {
+            errs[`param.${pf.key}`] = blank;
+          }
           if (pf.required && pf.type === "stringList") {
             const list = f.params[pf.key];
             if (
@@ -225,7 +237,8 @@ export default function PolicyWizard({ onClose }: { onClose?: () => void }) {
 
   return (
     <WizardShell
-      title="Create Policy"
+      title="Create policy"
+      subtitle="Admission policy"
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -241,36 +254,21 @@ export default function PolicyWizard({ onClose }: { onClose?: () => void }) {
         }
       }}
       nextLabel={currentStep === 2 ? "Close" : "Continue"}
-      yaml={previewYaml || undefined}
     >
       {engineStatus && engineStatus.detected === "" ? (
-        <div className="rounded-lg border border-border-primary bg-surface p-8 text-center">
-          <svg
-            className="w-12 h-12 mx-auto mb-4 text-text-muted"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="1.5"
-              d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-            />
-          </svg>
-          <h2 className="text-lg font-semibold text-text-primary mb-2">
-            No Policy Engine Detected
+        <div className="max-w-2xl space-y-3">
+          <h2 className="m-0 text-sm font-medium text-text-primary">
+            No policy engine detected
           </h2>
-          <p className="text-text-muted mb-4">
-            A policy engine is required to create policies. Install one of the
-            following:
+          <p className="text-sm text-text-muted">
+            Creating a policy needs Kyverno or Gatekeeper in the cluster.
           </p>
-          <div className="flex justify-center gap-6">
+          <div className="flex gap-4 text-sm">
             <a
               href="https://kyverno.io/docs/installation/"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-brand hover:text-brand/80 font-medium"
+              className="font-medium text-brand hover:underline"
             >
               Install Kyverno
             </a>
@@ -278,14 +276,19 @@ export default function PolicyWizard({ onClose }: { onClose?: () => void }) {
               href="https://open-policy-agent.github.io/gatekeeper/website/docs/install/"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-brand hover:text-brand/80 font-medium"
+              className="font-medium text-brand hover:underline"
             >
               Install Gatekeeper
             </a>
           </div>
         </div>
       ) : (
-        <>
+        <div className={currentStep === 2 ? "contents" : "max-w-2xl"}>
+          {statusError && (
+            <Alert className="mb-4">
+              Could not check which policy engine is installed: {statusError}
+            </Alert>
+          )}
           {currentStep === 0 && (
             <PolicyTemplateStep
               selectedId={form.templateId}
@@ -309,11 +312,11 @@ export default function PolicyWizard({ onClose }: { onClose?: () => void }) {
               onYamlChange={setPreviewYaml}
               loading={previewLoading}
               error={previewError}
-              detailBasePath="/security/policies"
+              listPath="/security/policies"
               onDirtyChange={setDirty}
             />
           )}
-        </>
+        </div>
       )}
     </WizardShell>
   );

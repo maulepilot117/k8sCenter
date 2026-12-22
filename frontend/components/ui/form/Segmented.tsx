@@ -14,9 +14,10 @@ export default function Segmented({
     <div
       style={{
         display: "flex",
+        flexWrap: "wrap",
         gap: "4px",
         padding: "4px",
-        borderRadius: "11px",
+        borderRadius: "8px",
         background: "var(--bg-elevated)",
         border: "1px solid var(--border-subtle)",
       }}
@@ -32,7 +33,7 @@ export default function Segmented({
             style={{
               flex: 1,
               padding: "8px",
-              borderRadius: "8px",
+              borderRadius: "4px",
               border: "none",
               cursor: "pointer",
               fontSize: "13px",

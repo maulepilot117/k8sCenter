@@ -3,6 +3,7 @@ import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
+import { Input } from "@/components/ui/Input.tsx";
 import type { Column, Row } from "@/components/ui/ResourceTable.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
@@ -165,12 +166,12 @@ export default function UserManager() {
     ...(passkeys
       ? [{ key: "signIn", label: "Sign-in", width: "1.5fr" } as Column]
       : []),
-    { key: "k8sIdentity", label: "Kubernetes Identity", width: "2fr" },
+    { key: "k8sIdentity", label: "Kubernetes identity", width: "2fr" },
     { key: "roles", label: "Roles", width: "1.5fr" },
     {
       key: "actions",
       label: "",
-      width: passkeys ? "400px" : "180px",
+      width: passkeys ? "340px" : "220px",
       align: "right",
     },
   ];
@@ -234,18 +235,7 @@ export default function UserManager() {
             >
               {user.username}
               {isSelf && (
-                <span
-                  style={{
-                    borderRadius: "6px",
-                    padding: "1px 6px",
-                    fontSize: "11px",
-                    fontWeight: 500,
-                    background: "var(--accent-dim)",
-                    color: "var(--accent)",
-                  }}
-                >
-                  you
-                </span>
+                <span className="text-xs font-normal text-text-muted">you</span>
               )}
             </div>
           ),
@@ -253,7 +243,7 @@ export default function UserManager() {
             <span
               title={
                 user.passkeyLastUsedAt
-                  ? `Passkey last used ${new Date(user.passkeyLastUsedAt).toLocaleString()}`
+                  ? `Passkey last used ${new Date(user.passkeyLastUsedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`
                   : undefined
               }
               style={{
@@ -279,27 +269,9 @@ export default function UserManager() {
             </span>
           ),
           roles: (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
-              {user.roles.map((role) => (
-                <span
-                  key={role}
-                  style={{
-                    borderRadius: "6px",
-                    padding: "1px 6px",
-                    fontSize: "11px",
-                    fontWeight: 500,
-                    background:
-                      role === "admin"
-                        ? "var(--warning-dim)"
-                        : "var(--bg-elevated)",
-                    color:
-                      role === "admin" ? "var(--warning)" : "var(--text-muted)",
-                  }}
-                >
-                  {role}
-                </span>
-              ))}
-            </div>
+            <span className="text-[13px] text-text-secondary">
+              {user.roles.join(", ") || "—"}
+            </span>
           ),
           actions: (
             <div
@@ -312,8 +284,9 @@ export default function UserManager() {
               {passkeys && !isSelf && (
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant="ghost"
                   size="sm"
+                  className="whitespace-nowrap"
                   disabled={actionLoading}
                   onClick={() => {
                     handleSendLink(user);
@@ -325,8 +298,9 @@ export default function UserManager() {
               {passkeys && !isSelf && (user.passkeyCount ?? 0) > 0 && (
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant="ghost"
                   size="sm"
+                  className="whitespace-nowrap"
                   onClick={() => {
                     setDialog({ kind: "passkeys", user });
                   }}
@@ -337,8 +311,9 @@ export default function UserManager() {
               {passwordAllowed && (
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant="ghost"
                   size="sm"
+                  className="whitespace-nowrap"
                   onClick={() => {
                     setDialog({
                       kind: "changePassword",
@@ -347,14 +322,18 @@ export default function UserManager() {
                     });
                   }}
                 >
-                  Change Password
+                  Change password
                 </Button>
               )}
               <Button
                 type="button"
-                variant="danger"
+                variant="ghost"
                 size="sm"
+                className="whitespace-nowrap"
                 disabled={isSelf}
+                title={
+                  isSelf ? "You cannot delete your own account" : undefined
+                }
                 onClick={() => {
                   setDialog({ kind: "confirmDelete", user });
                 }}
@@ -370,16 +349,10 @@ export default function UserManager() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      {/* Create User button */}
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <button
-          type="button"
-          onClick={() => setWizardOpen(true)}
-          className="inline-flex items-center rounded-md bg-brand px-4 py-2 text-sm font-medium hover:bg-brand/90"
-          style={{ color: "var(--bg-base)" }}
-        >
-          Create User
-        </button>
+        <Button type="button" onClick={() => setWizardOpen(true)}>
+          Create user
+        </Button>
       </div>
 
       {/* Error */}
@@ -388,7 +361,7 @@ export default function UserManager() {
       {/* Passkeys stranded by the configuration (R3) */}
       {health?.ok === false && (
         <Alert variant="warning">
-          <p style={{ fontWeight: 600 }}>Some passkeys cannot be used</p>
+          <p style={{ fontWeight: 500 }}>Some passkeys cannot be used</p>
           {(health.warnings ?? []).map((w) => (
             <p key={w} style={{ marginTop: "4px" }}>
               {w}
@@ -397,8 +370,10 @@ export default function UserManager() {
         </Alert>
       )}
 
-      {/* Table */}
-      <ResourceTable columns={columns} rows={buildRows()} chevron={false} />
+      {/* A failed load is not an empty list */}
+      {!(error && users.length === 0) && (
+        <ResourceTable columns={columns} rows={buildRows()} chevron={false} />
+      )}
 
       {/* Delete Confirm Dialog */}
       {dialog.kind === "confirmDelete" && (
@@ -513,56 +488,25 @@ function PasswordDialog({
       >
         <h3
           id="password-dialog-title"
-          style={{
-            fontSize: "17px",
-            fontWeight: 650,
-            color: "var(--text-primary)",
-            margin: 0,
-          }}
+          className="m-0 text-lg font-medium text-text-primary"
         >
-          Change Password for {username}
+          Change password for {username}
         </h3>
-        <div style={{ marginTop: "16px" }}>
-          <label
-            style={{
-              display: "block",
-              fontSize: "12.5px",
-              fontWeight: 600,
-              color: "var(--text-secondary)",
-              marginBottom: "7px",
-            }}
-          >
-            New Password
-          </label>
-          <input
+        <div className="mt-4">
+          <Input
             ref={inputRef}
+            id="change-password"
+            label="New password"
             type="password"
             value={password}
             onChange={(e) => onPasswordInput(e.currentTarget.value)}
-            style={{
-              width: "100%",
-              padding: "10px 12px",
-              borderRadius: "9px",
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)",
-              fontSize: "13.5px",
-              outline: "none",
-              boxSizing: "border-box",
-            }}
             placeholder="Minimum 8 characters"
+            error={
+              password.length > 0 && !isValid
+                ? "Password must be at least 8 characters"
+                : undefined
+            }
           />
-          {password.length > 0 && !isValid && (
-            <p
-              style={{
-                marginTop: "4px",
-                fontSize: "12px",
-                color: "var(--error)",
-              }}
-            >
-              Password must be at least 8 characters
-            </p>
-          )}
         </div>
         <div
           style={{
@@ -581,7 +525,7 @@ function PasswordDialog({
             disabled={!isValid || loading}
             onClick={onConfirm}
           >
-            {loading ? "…" : "Update Password"}
+            {loading ? "…" : "Update password"}
           </Button>
         </div>
       </div>

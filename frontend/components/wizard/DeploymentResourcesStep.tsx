@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Input } from "@/components/ui/Input.tsx";
 import { Select } from "@/components/ui/Select.tsx";
 import { MAX_PROBE_PATH_LENGTH } from "@/lib/wizard-constants.ts";
@@ -23,11 +24,11 @@ interface DeploymentResourcesProps {
 
 const PROBE_TYPE_OPTIONS = [
   { value: "http", label: "HTTP GET" },
-  { value: "tcp", label: "TCP Socket" },
+  { value: "tcp", label: "TCP socket" },
 ];
 
 const STRATEGY_OPTIONS = [
-  { value: "RollingUpdate", label: "Rolling Update" },
+  { value: "RollingUpdate", label: "Rolling update" },
   { value: "Recreate", label: "Recreate" },
 ];
 
@@ -42,9 +43,10 @@ function ProbeSection({
   onToggle: () => void;
   onUpdate: (field: keyof ProbeState, value: string | number) => void;
 }) {
+  const uid = useId();
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-2">
+      <label className="flex items-center gap-2">
         <input
           type="checkbox"
           checked={probe !== null}
@@ -52,10 +54,11 @@ function ProbeSection({
           className="rounded border-border-primary"
         />
         <span className="text-sm font-medium text-text-secondary">{label}</span>
-      </div>
+      </label>
       {probe && (
-        <div className="ml-6 space-y-3 border-l-2 border-border-primary pl-4">
+        <div className="ml-6 space-y-3 border-l border-border-primary pl-4">
           <Select
+            id={`${uid}-type`}
             label="Type"
             value={probe.type}
             onChange={(e) => onUpdate("type", e.currentTarget.value)}
@@ -63,6 +66,7 @@ function ProbeSection({
           />
           {probe.type === "http" && (
             <Input
+              id={`${uid}-path`}
               label="Path"
               value={probe.path}
               onChange={(e) => onUpdate("path", e.currentTarget.value)}
@@ -71,6 +75,7 @@ function ProbeSection({
             />
           )}
           <Input
+            id={`${uid}-port`}
             label="Port"
             type="number"
             value={probe.port ? String(probe.port) : ""}
@@ -81,9 +86,10 @@ function ProbeSection({
             min={1}
             max={65535}
           />
-          <div className="flex gap-4">
+          <div className="grid grid-cols-2 gap-4">
             <Input
-              label="Initial Delay (s)"
+              id={`${uid}-delay`}
+              label="Initial delay (seconds)"
               type="number"
               value={
                 probe.initialDelaySeconds
@@ -100,7 +106,8 @@ function ProbeSection({
               min={0}
             />
             <Input
-              label="Period (s)"
+              id={`${uid}-period`}
+              label="Period (seconds)"
               type="number"
               value={probe.periodSeconds ? String(probe.periodSeconds) : ""}
               onChange={(e) =>
@@ -139,39 +146,39 @@ export function DeploymentResourcesStep({
   };
 
   return (
-    <div className="space-y-8 max-w-lg">
-      {/* Resource Requests & Limits */}
+    <div className="space-y-8 max-w-2xl">
+      {/* Resource requests and limits */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium text-text-secondary">
-          Resource Requests & Limits
+          Resource requests and limits
         </h3>
         <p className="text-xs text-text-muted">
-          Optional. Set CPU and memory requests/limits for the container.
+          Optional. Leave a field empty to set no request or limit.
         </p>
         <div className="grid grid-cols-2 gap-4">
           <Input
-            label="CPU Request"
+            label="CPU request"
             value={cpuRequest}
             onChange={(e) => onChange("cpuRequest", e.currentTarget.value)}
             placeholder="100m"
             error={errors["resources.requestCpu"]}
           />
           <Input
-            label="CPU Limit"
+            label="CPU limit"
             value={cpuLimit}
             onChange={(e) => onChange("cpuLimit", e.currentTarget.value)}
             placeholder="500m"
             error={errors["resources.limitCpu"]}
           />
           <Input
-            label="Memory Request"
+            label="Memory request"
             value={memoryRequest}
             onChange={(e) => onChange("memoryRequest", e.currentTarget.value)}
             placeholder="128Mi"
             error={errors["resources.requestMemory"]}
           />
           <Input
-            label="Memory Limit"
+            label="Memory limit"
             value={memoryLimit}
             onChange={(e) => onChange("memoryLimit", e.currentTarget.value)}
             placeholder="512Mi"
@@ -183,10 +190,10 @@ export function DeploymentResourcesStep({
       {/* Health Probes */}
       <div className="space-y-4">
         <h3 className="text-sm font-medium text-text-secondary">
-          Health Probes
+          Health probes
         </h3>
         <ProbeSection
-          label="Liveness Probe"
+          label="Liveness probe"
           probe={livenessProbe}
           onToggle={() =>
             onChange(
@@ -201,7 +208,7 @@ export function DeploymentResourcesStep({
           }}
         />
         <ProbeSection
-          label="Readiness Probe"
+          label="Readiness probe"
           probe={readinessProbe}
           onToggle={() =>
             onChange(
@@ -220,9 +227,10 @@ export function DeploymentResourcesStep({
       {/* Update Strategy */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium text-text-secondary">
-          Update Strategy
+          Update strategy
         </h3>
         <Select
+          aria-label="Update strategy"
           value={strategy.type}
           onChange={(e) =>
             onChange("strategy", {
@@ -233,9 +241,9 @@ export function DeploymentResourcesStep({
           options={STRATEGY_OPTIONS}
         />
         {strategy.type === "RollingUpdate" && (
-          <div className="flex gap-4">
+          <div className="grid grid-cols-2 gap-4">
             <Input
-              label="Max Surge"
+              label="Max surge"
               value={strategy.maxSurge}
               onChange={(e) =>
                 onChange("strategy", {
@@ -246,7 +254,7 @@ export function DeploymentResourcesStep({
               placeholder="25%"
             />
             <Input
-              label="Max Unavailable"
+              label="Max unavailable"
               value={strategy.maxUnavailable}
               onChange={(e) =>
                 onChange("strategy", {

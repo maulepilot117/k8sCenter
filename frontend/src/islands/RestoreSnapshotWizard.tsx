@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import Field from "@/components/ui/form/Field.tsx";
 import Segmented from "@/components/ui/form/Segmented.tsx";
 import Select from "@/components/ui/form/Select.tsx";
@@ -29,16 +30,27 @@ interface SnapshotParams {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Name, size & access mode" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Name, size and access mode" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const SIZE_UNITS = ["Mi", "Gi", "Ti"];
-const ACCESS_MODE_VALUES = ACCESS_MODES.map((m) => m.value);
+const ACCESS_MODE_OPTIONS = ACCESS_MODES.map((m) => ({
+  value: m.value,
+  label: `${m.label} (${m.desc.toLowerCase()})`,
+}));
 
 function parseSize(sizeStr: string): { value: string; unit: string } {
-  const match = sizeStr.match(/^(\d+(?:\.\d+)?)\s*(Gi|Ti|Mi)?$/);
-  if (match) return { value: match[1], unit: match[2] || "Gi" };
+  const match = sizeStr.match(/^(\d+(?:\.\d+)?)\s*(Gi|Ti|Mi|Ki)?$/);
+  if (match) {
+    const [, value, unit] = match;
+    if (unit && unit !== "Ki") return { value, unit };
+    // A quantity with no suffix is bytes. Round up so the PVC is never short.
+    if (sizeStr) {
+      const bytes = Number(value) * (unit === "Ki" ? 1024 : 1);
+      return { value: String(Math.ceil(bytes / 1024 ** 2)), unit: "Mi" };
+    }
+  }
   return { value: sizeStr.replace(/[^0-9.]/g, "") || "10", unit: "Gi" };
 }
 
@@ -55,19 +67,6 @@ function toMi(value: string, unit: string): number {
     default:
       return num * 1024;
   }
-}
-
-function getSnapshotParamsFromUrl(): SnapshotParams | null {
-  if (typeof globalThis.location === "undefined") return null;
-  const p = new URLSearchParams(globalThis.location.search);
-  const name = p.get("name");
-  if (!name) return null;
-  return {
-    ns: p.get("ns") || "default",
-    name,
-    restoreSize: p.get("restoreSize") || "",
-    snapshotClass: p.get("snapshotClass") || "",
-  };
 }
 
 function buildManifest(f: RestoreFormState, snapshotName: string): string {
@@ -93,18 +92,13 @@ spec:
 
 export default function RestoreSnapshotWizard({
   onClose,
-  snapshotParams: snapshotParamsProp,
+  snapshotParams,
 }: {
   onClose?: () => void;
-  /** Pre-populated from the snapshot's Restore action. Pass null from the
-   *  deep-link route — the wizard will read URL search params itself. */
+  /** From the deep-link route's query string; null when it names none. */
   snapshotParams?: SnapshotParams | null;
 }) {
   const close = onClose ?? (() => globalThis.history.back());
-  // When rendered from the deep-link route, snapshotParamsProp is null and we
-  // fall back to parsing window.location.search on the client.
-  const snapshotParams = snapshotParamsProp ?? getSnapshotParamsFromUrl();
-
   const parsedRestore = snapshotParams
     ? parseSize(snapshotParams.restoreSize)
     : null;
@@ -133,9 +127,12 @@ export default function RestoreSnapshotWizard({
   const formRef = useLatest(form);
 
   useEffect(() => {
-    apiGet<{ metadata: { available: boolean } }>("/v1/storage/snapshot-classes")
+    apiGet<unknown[]>("/v1/storage/snapshot-classes")
       .then((resp) => {
-        if (resp.data?.metadata?.available === false) {
+        if (
+          (resp.metadata as { available?: boolean } | undefined)?.available ===
+          false
+        ) {
           setSnapshotsAvailable(false);
         }
       })
@@ -219,7 +216,7 @@ export default function RestoreSnapshotWizard({
   if (!snapshotsAvailable) {
     return (
       <WizardShell
-        title="Restore from Snapshot"
+        title="Restore from snapshot"
         steps={STEPS}
         current={0}
         onStep={() => {}}
@@ -228,29 +225,12 @@ export default function RestoreSnapshotWizard({
         onNext={close}
         nextLabel="Close"
       >
-        <div
-          style={{
-            padding: "24px",
-            borderRadius: "12px",
-            border: "1px solid var(--warning)",
-            background: "color-mix(in srgb, var(--warning) 8%, transparent)",
-            maxWidth: "480px",
-          }}
-        >
-          <p
-            style={{
-              fontSize: "15px",
-              fontWeight: 500,
-              color: "var(--warning)",
-              margin: "0 0 8px",
-            }}
-          >
-            VolumeSnapshot CRDs not installed
-          </p>
-          <p style={{ fontSize: "13px", color: "var(--warning)", margin: 0 }}>
+        <Alert variant="warning" className="max-w-2xl">
+          <p className="font-medium">VolumeSnapshot CRDs not installed</p>
+          <p className="mt-1">
             VolumeSnapshot support is required for restore operations.
           </p>
-        </div>
+        </Alert>
       </WizardShell>
     );
   }
@@ -259,7 +239,7 @@ export default function RestoreSnapshotWizard({
   if (!snapshotParams) {
     return (
       <WizardShell
-        title="Restore from Snapshot"
+        title="Restore from snapshot"
         steps={STEPS}
         current={0}
         onStep={() => {}}
@@ -268,38 +248,21 @@ export default function RestoreSnapshotWizard({
         onNext={close}
         nextLabel="Close"
       >
-        <div
-          style={{
-            padding: "18px 20px",
-            borderRadius: "12px",
-            border: "1px solid var(--error)",
-            background: "color-mix(in srgb, var(--error) 8%, transparent)",
-            maxWidth: "480px",
-          }}
-        >
-          <p
-            style={{
-              fontSize: "14px",
-              fontWeight: 500,
-              color: "var(--error)",
-              margin: "0 0 6px",
-            }}
-          >
-            Missing snapshot information
+        <Alert variant="error" className="max-w-2xl">
+          <p className="font-medium">Missing snapshot information</p>
+          <p className="mt-1">
+            No snapshot name was provided. Start from a snapshot's Restore
+            action.
           </p>
-          <p style={{ fontSize: "13px", color: "var(--error)", margin: 0 }}>
-            No snapshot name was provided. Navigate here from a snapshot's
-            Restore action.
-          </p>
-        </div>
+        </Alert>
       </WizardShell>
     );
   }
 
   return (
     <WizardShell
-      title="Restore from Snapshot"
-      subtitle={`Snapshot: ${snapshotParams.name}`}
+      title="Restore from snapshot"
+      subtitle={`Snapshot ${snapshotParams.name}`}
       icon={
         <svg
           width="21"
@@ -327,30 +290,15 @@ export default function RestoreSnapshotWizard({
       yaml={step === 0 ? buildManifest(f, snapshotParams.name) : undefined}
     >
       {step === 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-            maxWidth: "440px",
-          }}
-        >
-          <Field label="PVC Name">
+        <div className="flex max-w-2xl flex-col gap-4">
+          <Field label="PVC name">
             <TextField
               value={f.name}
               onInput={(v) => updateField("name", v)}
               placeholder="e.g. my-data-restore"
             />
             {errors.name && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.name}
-              </p>
+              <p className="text-xs text-danger">{errors.name}</p>
             )}
           </Field>
 
@@ -361,34 +309,21 @@ export default function RestoreSnapshotWizard({
               onChange={(v) => updateField("namespace", v)}
             />
             {errors.namespace && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.namespace}
-              </p>
+              <p className="text-xs text-danger">{errors.namespace}</p>
             )}
           </Field>
 
-          <Field label="Storage Class">
+          <Field label="StorageClass">
             <Select
               value={f.storageClassName}
-              options={["", ...scNames]}
+              options={[
+                { value: "", label: "Select a StorageClass" },
+                ...scNames,
+              ]}
               onChange={(v) => updateField("storageClassName", v)}
             />
             {errors.storageClassName && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.storageClassName}
-              </p>
+              <p className="text-xs text-danger">{errors.storageClassName}</p>
             )}
           </Field>
 
@@ -411,22 +346,14 @@ export default function RestoreSnapshotWizard({
               />
             </div>
             {errors.sizeValue && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.sizeValue}
-              </p>
+              <p className="text-xs text-danger">{errors.sizeValue}</p>
             )}
           </Field>
 
-          <Field label="Access Mode">
-            <Segmented
+          <Field label="Access mode">
+            <Select
               value={f.accessMode}
-              options={ACCESS_MODE_VALUES}
+              options={ACCESS_MODE_OPTIONS}
               onChange={(v) => updateField("accessMode", v)}
             />
           </Field>

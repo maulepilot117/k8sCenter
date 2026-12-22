@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { keyValueError } from "@/components/wizard/ContainerForm.tsx";
 import { ServiceBasicsStep } from "@/components/wizard/ServiceBasicsStep.tsx";
 import { ServicePortsStep } from "@/components/wizard/ServicePortsStep.tsx";
 import { apiPost } from "@/lib/api.ts";
@@ -34,9 +35,9 @@ interface ServiceFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Basics", sub: "Name, type & labels" },
-  { label: "Ports & Selector", sub: "Routing config" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Basics", sub: "Name, type and labels" },
+  { label: "Ports and selector", sub: "Traffic routing" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(): ServiceFormState {
@@ -58,6 +59,11 @@ function initialState(): ServiceFormState {
   };
 }
 
+/** Only these Service types accept a nodePort. */
+function usesNodePort(type: string): boolean {
+  return type === "NodePort" || type === "LoadBalancer";
+}
+
 function buildManifest(f: ServiceFormState): string {
   const firstPort = f.ports[0];
   const selEntry = f.selector[0];
@@ -67,7 +73,7 @@ function buildManifest(f: ServiceFormState): string {
     selEntry?.key || "app"
   }: "${selEntry?.value || ""}"\n  ports:\n    - port: ${
     firstPort?.port ?? 80
-  }\n      targetPort: ${firstPort?.targetPort ?? 8080}\n      protocol: ${
+  }\n      targetPort: ${firstPort?.targetPort || (firstPort?.port ?? 8080)}\n      protocol: ${
     firstPort?.protocol ?? "TCP"
   }`;
 }
@@ -128,11 +134,16 @@ export default function ServiceWizard({ onClose }: { onClose?: () => void }) {
           "Must be lowercase alphanumeric with hyphens, 1-63 characters";
       }
       if (!f.namespace) errs.namespace = "Required";
+      const labels = keyValueError(f.labels);
+      if (labels) errs.labels = labels;
     }
 
     if (step === 1) {
       const validSelectors = f.selector.filter((s) => s.key);
-      if (validSelectors.length === 0) {
+      const selectorError = keyValueError(f.selector);
+      if (selectorError) {
+        errs.selector = selectorError;
+      } else if (validSelectors.length === 0) {
         errs.selector = "At least one selector is required";
       }
       const validPorts = f.ports.filter((p) => p.port > 0);
@@ -144,6 +155,16 @@ export default function ServiceWizard({ onClose }: { onClose?: () => void }) {
           errs[`ports[${i}].name`] =
             "Must be a valid IANA service name (lowercase, alphanumeric + hyphens, max 15 chars)";
         }
+        // The payload leaves out a row with no port.
+        if (
+          !p.port &&
+          (p.name ||
+            p.targetPort ||
+            p.protocol !== "TCP" ||
+            (p.nodePort && usesNodePort(f.type)))
+        ) {
+          errs[`ports[${i}].port`] = "Port is required";
+        }
         if (p.port && (p.port < 1 || p.port > MAX_PORT)) {
           errs[`ports[${i}].port`] = `Must be 1-${MAX_PORT}`;
         }
@@ -152,7 +173,7 @@ export default function ServiceWizard({ onClose }: { onClose?: () => void }) {
         }
         if (
           p.nodePort &&
-          (f.type === "NodePort" || f.type === "LoadBalancer") &&
+          usesNodePort(f.type) &&
           (p.nodePort < MIN_NODE_PORT || p.nodePort > MAX_NODE_PORT)
         ) {
           errs[`ports[${i}].nodePort`] =
@@ -188,7 +209,7 @@ export default function ServiceWizard({ onClose }: { onClose?: () => void }) {
         port: p.port,
         targetPort: p.targetPort || p.port,
         protocol: p.protocol || "TCP",
-        nodePort: p.nodePort || undefined,
+        nodePort: (usesNodePort(f.type) && p.nodePort) || undefined,
       }));
 
     const payload = {
@@ -237,7 +258,7 @@ export default function ServiceWizard({ onClose }: { onClose?: () => void }) {
   return (
     <WizardShell
       title="Create Service"
-      subtitle={`Step ${currentStep + 1} of 3 · namespace ${f.namespace}`}
+      subtitle={`Namespace ${f.namespace}`}
       icon={
         <svg
           width="21"
@@ -261,7 +282,7 @@ export default function ServiceWizard({ onClose }: { onClose?: () => void }) {
       }}
       onCancel={close}
       onBack={goBack}
-      onNext={goNext}
+      onNext={currentStep === 2 ? close : goNext}
       nextLabel={currentStep === 2 ? "Close" : "Continue"}
       yaml={currentStep < 2 ? buildManifest(f) : undefined}
     >

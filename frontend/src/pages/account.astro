@@ -1,16 +1,15 @@
 ---
 // The signed-in user's own account page (passkey plan U13, R8): their
 // passkeys. Signed-in chrome like every other page.
+import PageHeader from "../../components/ui/PageHeader.tsx";
 import AccountPasskeys from "../islands/AccountPasskeys.tsx";
 import ChromeLayout from "../layouts/ChromeLayout.astro";
 ---
 <ChromeLayout>
-  <div class="mx-auto max-w-3xl space-y-6 p-6">
-    <header>
-      <h1 class="text-xl font-medium text-text-primary">Your account</h1>
-    </header>
-    <section class="glass rounded-xl p-5">
-      <h2 class="mb-4 text-base font-semibold text-text-primary">Passkeys</h2>
+  <div class="max-w-3xl">
+    <PageHeader title="Your account" />
+    <section class="rounded-lg border border-border-subtle bg-surface p-6">
+      <h2 class="mb-4 text-sm font-medium text-text-primary">Passkeys</h2>
       <AccountPasskeys client:load />
     </section>
   </div>

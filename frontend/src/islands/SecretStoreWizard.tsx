@@ -33,7 +33,12 @@ export type { ProviderFormProps };
 /** Registry mapping provider keys to their Configure-step form component.
  *  Single edit point as U19 sub-PRs ship additional providers. */
 const PROVIDER_FORMS: Partial<
-  Record<SecretStoreProvider, ComponentType<ProviderFormProps>>
+  Record<
+    SecretStoreProvider,
+    ComponentType<
+      ProviderFormProps & { onProblem?: (message: string | null) => void }
+    >
+  >
 > = {
   vault: VaultForm,
   onepassword: OnePasswordForm,
@@ -68,16 +73,16 @@ export interface SecretStoreWizardProps {
 // "coming soon" provider). The Configure step is interleaved at index 2
 // only when the selected provider's form is ready.
 const STEPS_WITHOUT_CONFIGURE: WizardStep[] = [
-  { label: "Identity", sub: "Name & namespace" },
+  { label: "Identity", sub: "Name and namespace" },
   { label: "Provider", sub: "Backend type" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const STEPS_WITH_CONFIGURE: WizardStep[] = [
-  { label: "Identity", sub: "Name & namespace" },
+  { label: "Identity", sub: "Name and namespace" },
   { label: "Provider", sub: "Backend type" },
   { label: "Configure", sub: "Provider settings" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 /** Resolve the active step list based on the currently-selected provider.
@@ -126,6 +131,8 @@ export default function SecretStoreWizard({
   // The preview's 422 handler runs after an await and picks the Configure
   // step from the provider chosen by then.
   const providerRef = useLatest(form.provider);
+  // Rows a provider form cannot express in its spec; blocks Next while set.
+  const formProblem = useRef<string | null>(null);
 
   useDirtyGuard(dirty);
 
@@ -138,6 +145,7 @@ export default function SecretStoreWizard({
     // a prior provider can't leak into the new spec (L7.5 touched-flag
     // pattern applied at the provider level).
     if (field === "provider") {
+      formProblem.current = null;
       setForm((prev) => ({
         ...prev,
         provider: value as SecretStoreProvider,
@@ -215,8 +223,9 @@ export default function SecretStoreWizard({
       const connectHost =
         typeof ps.connectHost === "string" ? ps.connectHost.trim() : "";
       if (!connectHost) {
-        errs.connectHost = "is required";
+        errs.connectHost = "Connect server URL is required";
       }
+      if (formProblem.current) errs.vaults = formProblem.current;
     }
 
     if (step === 2 && f.provider === "awsps") {
@@ -367,8 +376,14 @@ export default function SecretStoreWizard({
     }
   }
 
+  // Leaving the Configure step remounts the form from the spec.
+  function goTo(step: number) {
+    formProblem.current = null;
+    setCurrentStep(step);
+  }
+
   function goBack() {
-    if (currentStep > 0) setCurrentStep(currentStep - 1);
+    if (currentStep > 0) goTo(currentStep - 1);
   }
 
   if (!isClient) return null;
@@ -415,11 +430,11 @@ export default function SecretStoreWizard({
     <WizardShell
       title={title}
       icon={storeIcon}
-      subtitle={`Step ${currentStep + 1} of ${steps.length}`}
+      subtitle={scope === "cluster" ? "Cluster-scoped" : form.namespace}
       steps={steps}
       current={currentStep}
       onStep={(i) => {
-        if (i < currentStep) setCurrentStep(i);
+        if (i < currentStep) goTo(i);
       }}
       onCancel={close}
       onBack={goBack}
@@ -434,7 +449,7 @@ export default function SecretStoreWizard({
       yaml={isLastStep ? previewYaml || undefined : undefined}
     >
       {currentStep === 0 && (
-        <div className="space-y-5">
+        <div className="max-w-2xl space-y-5">
           <div className="grid grid-cols-2 gap-4">
             <Input
               id="store-name"
@@ -462,14 +477,14 @@ export default function SecretStoreWizard({
             value={form.refreshInterval}
             onChange={(e) => update("refreshInterval", e.currentTarget.value)}
             placeholder="1h"
-            description="Go duration. Leave blank to use ESO's default. Use `0` to disable polling."
+            description="A Go duration such as 1h. Blank or 0 uses the ESO controller's default."
             error={errors.refreshInterval}
           />
         </div>
       )}
 
       {currentStep === 1 && (
-        <div className="space-y-3">
+        <div className="max-w-2xl space-y-3">
           <SecretStoreProviderPickerStep
             selected={form.provider}
             onSelect={(p) => update("provider", p)}
@@ -481,11 +496,16 @@ export default function SecretStoreWizard({
       )}
 
       {currentStep === 2 && ProviderForm && (
-        <ProviderForm
-          spec={form.providerSpec}
-          errors={errors}
-          onUpdateSpec={(spec) => update("providerSpec", spec)}
-        />
+        <div className="max-w-2xl">
+          <ProviderForm
+            spec={form.providerSpec}
+            errors={errors}
+            onUpdateSpec={(spec) => update("providerSpec", spec)}
+            onProblem={(message) => {
+              formProblem.current = message;
+            }}
+          />
+        </div>
       )}
 
       {isLastStep && (

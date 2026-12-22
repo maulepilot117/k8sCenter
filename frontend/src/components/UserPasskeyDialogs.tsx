@@ -187,7 +187,7 @@ export function UserPasskeysDialog({
                   </div>
                   <Button
                     type="button"
-                    variant="danger"
+                    variant="ghost"
                     size="sm"
                     disabled={busy}
                     onClick={() => setConfirm({ kind: "one", passkey: p })}
@@ -217,7 +217,7 @@ export function UserPasskeysDialog({
               </div>
               <Button
                 type="button"
-                variant="danger"
+                variant="secondary"
                 size="sm"
                 disabled={busy}
                 onClick={() => setConfirm({ kind: "all" })}

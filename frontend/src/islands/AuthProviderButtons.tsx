@@ -42,15 +42,10 @@ export default function AuthProviderButtons() {
   return (
     <div className="mt-5">
       {/* Divider */}
-      <div className="relative my-4">
-        <div className="absolute inset-0 flex items-center">
-          <div className="w-full border-t border-border-primary" />
-        </div>
-        <div className="relative flex justify-center text-xs">
-          <span className="bg-surface px-2 text-text-muted text-text-muted">
-            or continue with
-          </span>
-        </div>
+      <div className="my-4 flex items-center gap-2 text-xs text-text-muted">
+        <div className="flex-1 border-t border-border-primary" />
+        <span>or continue with</span>
+        <div className="flex-1 border-t border-border-primary" />
       </div>
 
       {/* OIDC provider buttons */}

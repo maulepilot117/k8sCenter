@@ -19,6 +19,7 @@ import {
   type StepUpMethod,
   setStepUpHandler,
 } from "@/lib/step-up.ts";
+import { WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
 
 /**
  * Asks the user to confirm their identity when a guarded action is refused
@@ -319,7 +320,7 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
       >
         <h3
           id="step-up-title"
-          className="text-lg font-semibold text-text-primary"
+          className="text-lg font-medium text-text-primary"
         >
           Confirm it's you
         </h3>
@@ -347,7 +348,7 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
                 disabled={busy}
                 onClick={confirmWithPasskey}
               >
-                {busy ? "Confirming..." : "Use passkey"}
+                {busy ? "Confirming…" : "Use passkey"}
               </Button>
             </div>
           </div>
@@ -357,7 +358,7 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
           <form className="mt-4" onSubmit={submitPassword}>
             <label
               htmlFor="step-up-password"
-              className="block text-sm text-text-secondary"
+              className="block text-sm font-medium text-text-secondary"
             >
               Password
             </label>
@@ -369,7 +370,7 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
               value={password}
               disabled={busy}
               onChange={(e) => setPassword(e.currentTarget.value)}
-              className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary"
+              className={WIZARD_INPUT_CLASS}
             />
             {errorText}
             <div className="mt-6 flex justify-end gap-3">
@@ -381,7 +382,7 @@ export default function StepUpDialog({ pollMs = 1500 }: Props) {
                 Cancel
               </Button>
               <Button type="submit" disabled={!password || busy}>
-                {busy ? "Confirming..." : "Confirm"}
+                {busy ? "Confirming…" : "Confirm"}
               </Button>
             </div>
           </form>

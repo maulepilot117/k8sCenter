@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import Field from "@/components/ui/form/Field.tsx";
 import Select from "@/components/ui/form/Select.tsx";
 import Stepper from "@/components/ui/form/Stepper.tsx";
@@ -30,20 +31,19 @@ interface PVCItem {
 }
 
 interface SnapshotClassItem {
-  metadata: { name: string };
-  driver?: string;
+  name: string;
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Source & Schedule", sub: "PVC, class & cron" },
+  { label: "Source and schedule", sub: "PVC, class and cron" },
   { label: "Retention", sub: "Snapshot count policy" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const SCHEDULE_PRESETS: { label: string; value: string }[] = [
-  { label: "Every hour", value: "0 * * * *" },
-  { label: "Daily midnight", value: "0 0 * * *" },
-  { label: "Weekly Sunday", value: "0 0 * * 0" },
+  { label: "Hourly", value: "0 * * * *" },
+  { label: "Daily at midnight", value: "0 0 * * *" },
+  { label: "Weekly on Sunday", value: "0 0 * * 0" },
   { label: "Custom", value: "" },
 ];
 
@@ -104,10 +104,13 @@ export default function ScheduledSnapshotWizard({
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const [namespaceList] = useNamespaces();
-  const [pvcs, setPvcs] = useState<PVCItem[]>([]);
-  const [snapshotClasses, setSnapshotClasses] = useState<SnapshotClassItem[]>(
-    [],
-  );
+  // null while loading; "failed" must not read as "there are none".
+  const [pvcList, setPvcs] = useState<PVCItem[] | "failed" | null>(null);
+  const [classList, setSnapshotClasses] = useState<
+    SnapshotClassItem[] | "failed" | null
+  >(null);
+  const pvcs = Array.isArray(pvcList) ? pvcList : [];
+  const snapshotClasses = Array.isArray(classList) ? classList : [];
   const [snapshotsAvailable, setSnapshotsAvailable] = useState(true);
 
   const [previewYaml, setPreviewYaml] = useState("");
@@ -123,6 +126,7 @@ export default function ScheduledSnapshotWizard({
   useEffect(() => {
     if (!namespace) return;
     let current = true;
+    setPvcs(null);
     apiGet<PVCItem[]>(`/v1/resources/pvcs/${namespace}?limit=500`)
       .then((resp) => {
         if (current && Array.isArray(resp.data)) {
@@ -137,7 +141,7 @@ export default function ScheduledSnapshotWizard({
         }
       })
       .catch(() => {
-        if (current) setPvcs([]);
+        if (current) setPvcs("failed");
       });
     return () => {
       current = false;
@@ -146,30 +150,24 @@ export default function ScheduledSnapshotWizard({
 
   // Fetch snapshot classes
   useEffect(() => {
-    apiGet<{ data: SnapshotClassItem[]; metadata: { available: boolean } }>(
-      "/v1/storage/snapshot-classes",
-    )
+    apiGet<SnapshotClassItem[]>("/v1/storage/snapshot-classes")
       .then((resp) => {
-        if (resp.data?.metadata?.available === false) {
+        const meta = resp.metadata as { available?: boolean } | undefined;
+        if (meta?.available === false) {
           setSnapshotsAvailable(false);
           return;
         }
-        const classes = resp.data?.data;
-        if (Array.isArray(classes)) {
-          setSnapshotClasses(classes);
-          if (classes.length > 0) {
-            setForm((prev) =>
-              prev.volumeSnapshotClassName
-                ? prev
-                : {
-                    ...prev,
-                    volumeSnapshotClassName: classes[0].metadata.name,
-                  },
-            );
-          }
+        const classes = Array.isArray(resp.data) ? resp.data : [];
+        setSnapshotClasses(classes);
+        if (classes.length > 0) {
+          setForm((prev) =>
+            prev.volumeSnapshotClassName
+              ? prev
+              : { ...prev, volumeSnapshotClassName: classes[0].name },
+          );
         }
       })
-      .catch(() => {});
+      .catch(() => setSnapshotClasses("failed"));
   }, []);
 
   const updateField = (field: string, value: unknown) => {
@@ -245,15 +243,15 @@ export default function ScheduledSnapshotWizard({
 
   const f = form;
   const snapshotClassOptions = [
-    "",
-    ...snapshotClasses.map((sc) => sc.metadata.name),
+    { value: "", label: "Select a class" },
+    ...snapshotClasses.map((sc) => sc.name),
   ];
 
   // CRD unavailable notice
   if (!snapshotsAvailable) {
     return (
       <WizardShell
-        title="Schedule Snapshot"
+        title="Schedule snapshots"
         steps={STEPS}
         current={0}
         onStep={() => {}}
@@ -262,37 +260,20 @@ export default function ScheduledSnapshotWizard({
         onNext={close}
         nextLabel="Close"
       >
-        <div
-          style={{
-            padding: "24px",
-            borderRadius: "12px",
-            border: "1px solid var(--warning)",
-            background: "color-mix(in srgb, var(--warning) 8%, transparent)",
-            maxWidth: "480px",
-          }}
-        >
-          <p
-            style={{
-              fontSize: "15px",
-              fontWeight: 500,
-              color: "var(--warning)",
-              margin: "0 0 8px",
-            }}
-          >
-            VolumeSnapshot CRDs not installed
-          </p>
-          <p style={{ fontSize: "13px", color: "var(--warning)", margin: 0 }}>
+        <Alert variant="warning" className="max-w-2xl">
+          <p className="font-medium">VolumeSnapshot CRDs not installed</p>
+          <p className="mt-1">
             VolumeSnapshot support is required for scheduled snapshots.
           </p>
-        </div>
+        </Alert>
       </WizardShell>
     );
   }
 
   return (
     <WizardShell
-      title="Schedule Snapshot"
-      subtitle={`Step ${step + 1} of 3 · namespace ${f.namespace}`}
+      title="Schedule snapshots"
+      subtitle={`Namespace ${f.namespace}`}
       icon={
         <svg
           width="21"
@@ -322,30 +303,15 @@ export default function ScheduledSnapshotWizard({
     >
       {/* Step 0: Source & Schedule */}
       {step === 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-            maxWidth: "440px",
-          }}
-        >
-          <Field label="Schedule Name">
+        <div className="flex max-w-2xl flex-col gap-4">
+          <Field label="Schedule name">
             <TextField
               value={f.name}
               onInput={(v) => updateField("name", v)}
               placeholder="e.g. daily-db-backup"
             />
             {errors.name && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.name}
-              </p>
+              <p className="text-xs text-danger">{errors.name}</p>
             )}
           </Field>
 
@@ -360,29 +326,22 @@ export default function ScheduledSnapshotWizard({
           <Field label="Source PVC">
             <Select
               value={f.sourcePVC}
-              options={["", ...pvcs.map((p) => p.metadata.name)]}
+              options={[
+                { value: "", label: "Select a PVC" },
+                ...pvcs.map((p) => p.metadata.name),
+              ]}
               onChange={(v) => updateField("sourcePVC", v)}
             />
             {errors.sourcePVC && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.sourcePVC}
-              </p>
+              <p className="text-xs text-danger">{errors.sourcePVC}</p>
             )}
             {pvcs.length === 0 && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--text-muted)",
-                  marginTop: "5px",
-                }}
-              >
-                No bound PVCs found in namespace {f.namespace}
+              <p className="text-xs text-text-muted">
+                {pvcList === null
+                  ? "Loading PVCs…"
+                  : pvcList === "failed"
+                    ? `Could not list PVCs in namespace ${f.namespace}.`
+                    : `No bound PVCs in namespace ${f.namespace}.`}
               </p>
             )}
           </Field>
@@ -394,38 +353,23 @@ export default function ScheduledSnapshotWizard({
               onChange={(v) => updateField("volumeSnapshotClassName", v)}
             />
             {errors.volumeSnapshotClassName && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
+              <p className="text-xs text-danger">
                 {errors.volumeSnapshotClassName}
               </p>
             )}
             {snapshotClasses.length === 0 && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--text-muted)",
-                  marginTop: "5px",
-                }}
-              >
-                No VolumeSnapshotClasses found in cluster
+              <p className="text-xs text-text-muted">
+                {classList === null
+                  ? "Loading VolumeSnapshotClasses…"
+                  : classList === "failed"
+                    ? "Could not list VolumeSnapshotClasses."
+                    : "No VolumeSnapshotClasses in this cluster."}
               </p>
             )}
           </Field>
 
           <Field label="Schedule">
-            <div
-              style={{
-                display: "flex",
-                gap: "8px",
-                flexWrap: "wrap",
-                marginBottom: "10px",
-              }}
-            >
+            <div className="mb-2 flex flex-wrap gap-2">
               {SCHEDULE_PRESETS.map((preset) => {
                 const active = preset.value
                   ? f.schedulePreset === preset.value
@@ -434,6 +378,7 @@ export default function ScheduledSnapshotWizard({
                   <button
                     key={preset.label}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => {
                       if (preset.value) {
                         updateField("schedule", preset.value);
@@ -442,20 +387,11 @@ export default function ScheduledSnapshotWizard({
                         updateField("schedulePreset", "");
                       }
                     }}
-                    style={{
-                      padding: "6px 14px",
-                      fontSize: "12px",
-                      fontWeight: 500,
-                      borderRadius: "8px",
-                      border: `1px solid ${
-                        active ? "var(--accent)" : "var(--border-subtle)"
-                      }`,
-                      background: active ? "var(--accent-dim)" : "transparent",
-                      color: active ? "var(--accent)" : "var(--text-secondary)",
-                      cursor: "pointer",
-                      fontFamily: "inherit",
-                      transition: "all 0.15s",
-                    }}
+                    className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
+                      active
+                        ? "border-brand bg-brand/10 text-text-primary"
+                        : "border-border-primary text-text-secondary hover:border-text-muted"
+                    }`}
                   >
                     {preset.label}
                   </button>
@@ -471,26 +407,16 @@ export default function ScheduledSnapshotWizard({
               />
             )}
             {f.schedule && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--text-muted)",
-                  marginTop: "5px",
-                }}
-              >
+              <p className="text-xs text-text-muted">
                 {cronToHuman(f.schedule)}
               </p>
             )}
+            <p className="text-xs text-text-muted">
+              Times are in UTC unless the cluster's controller manager uses
+              another time zone.
+            </p>
             {errors.schedule && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.schedule}
-              </p>
+              <p className="text-xs text-danger">{errors.schedule}</p>
             )}
           </Field>
         </div>
@@ -498,16 +424,9 @@ export default function ScheduledSnapshotWizard({
 
       {/* Step 1: Retention */}
       {step === 1 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "20px",
-            maxWidth: "440px",
-          }}
-        >
+        <div className="flex max-w-2xl flex-col gap-4">
           <Field
-            label="Retention Count"
+            label="Retention count"
             hint="Number of most-recent snapshots to keep. Older ones are deleted after each run."
           >
             <Stepper
@@ -517,61 +436,25 @@ export default function ScheduledSnapshotWizard({
               onChange={(v) => updateField("retentionCount", v)}
             />
             {errors.retentionCount && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.retentionCount}
-              </p>
+              <p className="text-xs text-danger">{errors.retentionCount}</p>
             )}
           </Field>
 
-          <div
-            style={{
-              padding: "14px 16px",
-              borderRadius: "12px",
-              border: "1px solid var(--accent)",
-              background: "var(--accent-dim)",
-            }}
-          >
-            <p
-              style={{
-                fontSize: "13px",
-                color: "var(--accent)",
-                margin: 0,
-                lineHeight: 1.5,
-              }}
-            >
+          <div className="space-y-2 text-sm text-text-secondary">
+            <p>
               A CronJob will run on schedule{" "}
-              <code
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: "12px",
-                  background:
-                    "color-mix(in srgb, var(--accent) 12%, transparent)",
-                  borderRadius: "4px",
-                  padding: "1px 5px",
-                }}
-              >
-                {f.schedule}
-              </code>
-              , create a VolumeSnapshot of{" "}
-              <strong>{f.sourcePVC || "(PVC)"}</strong>, and keep the{" "}
-              <strong>{f.retentionCount}</strong> most recent snapshots.
+              <span className="font-mono">{f.schedule}</span>, create a
+              VolumeSnapshot of{" "}
+              <span className="font-medium">{f.sourcePVC || "(PVC)"}</span>, and
+              keep the{" "}
+              <span className="font-medium tabular-nums">
+                {f.retentionCount}
+              </span>{" "}
+              most recent snapshots.
             </p>
-            <p
-              style={{
-                fontSize: "12px",
-                color: "var(--accent)",
-                margin: "8px 0 0",
-                lineHeight: 1.5,
-              }}
-            >
-              Also creates a ServiceAccount, Role, and RoleBinding with minimum
-              required permissions.
+            <p className="text-xs text-text-muted">
+              Also creates a ServiceAccount, Role, and RoleBinding with the
+              minimum required permissions.
             </p>
           </div>
         </div>
@@ -585,6 +468,7 @@ export default function ScheduledSnapshotWizard({
           loading={previewLoading}
           error={previewError}
           detailBasePath="/workloads/cronjobs"
+          detailKind="CronJob"
         />
       )}
     </WizardShell>

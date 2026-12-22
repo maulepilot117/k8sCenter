@@ -1,4 +1,9 @@
 import { useCallback, useRef, useState } from "react";
+import { stringify } from "yaml";
+import { AddButton } from "@/components/ui/AddButton.tsx";
+import { Input } from "@/components/ui/Input.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
@@ -6,7 +11,7 @@ import {
   FEATURE_REQUIREMENTS,
   useWizardFeatures,
 } from "@/lib/hooks/use-wizard-features.ts";
-import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX } from "@/lib/wizard-constants.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import {
@@ -46,8 +51,8 @@ interface HPAFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Target, replicas & metrics" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Target, replicas and metrics" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const HPA_ICON = (
@@ -278,11 +283,52 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
 
   const manifest = () => {
     const f = form;
-    const name = f.name || "<name>";
-    const ns = f.namespace || "default";
-    return `apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: ${name}\n  namespace: ${ns}\nspec:\n  scaleTargetRef:\n    apiVersion: apps/v1\n    kind: ${f.targetKind}\n    name: ${
-      f.targetName || "<target>"
-    }\n  minReplicas: ${f.minReplicas}\n  maxReplicas: ${f.maxReplicas}`;
+    const tolerance = (typed: string) => {
+      const pct = toleranceValue(typed, toleranceAllowed);
+      // The backend sends the percentage as a ratio in thousandths.
+      return pct === undefined
+        ? undefined
+        : { tolerance: `${Math.round(pct * 10)}m` };
+    };
+    const scaleUp = tolerance(f.scaleUpTolerance);
+    const scaleDown = tolerance(f.scaleDownTolerance);
+    return stringify({
+      apiVersion: "autoscaling/v2",
+      kind: "HorizontalPodAutoscaler",
+      metadata: { name: f.name || "<name>", namespace: f.namespace },
+      spec: {
+        scaleTargetRef: {
+          apiVersion: "apps/v1",
+          kind: f.targetKind,
+          name: f.targetName || "<target>",
+        },
+        minReplicas: f.minReplicas,
+        maxReplicas: f.maxReplicas,
+        metrics: f.metrics.map((m) => {
+          const target = {
+            type: m.targetType,
+            [m.targetType === "Utilization"
+              ? "averageUtilization"
+              : m.targetType === "Value"
+                ? "value"
+                : "averageValue"]:
+              m.targetType === "Utilization"
+                ? m.targetAverageValue
+                : String(m.targetAverageValue),
+          };
+          return m.type === "External"
+            ? {
+                type: m.type,
+                external: {
+                  metric: { name: m.metricName || "<metric>" },
+                  target,
+                },
+              }
+            : { type: m.type, resource: { name: m.resourceName, target } };
+        }),
+        behavior: scaleUp || scaleDown ? { scaleUp, scaleDown } : undefined,
+      },
+    });
   };
 
   const nextLabel = currentStep === 0 ? "Continue" : "Close";
@@ -299,7 +345,7 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
     <WizardShell
       title="Create HorizontalPodAutoscaler"
       icon={HPA_ICON}
-      subtitle="Automatically scale workload replicas"
+      subtitle={`Namespace ${form.namespace}`}
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -314,342 +360,222 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
       yaml={currentStep === 1 ? undefined : manifest()}
     >
       {currentStep === 0 && (
-        <div className="mx-auto max-w-lg space-y-4">
-          {/* Name */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Name <span className="text-danger">*</span>
-            </label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-              placeholder="e.g. my-app-hpa"
+        <div className="space-y-4">
+          <Input
+            id="hpa-name"
+            label="Name"
+            required
+            value={form.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="e.g. my-app-hpa"
+            error={errors.name}
+          />
+          <Select
+            id="hpa-namespace"
+            label="Namespace"
+            required
+            value={form.namespace}
+            onChange={(e) => updateField("namespace", e.currentTarget.value)}
+            options={namespaceList.map((ns) => ({ value: ns, label: ns }))}
+            error={errors.namespace}
+          />
+
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              id="hpa-target-kind"
+              label="Target kind"
+              value={form.targetKind}
+              onChange={(e) => updateField("targetKind", e.currentTarget.value)}
+              options={["Deployment", "StatefulSet", "ReplicaSet"].map((k) => ({
+                value: k,
+                label: k,
+              }))}
             />
-            {errors.name && (
-              <p className="mt-1 text-xs text-danger">{errors.name}</p>
-            )}
+            <Input
+              id="hpa-target-name"
+              label="Target name"
+              required
+              value={form.targetName}
+              title={form.targetName}
+              onChange={(e) => updateField("targetName", e.currentTarget.value)}
+              placeholder="e.g. my-app"
+              error={errors.targetName}
+            />
           </div>
 
-          {/* Namespace */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Namespace <span className="text-danger">*</span>
-            </label>
-            <select
-              value={form.namespace}
-              onChange={(e) => updateField("namespace", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {namespaceList.map((ns) => (
-                <option key={ns} value={ns}>
-                  {ns}
-                </option>
-              ))}
-            </select>
-            {errors.namespace && (
-              <p className="mt-1 text-xs text-danger">{errors.namespace}</p>
-            )}
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              id="hpa-min"
+              label="Min replicas"
+              type="number"
+              min={features.hpaScaleToZero === false ? 1 : 0}
+              value={form.minReplicas}
+              onChange={(e) => {
+                const n = parseInt(e.currentTarget.value, 10);
+                updateField("minReplicas", Number.isNaN(n) ? 1 : n);
+              }}
+              description={
+                !errors.minReplicas && features.hpaScaleToZero === false
+                  ? FEATURE_REQUIREMENTS.hpaScaleToZero
+                  : undefined
+              }
+              error={errors.minReplicas}
+            />
+            <Input
+              id="hpa-max"
+              label="Max replicas"
+              required
+              type="number"
+              min={1}
+              value={form.maxReplicas}
+              onChange={(e) =>
+                updateField(
+                  "maxReplicas",
+                  parseInt(e.currentTarget.value, 10) || 1,
+                )
+              }
+              error={errors.maxReplicas}
+            />
           </div>
 
-          {/* Scale Target */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Scale Target
-            </label>
-            <div className="mt-2 grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-text-muted mb-1">
-                  Kind
-                </label>
-                <select
-                  value={form.targetKind}
+          <div className="space-y-3">
+            <h2 className="m-0 text-sm font-medium text-text-primary">
+              Metrics
+            </h2>
+            {form.metrics.map((metric, i) => (
+              <div
+                key={metricKeys.keyAt(i)}
+                className="space-y-3 rounded-md border border-border-subtle p-3"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="m-0 text-sm font-medium text-text-secondary">
+                    Metric {i + 1}
+                  </h3>
+                  <RemoveButton
+                    onClick={() => removeMetric(i)}
+                    title={`Remove metric ${i + 1}`}
+                  />
+                </div>
+                <Select
+                  id={`hpa-metric-${i}-source`}
+                  label="Source"
+                  value={metric.type}
                   onChange={(e) =>
-                    updateField("targetKind", e.currentTarget.value)
-                  }
-                  className={WIZARD_INPUT_CLASS}
-                >
-                  <option value="Deployment">Deployment</option>
-                  <option value="StatefulSet">StatefulSet</option>
-                  <option value="ReplicaSet">ReplicaSet</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-text-muted mb-1">
-                  Name <span className="text-danger">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={form.targetName}
-                  onChange={(e) =>
-                    updateField("targetName", e.currentTarget.value)
-                  }
-                  className={WIZARD_INPUT_CLASS}
-                  placeholder="e.g. my-app"
-                />
-                {errors.targetName && (
-                  <p className="mt-1 text-xs text-danger">
-                    {errors.targetName}
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Replicas */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Replicas
-            </label>
-            <div className="mt-2 grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-text-muted mb-1">
-                  Min Replicas
-                </label>
-                <input
-                  type="number"
-                  min={features.hpaScaleToZero === false ? 1 : 0}
-                  value={form.minReplicas}
-                  onChange={(e) => {
-                    const n = parseInt(e.currentTarget.value, 10);
-                    updateField("minReplicas", Number.isNaN(n) ? 1 : n);
-                  }}
-                  className={WIZARD_INPUT_CLASS}
-                />
-                {!errors.minReplicas && features.hpaScaleToZero === false && (
-                  <p className="mt-1 text-xs text-text-muted">
-                    {FEATURE_REQUIREMENTS.hpaScaleToZero}
-                  </p>
-                )}
-                {errors.minReplicas && (
-                  <p className="mt-1 text-xs text-danger">
-                    {errors.minReplicas}
-                  </p>
-                )}
-              </div>
-              <div>
-                <label className="block text-xs text-text-muted mb-1">
-                  Max Replicas <span className="text-danger">*</span>
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  value={form.maxReplicas}
-                  onChange={(e) =>
-                    updateField(
-                      "maxReplicas",
-                      parseInt(e.currentTarget.value, 10) || 1,
+                    setMetricType(
+                      i,
+                      e.currentTarget.value as HPAMetricState["type"],
                     )
                   }
-                  className={WIZARD_INPUT_CLASS}
+                  options={[
+                    { value: "Resource", label: "Resource (CPU or memory)" },
+                    {
+                      value: "External",
+                      label: "External (from a metrics adapter)",
+                    },
+                  ]}
                 />
-                {errors.maxReplicas && (
-                  <p className="mt-1 text-xs text-danger">
-                    {errors.maxReplicas}
-                  </p>
+                {metric.type === "External" ? (
+                  <Input
+                    id={`hpa-metric-${i}-name`}
+                    label="Metric name"
+                    required
+                    value={metric.metricName}
+                    title={metric.metricName}
+                    onChange={(e) =>
+                      updateMetric(i, "metricName", e.currentTarget.value)
+                    }
+                    placeholder="e.g. queue_messages_ready"
+                    error={errors[`metrics_${i}_metricName`]}
+                  />
+                ) : (
+                  <Select
+                    id={`hpa-metric-${i}-resource`}
+                    label="Resource"
+                    value={metric.resourceName}
+                    onChange={(e) =>
+                      updateMetric(i, "resourceName", e.currentTarget.value)
+                    }
+                    options={[
+                      { value: "cpu", label: "CPU" },
+                      { value: "memory", label: "Memory" },
+                    ]}
+                  />
                 )}
-              </div>
-            </div>
-          </div>
-
-          {/* Metrics */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Metrics
-            </label>
-            <div className="mt-2 space-y-3">
-              {form.metrics.map((metric, i) => (
-                <div
-                  key={metricKeys.keyAt(i)}
-                  className="rounded-md border border-border-primary p-3 space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-text-muted">
-                      Metric {i + 1}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeMetric(i)}
-                      className="rounded p-1 text-text-muted hover:bg-danger-dim hover:text-danger"
-                      title="Remove metric"
-                    >
-                      <svg
-                        className="h-4 w-4"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                      >
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth={2}
-                          d="M6 18L18 6M6 6l12 12"
-                        />
-                      </svg>
-                    </button>
-                  </div>
-                  <div>
-                    <label className="block text-xs text-text-muted mb-1">
-                      Source
-                    </label>
-                    <select
-                      value={metric.type}
-                      onChange={(e) =>
-                        setMetricType(
-                          i,
-                          e.currentTarget.value as HPAMetricState["type"],
-                        )
-                      }
-                      className={WIZARD_INPUT_CLASS}
-                    >
-                      <option value="Resource">Resource (CPU or memory)</option>
-                      <option value="External">
-                        External (from a metrics adapter)
-                      </option>
-                    </select>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {metric.type === "External" ? (
-                      <div>
-                        <label className="block text-xs text-text-muted mb-1">
-                          Metric name <span className="text-danger">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={metric.metricName}
-                          onChange={(e) =>
-                            updateMetric(i, "metricName", e.currentTarget.value)
-                          }
-                          className={WIZARD_INPUT_CLASS}
-                          placeholder="e.g. queue_messages_ready"
-                        />
-                        {errors[`metrics_${i}_metricName`] && (
-                          <p className="mt-1 text-xs text-danger">
-                            {errors[`metrics_${i}_metricName`]}
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="block text-xs text-text-muted mb-1">
-                          Resource
-                        </label>
-                        <select
-                          value={metric.resourceName}
-                          onChange={(e) =>
-                            updateMetric(
-                              i,
-                              "resourceName",
-                              e.currentTarget.value,
-                            )
-                          }
-                          className={WIZARD_INPUT_CLASS}
-                        >
-                          <option value="cpu">CPU</option>
-                          <option value="memory">Memory</option>
-                        </select>
-                      </div>
-                    )}
-                    <div>
-                      <label className="block text-xs text-text-muted mb-1">
-                        Target Type
-                      </label>
-                      <select
-                        value={metric.targetType}
-                        onChange={(e) =>
-                          updateMetric(i, "targetType", e.currentTarget.value)
-                        }
-                        className={WIZARD_INPUT_CLASS}
-                      >
-                        {metric.type === "External" ? (
-                          <option value="Value">Value</option>
-                        ) : (
-                          <option value="Utilization">Utilization</option>
-                        )}
-                        <option value="AverageValue">AverageValue</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-text-muted mb-1">
-                        Target Value <span className="text-danger">*</span>
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={metric.targetAverageValue}
-                        onChange={(e) =>
-                          updateMetric(
-                            i,
-                            "targetAverageValue",
-                            parseInt(e.currentTarget.value, 10) || 1,
-                          )
-                        }
-                        className={WIZARD_INPUT_CLASS}
-                        placeholder="80"
-                      />
-                      {errors[`metrics_${i}_targetAverageValue`] && (
-                        <p className="mt-1 text-xs text-danger">
-                          {errors[`metrics_${i}_targetAverageValue`]}
-                        </p>
-                      )}
-                    </div>
-                  </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <Select
+                    id={`hpa-metric-${i}-target-type`}
+                    label="Target type"
+                    value={metric.targetType}
+                    onChange={(e) =>
+                      updateMetric(i, "targetType", e.currentTarget.value)
+                    }
+                    options={[
+                      metric.type === "External" ? "Value" : "Utilization",
+                      "AverageValue",
+                    ].map((t) => ({ value: t, label: t }))}
+                  />
+                  <Input
+                    id={`hpa-metric-${i}-value`}
+                    label="Target value"
+                    required
+                    type="number"
+                    min={1}
+                    value={metric.targetAverageValue}
+                    onChange={(e) =>
+                      updateMetric(
+                        i,
+                        "targetAverageValue",
+                        parseInt(e.currentTarget.value, 10) || 1,
+                      )
+                    }
+                    description={targetUnit(metric)}
+                    error={errors[`metrics_${i}_targetAverageValue`]}
+                  />
                 </div>
-              ))}
+              </div>
+            ))}
+            <div>
+              <AddButton onClick={addMetric}>Add metric</AddButton>
             </div>
-            <button
-              type="button"
-              onClick={addMetric}
-              className="mt-2 text-sm text-brand hover:text-brand/80"
-            >
-              + Add metric
-            </button>
           </div>
 
-          {/* Tolerance */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
+          <fieldset className="space-y-2">
+            <legend className="mb-1 text-sm font-medium text-text-secondary">
               Tolerance
-            </label>
-            <p className="mt-1 text-xs text-text-muted">
+            </legend>
+            <p className="text-xs text-text-muted">
               How far the metric may drift from its target before the autoscaler
               acts, as a percentage. Leave empty for the cluster default (10%).
             </p>
-            <div className="mt-2 grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-3">
               {(
                 [
-                  ["scaleUpTolerance", "Scale up"],
-                  ["scaleDownTolerance", "Scale down"],
+                  ["scaleUpTolerance", "Scale up (%)"],
+                  ["scaleDownTolerance", "Scale down (%)"],
                 ] as const
               ).map(([key, label]) => (
-                <div key={key}>
-                  <label className="block text-xs text-text-muted mb-1">
-                    {label} (%)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    step="0.1"
-                    value={form[key]}
-                    disabled={!toleranceAllowed}
-                    onChange={(e) => updateField(key, e.currentTarget.value)}
-                    className={WIZARD_INPUT_CLASS}
-                    placeholder="10"
-                  />
-                  {errors[key] && (
-                    <p className="mt-1 text-xs text-danger">{errors[key]}</p>
-                  )}
-                </div>
+                <Input
+                  key={key}
+                  id={`hpa-${key}`}
+                  label={label}
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={form[key]}
+                  disabled={!toleranceAllowed}
+                  onChange={(e) => updateField(key, e.currentTarget.value)}
+                  placeholder="10"
+                  error={errors[key]}
+                />
               ))}
             </div>
             {!toleranceAllowed && (
-              <p className="mt-1 text-xs text-text-muted">
+              <p className="text-xs text-text-muted">
                 {FEATURE_REQUIREMENTS.hpaTolerance}
               </p>
             )}
-          </div>
+          </fieldset>
         </div>
       )}
 
@@ -671,4 +597,17 @@ export default function HPAWizard({ onClose }: { onClose?: () => void }) {
 function toleranceValue(typed: string, allowed: boolean): number | undefined {
   const v = typed.trim();
   return allowed && v !== "" ? Number(v) : undefined;
+}
+
+/** What the target value counts, so the number is not read as a percentage. */
+function targetUnit(m: HPAMetricState): string {
+  if (m.targetType === "Utilization") return "Percent of the pods' requests.";
+  if (m.type === "External") {
+    return m.targetType === "Value"
+      ? "Total value of the metric."
+      : "Value of the metric per pod.";
+  }
+  return m.resourceName === "cpu"
+    ? "Whole CPU cores per pod."
+    : "Bytes per pod.";
 }

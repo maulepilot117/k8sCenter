@@ -87,6 +87,15 @@ async function settle() {
   }
 }
 
+const dialog = (root: HTMLElement) =>
+  root.querySelector('[role="dialog"]') as HTMLElement;
+
+/** Presses the form's button, then the confirming button of its dialog. */
+async function confirmed(root: HTMLElement) {
+  await click(button(root, "Clear identity"));
+  await click(button(dialog(root), "Clear"));
+}
+
 async function mount() {
   view = render(
     <ComplianceIdentityForm
@@ -219,13 +228,10 @@ test("a blank username cannot be saved", async () => {
 test("clear asks for confirmation, sends DELETE, and badges not configured", async () => {
   replies.GET = { status: 200, body: { data: IDENTITY } };
   replies.DELETE = { status: 204 };
-  let asked = "";
-  globalThis.confirm = (m?: string) => {
-    asked = m ?? "";
-    return true;
-  };
   const root = await mount();
   await click(button(root, "Clear identity"));
+  const asked = dialog(root).textContent;
+  await click(button(dialog(root), "Clear"));
   expect(asked).toContain("Clear this compliance identity");
   expect(calls.some((c) => c.method === "DELETE")).toBe(true);
   expect(badges.at(-1)).toEqual(["c1", "not-configured"]);
@@ -235,9 +241,9 @@ test("clear asks for confirmation, sends DELETE, and badges not configured", asy
 
 test("declining the clear confirmation sends nothing", async () => {
   replies.GET = { status: 200, body: { data: IDENTITY } };
-  globalThis.confirm = () => false;
   const root = await mount();
   await click(button(root, "Clear identity"));
+  await click(button(dialog(root), "Cancel"));
   expect(calls.some((c) => c.method === "DELETE")).toBe(false);
   expect(badges.at(-1)).toEqual(["c1", "configured"]);
 });
@@ -269,7 +275,6 @@ test("a late save answer does not undo a clear made after it (review #2)", async
   replies.GET = { status: 200, body: { data: IDENTITY } };
   replies.PUT = { status: 200, body: { data: IDENTITY } };
   replies.DELETE = { status: 204 };
-  globalThis.confirm = () => true;
   let release = () => {};
   putGate = new Promise<void>((r) => {
     release = r;
@@ -280,9 +285,17 @@ test("a late save answer does not undo a clear made after it (review #2)", async
   await click(button(first, "Save"));
   await unmount();
   const second = await mount();
-  await click(button(second, "Clear identity"));
+  await confirmed(second);
   expect(badges.at(-1)).toEqual(["c1", "not-configured"]);
   release();
   await settle();
   expect(badges.at(-1)).toEqual(["c1", "not-configured"]);
+});
+
+test("after a failed load, Save stays off so stored values are not replaced", async () => {
+  replies.GET = { status: 500, body: {} };
+  const root = await mount();
+  await type(byLabel(root, USER), "someone");
+  expect(button(root, "Save").disabled).toBe(true);
+  expect(root.textContent).toContain("could not be loaded");
 });

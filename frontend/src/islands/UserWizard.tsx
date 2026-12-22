@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
+import { Input } from "@/components/ui/Input.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
@@ -19,15 +20,15 @@ interface UserFormState {
 }
 
 const PASSWORD_STEPS: WizardStep[] = [
-  { label: "Account", sub: "Username & password" },
-  { label: "Review", sub: "Confirm & create" },
+  { label: "Account", sub: "Username and password" },
+  { label: "Review", sub: "Confirm and create" },
 ];
 
 // While passkeys are available a new account has no password: its owner
 // registers a passkey through the enrollment link (passkey plan R10).
 const PASSKEY_STEPS: WizardStep[] = [
-  { label: "Account", sub: "Username & role" },
-  { label: "Review", sub: "Confirm & create" },
+  { label: "Account", sub: "Username and role" },
+  { label: "Review", sub: "Confirm and create" },
 ];
 
 function initialState(): UserFormState {
@@ -107,6 +108,10 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
     }
 
     setErrors(errs);
+    // An error inside the closed section would otherwise block unseen.
+    if (errs.k8sUsername || errs.k8sGroups) {
+      setForm((prev) => ({ ...prev, showAdvanced: true }));
+    }
     return Object.keys(errs).length === 0;
   };
 
@@ -169,13 +174,15 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
   };
 
   const f = form;
-  const effectiveK8sUser = f.k8sUsername || f.username || "(same as username)";
+  // Mirrors the payload: a closed Advanced section sends neither field.
+  const effectiveK8sUser = (f.showAdvanced && f.k8sUsername) || f.username;
   const effectiveK8sGroups =
     f.showAdvanced && f.k8sGroups ? f.k8sGroups : "system:authenticated";
 
   return (
     <WizardShell
-      title="Create User"
+      title="Create user"
+      subtitle="Local account"
       steps={passkeys ? PASSKEY_STEPS : PASSWORD_STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -185,36 +192,21 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
       onBack={goBack}
       onNext={created ? close : currentStep === 0 ? goNext : handleSubmit}
       nextLabel={
-        created ? "Done" : currentStep === 0 ? "Continue" : "Create User"
+        created ? "Done" : currentStep === 0 ? "Continue" : "Create user"
       }
     >
       {created ? (
-        <div className="mx-auto max-w-lg">
-          <div className="rounded-lg border border-success bg-success-dim p-6">
-            <div className="flex items-center gap-3">
-              <svg
-                className="h-6 w-6 text-success"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M5 13l4 4L19 7"
-                />
-              </svg>
-              <h2 className="text-lg font-semibold text-success">
-                User Created
-              </h2>
-            </div>
-            <p className="mt-2 text-sm text-success">
-              User "{f.username}" has been created successfully.
+        <div className="max-w-2xl">
+          <div className="rounded-lg border border-border-primary bg-surface p-6">
+            <h2 className="text-lg font-medium text-text-primary">
+              User created
+            </h2>
+            <p className="mt-2 text-sm text-text-secondary">
+              User "{f.username}" was created.
               {link
                 ? ` They sign in with a passkey: send them this link to register one.`
                 : ""}{" "}
-              To grant permissions, create a Role Binding.
+              To grant permissions, create a ClusterRoleBinding.
             </p>
             {link && (
               <div className="mt-4">
@@ -227,7 +219,7 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
                 className="inline-flex items-center rounded-md bg-brand px-4 py-2 text-sm font-medium hover:bg-brand/90"
                 style={{ color: "var(--bg-base)" }}
               >
-                Create Role Binding
+                Create ClusterRoleBinding
               </a>
               <button
                 type="button"
@@ -240,28 +232,21 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
           </div>
         </div>
       ) : (
-        <div className="mx-auto max-w-lg">
+        <div className="max-w-2xl">
           {/* Step 1: Account */}
           {currentStep === 0 && (
             <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-text-secondary">
-                  Username <span className="text-error">*</span>
-                </label>
-                <input
-                  ref={usernameRef}
-                  type="text"
-                  value={f.username}
-                  onChange={(e) =>
-                    updateField("username", e.currentTarget.value)
-                  }
-                  className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-                  placeholder="e.g. john.doe"
-                />
-                {errors.username && (
-                  <p className="mt-1 text-xs text-error">{errors.username}</p>
-                )}
-              </div>
+              <Input
+                ref={usernameRef}
+                id="new-user-username"
+                label="Username"
+                required
+                type="text"
+                value={f.username}
+                onChange={(e) => updateField("username", e.currentTarget.value)}
+                placeholder="e.g. john.doe"
+                error={errors.username}
+              />
 
               {passkeys ? (
                 <p className="text-sm text-text-muted">
@@ -271,45 +256,30 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
                 </p>
               ) : (
                 <>
-                  <div>
-                    <label className="block text-sm font-medium text-text-secondary">
-                      Password <span className="text-error">*</span>
-                    </label>
-                    <input
-                      type="password"
-                      value={f.password}
-                      onChange={(e) =>
-                        updateField("password", e.currentTarget.value)
-                      }
-                      className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-                      placeholder="Minimum 8 characters"
-                    />
-                    {errors.password && (
-                      <p className="mt-1 text-xs text-error">
-                        {errors.password}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-text-secondary">
-                      Confirm Password <span className="text-error">*</span>
-                    </label>
-                    <input
-                      type="password"
-                      value={f.confirmPassword}
-                      onChange={(e) =>
-                        updateField("confirmPassword", e.currentTarget.value)
-                      }
-                      className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-                      placeholder="Re-enter password"
-                    />
-                    {errors.confirmPassword && (
-                      <p className="mt-1 text-xs text-error">
-                        {errors.confirmPassword}
-                      </p>
-                    )}
-                  </div>
+                  <Input
+                    id="new-user-password"
+                    label="Password"
+                    required
+                    type="password"
+                    value={f.password}
+                    onChange={(e) =>
+                      updateField("password", e.currentTarget.value)
+                    }
+                    placeholder="Minimum 8 characters"
+                    error={errors.password}
+                  />
+                  <Input
+                    id="new-user-confirm-password"
+                    label="Confirm password"
+                    required
+                    type="password"
+                    value={f.confirmPassword}
+                    onChange={(e) =>
+                      updateField("confirmPassword", e.currentTarget.value)
+                    }
+                    placeholder="Re-enter password"
+                    error={errors.confirmPassword}
+                  />
                 </>
               )}
 
@@ -323,7 +293,7 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
                     const checked = e.currentTarget.checked;
                     updateField("roles", checked ? ["admin"] : []);
                   }}
-                  className="h-4 w-4 rounded border-border-primary text-brand focus:ring-brand border-border-primary"
+                  className="h-4 w-4 rounded border-border-primary text-brand focus:ring-brand"
                 />
                 <label
                   htmlFor="admin-role"
@@ -341,9 +311,9 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
                 <button
                   type="button"
                   onClick={() => updateField("showAdvanced", !f.showAdvanced)}
-                  className="flex w-full items-center justify-between px-4 py-3 text-sm font-medium text-text-secondary hover:bg-surface text-text-muted /50"
+                  className="flex w-full items-center justify-between px-4 py-3 text-sm font-medium text-text-secondary hover:bg-hover"
                 >
-                  <span>Advanced: Kubernetes Identity</span>
+                  <span>Advanced: Kubernetes identity</span>
                   <svg
                     className={`h-4 w-4 transition-transform ${
                       f.showAdvanced ? "rotate-180" : ""
@@ -363,53 +333,30 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
 
                 {f.showAdvanced && (
                   <div className="space-y-4 border-t border-border-primary px-4 py-4">
-                    <div>
-                      <label className="block text-sm font-medium text-text-secondary">
-                        K8s Username
-                      </label>
-                      <input
-                        type="text"
-                        value={f.k8sUsername}
-                        onChange={(e) =>
-                          updateField("k8sUsername", e.currentTarget.value)
-                        }
-                        className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-                        placeholder={f.username || "Defaults to local username"}
-                      />
-                      <p className="mt-1 text-xs text-text-muted">
-                        The username used for Kubernetes RBAC impersonation.
-                        Defaults to the local username.
-                      </p>
-                      {errors.k8sUsername && (
-                        <p className="mt-1 text-xs text-error">
-                          {errors.k8sUsername}
-                        </p>
-                      )}
-                    </div>
-
-                    <div>
-                      <label className="block text-sm font-medium text-text-secondary">
-                        K8s Groups
-                      </label>
-                      <input
-                        type="text"
-                        value={f.k8sGroups}
-                        onChange={(e) =>
-                          updateField("k8sGroups", e.currentTarget.value)
-                        }
-                        className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-                        placeholder="system:authenticated"
-                      />
-                      <p className="mt-1 text-xs text-text-muted">
-                        Comma-separated list of Kubernetes groups. Defaults to
-                        "system:authenticated".
-                      </p>
-                      {errors.k8sGroups && (
-                        <p className="mt-1 text-xs text-error">
-                          {errors.k8sGroups}
-                        </p>
-                      )}
-                    </div>
+                    <Input
+                      id="new-user-k8s-username"
+                      label="Kubernetes username"
+                      type="text"
+                      value={f.k8sUsername}
+                      onChange={(e) =>
+                        updateField("k8sUsername", e.currentTarget.value)
+                      }
+                      placeholder={f.username || "Defaults to local username"}
+                      description="The username used for Kubernetes RBAC impersonation. Defaults to the local username."
+                      error={errors.k8sUsername}
+                    />
+                    <Input
+                      id="new-user-k8s-groups"
+                      label="Kubernetes groups"
+                      type="text"
+                      value={f.k8sGroups}
+                      onChange={(e) =>
+                        updateField("k8sGroups", e.currentTarget.value)
+                      }
+                      placeholder="system:authenticated"
+                      description='Comma-separated list of Kubernetes groups. Defaults to "system:authenticated".'
+                      error={errors.k8sGroups}
+                    />
                   </div>
                 )}
               </div>
@@ -420,32 +367,32 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
           {currentStep === 1 && (
             <div className="space-y-4">
               <div className="rounded-lg border border-border-primary bg-surface p-4">
-                <h3 className="text-sm font-semibold text-text-secondary">
+                <h3 className="text-sm font-medium text-text-primary">
                   Summary
                 </h3>
                 <dl className="mt-3 space-y-2 text-sm">
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-4">
                     <dt className="text-text-muted">Username</dt>
-                    <dd className="font-medium text-text-primary">
+                    <dd className="break-all text-right font-medium text-text-primary">
                       {f.username}
                     </dd>
                   </div>
-                  <div className="flex justify-between">
-                    <dt className="text-text-muted">K8s Username</dt>
-                    <dd className="font-medium text-text-primary">
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-text-muted">Kubernetes username</dt>
+                    <dd className="break-all text-right font-medium text-text-primary">
                       {effectiveK8sUser}
                     </dd>
                   </div>
-                  <div className="flex justify-between">
-                    <dt className="text-text-muted">K8s Groups</dt>
-                    <dd className="font-medium text-text-primary">
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-text-muted">Kubernetes groups</dt>
+                    <dd className="break-all text-right font-medium text-text-primary">
                       {effectiveK8sGroups}
                     </dd>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-4">
                     <dt className="text-text-muted">Roles</dt>
-                    <dd className="font-medium text-text-primary">
-                      {f.roles.length > 0 ? f.roles.join(",") : "none"}
+                    <dd className="break-all text-right font-medium text-text-primary">
+                      {f.roles.length > 0 ? f.roles.join(", ") : "none"}
                     </dd>
                   </div>
                 </dl>

@@ -227,17 +227,17 @@ test("HPA: a Utilization target above 100 blocks Next, AverageValue allows it", 
 test("HPA: metric rows add and remove, and removing the last restores one default row", async () => {
   render(<HPAWizard onClose={() => {}} />);
   fillHpa();
-  click(body().getByRole("button", { name: "+ Add metric" }));
-  expect(body().getAllByTitle("Remove metric")).toHaveLength(2);
+  click(body().getByRole("button", { name: "Add metric" }));
+  expect(body().getAllByTitle(/^Remove metric/)).toHaveLength(2);
   // Each row has Source, Resource and Target Type selects. Row 2 becomes Memory; removing row 1 leaves it.
   pick(all<HTMLSelectElement>("select")[6], "memory");
-  click(body().getAllByTitle("Remove metric")[0]);
+  click(body().getByTitle("Remove metric 1"));
   const remaining = all<HTMLSelectElement>("select");
   expect(remaining[3].value).toBe("memory");
   // Removing the only row puts a fresh CPU row back.
-  click(body().getByTitle("Remove metric"));
+  click(body().getByTitle("Remove metric 1"));
   expect(all<HTMLSelectElement>("select")[3].value).toBe("cpu");
-  expect(body().getAllByTitle("Remove metric")).toHaveLength(1);
+  expect(body().getAllByTitle(/^Remove metric/)).toHaveLength(1);
   await next();
   expect((await previewBody("hpa")).metrics).toEqual([
     expect.objectContaining({ resourceName: "cpu", targetType: "Utilization" }),
@@ -287,7 +287,7 @@ test("PDB: the review step posts minAvailable by default", async () => {
 test("PDB: choosing Max Unavailable posts maxUnavailable and not minAvailable", async () => {
   render(<PDBWizard onClose={() => {}} />);
   fillPdb();
-  click(body().getByLabelText("Max Unavailable"));
+  click(body().getByLabelText("Max unavailable"));
   type(body().getByPlaceholderText("e.g. 1 or 50%"), "50%");
   await next();
   const sent = await previewBody("pdb");
@@ -326,14 +326,14 @@ test("PDB: a value without a key does not count as a selector label", async () =
 
 test("PDB: removing a selector row keeps the other rows' values", () => {
   render(<PDBWizard onClose={() => {}} />);
-  click(body().getByRole("button", { name: "+ Add label" }));
-  click(body().getByRole("button", { name: "+ Add label" }));
+  click(body().getByRole("button", { name: "Add label" }));
+  click(body().getByRole("button", { name: "Add label" }));
   const keys = () =>
     body().getAllByPlaceholderText("Key") as HTMLInputElement[];
   type(keys()[0], "a");
   type(keys()[1], "b");
   type(keys()[2], "c");
-  click(body().getAllByTitle("Remove label")[1]);
+  click(body().getByTitle("Remove label 2"));
   expect(keys().map((k) => k.value)).toEqual(["a", "c"]);
 });
 
@@ -345,14 +345,12 @@ async function toStep(n: number) {
 
 test("NamespaceLimits: the defaults advance through each step to the review", async () => {
   render(<NamespaceLimitsWizard onClose={() => {}} />);
-  body().getByText("Step 1 of 4", { exact: false });
   await next();
-  await waitFor(() => body().getByText("Step 2 of 4", { exact: false }));
+  body().getByPlaceholderText("e.g. 8 or 8000m");
   await next();
-  await waitFor(() => body().getByText("Step 3 of 4", { exact: false }));
+  body().getByRole("heading", { name: "Container limits" });
   await next();
-  await waitFor(() => body().getByText("Step 4 of 4", { exact: false }));
-  expect(previewCall("namespace-limits")).toBeDefined();
+  await waitFor(() => expect(previewCall("namespace-limits")).toBeDefined());
 });
 
 test("NamespaceLimits: an empty quota name shows its error and does not advance", async () => {
@@ -360,7 +358,7 @@ test("NamespaceLimits: an empty quota name shows its error and does not advance"
   type(body().getByPlaceholderText("e.g. default-quota"), "");
   await next();
   body().getByText("Must be lowercase alphanumeric with hyphens, 1-63 chars");
-  body().getByText("Step 1 of 4", { exact: false });
+  body().getByPlaceholderText("e.g. default-quota");
 });
 
 test("NamespaceLimits: an empty CPU quota blocks the quota step", async () => {
@@ -369,7 +367,7 @@ test("NamespaceLimits: an empty CPU quota blocks the quota step", async () => {
   type(body().getByPlaceholderText("e.g. 8 or 8000m"), "");
   await next();
   body().getByText("CPU limit is required");
-  body().getByText("Step 2 of 4", { exact: false });
+  body().getByPlaceholderText("e.g. 8 or 8000m");
 });
 
 test("NamespaceLimits: an empty default CPU blocks the LimitRange step", async () => {
@@ -378,7 +376,7 @@ test("NamespaceLimits: an empty default CPU blocks the LimitRange step", async (
   type(body().getAllByPlaceholderText("e.g. 250m")[0], "");
   await next();
   body().getByText("Required");
-  body().getByText("Step 3 of 4", { exact: false });
+  body().getByRole("heading", { name: "Container limits" });
   expect(previewCall("namespace-limits")).toBeUndefined();
 });
 
@@ -433,8 +431,8 @@ const SECRET_TOKEN = "tok-setup-abc123";
 
 async function openAdminStep() {
   render(<SetupWizard />);
-  click(body().getByRole("button", { name: "Get Started" }));
-  await waitFor(() => body().getByText("Create Admin Account"));
+  click(body().getByRole("button", { name: "Get started" }));
+  await waitFor(() => body().getByText("Create admin account"));
 }
 
 function adminFields() {
@@ -452,7 +450,7 @@ function fillAdmin(confirm = SECRET_PASSWORD) {
 }
 
 const createButton = () =>
-  body().getByRole("button", { name: /Create Account/ }) as HTMLButtonElement;
+  body().getByRole("button", { name: /Create account/ }) as HTMLButtonElement;
 
 function spyConsole() {
   const seen: string[] = [];
@@ -476,8 +474,8 @@ function spyConsole() {
 test("Setup: the welcome step leads to the admin account form", async () => {
   render(<SetupWizard />);
   body().getByText("Welcome to k8sCenter");
-  click(body().getByRole("button", { name: "Get Started" }));
-  await waitFor(() => body().getByText("Create Admin Account"));
+  click(body().getByRole("button", { name: "Get started" }));
+  await waitFor(() => body().getByText("Create admin account"));
 });
 
 test("Setup: Create Account stays disabled until a username and password are typed", async () => {
@@ -497,7 +495,7 @@ test("Setup: a mismatched password confirmation blocks submit", async () => {
   });
   body().getByText("Passwords do not match");
   expect(calls.filter((c) => c.url.includes("/setup/init"))).toHaveLength(0);
-  body().getByText("Create Admin Account");
+  body().getByText("Create admin account");
 });
 
 test("Setup: a password under 8 characters blocks submit", async () => {
@@ -521,7 +519,7 @@ test("Setup: the request carries the typed username and token, keeps secrets out
     await act(async () => {
       click(createButton());
     });
-    await waitFor(() => body().getByText("Setup Complete"));
+    await waitFor(() => body().getByText("Setup complete"));
 
     const init = calls.find((c) => c.url === "/api/v1/setup/init");
     expect(init).toBeDefined();
@@ -572,7 +570,7 @@ test("Setup: a double-click on Create Account sends one setup request", async ()
   await act(async () => {
     release();
   });
-  await waitFor(() => body().getByText("Setup Complete"));
+  await waitFor(() => body().getByText("Setup complete"));
   expect(calls.filter((c) => c.url === "/api/v1/setup/init")).toHaveLength(1);
 });
 
@@ -584,12 +582,44 @@ test("Setup: a rejected setup request shows the server message and can be retrie
     click(createButton());
   });
   await waitFor(() => body().getByText("Setup token is invalid"));
-  body().getByText("Create Admin Account");
+  body().getByText("Create admin account");
   expect(createButton().disabled).toBe(false);
   initError = null;
   await act(async () => {
     click(createButton());
   });
-  await waitFor(() => body().getByText("Setup Complete"));
+  await waitFor(() => body().getByText("Setup complete"));
   expect(calls.filter((c) => c.url === "/api/v1/setup/init")).toHaveLength(2);
+});
+
+test("NamespaceLimits: a blank maximum blocks the LimitRange step", async () => {
+  render(<NamespaceLimitsWizard onClose={() => {}} />);
+  await toStep(3);
+  type(body().getAllByPlaceholderText("e.g. 250m")[2], "");
+  await next();
+  body().getByText("Required");
+  expect(previewCall("namespace-limits")).toBeUndefined();
+});
+
+test("NamespaceLimits: a zero count limit is refused, not dropped", async () => {
+  render(<NamespaceLimitsWizard onClose={() => {}} />);
+  await toStep(2);
+  click(body().getByRole("button", { name: "Show advanced options" }));
+  type(body().getByLabelText("Secrets"), "0");
+  await next();
+  body().getByText("Must be at least 1, or empty for no limit");
+  body().getByPlaceholderText("e.g. 8 or 8000m");
+});
+
+test("PDB: a second value without a key or a repeated key blocks Next", async () => {
+  render(<PDBWizard onClose={() => {}} />);
+  fillPdb();
+  click(body().getByRole("button", { name: "Add label" }));
+  type(body().getAllByPlaceholderText("Value")[1], "orphan");
+  await next();
+  body().getByText(/Every value needs a key/);
+  type(body().getAllByPlaceholderText("Key")[1], "app");
+  await next();
+  body().getByText("Each label key can appear only once.");
+  expect(previewCall("pdb")).toBeUndefined();
 });

@@ -1,15 +1,16 @@
 import { useCallback, useRef, useState } from "react";
+import { Input } from "@/components/ui/Input.tsx";
 import { Select } from "@/components/ui/Select.tsx";
-import { ContainerForm } from "@/components/wizard/ContainerForm.tsx";
+import {
+  ContainerForm,
+  containerRowErrors,
+} from "@/components/wizard/ContainerForm.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import {
   DNS_LABEL_REGEX,
-  ENV_VAR_NAME_REGEX,
-  MAX_PORT,
   RESTART_POLICY_OPTIONS,
-  WIZARD_INPUT_CLASS,
 } from "@/lib/wizard-constants.ts";
 import type { EnvVarEntry, PortEntry } from "@/lib/wizard-types.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
@@ -40,9 +41,9 @@ interface JobFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Basics", sub: "Name & job config" },
-  { label: "Container", sub: "Image & resources" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Basics", sub: "Name and run settings" },
+  { label: "Container", sub: "Image and resources" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(): JobFormState {
@@ -116,19 +117,7 @@ export default function JobWizard({ onClose }: { onClose?: () => void }) {
 
     if (step === 1) {
       if (!f.image) errs.image = "Required";
-      f.ports.forEach((p, i) => {
-        if (
-          p.containerPort &&
-          (p.containerPort < 1 || p.containerPort > MAX_PORT)
-        ) {
-          errs[`ports[${i}].containerPort`] = `Must be 1-${MAX_PORT}`;
-        }
-      });
-      f.envVars.forEach((e, i) => {
-        if (e.name && !ENV_VAR_NAME_REGEX.test(e.name)) {
-          errs[`envVars[${i}].name`] = "Invalid env var name";
-        }
-      });
+      Object.assign(errs, containerRowErrors(f.ports, f.envVars));
     }
 
     setErrors(errs);
@@ -247,7 +236,7 @@ export default function JobWizard({ onClose }: { onClose?: () => void }) {
   return (
     <WizardShell
       title="Create Job"
-      subtitle={form.namespace || "default"}
+      subtitle={`Namespace ${form.namespace || "default"}`}
       icon={
         <svg
           width="21"
@@ -280,50 +269,27 @@ export default function JobWizard({ onClose }: { onClose?: () => void }) {
     >
       {currentStep === 0 && (
         <div className="space-y-6 max-w-2xl">
-          {/* Name */}
-          <div className="space-y-1">
-            <label className="block text-sm font-medium text-text-secondary">
-              Job Name <span className="text-danger">*</span>
-            </label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              placeholder="my-batch-job"
-              className={WIZARD_INPUT_CLASS}
-            />
-            {errors.name && (
-              <p className="text-sm text-danger">{errors.name}</p>
-            )}
-          </div>
+          <Input
+            label="Name"
+            value={form.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="my-batch-job"
+            error={errors.name}
+            required
+          />
 
-          {/* Namespace */}
-          <div className="space-y-1">
-            <label className="block text-sm font-medium text-text-secondary">
-              Namespace <span className="text-danger">*</span>
-            </label>
-            <select
-              value={form.namespace}
-              onChange={(e) => updateField("namespace", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {namespaceList.map((ns) => (
-                <option key={ns} value={ns}>
-                  {ns}
-                </option>
-              ))}
-            </select>
-            {errors.namespace && (
-              <p className="text-sm text-danger">{errors.namespace}</p>
-            )}
-          </div>
+          <Select
+            label="Namespace"
+            value={form.namespace}
+            onChange={(e) => updateField("namespace", e.currentTarget.value)}
+            options={namespaceList.map((ns) => ({ value: ns, label: ns }))}
+            error={errors.namespace}
+            required
+          />
 
-          {/* Completions */}
-          <div className="space-y-1">
-            <label className="block text-sm font-medium text-text-secondary">
-              Completions
-            </label>
-            <input
+          <div className="grid grid-cols-2 gap-4">
+            <Input
+              label="Completions"
               type="number"
               value={form.completions}
               onChange={(e) =>
@@ -331,22 +297,11 @@ export default function JobWizard({ onClose }: { onClose?: () => void }) {
               }
               placeholder="1"
               min={0}
-              className={WIZARD_INPUT_CLASS}
+              error={errors.completions}
+              description="Successful pods needed."
             />
-            {errors.completions && (
-              <p className="text-sm text-danger">{errors.completions}</p>
-            )}
-            <p className="text-xs text-text-muted">
-              Number of successful completions required.
-            </p>
-          </div>
-
-          {/* Parallelism */}
-          <div className="space-y-1">
-            <label className="block text-sm font-medium text-text-secondary">
-              Parallelism
-            </label>
-            <input
+            <Input
+              label="Parallelism"
               type="number"
               value={form.parallelism}
               onChange={(e) =>
@@ -354,42 +309,25 @@ export default function JobWizard({ onClose }: { onClose?: () => void }) {
               }
               placeholder="1"
               min={0}
-              className={WIZARD_INPUT_CLASS}
+              error={errors.parallelism}
+              description="Pods that may run at once."
             />
-            {errors.parallelism && (
-              <p className="text-sm text-danger">{errors.parallelism}</p>
-            )}
-            <p className="text-xs text-text-muted">
-              Maximum number of pods running in parallel.
-            </p>
           </div>
 
-          {/* Backoff Limit */}
-          <div className="space-y-1">
-            <label className="block text-sm font-medium text-text-secondary">
-              Backoff Limit
-            </label>
-            <input
-              type="number"
-              value={form.backoffLimit}
-              onChange={(e) =>
-                updateField("backoffLimit", e.currentTarget.value)
-              }
-              placeholder="6"
-              min={0}
-              className={WIZARD_INPUT_CLASS}
-            />
-            {errors.backoffLimit && (
-              <p className="text-sm text-danger">{errors.backoffLimit}</p>
-            )}
-            <p className="text-xs text-text-muted">
-              Number of retries before marking the job as failed.
-            </p>
-          </div>
+          <Input
+            label="Backoff limit"
+            type="number"
+            value={form.backoffLimit}
+            onChange={(e) => updateField("backoffLimit", e.currentTarget.value)}
+            placeholder="6"
+            min={0}
+            error={errors.backoffLimit}
+            description="Retries before the Job is marked failed."
+          />
 
           {/* Restart Policy */}
           <Select
-            label="Restart Policy"
+            label="Restart policy"
             value={form.restartPolicy}
             onChange={(e) =>
               updateField("restartPolicy", e.currentTarget.value)

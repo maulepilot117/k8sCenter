@@ -113,3 +113,15 @@ test("when the check could not tell, the field stays usable", async () => {
   await open();
   expect(maxUnavailable().disabled).toBe(false);
 });
+
+test("a namespace created in the wizard stays selected", async () => {
+  await open();
+  const select = () => body().getByLabelText("Namespace") as HTMLSelectElement;
+  fireEvent.change(select(), { target: { value: "__create__" } });
+  type(body().getByLabelText("New namespace name"), "team-b");
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Create" }));
+  });
+  await act(settle);
+  expect(select().value).toBe("team-b");
+});

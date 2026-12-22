@@ -25,7 +25,8 @@ import {
 } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
-import WidgetShell from "@/components/ui/WidgetShell.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import StatusBadge, { type Tone } from "@/components/ui/glass/StatusBadge.tsx";
 import { ApiError, apiDelete, apiGet, apiPut } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { sameOrigin } from "@/lib/origin.ts";
@@ -37,6 +38,7 @@ import type {
   RubrikStatus,
 } from "@/lib/rubrik-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { LOCAL_CLUSTER_ID } from "@/src/lib/cluster.ts";
 import {
   ensureRubrikStatus,
@@ -77,33 +79,20 @@ interface ClusterRecord {
   isLocal: boolean;
 }
 
-const INPUT_CLASS =
-  "w-full rounded-[9px] border border-border-subtle bg-elevated px-3 py-2.5 font-mono text-[13.5px] text-text-primary outline-none focus:border-accent";
-const LABEL_CLASS =
-  "mb-1.5 block text-[12.5px] font-semibold text-text-secondary";
-const SECTION_CLASS =
-  "rounded-xl border border-border-subtle bg-surface p-5 flex flex-col gap-3";
-const HEADING_CLASS = "m-0 text-[15px] font-semibold text-text-primary";
+const INPUT_CLASS = `${FORM_CONTROL_CLASS} font-mono`;
+const LABEL_CLASS = "block text-sm font-medium text-text-secondary";
+const SECTION_CLASS = "flex flex-col gap-3 border-t border-border-subtle pt-4";
+const HEADING_CLASS = "m-0 text-sm font-medium text-text-primary";
 
-const HEALTH: Record<
-  RubrikConnectionHealth,
-  { label: string; tone: "success" | "warning" | "error" | "muted" }
-> = {
-  ok: { label: "Connected", tone: "success" },
-  unknown: { label: "Saved, not contacted yet", tone: "muted" },
-  auth_failed: { label: "Authentication failed", tone: "error" },
-  unreachable: { label: "Unreachable", tone: "error" },
-  failing: { label: "Failing", tone: "error" },
-  secret_required: { label: "Client secret required", tone: "warning" },
-  unavailable: { label: "Could not be read", tone: "warning" },
-  not_configured: { label: "Not configured", tone: "muted" },
-};
-
-const TONE_CLASS = {
-  success: "text-success",
-  warning: "text-warning",
-  error: "text-danger",
-  muted: "text-text-muted",
+const HEALTH: Record<RubrikConnectionHealth, { label: string; tone: Tone }> = {
+  ok: { label: "Connected", tone: "ok" },
+  unknown: { label: "Saved, not contacted yet", tone: "neutral" },
+  auth_failed: { label: "Authentication failed", tone: "crit" },
+  unreachable: { label: "Unreachable", tone: "crit" },
+  failing: { label: "Failing", tone: "crit" },
+  secret_required: { label: "Client secret required", tone: "warn" },
+  unavailable: { label: "Could not be read", tone: "warn" },
+  not_configured: { label: "Not configured", tone: "neutral" },
 };
 
 /**
@@ -265,7 +254,7 @@ export default function RubrikSettings() {
           />
         ) : (
           <section className={SECTION_CLASS}>
-            <h2 className={HEADING_CLASS}>Cluster mappings</h2>
+            <h3 className={HEADING_CLASS}>Cluster mappings</h3>
             <p className="m-0 text-sm text-text-muted">
               Save the connection first. The mappings list the RSC clusters the
               connection can see.
@@ -276,23 +265,23 @@ export default function RubrikSettings() {
     );
   }
 
-  // A section of Settings -> General, like Monitoring and Alerting. The id is
-  // the #rubrik anchor that /settings/rubrik redirects to.
+  // A section of Settings -> General: one surface, its parts divided by
+  // rules. The id is the #rubrik anchor that /settings/rubrik redirects to.
   return (
-    <div id="rubrik">
-      <WidgetShell
-        title="Rubrik"
-        action={
-          <span className="rounded-md border border-border-subtle px-1.5 py-px text-[11px] font-semibold text-text-muted">
-            Preview
-          </span>
-        }
-      >
-        <div data-testid="rubrik-settings" className="flex flex-col gap-4">
-          {body}
-        </div>
-      </WidgetShell>
-    </div>
+    <section
+      id="rubrik"
+      className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="m-0 text-sm font-medium text-text-primary">Rubrik</h2>
+        <span className="rounded-md border border-border-subtle px-1.5 py-px text-[11px] font-medium text-text-muted">
+          Preview
+        </span>
+      </div>
+      <div data-testid="rubrik-settings" className="flex flex-col gap-4">
+        {body}
+      </div>
+    </section>
   );
 }
 
@@ -373,33 +362,30 @@ function ConnectionForm({
 
   return (
     <section className={SECTION_CLASS} aria-labelledby="rubrik-connection">
-      <h2 id="rubrik-connection" className={HEADING_CLASS}>
+      <h3 id="rubrik-connection" className={HEADING_CLASS}>
         Connection
-      </h2>
+      </h3>
       <div className="flex flex-wrap gap-x-6 gap-y-1 text-[13px]">
         <span data-testid="rubrik-health">
-          Health:{" "}
-          <span className={`font-semibold ${TONE_CLASS[health.tone]}`}>
-            {health.label}
-          </span>
+          Health: <StatusBadge label={health.label} tone={health.tone} />
         </span>
         {connection.lastSuccessAt && (
-          <span className="text-text-muted">
+          <span className="text-text-muted" title={connection.lastSuccessAt}>
             Last successful contact {timeAgo(connection.lastSuccessAt)}
           </span>
         )}
         {connection.lastFailureAt && (
-          <span className="text-text-muted">
+          <span className="text-text-muted" title={connection.lastFailureAt}>
             Last failure {timeAgo(connection.lastFailureAt)}
           </span>
         )}
         {connection.updatedBy && connection.updatedAt && (
-          <span className="text-text-muted">
+          <span className="text-text-muted" title={connection.updatedAt}>
             Saved by {connection.updatedBy} {timeAgo(connection.updatedAt)}
           </span>
         )}
       </div>
-      <div className="flex max-w-[560px] flex-col gap-2.5">
+      <div className="flex max-w-2xl flex-col gap-2.5">
         <div>
           <label className={LABEL_CLASS} htmlFor="rubrik-tenant-url">
             Tenant URL
@@ -481,6 +467,11 @@ function ConnectionForm({
           <div role="alert">
             <Alert variant="error">{error}</Alert>
           </div>
+        )}
+        {(tenantUrl.trim() === "" || clientId.trim() === "") && (
+          <p className="m-0 text-xs text-text-muted">
+            Enter the tenant URL and client ID to save.
+          </p>
         )}
         <div>
           <Button
@@ -575,9 +566,9 @@ function Mappings({
 
   return (
     <section className={SECTION_CLASS} aria-labelledby="rubrik-mappings">
-      <h2 id="rubrik-mappings" className={HEADING_CLASS}>
+      <h3 id="rubrik-mappings" className={HEADING_CLASS}>
         Cluster mappings
-      </h2>
+      </h3>
       <p className="m-0 text-[13px] text-text-muted">
         Map each k8sCenter cluster to the RSC Kubernetes cluster that protects
         it. Nothing is matched by name.
@@ -613,7 +604,7 @@ function Mappings({
               </Button>
             </div>
           )}
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          <ul className="m-0 flex list-none flex-col divide-y divide-border-subtle p-0">
             {lists.clusters.map((c) => (
               <MappingRow
                 key={mappingId(c)}
@@ -659,6 +650,7 @@ function MappingRow({
   const id = mappingId(cluster);
   const [choice, setChoice] = useState(mapping?.rscClusterId ?? "");
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const label = clusterLabel(cluster);
   const selectId = `rubrik-map-${id}`;
@@ -696,7 +688,7 @@ function MappingRow({
   }
 
   async function remove() {
-    if (!confirm(`Remove the Rubrik mapping for ${label}?`)) return;
+    setConfirming(false);
     setBusy(true);
     setError(null);
     try {
@@ -713,10 +705,10 @@ function MappingRow({
   return (
     <li
       data-testid={`rubrik-mapping-${id}`}
-      className="flex flex-col gap-2 rounded-lg border border-border-subtle p-3"
+      className="flex flex-col gap-2 py-3"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <span className="text-[13.5px] font-semibold text-text-primary">
+        <span className="text-[13px] font-medium text-text-primary">
           {label}
         </span>
         <span className="text-[12.5px] text-text-muted">
@@ -786,17 +778,32 @@ function MappingRow({
               variant="danger"
               size="sm"
               disabled={busy}
-              onClick={remove}
+              onClick={() => setConfirming(true)}
             >
               Remove
             </Button>
           )}
         </div>
       )}
+      {rsc !== null && unchanged && (
+        <p className="m-0 text-xs text-text-muted">
+          Choose a different RSC cluster to save.
+        </p>
+      )}
       {error && (
         <div role="alert">
           <Alert variant="error">{error}</Alert>
         </div>
+      )}
+      {confirming && mapping && (
+        <ConfirmDialog
+          title={`Remove the Rubrik mapping for ${label}?`}
+          message={`Removes the mapping to ${mapping.rscClusterName}, with the activity and compliance tracking k8sCenter kept for it. Nothing in Rubrik is changed.`}
+          confirmLabel="Remove mapping"
+          danger
+          onConfirm={() => void remove()}
+          onCancel={() => setConfirming(false)}
+        />
       )}
     </li>
   );

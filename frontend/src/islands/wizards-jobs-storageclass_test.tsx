@@ -83,12 +83,14 @@ beforeEach(() => {
       ]);
     }
     if (url.endsWith("/v1/storage/snapshot-classes")) {
-      return json({
-        data: snapshotsAvailable
-          ? [{ metadata: { name: "csi-snap" }, driver: "x" }]
-          : [],
-        metadata: { available: snapshotsAvailable },
-      });
+      // The handler answers {data, metadata} at the top level.
+      return new Response(
+        JSON.stringify({
+          data: snapshotsAvailable ? [{ name: "csi-snap", driver: "x" }] : [],
+          metadata: { available: snapshotsAvailable },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
     }
     if (url.endsWith("/v1/storage/presets")) return json(PRESETS);
     return json({ yaml: "kind: Preview\n" });
@@ -242,6 +244,34 @@ test("CronJob: the review step posts the typed name, custom schedule and image",
   expect((sent.container as { image: string }).image).toBe("alpine:3.20");
 });
 
+test("CronJob: command and arguments both split on spaces", async () => {
+  render(<CronJobWizard onClose={() => {}} />);
+  type(body().getByPlaceholderText("e.g. data-cleanup"), "split");
+  await next();
+  await waitFor(() => body().getByPlaceholderText("nginx:latest"));
+  type(body().getByPlaceholderText("nginx:latest"), "alpine:3.20");
+  type(body().getByPlaceholderText("--port 8080"), " --port  8080 ");
+  await next();
+  const sent = await previewBody("cronjob");
+  expect((sent.container as { args: string[] }).args).toEqual([
+    "--port",
+    "8080",
+  ]);
+});
+
+test("CronJob: an env var value without a name blocks the review step", async () => {
+  render(<CronJobWizard onClose={() => {}} />);
+  type(body().getByPlaceholderText("e.g. data-cleanup"), "half-row");
+  await next();
+  await waitFor(() => body().getByPlaceholderText("nginx:latest"));
+  type(body().getByPlaceholderText("nginx:latest"), "alpine:3.20");
+  click(body().getByRole("button", { name: "Add environment variable" }));
+  type(body().getByPlaceholderText("value"), "orphan");
+  await next();
+  body().getByText("Name is required");
+  expect(previewCall("cronjob")).toBeUndefined();
+});
+
 test("CronJob: choosing a preset posts that preset's schedule", async () => {
   render(<CronJobWizard onClose={() => {}} />);
   type(body().getByPlaceholderText("e.g. data-cleanup"), "hourly");
@@ -302,7 +332,7 @@ test("ScheduledSnapshot: required fields then Next advances to retention", async
   render(<ScheduledSnapshotWizard onClose={() => {}} />);
   await fillSnapshotStep0();
   await next();
-  await waitFor(() => body().getByText("Retention Count"));
+  await waitFor(() => body().getByText("Retention count"));
   expect(body().queryByPlaceholderText("e.g. daily-db-backup")).toBeNull();
 });
 
@@ -330,9 +360,9 @@ test("ScheduledSnapshot: the review step posts the typed values and schedule", a
   click(body().getByRole("button", { name: "Custom" }));
   type(body().getByPlaceholderText("e.g. 0 */6 * * *"), "0 */6 * * *");
   await next();
-  await waitFor(() => body().getByText("Retention Count"));
-  click(body().getByRole("button", { name: "+" }));
-  click(body().getByRole("button", { name: "+" }));
+  await waitFor(() => body().getByText("Retention count"));
+  click(body().getByRole("button", { name: "Increase" }));
+  click(body().getByRole("button", { name: "Increase" }));
   await next();
   const sent = await previewBody("scheduled-snapshot");
   expect(sent.name).toBe("typed-snap");
@@ -370,7 +400,7 @@ test("StorageClass: required fields then Next advances to parameters", async () 
   type(body().getByPlaceholderText("e.g. fast-storage"), "fast");
   type(body().getByPlaceholderText("e.g. ebs.csi.aws.com"), "my.csi.io");
   await next();
-  await waitFor(() => body().getByText("Mount Options"));
+  await waitFor(() => body().getByText("Mount options"));
   expect(body().queryByPlaceholderText("e.g. fast-storage")).toBeNull();
 });
 
@@ -398,12 +428,11 @@ test("StorageClass: the review step posts the typed values, parameters and mount
   type(body().getByPlaceholderText("e.g. fast-storage"), "typed-sc");
   type(body().getByPlaceholderText("e.g. ebs.csi.aws.com"), "my.csi.io");
   await next();
-  await waitFor(() => body().getByText("Mount Options"));
-  const adds = body().getAllByRole("button", { name: "+ Add" });
-  click(adds[0]);
+  await waitFor(() => body().getByText("Mount options"));
+  click(body().getByRole("button", { name: "Add parameter" }));
   type(body().getByPlaceholderText("Key"), "iops");
   type(body().getByPlaceholderText("Value"), "3000");
-  click(body().getAllByRole("button", { name: "+ Add" })[1]);
+  click(body().getByRole("button", { name: "Add mount option" }));
   type(body().getByPlaceholderText("e.g. debug, noatime"), "noatime");
   await next();
   const sent = await previewBody("storageclass");
@@ -439,15 +468,15 @@ test("StorageClass: removing a parameter row keeps the other rows' values", asyn
   type(body().getByPlaceholderText("e.g. fast-storage"), "rows");
   type(body().getByPlaceholderText("e.g. ebs.csi.aws.com"), "my.csi.io");
   await next();
-  await waitFor(() => body().getByText("Mount Options"));
+  await waitFor(() => body().getByText("Mount options"));
   for (let i = 0; i < 3; i++) {
-    click(body().getAllByRole("button", { name: "+ Add" })[0]);
+    click(body().getByRole("button", { name: "Add parameter" }));
   }
   const keys = () =>
     body().getAllByPlaceholderText("Key") as HTMLInputElement[];
   type(keys()[0], "a");
   type(keys()[1], "b");
   type(keys()[2], "c");
-  click(body().getAllByRole("button", { name: "×" })[1]);
+  click(body().getByRole("button", { name: "Remove parameter b" }));
   expect(keys().map((k) => k.value)).toEqual(["a", "c"]);
 });

@@ -12,6 +12,11 @@ html {
   min-height: 100dvh;
 }
 
+/* Native controls (checkboxes, option lists, scrollbars) follow the theme. */
+html.theme-light {
+  color-scheme: light;
+}
+
 body {
   background-color: var(--bg-base, #05080f) !important;
   min-height: 100dvh;

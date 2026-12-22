@@ -1,8 +1,13 @@
 import { useCallback, useRef, useState } from "react";
+import { stringify } from "yaml";
+import { AddButton } from "@/components/ui/AddButton.tsx";
+import { Input } from "@/components/ui/Input.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
-import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX } from "@/lib/wizard-constants.ts";
 import type { LabelEntry } from "@/lib/wizard-types.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
@@ -21,8 +26,8 @@ interface PDBFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Name, selector & budget" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Name, selector and budget" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const PDB_ICON = (
@@ -130,6 +135,14 @@ export default function PDBWizard({ onClose }: { onClose?: () => void }) {
     if (!hasValidLabel) {
       errs.selectorLabels =
         "At least one selector label with a non-empty key is required";
+    } else if (f.selectorLabels.some((l) => !l.key.trim() && l.value.trim())) {
+      errs.selectorLabels =
+        "Every value needs a key. Enter the key or remove the row.";
+    } else {
+      const keys = f.selectorLabels.map((l) => l.key.trim()).filter(Boolean);
+      if (new Set(keys).size !== keys.length) {
+        errs.selectorLabels = "Each label key can appear only once.";
+      }
     }
 
     if (!f.budgetValue || !/^\d+%?$/.test(f.budgetValue.trim())) {
@@ -184,18 +197,24 @@ export default function PDBWizard({ onClose }: { onClose?: () => void }) {
 
   const manifest = () => {
     const f = form;
-    const name = f.name || "<name>";
-    const ns = f.namespace || "default";
-    const selectorEntries =
-      f.selectorLabels
-        .filter((l) => l.key)
-        .map((l) => `      ${l.key}: "${l.value}"`)
-        .join("\n") || "      app: <app>";
-    const budgetKey =
-      f.budgetType === "minAvailable" ? "minAvailable" : "maxUnavailable";
-    return `apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata:\n  name: ${name}\n  namespace: ${ns}\nspec:\n  ${budgetKey}: ${
-      f.budgetValue || 1
-    }\n  selector:\n    matchLabels:\n${selectorEntries}`;
+    const labels = f.selectorLabels.filter((l) => l.key);
+    const value = f.budgetValue.trim();
+    return stringify({
+      apiVersion: "policy/v1",
+      kind: "PodDisruptionBudget",
+      metadata: { name: f.name || "<name>", namespace: f.namespace },
+      spec: {
+        [f.budgetType]: /^\d+$/.test(value)
+          ? Number(value)
+          : value || "<value>",
+        selector: {
+          matchLabels:
+            labels.length > 0
+              ? Object.fromEntries(labels.map((l) => [l.key, l.value]))
+              : { "<key>": "<value>" },
+        },
+      },
+    });
   };
 
   const nextLabel = currentStep === 0 ? "Continue" : "Close";
@@ -212,7 +231,7 @@ export default function PDBWizard({ onClose }: { onClose?: () => void }) {
     <WizardShell
       title="Create PodDisruptionBudget"
       icon={PDB_ICON}
-      subtitle="Define disruption budget for pods"
+      subtitle={`Namespace ${form.namespace}`}
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -227,167 +246,110 @@ export default function PDBWizard({ onClose }: { onClose?: () => void }) {
       yaml={currentStep === 1 ? undefined : manifest()}
     >
       {currentStep === 0 && (
-        <div className="mx-auto max-w-lg space-y-4">
-          {/* Name */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Name <span className="text-danger">*</span>
-            </label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-              placeholder="e.g. my-app-pdb"
-            />
-            {errors.name && (
-              <p className="mt-1 text-xs text-danger">{errors.name}</p>
-            )}
-          </div>
+        <div className="space-y-4">
+          <Input
+            id="pdb-name"
+            label="Name"
+            required
+            value={form.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="e.g. my-app-pdb"
+            error={errors.name}
+          />
+          <Select
+            id="pdb-namespace"
+            label="Namespace"
+            required
+            value={form.namespace}
+            onChange={(e) => updateField("namespace", e.currentTarget.value)}
+            options={namespaceList.map((ns) => ({ value: ns, label: ns }))}
+            error={errors.namespace}
+          />
 
-          {/* Namespace */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Namespace <span className="text-danger">*</span>
-            </label>
-            <select
-              value={form.namespace}
-              onChange={(e) => updateField("namespace", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {namespaceList.map((ns) => (
-                <option key={ns} value={ns}>
-                  {ns}
-                </option>
-              ))}
-            </select>
-            {errors.namespace && (
-              <p className="mt-1 text-xs text-danger">{errors.namespace}</p>
-            )}
-          </div>
-
-          {/* Pod Selector */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Pod Selector <span className="text-danger">*</span>
-            </label>
-            <p className="mb-2 text-xs text-text-muted">
-              Labels used to select the pods this budget applies to.
+          <fieldset className="space-y-2">
+            <legend className="mb-1 text-sm font-medium text-text-secondary">
+              Pod selector
+            </legend>
+            <p className="text-xs text-text-muted">
+              The budget applies to pods that carry all of these labels.
             </p>
-            <div className="mt-2 space-y-3">
-              {form.selectorLabels.map((label, i) => (
-                <div
-                  key={labelKeys.keyAt(i)}
-                  className="flex gap-2 items-start"
-                >
-                  <div className="flex-1">
-                    <input
-                      type="text"
-                      value={label.key}
-                      onChange={(e) =>
-                        updateLabel(i, "key", e.currentTarget.value)
-                      }
-                      className={WIZARD_INPUT_CLASS}
-                      placeholder="Key"
-                    />
-                  </div>
-                  <div className="flex-1">
-                    <input
-                      type="text"
-                      value={label.value}
-                      onChange={(e) =>
-                        updateLabel(i, "value", e.currentTarget.value)
-                      }
-                      className={WIZARD_INPUT_CLASS}
-                      placeholder="Value"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeLabel(i)}
-                    className="mt-1 rounded p-2 text-text-muted hover:bg-danger-dim hover:text-danger"
-                    title="Remove label"
-                  >
-                    <svg
-                      className="h-4 w-4"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M6 18L18 6M6 6l12 12"
-                      />
-                    </svg>
-                  </button>
+            {form.selectorLabels.map((label, i) => (
+              <div key={labelKeys.keyAt(i)} className="flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <Input
+                    aria-label={`Selector key ${i + 1}`}
+                    value={label.key}
+                    title={label.key}
+                    onChange={(e) =>
+                      updateLabel(i, "key", e.currentTarget.value)
+                    }
+                    placeholder="Key"
+                  />
                 </div>
+                <div className="min-w-0 flex-1">
+                  <Input
+                    aria-label={`Selector value ${i + 1}`}
+                    value={label.value}
+                    title={label.value}
+                    onChange={(e) =>
+                      updateLabel(i, "value", e.currentTarget.value)
+                    }
+                    placeholder="Value"
+                  />
+                </div>
+                <RemoveButton
+                  onClick={() => removeLabel(i)}
+                  title={`Remove label ${i + 1}`}
+                />
+              </div>
+            ))}
+            {errors.selectorLabels && (
+              <p className="text-sm text-danger">{errors.selectorLabels}</p>
+            )}
+            <div>
+              <AddButton onClick={addLabel}>Add label</AddButton>
+            </div>
+          </fieldset>
+
+          <fieldset className="space-y-2">
+            <legend className="mb-2 text-sm font-medium text-text-secondary">
+              Disruption budget
+            </legend>
+            <div className="flex gap-6">
+              {(
+                [
+                  ["minAvailable", "Min available"],
+                  ["maxUnavailable", "Max unavailable"],
+                ] as const
+              ).map(([value, label]) => (
+                <label
+                  key={value}
+                  className="flex cursor-pointer items-center gap-2 text-sm text-text-secondary"
+                >
+                  <input
+                    type="radio"
+                    name="budgetType"
+                    value={value}
+                    checked={form.budgetType === value}
+                    onChange={() => updateField("budgetType", value)}
+                    className="h-4 w-4 accent-brand"
+                  />
+                  {label}
+                </label>
               ))}
             </div>
-            {errors.selectorLabels && (
-              <p className="mt-1 text-xs text-danger">
-                {errors.selectorLabels}
-              </p>
-            )}
-            <button
-              type="button"
-              onClick={addLabel}
-              className="mt-2 text-sm text-brand hover:text-brand/80"
-            >
-              + Add label
-            </button>
-          </div>
-
-          {/* Disruption Budget */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Disruption Budget <span className="text-danger">*</span>
-            </label>
-            <div className="mt-2 flex gap-4">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="radio"
-                  name="budgetType"
-                  value="minAvailable"
-                  checked={form.budgetType === "minAvailable"}
-                  onChange={() => updateField("budgetType", "minAvailable")}
-                  className="h-4 w-4 text-brand"
-                />
-                <span className="text-sm text-text-secondary">
-                  Min Available
-                </span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="radio"
-                  name="budgetType"
-                  value="maxUnavailable"
-                  checked={form.budgetType === "maxUnavailable"}
-                  onChange={() => updateField("budgetType", "maxUnavailable")}
-                  className="h-4 w-4 text-brand"
-                />
-                <span className="text-sm text-text-secondary">
-                  Max Unavailable
-                </span>
-              </label>
-            </div>
-            <input
-              type="text"
+            <Input
+              id="pdb-budget"
+              aria-label="Budget value"
               value={form.budgetValue}
               onChange={(e) =>
                 updateField("budgetValue", e.currentTarget.value)
               }
-              className={`${WIZARD_INPUT_CLASS} mt-2`}
               placeholder="e.g. 1 or 50%"
+              description="A number of pods (2) or a percentage of the selected pods (50%)."
+              error={errors.budgetValue}
             />
-            <p className="mt-1 text-xs text-text-muted">
-              Enter a number (e.g. 2) or percentage (e.g. 50%)
-            </p>
-            {errors.budgetValue && (
-              <p className="mt-1 text-xs text-danger">{errors.budgetValue}</p>
-            )}
-          </div>
+          </fieldset>
         </div>
       )}
 

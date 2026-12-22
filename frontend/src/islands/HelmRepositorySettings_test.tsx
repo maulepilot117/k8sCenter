@@ -114,7 +114,7 @@ test("the list never shows a password value", async () => {
   render(<HelmRepositorySettings />);
   await waitFor(() => body().getByText("acme"));
   const text = document.body.textContent ?? "";
-  expect(text).toContain("set");
+  body().getByText("Set");
   expect(text).not.toContain("hunter2-never-shown");
   expect(text).not.toContain("deploy-bot");
 });

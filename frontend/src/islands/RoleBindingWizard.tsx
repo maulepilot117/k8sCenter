@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
+import { Input } from "@/components/ui/Input.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
@@ -32,6 +36,15 @@ interface RoleItem {
   metadata: { name: string; namespace?: string };
 }
 
+/** What the role list leaves out: a failed request, or entries past the cap. */
+interface RoleListNote {
+  error?: string;
+  truncated?: boolean;
+}
+
+const loadError = (err: unknown) =>
+  err instanceof Error ? err.message : "request failed";
+
 interface RoleBindingWizardProps {
   clusterScoped: boolean;
   onClose?: () => void;
@@ -40,10 +53,10 @@ interface RoleBindingWizardProps {
 const MAX_SUBJECTS = 50;
 
 const STEPS: WizardStep[] = [
-  { label: "Basics", sub: "Name & namespace" },
+  { label: "Basics", sub: "Name and namespace" },
   { label: "Role", sub: "Role reference" },
-  { label: "Subjects", sub: "Users, groups & service accounts" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Subjects", sub: "Users, groups and service accounts" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(clusterScoped: boolean): BindingFormState {
@@ -78,7 +91,10 @@ export default function RoleBindingWizard({
   const [namespaceList] = useNamespaces();
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [clusterRoles, setClusterRoles] = useState<RoleItem[]>([]);
+  const [rolesNote, setRolesNote] = useState<RoleListNote>({});
+  const [clusterRolesNote, setClusterRolesNote] = useState<RoleListNote>({});
   const [localUsers, setLocalUsers] = useState<LocalUser[]>([]);
+  const [localUsersNote, setLocalUsersNote] = useState("Loading local users…");
   const localUsersFetched = useRef(false);
   const [showUserPicker, setShowUserPicker] = useState<number | null>(null);
   const subjectKeys = useRowKeys(form.subjects.length);
@@ -95,14 +111,17 @@ export default function RoleBindingWizard({
     if (!isClient) return;
     if (!clusterScoped && formNamespace) {
       let cancelled = false;
+      setRoles([]);
+      setRolesNote({});
       apiGet<RoleItem[]>(`/v1/resources/roles/${formNamespace}?limit=500`)
         .then((resp) => {
           if (!cancelled) {
             setRoles(Array.isArray(resp.data) ? resp.data : []);
+            setRolesNote({ truncated: Boolean(resp.metadata?.continue) });
           }
         })
-        .catch(() => {
-          if (!cancelled) setRoles([]);
+        .catch((err) => {
+          if (!cancelled) setRolesNote({ error: loadError(err) });
         });
       return () => {
         cancelled = true;
@@ -116,8 +135,11 @@ export default function RoleBindingWizard({
     apiGet<RoleItem[]>("/v1/resources/clusterroles?limit=500")
       .then((resp) => {
         setClusterRoles(Array.isArray(resp.data) ? resp.data : []);
+        setClusterRolesNote({ truncated: Boolean(resp.metadata?.continue) });
       })
-      .catch(() => {});
+      .catch((err) => {
+        setClusterRolesNote({ error: loadError(err) });
+      });
   }, [isClient]);
 
   useDirtyGuard(dirty);
@@ -270,11 +292,17 @@ export default function RoleBindingWizard({
     localUsersFetched.current = true;
     try {
       const resp = await apiGet<LocalUser[]>("/v1/users");
-      setLocalUsers(Array.isArray(resp.data) ? resp.data : []);
-    } catch {
-      setLocalUsers([]);
+      const users = Array.isArray(resp.data) ? resp.data : [];
+      setLocalUsers(users);
+      setLocalUsersNote(users.length > 0 ? "" : "No local users.");
+    } catch (err) {
+      // Retry on the next click.
+      localUsersFetched.current = false;
+      setLocalUsersNote(`Could not load local users: ${loadError(err)}`);
     }
   };
+
+  const roleNote = form.roleRefKind === "Role" ? rolesNote : clusterRolesNote;
 
   const basePath = clusterScoped
     ? "/rbac/clusterrolebindings"
@@ -283,6 +311,9 @@ export default function RoleBindingWizard({
   return (
     <WizardShell
       title={`Create ${clusterScoped ? "ClusterRoleBinding" : "RoleBinding"}`}
+      subtitle={
+        clusterScoped ? "Cluster-wide access" : `Namespace ${form.namespace}`
+      }
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -298,284 +329,224 @@ export default function RoleBindingWizard({
         }
       }}
       nextLabel={currentStep === 3 ? "Close" : "Continue"}
-      yaml={previewYaml || undefined}
     >
       {/* Step 1: Basics */}
       {currentStep === 0 && (
-        <div className="mx-auto max-w-lg space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Name <span className="text-error">*</span>
-            </label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-              placeholder="e.g. my-binding"
-            />
-            {errors.name && (
-              <p className="mt-1 text-xs text-error">{errors.name}</p>
-            )}
-          </div>
+        <div className="max-w-2xl space-y-4">
+          <Input
+            id="binding-name"
+            label="Name"
+            required
+            value={form.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="e.g. my-binding"
+            error={errors.name}
+          />
 
           {!clusterScoped && (
-            <div>
-              <label className="block text-sm font-medium text-text-secondary">
-                Namespace <span className="text-error">*</span>
-              </label>
-              <select
-                value={form.namespace}
-                onChange={(e) =>
-                  updateField("namespace", e.currentTarget.value)
-                }
-                className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-              >
-                {namespaceList.map((ns) => (
-                  <option key={ns} value={ns}>
-                    {ns}
-                  </option>
-                ))}
-              </select>
-              {errors.namespace && (
-                <p className="mt-1 text-xs text-error">{errors.namespace}</p>
-              )}
-            </div>
+            <Select
+              id="binding-namespace"
+              label="Namespace"
+              required
+              value={form.namespace}
+              onChange={(e) =>
+                // A Role belongs to one namespace, so the pick does not carry.
+                patchForm({
+                  namespace: e.currentTarget.value,
+                  ...(form.roleRefKind === "Role" && { roleRefName: "" }),
+                })
+              }
+              options={namespaceList.map((ns) => ({ value: ns, label: ns }))}
+              error={errors.namespace}
+            />
           )}
         </div>
       )}
 
       {/* Step 2: Role Reference */}
       {currentStep === 1 && (
-        <div className="mx-auto max-w-lg space-y-4">
+        <div className="max-w-2xl space-y-4">
           {!clusterScoped && (
-            <div>
-              <label className="block text-sm font-medium text-text-secondary">
-                Role Type
-              </label>
-              <select
-                value={form.roleRefKind}
-                onChange={(e) => {
-                  patchForm({
-                    roleRefKind: e.currentTarget
-                      .value as BindingFormState["roleRefKind"],
-                    roleRefName: "",
-                  });
-                }}
-                className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-              >
-                <option value="ClusterRole">ClusterRole</option>
-                <option value="Role">Role (namespace-scoped)</option>
-              </select>
-            </div>
+            <Select
+              id="binding-role-kind"
+              label="Role type"
+              value={form.roleRefKind}
+              onChange={(e) => {
+                patchForm({
+                  roleRefKind: e.currentTarget
+                    .value as BindingFormState["roleRefKind"],
+                  roleRefName: "",
+                });
+              }}
+              options={[
+                { value: "ClusterRole", label: "ClusterRole" },
+                { value: "Role", label: "Role (namespace-scoped)" },
+              ]}
+            />
           )}
 
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              {form.roleRefKind === "Role" ? "Role" : "ClusterRole"}
-              {""}
-              <span className="text-error">*</span>
-            </label>
-            <select
-              value={form.roleRefName}
-              onChange={(e) =>
-                updateField("roleRefName", e.currentTarget.value)
-              }
-              className="mt-1 w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
-            >
-              <option value="">Select a role...</option>
-              {(form.roleRefKind === "Role" ? roles : clusterRoles).map((r) => (
-                <option key={r.metadata.name} value={r.metadata.name}>
-                  {r.metadata.name}
-                </option>
-              ))}
-            </select>
-            {errors.roleRefName && (
-              <p className="mt-1 text-xs text-error">{errors.roleRefName}</p>
-            )}
-          </div>
+          <Select
+            id="binding-role"
+            label={form.roleRefKind === "Role" ? "Role" : "ClusterRole"}
+            required
+            value={form.roleRefName}
+            onChange={(e) => updateField("roleRefName", e.currentTarget.value)}
+            error={errors.roleRefName}
+            description={
+              roleNote.truncated
+                ? "Only the first 500 are listed. Use the YAML editor for a role that is missing."
+                : undefined
+            }
+          >
+            <option value="">Select a role…</option>
+            {(form.roleRefKind === "Role" ? roles : clusterRoles).map((r) => (
+              <option key={r.metadata.name} value={r.metadata.name}>
+                {r.metadata.name}
+              </option>
+            ))}
+          </Select>
+          {roleNote.error && (
+            <p role="alert" className="text-sm text-danger">
+              Could not load roles: {roleNote.error}
+            </p>
+          )}
         </div>
       )}
 
       {/* Step 3: Subjects */}
       {currentStep === 2 && (
-        <div className="space-y-4">
+        <div className="max-w-2xl space-y-3">
           {errors.subjects && (
-            <p className="text-sm text-error">{errors.subjects}</p>
+            <p className="text-sm text-danger">{errors.subjects}</p>
           )}
 
-          <div className="rounded-lg border border-border-primary bg-surface">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border-primary">
-                  <th className="px-4 py-2 text-left text-xs font-medium uppercase tracking-wider text-text-muted">
-                    Kind
-                  </th>
-                  <th className="px-4 py-2 text-left text-xs font-medium uppercase tracking-wider text-text-muted">
-                    Name
-                  </th>
-                  <th className="px-4 py-2 text-left text-xs font-medium uppercase tracking-wider text-text-muted">
-                    Namespace
-                  </th>
-                  <th className="px-4 py-2 w-20"></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-subtle">
-                {form.subjects.map((subject, idx) => (
-                  <tr key={subjectKeys.keyAt(idx)}>
-                    <td className="px-4 py-2">
-                      <select
-                        value={subject.kind}
+          <table className="w-full table-fixed text-sm">
+            <thead>
+              <tr className="border-b border-border-primary text-left text-xs text-text-muted">
+                <th className="w-40 py-2 pr-2 font-medium">Kind</th>
+                <th className="py-2 pr-2 font-medium">Name</th>
+                <th className="w-40 py-2 pr-2 font-medium">Namespace</th>
+                <th className="w-8 py-2">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border-subtle">
+              {form.subjects.map((subject, idx) => (
+                <tr key={subjectKeys.keyAt(idx)} className="align-top">
+                  <td className="py-2 pr-2">
+                    <Select
+                      aria-label={`Kind of subject ${idx + 1}`}
+                      value={subject.kind}
+                      onChange={(e) =>
+                        updateSubject(idx, {
+                          kind: e.currentTarget.value as SubjectRow["kind"],
+                        })
+                      }
+                      options={["User", "Group", "ServiceAccount"].map((k) => ({
+                        value: k,
+                        label: k,
+                      }))}
+                    />
+                  </td>
+                  <td className="py-2 pr-2">
+                    <Input
+                      id={`subject-${idx}-name`}
+                      aria-label={`Name of subject ${idx + 1}`}
+                      value={subject.name}
+                      title={subject.name}
+                      onChange={(e) =>
+                        updateSubject(idx, { name: e.currentTarget.value })
+                      }
+                      placeholder="Subject name"
+                      error={errors[`subjects[${idx}].name`]}
+                    />
+                    {subject.kind === "User" && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setShowUserPicker((prev) =>
+                            prev === idx ? null : idx,
+                          );
+                          await fetchLocalUsers();
+                        }}
+                        className="mt-1 text-xs text-brand hover:underline"
+                        aria-expanded={showUserPicker === idx}
+                        title="Select from local users"
+                      >
+                        Local users
+                      </button>
+                    )}
+                    {showUserPicker === idx && (
+                      <div className="mt-1 rounded-md border border-border-primary bg-surface">
+                        {localUsersNote && (
+                          <p className="px-3 py-1 text-xs text-text-muted">
+                            {localUsersNote}
+                          </p>
+                        )}
+                        {localUsers.map((u) => (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => {
+                              updateSubject(idx, { name: u.k8sUsername });
+                              setShowUserPicker(null);
+                            }}
+                            className="block w-full px-3 py-1 text-left text-sm hover:bg-hover"
+                          >
+                            {u.k8sUsername}{" "}
+                            <span className="text-xs text-text-muted">
+                              ({u.username})
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-2 pr-2">
+                    {subject.kind === "ServiceAccount" ? (
+                      <Input
+                        id={`subject-${idx}-namespace`}
+                        aria-label={`Namespace of subject ${idx + 1}`}
+                        value={subject.namespace}
+                        title={subject.namespace}
                         onChange={(e) =>
                           updateSubject(idx, {
-                            kind: e.currentTarget.value as SubjectRow["kind"],
+                            namespace: e.currentTarget.value,
                           })
                         }
-                        className="w-full rounded border border-border-primary bg-surface px-2 py-1 text-sm text-text-primary"
-                      >
-                        <option value="User">User</option>
-                        <option value="Group">Group</option>
-                        <option value="ServiceAccount">ServiceAccount</option>
-                      </select>
-                    </td>
-                    <td className="px-4 py-2">
-                      <div className="flex gap-1">
-                        <input
-                          type="text"
-                          value={subject.name}
-                          onChange={(e) =>
-                            updateSubject(idx, {
-                              name: e.currentTarget.value,
-                            })
-                          }
-                          className="w-full rounded border border-border-primary bg-surface px-2 py-1 text-sm text-text-primary"
-                          placeholder="Subject name"
-                        />
-                        {subject.kind === "User" && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await fetchLocalUsers();
-                              setShowUserPicker((prev) =>
-                                prev === idx ? null : idx,
-                              );
-                            }}
-                            className="shrink-0 rounded border border-border-primary px-2 py-1 text-xs text-text-secondary hover:bg-surface text-text-muted"
-                            title="Select from local users"
-                          >
-                            Local
-                          </button>
-                        )}
-                      </div>
-                      {showUserPicker === idx && localUsers.length > 0 && (
-                        <div className="mt-1 rounded border border-border-primary bg-surface shadow-sm">
-                          {localUsers.map((u) => (
-                            <button
-                              key={u.id}
-                              type="button"
-                              onClick={() => {
-                                updateSubject(idx, {
-                                  name: u.k8sUsername,
-                                });
-                                setShowUserPicker(null);
-                              }}
-                              className="block w-full px-3 py-1 text-left text-sm hover:bg-hover"
-                            >
-                              {u.k8sUsername}
-                              {""}
-                              <span className="text-xs text-text-muted">
-                                ({u.username})
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {errors[`subjects[${idx}].name`] && (
-                        <p className="mt-1 text-xs text-error">
-                          {errors[`subjects[${idx}].name`]}
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-4 py-2">
-                      {subject.kind === "ServiceAccount" ? (
-                        <div>
-                          <input
-                            type="text"
-                            value={subject.namespace}
-                            onChange={(e) =>
-                              updateSubject(idx, {
-                                namespace: e.currentTarget.value,
-                              })
-                            }
-                            className="w-full rounded border border-border-primary bg-surface px-2 py-1 text-sm text-text-primary"
-                            placeholder="Namespace"
-                          />
-                          {errors[`subjects[${idx}].namespace`] && (
-                            <p className="mt-1 text-xs text-error">
-                              {errors[`subjects[${idx}].namespace`]}
-                            </p>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-xs text-text-muted">N/A</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      {form.subjects.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            subjectKeys.removeAt(idx);
-                            removeSubject(idx);
-                          }}
-                          className="rounded p-1 text-error hover:bg-danger-dim"
-                          title="Remove subject"
-                        >
-                          <svg
-                            className="h-4 w-4"
-                            fill="none"
-                            viewBox="0 0 24 24"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                          >
-                            <path
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              d="M6 18L18 6M6 6l12 12"
-                            />
-                          </svg>
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                        placeholder="Namespace"
+                        error={errors[`subjects[${idx}].namespace`]}
+                      />
+                    ) : (
+                      <span className="inline-block py-2 text-text-muted">
+                        —
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2 text-right">
+                    {form.subjects.length > 1 && (
+                      <RemoveButton
+                        onClick={() => {
+                          subjectKeys.removeAt(idx);
+                          removeSubject(idx);
+                        }}
+                        title={`Remove subject ${idx + 1}`}
+                        className="mt-1"
+                      />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
 
-          <button
-            type="button"
+          <AddButton
             disabled={form.subjects.length >= MAX_SUBJECTS}
-            onClick={() => {
-              addSubject();
-            }}
-            className="inline-flex items-center gap-1 rounded-md border border-border-primary px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-surface disabled:cursor-not-allowed disabled:opacity-40 text-text-muted"
+            onClick={addSubject}
           >
-            <svg
-              className="h-4 w-4"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth="2"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M12 4v16m8-8H4"
-              />
-            </svg>
-            Add Subject
-          </button>
+            Add subject
+          </AddButton>
         </div>
       )}
 

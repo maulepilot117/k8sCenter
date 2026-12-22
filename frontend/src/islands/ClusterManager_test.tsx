@@ -215,7 +215,7 @@ test("the Logs button opens the Loki binding form and badges how the cluster's L
   const root = await mount();
   await click(button(root, "Logs"));
   expect(root.querySelector('[data-testid="loki-form"]')).not.toBeNull();
-  expect(root.textContent).toContain("logs: in-cluster Loki");
+  expect(root.textContent).toContain("Logs: in-cluster Loki");
   expect(
     calls.some(
       (c) =>
@@ -240,14 +240,14 @@ test("the Logs button opens the Loki binding form and badges how the cluster's L
     },
   };
   await click(button(root, "Logs"));
-  expect(root.textContent).toContain("logs: configured Loki URL");
+  expect(root.textContent).toContain("Logs: configured Loki URL");
 });
 
 test("opening the form on an unbound cluster shows the not-configured badge", async () => {
   metricsReplies.GET = NOT_CONFIGURED;
   const root = await mount();
   await click(button(root, "Metrics"));
-  expect(root.textContent).toContain("metrics: not configured");
+  expect(root.textContent).toContain("Metrics: not configured");
   expect(input(root, "https://prometheus").value).toBe("");
   expect(metricsCalls("GET")[0].path).toContain(
     "/v1/clusters/c-remote/metrics",
@@ -258,7 +258,7 @@ test("opening the form on a bound cluster fills the URL and says a token is stor
   metricsReplies.GET = { status: 200, body: { data: BINDING } };
   const root = await mount();
   await click(button(root, "Metrics"));
-  expect(root.textContent).toContain("metrics: configured");
+  expect(root.textContent).toContain("Metrics: configured");
   expect(input(root, "https://prometheus").value).toBe(
     "https://prom.example.com",
   );
@@ -277,7 +277,7 @@ test("save sends the token when typed, and flips the badge to configured", async
     prometheusUrl: "https://prom.example.com",
     token: "s3cret",
   });
-  expect(root.textContent).toContain("metrics: configured");
+  expect(root.textContent).toContain("Metrics: configured");
   expect(toasts.at(-1)?.type).toBe("success");
 });
 
@@ -372,12 +372,12 @@ test("a 409 toasts the server's message to reload and retry", async () => {
 test("remove deletes the binding and flips the badge back", async () => {
   metricsReplies.GET = { status: 200, body: { data: BINDING } };
   metricsReplies.DELETE = { status: 204 };
-  globalThis.confirm = () => true;
   const root = await mount();
   await click(button(root, "Metrics"));
   await click(button(root, "Remove binding"));
+  await click(button(root, "Remove metrics binding"));
   expect(metricsCalls("DELETE").length).toBe(1);
-  expect(root.textContent).toContain("metrics: not configured");
+  expect(root.textContent).toContain("Metrics: not configured");
 });
 
 test("a 400 toasts the message the server sent", async () => {
@@ -473,11 +473,11 @@ test("a save that finishes after the form moved to another cluster still flips t
   // B's open form is untouched; A's badge is configured.
   expect(input(root, "https://prometheus").value).toBe("");
   const badges = Array.from(root.querySelectorAll("*")).filter(
-    (el) => el.children.length === 0 && el.textContent?.includes("metrics: "),
+    (el) => el.children.length === 0 && el.textContent?.includes("Metrics: "),
   );
   expect(badges.map((b) => b.textContent?.trim())).toEqual([
-    "metrics: configured",
-    "metrics: not configured",
+    "Metrics: configured",
+    "Metrics: not configured",
   ]);
 });
 
@@ -503,10 +503,10 @@ test("lists the registered clusters with the count", async () => {
   expect(root.textContent).toContain("https://k8s.example.com");
 });
 
-test("Register Cluster stays disabled until a CA or the insecure opt-in is given", async () => {
+test("Register cluster stays disabled until a CA or the insecure opt-in is given", async () => {
   const root = await mount();
-  await click(button(root, "Add Cluster"));
-  const register = () => button(root, "Register Cluster");
+  await click(button(root, "Add cluster"));
+  const register = () => button(root, "Register cluster");
   expect(register().disabled).toBe(true);
   await typeText(input(root, "production-us-east"), "prod");
   await typeText(input(root, "https://k8s-api"), "https://api.example.com");
@@ -522,7 +522,7 @@ test("Register Cluster stays disabled until a CA or the insecure opt-in is given
 test("registering posts the form, returns to the list and reloads it", async () => {
   routeReplies["POST /v1/clusters"] = { status: 201, body: { data: {} } };
   const root = await mount();
-  await click(button(root, "Add Cluster"));
+  await click(button(root, "Add cluster"));
   await typeText(input(root, "production-us-east"), "prod");
   await typeText(input(root, "Production US"), "Prod");
   await typeText(input(root, "https://k8s-api"), "https://api.example.com");
@@ -531,7 +531,7 @@ test("registering posts the form, returns to the list and reloads it", async () 
   const listCalls = calls.filter(
     (c) => c.method === "GET" && c.path.endsWith("/v1/clusters"),
   ).length;
-  await click(button(root, "Register Cluster"));
+  await click(button(root, "Register cluster"));
   const posts = calls.filter((c) => c.method === "POST");
   expect(posts.length).toBe(1);
   expect(posts[0].body).toEqual({
@@ -555,12 +555,12 @@ test("a rejected registration shows the server's message and keeps the form", as
     body: { error: { code: 400, message: "apiServerUrl is not allowed" } },
   };
   const root = await mount();
-  await click(button(root, "Add Cluster"));
+  await click(button(root, "Add cluster"));
   await typeText(input(root, "production-us-east"), "prod");
   await typeText(input(root, "https://k8s-api"), "https://api.example.com");
   await typeText(field(root, "textarea[placeholder^='eyJ']"), "tok");
   await typeText(field(root, "textarea[placeholder^='-----BEGIN']"), "CERT");
-  await click(button(root, "Register Cluster"));
+  await click(button(root, "Register cluster"));
   expect(root.textContent).toContain("apiServerUrl is not allowed");
   expect(input(root, "production-us-east").value).toBe("prod");
 });
@@ -579,21 +579,65 @@ test("Test replaces the cluster's status from the response and toasts", async ()
     type: "error",
   });
   expect(root.textContent).toContain("refused");
-  expect(root.textContent).toContain("unreachable");
+  expect(root.textContent).toContain("Unreachable");
 });
 
 test("Remove asks first, deletes, and reloads the list", async () => {
   routeReplies["DELETE /v1/clusters/c-remote"] = { status: 204 };
-  let asked = 0;
-  globalThis.confirm = () => {
-    asked++;
-    return false;
+  const root = await mount();
+  const dialog = () => root.querySelector('[role="dialog"]') as HTMLElement;
+  await click(button(root, "Remove"));
+  expect(dialog().textContent).toContain("Remove Remote?");
+  expect(dialog().textContent).toContain("stored credentials");
+  await click(button(dialog(), "Cancel"));
+  expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+  await click(button(root, "Remove"));
+  await click(button(dialog(), "Remove cluster"));
+  expect(calls.filter((c) => c.method === "DELETE").length).toBe(1);
+});
+
+test("a failed cluster list says so, not that none are registered", async () => {
+  routeReplies["GET /v1/clusters"] = {
+    status: 503,
+    body: {
+      error: { code: 503, message: "cluster management requires a database" },
+    },
+  };
+  const root = await mount();
+  expect(root.textContent).toContain("cluster management requires a database");
+  expect(root.textContent).not.toContain("No clusters registered");
+  expect(root.textContent).not.toContain("0 clusters");
+});
+
+test("a failed removal is reported", async () => {
+  routeReplies["DELETE /v1/clusters/c-remote"] = {
+    status: 500,
+    body: { error: { code: 500, message: "failed to delete cluster" } },
   };
   const root = await mount();
   await click(button(root, "Remove"));
-  expect(asked).toBe(1);
-  expect(calls.some((c) => c.method === "DELETE")).toBe(false);
-  globalThis.confirm = () => true;
-  await click(button(root, "Remove"));
-  expect(calls.filter((c) => c.method === "DELETE").length).toBe(1);
+  await click(button(root, "Remove cluster"));
+  expect(toasts.at(-1)).toEqual({
+    message: "failed to delete cluster",
+    type: "error",
+  });
+});
+
+test("an uncounted node total is a dash, and a failed Test reloads the status", async () => {
+  const down = {
+    ...CLUSTERS[1],
+    status: "disconnected",
+    k8sVersion: "",
+    nodeCount: 0,
+  };
+  routeReplies["POST /v1/clusters/c-remote/test"] = {
+    status: 400,
+    body: { error: { code: 400, message: "probe failed" } },
+  };
+  const root = await mount();
+  expect(root.textContent).not.toContain("Disconnected");
+  routeReplies["GET /v1/clusters"] = { status: 200, body: { data: [down] } };
+  await click(button(root, "Test"));
+  expect(root.textContent).toContain("Disconnected");
+  expect(root.textContent).toContain("——");
 });

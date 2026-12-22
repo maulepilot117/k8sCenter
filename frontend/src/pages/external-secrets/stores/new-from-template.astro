@@ -7,7 +7,6 @@ import {
   ESO_YAML_TEMPLATES,
   type ESOTemplate,
 } from "@/lib/eso-yaml-templates.ts";
-import SecretStoreFromTemplateEditor from "../../../islands/SecretStoreFromTemplateEditor.tsx";
 // Outlier (U8 unit brief): real server-side data shaping — narrows the
 // `?template=` query param to a TemplateOnlyProvider at the boundary, or (no
 // param) builds and sorts the full template gallery. Ported from
@@ -18,6 +17,8 @@ import SecretStoreFromTemplateEditor from "../../../islands/SecretStoreFromTempl
 // frontmatter, preserving both server-side outcomes (including the
 // graceful "unknown key" case, where `provider` narrows to null and the
 // editor renders with no pre-selected provider).
+import PageHeader from "../../../../components/ui/PageHeader.tsx";
+import SecretStoreFromTemplateEditor from "../../../islands/SecretStoreFromTemplateEditor.tsx";
 import ChromeLayout from "../../../layouts/ChromeLayout.astro";
 
 const templateParam = Astro.url.searchParams.get("template");
@@ -50,38 +51,28 @@ galleryEntries.sort((a, b) =>
   {templateParam !== null ? (
     <SecretStoreFromTemplateEditor client:load provider={provider} />
   ) : (
-    <div class="space-y-4">
-      <header>
-        <h1 class="text-xl font-medium text-text-primary">
-          Create SecretStore from template
-        </h1>
-        <p class="mt-1 text-sm text-text-muted">
-          Pick a provider to open a pre-filled YAML template you can edit and
-          apply. For providers with a guided wizard, use the{" "}
-          <a
-            href="/external-secrets/stores/new"
-            class="text-accent hover:underline"
-          >
-            Create wizard
-          </a>{" "}
-          instead.
-        </p>
-      </header>
-      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <div>
+      <PageHeader
+        title="Create SecretStore from template"
+        description="Pick a provider to open a YAML template you can edit and apply."
+      >
+        <a
+          href="/external-secrets/stores/new"
+          class="text-sm font-medium text-accent hover:underline"
+        >
+          Use the guided wizard
+        </a>
+      </PageHeader>
+      <div class="grid divide-y divide-border-primary rounded-lg border border-border-primary bg-surface">
         {galleryEntries.map(({ provider, template }) => (
           <a
             href={`/external-secrets/stores/new-from-template?template=${provider}`}
-            class="block rounded-lg border border-border-primary bg-surface p-4 transition-colors hover:border-brand/50"
+            class="grid gap-1 px-4 py-3 transition-colors hover:bg-elevated sm:grid-cols-[14rem_1fr] sm:gap-4"
           >
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-medium text-text-primary">
-                {template.displayName}
-              </span>
-              <span class="text-xs font-medium text-text-muted whitespace-nowrap">
-                template
-              </span>
-            </div>
-            <p class="mt-2 text-sm text-text-muted">{template.notes}</p>
+            <span class="text-sm font-medium text-text-primary">
+              {template.displayName}
+            </span>
+            <span class="text-sm text-text-muted">{template.notes}</span>
           </a>
         ))}
       </div>

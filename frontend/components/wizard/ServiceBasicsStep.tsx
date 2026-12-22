@@ -49,7 +49,7 @@ export function ServiceBasicsStep({
   };
 
   return (
-    <div className="space-y-6 max-w-lg">
+    <div className="space-y-6 max-w-2xl">
       <Input
         label="Name"
         value={name}
@@ -68,21 +68,26 @@ export function ServiceBasicsStep({
       />
 
       <Select
-        label="Service Type"
+        label="Service type"
         value={type}
         onChange={(e) => onChange("type", e.currentTarget.value)}
         options={SERVICE_TYPE_OPTIONS}
         error={errors.type}
       />
 
-      <KeyValueListEditor
-        label="Labels"
-        entries={labels}
-        onUpdate={updateLabel}
-        onAdd={addLabel}
-        onRemove={removeLabel}
-        addLabel="+ Add Label"
-      />
+      <div className="space-y-1">
+        <KeyValueListEditor
+          label="Labels"
+          entries={labels}
+          onUpdate={updateLabel}
+          onAdd={addLabel}
+          onRemove={removeLabel}
+          addLabel="Add label"
+        />
+        {errors.labels && (
+          <p className="text-sm text-danger">{errors.labels}</p>
+        )}
+      </div>
     </div>
   );
 }

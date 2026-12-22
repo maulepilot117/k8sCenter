@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiGet } from "@/lib/api.ts";
 import type { VeleroStatus } from "@/lib/velero-types.ts";
-import { WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
 /**
@@ -138,26 +138,20 @@ export function VolumeDataField({
 }: Props) {
   const warning = volumeDataWarning(value, status, statusFailed);
   return (
-    <div>
-      <label
-        className="block text-sm font-medium text-text-primary mb-1"
-        htmlFor={id}
-      >
-        Volume data
-      </label>
-      <select
+    <div className="space-y-1">
+      <Select
         id={id}
+        label="Volume data"
+        description={HELP[value]}
         value={value}
         onChange={(e) => onChange(e.currentTarget.value as VolumeDataMethod)}
-        className={WIZARD_INPUT_CLASS}
       >
         <option value="fs-backup">File-system backup (node-agent)</option>
         <option value="snapshot">Volume snapshots</option>
         <option value="none">Don't back up volume data</option>
-      </select>
-      <p className="text-xs text-text-muted mt-1">{HELP[value]}</p>
+      </Select>
       {warning && (
-        <p className="text-xs text-warning mt-1" role="alert">
+        <p className="text-xs text-warning" role="alert">
           {warning}
         </p>
       )}

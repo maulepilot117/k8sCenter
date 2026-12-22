@@ -1,4 +1,4 @@
-import { type ChangeEvent, useState } from "react";
+import { type ChangeEvent, useId, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { NS_NAME_REGEX } from "@/lib/wizard-constants.ts";
@@ -19,6 +19,7 @@ export function NamespaceSelect({
   onChange,
   onNamespaceCreated,
 }: NamespaceSelectProps) {
+  const selectId = useId();
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -75,16 +76,20 @@ export function NamespaceSelect({
 
   return (
     <div className="space-y-1">
-      <label className="block text-sm font-medium text-text-secondary">
+      <label
+        htmlFor={selectId}
+        className="block text-sm font-medium text-text-secondary"
+      >
         Namespace
       </label>
       <select
+        id={selectId}
         value={showCreate ? "__create__" : value}
         onChange={handleSelectChange}
-        className={`block w-full rounded-md border px-3 py-2 text-sm shadow-sm transition-colors focus:outline-none focus:ring-2 ${
+        className={`block w-full rounded-md border px-3 py-2 text-sm transition-colors focus:outline-none focus:ring-2 ${
           error
             ? "border-danger focus:ring-danger/50"
-            : "border-border-primary focus:border-brand focus:ring-brand/50 border-border-primary bg-surface text-text-primary"
+            : "border-border-primary focus:border-brand focus:ring-brand/50 bg-surface text-text-primary"
         }`}
       >
         {namespaces.map((ns) => (
@@ -92,7 +97,7 @@ export function NamespaceSelect({
             {ns}
           </option>
         ))}
-        <option value="__create__">+ Create New Namespace</option>
+        <option value="__create__">Create namespace…</option>
       </select>
       {error && <p className="text-sm text-danger">{error}</p>}
 
@@ -103,6 +108,7 @@ export function NamespaceSelect({
               type="text"
               value={newName}
               onChange={(e) => setNewName(e.currentTarget.value)}
+              aria-label="New namespace name"
               placeholder="new-namespace"
               maxLength={63}
               className="flex-1 rounded-md border border-border-primary bg-surface px-3 py-1.5 text-sm text-text-primary"
@@ -119,7 +125,7 @@ export function NamespaceSelect({
               onClick={handleCreate}
               disabled={creating || !newName.trim()}
             >
-              {creating ? "Creating..." : "Create"}
+              {creating ? "Creating…" : "Create"}
             </Button>
             <button
               type="button"

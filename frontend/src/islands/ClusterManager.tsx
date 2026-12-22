@@ -1,15 +1,20 @@
 import { useEffect, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import Field from "@/components/ui/form/Field.tsx";
 import TextField from "@/components/ui/form/TextField.tsx";
 import Toggle from "@/components/ui/form/Toggle.tsx";
-import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import StatusBadge, { type Tone } from "@/components/ui/glass/StatusBadge.tsx";
 import type { Column, Row } from "@/components/ui/ResourceTable.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
-import { api, apiGet, apiPost } from "@/lib/api.ts";
+import { ApiError, api, apiGet, apiPost } from "@/lib/api.ts";
+import { STEP_UP_CANCELLED } from "@/lib/step-up.ts";
+import { timeAgo } from "@/lib/timeAgo.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import ComplianceIdentityForm, {
   type ComplianceIdentityState,
 } from "@/src/islands/ComplianceIdentityForm.tsx";
@@ -49,12 +54,30 @@ interface ClusterInfo {
 
 type WizardStep = "list" | "connect";
 
+/** The prober's vocabulary (cluster_prober.go), plus the column default. */
+function statusView(status: string): { label: string; tone: Tone } {
+  if (status === "connected") return { label: "Connected", tone: "ok" };
+  if (status === "unknown") return { label: "Not checked", tone: "neutral" };
+  return {
+    label: status.charAt(0).toUpperCase() + status.slice(1),
+    tone: "crit",
+  };
+}
+
+/** The prober stores 0 when it could not count, and lists at most 500. */
+function nodeText(n: number): string {
+  if (!n) return "—";
+  return n >= 500 ? "500+" : String(n);
+}
+
 /**
  * Cluster management island — list clusters + add cluster wizard.
  */
 export default function ClusterManager() {
   const [clusters, setClusters] = useState<ClusterInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [removing, setRemoving] = useState<ClusterInfo | null>(null);
   const [step, setStep] = useState<WizardStep>("list");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -117,14 +140,18 @@ export default function ClusterManager() {
     setLogsFor((cur) => (cur === id ? null : id));
   }
 
-  async function loadClusters() {
-    setLoading(true);
+  async function loadClusters(quiet = false) {
+    // A quiet reload keeps the table, and any open binding form, mounted.
+    if (!quiet) setLoading(true);
     try {
       const res = await apiGet<ClusterInfo[]>("/v1/clusters");
       setClusters(Array.isArray(res.data) ? res.data : []);
-    } catch {
-      // May not have database configured
-      setClusters([]);
+      setLoadError("");
+    } catch (err) {
+      setLoadError(
+        (err instanceof ApiError && err.detail) ||
+          "The cluster list could not be loaded.",
+      );
     } finally {
       setLoading(false);
     }
@@ -164,7 +191,7 @@ export default function ClusterManager() {
   }
 
   async function deleteCluster(id: string) {
-    if (!confirm("Remove this cluster?")) return;
+    setRemoving(null);
     try {
       await api(`/v1/clusters/${id}`, { method: "DELETE" });
       // Deleting the cluster you are currently on must not leave the whole
@@ -175,8 +202,13 @@ export default function ClusterManager() {
         switchCluster(LOCAL_CLUSTER_ID, LOCAL_GENERATION);
       }
       await loadClusters();
-    } catch {
-      // ignore
+    } catch (err) {
+      if (err instanceof ApiError && err.reason === STEP_UP_CANCELLED) return;
+      showToast(
+        (err instanceof ApiError && err.detail) ||
+          "The cluster could not be removed.",
+        "error",
+      );
     }
   }
 
@@ -193,11 +225,11 @@ export default function ClusterManager() {
   // Add Cluster Wizard
   if (step === "connect") {
     return (
-      <WidgetShell title="Add Cluster">
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+      <WidgetShell title="Add cluster">
+        <div className="flex max-w-2xl flex-col gap-4">
           {error && <ErrorBanner message={error} />}
 
-          <Field label="Cluster Name">
+          <Field label="Cluster name">
             <TextField
               value={name}
               onInput={(v) => {
@@ -207,7 +239,7 @@ export default function ClusterManager() {
             />
           </Field>
 
-          <Field label="Display Name" hint="Optional human-readable label">
+          <Field label="Display name" hint="Optional human-readable label">
             <TextField
               value={displayName}
               onInput={(v) => {
@@ -227,56 +259,47 @@ export default function ClusterManager() {
             />
           </Field>
 
-          <Field label="Service Account Token">
+          <div className="space-y-1">
+            <label
+              htmlFor="cluster-token"
+              className="block text-sm font-medium text-text-secondary"
+            >
+              Service account token
+            </label>
             <textarea
+              id="cluster-token"
               value={token}
               onChange={(e) => {
                 setToken(e.currentTarget.value);
               }}
               rows={3}
               placeholder="eyJhbGciOiJSUzI1NiIs..."
-              style={{
-                width: "100%",
-                padding: "10px 12px",
-                borderRadius: "9px",
-                background: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-primary)",
-                fontSize: "13.5px",
-                fontFamily: "var(--font-mono)",
-                outline: "none",
-                resize: "vertical",
-                boxSizing: "border-box",
-              }}
+              className={`${FORM_CONTROL_CLASS} font-mono`}
             />
-          </Field>
+          </div>
 
-          <Field
-            label="CA Certificate"
-            hint="Optional when insecure TLS opt-in is enabled below"
-          >
+          <div className="space-y-1">
+            <label
+              htmlFor="cluster-ca"
+              className="block text-sm font-medium text-text-secondary"
+            >
+              CA certificate
+            </label>
             <textarea
+              id="cluster-ca"
+              aria-describedby="cluster-ca-hint"
               value={caCert}
               onChange={(e) => {
                 setCaCert(e.currentTarget.value);
               }}
               rows={3}
               placeholder="-----BEGIN CERTIFICATE-----"
-              style={{
-                width: "100%",
-                padding: "10px 12px",
-                borderRadius: "9px",
-                background: "var(--bg-elevated)",
-                border: "1px solid var(--border-subtle)",
-                color: "var(--text-primary)",
-                fontSize: "13.5px",
-                fontFamily: "var(--font-mono)",
-                outline: "none",
-                resize: "vertical",
-                boxSizing: "border-box",
-              }}
+              className={`${FORM_CONTROL_CLASS} font-mono`}
             />
-          </Field>
+            <p id="cluster-ca-hint" className="text-xs text-text-muted">
+              Optional when insecure TLS opt-in is enabled below
+            </p>
+          </div>
 
           {/* F#2 — admin-only opt-in for unverified TLS. Default-off. */}
           <div
@@ -306,7 +329,7 @@ export default function ClusterManager() {
                   style={{
                     display: "block",
                     fontSize: "13px",
-                    fontWeight: 600,
+                    fontWeight: 500,
                     color: "var(--text-primary)",
                   }}
                 >
@@ -328,6 +351,16 @@ export default function ClusterManager() {
             </label>
           </div>
 
+          {(!name ||
+            !apiServerUrl ||
+            !token ||
+            (!caCert && !allowInsecureTLS)) && (
+            <p className="m-0 text-xs text-text-muted">
+              Registering needs a cluster name, API server URL, token, and a CA
+              certificate or the insecure TLS opt-in.
+            </p>
+          )}
+
           <div style={{ display: "flex", gap: "12px", paddingTop: "4px" }}>
             <Button
               type="button"
@@ -341,7 +374,7 @@ export default function ClusterManager() {
                 (!caCert && !allowInsecureTLS)
               }
             >
-              Register Cluster
+              Register cluster
             </Button>
             <Button
               type="button"
@@ -364,7 +397,7 @@ export default function ClusterManager() {
     { key: "version", label: "Version", width: "120px" },
     { key: "nodes", label: "Nodes", width: "80px", align: "right" },
     { key: "status", label: "Status", width: "140px" },
-    { key: "actions", label: "", width: "160px", align: "right" },
+    { key: "actions", label: "", width: "280px", align: "right" },
   ];
 
   const rows: Row[] = clusters.map((c) => ({
@@ -382,29 +415,9 @@ export default function ClusterManager() {
               color: "var(--text-primary)",
             }}
           >
-            <span
-              style={{
-                width: "8px",
-                height: "8px",
-                borderRadius: "50%",
-                flexShrink: 0,
-                background:
-                  c.status === "connected" ? "var(--success)" : "var(--error)",
-              }}
-            />
             {c.displayName || c.name}
-            {c.isLocal && (
-              <span
-                style={{
-                  borderRadius: "6px",
-                  padding: "1px 6px",
-                  fontSize: "11px",
-                  background: "var(--accent-dim)",
-                  color: "var(--accent)",
-                }}
-              >
-                local
-              </span>
+            {c.isLocal && !/local/i.test(c.displayName || c.name) && (
+              <span className="text-xs font-normal text-text-muted">local</span>
             )}
             {c.allowInsecureTLS && !c.isLocal && (
               <span
@@ -417,7 +430,7 @@ export default function ClusterManager() {
                 }}
                 title="TLS verification disabled — bearer tokens are sent over an unverified connection"
               >
-                ⚠ Insecure TLS
+                Insecure TLS
               </span>
             )}
           </div>
@@ -430,8 +443,8 @@ export default function ClusterManager() {
           >
             {c.apiServerUrl || c.id}
             {c.lastProbedAt && (
-              <span>
-                {` · checked ${new Date(c.lastProbedAt).toLocaleTimeString()}`}
+              <span title={c.lastProbedAt}>
+                {` · checked ${timeAgo(c.lastProbedAt)}`}
               </span>
             )}
           </div>
@@ -440,10 +453,10 @@ export default function ClusterManager() {
               <StatusBadge
                 label={
                   metricsState[c.id] === "configured"
-                    ? "metrics: configured"
-                    : "metrics: not configured"
+                    ? "Metrics: configured"
+                    : "Metrics: not configured"
                 }
-                tone={metricsState[c.id] === "configured" ? "ok" : "warn"}
+                tone={metricsState[c.id] === "configured" ? "neutral" : "warn"}
               />
             </div>
           )}
@@ -452,10 +465,10 @@ export default function ClusterManager() {
               <StatusBadge
                 label={
                   logsState[c.id] === "configured"
-                    ? "logs: configured Loki URL"
-                    : "logs: in-cluster Loki"
+                    ? "Logs: configured Loki URL"
+                    : "Logs: in-cluster Loki"
                 }
-                tone={logsState[c.id] === "configured" ? "ok" : "neutral"}
+                tone="neutral"
               />
             </div>
           )}
@@ -464,10 +477,10 @@ export default function ClusterManager() {
               <StatusBadge
                 label={
                   identityState[c.id] === "configured"
-                    ? "compliance history: configured"
-                    : "compliance history: not configured"
+                    ? "Compliance history: configured"
+                    : "Compliance history: not configured"
                 }
-                tone={identityState[c.id] === "configured" ? "ok" : "warn"}
+                tone={identityState[c.id] === "configured" ? "neutral" : "warn"}
               />
             </div>
           )}
@@ -524,21 +537,17 @@ export default function ClusterManager() {
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          {c.nodeCount}
+          {nodeText(c.nodeCount)}
         </span>
       ),
-      status: (
-        <StatusBadge
-          label={c.status}
-          tone={c.status === "connected" ? "ok" : "crit"}
-        />
-      ),
+      status: <StatusBadge {...statusView(c.status)} />,
       actions: !c.isLocal ? (
         <div
           style={{
             display: "flex",
             justifyContent: "flex-end",
-            gap: "6px",
+            flexWrap: "wrap",
+            gap: "8px",
           }}
         >
           <Button
@@ -563,6 +572,8 @@ export default function ClusterManager() {
                 );
               } catch {
                 showToast("Test failed", "error");
+                // A failed probe still records the new status.
+                await loadClusters(true);
               }
             }}
           >
@@ -596,7 +607,7 @@ export default function ClusterManager() {
             type="button"
             variant="danger"
             size="sm"
-            onClick={() => deleteCluster(c.id)}
+            onClick={() => setRemoving(c)}
           >
             Remove
           </Button>
@@ -615,8 +626,8 @@ export default function ClusterManager() {
         }}
       >
         <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-          {clusters.length} cluster
-          {clusters.length !== 1 ? "s" : ""} registered
+          {!loadError &&
+            `${clusters.length} cluster${clusters.length !== 1 ? "s" : ""} registered`}
         </span>
         <Button
           type="button"
@@ -625,26 +636,42 @@ export default function ClusterManager() {
             setStep("connect");
           }}
         >
-          Add Cluster
+          Add cluster
         </Button>
       </div>
 
-      {clusters.length === 0 ? (
-        <div
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-primary)",
-            borderRadius: "16px",
-            padding: "48px",
-            textAlign: "center",
-            fontSize: "13px",
-            color: "var(--text-muted)",
-          }}
-        >
-          No clusters registered. Add a cluster to get started.
+      {loadError && (
+        <div className="flex flex-col items-start gap-2">
+          <Alert variant="error">{loadError}</Alert>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => void loadClusters()}
+          >
+            Retry
+          </Button>
         </div>
+      )}
+
+      {clusters.length === 0 ? (
+        !loadError && (
+          <div className="rounded-2xl border border-border-primary bg-surface p-12 text-center text-[13px] text-text-muted">
+            No clusters registered. Add a cluster to get started.
+          </div>
+        )
       ) : (
         <ResourceTable columns={columns} rows={rows} chevron={false} />
+      )}
+      {removing && (
+        <ConfirmDialog
+          title={`Remove ${removing.displayName || removing.name}?`}
+          message="Removes this cluster from k8sCenter, with its stored credentials, metrics and logs bindings, compliance identity and history, and Rubrik mapping. Nothing on the cluster itself is changed."
+          confirmLabel="Remove cluster"
+          danger
+          onConfirm={() => void deleteCluster(removing.id)}
+          onCancel={() => setRemoving(null)}
+        />
       )}
     </div>
   );

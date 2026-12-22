@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ApiError, apiDelete, apiGet, apiPut } from "@/lib/api.ts";
 import { sameOrigin } from "@/lib/origin.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
@@ -28,10 +30,8 @@ interface Props {
   onBinding: (clusterId: string, state: MetricsState) => void;
 }
 
-const INPUT_CLASS =
-  "w-full rounded-[9px] border border-border-subtle bg-elevated px-3 py-2.5 font-mono text-[13.5px] text-text-primary outline-none focus:border-accent";
-const LABEL_CLASS =
-  "mb-1.5 block text-[12.5px] font-semibold text-text-secondary";
+const INPUT_CLASS = `${FORM_CONTROL_CLASS} font-mono`;
+const LABEL_CLASS = "block text-sm font-medium text-text-secondary";
 const CHECK_CLASS = "inline-flex items-center gap-2 text-xs text-text-primary";
 
 /**
@@ -69,6 +69,10 @@ export default function MetricsBindingForm({ clusterId, onBinding }: Props) {
   const [amStale, setAmStale] = useState(false);
   // The Alertmanager URL as stored, to tell an edit to another host.
   const [storedAmUrl, setStoredAmUrl] = useState("");
+  // The stored binding could not be read. Saving then would drop a stored
+  // Alertmanager URL the form never saw, so Save stays off.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [baseId] = useState(
     () => `mb-${Math.random().toString(36).slice(2, 8)}`,
   );
@@ -113,6 +117,7 @@ export default function MetricsBindingForm({ clusterId, onBinding }: Props) {
         ) {
           onBindingRef.current(clusterId, "not-configured");
         } else {
+          setLoadFailed(true);
           showToast(
             metricsErrorMessage(err, "Could not load the binding"),
             "error",
@@ -161,13 +166,7 @@ export default function MetricsBindingForm({ clusterId, onBinding }: Props) {
   }
 
   async function remove() {
-    if (
-      !confirm(
-        "Remove this metrics binding? The Alertmanager URL and token are removed too.",
-      )
-    ) {
-      return;
-    }
+    setConfirming(false);
     const g = ++gen.current;
     setBusy(true);
     try {
@@ -313,17 +312,30 @@ export default function MetricsBindingForm({ clusterId, onBinding }: Props) {
             </label>
           </div>
         )}
-        <p className="mt-1.5 text-[11.5px] text-text-muted">
+        <p className="mt-1.5 text-xs text-text-muted">
           A token shared by Prometheus and Alertmanager must be entered in both
           fields.
         </p>
       </div>
+      {loadFailed && (
+        <p role="alert" className="text-xs text-error">
+          The stored binding could not be loaded, so it cannot be saved here.
+          Close and reopen the form to try again.
+        </p>
+      )}
+      {!loadFailed && promUrl.trim() === "" && (
+        <p className="text-xs text-text-muted">
+          Enter a Prometheus URL to save.
+        </p>
+      )}
       <div className="flex gap-1.5">
         <Button
           type="button"
           variant="primary"
           size="sm"
-          disabled={busy || promUrl.trim() === "" || amTokenMissing}
+          disabled={
+            busy || loadFailed || promUrl.trim() === "" || amTokenMissing
+          }
           onClick={save}
         >
           Save
@@ -334,12 +346,22 @@ export default function MetricsBindingForm({ clusterId, onBinding }: Props) {
             variant="danger"
             size="sm"
             disabled={busy}
-            onClick={remove}
+            onClick={() => setConfirming(true)}
           >
             Remove binding
           </Button>
         )}
       </div>
+      {confirming && (
+        <ConfirmDialog
+          title="Remove this metrics binding?"
+          message="The Prometheus URL and token, and the Alertmanager URL and token, are removed. Metrics and alerts for this cluster are unavailable until a binding is saved again."
+          confirmLabel="Remove metrics binding"
+          danger
+          onConfirm={() => void remove()}
+          onCancel={() => setConfirming(false)}
+        />
+      )}
     </div>
   );
 }

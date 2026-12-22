@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { useState } from "react";
 import type { EnvVarEntry, PortEntry } from "@/lib/wizard-types.ts";
 import { body, fireEvent, render, setupDom } from "@/src/test-utils/render.tsx";
 
@@ -78,7 +79,7 @@ test("ContainerForm reports typed text and numbers", () => {
 test("ContainerForm adds and removes ports and env vars", () => {
   const onChange = spy();
   render(<ContainerForm {...containerProps} onChange={onChange} />);
-  fireEvent.click(body().getByRole("button", { name: "+ Add Port" }));
+  fireEvent.click(body().getByRole("button", { name: "Add port" }));
   expect(onChange).toHaveBeenLastCalledWith("ports", [
     { containerPort: 80, protocol: "TCP" },
     { containerPort: 0, protocol: "TCP" },
@@ -86,7 +87,7 @@ test("ContainerForm adds and removes ports and env vars", () => {
   fireEvent.click(body().getByTitle("Remove port"));
   expect(onChange).toHaveBeenLastCalledWith("ports", []);
   fireEvent.click(
-    body().getByRole("button", { name: "+ Add Environment Variable" }),
+    body().getByRole("button", { name: "Add environment variable" }),
   );
   expect(onChange).toHaveBeenLastCalledWith("envVars", [
     containerProps.envVars[0],
@@ -111,8 +112,35 @@ test("ContainerForm switching an env var to a secret clears the other refs", () 
     target: { value: "secret" },
   });
   expect(onChange).toHaveBeenLastCalledWith("envVars", [
-    { name: "A", value: "", configMapRef: "", secretRef: "", key: "k" },
+    { name: "A", value: "", secretRef: "", key: "k" },
   ]);
+});
+
+function StatefulEnvRows() {
+  const [envVars, setEnvVars] = useState<EnvVarEntry[]>(containerProps.envVars);
+  return (
+    <ContainerForm
+      {...containerProps}
+      envVars={envVars}
+      onChange={(_, value) => setEnvVars(value as EnvVarEntry[])}
+    />
+  );
+}
+
+test("ContainerForm keeps a chosen source before its name is typed", () => {
+  render(<StatefulEnvRows />);
+  const source = () => body().getByLabelText("Source") as HTMLSelectElement;
+  for (const [value, placeholder] of [
+    ["configmap", "configmap-name"],
+    ["secret", "secret-name"],
+    ["configmap", "configmap-name"],
+  ]) {
+    fireEvent.change(source(), { target: { value } });
+    expect(source().value).toBe(value);
+    body().getByPlaceholderText(placeholder);
+  }
+  fireEvent.change(source(), { target: { value: "literal" } });
+  body().getByPlaceholderText("value");
 });
 
 test("ContainerForm shows the key field for a configmap env var", () => {
@@ -155,7 +183,7 @@ test("DeploymentBasicsStep reports fields, replicas and labels", () => {
   expect(onChange).toHaveBeenLastCalledWith("replicas", 5);
   type(body().getByLabelText("Replicas"), "");
   expect(onChange).toHaveBeenLastCalledWith("replicas", 0);
-  fireEvent.click(body().getByRole("button", { name: "+ Add Label" }));
+  fireEvent.click(body().getByRole("button", { name: "Add label" }));
   expect(onChange).toHaveBeenLastCalledWith("labels", [
     { key: "app", value: "web" },
     { key: "", value: "" },
@@ -187,7 +215,7 @@ test("DeploymentNetworkStep reports port and env edits", () => {
   expect(onChange).toHaveBeenLastCalledWith("ports", [
     { name: "http", containerPort: 9000, protocol: "TCP" },
   ]);
-  fireEvent.click(body().getByRole("button", { name: "+ Add Port" }));
+  fireEvent.click(body().getByRole("button", { name: "Add port" }));
   expect(onChange).toHaveBeenLastCalledWith("ports", [
     ...ports,
     { name: "", containerPort: 0, protocol: "TCP" },
@@ -205,7 +233,7 @@ test("DeploymentNetworkStep reports port and env edits", () => {
     { ...envVars[0], type: "secret" },
   ]);
   fireEvent.click(
-    body().getByRole("button", { name: "+ Add Environment Variable" }),
+    body().getByRole("button", { name: "Add environment variable" }),
   );
   expect(onChange).toHaveBeenLastCalledWith("envVars", [
     ...envVars,
@@ -239,7 +267,7 @@ test("DeploymentResourcesStep reports resources, probes and strategy", () => {
     />,
   );
   body().getByText("bad cpu");
-  type(body().getByLabelText("CPU Limit"), "1");
+  type(body().getByLabelText("CPU limit"), "1");
   expect(onChange).toHaveBeenLastCalledWith("cpuLimit", "1");
   type(body().getByLabelText("Path"), "/z");
   expect(onChange).toHaveBeenLastCalledWith("livenessProbe", {
@@ -262,7 +290,7 @@ test("DeploymentResourcesStep reports resources, probes and strategy", () => {
   });
   fireEvent.click(boxes[0]);
   expect(onChange).toHaveBeenLastCalledWith("livenessProbe", null);
-  type(body().getByLabelText("Max Surge"), "50%");
+  type(body().getByLabelText("Max surge"), "50%");
   expect(onChange).toHaveBeenLastCalledWith("strategy", {
     type: "RollingUpdate",
     maxSurge: "50%",
@@ -294,11 +322,11 @@ test("ServiceBasicsStep reports name, type and labels", () => {
   body().getByText("bad type");
   type(body().getByPlaceholderText("my-service"), "api");
   expect(onChange).toHaveBeenLastCalledWith("name", "api");
-  fireEvent.change(body().getByLabelText("Service Type"), {
+  fireEvent.change(body().getByLabelText("Service type"), {
     target: { value: "NodePort" },
   });
   expect(onChange).toHaveBeenLastCalledWith("type", "NodePort");
-  fireEvent.click(body().getByRole("button", { name: "+ Add Label" }));
+  fireEvent.click(body().getByRole("button", { name: "Add label" }));
   expect(onChange).toHaveBeenLastCalledWith("labels", [
     { key: "a", value: "b" },
     { key: "", value: "" },
@@ -332,14 +360,14 @@ test("ServicePortsStep reports ports and selector edits", () => {
   expect(onChange).toHaveBeenLastCalledWith("ports", [
     { ...ports[0], targetPort: 9 },
   ]);
-  fireEvent.click(body().getByRole("button", { name: "+ Add Port" }));
+  fireEvent.click(body().getByRole("button", { name: "Add port" }));
   expect(onChange).toHaveBeenLastCalledWith("ports", [
     ...ports,
     { name: "", port: 0, targetPort: 0, protocol: "TCP", nodePort: 0 },
   ]);
   fireEvent.click(body().getByTitle("Remove port"));
   expect(onChange).toHaveBeenLastCalledWith("ports", []);
-  fireEvent.click(body().getByRole("button", { name: "+ Add Selector" }));
+  fireEvent.click(body().getByRole("button", { name: "Add selector" }));
   expect(onChange).toHaveBeenLastCalledWith("selector", [
     { key: "app", value: "web" },
     { key: "", value: "" },

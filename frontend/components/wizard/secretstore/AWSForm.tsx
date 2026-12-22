@@ -58,13 +58,13 @@ const AUTH_METHODS: {
     id: "jwt",
     label: "IAM / IRSA",
     description:
-      "Workload identity: the pod's service account assumes an IAM role via IRSA or EKS Pod Identity.",
+      "A Kubernetes service account assumes an IAM role through IRSA.",
   },
   {
     id: "secretRef",
     label: "Static credentials",
     description:
-      "Access Key ID + Secret Access Key pair stored in Kubernetes Secrets.",
+      "An access key ID and secret access key stored in Kubernetes Secrets.",
   },
 ];
 
@@ -144,12 +144,11 @@ export function AWSForm({ spec, errors, onUpdateSpec }: AWSFormProps) {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-        Configure the AWS Secrets Manager connection and authentication method.
-        Credentials must already exist as Kubernetes Secrets in this namespace;
-        this wizard only references them — it never holds AWS credentials
-        directly.
-      </div>
+      <p className="text-sm text-text-muted">
+        The AWS region and how ESO signs in. Credentials stay in Kubernetes
+        Secrets that must already exist. Enter their names and keys here, never
+        the credential itself.
+      </p>
 
       {/* Top-level AWS fields */}
       <div className="grid grid-cols-2 gap-4">
@@ -176,12 +175,14 @@ export function AWSForm({ spec, errors, onUpdateSpec }: AWSFormProps) {
 
       {/* Auth method picker */}
       <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Authentication method
-          <span aria-hidden="true" className="text-danger ml-0.5">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">
+            Authentication method
+          </h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
+        </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {AUTH_METHODS.map((m) => {
             const active = method === m.id;
@@ -252,14 +253,15 @@ interface JWTAuthFieldsProps {
 function JWTAuthFields({ block, errors, onPatch }: JWTAuthFieldsProps) {
   const saRef = (block.serviceAccountRef as { name?: string }) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
-        IAM / IRSA — service account reference
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
+        Service account
       </h4>
       <p className="text-xs text-text-muted">
-        The service account must have an IAM role ARN annotation
-        (eks.amazonaws.com/role-arn) or be bound via EKS Pod Identity. The
-        assume-role ARN above takes precedence if set.
+        The service account needs the{" "}
+        <span className="font-mono">eks.amazonaws.com/role-arn</span>{" "}
+        annotation. EKS Pod Identity does not work with a named service account.
+        If an assume-role ARN is set above, ESO assumes that role next.
       </p>
       <Input
         id="aws-jwt-sa-name"
@@ -298,9 +300,9 @@ function StaticCredAuthFields({
   const akRef = (block.accessKeyIDSecretRef as SecretKeyRef) ?? {};
   const sakRef = (block.secretAccessKeySecretRef as SecretKeyRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-4">
+    <div className="space-y-4">
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Access Key ID Secret reference
         </h4>
         <div className="grid grid-cols-2 gap-3">
@@ -333,7 +335,7 @@ function StaticCredAuthFields({
         </div>
       </div>
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Secret Access Key Secret reference
         </h4>
         <div className="grid grid-cols-2 gap-3">

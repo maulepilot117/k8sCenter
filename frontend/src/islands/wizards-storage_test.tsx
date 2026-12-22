@@ -73,7 +73,11 @@ beforeEach(() => {
       return json([{ metadata: { name: "default" } }]);
     }
     if (url.endsWith("/v1/storage/snapshot-classes")) {
-      return json(snapshotClassesBody);
+      // The handler answers {data, metadata} at the top level.
+      return new Response(JSON.stringify(snapshotClassesBody), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     if (url.includes("/v1/resources/pvcs/")) return json(pvcsBody);
     return json({ yaml: "kind: Preview\n" });
@@ -87,6 +91,11 @@ afterEach(() => {
 afterAll(() => {
   globalThis.fetch = bunFetch;
 });
+
+/** The active entry in the step rail. */
+function currentStep(): string {
+  return document.querySelector('[aria-current="step"]')?.textContent ?? "";
+}
 
 function type(el: HTMLElement, value: string) {
   fireEvent.input(el, { target: { value } });
@@ -196,10 +205,10 @@ test("PVC: the storage class dropdown is filled from the hook and defaults to th
 
 test("PVC: a name then Next advances to the review step", async () => {
   await loadedPVC();
-  body().getByText("Step 1 of 2", { exact: false });
+  expect(currentStep()).toContain("Configure");
   type(body().getByPlaceholderText("e.g. my-data"), "data-vol");
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
+  await waitFor(() => expect(currentStep()).toContain("Review"));
   expect(body().queryByPlaceholderText("e.g. my-data")).toBeNull();
 });
 
@@ -209,7 +218,7 @@ test("PVC: an empty name shows its error and does not advance", async () => {
   body().getByText(
     "Must be lowercase alphanumeric with hyphens, 1-63 characters",
   );
-  body().getByText("Step 1 of 2", { exact: false });
+  expect(currentStep()).toContain("Configure");
   expect(previewCall("pvc")).toBeUndefined();
 });
 
@@ -228,7 +237,7 @@ test("PVC: the review step posts the typed values", async () => {
   choose(selectWith("slow"), "slow");
   type(body().getByPlaceholderText("10"), "25");
   click(body().getByRole("button", { name: "Ti" }));
-  click(body().getByRole("button", { name: "ReadWriteMany" }));
+  choose(selectWith("ReadWriteMany"), "ReadWriteMany");
   await next();
   const sent = await previewBody("pvc");
   expect(sent.name).toBe("typed-vol");
@@ -295,7 +304,7 @@ test("StatefulSet: typing marks the wizard dirty", () => {
 test("StatefulSet: a volume claim template row offers the hook's storage classes and posts its values", async () => {
   await statefulSetToContainerStep();
   type(body().getByPlaceholderText("nginx:latest"), "postgres:16");
-  click(body().getByRole("button", { name: "+ Add Volume Claim Template" }));
+  click(body().getByRole("button", { name: "Add volume claim template" }));
   const classSelect = await waitFor(() => selectWith("slow"));
   expect(optionValues(classSelect)).toEqual(["", "fast", "slow"]);
   // A row added after the list arrived defaults to the first class.
@@ -324,7 +333,7 @@ test("StatefulSet: a volume claim template row offers the hook's storage classes
 test("StatefulSet: a volume claim template without a name blocks Next", async () => {
   await statefulSetToContainerStep();
   type(body().getByPlaceholderText("nginx:latest"), "postgres:16");
-  click(body().getByRole("button", { name: "+ Add Volume Claim Template" }));
+  click(body().getByRole("button", { name: "Add volume claim template" }));
   await next();
   body().getByText(
     "Must be lowercase alphanumeric with hyphens, 1-63 characters",
@@ -335,7 +344,7 @@ test("StatefulSet: a volume claim template without a name blocks Next", async ()
 test("StatefulSet: removing a volume claim template keeps the other rows' values", async () => {
   await statefulSetToContainerStep();
   for (let i = 0; i < 3; i++) {
-    click(body().getByRole("button", { name: "+ Add Volume Claim Template" }));
+    click(body().getByRole("button", { name: "Add volume claim template" }));
   }
   const names = () =>
     body().getAllByPlaceholderText("data") as HTMLInputElement[];
@@ -406,14 +415,14 @@ test("Snapshot: choosing a source PVC fills the name and Next advances", async (
   ) as HTMLInputElement;
   expect(name.value).toMatch(/^bound-data-snap-\d{8}-\d{6}$/);
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
+  await waitFor(() => expect(currentStep()).toContain("Review"));
 });
 
 test("Snapshot: no source PVC shows its error and does not advance", async () => {
   await loadedSnapshot();
   await next();
   body().getAllByText("Required");
-  body().getByText("Step 1 of 2", { exact: false });
+  expect(currentStep()).toContain("Configure");
   expect(previewCall("snapshot")).toBeUndefined();
 });
 
@@ -532,6 +541,26 @@ test("Restore: the review step posts the typed values and the snapshot as data s
     kind: "VolumeSnapshot",
     apiGroup: "snapshot.storage.k8s.io",
   });
+});
+
+test("Restore: a restore size given in bytes is read as bytes, not Gi", async () => {
+  render(
+    <RestoreSnapshotWizard
+      onClose={() => {}}
+      snapshotParams={{ ...SNAPSHOT, restoreSize: "1000000000" }}
+    />,
+  );
+  await waitFor(() => selectWith("fast"));
+  expect((body().getByPlaceholderText("10") as HTMLInputElement).value).toBe(
+    "954",
+  );
+  body().getByText("Minimum: 954Mi (snapshot restore size)");
+});
+
+test("Snapshot: a namespace with no PVCs and no classes says so", async () => {
+  render(<SnapshotWizard onClose={() => {}} />);
+  await waitFor(() => body().getByText("No PVCs in this namespace."));
+  body().getByText("No VolumeSnapshotClasses in this cluster.");
 });
 
 test("Restore: without snapshot information it shows the missing-information notice", () => {
