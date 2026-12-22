@@ -277,8 +277,7 @@ func listFull(ctx context.Context, secrets corev1client.SecretsGetter, namespace
 	}
 	latest := map[string]entry{}
 	err := pageSecrets(ctx, secrets, namespace, labels.Set{"owner": "helm"}, true, func(s *corev1.Secret) error {
-		key := s.Namespace + "/" + s.Labels["name"]
-		rev := labelRevision(s.Labels)
+		key, rev, uninstalled := releaseOf(&s.ObjectMeta)
 		if cur, ok := latest[key]; ok && rev <= cur.rev {
 			return nil
 		}
@@ -288,7 +287,7 @@ func listFull(ctx context.Context, secrets corev1client.SecretsGetter, namespace
 		}
 		sum := summarize(s, rel)
 		decoded(s, sum)
-		latest[key] = entry{rev: rev, uninstalled: s.Labels["status"] == string(common.StatusUninstalled), sum: sum}
+		latest[key] = entry{rev: rev, uninstalled: uninstalled, sum: sum}
 		return nil
 	})
 	if err != nil {
@@ -302,6 +301,12 @@ func listFull(ctx context.Context, secrets corev1client.SecretsGetter, namespace
 	}
 	sortReleases(out)
 	return out, nil
+}
+
+// releaseOf returns what both lists pick a release's latest revision by: the
+// release a Secret belongs to, its revision, and whether that is uninstalled.
+func releaseOf(m *metav1.ObjectMeta) (release string, rev int, uninstalled bool) {
+	return m.Namespace + "/" + m.Labels["name"], labelRevision(m.Labels), m.Labels["status"] == string(common.StatusUninstalled)
 }
 
 func sortReleases(rels []ReleaseSummary) {
@@ -450,7 +455,7 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 		}
 		var o manifestObject
 		var wrongType *yaml.TypeError
-		if err := yaml.Unmarshal(doc, &o); errors.As(err, &wrongType) {
+		if err := k8syaml.DecodeDocument(doc, &o); errors.As(err, &wrongType) {
 			continue
 		} else if err != nil {
 			return nil, managed, err

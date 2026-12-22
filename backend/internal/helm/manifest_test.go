@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"helm.sh/helm/v4/pkg/release/common"
 	"k8s.io/client-go/kubernetes/fake"
@@ -176,6 +177,45 @@ func TestManifest_KeepsTheLastLine(t *testing.T) {
 	}
 }
 
+// Only the first value of a document is masked, so a second must not be shown.
+func TestMaskSecrets_SecondValueInADocument(t *testing.T) {
+	secret := `{"kind":"Secret","data":{"p":"hunter2"}}`
+	for _, m := range []string{"kind: ConfigMap\n...\nkind: Secret\ndata: {p: hunter2}\n", `{"kind":"ConfigMap"}` + "\n" + secret} {
+		if out := maskSecrets(m); strings.Contains(out, "hunter2") {
+			t.Errorf("leaked:\n%s", out)
+		}
+	}
+	if out := maskSecrets(""); out != "" {
+		t.Errorf("empty manifest gives %q", out)
+	}
+}
+
+// A marker on an object that is not read must not leave the release writable.
+func TestScanManifest_SecondObjectInADocument(t *testing.T) {
+	owned := `{"kind":"ConfigMap","metadata":{"labels":{"argocd.argoproj.io/instance":"web"}}}`
+	for _, first := range []string{`{"kind":"ConfigMap"}`, "[]", "# Source: a.yaml\n{\"kind\":\"ConfigMap\"}"} {
+		if _, managed, err := scanManifest(first + "\n" + owned); managed == nil && err == nil {
+			t.Errorf("after %q: neither an owner nor an error", first)
+		}
+	}
+}
+
+// Many lines repeated in another order take a longest-match diff minutes.
+func TestUnifiedDiff_RepeatedLines(t *testing.T) {
+	var from, to strings.Builder
+	for i := range maxDiffLines/2 - 1 {
+		fmt.Fprintf(&from, "line %d\n", i*7%101)
+		fmt.Fprintf(&to, "line %d\n", i*13%103)
+	}
+	start := time.Now()
+	if d, _ := unifiedDiff(from.String(), to.String(), "a", "b"); !strings.HasPrefix(d, "--- a\n+++ b\n@@ ") {
+		t.Errorf("diff starts %.60q", d)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
 func TestUnifiedDiff_TooManyLines(t *testing.T) {
 	if d, cut := unifiedDiff(strings.Repeat("a\n", maxDiffLines), "b\n", "a", "b"); !cut || d != "# too large to compare\n" {
 		t.Errorf("cut %v, %d bytes", cut, len(d))
@@ -210,6 +250,7 @@ func TestMaskSecrets_RefusedDocumentsStillDiffer(t *testing.T) {
 	for name, v := range map[string][2]string{
 		"masked values": {secretOf(maxMaskedValues), strings.Replace(secretOf(maxMaskedValues), "z: b", "z: c", 1)},
 		"aliases":       {fmt.Sprintf(alias, "old"), fmt.Sprintf(alias, "new")},
+		"bad separator": {"--- x\na: old\n", "--- x\na: new\n"},
 		"not YAML":      {"a: [old\n", "a: [new\n"},
 	} {
 		from, to := maskSecrets(v[0]), maskSecrets(v[1])

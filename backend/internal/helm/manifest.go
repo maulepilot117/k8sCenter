@@ -8,7 +8,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/pmezard/go-difflib/difflib"
+	"github.com/rogpeppe/go-internal/diff"
 	sigsyaml "sigs.k8s.io/yaml"
 
 	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
@@ -43,7 +43,8 @@ func maskSecrets(manifest string) string {
 			break
 		}
 		if err != nil {
-			fmt.Fprintf(&out, "---\n# document %d could not be parsed\n", n)
+			// The rest was not read, so the digest covers the whole manifest.
+			fmt.Fprintf(&out, "---\n%s", refused(n, []byte(manifest)))
 			break
 		}
 		out.WriteString("---\n")
@@ -55,10 +56,15 @@ func maskSecrets(manifest string) string {
 	return out.String()
 }
 
+// refused stands in for document n. The digest of content makes a change to it
+// show up in a diff.
+func refused(n int, content []byte) string {
+	sum := sha256.Sum256(content)
+	return fmt.Sprintf("# document %d could not be shown (sha256:%s)\n", n, hex.EncodeToString(sum[:4]))
+}
+
 func maskDocument(n int, doc []byte) string {
-	// The digest makes a refused document that changed show up in a diff.
-	sum := sha256.Sum256(doc)
-	bad := fmt.Sprintf("# document %d could not be shown (sha256:%s)\n", n, hex.EncodeToString(sum[:4]))
+	bad := refused(n, doc)
 	if k8syaml.CheckUnsafeTags(doc) != nil || k8syaml.CheckDocument(doc) != nil {
 		return bad
 	}
@@ -124,17 +130,13 @@ func maskValue(v any) string {
 // unifiedDiff renders the difference between two manifests with 3 lines of
 // context. Input past maxMaskedBytes or maxDiffLines is not compared, and
 // output past maxDiffBytes is cut at a line boundary; truncated reports both.
-func unifiedDiff(from, to, fromName, toName string) (diff string, truncated bool) {
+func unifiedDiff(from, to, fromName, toName string) (out string, truncated bool) {
 	if max(len(from), len(to)) > maxMaskedBytes || strings.Count(from, "\n")+strings.Count(to, "\n") > maxDiffLines {
 		return "# too large to compare\n", true
 	}
-	d, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
-		A: difflib.SplitLines(from), B: difflib.SplitLines(to),
-		FromFile: fromName, ToFile: toName, Context: 3,
-	})
-	if err != nil { // not reachable for string inputs; fail loud rather than read as "no changes"
-		return "# diff could not be computed\n", false
-	}
+	// Anchored on unique lines, so a planted manifest cannot make it quadratic.
+	d := string(diff.Diff(fromName, []byte(from), toName, []byte(to)))
+	_, d, _ = strings.Cut(d, "\n") // the "diff from to" line
 	return cutLines(d, maxDiffBytes)
 }
 

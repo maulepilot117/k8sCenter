@@ -1,6 +1,11 @@
 package yaml
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+
+	yamlv2 "go.yaml.in/yaml/v2"
+)
 
 // FuzzParseMultiDoc verifies that ParseMultiDoc never panics on arbitrary
 // input bytes. A returned error is acceptable; a panic is not.
@@ -45,5 +50,29 @@ func FuzzParseMultiDoc(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		// Oracle: must never panic. Error returns are fine.
 		_, _ = ParseMultiDoc(data)
+	})
+}
+
+// FuzzYAMLItems verifies that the item count never falls well below what the
+// parser builds, since a document that escapes it can exhaust memory.
+func FuzzYAMLItems(f *testing.F) {
+	for _, s := range []string{
+		"[a,a,a,a,a,a,a,a]", "{a,a,a,a,a,a,a,a}", "['a':1,'a':1,'a':1,'a':1]", "k:\n-\u0085-\u0085-\u0085-\u0085-\u0085-\u0085",
+		"[']',a,a,a,a,a,a,a,a]", "[\"]\",a,a,a,a,a,a,a,a]", "[a # ]\n,a,a,a,a,a,a,a,a]", "[!] a,a,a,a,a,a,a,a,a]", "['''],a,a,a,a,a,a,a']",
+		"a: '['\nb: ['],',a,a,a,a,a,a,a,a]",
+		"[\"\\\"]\",a,a,a,a,a,a,a,a]", "[a\", \"]\",a,a,a,a,a,a,a,a]", "[?]\n,a,a,a,a,a,a,a,a]", "{a: \"[\", b: [a,a,a,a,a,a,a,a]}", "\"[\": [a,a,a,a,a,a,a,a]",
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, doc []byte) {
+		var v yamlv2.MapSlice
+		var l []any
+		// Aliases repeat nodes the parser built once.
+		if bytes.IndexByte(doc, '*') >= 0 || yamlv2.Unmarshal(doc, &v) != nil && yamlv2.Unmarshal(doc, &l) != nil {
+			return
+		}
+		if built, got := nodes(v)+nodes(l), yamlItems(doc); built > 2*got+4 {
+			t.Fatalf("builds %d nodes but counts %d items", built, got)
+		}
 	})
 }

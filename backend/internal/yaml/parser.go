@@ -18,7 +18,7 @@ import (
 // multiple of its 4096-byte buffer, so one is added.
 func NewDocumentReader(data []byte) *k8syaml.YAMLReader {
 	var r io.Reader = bytes.NewReader(data)
-	if !bytes.HasSuffix(data, []byte("\n")) {
+	if len(data) > 0 && !bytes.HasSuffix(data, []byte("\n")) {
 		r = io.MultiReader(r, strings.NewReader("\n"))
 	}
 	return k8syaml.NewYAMLReader(bufio.NewReader(r))
@@ -33,7 +33,7 @@ func NewDocumentReader(data []byte) *k8syaml.YAMLReader {
 func ParseMultiDoc(data []byte) ([]*unstructured.Unstructured, error) {
 	var objects []*unstructured.Unstructured
 
-	parsed := 0
+	parsed, items := 0, 0
 
 	reader := NewDocumentReader(data)
 	for {
@@ -52,6 +52,9 @@ func ParseMultiDoc(data []byte) ([]*unstructured.Unstructured, error) {
 		for _, raw := range raws {
 			if parsed += len(raw); parsed > maxParsedSize {
 				return nil, fmt.Errorf("YAML expands to more than %d bytes", maxParsedSize)
+			}
+			if items += JSONItems(raw); items > maxParsedItems {
+				return nil, fmt.Errorf("YAML expands to more than %d items", maxParsedItems)
 			}
 
 			// Skip empty documents (e.g., "---\n---")
@@ -89,31 +92,34 @@ func ParseMultiDoc(data []byte) ([]*unstructured.Unstructured, error) {
 }
 
 // documentJSON converts one document to JSON: one value for YAML, one or more
-// for a stream of JSON objects.
+// for a stream of JSON objects, which YAML may follow.
 func documentJSON(doc []byte) ([]json.RawMessage, error) {
+	var raws []json.RawMessage
 	if k8syaml.IsJSONBuffer(doc) {
-		var raws []json.RawMessage
 		dec := json.NewDecoder(bytes.NewReader(doc))
+		end := 0
+		var err error
 		for {
 			var raw json.RawMessage
-			err := dec.Decode(&raw)
-			if err == io.EOF {
-				if JSONItems(doc) > MaxItems {
-					return nil, ErrTooManyItems
-				}
-				return raws, nil
-			}
-			if err != nil {
-				break // flow-style YAML also starts with a brace
+			if err = dec.Decode(&raw); err != nil {
+				break // at the end, or at YAML: flow style also starts with a brace
 			}
 			raws = append(raws, raw)
+			end = int(dec.InputOffset())
 		}
+		if JSONItems(doc[:end]) > MaxItems {
+			return nil, ErrTooManyItems
+		}
+		if err == io.EOF {
+			return raws, nil
+		}
+		doc = doc[end:]
 	}
 	if err := CheckDocument(doc); err != nil {
 		return nil, err
 	}
 	raw, err := sigsyaml.YAMLToJSON(doc)
-	return []json.RawMessage{raw}, err
+	return append(raws, raw), err
 }
 
 // validateRequiredFields checks that a parsed document has the minimum required

@@ -36,8 +36,9 @@ type secretAPI struct {
 	onByName  func() // runs before a by-name list is answered
 	secrets   []*corev1.Secret
 	forbidden bool
-	bodies    int // Secrets sent with data
-	bulk      int // full lists without a field selector
+	failNamed bool // answer 500 to by-name lists
+	bodies    int  // Secrets sent with data
+	bulk      int  // full lists without a field selector
 	verbs     []string
 }
 
@@ -58,6 +59,10 @@ func (a *secretAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	metaOnly := r.Header.Get("Accept") == "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 	if byName && a.onByName != nil {
 		a.onByName()
+	}
+	if byName && a.failNamed {
+		http.Error(w, "no", http.StatusInternalServerError)
+		return
 	}
 	sel, err := labels.Parse(r.URL.Query().Get("labelSelector"))
 	if err != nil {
@@ -214,6 +219,20 @@ func TestListCache_LeavesOutWhatIsNotALiveRelease(t *testing.T) {
 }
 
 // An API server lists v10 before v9.
+// Leaving a live release out of a list that succeeds would prune its tracking.
+func TestListCache_NeverDropsALiveRelease(t *testing.T) {
+	api := &secretAPI{secrets: []*corev1.Secret{apiSecret(t, "a", "web", 1, "1", "1"), apiSecret(t, "b", "web", 2, "2", "1")}}
+	h, cs := serveAPI(t, api)
+	if got := list(t, h, cs, "local", ""); got != "a/web@1 b/web@1" {
+		t.Errorf("one name in two namespaces: %q", got)
+	}
+	api.secrets = append(api.secrets, apiSecret(t, "a", "new", 1, "3", "1"))
+	api.failNamed = true
+	if rels, err := h.listReleases(context.Background(), cs.CoreV1(), "local", ""); err == nil {
+		t.Errorf("a failed read gave %d releases and no error", len(rels))
+	}
+}
+
 func TestListCache_NewestRevisionWinsInAnyOrder(t *testing.T) {
 	api := &secretAPI{secrets: []*corev1.Secret{
 		apiSecret(t, "a", "web", 10, "2", "10"),

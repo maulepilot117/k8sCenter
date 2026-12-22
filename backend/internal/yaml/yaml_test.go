@@ -133,6 +133,12 @@ func TestParseMultiDoc_RefusesBombs(t *testing.T) {
 	}{
 		"one long value":       {cmHead + "data: {a: &a " + big + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n", "possible YAML bomb"},
 		"long key":             {cmHead + "data: {a: &a " + big + ", b: [{*a : 1}" + strings.Repeat(", {*a : 1}", 2000) + "]}\n", "possible YAML bomb"},
+		"long value in a key":  {cmHead + "a: &a " + big + "\n? [*a" + strings.Repeat(", *a", 2000) + "]\n: b\n", errComplexKey.Error()},
+		"key in a merge":       {cmHead + "a: &a " + big + "\n<<: {? [*a" + strings.Repeat(", *a", 2000) + "] : b}\n", errComplexKey.Error()},
+		"merged values":        {cmHead + "a: &a {k: " + big + "}\nb: [{<<: *a}" + strings.Repeat(", {<<: *a}", 2000) + "]\n", "possible YAML bomb"},
+		"beside null keys":     {cmHead + "a: &a " + big + "\nb: {~ : [*a" + strings.Repeat(", *a", 2000) + "]}\n", "possible YAML bomb"},
+		"null values":          {cmHead + "a: &a " + big + "\nb: [{*a : }" + strings.Repeat(", {*a : }", 2000) + "]\n", "possible YAML bomb"},
+		"small aliased items":  {strings.Repeat(cmHead+"a: &a [{}"+strings.Repeat(",{}", 399)+"]\nb: [*a"+strings.Repeat(",*a", 99)+"]\n---\n", 20), "items"},
 		"billion laughs":       {cmHead + laughs, ""},
 		"after a JSON object":  {"{}\n" + cmHead + "data: {a: &a " + big + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n", ""},
 		"split over documents": {strings.Repeat(doc, 20), "expands to more than"},
@@ -151,6 +157,9 @@ func TestParseMultiDoc_RefusesBombs(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v, want %q", err, tc.want)
 			}
+			if err != nil && len(err.Error()) > 1<<10 {
+				t.Errorf("the error itself has %d bytes", len(err.Error()))
+			}
 			if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 250 {
 				t.Errorf("allocated %d MiB in all, want at most 250", got)
 			}
@@ -168,6 +177,12 @@ func TestParseMultiDoc_Accepts(t *testing.T) {
 		"JSON":                 {fmt.Sprintf(js, "a"), 1},
 		"JSON stream":          {fmt.Sprintf(js, "a") + "\n" + fmt.Sprintf(js, "b"), 2},
 		"JSON then YAML":       {fmt.Sprintf(js, "a") + "\n---\n" + cmHead, 2},
+		"JSON, YAML, no ---":   {fmt.Sprintf(js, "a") + "\n" + cmHead, 2},
+		"JSON, comment":        {fmt.Sprintf(js, "a") + "\n# c\n", 1},
+		"end marker":           {cmHead + "...\n# c\n", 1},
+		"commas after {}":      {cmHead + "spec: {}\ndata:\n  a: |\n" + strings.Repeat("    1,2,3,4,5,6,7,8\n", 30_000), 1},
+		"commas after flow":    {cmHead + "spec: {\"a\":[1, 'b c'], d: {e: \"f,g\"}}\ndata:\n  a: |\n" + strings.Repeat("    1,2,3,4,5,6,7,8\n", 30_000), 1},
+		"commas after JSON":    {cmHead + "data:\n  b: '{\"a\":\"b\",\"c\":[]}'\n  a: |\n" + strings.Repeat("    1,2,3,4,5,6,7,8\n", 30_000), 1},
 		"flow-style YAML":      {"{apiVersion: v1, kind: ConfigMap, metadata: {name: x}}", 1},
 		"empty documents":      {"---\n# c\n---\n" + cmHead + "---\n", 1},
 		"at the item limit":    {cmHead + "data: [" + strings.Repeat("0,", MaxItems-6) + "0]\n", 1},
@@ -179,6 +194,34 @@ func TestParseMultiDoc_Accepts(t *testing.T) {
 		docs, err := ParseMultiDoc([]byte(tc.body))
 		if err != nil || len(docs) != tc.want {
 			t.Errorf("%s: %d documents, err %v; want %d", name, len(docs), err, tc.want)
+		}
+	}
+}
+
+// The converter reads one value of a document; the rest must not vanish.
+func TestParseMultiDoc_RefusesWhatItWouldDrop(t *testing.T) {
+	js := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a"}}`
+	for name, body := range map[string]string{
+		"after an end marker":  cmHead + "...\n" + cmHead,
+		"after flow style":     "{apiVersion: v1, kind: ConfigMap, metadata: {name: x}}\n" + js,
+		"after dedented block": "  apiVersion: v1\n  kind: ConfigMap\n  metadata: {name: x}\ndata: {}\n",
+		"stray bracket":        cmHead + "...\n]\n",
+		"cut off JSON":         js + "\n" + `{"apiVersion":"v1",`,
+	} {
+		if docs, err := ParseMultiDoc([]byte(body)); err == nil {
+			t.Errorf("%s: read %d documents without an error", name, len(docs))
+		}
+	}
+}
+
+// Typed Helm values reach the check without being split into documents.
+func TestCheckDocument_OneDocumentOnly(t *testing.T) {
+	if err := CheckDocument([]byte("a: 1\n---\nb: 2\n")); err != errTrailing {
+		t.Errorf("two documents: err = %v", err)
+	}
+	for _, doc := range []string{"", "a: 1\n---\n", "---\na: 1\n...\n# c\n"} {
+		if err := CheckDocument([]byte(doc)); err != nil {
+			t.Errorf("%q: %v", doc, err)
 		}
 	}
 }
@@ -207,24 +250,24 @@ func TestParseMultiDoc_KeepsTheLastLine(t *testing.T) {
 	}
 }
 
+func nodes(v any) int {
+	n := 1
+	switch t := v.(type) {
+	case []any:
+		for _, e := range t {
+			n += nodes(e)
+		}
+	case yamlv2.MapSlice:
+		for _, e := range t {
+			n += nodes(e.Key) + nodes(e.Value)
+		}
+	}
+	return n
+}
+
 // The item count bounds memory only if no way of writing items escapes it:
 // repeat random snippets and compare it with what the parser builds.
 func TestYAMLItems_CoversWhatTheParserBuilds(t *testing.T) {
-	var nodes func(v any) int
-	nodes = func(v any) int {
-		n := 1
-		switch t := v.(type) {
-		case []any:
-			for _, e := range t {
-				n += nodes(e)
-			}
-		case yamlv2.MapSlice:
-			for _, e := range t {
-				n += nodes(e.Key) + nodes(e.Value)
-			}
-		}
-		return n
-	}
 	chars := []string{"a", "b", "'c'", `"d"`, ":", ":", ",", ",", "-", "?", "[", "]", "{", "}", " ", " ", "\n", "\n  ", "\t", "\u0085", "\u2028", "\u2029", "|", "#", "!"}
 	rng := rand.New(rand.NewPCG(1, 2))
 	parsed := 0
@@ -237,7 +280,9 @@ func TestYAMLItems_CoversWhatTheParserBuilds(t *testing.T) {
 			snippet = "'a':1," // a map of its own for each, inside a list
 		}
 		body := strings.Repeat(snippet, 40)
-		for _, doc := range []string{"k:\n  " + body, "k: [" + body + "]", "k: {" + body + "}"} {
+		// Snippets before the dense part try to pass for a closed bracket.
+		dense := strings.Repeat("a,", 100)
+		for _, doc := range []string{"k:\n  " + body, "k: [" + body + "]", "k: {" + body + "}", "k: [" + snippet + dense + "]", "[" + snippet + "[" + dense + "]]"} {
 			var v yamlv2.MapSlice
 			if yamlv2.Unmarshal([]byte(doc), &v) != nil {
 				continue

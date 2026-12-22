@@ -14,8 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/kubernetes/scheme"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
-
-	"helm.sh/helm/v4/pkg/release/common"
 )
 
 const (
@@ -120,13 +118,13 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 		}
 		for i := range list.Items {
 			m := &list.Items[i].ObjectMeta
-			release, rev := m.Namespace+"/"+m.Labels["name"], labelRevision(m.Labels)
+			release, rev, uninstalled := releaseOf(m)
 			if cur, ok := latest[release]; ok && rev <= cur.rev {
 				continue
 			}
 			latest[release] = secretRef{
 				namespace: m.Namespace, name: m.Name, key: keyOf(m), rev: rev,
-				uninstalled: m.Labels["status"] == string(common.StatusUninstalled),
+				uninstalled: uninstalled,
 			}
 		}
 		if list.Continue == "" {
