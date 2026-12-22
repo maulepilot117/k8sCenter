@@ -30,6 +30,8 @@ interface Call {
 
 let calls: Call[] = [];
 let snapshotsAvailable = true;
+let snapshotClasses: object[] = [];
+let storageClasses: object[] = [];
 
 function json(data: unknown): Response {
   return new Response(JSON.stringify({ data }), {
@@ -60,6 +62,8 @@ const PRESETS = {
 beforeEach(() => {
   calls = [];
   snapshotsAvailable = true;
+  snapshotClasses = [{ name: "csi-snap", driver: "x", isDefault: false }];
+  storageClasses = [];
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
     calls.push({
@@ -74,6 +78,7 @@ beforeEach(() => {
       return json([
         {
           metadata: { name: "data-bound", namespace: "default" },
+          spec: { storageClassName: "fast" },
           status: { phase: "Bound" },
         },
         {
@@ -86,11 +91,14 @@ beforeEach(() => {
       // The handler answers {data, metadata} at the top level.
       return new Response(
         JSON.stringify({
-          data: snapshotsAvailable ? [{ name: "csi-snap", driver: "x" }] : [],
+          data: snapshotsAvailable ? snapshotClasses : [],
           metadata: { available: snapshotsAvailable },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
+    }
+    if (url.includes("/v1/resources/storageclasses")) {
+      return json(storageClasses);
     }
     if (url.endsWith("/v1/storage/presets")) return json(PRESETS);
     return json({ yaml: "kind: Preview\n" });
@@ -372,6 +380,28 @@ test("ScheduledSnapshot: the review step posts the typed values and schedule", a
   expect(sent.retentionCount).toBe(7);
 });
 
+test("ScheduledSnapshot: the class follows the PVC's driver", async () => {
+  snapshotClasses = [
+    { name: "nfs-snap", driver: "nfs.io", isDefault: true },
+    { name: "csi-snap", driver: "ebs.io", isDefault: false },
+  ];
+  storageClasses = [{ metadata: { name: "fast" }, provisioner: "ebs.io" }];
+  render(<ScheduledSnapshotWizard onClose={() => {}} />);
+  await fillSnapshotStep0();
+  await waitFor(() => expect(snapshotSelects()[2].value).toBe("csi-snap"));
+  expect(body().queryByRole("option", { name: "nfs-snap" })).toBeNull();
+});
+
+test("ScheduledSnapshot: several classes and no default leave the choice open", async () => {
+  snapshotClasses = [
+    { name: "nfs-snap", driver: "nfs.io", isDefault: false },
+    { name: "csi-snap", driver: "ebs.io", isDefault: false },
+  ];
+  render(<ScheduledSnapshotWizard onClose={() => {}} />);
+  await snapshotReady();
+  expect(snapshotSelects()[2].value).toBe("");
+});
+
 test("ScheduledSnapshot: a blank custom schedule blocks Next", async () => {
   render(<ScheduledSnapshotWizard onClose={() => {}} />);
   await fillSnapshotStep0();
@@ -440,6 +470,19 @@ test("StorageClass: the review step posts the typed values, parameters and mount
   expect(sent.provisioner).toBe("my.csi.io");
   expect(sent.parameters).toEqual({ iops: "3000" });
   expect(sent.mountOptions).toEqual(["noatime"]);
+});
+
+test("StorageClass: a parameter that would be dropped blocks the review step", async () => {
+  render(<StorageClassWizard onClose={() => {}} />);
+  type(body().getByPlaceholderText("e.g. fast-storage"), "typed-sc");
+  type(body().getByPlaceholderText("e.g. ebs.csi.aws.com"), "my.csi.io");
+  await next();
+  await waitFor(() => body().getByText("Mount options"));
+  click(body().getByRole("button", { name: "Add parameter" }));
+  type(body().getByPlaceholderText("Value"), "3000");
+  await next();
+  body().getByText("A row has a value but no key");
+  expect(previewCall("storageclass")).toBeUndefined();
 });
 
 test("StorageClass: a preset fills the provisioner and its option-bearing parameters", async () => {
