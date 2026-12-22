@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { ProviderBadge, StatusBadge } from "@/components/eso/ESOBadges.tsx";
+import {
+  ProviderBadge,
+  StoreStatusBadge,
+} from "@/components/eso/ESOBadges.tsx";
+import { Button } from "@/components/ui/Button.tsx";
+import { Field } from "@/components/ui/Field.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import { type EvidenceTabKey, evidenceTabsFor } from "@/lib/eso-evidence.ts";
@@ -30,6 +36,9 @@ function isEvidenceTab(tab: TabKey): tab is EvidenceTabKey {
 }
 
 const EM_DASH = "—";
+
+// Field breaks anywhere; prose should break between words.
+const PROSE = "[overflow-wrap:anywhere] [word-break:normal]";
 
 export default function ESOClusterStoreDetail({ name }: Props) {
   const isClient = useIsClient();
@@ -81,19 +90,18 @@ export default function ESOClusterStoreDetail({ name }: Props) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-medium text-text-primary">{store.name}</h1>
-        <StatusBadge status={store.status} />
-        <ProviderBadge provider={store.provider} />
-        <span className="text-xs text-text-muted">Cluster-scoped</span>
-        <button
-          type="button"
+      <PageHeader
+        title={store.name}
+        badge={<StoreStatusBadge status={store.status} />}
+      >
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={() => setShowRefreshDialog(true)}
-          className="ml-auto px-3 py-1.5 text-sm rounded border border-border-primary text-text-primary hover:bg-base"
         >
           Refresh dependent ExternalSecrets
-        </button>
-      </div>
+        </Button>
+      </PageHeader>
 
       {showRefreshDialog && (
         <ESOBulkRefreshDialog
@@ -131,58 +139,34 @@ export default function ESOClusterStoreDetail({ name }: Props) {
       {activeTab === "overview" && (
         <div role="tabpanel" className="space-y-4">
           <div className="rounded-lg border border-border-primary bg-elevated p-5">
-            <h2 className="text-sm font-semibold text-text-primary mb-4">
+            <h2 className="mb-4 text-sm font-medium text-text-primary">
               Details
             </h2>
-            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-sm">
-              <div>
-                <dt className="text-text-muted">Namespace</dt>
-                <dd className="text-text-muted">{EM_DASH}</dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Name</dt>
-                <dd className="text-text-primary">{store.name}</dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-text-muted">UID</dt>
-                <dd className="text-text-primary font-mono text-xs">
-                  {store.uid}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Status</dt>
-                <dd>
-                  <StatusBadge status={store.status} />
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Ready</dt>
-                <dd className="text-text-primary">
-                  {store.ready ? "Yes" : "No"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Provider</dt>
-                <dd>
-                  <ProviderBadge provider={store.provider} />
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Scope</dt>
-                <dd className="text-text-primary">{store.scope}</dd>
-              </div>
+            <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
+              <Field
+                label="Provider"
+                value={<ProviderBadge provider={store.provider} />}
+              />
+              <Field label="Scope" value={store.scope} />
               {store.readyReason && (
                 <div className="sm:col-span-2">
-                  <dt className="text-text-muted">Ready Reason</dt>
-                  <dd className="text-text-primary">{store.readyReason}</dd>
+                  <Field
+                    label="Ready reason"
+                    value={<span className={PROSE}>{store.readyReason}</span>}
+                  />
                 </div>
               )}
               {store.readyMessage && (
                 <div className="sm:col-span-2">
-                  <dt className="text-text-muted">Ready Message</dt>
-                  <dd className="text-text-secondary">{store.readyMessage}</dd>
+                  <Field
+                    label="Ready message"
+                    value={<span className={PROSE}>{store.readyMessage}</span>}
+                  />
                 </div>
               )}
+              <div className="sm:col-span-2">
+                <Field label="UID" mono value={store.uid || EM_DASH} />
+              </div>
             </dl>
             <p className="mt-4 text-sm text-text-muted">
               Reconciliation history is collected per ExternalSecret. Open an
@@ -195,11 +179,12 @@ export default function ESOClusterStoreDetail({ name }: Props) {
 
           {store.providerSpec && Object.keys(store.providerSpec).length > 0 && (
             <div className="rounded-lg border border-border-primary bg-elevated p-5">
-              <h2 className="text-sm font-semibold text-text-primary mb-1">
+              <h2 className="text-sm font-medium text-text-primary mb-1">
                 Provider spec
               </h2>
               <p className="text-xs text-text-muted mb-3">
-                Read-only infrastructure addressing — never credentials.
+                As written in the store's spec. A value typed there instead of
+                referenced from a Secret is visible here.
               </p>
               <pre className="text-xs font-mono text-text-primary bg-base border border-border-subtle rounded p-3 overflow-x-auto">
                 {JSON.stringify(store.providerSpec, null, 2)}

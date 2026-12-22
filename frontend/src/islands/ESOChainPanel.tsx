@@ -31,7 +31,7 @@ export default function ESOChainPanel({ namespace, focusedNodeId }: Props) {
         {!namespace && (
           <input
             type="text"
-            className="w-64 max-w-full rounded border border-border-primary bg-base px-3 py-1.5 text-sm text-text-primary"
+            className="w-full max-w-xs rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
             placeholder="Namespace"
             value={nsInput}
             onChange={(e) => {
@@ -43,7 +43,7 @@ export default function ESOChainPanel({ namespace, focusedNodeId }: Props) {
           href={topologyHref}
           className="ml-auto rounded border border-border-primary px-3 py-1.5 text-sm text-text-primary hover:bg-base"
         >
-          View in Topology
+          View in topology
         </a>
       </div>
 

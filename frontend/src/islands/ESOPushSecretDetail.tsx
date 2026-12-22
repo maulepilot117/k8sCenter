@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { StatusBadge } from "@/components/eso/ESOBadges.tsx";
+import { Field } from "@/components/ui/Field.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import { type EvidenceTabKey, evidenceTabsFor } from "@/lib/eso-evidence.ts";
@@ -28,6 +30,9 @@ function isEvidenceTab(tab: TabKey): tab is EvidenceTabKey {
 }
 
 const EM_DASH = "—";
+
+// Field breaks anywhere; prose should break between words.
+const PROSE = "[overflow-wrap:anywhere] [word-break:normal]";
 
 function storeHref(kind: string, namespace: string, name: string): string {
   if (kind === "ClusterSecretStore") {
@@ -92,10 +97,7 @@ export default function ESOPushSecretDetail({ namespace, name }: Props) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-medium text-text-primary">{ps.name}</h1>
-        <StatusBadge status={ps.status} />
-      </div>
+      <PageHeader title={ps.name} badge={<StatusBadge status={ps.status} />} />
 
       <div role="tablist" className="flex gap-1 border-b border-border-primary">
         {TABS.map(({ key, label }) => {
@@ -125,74 +127,70 @@ export default function ESOPushSecretDetail({ namespace, name }: Props) {
       {activeTab === "overview" && (
         <div role="tabpanel" className="space-y-4">
           <div className="rounded-lg border border-border-primary bg-elevated p-5">
-            <h2 className="text-sm font-semibold text-text-primary mb-4">
+            <h2 className="mb-4 text-sm font-medium text-text-primary">
               Details
             </h2>
-            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-sm">
-              <div>
-                <dt className="text-text-muted">Namespace</dt>
-                <dd className="text-text-primary">{ps.namespace}</dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Name</dt>
-                <dd className="text-text-primary">{ps.name}</dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-text-muted">UID</dt>
-                <dd className="text-text-primary font-mono text-xs">
-                  {ps.uid}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Source Secret</dt>
-                <dd>
-                  {ps.sourceSecretName ? (
-                    sourceSecretLink ? (
-                      <a
-                        href={sourceSecretLink}
-                        className="text-brand hover:underline"
-                      >
-                        {ps.sourceSecretName}
-                      </a>
-                    ) : (
-                      <span className="text-text-primary">
-                        {ps.sourceSecretName}
-                      </span>
-                    )
+            <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
+              <Field label="Namespace" value={ps.namespace} />
+              <Field
+                label="Source secret"
+                value={
+                  sourceSecretLink ? (
+                    <a
+                      href={sourceSecretLink}
+                      className="text-brand hover:underline"
+                    >
+                      {ps.sourceSecretName}
+                    </a>
                   ) : (
-                    <span className="text-text-muted">{EM_DASH}</span>
-                  )}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Refresh Interval</dt>
-                <dd className="text-text-primary">
-                  {ps.refreshInterval || EM_DASH}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Last Sync</dt>
-                <dd className="text-text-primary" title={ps.lastSyncTime ?? ""}>
-                  {ps.lastSyncTime ? timeAgo(ps.lastSyncTime) : EM_DASH}
-                </dd>
-              </div>
+                    ps.sourceSecretName || EM_DASH
+                  )
+                }
+              />
+              <Field
+                label="Refresh interval"
+                value={ps.refreshInterval || EM_DASH}
+              />
+              <Field
+                label="Last sync"
+                value={
+                  ps.lastSyncTime ? (
+                    <span title={ps.lastSyncTime}>
+                      {timeAgo(ps.lastSyncTime)}
+                    </span>
+                  ) : (
+                    EM_DASH
+                  )
+                }
+              />
               {ps.readyReason && (
                 <div className="sm:col-span-2">
-                  <dt className="text-text-muted">Ready Reason</dt>
-                  <dd className="text-text-primary">{ps.readyReason}</dd>
+                  <Field
+                    label="Ready reason"
+                    value={<span className={PROSE}>{ps.readyReason}</span>}
+                  />
                 </div>
               )}
               {showMessage && (
                 <div className="sm:col-span-2">
-                  <dt className="text-text-muted">Message</dt>
-                  <dd className="text-text-secondary">{ps.readyMessage}</dd>
+                  <Field
+                    label="Message"
+                    value={
+                      <span className={PROSE}>
+                        {ps.readyMessage || EM_DASH}
+                      </span>
+                    }
+                  />
                 </div>
               )}
+              <div className="sm:col-span-2">
+                <Field label="UID" mono value={ps.uid || EM_DASH} />
+              </div>
             </dl>
           </div>
 
           <div className="rounded-lg border border-border-primary bg-elevated p-5">
-            <h2 className="text-sm font-semibold text-text-primary mb-3">
+            <h2 className="text-sm font-medium text-text-primary mb-3">
               Push targets ({(ps.storeRefs ?? []).length})
             </h2>
             {ps.storeRefs && ps.storeRefs.length > 0 ? (
@@ -232,7 +230,7 @@ export default function ESOPushSecretDetail({ namespace, name }: Props) {
           role="tabpanel"
           className="rounded-lg border border-border-primary bg-elevated p-5 text-sm text-text-muted"
         >
-          Chain visualization coming in Phase&nbsp;I.
+          The chain view is not available for PushSecrets.
         </div>
       )}
     </div>

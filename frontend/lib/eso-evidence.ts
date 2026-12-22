@@ -187,7 +187,7 @@ export function isStaleResponse(
  */
 export function describeProjection(p: EvidenceProjection): string | null {
   if (p.level === "full") return null;
-  return "Some details are hidden — viewing messages and Secret key names requires Secret read access in this namespace.";
+  return "Some details are hidden. Viewing messages and Secret key names requires Secret read access in this namespace.";
 }
 
 /** A path segment for an evidence URL; cluster scope is addressed as "_". */

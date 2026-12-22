@@ -16,6 +16,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/Button.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { ApiError, errorExtra } from "@/lib/api.ts";
 import { esoApi } from "@/lib/eso-api.ts";
@@ -114,6 +115,7 @@ export default function ESOBulkRefreshDialog({
         if (cancelled) return;
         const next = res.data ?? null;
         setJob(next);
+        setErrorMsg(null);
         if (next?.completedAt) {
           // Done — no further polls.
           return;
@@ -185,7 +187,7 @@ export default function ESOBulkRefreshDialog({
     >
       <div className="w-full max-w-xl glass-elevated rounded-2xl">
         <div className="flex items-center justify-between border-b border-border-primary px-5 py-3">
-          <h2 className="text-base font-semibold text-text-primary">
+          <h2 className="text-base font-medium text-text-primary">
             Refresh ExternalSecrets
           </h2>
           <button
@@ -226,52 +228,41 @@ export default function ESOBulkRefreshDialog({
           )}
 
           {phase === "progress" && (
-            <ProgressBody job={job} jobId={jobId ?? undefined} />
+            <>
+              {errorMsg && (
+                <p role="alert" className="mb-3 text-sm text-danger">
+                  Could not read job progress: {errorMsg}. Retrying.
+                </p>
+              )}
+              <ProgressBody job={job} jobId={jobId ?? undefined} />
+            </>
           )}
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-border-primary px-5 py-3">
           {phase === "confirm" && scope && scope.visibleCount > 0 && (
             <>
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-1.5 text-sm rounded border border-border-primary text-text-primary hover:bg-base"
-              >
+              <Button variant="secondary" size="sm" onClick={onClose}>
                 Cancel
-              </button>
-              <button
-                type="button"
-                onClick={submit}
-                disabled={phase !== "confirm"}
-                className="px-3 py-1.5 text-sm rounded bg-brand hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
-                style={{ color: "var(--bg-base)" }}
-              >
+              </Button>
+              <Button size="sm" onClick={submit} disabled={phase !== "confirm"}>
                 Refresh {scope.visibleCount}
-              </button>
+              </Button>
             </>
           )}
 
           {phase === "confirm" && scope && scope.visibleCount === 0 && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 text-sm rounded border border-border-primary text-text-primary"
-            >
+            <Button variant="secondary" size="sm" onClick={onClose}>
               Close
-            </button>
+            </Button>
           )}
 
           {(phase === "progress" || phase === "error") && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 text-sm rounded border border-border-primary text-text-primary hover:bg-base"
-            >
+            <Button variant="secondary" size="sm" onClick={onClose}>
               {phase === "progress" && job?.completedAt
                 ? "Close"
                 : "Run in background"}
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -306,10 +297,12 @@ function ConfirmBody({
   return (
     <div className="space-y-3 text-sm">
       <p className="text-text-primary">
-        <span className="font-semibold">{scope.visibleCount}</span>{" "}
+        <span className="font-medium tabular-nums">{scope.visibleCount}</span>{" "}
         ExternalSecret
         {scope.visibleCount === 1 ? "" : "s"} across{" "}
-        <span className="font-semibold">{scope.byNamespace.length}</span>{" "}
+        <span className="font-medium tabular-nums">
+          {scope.byNamespace.length}
+        </span>{" "}
         namespace
         {scope.byNamespace.length === 1 ? "" : "s"} will receive a force-sync.
       </p>
@@ -331,7 +324,7 @@ function ConfirmBody({
             className="flex items-center justify-between px-3 py-1.5"
           >
             <span className="text-text-primary font-mono">{row.namespace}</span>
-            <span className="text-text-muted">{row.count}</span>
+            <span className="tabular-nums text-text-muted">{row.count}</span>
           </li>
         ))}
       </ul>
@@ -373,10 +366,10 @@ function ProgressBody({
   return (
     <div className="space-y-3 text-sm">
       <div className="flex items-center justify-between">
-        <p className="text-text-primary font-semibold">
+        <p className="font-medium text-text-primary">
           {done ? "Refresh complete" : "Refreshing…"}
         </p>
-        <p className="text-xs text-text-muted">
+        <p className="text-xs tabular-nums text-text-muted">
           {processed} / {job.targetCount}
         </p>
       </div>
@@ -391,15 +384,25 @@ function ProgressBody({
       <dl className="grid grid-cols-3 gap-3 text-xs">
         <div>
           <dt className="text-text-muted">Succeeded</dt>
-          <dd className="text-success font-semibold">{job.succeeded.length}</dd>
+          <dd className="tabular-nums text-text-primary">
+            {job.succeeded.length}
+          </dd>
         </div>
         <div>
           <dt className="text-text-muted">Failed</dt>
-          <dd className="text-danger font-semibold">{job.failed.length}</dd>
+          <dd
+            className={`tabular-nums ${job.failed.length > 0 ? "text-danger" : "text-text-primary"}`}
+          >
+            {job.failed.length}
+          </dd>
         </div>
         <div>
           <dt className="text-text-muted">Skipped</dt>
-          <dd className="text-warning font-semibold">{job.skipped.length}</dd>
+          <dd
+            className={`tabular-nums ${job.skipped.length > 0 ? "text-warning" : "text-text-primary"}`}
+          >
+            {job.skipped.length}
+          </dd>
         </div>
       </dl>
 
@@ -414,7 +417,9 @@ function ProgressBody({
                 key={f.uid}
                 className="px-3 py-1.5 flex items-center justify-between font-mono"
               >
-                <span className="text-text-primary truncate">{f.uid}</span>
+                <span className="truncate text-text-primary" title={f.uid}>
+                  {f.uid}
+                </span>
                 <span className="text-danger">{f.reason}</span>
               </li>
             ))}
@@ -433,7 +438,9 @@ function ProgressBody({
                 key={s.uid}
                 className="px-3 py-1.5 flex items-center justify-between font-mono"
               >
-                <span className="text-text-primary truncate">{s.uid}</span>
+                <span className="truncate text-text-primary" title={s.uid}>
+                  {s.uid}
+                </span>
                 <span className="text-warning">{s.reason}</span>
               </li>
             ))}

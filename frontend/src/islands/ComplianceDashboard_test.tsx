@@ -84,8 +84,10 @@ test("the score follows the global namespace picker", async () => {
   stubApi(urls);
   const { container } = render(<ComplianceDashboard />);
   await settle();
-  expect(container.textContent).toContain("9/10 passing");
-  expect(container.textContent).toContain("Weighted cluster-wide compliance");
+  expect(container.textContent).toContain("9 of 10 policies pass");
+  expect(container.textContent).toContain(
+    "Share of policies with no violations, weighted",
+  );
 
   await act(async () => {
     selectedNamespace.value = "team-a";
@@ -95,10 +97,23 @@ test("the score follows the global namespace picker", async () => {
   expect(urls.some((u) => u.includes("compliance?namespace=team-a"))).toBe(
     true,
   );
-  expect(container.textContent).toContain("1/2 passing");
-  expect(container.textContent).toContain('namespace "team-a"');
+  expect(container.textContent).toContain("1 of 2 policies pass");
+  expect(container.textContent).toContain("no violations in team-a");
   // Only team-a's violation is previewed, and it came from the one fetch.
   expect(container.textContent).toContain("Pod/a-1");
   expect(container.textContent).not.toContain("Pod/b-1");
   expect(urls.filter((u) => u.includes("/policies/violations")).length).toBe(1);
+});
+
+test("violations that fail to load are not reported as none", async () => {
+  stubApi([]);
+  const stubbed = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) =>
+    String(input).includes("/policies/violations")
+      ? new Response("{}", { status: 500 })
+      : stubbed(input)) as unknown as typeof globalThis.fetch;
+  const { container } = render(<ComplianceDashboard />);
+  await settle();
+  expect(container.textContent).toContain("Could not load violations");
+  expect(container.textContent).not.toContain("No active violations");
 });

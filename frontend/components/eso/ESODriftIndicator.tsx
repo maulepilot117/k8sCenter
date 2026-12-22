@@ -6,16 +6,16 @@ import type { DriftStatus, DriftUnknownReason } from "@/lib/eso-types.ts";
  * Unknown without a reason. */
 const REASON_HINTS: Record<DriftUnknownReason, string> = {
   no_synced_rv:
-    "ESO has not synced this ExternalSecret yet — there is nothing to compare against.",
+    "ESO has not synced this ExternalSecret yet, so there is nothing to compare against.",
   no_data_hash:
     "The synced Secret has no ESO data hash, so its data cannot be checked against what ESO wrote.",
   no_target_name:
-    "ExternalSecret has no target Secret name — nothing to compare against.",
+    "ExternalSecret has no target Secret name, so there is nothing to compare against.",
   secret_deleted:
     "The synced Secret has been deleted. ESO should recreate it on the next reconcile.",
   rbac_denied:
-    "Drift requires `get secret` on the target namespace. Your role does not include that permission.",
-  transient_error: "Drift check failed transiently — retry the page.",
+    "Drift needs the get secret permission in the target namespace. Your role does not include it.",
+  transient_error: "Drift check failed. Reload the page to retry.",
   client_error: "Internal error creating the impersonated client.",
 };
 

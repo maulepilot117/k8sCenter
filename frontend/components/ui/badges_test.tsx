@@ -16,7 +16,7 @@ const { BlockingBadge, EngineBadge } = await import("./PolicyBadges.tsx");
 const { FixAvailableBadge, SeverityCount } = await import("./ScanBadges.tsx");
 
 const COLOR_BADGE_CLASS =
-  "inline-flex items-center px-2 py-0.5 rounded text-xs font-medium";
+  "inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-xs font-medium";
 
 function classOf(text: string): string {
   return body().getByText(text).className;
@@ -40,14 +40,23 @@ test("certificate badges", () => {
   render(
     <>
       <CertStatusBadge status="Ready" />
+      <CertStatusBadge status="Expiring" />
       <ExpiryBadge />
+      <ExpiryBadge daysRemaining={9} />
+      <ExpiryBadge daysRemaining={12} criticalDays={14} />
+      <ExpiryBadge daysRemaining={-3} />
     </>,
   );
-  expect(classOf("Ready")).toBe(COLOR_BADGE_CLASS);
+  expect(classOf("Ready")).toBe("text-text-secondary");
+  expect(classOf("Expiring")).toBe(COLOR_BADGE_CLASS);
   expect(classOf("—")).toBe("text-xs text-text-muted");
+  expect(classOf("9d left")).toContain("text-text-secondary");
+  // The certificate's own threshold decides, not the default of 7.
+  expect(classOf("12d left")).toContain("text-danger");
+  expect(classOf("3d ago")).toContain("text-danger");
 });
 
-test("ToolBadge, MeshBadge, EngineBadge, ProviderTypeBadge use ColorBadge", () => {
+test("ToolBadge, MeshBadge, ProviderTypeBadge use ColorBadge, an engine is plain", () => {
   render(
     <>
       <ToolBadge tool="argocd" />
@@ -56,9 +65,10 @@ test("ToolBadge, MeshBadge, EngineBadge, ProviderTypeBadge use ColorBadge", () =
       <ProviderTypeBadge type="slack" />
     </>,
   );
-  for (const text of ["Argo CD", "Istio", "kyverno", "slack"]) {
+  for (const text of ["Argo CD", "Istio", "slack"]) {
     expect(classOf(text)).toBe(COLOR_BADGE_CLASS);
   }
+  expect(classOf("Kyverno")).toBe("text-text-secondary");
 });
 
 test("notification centre badges", () => {
@@ -86,8 +96,8 @@ test("policy and scan badges", () => {
     </>,
   );
   expect(classOf("Enforce")).toBe(
-    "inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium",
+    "whitespace-nowrap text-xs text-text-secondary",
   );
-  expect(classOf("3")).toBe("font-bold");
+  expect(classOf("3")).toBe("font-medium tabular-nums");
   expect(classOf("—")).toBe("text-text-muted");
 });

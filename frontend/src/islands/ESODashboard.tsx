@@ -1,23 +1,16 @@
-/** External Secrets Operator dashboard — Liquid Glass re-skin (Phase 8).
- *
- * Surfaces sync health at a glance:
- *   - Hero gauge ring: synced / total ExternalSecrets
- *   - Secondary cards: SyncFailed / Stale / Drifted / Unknown counts
- *   - Tertiary row: stores by provider + cost-tier stub
- *   - Failure table: ExternalSecrets in non-Synced/non-Refreshing state
- *
- * Glass = chrome/widget cards. Solid = failure data table (data surface rule).
- * Tokens only — no hardcoded colors. All error states use var(--error).
- */
-
 import { useCallback, useEffect, useState } from "react";
 import RadialGauge from "@/components/charts/RadialGauge.tsx";
-import { ProviderBadge, StatusBadge } from "@/components/eso/ESOBadges.tsx";
+import {
+  ProviderBadge,
+  STATUS_LABELS,
+  StatusBadge,
+} from "@/components/eso/ESOBadges.tsx";
 import { ESONotDetected } from "@/components/eso/ESONotDetected.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Card } from "@/components/ui/Card.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import type {
   ESOStatus,
@@ -42,22 +35,6 @@ const FAILURE_SEVERITY: Record<Status, number> = {
   Synced: 5,
 };
 
-/** Map ESO status → StatusDot tone for the failure table name column. */
-function esoStatusToDot(
-  status: Status,
-): "error" | "warning" | "info" | "neutral" {
-  switch (status) {
-    case "SyncFailed":
-      return "error";
-    case "Stale":
-      return "warning";
-    case "Drifted":
-      return "info";
-    default:
-      return "neutral";
-  }
-}
-
 function SyncHealthRing({ synced, total }: { synced: number; total: number }) {
   return (
     <RadialGauge
@@ -68,7 +45,7 @@ function SyncHealthRing({ synced, total }: { synced: number; total: number }) {
       label={`${synced} of ${total} synced`}
     >
       <span
-        className="font-bold text-text-primary tabular-nums"
+        className="font-medium text-text-primary tabular-nums"
         style={{
           fontSize: "32px",
           fontFamily: "var(--font-mono, monospace)",
@@ -76,74 +53,53 @@ function SyncHealthRing({ synced, total }: { synced: number; total: number }) {
       >
         {synced} / {total}
       </span>
-      <span
-        className="mt-1 text-xs uppercase tracking-wide"
-        style={{
-          fontSize: "11px",
-          fontWeight: 600,
-          color: "var(--text-muted)",
-        }}
-      >
-        ExternalSecrets synced
+      <span className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+        synced
       </span>
     </RadialGauge>
   );
 }
 
-interface StatCardProps {
-  label: string;
+function StatCard({
+  status,
+  count,
+  color,
+  subText,
+}: {
+  status: Status;
   count: number;
-  color: string;
+  color?: string;
   subText: string;
-  href?: string;
-}
-
-function StatCard({ label, count, color, subText, href }: StatCardProps) {
+}) {
+  const label = STATUS_LABELS[status];
   const inner = (
     <Card
       glass
       className="h-full flex flex-col"
       aria-label={`${label}: ${count}`}
     >
+      <span className="text-xs text-text-muted">{label}</span>
       <span
+        className="mt-2 font-mono text-2xl font-medium tabular-nums"
         style={{
-          fontSize: "11px",
-          fontWeight: 600,
-          textTransform: "uppercase",
-          letterSpacing: "0.05em",
-          color: "var(--text-muted)",
-        }}
-      >
-        {label}
-      </span>
-      <span
-        className="mt-2 tabular-nums"
-        style={{
-          color,
-          fontSize: "28px",
-          fontWeight: 700,
-          fontFamily: "var(--font-mono, monospace)",
+          color: count > 0 && color ? color : "var(--text-primary)",
           lineHeight: 1.1,
         }}
       >
         {count}
       </span>
-      <p
-        className="mt-2 leading-snug"
-        style={{ fontSize: "12px", color: "var(--text-muted)" }}
-      >
-        {subText}
-      </p>
+      <p className="m-0 mt-2 text-xs leading-snug text-text-muted">{subText}</p>
     </Card>
   );
-  if (href && count > 0) {
-    return (
-      <a href={href} className="block hover:opacity-90 transition-opacity">
-        {inner}
-      </a>
-    );
-  }
-  return inner;
+  if (count === 0) return inner;
+  return (
+    <a
+      href={`/external-secrets/external-secrets?status=${status}`}
+      className="block transition-opacity hover:opacity-90"
+    >
+      {inner}
+    </a>
+  );
 }
 
 function aggregateProviders(stores: SecretStore[]): Array<[string, number]> {
@@ -190,16 +146,16 @@ function ProviderCostCard({ stores }: { stores: SecretStore[] }) {
         className="mb-3"
         style={{
           fontSize: "14px",
-          fontWeight: 650,
+          fontWeight: 500,
           color: "var(--text-primary)",
         }}
       >
-        Per-provider cost estimate
+        Stores with per-request cost
       </h2>
       {billingProviders.length === 0 ? (
         <p style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-          No paid-tier stores visible — self-hosted providers (Vault,
-          Kubernetes) carry no per-request charge.
+          None. Self-hosted providers such as Vault and Kubernetes have no
+          per-request charge.
         </p>
       ) : (
         <ul className="space-y-2">
@@ -221,13 +177,12 @@ function ProviderCostCard({ stores }: { stores: SecretStore[] }) {
           ))}
         </ul>
       )}
-      <p
-        className="mt-3 leading-snug"
-        style={{ fontSize: "12px", color: "var(--text-muted)" }}
-      >
-        Per-store dollar estimates render on each store's detail page. Rates as
-        of {RATE_CARD_SNAPSHOT_DATE}; not connected to live billing.
-      </p>
+      {billingProviders.length > 0 && (
+        <p className="m-0 mt-3 text-xs leading-snug text-text-muted">
+          Each store's page estimates its cost, using list prices from{" "}
+          {RATE_CARD_SNAPSHOT_DATE}. Not connected to your billing.
+        </p>
+      )}
     </Card>
   );
 }
@@ -261,7 +216,7 @@ export default function ESODashboard() {
       );
       setError(null);
     } catch {
-      setError("Failed to load ESO dashboard data");
+      setError("Failed to load External Secrets data");
     }
   }, []);
 
@@ -313,36 +268,16 @@ export default function ESODashboard() {
 
   return (
     <div>
-      {/* Page header */}
-      <div className="flex items-center justify-between mb-1">
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-        >
-          External Secrets
-        </h1>
+      <PageHeader
+        title="External Secrets"
+        description="Whether each ExternalSecret is in sync with its provider, and which are not"
+      >
         {!loading && (
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={handleRefresh}
-            disabled={refreshing}
-          >
+          <Button variant="ghost" onClick={handleRefresh} disabled={refreshing}>
             {refreshing ? "Refreshing…" : "Refresh"}
           </Button>
         )}
-      </div>
-      <p
-        className="mb-6"
-        style={{ fontSize: "13px", color: "var(--text-muted)" }}
-      >
-        Sync health across ExternalSecret resources, source stores by provider,
-        and currently broken syncs.
-      </p>
+      </PageHeader>
 
       {loading && (
         <div className="flex justify-center py-12">
@@ -356,7 +291,9 @@ export default function ESODashboard() {
         </p>
       )}
 
-      {!loading && !error && !detected && <ESONotDetected />}
+      {!loading && !error && !detected && (
+        <ESONotDetected reason={status?.reason} />
+      )}
 
       {!loading && !error && detected && (
         <>
@@ -377,7 +314,8 @@ export default function ESODashboard() {
                 className="mt-1"
                 style={{ fontSize: "12px", color: "var(--text-muted)" }}
               >
-                {total} of {allExternalSecrets.length} total (namespace: {ns})
+                {total} of {allExternalSecrets.length} ExternalSecrets are in{" "}
+                {ns}
               </p>
             ) : null}
           </Card>
@@ -385,29 +323,27 @@ export default function ESODashboard() {
           {/* Secondary stat cards row */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             <StatCard
-              label="Sync Failed"
+              status="SyncFailed"
               count={counts.SyncFailed}
               color="var(--error)"
-              subText="ExternalSecrets the controller could not reconcile."
-              href="/external-secrets/external-secrets?status=SyncFailed"
+              subText="The controller could not fetch or write the Secret"
             />
             <StatCard
-              label="Stale"
+              status="Stale"
               count={counts.Stale}
               color="var(--warning)"
-              subText="Synced, but not refreshed within the threshold set by kubecenter.io/eso-stale-after-minutes."
+              subText="Synced once, but not again within its freshness limit"
             />
             <StatCard
-              label="Drifted"
+              status="Drifted"
               count={counts.Drifted}
-              color="var(--accent-2)"
-              subText="Cached hint refreshed every ~90s; detail page is source of truth."
+              color="var(--warning)"
+              subText="The Secret was edited after the last sync. Can lag by 90 seconds."
             />
             <StatCard
-              label="Unknown"
+              status="Unknown"
               count={counts.Unknown}
-              color="var(--text-muted)"
-              subText="Brand-new ExternalSecrets the controller hasn't reconciled yet."
+              subText="Not reconciled by the controller yet"
             />
           </div>
 
@@ -418,7 +354,7 @@ export default function ESODashboard() {
                 className="mb-3"
                 style={{
                   fontSize: "14px",
-                  fontWeight: 650,
+                  fontWeight: 500,
                   color: "var(--text-primary)",
                 }}
               >
@@ -454,222 +390,77 @@ export default function ESODashboard() {
             <ProviderCostCard stores={allStores} />
           </div>
 
-          {/* Failure table — solid data surface */}
-          <div className="mb-3">
-            <h2
-              style={{
-                fontSize: "17px",
-                fontWeight: 650,
-                color: "var(--text-primary)",
-              }}
-            >
-              Broken ExternalSecrets right now
-            </h2>
-            <p
-              className="mt-1"
-              style={{ fontSize: "13px", color: "var(--text-muted)" }}
-            >
-              ExternalSecrets currently in SyncFailed, Stale, Drifted, or
-              Unknown state.
-            </p>
-          </div>
+          <h2 className="m-0 mb-3 text-base font-medium text-text-primary">
+            Needs attention
+          </h2>
 
           {broken.length === 0 ? (
-            <div
-              className="text-center py-8 rounded-2xl"
-              style={{
-                background: "var(--bg-surface)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>
-                No broken ExternalSecrets — everything synced!
+            <Card>
+              <p className="m-0 text-center text-[13px] text-text-muted">
+                {total === 0
+                  ? "There are no ExternalSecrets to check."
+                  : "No ExternalSecret has failed, gone stale or drifted."}
               </p>
-            </div>
+            </Card>
           ) : (
-            <div
-              className="overflow-x-auto rounded-lg"
-              style={{
-                background: "var(--bg-surface)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <table className="w-full text-sm">
-                <thead>
-                  <tr
-                    style={{ borderBottom: "1px solid var(--border-subtle)" }}
-                  >
-                    <th
-                      scope="col"
-                      className="px-3 py-2 text-left"
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      Namespace
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-3 py-2 text-left"
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      Name
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-3 py-2 text-left"
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      Status
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-3 py-2 text-left"
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      Reason
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-3 py-2 text-left"
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      Last Sync
-                    </th>
-                    <th
-                      scope="col"
-                      className="px-3 py-2 text-left"
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                        color: "var(--text-muted)",
-                      }}
-                      title="Affected workload counts ship in Phase I (chain visualization)."
-                    >
-                      Affected workloads
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {brokenDisplayed.map((es) => {
-                    const href = `/external-secrets/external-secrets/${encodeURIComponent(
-                      es.namespace,
-                    )}/${encodeURIComponent(es.name)}`;
-                    return (
-                      <tr
-                        key={es.uid}
-                        style={{
-                          borderTop: "1px solid var(--border-subtle)",
-                        }}
-                        className="hover:bg-hover/30"
+            <>
+              <ResourceTable
+                chevron={false}
+                columns={[
+                  { key: "name", label: "Name", width: "1.6fr" },
+                  { key: "namespace", label: "Namespace", width: "1fr" },
+                  { key: "status", label: "Status", width: "112px" },
+                  { key: "reason", label: "Reason", width: "1.6fr" },
+                  { key: "lastSync", label: "Last sync", width: "88px" },
+                ]}
+                rows={brokenDisplayed.map((es) => ({
+                  id: es.uid,
+                  cells: {
+                    name: (
+                      <a
+                        href={`/external-secrets/external-secrets/${encodeURIComponent(
+                          es.namespace,
+                        )}/${encodeURIComponent(es.name)}`}
+                        className="font-mono text-[13px] hover:underline"
+                        style={{ color: "var(--accent)" }}
                       >
-                        <td
-                          className="px-3 py-2"
-                          style={{
-                            fontSize: "13px",
-                            color: "var(--text-muted)",
-                          }}
-                        >
-                          {es.namespace}
-                        </td>
-                        <td className="px-3 py-2">
-                          <a
-                            href={href}
-                            className="inline-flex items-center gap-2 hover:underline"
-                            style={{ color: "var(--accent)" }}
-                          >
-                            <StatusDot status={esoStatusToDot(es.status)} />
-                            <span
-                              style={{
-                                fontSize: "13px",
-                                fontWeight: 500,
-                                fontFamily: "var(--font-mono, monospace)",
-                              }}
-                            >
-                              {es.name}
-                            </span>
-                          </a>
-                        </td>
-                        <td className="px-3 py-2">
-                          <StatusBadge status={es.status} />
-                        </td>
-                        <td
-                          className="px-3 py-2"
-                          style={{
-                            fontSize: "12px",
-                            color: "var(--text-muted)",
-                          }}
-                        >
-                          {es.readyReason ?? "—"}
-                        </td>
-                        <td
-                          className="px-3 py-2 tabular-nums"
-                          style={{
-                            fontSize: "12px",
-                            color: "var(--text-muted)",
-                          }}
-                        >
-                          {es.lastSyncTime ? timeAgo(es.lastSyncTime) : "—"}
-                        </td>
-                        <td
-                          className="px-3 py-2"
-                          style={{
-                            fontSize: "12px",
-                            color: "var(--text-muted)",
-                          }}
-                          title="Affected workload counts ship in Phase I (chain visualization)."
-                        >
-                          —
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        {es.name}
+                      </a>
+                    ),
+                    namespace: (
+                      <span className="text-text-secondary">
+                        {es.namespace}
+                      </span>
+                    ),
+                    status: <StatusBadge status={es.status} />,
+                    reason: (
+                      <span className="text-xs text-text-secondary">
+                        {es.readyReason ?? "—"}
+                      </span>
+                    ),
+                    lastSync: (
+                      <span
+                        className="text-xs tabular-nums text-text-secondary"
+                        title={es.lastSyncTime}
+                      >
+                        {es.lastSyncTime ? timeAgo(es.lastSyncTime) : "Never"}
+                      </span>
+                    ),
+                  },
+                }))}
+              />
               {brokenOverflow > 0 && (
-                <div
-                  className="px-3 py-2 text-center"
-                  style={{
-                    borderTop: "1px solid var(--border-subtle)",
-                    background: "var(--bg-surface)",
-                    fontSize: "12px",
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  +{brokenOverflow} more
-                </div>
+                <p className="mt-2 text-xs text-text-muted">
+                  {brokenOverflow} more in the{" "}
+                  <a
+                    href="/external-secrets/external-secrets"
+                    className="text-brand hover:underline"
+                  >
+                    full list
+                  </a>
+                </p>
               )}
-            </div>
+            </>
           )}
         </>
       )}

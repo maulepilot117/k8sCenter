@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusBadge } from "@/components/eso/ESOBadges.tsx";
 import { ESONotDetected } from "@/components/eso/ESONotDetected.tsx";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Card } from "@/components/ui/Card.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
+import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import type { PushSecret } from "@/lib/eso-types.ts";
 import { filterByNamespace, selectedNamespace } from "@/src/lib/namespace.ts";
@@ -12,22 +15,6 @@ import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
 const NAMESPACE_DEBOUNCE_MS = 300;
-
-/** Map PushSecret status → StatusDot tone. */
-function pushToDot(
-  status: string,
-): "success" | "error" | "warning" | "info" | "neutral" {
-  switch (status) {
-    case "Synced":
-      return "success";
-    case "SyncFailed":
-      return "error";
-    case "Stale":
-      return "warning";
-    default:
-      return "neutral";
-  }
-}
 
 export default function ESOPushSecretsList() {
   const isClient = useIsClient();
@@ -38,6 +25,7 @@ export default function ESOPushSecretsList() {
   const [namespace, setNamespace, namespaceRef] = useStateRef("");
   const [search, setSearch] = useState("");
   const [detected, setDetected] = useState<boolean | null>(null);
+  const [notDetectedReason, setNotDetectedReason] = useState<string>();
 
   const fetchSeq = useRef(0);
   const debounceHandle = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -62,6 +50,7 @@ export default function ESOPushSecretsList() {
         const statusRes = await esoApi.status();
         const present = statusRes.data?.detected !== false;
         setDetected(present);
+        setNotDetectedReason(statusRes.data?.reason);
         if (present) await fetchData();
       } catch {
         setDetected(true);
@@ -92,18 +81,8 @@ export default function ESOPushSecretsList() {
   if (!loading && detected === false) {
     return (
       <div>
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-          className="mb-6"
-        >
-          PushSecrets
-        </h1>
-        <ESONotDetected />
+        <PageHeader title="PushSecrets" />
+        <ESONotDetected reason={notDetectedReason} />
       </div>
     );
   }
@@ -119,92 +98,41 @@ export default function ESOPushSecretsList() {
     );
   });
 
-  const inputStyle =
-    "rounded-lg px-3 py-1.5 text-sm max-w-xs focus:outline-none focus:ring-1";
-
   return (
     <div>
-      {/* Page header */}
-      <div className="flex items-start justify-between mb-1">
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-        >
-          PushSecrets
-        </h1>
-      </div>
-      <p
-        className="mb-6"
-        style={{ fontSize: "13px", color: "var(--text-muted)" }}
-      >
-        PushSecrets push Kubernetes Secrets out to a remote backend (the reverse
-        direction of ExternalSecrets).
-      </p>
+      <PageHeader
+        title="PushSecrets"
+        description="PushSecrets push Kubernetes Secrets out to a remote backend (the reverse direction of ExternalSecrets)."
+      />
 
-      {/* Filters */}
-      <div className="mb-4 flex flex-wrap items-center gap-4">
-        <div className="flex items-center gap-2">
-          <label
-            style={{
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--text-muted)",
-            }}
-            htmlFor="eso-ps-ns"
-          >
-            Namespace
-          </label>
-          <input
-            id="eso-ps-ns"
-            type="text"
-            className={inputStyle}
-            style={{
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-            placeholder="All namespaces"
-            value={namespace}
-            aria-describedby="eso-ps-ns-hint"
-            onChange={(e) => handleNamespaceChange(e.currentTarget.value)}
-          />
-          <span id="eso-ps-ns-hint" className="sr-only">
-            Filter PushSecrets by namespace; updates after a brief pause.
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <label
-            style={{
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--text-muted)",
-            }}
-            htmlFor="eso-ps-search"
-          >
-            Search
-          </label>
-          <input
-            id="eso-ps-search"
-            type="text"
-            className={inputStyle}
-            style={{
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-            placeholder="name, source…"
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <label className="block min-w-48 max-w-xs flex-1">
+          <span className="sr-only">Search</span>
+          <SearchBar
             value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
+            onInput={setSearch}
+            placeholder="Filter by name, source…"
           />
-        </div>
-        <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-          {filtered.length} of {byNamespace.length} PushSecrets
-          {byNamespace.length < items.length && ` (${items.length} total)`}
+        </label>
+        <input
+          id="eso-ps-ns"
+          type="text"
+          className="w-44 rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
+          placeholder="All namespaces"
+          aria-label="Namespace"
+          aria-describedby="eso-ps-ns-hint"
+          value={namespace}
+          onChange={(e) => handleNamespaceChange(e.currentTarget.value)}
+        />
+        <span id="eso-ps-ns-hint" className="sr-only">
+          Filter PushSecrets by namespace; updates after a brief pause.
         </span>
+        {!loading && !error && (
+          <span className="text-xs tabular-nums text-text-muted">
+            {filtered.length} of {byNamespace.length} PushSecrets
+            {byNamespace.length < items.length && ` (${items.length} total)`}
+          </span>
+        )}
       </div>
 
       {loading && (
@@ -213,11 +141,7 @@ export default function ESOPushSecretsList() {
         </div>
       )}
 
-      {!loading && error && (
-        <p style={{ fontSize: "13px", color: "var(--error)" }} className="py-4">
-          {error}
-        </p>
-      )}
+      {!loading && error && <Alert>{error}</Alert>}
 
       {!loading && !error && filtered.length > 0 && (
         <ResourceTable
@@ -225,96 +149,58 @@ export default function ESOPushSecretsList() {
             { key: "name", label: "Name", width: "1.6fr" },
             { key: "namespace", label: "Namespace", width: "120px" },
             { key: "status", label: "Status", width: "110px" },
-            { key: "sourceSecret", label: "Source Secret", width: "1fr" },
+            { key: "sourceSecret", label: "Source secret", width: "1fr" },
             { key: "stores", label: "Stores", width: "70px", align: "right" },
           ]}
           rows={filtered.map((p) => {
-            const detailHref = `/external-secrets/push-secrets/${encodeURIComponent(
+            const href = `/external-secrets/push-secrets/${encodeURIComponent(
               p.namespace,
             )}/${encodeURIComponent(p.name)}`;
             return {
               id: p.uid,
               cells: {
                 name: (
-                  <span className="inline-flex items-center gap-2">
-                    <StatusDot status={pushToDot(p.status)} />
-                    <a
-                      href={detailHref}
-                      className="hover:underline"
-                      style={{
-                        fontSize: "13px",
-                        fontWeight: 500,
-                        fontFamily: "var(--font-mono, monospace)",
-                        color: "var(--text-primary)",
-                      }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {p.name}
-                    </a>
-                  </span>
+                  <a
+                    href={href}
+                    className="font-mono font-medium text-accent hover:underline"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {p.name}
+                  </a>
                 ),
                 namespace: (
-                  <span
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
-                  >
+                  <span className="font-mono text-xs text-text-secondary">
                     {p.namespace}
                   </span>
                 ),
                 status: <StatusBadge status={p.status} />,
                 sourceSecret: (
-                  <span
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
-                  >
+                  <span className="font-mono text-xs text-text-secondary">
                     {p.sourceSecretName ?? "—"}
                   </span>
                 ),
                 stores: (
-                  <span
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
-                    className="tabular-nums"
-                  >
+                  <span className="tabular-nums text-text-secondary">
                     {(p.storeRefs ?? []).length}
                   </span>
                 ),
               },
               onClick: () => {
-                globalThis.location.href = detailHref;
+                globalThis.location.href = href;
               },
             };
           })}
         />
       )}
 
-      {!loading &&
-        !error &&
-        filtered.length === 0 &&
-        byNamespace.length > 0 && (
-          <div
-            className="text-center py-12 rounded-lg"
-            style={{
-              background: "var(--bg-surface)",
-              border: "1px solid var(--border-subtle)",
-            }}
-          >
-            <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-              No PushSecrets match your filters.
-            </p>
-          </div>
-        )}
-
-      {!loading && !error && byNamespace.length === 0 && (
-        <div
-          className="text-center py-12 rounded-lg"
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-            No PushSecrets in this namespace. PushSecrets push Kubernetes
-            Secrets back out to a source store (uncommon).
+      {!loading && !error && filtered.length === 0 && (
+        <Card className="text-center">
+          <p className="m-0 text-[13px] text-text-muted">
+            {items.length === 0 && !namespace.trim()
+              ? "No PushSecrets visible. None exist, or you do not have permission to see them."
+              : "No PushSecrets match these filters."}
           </p>
-        </div>
+        </Card>
       )}
     </div>
   );

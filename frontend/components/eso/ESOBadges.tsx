@@ -1,22 +1,35 @@
 import { ColorBadge } from "@/components/ui/ColorBadge.tsx";
 import type { DriftStatus, Status, ThresholdSource } from "@/lib/eso-types.ts";
 
-/** Status enum → CSS custom property color. Six values cover the lifecycle:
- * Synced (success), SyncFailed (danger), Refreshing (accent), Stale (warning),
- * Drifted (accent-secondary — distinct from failure red), Unknown (muted). */
 const STATUS_COLORS: Record<Status, string> = {
   Synced: "var(--success)",
   SyncFailed: "var(--error)",
   Refreshing: "var(--accent)",
   Stale: "var(--warning)",
-  Drifted: "var(--accent-secondary)",
+  Drifted: "var(--warning)",
   Unknown: "var(--text-muted)",
+};
+
+/** Display names; the API values are the keys. */
+export const STATUS_LABELS: Record<Status, string> = {
+  Synced: "Synced",
+  SyncFailed: "Sync failed",
+  Refreshing: "Refreshing",
+  Stale: "Stale",
+  Drifted: "Drifted",
+  Unknown: "Unknown",
 };
 
 const DRIFT_COLORS: Record<DriftStatus, string> = {
   InSync: "var(--success)",
-  Drifted: "var(--accent-secondary)",
+  Drifted: "var(--warning)",
   Unknown: "var(--text-muted)",
+};
+
+const DRIFT_LABELS: Record<DriftStatus, string> = {
+  InSync: "In sync",
+  Drifted: "Drifted",
+  Unknown: "Drift unknown",
 };
 
 const SOURCE_LABELS: Record<ThresholdSource, string> = {
@@ -30,7 +43,29 @@ const SOURCE_LABELS: Record<ThresholdSource, string> = {
 export function StatusBadge({ status }: { status: Status }) {
   return (
     <ColorBadge
-      label={status}
+      label={STATUS_LABELS[status] ?? status}
+      color={STATUS_COLORS[status] ?? "var(--text-muted)"}
+    />
+  );
+}
+
+/**
+ * Status of a SecretStore or ClusterSecretStore. The API reuses the
+ * ExternalSecret status, but nothing syncs into a store: "Synced" means the
+ * controller validated it.
+ */
+export function StoreStatusBadge({ status }: { status: Status }) {
+  const label =
+    status === "Synced"
+      ? "Ready"
+      : status === "SyncFailed"
+        ? "Not ready"
+        : status === "Refreshing"
+          ? "Validating"
+          : "Unknown";
+  return (
+    <ColorBadge
+      label={label}
       color={STATUS_COLORS[status] ?? "var(--text-muted)"}
     />
   );
@@ -43,7 +78,7 @@ export function StatusBadge({ status }: { status: Status }) {
 export function DriftBadge({ status }: { status: DriftStatus }) {
   return (
     <ColorBadge
-      label={status}
+      label={DRIFT_LABELS[status] ?? status}
       color={DRIFT_COLORS[status] ?? "var(--text-muted)"}
     />
   );
@@ -67,5 +102,5 @@ export function ProviderBadge({ provider }: { provider: string }) {
   if (!provider) {
     return <span className="text-xs text-text-muted">&mdash;</span>;
   }
-  return <ColorBadge label={provider} color="var(--accent)" />;
+  return <ColorBadge label={provider} color="var(--text-muted)" />;
 }

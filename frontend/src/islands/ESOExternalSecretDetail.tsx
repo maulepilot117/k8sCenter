@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusBadge } from "@/components/eso/ESOBadges.tsx";
 import { ESODriftIndicator } from "@/components/eso/ESODriftIndicator.tsx";
+import { Button } from "@/components/ui/Button.tsx";
+import { Field } from "@/components/ui/Field.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { ApiError } from "@/lib/api.ts";
 import { clusterEpoch } from "@/lib/cluster.ts";
@@ -49,9 +52,12 @@ function isEvidenceTab(tab: TabKey): tab is EvidenceTabKey {
 
 const EM_DASH = "—";
 
+// Field breaks anywhere; prose should break between words.
+const PROSE = "[overflow-wrap:anywhere] [word-break:normal]";
+
 const OBSERVER_TONE: Record<ObserverTone, string> = {
   info: "text-text-primary bg-base border-border-subtle",
-  success: "text-success bg-success/10 border-success",
+  success: "text-text-primary bg-base border-border-subtle",
   danger: "text-danger border-danger",
   muted: "text-text-muted bg-base border-border-subtle",
   warning: "text-warning bg-warning/10 border-warning/30",
@@ -172,7 +178,7 @@ export default function ESOExternalSecretDetail({ namespace, name }: Props) {
       if (err instanceof ApiError) {
         const reason = err.body?.error?.reason as string | undefined;
         if (err.status === 409 && reason === "already_refreshing") {
-          setForceSyncMsg("Already refreshing — try again in a minute.");
+          setForceSyncMsg("Already refreshing. Try again in a minute.");
         } else if (err.status === 403) {
           setForceSyncMsg("Access denied.");
         } else {
@@ -233,25 +239,16 @@ export default function ESOExternalSecretDetail({ namespace, name }: Props) {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-medium text-text-primary">{es.name}</h1>
-        <StatusBadge status={es.status} />
-        {es.driftStatus && (
-          <ESODriftIndicator
-            status={es.driftStatus}
-            reason={es.driftUnknownReason}
-          />
-        )}
-        <button
-          type="button"
+      <PageHeader title={es.name} badge={<StatusBadge status={es.status} />}>
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={onForceSync}
           disabled={forceSyncing || observing}
-          className="ml-auto px-3 py-1.5 text-sm rounded border border-border-primary text-text-primary hover:bg-base disabled:opacity-50"
         >
           {forceSyncing ? "Force-syncing…" : "Force sync"}
-        </button>
-      </div>
+        </Button>
+      </PageHeader>
 
       {forceSyncMsg && (
         <p className="text-sm text-text-muted bg-base border border-border-subtle rounded px-3 py-2">
@@ -299,90 +296,104 @@ export default function ESOExternalSecretDetail({ namespace, name }: Props) {
       {activeTab === "overview" && (
         <div role="tabpanel" className="space-y-4">
           <div className="rounded-lg border border-border-primary bg-elevated p-5">
-            <h2 className="text-sm font-semibold text-text-primary mb-4">
+            <h2 className="mb-4 text-sm font-medium text-text-primary">
               Details
             </h2>
-            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-sm">
-              <div>
-                <dt className="text-text-muted">Namespace</dt>
-                <dd className="text-text-primary">{es.namespace}</dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Name</dt>
-                <dd className="text-text-primary">{es.name}</dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-text-muted">UID</dt>
-                <dd className="text-text-primary font-mono text-xs">
-                  {es.uid}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Store</dt>
-                <dd>
-                  <a
-                    href={storeHref(
-                      es.storeRef.kind,
-                      es.namespace,
-                      es.storeRef.name,
-                    )}
-                    className="text-brand hover:underline"
-                  >
-                    {es.storeRef.kind}/{es.storeRef.name}
-                  </a>
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Target Secret</dt>
-                <dd>
-                  {es.targetSecretName ? (
-                    targetSecretLink ? (
-                      <a
-                        href={targetSecretLink}
-                        className="text-brand hover:underline"
-                      >
-                        {es.targetSecretName}
-                      </a>
-                    ) : (
-                      <span className="text-text-primary">
-                        {es.targetSecretName}
-                      </span>
-                    )
+            <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
+              <Field label="Namespace" value={es.namespace} />
+              <Field
+                label="Store"
+                value={
+                  es.storeRef.name ? (
+                    <a
+                      href={storeHref(
+                        es.storeRef.kind,
+                        es.namespace,
+                        es.storeRef.name,
+                      )}
+                      className="text-brand hover:underline"
+                    >
+                      {es.storeRef.kind}/{es.storeRef.name}
+                    </a>
                   ) : (
-                    <span className="text-text-muted">{EM_DASH}</span>
-                  )}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Refresh Interval</dt>
-                <dd className="text-text-primary">
-                  {es.refreshInterval || EM_DASH}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Last Sync</dt>
-                <dd className="text-text-primary" title={es.lastSyncTime ?? ""}>
-                  {es.lastSyncTime ? timeAgo(es.lastSyncTime) : EM_DASH}
-                </dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-text-muted">Synced ResourceVersion</dt>
-                <dd className="text-text-primary font-mono text-xs">
-                  {es.syncedResourceVersion || EM_DASH}
-                </dd>
-              </div>
+                    EM_DASH
+                  )
+                }
+              />
+              <Field
+                label="Target secret"
+                value={
+                  targetSecretLink ? (
+                    <a
+                      href={targetSecretLink}
+                      className="text-brand hover:underline"
+                    >
+                      {es.targetSecretName}
+                    </a>
+                  ) : (
+                    es.targetSecretName || EM_DASH
+                  )
+                }
+              />
+              <Field
+                label="Refresh interval"
+                value={es.refreshInterval || EM_DASH}
+              />
+              <Field
+                label="Last sync"
+                value={
+                  es.lastSyncTime ? (
+                    <span title={es.lastSyncTime}>
+                      {timeAgo(es.lastSyncTime)}
+                    </span>
+                  ) : (
+                    EM_DASH
+                  )
+                }
+              />
+              <Field
+                label="Synced version"
+                mono
+                value={es.syncedResourceVersion || EM_DASH}
+              />
+              {es.driftStatus && (
+                <div className="sm:col-span-2">
+                  <Field
+                    label="Drift"
+                    value={
+                      <div className={PROSE}>
+                        <ESODriftIndicator
+                          status={es.driftStatus}
+                          reason={es.driftUnknownReason}
+                        />
+                      </div>
+                    }
+                  />
+                </div>
+              )}
               {es.readyReason && (
                 <div className="sm:col-span-2">
-                  <dt className="text-text-muted">Ready Reason</dt>
-                  <dd className="text-text-primary">{es.readyReason}</dd>
+                  <Field
+                    label="Ready reason"
+                    value={<span className={PROSE}>{es.readyReason}</span>}
+                  />
                 </div>
               )}
               {showMessage && (
                 <div className="sm:col-span-2">
-                  <dt className="text-text-muted">Message</dt>
-                  <dd className="text-text-secondary">{es.readyMessage}</dd>
+                  <Field
+                    label="Message"
+                    value={
+                      <span className={PROSE}>
+                        {es.readyMessage || EM_DASH}
+                      </span>
+                    }
+                  />
                 </div>
               )}
+              <div className="sm:col-span-2">
+                <Field label="UID" mono value={es.uid || EM_DASH} />
+              </div>
             </dl>
           </div>
         </div>

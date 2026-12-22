@@ -1,16 +1,29 @@
-/** "ESO not installed" tile shared between the dashboard and list islands.
- *
- * Backend Phase A returns `{detected: false}` from `/externalsecrets/status`
- * when no ESO CRDs are present. Per plan R2 every list/index surface should
- * surface that as an install prompt rather than the empty-list copy. */
-export function ESONotDetected() {
+/**
+ * Shown when `/externalsecrets/status` reports ESO as not detected. A remote
+ * cluster says why in `reason`; anything but a missing API group means it could
+ * not be asked, which is not the same as not installed.
+ */
+export function ESONotDetected({ reason }: { reason?: string }) {
+  if (reason && reason !== "discovery_missing") {
+    return (
+      <div className="rounded-lg border border-border-primary p-8 text-center bg-elevated">
+        <p className="text-base font-medium text-text-primary mb-2">
+          Could not check this cluster for External Secrets Operator
+        </p>
+        <p className="text-sm text-text-muted">
+          The cluster did not answer. Check its connection under Settings, then
+          reload this page.
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="rounded-lg border border-border-primary p-8 text-center bg-elevated">
-      <p className="text-lg font-medium text-text-primary mb-2">
-        External Secrets Operator is not installed in this cluster.
+      <p className="text-base font-medium text-text-primary mb-2">
+        External Secrets Operator is not installed in this cluster
       </p>
       <p className="text-sm text-text-muted">
-        Install via the{" "}
+        Install it with the{" "}
         <a
           className="text-brand hover:underline"
           href="https://external-secrets.io/latest/introduction/getting-started/"
@@ -19,7 +32,7 @@ export function ESONotDetected() {
         >
           ESO Helm chart
         </a>{" "}
-        to start managing secrets across stores.
+        to sync secrets from your providers.
       </p>
     </div>
   );

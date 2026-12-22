@@ -91,7 +91,7 @@ test("the SecretStore search narrows the rows and the count", async () => {
 
   expect(view.container.textContent).toContain("3 of 3 SecretStores");
   const search = view.container.querySelector(
-    "#eso-stores-search",
+    "input[data-search-input]",
   ) as HTMLInputElement;
   fireEvent.input(search, { target: { value: "aws" } });
 
@@ -135,6 +135,25 @@ test("typing in the namespace box refetches once with the typed value", async ()
   expect(after[1]).toContain("team-b");
 });
 
+test("a store row states its status once, and no namespace is claimed when empty", async () => {
+  setAccessToken("t");
+  stubFetch((url) =>
+    url.includes("/status")
+      ? { detected: true }
+      : [{ ...store("s", "team-a", "vault"), status: "SyncFailed" }],
+  );
+  const view = render(<ESOStoresList />);
+  await settle();
+  expect(view.container.textContent?.match(/Not ready/g)).toHaveLength(1);
+  view.unmount();
+
+  stubFetch((url) => (url.includes("/status") ? { detected: true } : []));
+  const empty = render(<ESOStoresList />);
+  await settle();
+  expect(empty.container.textContent).toContain("No SecretStores visible.");
+  expect(empty.container.textContent).not.toContain("in this namespace");
+});
+
 test("the ClusterSecretStore search narrows the rows and the count", async () => {
   setAccessToken("t");
   stubFetch(listAnswer);
@@ -143,7 +162,7 @@ test("the ClusterSecretStore search narrows the rows and the count", async () =>
 
   expect(view.container.textContent).toContain("2 of 2 ClusterSecretStores");
   const search = view.container.querySelector(
-    "#eso-cstores-search",
+    "input[data-search-input]",
   ) as HTMLInputElement;
   fireEvent.input(search, { target: { value: "aws" } });
 
@@ -186,7 +205,45 @@ test("the metrics panel reports offline Prometheus when the request fails", asyn
   await settle();
 
   expect(view.container.textContent).toContain(
-    "Rate metrics offline — Prometheus is unavailable.",
+    "Rate metrics could not be loaded.",
+  );
+});
+
+test("the metrics panel explains the backend's offline answer", async () => {
+  setAccessToken("t");
+  stubFetch(() => ({
+    ratePerMin: null,
+    last24h: null,
+    error: "rate metrics offline",
+  }));
+  const view = render(
+    <ESOStoreMetricsPanel namespace="" name="c" scope="Cluster" />,
+  );
+  await settle();
+
+  expect(view.container.textContent).toContain(
+    "Rate metrics are unavailable. Check that Prometheus is reachable.",
+  );
+});
+
+test("the metrics panel names no cost only once there is a 24h count", async () => {
+  setAccessToken("t");
+  stubFetch((url) => ({
+    ratePerMin: 2,
+    last24h: url.includes("/counted/") ? 10 : null,
+  }));
+  const view = render(
+    <ESOStoreMetricsPanel namespace="ns" name="rate-only" scope="Namespaced" />,
+  );
+  await settle();
+  expect(view.container.textContent).not.toContain("No cost estimate");
+
+  view.rerender(
+    <ESOStoreMetricsPanel namespace="ns" name="counted" scope="Namespaced" />,
+  );
+  await settle();
+  expect(view.container.textContent).toContain(
+    "No cost estimate for this provider.",
   );
 });
 

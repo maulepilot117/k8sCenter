@@ -1,37 +1,15 @@
 import { useEffect, useState } from "react";
 import { StatusBadge } from "@/components/eso/ESOBadges.tsx";
 import { ESONotDetected } from "@/components/eso/ESONotDetected.tsx";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Card } from "@/components/ui/Card.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
+import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import type { ClusterExternalSecret } from "@/lib/eso-types.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
-
-/** Map ESO status → StatusDot tone. */
-function esoToDot(
-  status: string,
-): "success" | "error" | "warning" | "info" | "neutral" {
-  switch (status) {
-    case "Synced":
-      return "success";
-    case "SyncFailed":
-      return "error";
-    case "Stale":
-      return "warning";
-    case "Drifted":
-      return "info";
-    default:
-      return "neutral";
-  }
-}
-
-const TH_STYLE = {
-  fontSize: "11px",
-  fontWeight: 600,
-  textTransform: "uppercase" as const,
-  letterSpacing: "0.05em",
-  color: "var(--text-muted)",
-};
 
 export default function ESOClusterExternalSecretsList() {
   const isClient = useIsClient();
@@ -40,6 +18,7 @@ export default function ESOClusterExternalSecretsList() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [detected, setDetected] = useState<boolean | null>(null);
+  const [notDetectedReason, setNotDetectedReason] = useState<string>();
 
   useEffect(() => {
     const fetchData = async () => {
@@ -56,6 +35,7 @@ export default function ESOClusterExternalSecretsList() {
         const statusRes = await esoApi.status();
         const present = statusRes.data?.detected !== false;
         setDetected(present);
+        setNotDetectedReason(statusRes.data?.reason);
         if (present) await fetchData();
       } catch {
         setDetected(true);
@@ -71,18 +51,8 @@ export default function ESOClusterExternalSecretsList() {
   if (!loading && detected === false) {
     return (
       <div>
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-          className="mb-6"
-        >
-          ClusterExternalSecrets
-        </h1>
-        <ESONotDetected />
+        <PageHeader title="ClusterExternalSecrets" />
+        <ESONotDetected reason={notDetectedReason} />
       </div>
     );
   }
@@ -97,62 +67,27 @@ export default function ESOClusterExternalSecretsList() {
     );
   });
 
-  const inputStyle =
-    "rounded-lg px-3 py-1.5 text-sm max-w-xs focus:outline-none focus:ring-1";
-
   return (
     <div>
-      {/* Page header */}
-      <div className="flex items-start justify-between mb-1">
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-        >
-          ClusterExternalSecrets
-        </h1>
-      </div>
-      <p
-        className="mb-6"
-        style={{ fontSize: "13px", color: "var(--text-muted)" }}
-      >
-        Cluster-scoped resources that fan out the same Secret to multiple
-        namespaces.
-      </p>
+      <PageHeader
+        title="ClusterExternalSecrets"
+        description="Cluster-scoped resources that fan out the same Secret to multiple namespaces."
+      />
 
-      {/* Filters */}
-      <div className="mb-4 flex flex-wrap items-center gap-4">
-        <div className="flex items-center gap-2">
-          <label
-            style={{
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--text-muted)",
-            }}
-            htmlFor="eso-ces-search"
-          >
-            Search
-          </label>
-          <input
-            id="eso-ces-search"
-            type="text"
-            className={inputStyle}
-            style={{
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-            placeholder="name, store, target…"
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <label className="block min-w-48 max-w-xs flex-1">
+          <span className="sr-only">Search</span>
+          <SearchBar
             value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
+            onInput={setSearch}
+            placeholder="Filter by name, store, target…"
           />
-        </div>
-        <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-          {filtered.length} of {items.length} ClusterExternalSecrets
-        </span>
+        </label>
+        {!loading && !error && (
+          <span className="text-xs tabular-nums text-text-muted">
+            {filtered.length} of {items.length} ClusterExternalSecrets
+          </span>
+        )}
       </div>
 
       {loading && (
@@ -161,167 +96,77 @@ export default function ESOClusterExternalSecretsList() {
         </div>
       )}
 
-      {!loading && error && (
-        <p style={{ fontSize: "13px", color: "var(--error)" }} className="py-4">
-          {error}
-        </p>
-      )}
+      {!loading && error && <Alert>{error}</Alert>}
 
       {!loading && !error && filtered.length > 0 && (
-        <div
-          className="overflow-x-auto rounded-lg"
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <table className="w-full">
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-left"
-                  style={TH_STYLE}
-                >
-                  Name
-                </th>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-left"
-                  style={TH_STYLE}
-                >
-                  Status
-                </th>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-left"
-                  style={TH_STYLE}
-                >
-                  Store
-                </th>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-left"
-                  style={TH_STYLE}
-                >
-                  Target
-                </th>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-right"
-                  style={TH_STYLE}
-                >
-                  Provisioned
-                </th>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-right"
-                  style={TH_STYLE}
-                >
-                  Failed
-                </th>
-                <th scope="col" className="px-3 py-2" style={TH_STYLE} />
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((ces) => (
-                <tr
-                  key={ces.uid}
-                  className="hover:bg-hover/30 cursor-pointer"
-                  style={{ borderTop: "1px solid var(--border-subtle)" }}
-                  onClick={() => {
-                    globalThis.location.href = `/external-secrets/cluster-external-secrets/${encodeURIComponent(
-                      ces.name,
-                    )}`;
-                  }}
-                >
-                  <td className="px-3 py-2">
-                    <span className="inline-flex items-center gap-2">
-                      <StatusDot status={esoToDot(ces.status)} />
-                      <a
-                        href={`/external-secrets/cluster-external-secrets/${encodeURIComponent(
-                          ces.name,
-                        )}`}
-                        className="hover:underline"
-                        style={{
-                          fontSize: "13px",
-                          fontWeight: 500,
-                          fontFamily: "var(--font-mono, monospace)",
-                          color: "var(--text-primary)",
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {ces.name}
-                      </a>
-                    </span>
-                  </td>
-                  <td className="px-3 py-2">
-                    <StatusBadge status={ces.status} />
-                  </td>
-                  <td
-                    className="px-3 py-2"
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
+        <ResourceTable
+          columns={[
+            { key: "name", label: "Name", width: "1.6fr" },
+            { key: "status", label: "Status", width: "120px" },
+            { key: "store", label: "Store", width: "1fr" },
+            { key: "target", label: "Target secret", width: "1fr" },
+            {
+              key: "provisioned",
+              label: "Provisioned",
+              width: "90px",
+              align: "right",
+            },
+            { key: "failed", label: "Failed", width: "70px", align: "right" },
+          ]}
+          rows={filtered.map((ces) => {
+            const href = `/external-secrets/cluster-external-secrets/${encodeURIComponent(
+              ces.name,
+            )}`;
+            return {
+              id: ces.uid,
+              cells: {
+                name: (
+                  <a
+                    href={href}
+                    className="font-mono font-medium text-accent hover:underline"
+                    onClick={(e) => e.stopPropagation()}
                   >
+                    {ces.name}
+                  </a>
+                ),
+                status: <StatusBadge status={ces.status} />,
+                store: (
+                  <span className="font-mono text-xs text-text-secondary">
                     {ces.storeRef.name}
-                  </td>
-                  <td
-                    className="px-3 py-2"
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
-                  >
+                  </span>
+                ),
+                target: (
+                  <span className="font-mono text-xs text-text-secondary">
                     {ces.targetSecretName ?? "—"}
-                  </td>
-                  <td
-                    className="px-3 py-2 text-right tabular-nums"
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
-                  >
+                  </span>
+                ),
+                provisioned: (
+                  <span className="tabular-nums text-text-secondary">
                     {(ces.provisionedNamespaces ?? []).length}
-                  </td>
-                  <td
-                    className="px-3 py-2 text-right tabular-nums"
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
-                  >
+                  </span>
+                ),
+                failed: (
+                  <span className="tabular-nums text-text-secondary">
                     {(ces.failedNamespaces ?? []).length}
-                  </td>
-                  <td
-                    className="px-3 py-2 text-right"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    ›
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </span>
+                ),
+              },
+              onClick: () => {
+                globalThis.location.href = href;
+              },
+            };
+          })}
+        />
       )}
 
-      {!loading && !error && filtered.length === 0 && items.length > 0 && (
-        <div
-          className="text-center py-12 rounded-lg"
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-            No ClusterExternalSecrets match your filters.
+      {!loading && !error && filtered.length === 0 && (
+        <Card className="text-center">
+          <p className="m-0 text-[13px] text-text-muted">
+            {items.length === 0
+              ? "No ClusterExternalSecrets visible. None exist, or you do not have permission to see them."
+              : "No ClusterExternalSecrets match these filters."}
           </p>
-        </div>
-      )}
-
-      {!loading && !error && items.length === 0 && (
-        <div
-          className="text-center py-12 rounded-lg"
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-            No ClusterExternalSecrets visible. These sync the same Secret to
-            multiple namespaces.
-          </p>
-        </div>
+        </Card>
       )}
     </div>
   );

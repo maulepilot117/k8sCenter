@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ProviderBadge, StatusBadge } from "@/components/eso/ESOBadges.tsx";
+import { StoreStatusBadge } from "@/components/eso/ESOBadges.tsx";
 import { ESONotDetected } from "@/components/eso/ESONotDetected.tsx";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
+import { Card } from "@/components/ui/Card.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
+import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import type { SecretStore } from "@/lib/eso-types.ts";
 import SecretStoreWizard from "@/src/islands/SecretStoreWizard.tsx";
@@ -15,22 +19,6 @@ import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
 const NAMESPACE_DEBOUNCE_MS = 300;
 
-/** Map SecretStore ready state → StatusDot tone. */
-function storeToDot(
-  status: string,
-  ready: boolean,
-): "success" | "error" | "warning" | "neutral" {
-  if (ready) return "success";
-  switch (status) {
-    case "Ready":
-      return "success";
-    case "NotReady":
-      return "error";
-    default:
-      return "neutral";
-  }
-}
-
 export default function ESOStoresList() {
   const isClient = useIsClient();
   const nsByGlobal = useSignalValue(selectedNamespace);
@@ -41,6 +29,7 @@ export default function ESOStoresList() {
   const [namespace, setNamespace, namespaceRef] = useStateRef("");
   const [search, setSearch] = useState("");
   const [detected, setDetected] = useState<boolean | null>(null);
+  const [notDetectedReason, setNotDetectedReason] = useState<string>();
   const [wizardOpen, setWizardOpen] = useState(false);
 
   const fetchSeq = useRef(0);
@@ -67,6 +56,7 @@ export default function ESOStoresList() {
         const statusRes = await esoApi.status();
         const present = statusRes.data?.detected !== false;
         setDetected(present);
+        setNotDetectedReason(statusRes.data?.reason);
         if (present) await fetchData();
       } catch {
         setDetected(true);
@@ -103,18 +93,8 @@ export default function ESOStoresList() {
   if (!loading && detected === false) {
     return (
       <div>
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-          className="mb-6"
-        >
-          SecretStores
-        </h1>
-        <ESONotDetected />
+        <PageHeader title="SecretStores" />
+        <ESONotDetected reason={notDetectedReason} />
       </div>
     );
   }
@@ -130,99 +110,43 @@ export default function ESOStoresList() {
     );
   });
 
-  const inputStyle =
-    "rounded-lg px-3 py-1.5 text-sm max-w-xs focus:outline-none focus:ring-1";
-
   return (
     <div>
-      {/* Page header */}
-      <div className="flex items-start justify-between mb-1">
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-        >
-          SecretStores
-        </h1>
-        <button
-          type="button"
-          onClick={() => setWizardOpen(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-opacity hover:opacity-90"
-          style={{ background: "var(--accent)", color: "var(--bg-base)" }}
-        >
-          + New SecretStore
-        </button>
-      </div>
-      <p
-        className="mb-6"
-        style={{ fontSize: "13px", color: "var(--text-muted)" }}
+      <PageHeader
+        title="SecretStores"
+        description="Namespaced SecretStores describe how ESO talks to a secret backend."
       >
-        Namespaced SecretStores describe how ESO talks to a secret backend.
-      </p>
+        <Button onClick={() => setWizardOpen(true)}>New SecretStore</Button>
+      </PageHeader>
 
-      {/* Filters */}
-      <div className="mb-4 flex flex-wrap items-center gap-4">
-        <div className="flex items-center gap-2">
-          <label
-            style={{
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--text-muted)",
-            }}
-            htmlFor="eso-stores-ns"
-          >
-            Namespace
-          </label>
-          <input
-            id="eso-stores-ns"
-            type="text"
-            className={inputStyle}
-            style={{
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-            placeholder="All namespaces"
-            value={namespace}
-            aria-describedby="eso-stores-ns-hint"
-            onChange={(e) => handleNamespaceChange(e.currentTarget.value)}
-          />
-          <span id="eso-stores-ns-hint" className="sr-only">
-            Filter SecretStores by namespace; updates after a brief pause.
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <label
-            style={{
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--text-muted)",
-            }}
-            htmlFor="eso-stores-search"
-          >
-            Search
-          </label>
-          <input
-            id="eso-stores-search"
-            type="text"
-            className={inputStyle}
-            style={{
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-            placeholder="name, provider…"
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <label className="block min-w-48 max-w-xs flex-1">
+          <span className="sr-only">Search</span>
+          <SearchBar
             value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
+            onInput={setSearch}
+            placeholder="Filter by name, provider…"
           />
-        </div>
-        <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-          {filtered.length} of {byNamespace.length} SecretStores
-          {byNamespace.length < items.length && ` (${items.length} total)`}
+        </label>
+        <input
+          id="eso-stores-ns"
+          type="text"
+          className="w-44 rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
+          placeholder="All namespaces"
+          aria-label="Namespace"
+          aria-describedby="eso-stores-ns-hint"
+          value={namespace}
+          onChange={(e) => handleNamespaceChange(e.currentTarget.value)}
+        />
+        <span id="eso-stores-ns-hint" className="sr-only">
+          Filter SecretStores by namespace; updates after a brief pause.
         </span>
+        {!loading && !error && (
+          <span className="text-xs tabular-nums text-text-muted">
+            {filtered.length} of {byNamespace.length} SecretStores
+            {byNamespace.length < items.length && ` (${items.length} total)`}
+          </span>
+        )}
       </div>
 
       {loading && (
@@ -231,132 +155,60 @@ export default function ESOStoresList() {
         </div>
       )}
 
-      {!loading && error && (
-        <p style={{ fontSize: "13px", color: "var(--error)" }} className="py-4">
-          {error}
-        </p>
-      )}
+      {!loading && error && <Alert>{error}</Alert>}
 
       {!loading && !error && filtered.length > 0 && (
         <ResourceTable
           columns={[
             { key: "name", label: "Name", width: "1.6fr" },
             { key: "namespace", label: "Namespace", width: "120px" },
-            { key: "status", label: "Status", width: "100px" },
+            { key: "status", label: "Status", width: "110px" },
             { key: "provider", label: "Provider", width: "1fr" },
-            { key: "ready", label: "Ready", width: "90px" },
           ]}
           rows={filtered.map((s) => {
-            const detailHref = s.namespace
-              ? `/external-secrets/stores/${encodeURIComponent(s.namespace)}/${encodeURIComponent(
-                  s.name,
-                )}`
-              : null;
+            const href = `/external-secrets/stores/${encodeURIComponent(
+              s.namespace ?? "",
+            )}/${encodeURIComponent(s.name)}`;
             return {
               id: s.uid,
               cells: {
                 name: (
-                  <span className="inline-flex items-center gap-2">
-                    <StatusDot status={storeToDot(s.status, s.ready)} />
-                    {detailHref ? (
-                      <a
-                        href={detailHref}
-                        className="hover:underline"
-                        style={{
-                          fontSize: "13px",
-                          fontWeight: 500,
-                          fontFamily: "var(--font-mono, monospace)",
-                          color: "var(--text-primary)",
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {s.name}
-                      </a>
-                    ) : (
-                      <span
-                        style={{
-                          fontSize: "13px",
-                          fontWeight: 500,
-                          fontFamily: "var(--font-mono, monospace)",
-                          color: "var(--text-primary)",
-                        }}
-                      >
-                        {s.name}
-                      </span>
-                    )}
-                  </span>
+                  <a
+                    href={href}
+                    className="font-mono font-medium text-accent hover:underline"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {s.name}
+                  </a>
                 ),
                 namespace: (
-                  <span
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
-                  >
+                  <span className="font-mono text-xs text-text-secondary">
                     {s.namespace ?? "—"}
                   </span>
                 ),
-                status: <StatusBadge status={s.status} />,
-                provider: <ProviderBadge provider={s.provider} />,
-                ready: s.ready ? (
-                  <span
-                    style={{
-                      fontSize: "12px",
-                      fontWeight: 500,
-                      color: "var(--success)",
-                    }}
-                  >
-                    Ready
-                  </span>
-                ) : (
-                  <span
-                    style={{
-                      fontSize: "12px",
-                      fontWeight: 500,
-                      color: "var(--error)",
-                    }}
-                  >
-                    Not Ready
+                status: <StoreStatusBadge status={s.status} />,
+                provider: (
+                  <span className="text-text-secondary">
+                    {s.provider || "—"}
                   </span>
                 ),
               },
-              onClick: detailHref
-                ? () => {
-                    globalThis.location.href = detailHref;
-                  }
-                : undefined,
+              onClick: () => {
+                globalThis.location.href = href;
+              },
             };
           })}
         />
       )}
 
-      {!loading &&
-        !error &&
-        filtered.length === 0 &&
-        byNamespace.length > 0 && (
-          <div
-            className="text-center py-12 rounded-lg"
-            style={{
-              background: "var(--bg-surface)",
-              border: "1px solid var(--border-subtle)",
-            }}
-          >
-            <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-              No SecretStores match your filters.
-            </p>
-          </div>
-        )}
-
-      {!loading && !error && byNamespace.length === 0 && (
-        <div
-          className="text-center py-12 rounded-lg"
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-            No SecretStores in this namespace. ExternalSecrets require a
-            SecretStore to function.
+      {!loading && !error && filtered.length === 0 && (
+        <Card className="text-center">
+          <p className="m-0 text-[13px] text-text-muted">
+            {items.length === 0 && !namespace.trim()
+              ? "No SecretStores visible. None exist, or you do not have permission to see them."
+              : "No SecretStores match these filters."}
           </p>
-        </div>
+        </Card>
       )}
 
       {wizardOpen && (

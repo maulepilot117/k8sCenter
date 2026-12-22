@@ -4,11 +4,6 @@ export { SEVERITY_COLORS } from "@/lib/badge-colors.ts";
 
 import { SEVERITY_COLORS } from "@/lib/badge-colors.ts";
 
-export const SCANNER_COLORS: Record<string, string> = {
-  trivy: "var(--accent)",
-  kubescape: "var(--success)",
-};
-
 /** Badge for a CVE severity with consistent coloring and text labels. */
 export function CVESeverityBadge({ severity }: { severity: string }) {
   const key = severity.toLowerCase();
@@ -25,11 +20,9 @@ export function FixAvailableBadge({ fixedVersion }: { fixedVersion: string }) {
   }
   return (
     <span
-      className="inline-flex items-center gap-1 font-mono text-xs"
-      style={{ color: "var(--success)" }}
+      className="font-mono text-xs text-text-primary"
       title="Upgrade available"
     >
-      <span aria-hidden="true">✓</span>
       {fixedVersion}
     </span>
   );
@@ -43,10 +36,7 @@ export function ScannerBadge({ scanner }: { scanner: string }) {
     "": "Unknown",
   };
   return (
-    <ColorBadge
-      label={labels[scanner] ?? scanner}
-      color={SCANNER_COLORS[scanner] ?? "var(--text-muted)"}
-    />
+    <ColorBadge label={labels[scanner] ?? scanner} color="var(--text-muted)" />
   );
 }
 
@@ -68,7 +58,7 @@ export function SeverityCount({
         backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
       }}
     >
-      <span className="font-bold">{count}</span>
+      <span className="font-medium tabular-nums">{count}</span>
       {label}
     </span>
   );

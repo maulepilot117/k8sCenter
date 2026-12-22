@@ -508,7 +508,7 @@ test.describe("eso evidence — cluster-scoped and PushSecret", () => {
     for (const path of [CES_PATH, PUSH_PATH]) {
       await page.goto(path);
       await openTab(page, "Chain");
-      await expect(page.getByText(/Chain visualization coming in Phase/)).toBeVisible();
+      await expect(page.getByText(/chain view is not available for/i)).toBeVisible();
     }
   });
 });

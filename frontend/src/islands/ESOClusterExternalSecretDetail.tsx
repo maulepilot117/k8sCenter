@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { StatusBadge } from "@/components/eso/ESOBadges.tsx";
+import { Field } from "@/components/ui/Field.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import { type EvidenceTabKey, evidenceTabsFor } from "@/lib/eso-evidence.ts";
@@ -27,6 +29,9 @@ function isEvidenceTab(tab: TabKey): tab is EvidenceTabKey {
 }
 
 const EM_DASH = "—";
+
+// Field breaks anywhere; prose should break between words.
+const PROSE = "[overflow-wrap:anywhere] [word-break:normal]";
 
 function storeHref(kind: string, name: string): string {
   if (kind === "ClusterSecretStore") {
@@ -88,12 +93,10 @@ export default function ESOClusterExternalSecretDetail({ name }: Props) {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-medium text-text-primary">{ces.name}</h1>
-        <StatusBadge status={ces.status} />
-        <span className="text-xs text-text-muted">Cluster-scoped</span>
-      </div>
+      <PageHeader
+        title={ces.name}
+        badge={<StatusBadge status={ces.status} />}
+      />
 
       {/* Tab strip */}
       <div role="tablist" className="flex gap-1 border-b border-border-primary">
@@ -124,67 +127,67 @@ export default function ESOClusterExternalSecretDetail({ name }: Props) {
       {activeTab === "overview" && (
         <div role="tabpanel" className="space-y-4">
           <div className="rounded-lg border border-border-primary bg-elevated p-5">
-            <h2 className="text-sm font-semibold text-text-primary mb-4">
+            <h2 className="mb-4 text-sm font-medium text-text-primary">
               Details
             </h2>
-            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-sm">
-              <div>
-                <dt className="text-text-muted">Name</dt>
-                <dd className="text-text-primary">{ces.name}</dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-text-muted">UID</dt>
-                <dd className="text-text-primary font-mono text-xs">
-                  {ces.uid}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Store</dt>
-                <dd>
-                  <a
-                    href={storeHref(ces.storeRef.kind, ces.storeRef.name)}
-                    className="text-brand hover:underline"
-                  >
-                    {ces.storeRef.kind}/{ces.storeRef.name}
-                  </a>
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Target Secret</dt>
-                <dd className="text-text-primary">
-                  {ces.targetSecretName || EM_DASH}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">Refresh Interval</dt>
-                <dd className="text-text-primary">
-                  {ces.refreshInterval || EM_DASH}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-text-muted">External Secret Base Name</dt>
-                <dd className="text-text-primary">
-                  {ces.externalSecretBaseName || EM_DASH}
-                </dd>
-              </div>
+            <dl className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2">
+              <Field label="Scope" value={"Cluster"} />
+              <Field
+                label="Store"
+                value={
+                  ces.storeRef.name ? (
+                    <a
+                      href={storeHref(ces.storeRef.kind, ces.storeRef.name)}
+                      className="text-brand hover:underline"
+                    >
+                      {ces.storeRef.kind}/{ces.storeRef.name}
+                    </a>
+                  ) : (
+                    EM_DASH
+                  )
+                }
+              />
+              <Field
+                label="Target secret"
+                value={ces.targetSecretName || EM_DASH}
+              />
+              <Field
+                label="Refresh interval"
+                value={ces.refreshInterval || EM_DASH}
+              />
+              <Field
+                label="ExternalSecret base name"
+                value={ces.externalSecretBaseName || EM_DASH}
+              />
               {ces.readyReason && (
                 <div className="sm:col-span-2">
-                  <dt className="text-text-muted">Ready Reason</dt>
-                  <dd className="text-text-primary">{ces.readyReason}</dd>
+                  <Field
+                    label="Ready reason"
+                    value={<span className={PROSE}>{ces.readyReason}</span>}
+                  />
                 </div>
               )}
               {showMessage && (
                 <div className="sm:col-span-2">
-                  <dt className="text-text-muted">Message</dt>
-                  <dd className="text-text-secondary">{ces.readyMessage}</dd>
+                  <Field
+                    label="Message"
+                    value={
+                      <span className={PROSE}>
+                        {ces.readyMessage || EM_DASH}
+                      </span>
+                    }
+                  />
                 </div>
               )}
+              <div className="sm:col-span-2">
+                <Field label="UID" mono value={ces.uid || EM_DASH} />
+              </div>
             </dl>
           </div>
 
           {/* Namespace selectors */}
           <div className="rounded-lg border border-border-primary bg-elevated p-5">
-            <h2 className="text-sm font-semibold text-text-primary mb-3">
+            <h2 className="text-sm font-medium text-text-primary mb-3">
               Namespace selectors
             </h2>
             {ces.namespaceSelectors && ces.namespaceSelectors.length > 0 ? (
@@ -200,12 +203,14 @@ export default function ESOClusterExternalSecretDetail({ name }: Props) {
               </div>
             ) : (
               <p className="text-sm text-text-muted">
-                No selectors set — using static namespace list.
+                {ces.namespaces?.length
+                  ? "No selectors set. Using the static namespace list."
+                  : "No selectors or namespaces set."}
               </p>
             )}
             {ces.namespaces && ces.namespaces.length > 0 && (
               <div className="mt-4">
-                <h3 className="text-xs font-semibold text-text-muted mb-2">
+                <h3 className="text-xs font-medium text-text-muted mb-2">
                   Static namespace list
                 </h3>
                 <ul className="text-sm text-text-primary list-disc list-inside space-y-0.5">
@@ -220,7 +225,7 @@ export default function ESOClusterExternalSecretDetail({ name }: Props) {
           {/* Provisioned / failed namespaces */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="rounded-lg border border-border-primary bg-elevated p-5">
-              <h2 className="text-sm font-semibold text-text-primary mb-3">
+              <h2 className="text-sm font-medium text-text-primary mb-3">
                 Provisioned namespaces (
                 {(ces.provisionedNamespaces ?? []).length})
               </h2>
@@ -236,7 +241,7 @@ export default function ESOClusterExternalSecretDetail({ name }: Props) {
               )}
             </div>
             <div className="rounded-lg border border-border-primary bg-elevated p-5">
-              <h2 className="text-sm font-semibold text-text-primary mb-3">
+              <h2 className="text-sm font-medium text-text-primary mb-3">
                 Failed namespaces ({(ces.failedNamespaces ?? []).length})
               </h2>
               {ces.failedNamespaces && ces.failedNamespaces.length > 0 ? (
@@ -271,7 +276,7 @@ export default function ESOClusterExternalSecretDetail({ name }: Props) {
           role="tabpanel"
           className="rounded-lg border border-border-primary bg-elevated p-5 text-sm text-text-muted"
         >
-          Chain visualization coming in Phase&nbsp;I.
+          The chain view is not available for ClusterExternalSecrets.
         </div>
       )}
     </div>

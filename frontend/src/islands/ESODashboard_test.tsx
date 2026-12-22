@@ -80,8 +80,8 @@ test("shows the ring and the broken ExternalSecrets, worst first", async () => {
   await settle();
 
   expect(body().getByRole("img", { name: "1 of 3 synced" }));
-  const rows = [...view.container.querySelectorAll("tbody tr")].map(
-    (r) => r.querySelectorAll("td")[1].textContent,
+  const rows = [...view.container.querySelectorAll('[role="table"] a')].map(
+    (a) => a.textContent,
   );
   expect(rows).toEqual(["failed", "stale"]);
 });
@@ -101,7 +101,7 @@ test("re-filters when the namespace picker changes", async () => {
   });
   expect(body().getByRole("img", { name: "1 of 2 synced" }));
   expect(
-    body().getByText("2 of 3 total (namespace: billing)", { exact: false }),
+    body().getByText("2 of 3 ExternalSecrets are in billing", { exact: false }),
   );
 });
 
@@ -135,6 +135,24 @@ test("a failed load shows the error and no ring", async () => {
   });
   render(<ESODashboard />);
   await settle();
-  expect(body().getByText("Failed to load ESO dashboard data"));
+  expect(body().getByText("Failed to load External Secrets data"));
   expect(body().queryByRole("img")).toBeNull();
+});
+
+test("a count links to its status, and an empty cluster is not reported as synced", async () => {
+  stubApi(() => [es("apps", "a", "Drifted")]);
+  const view = render(<ESODashboard />);
+  await settle();
+  const links = [...view.container.querySelectorAll('a[href*="status="]')];
+  expect(links.map((a) => a.getAttribute("href"))).toEqual([
+    "/external-secrets/external-secrets?status=Drifted",
+  ]);
+  view.unmount();
+
+  stubApi(() => []);
+  const empty = render(<ESODashboard />);
+  await settle();
+  expect(empty.container.textContent).toContain(
+    "There are no ExternalSecrets to check.",
+  );
 });
