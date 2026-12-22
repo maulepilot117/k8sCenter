@@ -67,7 +67,8 @@ function StatCard({
   subText,
 }: {
   status: Status;
-  count: number;
+  /** Null when the count could not be read. */
+  count: number | null;
   color?: string;
   subText: string;
 }) {
@@ -76,22 +77,22 @@ function StatCard({
     <Card
       glass
       className="h-full flex flex-col"
-      aria-label={`${label}: ${count}`}
+      aria-label={`${label}: ${count ?? "not checked"}`}
     >
       <span className="text-xs text-text-muted">{label}</span>
       <span
         className="mt-2 font-mono text-2xl font-medium tabular-nums"
         style={{
-          color: count > 0 && color ? color : "var(--text-primary)",
+          color: count && color ? color : "var(--text-primary)",
           lineHeight: 1.1,
         }}
       >
-        {count}
+        {count ?? "—"}
       </span>
       <p className="m-0 mt-2 text-xs leading-snug text-text-muted">{subText}</p>
     </Card>
   );
-  if (count === 0) return inner;
+  if (!count) return inner;
   return (
     <a
       href={`/external-secrets/external-secrets?status=${status}`}
@@ -248,6 +249,12 @@ export default function ESODashboard() {
   } satisfies Record<Status, number>;
   for (const it of items) counts[it.status]++;
 
+  // Remote lists carry drift as "Unknown": nothing there was compared, so a
+  // zero is not a finding.
+  const driftUnchecked =
+    counts.Drifted === 0 &&
+    items.some((i) => i.lastObservedDriftStatus === "Unknown");
+
   const filteredStores = filterByNamespace(stores, ns);
   const allStores = [...filteredStores, ...clusterStores];
   const providerCounts = aggregateProviders(allStores);
@@ -336,9 +343,13 @@ export default function ESODashboard() {
             />
             <StatCard
               status="Drifted"
-              count={counts.Drifted}
+              count={driftUnchecked ? null : counts.Drifted}
               color="var(--warning)"
-              subText="The Secret was edited after the last sync. Can lag by 90 seconds."
+              subText={
+                driftUnchecked
+                  ? "Not checked for every ExternalSecret here"
+                  : "The Secret was edited after the last sync. Can lag by 90 seconds."
+              }
             />
             <StatCard
               status="Unknown"
@@ -399,7 +410,9 @@ export default function ESODashboard() {
               <p className="m-0 text-center text-[13px] text-text-muted">
                 {total === 0
                   ? "There are no ExternalSecrets to check."
-                  : "No ExternalSecret has failed, gone stale or drifted."}
+                  : driftUnchecked
+                    ? "No ExternalSecret has failed or gone stale. Drift could not be checked for all of them."
+                    : "No ExternalSecret has failed, gone stale or drifted."}
               </p>
             </Card>
           ) : (

@@ -64,13 +64,13 @@ function GatewayStatusBadge({
   const reported = (conditions ?? []).filter(
     (c) => c.type === "Accepted" || c.type === "Programmed",
   );
-  if (reported.length === 0) {
-    return <StatusBadge label="Not reported" tone="neutral" />;
+  if (reported.some((c) => c.status === "False")) {
+    return <StatusBadge label="Not ready" tone="crit" />;
   }
-  return reported.every((c) => c.status === "True") ? (
+  return reported.length > 0 && reported.every((c) => c.status === "True") ? (
     <StatusBadge label="Accepted" tone="ok" />
   ) : (
-    <StatusBadge label="Not ready" tone="crit" />
+    <StatusBadge label="Not reported" tone="neutral" />
   );
 }
 
@@ -438,6 +438,16 @@ export default function GatewayAPIDashboard() {
                       {kindSummary.degraded} degraded
                     </span>
                   )}
+                  {kindSummary.healthy + kindSummary.degraded > 0 &&
+                    kindSummary.total >
+                      kindSummary.healthy + kindSummary.degraded && (
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {kindSummary.total -
+                          kindSummary.healthy -
+                          kindSummary.degraded}{" "}
+                        not reported
+                      </span>
+                    )}
                   {/* Every card keeps a status line, so a kind with nothing
                       to report ("None") lines up with its neighbours. */}
                   {kindSummary.healthy === 0 && kindSummary.degraded === 0 && (
@@ -577,7 +587,7 @@ function renderTable(
           }}
         >
           {data.items.length === 0
-            ? `No ${GATEWAY_KIND_LABELS[kind]} in this cluster`
+            ? `No ${GATEWAY_KIND_LABELS[kind]} that you can view`
             : `No ${GATEWAY_KIND_LABELS[kind]} match`}
         </p>
       </WidgetShell>

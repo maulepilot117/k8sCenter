@@ -1084,3 +1084,12 @@ func TestAssuranceGo_ImportsStayPure(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeNextRun_NoFireTimeIsNil(t *testing.T) {
+	if got := computeNextRun("0 0 30 2 *", nil); got != nil {
+		t.Errorf("30 February: next run = %v, want nil", got)
+	}
+	if got := computeNextRun("0 0 * * *", nil); got == nil || !got.After(time.Now()) {
+		t.Errorf("daily: next run = %v, want a future time", got)
+	}
+}

@@ -546,3 +546,25 @@ func TestStatusPriority(t *testing.T) {
 		})
 	}
 }
+
+// Each bar on the dashboard takes its own resource's status, not the worst one
+// in the namespace.
+func TestSummarize_StatusPerResource(t *testing.T) {
+	h := &Handler{Logger: slog.Default()}
+	quota := &corev1.ResourceQuota{Status: corev1.ResourceQuotaStatus{
+		Hard: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("100"),
+			corev1.ResourceMemory: resource.MustParse("100"),
+			corev1.ResourcePods:   resource.MustParse("100"),
+		},
+		Used: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("96"),
+			corev1.ResourceMemory: resource.MustParse("10"),
+			corev1.ResourcePods:   resource.MustParse("99"),
+		},
+	}}
+	got := h.summarize([]*corev1.ResourceQuota{quota}, nil)[0]
+	if got.CPUStatus != ThresholdCritical || got.MemoryStatus != ThresholdOK || got.Status != ThresholdCritical {
+		t.Errorf("cpu %q, memory %q, overall %q; want critical, ok, critical", got.CPUStatus, got.MemoryStatus, got.Status)
+	}
+}

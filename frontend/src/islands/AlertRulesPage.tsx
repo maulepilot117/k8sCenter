@@ -21,9 +21,6 @@ interface RuleSummary {
   managedBy: string;
 }
 
-/** The backend deletes only rules that carry this managed-by label. */
-const MANAGED_BY = "kubecenter";
-
 const DEFAULT_RULE_JSON = JSON.stringify(
   {
     apiVersion: "monitoring.coreos.com/v1",
@@ -210,7 +207,7 @@ export default function AlertRulesPage() {
     <div className="space-y-4">
       <PageHeader
         title="Alert rules"
-        description="PrometheusRule resources, which tell Prometheus when to raise an alert"
+        description="PrometheusRules created in k8sCenter. Rules from other tools are not listed."
       >
         <Button onClick={handleNew} disabled={!installed}>
           Create rule
@@ -278,12 +275,6 @@ export default function AlertRulesPage() {
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={rule.managedBy !== MANAGED_BY}
-                    title={
-                      rule.managedBy !== MANAGED_BY
-                        ? "Only rules created in k8sCenter can be deleted here"
-                        : undefined
-                    }
                     onClick={() => setDeleting(rule)}
                   >
                     Delete
@@ -298,7 +289,7 @@ export default function AlertRulesPage() {
           <div className="rounded-lg border border-border-primary bg-surface px-5 py-12 text-center">
             <p className="text-sm font-medium text-text-primary">
               {installed
-                ? "No alert rules"
+                ? "No alert rules created in k8sCenter"
                 : "Prometheus Operator is not installed on this cluster"}
             </p>
             <p className="mt-1 text-sm text-text-muted">

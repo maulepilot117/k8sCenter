@@ -38,8 +38,6 @@ export default function AlertSettings() {
   const [smtpFrom, setSmtpFrom] = useState("");
   const [smtpTLSInsecure, setSmtpTLSInsecure] = useState(false);
   const [enabled, setEnabled] = useState(false);
-  const [rateLimit, setRateLimit] = useState(120);
-  const [retentionDays, setRetentionDays] = useState(30);
 
   function fetchSettings() {
     setLoading(true);
@@ -54,8 +52,6 @@ export default function AlertSettings() {
           setSmtpFrom(s.smtp.from);
           setSmtpTLSInsecure(s.smtp.tlsInsecure);
           setEnabled(s.enabled);
-          setRateLimit(s.rateLimit);
-          setRetentionDays(s.retentionDays);
         }
         setError(null);
       })
@@ -80,8 +76,6 @@ export default function AlertSettings() {
 
     apiPut("/v1/alerts/settings", {
       enabled,
-      rateLimit,
-      retentionDays,
       smtp: {
         host: smtpHost,
         port: smtpPort,
@@ -155,23 +149,20 @@ export default function AlertSettings() {
             <Input
               label="Rate limit (emails/hour)"
               type="number"
-              value={String(rateLimit)}
-              onChange={(e) =>
-                setRateLimit(parseInt(e.currentTarget.value, 10) || 120)
-              }
+              value={String(settings.rateLimit)}
+              disabled
             />
             <Input
               label="Retention (days)"
               type="number"
-              value={String(retentionDays)}
-              onChange={(e) =>
-                setRetentionDays(parseInt(e.currentTarget.value, 10) || 30)
-              }
+              value={String(settings.retentionDays)}
+              disabled
             />
           </div>
           <p className="m-0 text-xs text-text-muted">
-            The backend reads the rate limit and retention only when it starts,
-            so a change to either here has no effect yet.
+            The rate limit and retention are read from
+            KUBECENTER_ALERTING_RATELIMIT and KUBECENTER_ALERTING_RETENTIONDAYS
+            when the backend starts. They cannot be changed here.
           </p>
         </div>
       </WidgetShell>
