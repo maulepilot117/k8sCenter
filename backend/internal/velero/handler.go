@@ -1617,6 +1617,10 @@ func computeNextRun(cronExpr string, lastRun *time.Time) *time.Time {
 		from = time.Now()
 	}
 
+	// Zero means no fire time in the next five years (e.g. 30 February).
 	next := sched.Next(from)
+	if next.IsZero() {
+		return nil
+	}
 	return &next
 }

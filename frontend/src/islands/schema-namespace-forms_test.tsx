@@ -433,7 +433,16 @@ test("SchemaForm: saving an edit keeps what the form does not show", async () =>
   routes.push((c) => {
     if (c.method === "PUT") {
       puts.push(c as unknown as { body: Record<string, unknown> });
-      return json({ metadata: { resourceVersion: "8" } });
+      // What a mutating webhook added on the way in.
+      return json({
+        ...(c as unknown as { body: Record<string, unknown> }).body,
+        metadata: {
+          name: "w1",
+          namespace: "team-a",
+          resourceVersion: "8",
+          finalizers: ["example.io/cleanup", "webhook.io/added"],
+        },
+      });
     }
     if (c.method === "GET" && c.url.includes("/v1/extensions/crds/")) {
       return json(CRD);
@@ -486,5 +495,16 @@ test("SchemaForm: saving an edit keeps what the form does not show", async () =>
     },
     data: { kept: "yes" },
     spec: { host: "b.example.com" },
+  });
+
+  await act(async () =>
+    body()
+      .getByText(/^(Save|Update)/)
+      .click(),
+  );
+  await waitFor(() => expect(puts).toHaveLength(2));
+  expect(puts[1].body.metadata).toMatchObject({
+    resourceVersion: "8",
+    finalizers: ["example.io/cleanup", "webhook.io/added"],
   });
 });

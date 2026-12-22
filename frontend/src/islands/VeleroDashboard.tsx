@@ -825,6 +825,9 @@ function AssuranceStrip() {
 // Overview — glass WidgetShell cards
 // ---------------------------------------------------------------------------
 
+/** The lists show a partial failure in red, so its share is a paler red. */
+const PARTIAL_COLOR = "color-mix(in srgb, var(--error) 50%, transparent)";
+
 function VeleroOverview({
   denied,
   backups,
@@ -873,7 +876,7 @@ function VeleroOverview({
       ? [
           {
             value: warnBackups,
-            color: "var(--warning)",
+            color: PARTIAL_COLOR,
             label: "Partially failed",
           },
         ]
@@ -1012,7 +1015,7 @@ function VeleroOverview({
                   [
                     ["Completed", successBackups, "var(--success)"],
                     ["Failed", failedBackups, "var(--error)"],
-                    ["Partially failed", warnBackups, "var(--warning)"],
+                    ["Partially failed", warnBackups, PARTIAL_COLOR],
                     ["In progress", inProgressBackups, "var(--info)"],
                   ] as const
                 ).map(([label, count, color]) => (
@@ -1101,7 +1104,7 @@ function VeleroOverview({
                   {bsl.provider}
                 </span>
                 <StatusBadge
-                  label={phaseLabel(bsl.phase)}
+                  label={phaseLabel(bsl.phase, "Not checked yet")}
                   tone={phaseTone(bsl.phase)}
                 />
               </div>
