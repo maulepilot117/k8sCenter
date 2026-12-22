@@ -81,7 +81,6 @@ export default function CertificatesList() {
   return (
     <div
       style={{
-        padding: "24px",
         display: "flex",
         flexDirection: "column",
         gap: "20px",
@@ -96,7 +95,7 @@ export default function CertificatesList() {
         }}
       >
         <div>
-          <h1 style={{ fontSize: "24px", fontWeight: 700, margin: 0 }}>
+          <h1 style={{ fontSize: "24px", fontWeight: 500, margin: 0 }}>
             Certificates
           </h1>
           <p

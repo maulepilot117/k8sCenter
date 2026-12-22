@@ -171,9 +171,11 @@ export default function HelmReleases() {
     : releases;
 
   return (
-    <div className="p-6">
+    <div>
       <div className="flex items-center justify-between mb-1">
-        <h1 className="text-2xl font-bold text-text-primary">Helm Releases</h1>
+        <h1 className="text-2xl font-medium text-text-primary">
+          Helm Releases
+        </h1>
         <div className="flex gap-3">
           {isAdmin && (
             <button

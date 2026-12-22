@@ -47,7 +47,7 @@ export default function GatewayClassDetailIsland({ name }: Props) {
   }
 
   if (error) {
-    return <p className="text-sm text-danger p-6">{error}</p>;
+    return <p className="text-sm text-danger">{error}</p>;
   }
 
   if (!data) return null;
@@ -55,7 +55,7 @@ export default function GatewayClassDetailIsland({ name }: Props) {
   const gc = data;
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       <a
         href="/networking/gateway-api?kind=gatewayclasses"
         className="text-sm text-brand hover:underline"

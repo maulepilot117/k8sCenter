@@ -144,12 +144,12 @@ export default function GitOpsAppSets() {
   );
 
   return (
-    <div className="p-6">
+    <div>
       <div className="flex items-center justify-between mb-1">
         <div className="flex items-center gap-2">
           <h1
-            className="font-bold text-text-primary"
-            style={{ fontSize: "24px", fontWeight: 700 }}
+            className="font-medium text-text-primary"
+            style={{ fontSize: "24px", fontWeight: 500 }}
           >
             ApplicationSets
           </h1>

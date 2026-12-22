@@ -312,14 +312,14 @@ export default function ESODashboard() {
   const detected = status?.detected === true;
 
   return (
-    <div className="p-6">
+    <div>
       {/* Page header */}
       <div className="flex items-center justify-between mb-1">
         <h1
           style={{
             fontSize: "24px",
-            fontWeight: 700,
-            letterSpacing: "-0.02em",
+            fontWeight: 500,
+            letterSpacing: "-0.01em",
             color: "var(--text-primary)",
           }}
         >

@@ -77,7 +77,7 @@ const STATUS_URL = "/v1/velero/assurance/status";
 const EXCEPTIONS_URL = "/v1/velero/assurance/exceptions";
 const POLICIES_URL = "/v1/velero/assurance/policies";
 
-const ROOT_CLASS = "flex flex-col gap-5 p-6";
+const ROOT_CLASS = "flex flex-col gap-5";
 const ROOT_TEST_ID = "backup-assurance";
 
 function toFailure(err: unknown): RequestFailure {
@@ -506,7 +506,7 @@ export default function BackupAssurance() {
 
       <header className="glass-bar flex flex-wrap items-start justify-between gap-4 rounded-2xl px-5 py-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-text-primary">
+          <h1 className="text-2xl font-medium tracking-[-0.01em] text-text-primary">
             Backup Assurance
           </h1>
           <p className="mt-1 text-sm text-text-muted">

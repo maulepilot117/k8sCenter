@@ -13,7 +13,8 @@ export function KpiTile({ label, value, color, href }: KpiTileProps) {
       <div
         style={{
           fontSize: "24px",
-          fontWeight: 700,
+          fontWeight: 500,
+          fontFamily: "var(--font-mono)",
           fontVariantNumeric: "tabular-nums",
           color,
           marginBottom: "4px",
@@ -23,10 +24,7 @@ export function KpiTile({ label, value, color, href }: KpiTileProps) {
       </div>
       <div
         style={{
-          fontSize: "11px",
-          fontWeight: 600,
-          letterSpacing: "0.05em",
-          textTransform: "uppercase",
+          fontSize: "13px",
           color: "var(--text-muted)",
         }}
       >

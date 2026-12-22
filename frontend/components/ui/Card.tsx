@@ -26,8 +26,8 @@ export function Card({ title, children, className, glass = false }: CardProps) {
     >
       {title && (
         <h3
-          className="mb-4 text-sm font-semibold uppercase tracking-wider"
-          style={{ color: "var(--text-muted)" }}
+          className="mb-4 text-sm font-medium"
+          style={{ color: "var(--text-primary)" }}
         >
           {title}
         </h3>

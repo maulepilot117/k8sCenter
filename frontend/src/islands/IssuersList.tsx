@@ -35,9 +35,9 @@ export default function IssuersList() {
   if (!isClient) return null;
 
   return (
-    <div className="p-6">
+    <div>
       <div className="flex items-start justify-between mb-1">
-        <h1 className="text-2xl font-bold text-text-primary">Issuers</h1>
+        <h1 className="text-2xl font-medium text-text-primary">Issuers</h1>
         <div className="flex gap-2">
           <a
             href="/security/certificates/issuers/new"

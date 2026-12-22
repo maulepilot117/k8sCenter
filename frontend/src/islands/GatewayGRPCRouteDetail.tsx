@@ -52,7 +52,7 @@ export default function GatewayGRPCRouteDetailIsland({
   }
 
   if (error) {
-    return <p className="text-sm text-danger p-6">{error}</p>;
+    return <p className="text-sm text-danger">{error}</p>;
   }
 
   if (!data) return null;
@@ -60,7 +60,7 @@ export default function GatewayGRPCRouteDetailIsland({
   const detail = data;
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       {/* Back link */}
       <a
         href="/networking/gateway-api?kind=grpcroutes"
@@ -71,7 +71,9 @@ export default function GatewayGRPCRouteDetailIsland({
 
       {/* Header */}
       <div>
-        <h1 className="text-2xl font-bold text-text-primary">{detail.name}</h1>
+        <h1 className="text-2xl font-medium text-text-primary">
+          {detail.name}
+        </h1>
         <p className="text-sm text-text-muted mt-1">
           Namespace: {detail.namespace}
         </p>

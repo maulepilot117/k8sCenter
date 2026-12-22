@@ -197,7 +197,7 @@ export default function FluxReceivers() {
   const displayed = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   return (
-    <div className="p-6">
+    <div>
       <NotificationPageHeader
         kind="Receiver"
         description="Flux notification receivers &mdash; webhook endpoints that trigger reconciliation."

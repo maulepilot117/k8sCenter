@@ -2,7 +2,6 @@ export type StatusValue = "success" | "warning" | "error" | "info" | "neutral";
 
 export interface StatusDotProps {
   status: StatusValue;
-  pulse?: boolean;
   size?: number;
 }
 
@@ -14,10 +13,10 @@ const STATUS_COLORS: Record<StatusDotProps["status"], string> = {
   neutral: "var(--text-muted)",
 };
 
-export function StatusDot({ status, pulse = false, size = 8 }: StatusDotProps) {
+export function StatusDot({ status, size = 8 }: StatusDotProps) {
   return (
     <span
-      className={`inline-block rounded-full ${pulse ? "animate-pulse-glow" : ""}`}
+      className="inline-block shrink-0 rounded-full"
       style={{
         width: `${size}px`,
         height: `${size}px`,

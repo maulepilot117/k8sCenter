@@ -28,7 +28,7 @@ interface PolicyWarning {
  * The page root's classes, shared by the SSR placeholder and the client root
  * so the page keeps its width when the editor replaces the placeholder.
  */
-const EDITOR_PAGE_CLASS = "p-6 max-w-5xl";
+const EDITOR_PAGE_CLASS = "max-w-5xl";
 
 const VALID_ENTITIES = [
   "world",
@@ -98,7 +98,7 @@ export default function CiliumPolicyEditor({
     // when the form arrives.
     return (
       <div className={EDITOR_PAGE_CLASS}>
-        <h1 className="text-2xl font-semibold text-text-primary">
+        <h1 className="text-2xl font-medium text-text-primary">
           Create Cilium Network Policy
         </h1>
         <p className="mt-2 text-text-muted">Loading editor...</p>
@@ -214,7 +214,7 @@ export default function CiliumPolicyEditor({
   return (
     <div className={EDITOR_PAGE_CLASS}>
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-semibold text-text-primary">
+        <h1 className="text-2xl font-medium text-text-primary">
           Create Cilium Network Policy
         </h1>
         <button

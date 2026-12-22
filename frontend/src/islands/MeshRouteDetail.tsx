@@ -61,7 +61,7 @@ export default function MeshRouteDetail({ id }: { id: string }) {
 
   if (notFound) {
     return (
-      <div className="p-6">
+      <div>
         <a
           href="/networking/mesh/routing"
           className="text-sm text-brand hover:underline mb-4 inline-block"
@@ -77,7 +77,7 @@ export default function MeshRouteDetail({ id }: { id: string }) {
 
   if (error || !route) {
     return (
-      <div className="p-6">
+      <div>
         <a
           href="/networking/mesh/routing"
           className="text-sm text-brand hover:underline mb-4 inline-block"
@@ -106,7 +106,7 @@ export default function MeshRouteDetail({ id }: { id: string }) {
   const rawYaml = r.raw ? yamlStringify(r.raw) : "";
 
   return (
-    <div className="p-6">
+    <div>
       {/* Back link */}
       <a
         href="/networking/mesh/routing"
@@ -118,7 +118,7 @@ export default function MeshRouteDetail({ id }: { id: string }) {
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-3 flex-wrap">
-          <h1 className="text-2xl font-bold text-text-primary">{r.name}</h1>
+          <h1 className="text-2xl font-medium text-text-primary">{r.name}</h1>
           <MeshBadge mesh={r.mesh} />
           <KindBadge kind={r.kind} />
         </div>

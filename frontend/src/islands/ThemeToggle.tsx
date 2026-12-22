@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { applyTheme, theme, toggleTheme } from "@/lib/theme.ts";
+import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 // Drop this into TopBarV2's RIGHT cluster, next to the notification bell.
@@ -8,7 +9,10 @@ export default function ThemeToggle() {
     applyTheme();
   }, []);
 
-  const light = useSignalValue(theme) === "light";
+  // The server renders dark; reading the stored theme before mount would make
+  // React discard its markup.
+  const isClient = useIsClient();
+  const light = useSignalValue(theme) === "light" && isClient;
   return (
     <button
       type="button"

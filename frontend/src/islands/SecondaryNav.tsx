@@ -142,7 +142,7 @@ export default function SecondaryNav({ currentPath }: SecondaryNavProps) {
           <span
             style={{
               fontSize: "15px",
-              fontWeight: 650,
+              fontWeight: 500,
               letterSpacing: "-0.01em",
               whiteSpace: "nowrap",
               color: "var(--text-primary)",
@@ -154,7 +154,7 @@ export default function SecondaryNav({ currentPath }: SecondaryNavProps) {
           <span
             style={{
               fontSize: "11px",
-              fontWeight: 600,
+              fontWeight: 500,
               color: "var(--text-muted)",
               background: "var(--bg-elevated)",
               border: "1px solid var(--border-subtle)",
@@ -247,15 +247,13 @@ export default function SecondaryNav({ currentPath }: SecondaryNavProps) {
       <div style={{ flex: 1, overflowY: "auto", padding: "2px 10px 16px" }}>
         <PinnedResources currentPath={currentPath} />
         {groups.map((g) => (
-          <div key={g.header} style={{ marginTop: "14px" }}>
+          <div key={g.header} style={{ marginTop: "16px" }}>
             <div
               style={{
-                fontSize: "11px",
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.07em",
+                fontSize: "12px",
+                fontWeight: 500,
                 color: "var(--text-muted)",
-                padding: "0 9px 7px",
+                padding: "0 9px 8px",
               }}
             >
               {g.header}

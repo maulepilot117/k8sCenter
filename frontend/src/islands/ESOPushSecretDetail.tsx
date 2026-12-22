@@ -77,7 +77,7 @@ export default function ESOPushSecretDetail({ namespace, name }: Props) {
   }
 
   if (error) {
-    return <p className="text-sm text-danger p-6">{error}</p>;
+    return <p className="text-sm text-danger">{error}</p>;
   }
 
   if (!data) return null;
@@ -91,9 +91,9 @@ export default function ESOPushSecretDetail({ namespace, name }: Props) {
     : null;
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-bold text-text-primary">{ps.name}</h1>
+        <h1 className="text-2xl font-medium text-text-primary">{ps.name}</h1>
         <StatusBadge status={ps.status} />
       </div>
 

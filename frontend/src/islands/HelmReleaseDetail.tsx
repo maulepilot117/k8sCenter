@@ -319,7 +319,7 @@ export default function HelmReleaseDetail({
   const canUpgrade = writable && !!release?.tracking?.source;
 
   return (
-    <div className="p-6">
+    <div>
       <a href="/helm" className="text-sm text-brand hover:underline">
         &larr; Helm releases
       </a>
@@ -372,7 +372,7 @@ export default function HelmReleaseDetail({
       {release && (
         <>
           <div className="flex items-center gap-3 mt-2 mb-1">
-            <h1 className="text-2xl font-bold text-text-primary font-mono">
+            <h1 className="text-2xl font-medium text-text-primary font-mono">
               {release.name}
             </h1>
             <Status status={release.status} />

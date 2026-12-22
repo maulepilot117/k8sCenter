@@ -83,7 +83,7 @@ export default function SecretStoreFromTemplateEditor({ provider }: Props) {
   return (
     <div className="space-y-4">
       <header>
-        <h1 className="text-xl font-semibold text-text-primary">
+        <h1 className="text-2xl font-medium text-text-primary">
           Create {template.displayName} SecretStore
         </h1>
         <p className="mt-1 text-sm text-text-muted">{template.notes}</p>

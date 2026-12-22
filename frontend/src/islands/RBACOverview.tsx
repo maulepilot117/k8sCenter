@@ -120,8 +120,8 @@ export default function RBACOverview() {
   });
 
   return (
-    <div className="p-6">
-      <h1 className="text-2xl font-bold text-text-primary mb-1">
+    <div>
+      <h1 className="text-2xl font-medium text-text-primary mb-1">
         RBAC Overview
       </h1>
       <p className="text-sm text-text-muted mb-6">

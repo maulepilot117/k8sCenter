@@ -70,12 +70,12 @@ export default function ESOClusterExternalSecretsList() {
 
   if (!loading && detected === false) {
     return (
-      <div className="p-6">
+      <div>
         <h1
           style={{
             fontSize: "24px",
-            fontWeight: 700,
-            letterSpacing: "-0.02em",
+            fontWeight: 500,
+            letterSpacing: "-0.01em",
             color: "var(--text-primary)",
           }}
           className="mb-6"
@@ -101,14 +101,14 @@ export default function ESOClusterExternalSecretsList() {
     "rounded-lg px-3 py-1.5 text-sm max-w-xs focus:outline-none focus:ring-1";
 
   return (
-    <div className="p-6">
+    <div>
       {/* Page header */}
       <div className="flex items-start justify-between mb-1">
         <h1
           style={{
             fontSize: "24px",
-            fontWeight: 700,
-            letterSpacing: "-0.02em",
+            fontWeight: 500,
+            letterSpacing: "-0.01em",
             color: "var(--text-primary)",
           }}
         >

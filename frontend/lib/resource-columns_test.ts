@@ -66,7 +66,7 @@ const fixtures: Record<string, unknown> = {
 // HTML captured from the cells before they were built with createElement.
 const expected: Record<string, Record<string, string>> = {
   pods: {
-    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--success);" class="inline-block rounded-full "></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
+    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--success);" class="inline-block shrink-0 rounded-full"></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
     namespace:
       '<span style="font-family:var(--font-mono, monospace);font-size:11px;padding:2px 6px;background:var(--bg-base);border-radius:4px;color:var(--text-secondary);">prod</span>',
     status:
@@ -79,7 +79,7 @@ const expected: Record<string, Record<string, string>> = {
     age: '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">2d</span>',
   },
   deployments: {
-    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--warning);" class="inline-block rounded-full "></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
+    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--warning);" class="inline-block shrink-0 rounded-full"></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
     namespace:
       '<span style="font-family:var(--font-mono, monospace);font-size:11px;padding:2px 6px;background:var(--bg-base);border-radius:4px;color:var(--text-secondary);">prod</span>',
     status:
@@ -91,7 +91,7 @@ const expected: Record<string, Record<string, string>> = {
     age: '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">2d</span>',
   },
   services: {
-    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--success);" class="inline-block rounded-full "></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
+    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--success);" class="inline-block shrink-0 rounded-full"></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
     namespace:
       '<span style="font-family:var(--font-mono, monospace);font-size:11px;padding:2px 6px;background:var(--bg-base);border-radius:4px;color:var(--text-secondary);">prod</span>',
     type: '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:500;background:var(--success-dim);color:var(--success);"><span style="width:6px;height:6px;border-radius:50%;background:var(--success);"></span>NodePort</span>',
@@ -110,7 +110,7 @@ const expected: Record<string, Record<string, string>> = {
     lastSeen: "30m",
   },
   networkpolicies: {
-    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--text-muted);" class="inline-block rounded-full "></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
+    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--text-muted);" class="inline-block shrink-0 rounded-full"></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
     namespace:
       '<span style="font-family:var(--font-mono, monospace);font-size:11px;padding:2px 6px;background:var(--bg-base);border-radius:4px;color:var(--text-secondary);">prod</span>',
     podSelector:

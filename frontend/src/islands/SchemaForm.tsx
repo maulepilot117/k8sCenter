@@ -655,11 +655,11 @@ export default function SchemaForm({
         <div>
           <h1
             style={{
-              fontSize: "18px",
-              fontWeight: 600,
+              fontSize: "24px",
+              fontWeight: 500,
               color: "var(--text-primary)",
               margin: 0,
-              letterSpacing: "-0.02em",
+              letterSpacing: "-0.01em",
             }}
           >
             {mode === "create" ? `New ${kind}` : `Edit ${name}`}

@@ -191,7 +191,7 @@ export default function FluxAlerts() {
   const displayed = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   return (
-    <div className="p-6">
+    <div>
       <NotificationPageHeader
         kind="Alert"
         description="Flux notification alerts &mdash; define forwarding rules from event sources to providers."

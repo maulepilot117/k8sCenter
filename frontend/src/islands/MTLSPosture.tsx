@@ -566,7 +566,7 @@ export default function MTLSPosture() {
   );
 
   return (
-    <div style={{ padding: "24px" }}>
+    <div>
       <div
         style={{
           display: "flex",
@@ -578,7 +578,7 @@ export default function MTLSPosture() {
         <h1
           style={{
             fontSize: "24px",
-            fontWeight: 700,
+            fontWeight: 500,
             color: "var(--text-primary)",
             margin: 0,
           }}

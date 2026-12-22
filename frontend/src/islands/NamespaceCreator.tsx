@@ -11,7 +11,7 @@ const NAMESPACE_LIST = "/cluster/namespaces";
 /** One root class for the SSR placeholder and the form: hydration keeps the
  * server-rendered root's props, so a root that differed would keep the
  * placeholder's classes. */
-const ROOT_CLASS = "p-6 max-w-lg";
+const ROOT_CLASS = "max-w-lg";
 
 /** Where a successful create goes: the new namespace's detail page. */
 export function createdNamespaceHref(name: string): string {
@@ -30,7 +30,7 @@ export default function NamespaceCreator() {
   if (!isClient) {
     return (
       <div className={ROOT_CLASS}>
-        <h1 className="text-2xl font-semibold text-text-primary">
+        <h1 className="text-2xl font-medium text-text-primary">
           Create Namespace
         </h1>
       </div>
@@ -97,7 +97,7 @@ export default function NamespaceCreator() {
   return (
     <div className={ROOT_CLASS}>
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-semibold text-text-primary">
+        <h1 className="text-2xl font-medium text-text-primary">
           Create Namespace
         </h1>
         <a

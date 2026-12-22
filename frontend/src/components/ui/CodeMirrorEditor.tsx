@@ -8,18 +8,19 @@ import { yaml } from "@codemirror/lang-yaml";
 import {
   bracketMatching,
   foldGutter,
+  HighlightStyle,
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Annotation, EditorState } from "@codemirror/state";
-import { oneDark, oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import {
   EditorView,
   highlightSpecialChars,
   keymap,
   lineNumbers,
 } from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
@@ -29,6 +30,49 @@ export interface CodeMirrorEditorProps {
   onChange?: (value: string) => void;
   readOnly?: boolean;
 }
+
+// Theme tokens rather than fixed colours, so the editor follows light and dark.
+const highlight = HighlightStyle.define([
+  {
+    tag: [t.propertyName, t.definition(t.propertyName)],
+    color: "var(--accent)",
+  },
+  { tag: [t.string, t.content], color: "var(--text-primary)" },
+  { tag: [t.number, t.bool, t.null, t.keyword], color: "var(--info)" },
+  { tag: [t.comment, t.meta], color: "var(--text-muted)" },
+  { tag: [t.punctuation, t.separator], color: "var(--text-secondary)" },
+]);
+
+const editorTheme = EditorView.theme({
+  "&": {
+    fontSize: "13px",
+    height: "100%",
+    color: "var(--text-primary)",
+    backgroundColor: "var(--bg-surface)",
+  },
+  ".cm-scroller": { fontFamily: "var(--font-mono)" },
+  ".cm-content": { caretColor: "var(--accent)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground":
+    { backgroundColor: "var(--accent-dim)" },
+  ".cm-gutters": {
+    backgroundColor: "var(--bg-surface)",
+    color: "var(--text-muted)",
+    border: "none",
+  },
+  ".cm-foldPlaceholder": {
+    backgroundColor: "var(--bg-elevated)",
+    color: "var(--text-muted)",
+    border: "none",
+  },
+  ".cm-selectionMatch": { backgroundColor: "var(--accent-dim)" },
+  "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--bg-hover)" },
+  ".cm-searchMatch": { backgroundColor: "var(--warning-dim)" },
+  ".cm-panels": {
+    backgroundColor: "var(--bg-elevated)",
+    color: "var(--text-primary)",
+  },
+});
 
 /** Marks a document replace that came in through `value`, not from typing. */
 const fromValueProp = Annotation.define<boolean>();
@@ -72,8 +116,8 @@ export function CodeMirrorEditor({
       keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
       ...searchKeymap.map((k) => keymap.of([k])),
       yaml(),
-      oneDark,
-      syntaxHighlighting(oneDarkHighlightStyle),
+      editorTheme,
+      syntaxHighlighting(highlight),
       EditorView.lineWrapping,
       EditorState.readOnly.of(readOnly),
       EditorView.editable.of(!readOnly),
@@ -85,17 +129,6 @@ export function CodeMirrorEditor({
         const text = update.state.doc.toString();
         inFlight.current.push(text);
         onChangeRef.current(text);
-      }),
-      // Match the dark bg/font styling
-      EditorView.theme({
-        "&": {
-          fontSize: "13px",
-          height: "100%",
-        },
-        ".cm-scroller": {
-          fontFamily:
-            "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace",
-        },
       }),
     ];
 

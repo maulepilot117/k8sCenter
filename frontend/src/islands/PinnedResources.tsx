@@ -19,12 +19,10 @@ interface PinnedResourcesProps {
 }
 
 const HEADER_STYLE = {
-  fontSize: "11px",
-  fontWeight: 600,
-  textTransform: "uppercase" as const,
-  letterSpacing: "0.07em",
+  fontSize: "12px",
+  fontWeight: 500,
   color: "var(--text-muted)",
-  padding: "0 9px 7px",
+  padding: "0 9px 8px",
 };
 
 /**
@@ -87,7 +85,7 @@ export default function PinnedResources({ currentPath }: PinnedResourcesProps) {
 
   if (!isClient) {
     return (
-      <div style={{ marginTop: "14px" }} data-testid="pinned-resources">
+      <div style={{ marginTop: "16px" }} data-testid="pinned-resources">
         <div style={HEADER_STYLE}>Pinned</div>
         <div
           style={{
@@ -108,7 +106,7 @@ export default function PinnedResources({ currentPath }: PinnedResourcesProps) {
     // "nothing is pinned" to someone who has never seen a pin control is a
     // dead end. Name the button.
     return (
-      <div style={{ marginTop: "14px" }} data-testid="pinned-resources">
+      <div style={{ marginTop: "16px" }} data-testid="pinned-resources">
         <div style={HEADER_STYLE}>Pinned</div>
         <div
           data-testid="pinned-empty"
@@ -139,7 +137,7 @@ export default function PinnedResources({ currentPath }: PinnedResourcesProps) {
   }
 
   return (
-    <div style={{ marginTop: "14px" }} data-testid="pinned-resources">
+    <div style={{ marginTop: "16px" }} data-testid="pinned-resources">
       <div style={HEADER_STYLE}>Pinned</div>
 
       {loading && (

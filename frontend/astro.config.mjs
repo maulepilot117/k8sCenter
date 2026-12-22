@@ -59,7 +59,7 @@ export default defineConfig({
         "@codemirror/language",
         "@codemirror/lang-yaml",
         "@codemirror/search",
-        "@codemirror/theme-one-dark",
+        "@lezer/highlight",
       ],
     },
   },

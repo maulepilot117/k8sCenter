@@ -104,7 +104,6 @@ export default function PolicyDashboard() {
   return (
     <div
       style={{
-        padding: "24px",
         display: "flex",
         flexDirection: "column",
         gap: "20px",
@@ -124,8 +123,8 @@ export default function PolicyDashboard() {
             style={{
               margin: 0,
               fontSize: "24px",
-              fontWeight: 700,
-              letterSpacing: "-0.02em",
+              fontWeight: 500,
+              letterSpacing: "-0.01em",
               color: "var(--text-primary)",
               lineHeight: 1.2,
             }}

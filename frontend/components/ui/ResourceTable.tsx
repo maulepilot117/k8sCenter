@@ -73,12 +73,10 @@ export default function ResourceTable({
           display: "grid",
           gridTemplateColumns: grid,
           gap: "12px",
-          padding: "11px 18px",
+          padding: "12px 16px",
           borderBottom: "1px solid var(--border-subtle)",
-          fontSize: "11px",
-          fontWeight: 600,
-          textTransform: "uppercase",
-          letterSpacing: "0.05em",
+          fontSize: "12px",
+          fontWeight: 500,
           color: "var(--text-muted)",
         }}
       >
@@ -110,7 +108,21 @@ export default function ResourceTable({
             >
               {c.label}
               {active && (
-                <span aria-hidden="true">{sortDir === "asc" ? "▲" : "▼"}</span>
+                <svg
+                  aria-hidden="true"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path
+                    d={sortDir === "asc" ? "M5 12l5-5 5 5" : "M5 8l5 5 5-5"}
+                  />
+                </svg>
               )}
             </span>
           );
@@ -135,7 +147,7 @@ export default function ResourceTable({
             display: "grid",
             gridTemplateColumns: grid,
             gap: "12px",
-            padding: "13px 18px",
+            padding: "12px 16px",
             borderBottom: "1px solid var(--border-subtle)",
             alignItems: "center",
             cursor: r.onClick ? "pointer" : "default",
