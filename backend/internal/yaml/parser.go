@@ -6,11 +6,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	sigsyaml "sigs.k8s.io/yaml"
 )
+
+// NewDocumentReader splits data into YAML documents. The apimachinery reader
+// under it drops a last line that has no newline when the line's length is a
+// multiple of its 4096-byte buffer, so one is added.
+func NewDocumentReader(data []byte) *k8syaml.YAMLReader {
+	var r io.Reader = bytes.NewReader(data)
+	if !bytes.HasSuffix(data, []byte("\n")) {
+		r = io.MultiReader(r, strings.NewReader("\n"))
+	}
+	return k8syaml.NewYAMLReader(bufio.NewReader(r))
+}
 
 // ParseMultiDoc splits a multi-document YAML (or JSON) stream into individual
 // Kubernetes objects. It uses the document reader from k8s.io/apimachinery,
@@ -23,7 +35,7 @@ func ParseMultiDoc(data []byte) ([]*unstructured.Unstructured, error) {
 
 	parsed := 0
 
-	reader := k8syaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
+	reader := NewDocumentReader(data)
 	for {
 		doc, err := reader.Read()
 		if err == io.EOF {

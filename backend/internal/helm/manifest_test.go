@@ -165,6 +165,17 @@ func TestMaskSecrets_BoundsBombs(t *testing.T) {
 	}
 }
 
+// A preview and the resource list read the last line whatever its length.
+func TestManifest_KeepsTheLastLine(t *testing.T) {
+	m := "kind: ConfigMap\nmetadata:\n  name: " + strings.Repeat("x", 4096-len("  name: "))
+	if out := maskSecrets(m); !strings.Contains(out, "name: x") {
+		t.Errorf("masked manifest lost its last line: %.80q", out)
+	}
+	if refs, err := resourceRefs(m); err != nil || len(refs) != 1 || refs[0].Name == "" {
+		t.Errorf("refs %.80v, err %v; want the name kept", refs, err)
+	}
+}
+
 func TestUnifiedDiff_TooManyLines(t *testing.T) {
 	if d, cut := unifiedDiff(strings.Repeat("a\n", maxDiffLines), "b\n", "a", "b"); !cut || d != "# too large to compare\n" {
 		t.Errorf("cut %v, %d bytes", cut, len(d))

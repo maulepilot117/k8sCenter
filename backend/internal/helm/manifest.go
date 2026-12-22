@@ -1,7 +1,6 @@
 package helm
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/pmezard/go-difflib/difflib"
-	k8sutilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	sigsyaml "sigs.k8s.io/yaml"
 
 	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
@@ -37,7 +35,7 @@ const maxMaskedValues = 20_000
 // through as written; a document that cannot be parsed or is over a limit is
 // replaced outright, since it could hold a Secret.
 func maskSecrets(manifest string) string {
-	rd := k8sutilyaml.NewYAMLReader(bufio.NewReader(strings.NewReader(manifest)))
+	rd := k8syaml.NewDocumentReader([]byte(manifest))
 	var out strings.Builder
 	for n := 1; ; n++ {
 		doc, err := rd.Read()

@@ -183,6 +183,30 @@ func TestParseMultiDoc_Accepts(t *testing.T) {
 	}
 }
 
+// The reader must keep a last line without a newline, whatever its length, and
+// must not add to a value that keeps its line breaks.
+func TestParseMultiDoc_KeepsTheLastLine(t *testing.T) {
+	for _, n := range []int{4095, 4096, 4097, 8192} {
+		line := "  a: " + strings.Repeat("x", n-len("  a: "))
+		for _, end := range []string{"", "\n"} {
+			docs, err := ParseMultiDoc([]byte(cmHead + "data:\n" + line + end))
+			if err != nil || len(docs) != 1 {
+				t.Fatalf("%d bytes, end %q: %d documents, err %v", n, end, len(docs), err)
+			}
+			if v, _, _ := unstructured.NestedString(docs[0].Object, "data", "a"); len(v) != n-len("  a: ") {
+				t.Errorf("%d bytes, end %q: value has %d bytes", n, end, len(v))
+			}
+		}
+	}
+	docs, err := ParseMultiDoc([]byte(cmHead + "data:\n  a: |+\n    x\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _, _ := unstructured.NestedString(docs[0].Object, "data", "a"); v != "x\n" {
+		t.Errorf("kept line breaks: %q, want one", v)
+	}
+}
+
 // The item count bounds memory only if no way of writing items escapes it:
 // repeat random snippets and compare it with what the parser builds.
 func TestYAMLItems_CoversWhatTheParserBuilds(t *testing.T) {

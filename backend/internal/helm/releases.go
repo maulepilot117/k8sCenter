@@ -1,7 +1,6 @@
 package helm
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -24,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/selection"
-	k8sutilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
@@ -435,7 +433,7 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 	if err := k8syaml.CheckUnsafeTags(data); err != nil {
 		return nil, nil, err
 	}
-	rd := k8sutilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
+	rd := k8syaml.NewDocumentReader(data)
 	out := []ResourceRef{}
 	for docs := 0; ; docs++ {
 		doc, err := rd.Read()
