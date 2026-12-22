@@ -36,7 +36,9 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
   const [violations, setViolations] = useState<NormalizedViolation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState(
+  const [search, setSearch] = useState("");
+  // An exact match, so the list agrees with the count that linked here.
+  const [policyFilter, setPolicyFilter] = useState(
     policy && policy !== "all" ? policy : "",
   );
   const [filterSeverity, setFilterSeverity] = useState<string>("all");
@@ -112,6 +114,7 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
     if (filterEngine !== "all" && v.engine !== filterEngine) {
       return false;
     }
+    if (policyFilter && v.policy !== policyFilter) return false;
     if (search) {
       const q = search.toLowerCase();
       return (
@@ -202,6 +205,18 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
           <option value="kyverno">Kyverno</option>
           <option value="gatekeeper">Gatekeeper</option>
         </select>
+        {policyFilter && (
+          <Button
+            variant="secondary"
+            title="Show violations of every policy"
+            onClick={() => {
+              setPolicyFilter("");
+              setPage(1);
+            }}
+          >
+            Clear policy filter: {policyFilter}
+          </Button>
+        )}
         <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
           {filtered.length} of {violations.length} violations
         </span>

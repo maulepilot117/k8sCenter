@@ -106,6 +106,9 @@ test("the form shows the stored settings and the webhook token", async () => {
   expect(inputFor("From address").value).toBe("a@b.c");
   expect(inputFor("Rate limit (emails/hour)").value).toBe("60");
   expect(inputFor("Retention (days)").value).toBe("14");
+  // Read from the environment at startup, so not editable here.
+  expect(inputFor("Rate limit (emails/hour)").disabled).toBe(true);
+  expect(inputFor("Retention (days)").disabled).toBe(true);
   const enabled = body().getByLabelText(/Enable alerting/) as HTMLInputElement;
   expect(enabled.checked).toBe(true);
   const tls = body().getByLabelText(
@@ -134,16 +137,12 @@ test("save sends the typed values, reports success, clears the password and relo
   type(inputFor("Username"), "alice");
   type(inputFor("Password"), "hunter2");
   type(inputFor("From address"), "x@y.z");
-  type(inputFor("Rate limit (emails/hour)"), "20");
-  type(inputFor("Retention (days)"), "7");
   fireEvent.click(body().getByLabelText(/Enable alerting/));
   fireEvent.click(body().getByLabelText(/Skip TLS verification/));
   await click(button("Save settings"));
   const put = calls.find((c) => c.method === "PUT");
   expect(put?.body).toEqual({
     enabled: false,
-    rateLimit: 20,
-    retentionDays: 7,
     smtp: {
       host: "smtp.example.com",
       port: 2525,
@@ -159,16 +158,12 @@ test("save sends the typed values, reports success, clears the password and relo
   expect(inputFor("SMTP host").value).toBe("mail.local");
 });
 
-test("unparseable numbers fall back to the defaults", async () => {
+test("an unparseable port falls back to the default", async () => {
   await renderLoaded();
   type(inputFor("Port"), "");
-  type(inputFor("Rate limit (emails/hour)"), "");
-  type(inputFor("Retention (days)"), "");
   await click(button("Save settings"));
   const put = calls.find((c) => c.method === "PUT");
   expect(put?.body).toMatchObject({
-    rateLimit: 120,
-    retentionDays: 30,
     smtp: { port: 587 },
   });
 });

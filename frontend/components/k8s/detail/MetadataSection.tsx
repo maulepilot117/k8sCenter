@@ -29,7 +29,7 @@ export function MetadataSection({ resource }: MetadataSectionProps) {
         )}
         {meta.deletionTimestamp && (
           <Field
-            label="Deletion requested"
+            label="Deletion deadline"
             value={<Timestamp iso={meta.deletionTimestamp} />}
           />
         )}

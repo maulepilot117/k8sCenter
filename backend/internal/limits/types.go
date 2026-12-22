@@ -30,6 +30,8 @@ type NamespaceSummary struct {
 	HasLimitRange      bool            `json:"hasLimitRange"`
 	CPUUsedPercent     float64         `json:"cpuUsedPercent,omitempty"`
 	MemoryUsedPercent  float64         `json:"memoryUsedPercent,omitempty"`
+	CPUStatus          ThresholdStatus `json:"cpuStatus,omitempty"`
+	MemoryStatus       ThresholdStatus `json:"memoryStatus,omitempty"`
 	HighestUtilization float64         `json:"highestUtilization"`
 	Status             ThresholdStatus `json:"status"`
 	QuotaCount         int             `json:"quotaCount"`

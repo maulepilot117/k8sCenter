@@ -8,6 +8,8 @@ export interface NamespaceSummary {
   hasLimitRange: boolean;
   cpuUsedPercent?: number;
   memoryUsedPercent?: number;
+  cpuStatus?: ThresholdStatus;
+  memoryStatus?: ThresholdStatus;
   highestUtilization: number;
   status: ThresholdStatus;
   quotaCount: number;
