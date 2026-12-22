@@ -13,8 +13,8 @@ const focusedNodeId = Astro.url.searchParams.get("focus") ?? undefined;
 ---
 <ChromeLayout>
         <PageHeader
-          title="Resource Topology"
-          description="Dependency graph showing resource relationships and health"
+          title="Resource topology"
+          description="How the resources in a namespace depend on each other, and their health"
         />
         <NamespaceTopology client:load
           namespace={namespace}

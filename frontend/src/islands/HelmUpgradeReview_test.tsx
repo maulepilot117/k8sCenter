@@ -89,9 +89,9 @@ test("previews the newest version first; edits disable confirm until Preview aga
   await waitFor(() => body().getByText("Fixed things"));
   expect(posts[0].body.version).toBe("1.3.0");
   expect(confirm.disabled).toBe(false);
-  expect(body().getByRole("link", { name: "Home" }).getAttribute("rel")).toBe(
-    "noopener noreferrer",
-  );
+  expect(
+    body().getByRole("link", { name: "Chart home page" }).getAttribute("rel"),
+  ).toBe("noopener noreferrer");
 
   fireEvent.change(body().getByLabelText("values"), {
     target: { value: "a: 2\n" },
@@ -255,4 +255,13 @@ test("Escape and the backdrop do not close the review while the upgrade is being
   fireEvent.keyDown(document, { key: "Escape" });
   fireEvent.click(body().getByRole("dialog").parentElement as Element);
   expect(closed).toBe(0);
+});
+
+test("an empty version list blames the source, not 'other' versions", async () => {
+  globalThis.fetch = (async () =>
+    json({ deployed: "1.0.0", versions: [] })) as unknown as typeof fetch;
+  open();
+  await waitFor(() =>
+    body().getByText("The source publishes no stable versions of this chart."),
+  );
 });

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import { Input } from "@/components/ui/Input.tsx";
@@ -91,7 +92,7 @@ export default function AlertSettings() {
       },
     })
       .then(() => {
-        setSuccess("Settings saved.");
+        setSuccess("Settings saved");
         setSmtpPassword("");
         fetchSettings();
       })
@@ -110,7 +111,7 @@ export default function AlertSettings() {
 
     apiPost("/v1/alerts/test")
       .then(() => {
-        setSuccess("Test email queued successfully.");
+        setSuccess("Test email queued");
       })
       .catch((err) => {
         setError(err.message ?? "Failed to send test email");
@@ -122,89 +123,37 @@ export default function AlertSettings() {
 
   if (loading) {
     return (
-      <div
-        style={{
-          textAlign: "center",
-          padding: "48px",
-          fontSize: "13px",
-          color: "var(--text-muted)",
-        }}
-      >
-        Loading...
-      </div>
+      <p className="py-12 text-center text-sm text-text-muted">Loading…</p>
     );
   }
 
+  // Without the stored settings the form would hold defaults, and saving them
+  // would erase the real SMTP configuration.
+  if (!settings) {
+    return <ErrorBanner message={error ?? "Failed to fetch settings"} />;
+  }
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      {/* Warning banner — glass-tinted, not a data surface */}
-      <div
-        style={{
-          borderRadius: "12px",
-          border: "1px solid var(--warning)",
-          background: "color-mix(in srgb, var(--warning) 10%, transparent)",
-          padding: "12px 16px",
-          fontSize: "13px",
-          color: "var(--warning)",
-        }}
-      >
-        Settings configured here are stored in memory and will be lost on pod
-        restart. Use environment variables for persistent configuration.
-      </div>
+    <div className="flex flex-col gap-4">
+      <Alert variant="warning">
+        Changes here last until the backend restarts. Set the
+        KUBECENTER_ALERTING_* environment variables to keep them.
+      </Alert>
 
       {error && <ErrorBanner message={error} />}
+      {success && <Alert variant="success">{success}</Alert>}
 
-      {success && (
-        <div
-          style={{
-            borderRadius: "12px",
-            border: "1px solid var(--success)",
-            background: "color-mix(in srgb, var(--success) 10%, transparent)",
-            padding: "12px 16px",
-            fontSize: "13px",
-            color: "var(--success)",
-          }}
-        >
-          {success}
-        </div>
-      )}
-
-      {/* General Settings */}
       <WidgetShell title="General">
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <input
-              type="checkbox"
-              id="alerting-enabled"
-              checked={enabled}
-              onChange={(e) => setEnabled(e.currentTarget.checked)}
-              style={{
-                width: "16px",
-                height: "16px",
-                accentColor: "var(--accent)",
-                cursor: "pointer",
-              }}
-            />
-            <label
-              htmlFor="alerting-enabled"
-              style={{
-                fontSize: "13px",
-                color: "var(--text-muted)",
-                cursor: "pointer",
-              }}
-            >
-              Enable alerting (webhook receiver and email notifications)
-            </label>
-          </div>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: "12px",
-            }}
-          >
+        <div className="flex flex-col gap-4">
+          <Checkbox
+            id="alerting-enabled"
+            label="Enable alerting (webhook receiver and email notifications)"
+            checked={enabled}
+            onChange={setEnabled}
+          />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Input
-              label="Rate Limit (emails/hour)"
+              label="Rate limit (emails/hour)"
               type="number"
               value={String(rateLimit)}
               onChange={(e) =>
@@ -220,21 +169,18 @@ export default function AlertSettings() {
               }
             />
           </div>
+          <p className="m-0 text-xs text-text-muted">
+            The backend reads the rate limit and retention only when it starts,
+            so a change to either here has no effect yet.
+          </p>
         </div>
       </WidgetShell>
 
-      {/* SMTP Configuration */}
-      <WidgetShell title="SMTP Configuration">
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: "12px",
-            }}
-          >
+      <WidgetShell title="Email (SMTP)">
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Input
-              label="SMTP Host"
+              label="SMTP host"
               value={smtpHost}
               onChange={(e) => setSmtpHost(e.currentTarget.value)}
               placeholder="smtp.example.com"
@@ -247,14 +193,6 @@ export default function AlertSettings() {
                 setSmtpPort(parseInt(e.currentTarget.value, 10) || 587)
               }
             />
-          </div>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: "12px",
-            }}
-          >
             <Input
               label="Username"
               value={smtpUsername}
@@ -266,118 +204,107 @@ export default function AlertSettings() {
               value={smtpPassword}
               onChange={(e) => setSmtpPassword(e.currentTarget.value)}
               placeholder={
-                settings?.smtp.password
-                  ? "**** (leave empty to keep current)"
+                settings.smtp.password
+                  ? "Leave empty to keep the current one"
                   : ""
               }
             />
           </div>
           <Input
-            label="From Address"
+            label="From address"
             value={smtpFrom}
             onChange={(e) => setSmtpFrom(e.currentTarget.value)}
             placeholder="alerts@example.com"
           />
-          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <input
-              type="checkbox"
-              id="tls-insecure"
-              checked={smtpTLSInsecure}
-              onChange={(e) => setSmtpTLSInsecure(e.currentTarget.checked)}
-              style={{
-                width: "16px",
-                height: "16px",
-                accentColor: "var(--accent)",
-                cursor: "pointer",
-              }}
-            />
-            <label
-              htmlFor="tls-insecure"
-              style={{
-                fontSize: "13px",
-                color: "var(--text-muted)",
-                cursor: "pointer",
-              }}
-            >
-              Skip TLS verification (development only)
-            </label>
-          </div>
-          <div style={{ display: "flex", gap: "8px" }}>
+          <Checkbox
+            id="tls-insecure"
+            label="Skip TLS verification (development only)"
+            checked={smtpTLSInsecure}
+            onChange={setSmtpTLSInsecure}
+          />
+          <p className="m-0 text-xs text-text-muted">
+            Email is sent only if an SMTP host was already set when the backend
+            started.
+          </p>
+          <div className="flex gap-2">
             <Button onClick={handleSave} disabled={saving}>
-              {saving ? "Saving..." : "Save Settings"}
+              {saving ? "Saving…" : "Save settings"}
             </Button>
             <Button
               variant="secondary"
               onClick={handleTestEmail}
               disabled={testing}
             >
-              {testing ? "Sending..." : "Send Test Email"}
+              {testing ? "Sending…" : "Send test email"}
             </Button>
           </div>
         </div>
       </WidgetShell>
 
-      {/* Webhook Configuration */}
-      <WidgetShell title="Webhook Configuration">
-        <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-          <p
-            style={{ margin: 0, fontSize: "13px", color: "var(--text-muted)" }}
-          >
-            Configure Alertmanager to send alerts to k8sCenter using the
-            following receiver configuration:
+      <WidgetShell title="Alertmanager webhook">
+        <div className="flex flex-col gap-3">
+          <p className="m-0 text-[13px] text-text-muted">
+            Add this receiver to Alertmanager's configuration so that it sends
+            alerts to k8sCenter:
           </p>
-          {/* Solid code block — data surface stays opaque */}
-          <div
-            style={{
-              borderRadius: "9px",
-              background: "var(--bg-surface)",
-              padding: "14px 16px",
-              overflowX: "auto",
-            }}
-          >
-            <pre
-              style={{
-                margin: 0,
-                fontSize: "12px",
-                fontFamily: "monospace",
-                color: "var(--success)",
-                whiteSpace: "pre",
-              }}
-            >{`receivers:
- - name: 'kubecenter'
- webhook_configs:
- - send_resolved: true
- url: 'http://<kubecenter-backend>:8080/api/v1/alerts/webhook'
- http_config:
- authorization:
- type: Bearer
- credentials: '<webhook-token>'`}</pre>
-          </div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            <span>Webhook Token:</span>
-            <code
-              style={{
-                background: "var(--bg-elevated)",
-                padding: "2px 8px",
-                borderRadius: "6px",
-                fontSize: "12px",
-                fontFamily: "monospace",
-                color: "var(--text-primary)",
-              }}
-            >
-              {settings?.webhookToken || "not configured"}
-            </code>
-          </div>
+          <pre className="m-0 overflow-x-auto rounded-lg bg-surface px-4 py-3 font-mono text-xs text-text-primary">
+            {WEBHOOK_RECEIVER}
+          </pre>
+          <p className="m-0 text-[13px] text-text-muted">
+            Webhook token:{" "}
+            {settings.webhookToken ? (
+              <code className="font-mono text-text-primary">
+                {settings.webhookToken}
+              </code>
+            ) : (
+              <>
+                not set, so every webhook request is refused. Set
+                KUBECENTER_ALERTING_WEBHOOKTOKEN and restart the backend.
+              </>
+            )}
+          </p>
         </div>
       </WidgetShell>
+    </div>
+  );
+}
+
+const WEBHOOK_RECEIVER = `receivers:
+  - name: kubecenter
+    webhook_configs:
+      - send_resolved: true
+        url: http://<kubecenter-backend>:8080/api/v1/alerts/webhook
+        http_config:
+          authorization:
+            type: Bearer
+            credentials: <webhook-token>`;
+
+function Checkbox({
+  id,
+  label,
+  checked,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <input
+        type="checkbox"
+        id={id}
+        checked={checked}
+        onChange={(e) => onChange(e.currentTarget.checked)}
+        className="size-4 cursor-pointer accent-(--accent)"
+      />
+      <label
+        htmlFor={id}
+        className="cursor-pointer text-[13px] text-text-secondary"
+      >
+        {label}
+      </label>
     </div>
   );
 }

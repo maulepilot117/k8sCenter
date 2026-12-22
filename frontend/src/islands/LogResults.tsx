@@ -2,13 +2,17 @@ import type { LogLine } from "@/lib/types/logs.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 interface LogResultsProps {
-  lines: LogLine[];
+  /** Null before a search has answered. */
+  lines: LogLine[] | null;
+  /** The entry limit the search was sent with. */
+  limit: number;
   loading: boolean;
 }
 
 const RE_ERROR = /\berror\b/i;
 const RE_WARN = /\bwarn(ing)?\b/i;
 const RE_DEBUG = /\bdebug\b/i;
+const RE_INFO = /\binfo\b/i;
 
 function parseSeverity(line: string): string {
   const lower = line.toLowerCase();
@@ -30,21 +34,22 @@ function parseSeverity(line: string): string {
     RE_DEBUG.test(line.slice(0, 100))
   )
     return "debug";
-  return "info";
+  if (
+    lower.includes('"level":"info"') ||
+    lower.includes("level=info") ||
+    RE_INFO.test(line.slice(0, 100))
+  )
+    return "info";
+  return "";
 }
 
-function severityColor(severity: string): string {
-  switch (severity) {
-    case "error":
-      return "text-danger font-semibold";
-    case "warn":
-      return "text-warning";
-    case "debug":
-      return "text-text-muted";
-    default:
-      return "text-accent";
-  }
-}
+const SEVERITIES: Record<string, { label: string; color: string }> = {
+  error: { label: "Error", color: "text-danger" },
+  warn: { label: "Warn", color: "text-warning" },
+  debug: { label: "Debug", color: "text-text-muted" },
+  info: { label: "Info", color: "text-text-secondary" },
+  "": { label: "—", color: "text-text-muted" },
+};
 
 function formatTimestamp(nanoStr: string): string {
   try {
@@ -64,27 +69,32 @@ export default function LogResults(props: LogResultsProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center rounded-lg border border-border-primary bg-surface p-12">
-        <div className="text-sm text-text-muted">Searching logs...</div>
+        <div className="text-sm text-text-muted">Searching logs…</div>
       </div>
     );
   }
 
-  if (lines.length === 0) {
+  if (lines === null || lines.length === 0) {
     return (
       <div className="flex items-center justify-center rounded-lg border border-border-primary bg-surface p-12">
         <div className="text-sm text-text-muted">
-          No log entries found. Try adjusting your filters or time range.
+          {lines === null
+            ? "Choose filters and select Run to search."
+            : "No log entries found. Try adjusting your filters or time range."}
         </div>
       </div>
     );
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border-primary">
+    <div className="overflow-hidden rounded-lg border border-border-primary bg-surface">
       <div className="overflow-x-auto">
         <div className="font-mono text-xs leading-relaxed">
           {lines.map((entry, i) => {
-            const severity = parseSeverity(entry.line);
+            // Loki's own label is exact; the text is a guess for streams without one.
+            const label = entry.labels?.level ?? entry.labels?.detected_level;
+            const severity =
+              parseSeverity(label ?? "") || parseSeverity(entry.line);
             const isError = severity === "error";
             return (
               <div
@@ -98,11 +108,9 @@ export default function LogResults(props: LogResultsProps) {
                   {formatTimestamp(entry.timestamp)}
                 </span>
                 <span
-                  className={`min-w-[60px] shrink-0 uppercase ${severityColor(
-                    severity,
-                  )}`}
+                  className={`min-w-[60px] shrink-0 ${SEVERITIES[severity].color}`}
                 >
-                  {severity}
+                  {SEVERITIES[severity].label}
                 </span>
                 {entry.labels?.pod && (
                   <a
@@ -110,9 +118,9 @@ export default function LogResults(props: LogResultsProps) {
                       entry.labels.namespace ?? "default"
                     }/${entry.labels.pod}`}
                     title={entry.labels.pod}
-                    className="min-w-[140px] shrink-0 text-info hover:underline"
+                    className="w-44 shrink-0 truncate text-info hover:underline"
                   >
-                    {entry.labels.pod.slice(0, 20)}
+                    {entry.labels.pod}
                   </a>
                 )}
                 <span className="text-text-secondary break-all">
@@ -124,7 +132,13 @@ export default function LogResults(props: LogResultsProps) {
         </div>
       </div>
       <div className="border-t border-border-primary bg-surface px-4 py-2 text-xs text-text-muted">
-        {lines.length.toLocaleString()} entries
+        {lines.length.toLocaleString()} entries, times in UTC
+        {lines.length >= props.limit && (
+          <span className="text-warning" data-testid="log-limit">
+            . Limit of {props.limit.toLocaleString()} reached: these are the
+            newest, and older matches are not shown.
+          </span>
+        )}
       </div>
     </div>
   );

@@ -131,7 +131,7 @@ export default function HelmUpgradeReview({
     >
       {versions?.length === 0 && (
         <p className="mb-4 text-sm text-text-muted">
-          No other chart versions are available.
+          The source publishes no stable versions of this chart.
         </p>
       )}
       {versions && versions.length > 0 && (
@@ -156,10 +156,10 @@ export default function HelmUpgradeReview({
           </select>
         </div>
       )}
-      {loading && <p className="mb-3 text-sm text-text-muted">Loading...</p>}
+      {loading && <p className="mb-3 text-sm text-text-muted">Loading…</p>}
       {preview && (
         <>
-          <h4 className="mb-1 text-sm font-semibold text-text-primary">
+          <h4 className="mb-1 text-sm font-medium text-text-primary">
             Edit values
           </h4>
           <YamlEditor value={text} onChange={setText} height="220px" />
@@ -173,7 +173,7 @@ export default function HelmUpgradeReview({
           </button>
           {preview.changelog && (
             <section className="mb-4">
-              <h4 className="mb-1 text-sm font-semibold text-text-primary">
+              <h4 className="mb-1 text-sm font-medium text-text-primary">
                 Changelog
               </h4>
               <p className="whitespace-pre-wrap text-sm text-text-secondary">
@@ -186,7 +186,7 @@ export default function HelmUpgradeReview({
                   rel="noopener noreferrer"
                   className="text-sm text-brand hover:underline"
                 >
-                  Home
+                  Chart home page
                 </a>
               )}
             </section>

@@ -1,12 +1,7 @@
 ---
-import PageHeader from "@/components/ui/PageHeader.tsx";
 import MonitoringStatus from "../../islands/MonitoringStatus.tsx";
 import ChromeLayout from "../../layouts/ChromeLayout.astro";
 ---
 <ChromeLayout>
-        <PageHeader
-          title="Monitoring"
-          description="Prometheus and Grafana discovery status"
-        />
         <MonitoringStatus client:load />
 </ChromeLayout>

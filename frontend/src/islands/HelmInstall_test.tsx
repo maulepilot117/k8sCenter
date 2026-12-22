@@ -282,3 +282,16 @@ test("install progress drops ?installing=1 so a reload does not restart it", asy
   expect(globalThis.location.search).toBe("?x=2");
   expect(globalThis.location.hash).toBe("#top");
 });
+
+test("a failed repository list is not shown as having none", async () => {
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/helm/repositories")
+      ? bad("database is down", "", 500)
+      : json([])) as unknown as typeof fetch;
+  render(<HelmInstall />);
+  fireEvent.change(await waitFor(() => body().getByLabelText("Source")), {
+    target: { value: "repository" },
+  });
+  await waitFor(() => body().getByText("Repositories unavailable"));
+  expect(body().queryByText("No repositories yet")).toBeNull();
+});

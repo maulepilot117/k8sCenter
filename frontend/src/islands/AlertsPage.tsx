@@ -1,17 +1,25 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
-import GlassCard from "@/components/ui/GlassCard.tsx";
+import { Field } from "@/components/ui/Field.tsx";
 import type { Tone } from "@/components/ui/glass/StatusBadge.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import { Tabs } from "@/components/ui/Tabs.tsx";
 import { apiGet } from "@/lib/api.ts";
 import type { AlertEvent } from "@/lib/k8s-types.ts";
+import { timeAgo } from "@/lib/timeAgo.ts";
 import { LOCAL_CLUSTER_ID, selectedCluster } from "@/src/lib/cluster.ts";
-import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
-import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
 const severityTone: Record<string, Tone> = {
   critical: "crit",
@@ -19,379 +27,312 @@ const severityTone: Record<string, Tone> = {
   info: "info",
 };
 
+/** One tab's feed. The tabs load apart, so one never shows the other's state. */
+interface Feed {
+  alerts: AlertEvent[];
+  loading: boolean;
+  error: string | null;
+}
+const LOADING: Feed = { alerts: [], loading: true, error: null };
+
 export default function AlertsPage() {
-  const [activeTab, setActiveTab] = useState<"active" | "history">("active");
-  const [activeAlerts, setActiveAlerts] = useState<AlertEvent[]>([]);
-  const [historyAlerts, setHistoryAlerts] = useState<AlertEvent[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  // Read by fetchHistory, which the tab effect and Load More both call.
-  const [continueToken, setContinueToken, continueTokenRef] = useStateRef<
-    string | null
-  >(null);
-  const [expandedRow, setExpandedRow] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState("active");
+  const [active, setActive] = useState<Feed>(LOADING);
+  const [history, setHistory] = useState<Feed>(LOADING);
+  const [continueToken, setContinueToken] = useState<string | null>(null);
   const selected = useSignalValue(selectedCluster);
   // The selection is restored from localStorage, which the server cannot
   // read, so the remote-cluster notice waits for hydration.
   const isClient = useIsClient();
-  // AbortController for in-flight fetchHistory requests (Finding #28).
   const historyAbortRef = useRef<AbortController | null>(null);
 
   const fetchActive = useCallback(() => {
     apiGet<AlertEvent[]>("/v1/alerts")
-      .then((res) => {
-        setActiveAlerts(res.data ?? []);
-        setError(null);
-      })
-      .catch((err) => {
-        setError(err.message ?? "Failed to fetch alerts");
-      })
-      .finally(() => {
-        setLoading(false);
-      });
+      .then((res) =>
+        setActive({ alerts: res.data ?? [], loading: false, error: null }),
+      )
+      .catch((err) =>
+        setActive({
+          alerts: [],
+          loading: false,
+          error: err.message ?? "Failed to fetch alerts",
+        }),
+      );
   }, []);
 
-  const fetchHistory = useCallback(() => {
-    // Abort any in-flight request before issuing a new one.
+  /** Loads the newest page, or with a token appends the page after it. */
+  const fetchHistory = useCallback((token?: string) => {
     historyAbortRef.current?.abort();
     const controller = new AbortController();
     historyAbortRef.current = controller;
 
-    setLoading(true);
+    if (!token) setHistory(LOADING);
     const params = new URLSearchParams({ limit: "50" });
-    if (continueTokenRef.current) {
-      params.set("continue", continueTokenRef.current);
-    }
+    if (token) params.set("continue", token);
 
     apiGet<{ items: AlertEvent[]; continue?: string }>(
       `/v1/alerts/history?${params}`,
       controller.signal,
     )
       .then((res) => {
-        // Guard: ignore stale response if a newer fetch has already started.
         if (controller.signal.aborted) return;
-        setHistoryAlerts(res.data?.items ?? []);
+        const items = res.data?.items ?? [];
+        setHistory((h) => ({
+          alerts: token ? [...h.alerts, ...items] : items,
+          loading: false,
+          error: null,
+        }));
         setContinueToken(res.data?.continue ?? null);
-        setError(null);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setError(err.message ?? "Failed to fetch alert history");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
+        setHistory((h) => ({
+          alerts: h.alerts,
+          loading: false,
+          error: err.message ?? "Failed to fetch alert history",
+        }));
       });
   }, []);
 
   useEffect(() => {
-    if (!IS_BROWSER) return;
     fetchActive();
   }, [fetchActive]);
 
   useEffect(() => {
-    if (!IS_BROWSER) return;
-    if (activeTab === "history") {
-      fetchHistory();
-    }
-    // Abort any pending history fetch when the tab changes away.
-    return () => {
-      historyAbortRef.current?.abort();
-    };
+    if (activeTab === "history") fetchHistory();
+    return () => historyAbortRef.current?.abort();
   }, [activeTab, fetchHistory]);
 
-  function formatTime(ts: string): string {
-    if (!ts) return "N/A";
-    const d = new Date(ts);
-    return d.toLocaleString();
-  }
-
-  function toggleExpand(id: string) {
-    setExpandedRow(expandedRow === id ? null : id);
-  }
-
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+    <div>
+      <PageHeader
+        title="Alerts"
+        description="Alerts that Alertmanager has sent to k8sCenter"
+      >
+        <Button
+          variant="ghost"
+          onClick={() =>
+            activeTab === "active" ? fetchActive() : fetchHistory()
+          }
+        >
+          Refresh
+        </Button>
+      </PageHeader>
       {/* /alerts and /alerts/history always read the local Alertmanager,
           whatever cluster is selected (R-8 KTD13). Say so, or a quiet local
           feed reads as a quiet remote cluster. */}
       {isClient && selected !== LOCAL_CLUSTER_ID && (
-        <Alert variant="info">
+        <Alert variant="info" className="mb-4">
           These alerts come from the local cluster's Alertmanager, not the
           selected remote cluster. Alert rules on the remote are managed on the
-          Alert Rules page.
+          Alert rules page.
         </Alert>
       )}
-      {/* Glass chrome: tab nav + refresh action */}
-      <GlassCard padding={0}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "0 20px",
-            borderBottom: "1px solid var(--border-subtle)",
-          }}
-        >
-          <nav style={{ display: "flex", gap: "0" }}>
-            {(["active", "history"] as const).map((tab) => (
-              <button
-                type="button"
-                key={tab}
-                onClick={() => {
-                  setActiveTab(tab);
-                }}
-                style={{
-                  padding: "14px 16px",
-                  fontSize: "13px",
-                  fontWeight: activeTab === tab ? 600 : 400,
-                  color:
-                    activeTab === tab ? "var(--accent)" : "var(--text-muted)",
-                  background: "none",
-                  border: "none",
-                  borderBottom:
-                    activeTab === tab
-                      ? "2px solid var(--accent)"
-                      : "2px solid transparent",
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  marginBottom: "-1px",
-                }}
-              >
-                {tab === "active" ? "Active" : "History"}
-                {tab === "active" && activeAlerts.length > 0 && (
-                  <span
-                    style={{
-                      background: "var(--error-dim)",
-                      color: "var(--error)",
-                      fontSize: "11px",
-                      fontWeight: 600,
-                      padding: "1px 7px",
-                      borderRadius: "6px",
-                    }}
-                  >
-                    {activeAlerts.length}
-                  </span>
+      <Tabs
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        tabs={[
+          {
+            id: "active",
+            label:
+              active.alerts.length > 0
+                ? `Active (${active.alerts.length})`
+                : "Active",
+            content: () => (
+              <FeedPanel
+                feed={active}
+                emptyTitle="No active alerts"
+                emptyText={
+                  <>
+                    Only alerts that Alertmanager sends to the k8sCenter webhook
+                    appear here. Set it up in{" "}
+                    <a
+                      href="/alerting/settings"
+                      className="text-brand hover:underline"
+                    >
+                      Alerting settings
+                    </a>
+                    .
+                  </>
+                }
+              />
+            ),
+          },
+          {
+            id: "history",
+            label: "History",
+            content: () => (
+              <>
+                <FeedPanel
+                  feed={history}
+                  showStatus
+                  emptyTitle="No alert history"
+                  emptyText="Alerts stay here until they pass the retention period or the backend restarts."
+                />
+                {continueToken && !history.loading && (
+                  <div className="mt-4 flex justify-center">
+                    <Button
+                      variant="secondary"
+                      onClick={() => fetchHistory(continueToken)}
+                    >
+                      Load more
+                    </Button>
+                  </div>
                 )}
-              </button>
-            ))}
-          </nav>
-          <Button
-            variant="secondary"
-            onClick={() => {
-              if (activeTab === "active") fetchActive();
-              else fetchHistory();
-            }}
-          >
-            Refresh
-          </Button>
-        </div>
-
-        {/* Solid data surface — tables stay opaque */}
-        <div style={{ padding: "0" }}>
-          {error && (
-            <div style={{ padding: "12px 20px" }}>
-              <ErrorBanner message={error} />
-            </div>
-          )}
-
-          {loading ? (
-            <div
-              style={{
-                textAlign: "center",
-                padding: "48px",
-                fontSize: "13px",
-                color: "var(--text-muted)",
-              }}
-            >
-              Loading...
-            </div>
-          ) : activeTab === "active" ? (
-            activeAlerts.length === 0 ? (
-              <div
-                style={{
-                  textAlign: "center",
-                  padding: "48px 20px",
-                  color: "var(--text-muted)",
-                }}
-              >
-                <p
-                  style={{
-                    fontSize: "15px",
-                    fontWeight: 600,
-                    color: "var(--text-primary)",
-                    margin: "0 0 6px",
-                  }}
-                >
-                  No active alerts
-                </p>
-                <p style={{ fontSize: "13px", margin: 0 }}>
-                  All clear — no alerts are currently firing.
-                </p>
-              </div>
-            ) : (
-              <AlertTable
-                alerts={activeAlerts}
-                expandedRow={expandedRow}
-                onToggle={toggleExpand}
-                showResolvedColumn={false}
-                formatTime={formatTime}
-              />
-            )
-          ) : (
-            <div>
-              <AlertTable
-                alerts={historyAlerts}
-                expandedRow={expandedRow}
-                onToggle={toggleExpand}
-                showResolvedColumn
-                formatTime={formatTime}
-              />
-              {continueToken && (
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "center",
-                    padding: "16px",
-                  }}
-                >
-                  <Button variant="secondary" onClick={fetchHistory}>
-                    Load More
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </GlassCard>
+              </>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }
 
+function FeedPanel({
+  feed,
+  emptyTitle,
+  emptyText,
+  showStatus = false,
+}: {
+  feed: Feed;
+  emptyTitle: string;
+  emptyText: ReactNode;
+  showStatus?: boolean;
+}) {
+  if (feed.loading) {
+    return (
+      <p className="py-12 text-center text-sm text-text-muted">Loading…</p>
+    );
+  }
+  return (
+    <div className="mt-4 space-y-4">
+      {feed.error && <ErrorBanner message={feed.error} />}
+      {feed.alerts.length > 0 ? (
+        <AlertTable alerts={feed.alerts} showStatus={showStatus} />
+      ) : (
+        !feed.error && (
+          <div className="rounded-lg border border-border-primary bg-surface px-5 py-12 text-center">
+            <p className="text-sm font-medium text-text-primary">
+              {emptyTitle}
+            </p>
+            <p className="mt-1 text-sm text-text-muted">{emptyText}</p>
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+function When({ iso }: { iso?: string }) {
+  if (!iso) return "—";
+  return <span title={new Date(iso).toLocaleString()}>{timeAgo(iso)}</span>;
+}
+
 function AlertTable({
   alerts,
-  expandedRow,
-  onToggle,
-  showResolvedColumn,
-  formatTime,
+  showStatus,
 }: {
   alerts: AlertEvent[];
-  expandedRow: string | null;
-  onToggle: (id: string) => void;
-  showResolvedColumn: boolean;
-  formatTime: (ts: string) => string;
+  showStatus: boolean;
 }) {
-  if (alerts.length === 0) return null;
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const columns = [
+    "Alert",
+    "Severity",
+    "Namespace",
+    ...(showStatus ? ["Status"] : []),
+    "Started",
+    ...(showStatus ? ["Resolved"] : []),
+  ];
 
   return (
-    <div className="overflow-x-auto">
-      <table className="min-w-full divide-y divide-border-primary">
-        <thead className="bg-surface">
-          <tr>
-            <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase">
-              Alert
-            </th>
-            <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase">
-              Severity
-            </th>
-            <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase">
-              Namespace
-            </th>
-            {showResolvedColumn && (
-              <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase">
-                Status
+    <div className="overflow-x-auto rounded-2xl border border-border-primary bg-surface">
+      <table className="w-full text-[13px]">
+        <thead>
+          <tr className="border-b border-border-subtle">
+            {columns.map((c) => (
+              <th
+                key={c}
+                className="px-4 py-3 text-left text-xs font-medium text-text-muted"
+              >
+                {c}
               </th>
-            )}
-            <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase">
-              Started
-            </th>
-            {showResolvedColumn && (
-              <th className="px-4 py-3 text-left text-xs font-medium text-text-muted uppercase">
-                Resolved
-              </th>
-            )}
+            ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-border-primary">
-          {alerts.map((alert) => (
-            <Fragment key={alert.id}>
-              <tr
-                className="hover:bg-hover/50 cursor-pointer"
-                onClick={() => onToggle(alert.id)}
-              >
-                <td className="px-4 py-3 text-sm font-medium text-text-primary">
-                  {alert.alertName}
-                </td>
-                <td className="px-4 py-3">
-                  <StatusBadge
-                    label={alert.severity || "unknown"}
-                    tone={severityTone[alert.severity] ?? "neutral"}
-                  />
-                </td>
-                <td className="px-4 py-3 text-sm text-text-secondary">
-                  {alert.namespace || "-"}
-                </td>
-                {showResolvedColumn && (
+        <tbody>
+          {alerts.map((alert) => {
+            const open = expanded === alert.id;
+            const { summary, description } = alert.annotations ?? {};
+            return (
+              <Fragment key={alert.id}>
+                <tr
+                  className="cursor-pointer border-b border-border-subtle hover:bg-hover"
+                  onClick={() => setExpanded(open ? null : alert.id)}
+                >
+                  <td className="px-4 py-3">
+                    {/* The row handles the click; the button makes it reachable by keyboard. */}
+                    <button
+                      type="button"
+                      aria-expanded={open}
+                      className="cursor-pointer text-left font-medium text-text-primary"
+                    >
+                      {alert.alertName}
+                    </button>
+                  </td>
                   <td className="px-4 py-3">
                     <StatusBadge
-                      label={alert.status}
-                      tone={alert.status === "firing" ? "crit" : "ok"}
+                      label={alert.severity || "unknown"}
+                      tone={severityTone[alert.severity] ?? "neutral"}
                     />
                   </td>
-                )}
-                <td className="px-4 py-3 text-sm text-text-secondary">
-                  {formatTime(alert.startsAt)}
-                </td>
-                {showResolvedColumn && (
-                  <td className="px-4 py-3 text-sm text-text-secondary">
-                    {alert.resolvedAt ? formatTime(alert.resolvedAt) : "-"}
+                  <td className="px-4 py-3 text-text-secondary">
+                    {alert.namespace || "—"}
                   </td>
-                )}
-              </tr>
-              {expandedRow === alert.id && (
-                <tr>
-                  <td
-                    colSpan={showResolvedColumn ? 6 : 4}
-                    className="px-4 py-3 bg-surface/30"
-                  >
-                    <div className="space-y-2 text-sm">
-                      {alert.annotations?.summary && (
-                        <p>
-                          <span className="font-medium text-text-secondary">
-                            Summary:
-                          </span>
-                          {""}
-                          {alert.annotations.summary}
-                        </p>
-                      )}
-                      {alert.annotations?.description && (
-                        <p>
-                          <span className="font-medium text-text-secondary">
-                            Description:
-                          </span>
-                          {""}
-                          {alert.annotations.description}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap gap-1 mt-2">
-                        {Object.entries(alert.labels).map(([k, v]) => (
-                          <span
-                            key={k}
-                            className="inline-flex items-center px-2 py-0.5 rounded text-xs bg-elevated text-text-secondary"
-                          >
-                            {k}={v}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
+                  {showStatus && (
+                    <td className="px-4 py-3">
+                      <StatusBadge
+                        label={
+                          alert.status === "firing" ? "Firing" : "Resolved"
+                        }
+                        tone={alert.status === "firing" ? "crit" : "ok"}
+                      />
+                    </td>
+                  )}
+                  <td className="px-4 py-3 text-text-secondary">
+                    <When iso={alert.startsAt} />
                   </td>
+                  {showStatus && (
+                    <td className="px-4 py-3 text-text-secondary">
+                      <When iso={alert.resolvedAt} />
+                    </td>
+                  )}
                 </tr>
-              )}
-            </Fragment>
-          ))}
+                {open && (
+                  <tr className="border-b border-border-subtle">
+                    <td
+                      colSpan={columns.length}
+                      className="bg-elevated px-4 py-4"
+                    >
+                      <dl className="m-0 space-y-3">
+                        {summary && <Field label="Summary" value={summary} />}
+                        {description && (
+                          <Field label="Description" value={description} />
+                        )}
+                        <Field
+                          label="Labels"
+                          mono
+                          value={Object.entries(alert.labels)
+                            .map(([k, v]) => `${k}=${v}`)
+                            .join(", ")}
+                        />
+                      </dl>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            );
+          })}
         </tbody>
       </table>
     </div>

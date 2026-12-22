@@ -1,17 +1,14 @@
 import { useState } from "react";
-import {
-  ProviderTypeBadge,
-  StatusBadge,
-} from "@/components/ui/NotificationBadges.tsx";
+import { StatusBadge } from "@/components/ui/NotificationBadges.tsx";
 import {
   ActionsDropdown,
   NotificationDeleteDialog,
   NotificationEmptyState,
   NotificationFormShell,
   NotificationLoadingSpinner,
-  NotificationPageHeader,
   NotificationPagination,
   NotificationSearchBar,
+  NotificationToolbar,
   NotificationUnavailableBanner,
 } from "@/components/ui/NotificationShared.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
@@ -165,9 +162,9 @@ export default function FluxProviders() {
 
   return (
     <div>
-      <NotificationPageHeader
+      <NotificationToolbar
         kind="Provider"
-        description="Flux notification providers &mdash; configure where alerts are sent."
+        description="Configure where alerts are sent."
         loading={crud.loading}
         notAvailable={notAvailable}
         refreshing={crud.refreshing}
@@ -184,15 +181,17 @@ export default function FluxProviders() {
         resourceLabel="providers"
       />
 
-      <NotificationSearchBar
-        search={crud.search}
-        onSearchChange={crud.setSearch}
-        onPageChange={crud.setPage}
-        filteredCount={filtered.length}
-        totalCount={crud.items.length}
-        resourceLabel="providers"
-        placeholder="Filter by name, namespace, type..."
-      />
+      {!crud.loading && !crud.error && !notAvailable && (
+        <NotificationSearchBar
+          search={crud.search}
+          onSearchChange={crud.setSearch}
+          onPageChange={crud.setPage}
+          filteredCount={filtered.length}
+          totalCount={crud.items.length}
+          resourceLabel="providers"
+          placeholder="Filter by name, namespace, type…"
+        />
+      )}
 
       <NotificationLoadingSpinner loading={crud.loading} />
 
@@ -209,7 +208,7 @@ export default function FluxProviders() {
             { key: "name", label: "Name" },
             { key: "namespace", label: "Namespace", width: "120px" },
             { key: "type", label: "Type", width: "140px" },
-            { key: "channel", label: "Channel / Address" },
+            { key: "channel", label: "Channel or address" },
             { key: "status", label: "Status", width: "110px" },
             { key: "createdAt", label: "Created", width: "100px" },
             { key: "actions", label: "", width: "60px" },
@@ -218,35 +217,30 @@ export default function FluxProviders() {
             id: `${p.namespace}/${p.name}`,
             cells: {
               name: (
-                <div>
-                  <div className="font-medium text-text-primary">{p.name}</div>
-                  {p.suspend && (
-                    <span
-                      className="text-xs"
-                      style={{ color: "var(--warning)" }}
-                    >
-                      suspended
-                    </span>
-                  )}
-                </div>
+                <div className="font-medium text-text-primary">{p.name}</div>
               ),
               namespace: (
                 <span className="text-xs text-text-secondary">
                   {p.namespace}
                 </span>
               ),
-              type: <ProviderTypeBadge type={p.type} />,
+              type: (
+                <span className="text-xs text-text-secondary">{p.type}</span>
+              ),
               channel: (
-                <span className="text-xs text-text-secondary truncate block max-w-[240px]">
-                  {p.channel || p.address || "-"}
+                <span
+                  className="text-xs text-text-secondary truncate block max-w-[240px]"
+                  title={p.channel || p.address}
+                >
+                  {p.channel || p.address || "—"}
                 </span>
               ),
               status: (
                 <StatusBadge status={p.suspend ? "suspended" : p.status} />
               ),
               createdAt: (
-                <span className="text-xs text-text-muted">
-                  {p.createdAt ? timeAgo(p.createdAt) : "-"}
+                <span className="text-xs text-text-muted" title={p.createdAt}>
+                  {p.createdAt ? timeAgo(p.createdAt) : "—"}
                 </span>
               ),
               actions: (
@@ -294,7 +288,7 @@ export default function FluxProviders() {
       {crud.showForm && (
         <NotificationFormShell
           id="provider-form"
-          title={crud.editingItem ? "Edit Provider" : "Create Provider"}
+          title={crud.editingItem ? "Edit provider" : "Create provider"}
           submitting={crud.formSubmitting}
           error={crud.formError}
           onSubmit={handleFormSubmit}
@@ -395,7 +389,7 @@ export default function FluxProviders() {
           </div>
           <div>
             <label className="block text-sm text-text-secondary mb-1">
-              Secret Ref
+              Secret ref
             </label>
             <input
               type="text"

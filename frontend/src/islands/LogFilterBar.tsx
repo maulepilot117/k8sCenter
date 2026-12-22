@@ -12,11 +12,22 @@ interface LogFilterBarProps {
     end: string,
     limit: number,
     direction: string,
+    namespace: string,
   ) => void;
   onLiveTail: (query: string, namespace: string) => void;
   onStopTail: () => void;
   isTailing: boolean;
   loading: boolean;
+}
+
+/** A LogQL string: JSON escaping is valid in LogQL's double quotes. */
+const quote = JSON.stringify as (s: string) => string;
+
+/** The options, plus the selected value when the lookup did not list it. */
+function withSelected(options: string[], selected: string): string[] {
+  return !selected || options.includes(selected)
+    ? options
+    : [selected, ...options];
 }
 
 export default function LogFilterBar(props: LogFilterBarProps) {
@@ -32,13 +43,16 @@ export default function LogFilterBar(props: LogFilterBarProps) {
   const [pods, setPods] = useState<string[]>([]);
   const [containers, setContainers] = useState<string[]>([]);
 
-  // Start from the global namespace selection. Its "all namespaces" value is
-  // the sentinel "all", which this bar spells as "" (the All Namespaces option).
+  // Start from the URL ("View logs" links name a namespace and pod), else the
+  // global namespace selection. Its "all namespaces" value is the sentinel
+  // "all", which this bar spells as "" (the All namespaces option).
   useEffect(() => {
     if (!IS_BROWSER) return;
-    const ns = selectedNamespace.value;
+    const params = new URLSearchParams(globalThis.location.search);
+    const ns = params.get("namespace") ?? selectedNamespace.value;
     if (ns && ns !== "all") {
       setNamespace(ns);
+      setPod(params.get("pod") ?? "");
     }
   }, []);
 
@@ -87,17 +101,19 @@ export default function LogFilterBar(props: LogFilterBarProps) {
     if (mode === "logql") return searchText;
 
     const matchers: string[] = [];
-    if (namespace) matchers.push(`namespace="${namespace}"`);
-    if (pod) matchers.push(`pod=~"${pod}.*"`);
-    if (container) matchers.push(`container="${container}"`);
+    if (namespace) matchers.push(`namespace=${quote(namespace)}`);
+    if (pod) matchers.push(`pod=~${quote(`${pod}.*`)}`);
+    if (container) matchers.push(`container=${quote(container)}`);
     // Loki rejects an empty selector, so "everything" needs a matcher that
     // matches every stream with a namespace label.
     if (matchers.length === 0) matchers.push(`namespace=~".+"`);
 
     let q = `{${matchers.join(",")}}`;
-    if (severity) q += ` | level=~"(?i)${severity}"`;
+    // Loki anchors label regexes, so "warn" alone misses level="warning".
+    const level = severity === "warn" ? "warn(ing)?" : severity;
+    if (level) q += ` | level=~"(?i)${level}"`;
     if (searchText && mode === "search") {
-      q += ` |= "${searchText}"`;
+      q += ` |= ${quote(searchText)}`;
     }
     return q;
   }
@@ -120,7 +136,14 @@ export default function LogFilterBar(props: LogFilterBarProps) {
 
   function handleSearch() {
     const { start, end } = getTimeRange();
-    props.onSearch(buildQuery(), start, end, 1000, "backward");
+    props.onSearch(
+      buildQuery(),
+      start,
+      end,
+      1000,
+      "backward",
+      mode === "logql" ? "" : namespace,
+    );
   }
 
   function handleLiveTail() {
@@ -137,6 +160,7 @@ export default function LogFilterBar(props: LogFilterBarProps) {
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-primary bg-surface p-3">
       <select
         className="rounded border border-border-primary bg-elevated px-2 py-1.5 text-sm text-text-secondary"
+        aria-label="Namespace"
         value={namespace}
         onChange={(e) => {
           setNamespace(e.currentTarget.value);
@@ -144,8 +168,8 @@ export default function LogFilterBar(props: LogFilterBarProps) {
           setContainer("");
         }}
       >
-        <option value="">All Namespaces</option>
-        {namespaces.map((ns) => (
+        <option value="">All namespaces</option>
+        {withSelected(namespaces, namespace).map((ns) => (
           <option key={ns} value={ns}>
             {ns}
           </option>
@@ -154,14 +178,15 @@ export default function LogFilterBar(props: LogFilterBarProps) {
 
       <select
         className="rounded border border-border-primary bg-elevated px-2 py-1.5 text-sm text-text-secondary"
+        aria-label="Pod"
         value={pod}
         onChange={(e) => {
           setPod(e.currentTarget.value);
           setContainer("");
         }}
       >
-        <option value="">All Pods</option>
-        {pods.map((p) => (
+        <option value="">All pods</option>
+        {withSelected(pods, pod).map((p) => (
           <option key={p} value={p}>
             {p}
           </option>
@@ -170,12 +195,13 @@ export default function LogFilterBar(props: LogFilterBarProps) {
 
       <select
         className="rounded border border-border-primary bg-elevated px-2 py-1.5 text-sm text-text-secondary"
+        aria-label="Container"
         value={container}
         onChange={(e) => {
           setContainer(e.currentTarget.value);
         }}
       >
-        <option value="">All Containers</option>
+        <option value="">All containers</option>
         {containers.map((c) => (
           <option key={c} value={c}>
             {c}
@@ -185,23 +211,24 @@ export default function LogFilterBar(props: LogFilterBarProps) {
 
       <select
         className="rounded border border-border-primary bg-elevated px-2 py-1.5 text-sm text-text-secondary"
+        aria-label="Level"
         value={severity}
         onChange={(e) => {
           setSeverity(e.currentTarget.value);
         }}
       >
-        <option value="">All Levels</option>
+        <option value="">All levels</option>
         <option value="error">Error</option>
         <option value="warn">Warning</option>
         <option value="info">Info</option>
         <option value="debug">Debug</option>
       </select>
 
-      <div className="flex flex-1 items-center gap-1">
+      <div className="flex min-w-32 flex-1 basis-32 items-center gap-1">
         <input
           type="text"
-          className="flex-1 rounded border border-border-primary bg-elevated px-2 py-1.5 text-sm text-text-primary placeholder-text-muted"
-          placeholder={mode === "logql" ? "LogQL query..." : "Search text..."}
+          className="w-full min-w-0 flex-1 rounded border border-border-primary bg-elevated px-2 py-1.5 text-sm text-text-primary placeholder-text-muted"
+          placeholder={mode === "logql" ? "LogQL query…" : "Search text…"}
           value={searchText}
           onChange={(e) => {
             setSearchText(e.currentTarget.value);
@@ -226,6 +253,7 @@ export default function LogFilterBar(props: LogFilterBarProps) {
 
       <select
         className="rounded border border-border-primary bg-elevated px-2 py-1.5 text-sm text-text-secondary"
+        aria-label="Time range"
         value={timePreset}
         onChange={(e) => {
           setTimePreset(e.currentTarget.value);
@@ -241,18 +269,9 @@ export default function LogFilterBar(props: LogFilterBarProps) {
       <Button onClick={handleSearch} disabled={props.loading}>
         Run
       </Button>
-      <button
-        type="button"
-        className={`rounded px-3 py-1.5 text-sm font-semibold ${
-          props.isTailing
-            ? "bg-danger"
-            : "border border-accent bg-elevated text-accent"
-        }`}
-        style={props.isTailing ? { color: "var(--bg-base)" } : undefined}
-        onClick={handleLiveTail}
-      >
-        {props.isTailing ? "Stop" : "Live Tail"}
-      </button>
+      <Button variant="secondary" size="sm" onClick={handleLiveTail}>
+        {props.isTailing ? "Stop" : "Live tail"}
+      </Button>
     </div>
   );
 }

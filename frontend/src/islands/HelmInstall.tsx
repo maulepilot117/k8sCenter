@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/Button.tsx";
+import { ColorBadge } from "@/components/ui/ColorBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { ApiError, apiGet, apiPost } from "@/lib/api.ts";
 import {
   type HelmChartDefaults,
@@ -54,7 +57,9 @@ export default function HelmInstall() {
   const [results, setResults] = useState<HelmSearchResult[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [ahRef, setAhRef] = useState("");
-  const [repos, setRepos] = useState<HelmRepositoryOption[]>([]);
+  // null until the list answers.
+  const [repos, setRepos] = useState<HelmRepositoryOption[] | null>(null);
+  const [reposError, setReposError] = useState<string | null>(null);
   const [repoId, setRepoId] = useState("");
   const [url, setUrl] = useState("");
   const [chart, setChart] = useState("");
@@ -105,7 +110,11 @@ export default function HelmInstall() {
       .then(
         (res) => !stale && setRepos(Array.isArray(res.data) ? res.data : []),
       )
-      .catch(() => {}); // the list stays empty; the other kinds still work
+      .catch((err) => {
+        // The other source kinds still work.
+        if (!stale)
+          setReposError(helmErrorMessage(err, "Could not load repositories"));
+      });
     return () => {
       stale = true;
     };
@@ -248,12 +257,12 @@ export default function HelmInstall() {
 
   return (
     <div className="max-w-3xl">
-      <a href="/helm" className="text-sm text-brand hover:underline">
-        &larr; Helm releases
-      </a>
-      <h1 className="mt-2 mb-6 text-2xl font-medium text-text-primary">
-        Install chart
-      </h1>
+      <div className="mb-4">
+        <a href="/helm" className="text-sm text-brand hover:underline">
+          Back to Helm releases
+        </a>
+      </div>
+      <PageHeader title="Install chart" />
 
       <Field id="helm-install-kind" text="Source">
         <select
@@ -302,9 +311,7 @@ export default function HelmInstall() {
                   {r.repo.displayName} {r.version}
                 </span>
                 {r.repo.verified && (
-                  <span className="rounded px-1.5 py-0.5 text-xs font-medium bg-success-dim text-success">
-                    Verified
-                  </span>
+                  <ColorBadge label="Verified" color="var(--success)" />
                 )}
               </label>
             ))}
@@ -321,14 +328,23 @@ export default function HelmInstall() {
             className={input}
           >
             <option value="">
-              {repos.length ? "Choose a repository" : "No repositories yet"}
+              {repos?.length
+                ? "Choose a repository"
+                : repos
+                  ? "No repositories yet"
+                  : reposError
+                    ? "Repositories unavailable"
+                    : "Loading repositories…"}
             </option>
-            {repos.map((r) => (
+            {repos?.map((r) => (
               <option key={r.id} value={String(r.id)}>
                 {r.name} ({r.url})
               </option>
             ))}
           </select>
+          {reposError && (
+            <p className="mt-1 text-xs text-error">{reposError}</p>
+          )}
         </Field>
       )}
 
@@ -372,7 +388,15 @@ export default function HelmInstall() {
           onChange={(e) => setVersion(e.currentTarget.value)}
           className={input}
         >
-          {!versions?.length && <option value="">—</option>}
+          {!versions?.length && (
+            <option value="">
+              {!source
+                ? "Choose a chart first"
+                : versionsError || versions
+                  ? "No versions to choose"
+                  : "Loading versions…"}
+            </option>
+          )}
           {versions?.map((v) => (
             <option key={v} value={v}>
               {v}
@@ -420,26 +444,23 @@ export default function HelmInstall() {
         </Field>
       </div>
 
-      <h2 className="mb-1 text-sm font-semibold text-text-primary">Values</h2>
+      <h2 className="mb-1 text-sm font-medium text-text-primary">Values</h2>
+      <p className="mb-2 text-xs text-text-muted">
+        Starts as the chart's own values once a version is chosen.
+      </p>
       <YamlEditor value={text} onChange={setText} height="300px" />
 
       <div className="mt-4 mb-6 flex gap-3">
-        <button
-          type="button"
+        <Button
+          variant="secondary"
           disabled={!ready || loading || busy}
           onClick={runPreview}
-          className="rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-text-secondary hover:bg-hover disabled:opacity-50"
         >
           Preview
-        </button>
-        <button
-          type="button"
-          disabled={!matches || loading || busy}
-          onClick={install}
-          className="cursor-pointer rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base) disabled:opacity-50"
-        >
+        </Button>
+        <Button disabled={!matches || loading || busy} onClick={install}>
           Install
-        </button>
+        </Button>
       </div>
       {preview && !matches && (
         <p className="mb-4 text-xs text-text-muted">
@@ -448,13 +469,13 @@ export default function HelmInstall() {
       )}
 
       {error && <p className="mb-4 text-sm text-error">{error}</p>}
-      {loading && <p className="mb-4 text-sm text-text-muted">Loading...</p>}
+      {loading && <p className="mb-4 text-sm text-text-muted">Loading…</p>}
 
       {preview && (
         <>
           {preview.notes && (
             <section className="mb-4">
-              <h2 className="mb-1 text-sm font-semibold text-text-primary">
+              <h2 className="mb-1 text-sm font-medium text-text-primary">
                 Notes
               </h2>
               <pre className="whitespace-pre-wrap rounded-md border border-border-primary bg-surface p-3 text-xs text-text-secondary">
@@ -463,7 +484,7 @@ export default function HelmInstall() {
             </section>
           )}
           <section>
-            <h2 className="mb-1 text-sm font-semibold text-text-primary">
+            <h2 className="mb-1 text-sm font-medium text-text-primary">
               Rendered manifests
             </h2>
             <p className="mb-2 text-xs text-text-muted">

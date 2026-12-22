@@ -1,8 +1,5 @@
 import { useState } from "react";
-import {
-  SeverityBadge,
-  StatusBadge,
-} from "@/components/ui/NotificationBadges.tsx";
+import { StatusBadge } from "@/components/ui/NotificationBadges.tsx";
 import {
   ActionsDropdown,
   CountBadge,
@@ -10,9 +7,9 @@ import {
   NotificationEmptyState,
   NotificationFormShell,
   NotificationLoadingSpinner,
-  NotificationPageHeader,
   NotificationPagination,
   NotificationSearchBar,
+  NotificationToolbar,
   NotificationUnavailableBanner,
 } from "@/components/ui/NotificationShared.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
@@ -192,9 +189,9 @@ export default function FluxAlerts() {
 
   return (
     <div>
-      <NotificationPageHeader
+      <NotificationToolbar
         kind="Alert"
-        description="Flux notification alerts &mdash; define forwarding rules from event sources to providers."
+        description="Define forwarding rules from event sources to providers."
         loading={crud.loading}
         notAvailable={notAvailable}
         refreshing={crud.refreshing}
@@ -214,15 +211,17 @@ export default function FluxAlerts() {
         resourceLabel="alerts"
       />
 
-      <NotificationSearchBar
-        search={crud.search}
-        onSearchChange={crud.setSearch}
-        onPageChange={crud.setPage}
-        filteredCount={filtered.length}
-        totalCount={crud.items.length}
-        resourceLabel="alerts"
-        placeholder="Filter by name, namespace, provider..."
-      />
+      {!crud.loading && !crud.error && !notAvailable && (
+        <NotificationSearchBar
+          search={crud.search}
+          onSearchChange={crud.setSearch}
+          onPageChange={crud.setPage}
+          filteredCount={filtered.length}
+          totalCount={crud.items.length}
+          resourceLabel="alerts"
+          placeholder="Filter by name, namespace, provider…"
+        />
+      )}
 
       <NotificationLoadingSpinner loading={crud.loading} />
 
@@ -249,17 +248,7 @@ export default function FluxAlerts() {
             id: `${a.namespace}/${a.name}`,
             cells: {
               name: (
-                <div>
-                  <div className="font-medium text-text-primary">{a.name}</div>
-                  {a.suspend && (
-                    <span
-                      className="text-xs"
-                      style={{ color: "var(--warning)" }}
-                    >
-                      suspended
-                    </span>
-                  )}
-                </div>
+                <div className="font-medium text-text-primary">{a.name}</div>
               ),
               namespace: (
                 <span className="text-xs text-text-secondary">
@@ -272,7 +261,9 @@ export default function FluxAlerts() {
                 </span>
               ),
               eventSeverity: (
-                <SeverityBadge severity={a.eventSeverity || "info"} />
+                <span className="text-xs text-text-secondary">
+                  {a.eventSeverity || "info"}
+                </span>
               ),
               eventSources: (
                 <CountBadge items={a.eventSources} label="source" />
@@ -281,8 +272,8 @@ export default function FluxAlerts() {
                 <StatusBadge status={a.suspend ? "suspended" : a.status} />
               ),
               createdAt: (
-                <span className="text-xs text-text-muted">
-                  {a.createdAt ? timeAgo(a.createdAt) : "-"}
+                <span className="text-xs text-text-muted" title={a.createdAt}>
+                  {a.createdAt ? timeAgo(a.createdAt) : "—"}
                 </span>
               ),
               actions: (
@@ -333,7 +324,7 @@ export default function FluxAlerts() {
       {crud.showForm && (
         <NotificationFormShell
           id="alert-form"
-          title={crud.editingItem ? "Edit Alert" : "Create Alert"}
+          title={crud.editingItem ? "Edit alert" : "Create alert"}
           submitting={crud.formSubmitting}
           error={crud.formError}
           onSubmit={handleFormSubmit}
@@ -380,7 +371,7 @@ export default function FluxAlerts() {
           </div>
           <div>
             <label className="block text-sm text-text-secondary mb-1">
-              Provider Reference
+              Provider reference
             </label>
             <input
               type="text"
@@ -397,7 +388,7 @@ export default function FluxAlerts() {
           </div>
           <div>
             <label className="block text-sm text-text-secondary mb-1">
-              Event Severity
+              Event severity
             </label>
             <select
               value={form.eventSeverity}
@@ -417,7 +408,7 @@ export default function FluxAlerts() {
           {/* Event sources */}
           <div>
             <label className="block text-sm text-text-secondary mb-1">
-              Event Sources
+              Event sources
             </label>
             <div className="space-y-2">
               {form.eventSources.map((src, i) => (
@@ -463,13 +454,13 @@ export default function FluxAlerts() {
               onClick={addSource}
               className="mt-2 text-xs font-medium text-brand hover:underline"
             >
-              + Add Source
+              Add source
             </button>
           </div>
 
           <div>
             <label className="block text-sm text-text-secondary mb-1">
-              Inclusion List
+              Inclusion list
             </label>
             <input
               type="text"
@@ -486,7 +477,7 @@ export default function FluxAlerts() {
           </div>
           <div>
             <label className="block text-sm text-text-secondary mb-1">
-              Exclusion List
+              Exclusion list
             </label>
             <input
               type="text"

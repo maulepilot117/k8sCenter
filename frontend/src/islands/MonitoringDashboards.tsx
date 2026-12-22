@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
-import GlassCard from "@/components/ui/GlassCard.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { apiGet } from "@/lib/api.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -22,7 +21,7 @@ export default function MonitoringDashboards() {
   useEffect(() => {
     apiGet<GrafanaDashboard[]>("/v1/monitoring/dashboards")
       .then((res) => {
-        setDashboards(res.data);
+        setDashboards(res.data ?? []);
       })
       .catch((err) => {
         setError(err.message ?? "Failed to load dashboards");
@@ -48,95 +47,42 @@ export default function MonitoringDashboards() {
 
   if (dashboards.length === 0) {
     return (
-      <div className="py-12 text-center text-sm text-text-muted">
-        <p className="text-lg font-medium text-text-muted">
-          No Dashboards Found
+      <div className="rounded-lg border border-border-primary bg-surface px-5 py-12 text-center">
+        <p className="text-sm font-medium text-text-primary">
+          No dashboards to show
         </p>
-        <p className="mt-1">
-          Dashboards are provisioned when Grafana is detected and configured.
+        <p className="mt-1 text-sm text-text-muted">
+          Grafana was not found, could not be searched, or has no dashboard
+          tagged kubecenter.{" "}
+          <a href="/monitoring" className="text-brand hover:underline">
+            Check monitoring status
+          </a>
         </p>
-        <a
-          href="/monitoring"
-          className="mt-3 inline-block text-brand hover:underline"
-        >
-          Check monitoring status
-        </a>
       </div>
     );
   }
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexWrap: "wrap",
-        gap: "16px",
-      }}
-    >
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
       {dashboards.map((d) => (
         <a
           key={d.uid}
           href={`/api/v1/monitoring/grafana/proxy${d.url}?kiosk=1`}
           target="_blank"
           rel="noopener noreferrer"
-          style={{
-            flex: "1 1 240px",
-            minWidth: "200px",
-            textDecoration: "none",
-            display: "block",
-          }}
+          className="block rounded-xl border border-border-primary bg-surface p-4 no-underline transition-colors hover:bg-hover"
         >
-          <GlassCard
-            padding={16}
-            style={{ height: "100%", transition: "border-color 0.15s" }}
-          >
-            <h3
-              style={{
-                margin: 0,
-                fontSize: "14px",
-                fontWeight: 650,
-                color: "var(--text-primary)",
-              }}
-            >
-              {d.title}
-            </h3>
-            {d.tags && d.tags.length > 0 && (
-              <div
-                style={{
-                  marginTop: "10px",
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: "4px",
-                }}
-              >
-                {d.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    style={{
-                      borderRadius: "6px",
-                      background: "var(--bg-elevated)",
-                      padding: "2px 8px",
-                      fontSize: "11px",
-                      color: "var(--text-muted)",
-                    }}
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
-            )}
-            <p
-              style={{
-                marginTop: "10px",
-                marginBottom: 0,
-                fontSize: "11px",
-                color: "var(--text-muted)",
-                fontFamily: "monospace",
-              }}
-            >
-              {d.uid}
+          <h2 className="m-0 text-sm font-medium text-text-primary">
+            {d.title}
+          </h2>
+          {d.tags && d.tags.length > 0 && (
+            <p className="m-0 mt-2 text-xs text-text-muted">
+              {d.tags.join(", ")}
             </p>
-          </GlassCard>
+          )}
+          <p className="m-0 mt-1 font-mono text-[11px] text-text-muted">
+            {d.uid}
+          </p>
         </a>
       ))}
     </div>

@@ -36,11 +36,11 @@ function type(text: string) {
   return box;
 }
 
-test("Run Query is disabled until there is an expression, then shows the result", async () => {
+test("Run query is disabled until there is an expression, then shows the result", async () => {
   const urls: string[] = [];
   stub(urls);
   const view = render(<PromQLQuery />);
-  const run = body().getByRole("button", { name: "Run Query" });
+  const run = body().getByRole("button", { name: "Run query" });
   expect((run as HTMLButtonElement).disabled).toBe(true);
 
   type("up == 1");
@@ -50,7 +50,7 @@ test("Run Query is disabled until there is an expression, then shows the result"
 
   expect(urls.length).toBe(1);
   expect(urls[0]).toContain("/v1/monitoring/query?query=up%20%3D%3D%201");
-  expect(view.container.textContent).toContain("1 result(s)");
+  expect(view.container.textContent).toContain("1 result, type vector");
   expect(view.container.textContent).toContain('{job="api"}');
   expect(view.container.textContent).toContain("42");
 });
@@ -73,7 +73,7 @@ test("Range sends a query_range request for the chosen window", async () => {
   fireEvent.click(body().getByRole("button", { name: "Range" }));
   fireEvent.change(body().getByRole("combobox"), { target: { value: "6h" } });
   type("up");
-  fireEvent.click(body().getByRole("button", { name: "Run Query" }));
+  fireEvent.click(body().getByRole("button", { name: "Run query" }));
   await settle();
 
   expect(urls.length).toBe(1);
@@ -95,8 +95,8 @@ test("a failed query shows the error and clears the old result", async () => {
     })) as unknown as typeof globalThis.fetch;
   const view = render(<PromQLQuery />);
   type("up");
-  fireEvent.click(body().getByRole("button", { name: "Run Query" }));
+  fireEvent.click(body().getByRole("button", { name: "Run query" }));
   await settle();
-  expect(view.container.textContent).not.toContain("result(s)");
+  expect(view.container.textContent).not.toContain("type vector");
   expect(view.container.textContent).toContain("nope");
 });

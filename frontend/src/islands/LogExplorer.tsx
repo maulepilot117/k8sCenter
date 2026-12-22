@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import { ApiError, apiGet } from "@/lib/api.ts";
+import { lokiLaterThan } from "@/lib/stream-state.ts";
 import type { LogLine, VolumeEntry } from "@/lib/types/logs.ts";
 import LogFilterBar from "@/src/islands/LogFilterBar.tsx";
 import LogLiveTail from "@/src/islands/LogLiveTail.tsx";
@@ -63,43 +64,45 @@ const UNAVAILABLE_COPY: Record<
   loki_not_found: (label, local) =>
     local
       ? {
-          title: "Loki Not Detected",
-          body: "Log aggregation requires Loki. Deploy Loki to your cluster or set KUBECENTER_LOKI_URL to connect to an external instance.",
+          title: "Loki not detected",
+          // Local discovery also lands here when the Loki it found, or was
+          // configured with, is not ready (loki/discovery.go).
+          body: "Log search needs Loki, and none is answering. Either none was found in this cluster, or the one found or configured is not ready. Deploy Loki, check that it is running, or set KUBECENTER_LOKI_URL to use an external instance. Detection repeats every 5 minutes.",
         }
       : {
-          title: "Loki Not Found",
+          title: "Loki not found",
           body: `No Loki Service was found on ${label} in the ${LOKI_NAMESPACES} namespace. Deploy Loki there, or configure a Loki URL for this cluster in Settings > Clusters.`,
         },
   loki_unreachable: (label, local) => ({
-    title: "Loki Unreachable",
+    title: "Loki unreachable",
     body: `Loki on ${label} was found but did not answer. Check that it is running${local ? "" : ", and the cluster's configured Loki URL if it has one"}.`,
   }),
   forbidden: (label) => ({
-    title: "Permission Needed",
+    title: "Permission needed",
     body: `Your Kubernetes permissions on ${label} do not let k8sCenter reach its Loki. Log search needs get on services in the ${LOKI_NAMESPACES} namespace and list on services cluster-wide, to find Loki, and create on pods/portforward and list on pods in Loki's namespace.`,
   }),
   credentials_invalid: (label) => ({
-    title: "Credentials Refused",
+    title: "Credentials refused",
     body: `k8sCenter could not connect to Loki on ${label} with the credentials it has. Check the cluster's stored credentials, and the token of its configured Loki URL in Settings > Clusters.`,
   }),
   unreachable: (label) => ({
-    title: "Cluster Unreachable",
+    title: "Cluster unreachable",
     body: `${label} could not be reached, so its Loki cannot be searched.`,
   }),
   cluster_unknown: (label) => ({
-    title: "Cluster Not Registered",
+    title: "Cluster not registered",
     body: `${label} is no longer registered with k8sCenter. Select another cluster.`,
   }),
   db_unavailable: (label) => ({
-    title: "Cluster Registry Unavailable",
+    title: "Cluster registry unavailable",
     body: `The cluster registry could not be read, so the Loki of ${label} cannot be found. Try again shortly.`,
   }),
   unsupported_platform: (label) => ({
-    title: "Log Search Unavailable",
+    title: "Log search unavailable",
     body: `Log search is not available for ${label} yet.`,
   }),
   [STATUS_UNREADABLE]: (label) => ({
-    title: "Loki Status Unavailable",
+    title: "Loki status unavailable",
     body: `k8sCenter could not read the Loki status for ${label}. Reload the page to try again.`,
   }),
 };
@@ -171,7 +174,9 @@ export default function LogExplorer() {
   const names = useClusterNames([clusterId]);
   const label = clusterLabel(clusterId, names);
   const [lokiStatus, setLokiStatus] = useState<LokiStatus | null>(null);
-  const [searchResults, setSearchResults] = useState<LogLine[]>([]);
+  // Null until a search has answered: no search is not an empty result.
+  const [searchResults, setSearchResults] = useState<LogLine[] | null>(null);
+  const [searchLimit, setSearchLimit] = useState(0);
   const [volumeData, setVolumeData] = useState<VolumeEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -210,9 +215,13 @@ export default function LogExplorer() {
     end: string,
     limit: number,
     direction: string,
+    namespace: string,
   ) {
     setLoading(true);
     setError(null);
+    setVolumeData(null);
+    // The server refuses a non-admin's read that names no namespace.
+    const scope: Record<string, string> = namespace ? { namespace } : {};
 
     const params = new URLSearchParams({
       query,
@@ -220,6 +229,7 @@ export default function LogExplorer() {
       end,
       limit: String(limit),
       direction,
+      ...scope,
     });
     apiGet<QueryResponseData>(`/v1/logs/query?${params}`)
       .then((res) => {
@@ -229,9 +239,19 @@ export default function LogExplorer() {
             lines.push({ timestamp: ts, line, labels: stream.stream ?? {} });
           }
         }
+        // Loki groups by stream; the list reads in time order, newest first.
+        lines.sort((a, b) =>
+          lokiLaterThan(a.timestamp, b.timestamp)
+            ? -1
+            : lokiLaterThan(b.timestamp, a.timestamp)
+              ? 1
+              : 0,
+        );
+        setSearchLimit(limit);
         setSearchResults(lines);
       })
       .catch((err) => {
+        setSearchResults(null);
         setError(queryErrorMessage(err, labelRef.current, localRef.current));
       })
       .finally(() => {
@@ -239,7 +259,13 @@ export default function LogExplorer() {
       });
 
     // Also fetch volume data
-    const volParams = new URLSearchParams({ query, start, end, step: "1m" });
+    const volParams = new URLSearchParams({
+      query,
+      start,
+      end,
+      step: "1m",
+      ...scope,
+    });
     apiGet<VolumeResponseData>(`/v1/logs/volume?${volParams}`)
       .then((res) => {
         setVolumeData(res.data?.data?.result ?? null);
@@ -264,7 +290,7 @@ export default function LogExplorer() {
   if (status === null) {
     return (
       <div className="flex items-center justify-center p-12 text-sm text-text-muted">
-        Checking Loki availability...
+        Checking Loki availability…
       </div>
     );
   }
@@ -276,9 +302,7 @@ export default function LogExplorer() {
         className="rounded-lg border border-border-primary bg-surface p-8 text-center"
         data-testid="loki-unavailable"
       >
-        <h3 className="text-lg font-semibold text-text-primary">
-          {copy.title}
-        </h3>
+        <h3 className="text-lg font-medium text-text-primary">{copy.title}</h3>
         <p className="mt-2 text-sm text-text-secondary">{copy.body}</p>
       </div>
     );
@@ -306,8 +330,12 @@ export default function LogExplorer() {
           lines={tailLines}
           setLines={setTailLines}
         />
-      ) : (
-        <LogResults lines={searchResults} loading={loading} />
+      ) : error && !loading ? null : (
+        <LogResults
+          lines={searchResults}
+          limit={searchLimit}
+          loading={loading}
+        />
       )}
     </div>
   );

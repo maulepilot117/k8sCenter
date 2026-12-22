@@ -1,3 +1,4 @@
+import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
 import {
   type DiagnosticResult,
   KIND_ROUTE_MAP,
@@ -9,28 +10,6 @@ export type { DiagnosticResult };
 interface DiagnosticChecklistProps {
   results: DiagnosticResult[];
   namespace: string;
-}
-
-function severityColor(severity: string): string {
-  switch (severity) {
-    case "critical":
-      return "var(--error)";
-    case "warning":
-      return "var(--warning)";
-    default:
-      return "var(--text-muted)";
-  }
-}
-
-function severityBg(severity: string): string {
-  switch (severity) {
-    case "critical":
-      return "var(--error-dim)";
-    case "warning":
-      return "var(--warning-dim)";
-    default:
-      return "var(--bg-elevated)";
-  }
 }
 
 function linkHref(
@@ -51,105 +30,38 @@ function FailedCheck({
   result: DiagnosticResult;
   namespace: string;
 }) {
-  const icon = result.status === "fail" ? "✗" : "⚠";
-  const iconColor =
-    result.status === "fail" ? "var(--error)" : "var(--warning)";
-
+  const critical = result.status === "fail" && result.severity === "critical";
   return (
-    <div
-      style={{
-        border: "1px solid var(--border-primary)",
-        borderRadius: "var(--radius)",
-        background: "var(--bg-surface)",
-        padding: "14px 16px",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "10px",
-          marginBottom: "8px",
-        }}
-      >
-        <span style={{ color: iconColor, fontWeight: 700, fontSize: "14px" }}>
-          {icon}
-        </span>
-        <span
-          style={{
-            fontWeight: 600,
-            fontSize: "13px",
-            color: "var(--text-primary)",
-            flex: 1,
-          }}
-        >
+    <div className="rounded-lg border border-border-primary bg-surface px-4 py-3">
+      <div className="mb-2 flex items-center gap-3">
+        <span className="flex-1 text-[13px] font-medium text-text-primary">
           {result.ruleName}
         </span>
-        <span
-          style={{
-            fontSize: "11px",
-            fontWeight: 500,
-            padding: "2px 8px",
-            borderRadius: "var(--radius-sm)",
-            background: severityBg(result.severity),
-            color: severityColor(result.severity),
-          }}
-        >
-          {result.severity}
-        </span>
+        <StatusBadge
+          label={result.severity[0].toUpperCase() + result.severity.slice(1)}
+          tone={critical ? "crit" : "warn"}
+        />
       </div>
 
-      <p
-        style={{
-          margin: "0 0 6px",
-          fontSize: "13px",
-          color: "var(--text-primary)",
-        }}
-      >
-        {result.message}
-      </p>
+      <p className="m-0 mb-2 text-[13px] text-text-primary">{result.message}</p>
 
       {result.detail && (
-        <p
-          style={{
-            margin: "0 0 6px",
-            fontSize: "12px",
-            color: "var(--text-muted)",
-          }}
-        >
-          {result.detail}
-        </p>
+        <p className="m-0 mb-2 text-xs text-text-muted">{result.detail}</p>
       )}
 
       {result.remediation && (
-        <p
-          style={{
-            margin: "0 0 8px",
-            fontSize: "12px",
-            fontStyle: "italic",
-            color: "var(--text-secondary)",
-          }}
-        >
+        <p className="m-0 mb-2 text-xs text-text-secondary">
           {result.remediation}
         </p>
       )}
 
       {result.links && result.links.length > 0 && (
-        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+        <div className="flex flex-wrap gap-2">
           {result.links.map((link) => (
             <a
               key={`${link.kind}-${link.name}-${link.label}`}
               href={linkHref(link, namespace)}
-              style={{
-                fontSize: "11px",
-                fontWeight: 500,
-                padding: "3px 8px",
-                borderRadius: "var(--radius-sm)",
-                border: "1px solid var(--border-primary)",
-                color: "var(--accent)",
-                textDecoration: "none",
-                background: "transparent",
-              }}
+              className="rounded border border-border-primary px-2 py-1 text-[11px] text-accent no-underline"
             >
               {link.label}
             </a>
@@ -162,36 +74,17 @@ function FailedCheck({
 
 function PassedCheck({ result }: { result: DiagnosticResult }) {
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "10px",
-        padding: "8px 16px",
-        borderBottom: "1px solid var(--border-primary)",
-      }}
-    >
-      <span
-        style={{ color: "var(--success)", fontWeight: 700, fontSize: "14px" }}
-      >
-        ✓
-      </span>
-      <span
-        style={{
-          fontSize: "13px",
-          fontWeight: 500,
-          color: "var(--success)",
-          flex: 1,
-        }}
-      >
+    <div className="flex items-center gap-3 border-b border-border-primary px-4 py-2">
+      <span className="flex-1 text-[13px] text-text-primary">
         {result.ruleName}
       </span>
-      <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-        {result.message}
-      </span>
+      <span className="text-xs text-text-muted">{result.message}</span>
     </div>
   );
 }
+
+const HEADING = "m-0 mb-2 text-[13px] font-medium text-text-secondary";
+const EMPTY = "m-0 text-[13px] text-text-muted";
 
 export default function DiagnosticChecklist({
   results,
@@ -203,27 +96,13 @@ export default function DiagnosticChecklist({
   const passed = results.filter((r) => r.status === "pass");
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      {/* Failed / Warned Checks */}
+    <div className="flex flex-col gap-4">
       <div>
-        <h3
-          style={{
-            fontSize: "13px",
-            fontWeight: 600,
-            color: "var(--text-secondary)",
-            marginBottom: "10px",
-            textTransform: "uppercase",
-            letterSpacing: "0.05em",
-          }}
-        >
-          Failed Checks ({failed.length})
-        </h3>
+        <h3 className={HEADING}>Failed checks ({failed.length})</h3>
         {failed.length === 0 ? (
-          <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-            No issues found
-          </p>
+          <p className={EMPTY}>No issues found</p>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <div className="flex flex-col gap-2">
             {failed.map((r) => (
               <FailedCheck key={r.ruleName} result={r} namespace={namespace} />
             ))}
@@ -231,33 +110,12 @@ export default function DiagnosticChecklist({
         )}
       </div>
 
-      {/* Passed Checks */}
       <div>
-        <h3
-          style={{
-            fontSize: "13px",
-            fontWeight: 600,
-            color: "var(--text-secondary)",
-            marginBottom: "10px",
-            textTransform: "uppercase",
-            letterSpacing: "0.05em",
-          }}
-        >
-          Passed Checks ({passed.length})
-        </h3>
+        <h3 className={HEADING}>Passed checks ({passed.length})</h3>
         {passed.length === 0 ? (
-          <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-            No checks passed
-          </p>
+          <p className={EMPTY}>No checks passed</p>
         ) : (
-          <div
-            style={{
-              border: "1px solid var(--border-primary)",
-              borderRadius: "var(--radius)",
-              background: "var(--bg-surface)",
-              overflow: "hidden",
-            }}
-          >
+          <div className="overflow-hidden rounded-lg border border-border-primary bg-surface">
             {passed.map((r) => (
               <PassedCheck key={r.ruleName} result={r} />
             ))}

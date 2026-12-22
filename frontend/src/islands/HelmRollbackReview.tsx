@@ -100,7 +100,7 @@ export default function HelmRollbackReview({
           />
         </>
       ) : (
-        !error && <p className="mb-4 text-sm text-text-muted">Loading...</p>
+        !error && <p className="mb-4 text-sm text-text-muted">Loading…</p>
       )}
     </HelmReviewDialog>
   );

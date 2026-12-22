@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
-import { SYNC_COLORS } from "@/components/ui/GitOpsBadges.tsx";
+import StatusBadge, { type Tone } from "@/components/ui/glass/StatusBadge.tsx";
 import { LiveBadge } from "@/components/ui/LiveBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { SourceCoverageNotice } from "@/components/ui/SourceCoverageNotice.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { apiGet } from "@/lib/api.ts";
 import {
   type AppListMetadata,
@@ -28,38 +28,13 @@ interface AppSetListResponse {
 
 const PAGE_SIZE = 100;
 
-const STATUS_COLORS: Record<string, string> = {
-  healthy: "var(--success)",
-  error: "var(--error)",
-  progressing: "var(--warning)",
-};
-
-function statusTone(
-  status: string,
-): "ok" | "warn" | "crit" | "info" | "neutral" {
+function statusTone(status: string): Tone {
   switch (status.toLowerCase()) {
     case "healthy":
       return "ok";
     case "error":
       return "crit";
     case "progressing":
-      return "info";
-    default:
-      return "neutral";
-  }
-}
-
-function dotStatus(
-  tone: "ok" | "warn" | "crit" | "info" | "neutral",
-): "success" | "warning" | "error" | "info" | "neutral" {
-  switch (tone) {
-    case "ok":
-      return "success";
-    case "warn":
-      return "warning";
-    case "crit":
-      return "error";
-    case "info":
       return "info";
     default:
       return "neutral";
@@ -123,6 +98,9 @@ export default function GitOpsAppSets() {
 
   if (!isClient) return null;
 
+  // Without the child list every count below would be a false zero.
+  const childrenUnknown = !!coverage?.some((c) => c.source === "applications");
+
   const filtered = appSets.filter((as) => {
     if (search) {
       const q = search.toLowerCase();
@@ -145,36 +123,26 @@ export default function GitOpsAppSets() {
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-1">
-        <div className="flex items-center gap-2">
-          <h1
-            className="font-medium text-text-primary"
-            style={{ fontSize: "24px", fontWeight: 500 }}
-          >
-            ApplicationSets
-          </h1>
-          <LiveBadge />
-        </div>
-        <div className="flex items-center gap-2">
-          {!loading && (
-            <>
-              <a href="/tools/yaml-apply">
-                <Button variant="primary">Create</Button>
-              </a>
-              <Button
-                variant="ghost"
-                onClick={handleRefresh}
-                disabled={refreshing}
-              >
-                {refreshing ? "Refreshing..." : "Refresh"}
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-      <p className="text-sm text-text-muted mb-6">
-        Argo CD ApplicationSet generators and their managed applications.
-      </p>
+      <PageHeader
+        title="ApplicationSets"
+        badge={<LiveBadge />}
+        description="Argo CD ApplicationSet generators and their managed applications"
+      >
+        {!loading && (
+          <>
+            <a href="/tools/yaml-apply">
+              <Button variant="primary">Create</Button>
+            </a>
+            <Button
+              variant="ghost"
+              onClick={handleRefresh}
+              disabled={refreshing}
+            >
+              {refreshing ? "Refreshing…" : "Refresh"}
+            </Button>
+          </>
+        )}
+      </PageHeader>
 
       {/* A remote cluster that could not list the child applications still
           lists the ApplicationSets; name the missing list so their app
@@ -197,9 +165,11 @@ export default function GitOpsAppSets() {
             placeholder="Filter by name, namespace, generator..."
           />
         </div>
-        <span className="text-xs text-text-muted">
-          {filtered.length} of {appSets.length} applicationsets
-        </span>
+        {!loading && !error && (
+          <span className="text-xs text-text-muted">
+            {filtered.length} of {appSets.length} ApplicationSets
+          </span>
+        )}
       </div>
 
       {loading && (
@@ -221,15 +191,9 @@ export default function GitOpsAppSets() {
             id: as.id,
             cells: {
               name: (
-                <div className="flex items-center gap-2">
-                  <StatusDot
-                    status={dotStatus(statusTone(as.status))}
-                    size={8}
-                  />
-                  <span className="font-medium text-brand hover:underline">
-                    {as.name}
-                  </span>
-                </div>
+                <span className="font-medium text-brand hover:underline">
+                  {as.name}
+                </span>
               ),
               namespace: (
                 <span className="text-text-secondary text-xs">
@@ -237,47 +201,38 @@ export default function GitOpsAppSets() {
                 </span>
               ),
               generators: (
-                <div className="flex flex-wrap gap-1">
-                  {as.generatorTypes.map((g) => (
-                    <span
-                      key={g}
-                      className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-accent/10 text-accent"
-                    >
-                      {g}
-                    </span>
-                  ))}
-                </div>
+                <span className="text-xs text-text-secondary">
+                  {as.generatorTypes.join(", ") || "—"}
+                </span>
               ),
               apps: (
-                <span className="tabular-nums text-text-primary font-medium">
-                  {as.generatedAppCount}
+                <span className="tabular-nums text-text-primary">
+                  {childrenUnknown ? "—" : as.generatedAppCount}
                 </span>
               ),
               sync: (() => {
-                const syncedCount = as.summary.synced;
-                const oosCount = as.summary.outOfSync;
+                const { synced, outOfSync } = as.summary;
+                if (childrenUnknown || (synced === 0 && outOfSync === 0)) {
+                  return <span className="text-xs text-text-muted">—</span>;
+                }
                 return (
-                  <span className="text-xs">
-                    {syncedCount > 0 && (
-                      <span style={{ color: SYNC_COLORS.synced }}>
-                        {syncedCount} synced
+                  <span className="text-xs text-text-secondary">
+                    {synced > 0 && `${synced} synced`}
+                    {synced > 0 && outOfSync > 0 && ", "}
+                    {outOfSync > 0 && (
+                      <span style={{ color: "var(--error)" }}>
+                        {outOfSync} out of sync
                       </span>
-                    )}
-                    {syncedCount > 0 && oosCount > 0 && (
-                      <span className="text-text-muted">,</span>
-                    )}
-                    {oosCount > 0 && (
-                      <span style={{ color: SYNC_COLORS.outofsync }}>
-                        {oosCount} out-of-sync
-                      </span>
-                    )}
-                    {syncedCount === 0 && oosCount === 0 && (
-                      <span className="text-text-muted">-</span>
                     )}
                   </span>
                 );
               })(),
+              // The summary has no healthy count, so it cannot say "all
+              // healthy": unknown health would be included.
               health: (() => {
+                if (childrenUnknown || as.generatedAppCount === 0) {
+                  return <span className="text-xs text-text-muted">—</span>;
+                }
                 if (as.summary.degraded > 0) {
                   return (
                     <span className="text-xs" style={{ color: "var(--error)" }}>
@@ -285,37 +240,20 @@ export default function GitOpsAppSets() {
                     </span>
                   );
                 }
-                if (as.summary.progressing > 0) {
-                  return (
-                    <span
-                      className="text-xs"
-                      style={{ color: "var(--warning)" }}
-                    >
-                      {as.summary.progressing} progressing
-                    </span>
-                  );
-                }
-                if (as.generatedAppCount > 0) {
-                  return (
-                    <span
-                      className="text-xs"
-                      style={{ color: "var(--success)" }}
-                    >
-                      all healthy
-                    </span>
-                  );
-                }
-                return <span className="text-xs text-text-muted">-</span>;
+                return (
+                  <span className="text-xs text-text-secondary">
+                    {as.summary.suspended > 0
+                      ? `${as.summary.suspended} suspended`
+                      : "None degraded"}
+                  </span>
+                );
               })(),
-              status: (() => {
-                const statusColor =
-                  STATUS_COLORS[as.status.toLowerCase()] ??
-                  "var(--text-secondary)";
-                return <span style={{ color: statusColor }}>{as.status}</span>;
-              })(),
+              status: (
+                <StatusBadge label={as.status} tone={statusTone(as.status)} />
+              ),
               age: (
-                <span className="text-text-muted text-xs">
-                  {as.createdAt ? timeAgo(as.createdAt) : "-"}
+                <span className="text-text-muted text-xs" title={as.createdAt}>
+                  {as.createdAt ? timeAgo(as.createdAt) : "—"}
                 </span>
               ),
             },
@@ -329,7 +267,7 @@ export default function GitOpsAppSets() {
       {!loading && !error && filtered.length > PAGE_SIZE && (
         <div className="mt-4 flex items-center justify-between">
           <p className="text-sm text-text-muted">
-            {filtered.length} applicationsets &middot; Page {currentPage} of{" "}
+            {filtered.length} ApplicationSets &middot; Page {currentPage} of{" "}
             {totalPages}
           </p>
           <div className="flex gap-2">

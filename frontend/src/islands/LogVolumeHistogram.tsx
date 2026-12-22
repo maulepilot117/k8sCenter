@@ -5,6 +5,16 @@ interface LogVolumeHistogramProps {
   data: VolumeEntry[] | null;
 }
 
+/** Loki's volume_range counts bytes, not lines. */
+function formatBytes(bytes: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const i = Math.min(
+    units.length - 1,
+    Math.max(0, Math.floor(Math.log2(bytes || 1) / 10)),
+  );
+  return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
 export default function LogVolumeHistogram(props: LogVolumeHistogramProps) {
   const isClient = useIsClient();
   if (!isClient) return null;
@@ -41,13 +51,16 @@ export default function LogVolumeHistogram(props: LogVolumeHistogramProps) {
               key={i}
               className="flex-1 rounded-t bg-accent-dim hover:bg-accent/50 transition-colors"
               style={{ height: `${height}%` }}
-              title={`${bucket.count} entries`}
+              title={`${formatBytes(bucket.count)} at ${new Date(bucket.ts * 1000).toLocaleString()}`}
             />
           );
         })}
       </div>
-      <span className="text-xs text-text-muted">
-        {total.toLocaleString()} lines
+      <span
+        className="text-xs tabular-nums text-text-muted"
+        title="Size of the logs in the selected streams. Text and level filters do not narrow it."
+      >
+        {formatBytes(total)} in matched streams
       </span>
     </div>
   );

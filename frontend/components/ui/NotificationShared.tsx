@@ -9,10 +9,10 @@ import { PAGE_SIZE } from "@/lib/notification-types.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
 // ---------------------------------------------------------------------------
-// NotificationPageHeader
+// NotificationToolbar
 // ---------------------------------------------------------------------------
 
-interface PageHeaderProps {
+interface ToolbarProps {
   kind: string;
   description: string;
   loading: boolean;
@@ -22,7 +22,8 @@ interface PageHeaderProps {
   onCreate: () => void;
 }
 
-export function NotificationPageHeader({
+/** A tab's description and actions; the page title sits above the tabs. */
+export function NotificationToolbar({
   kind,
   description,
   loading,
@@ -30,33 +31,28 @@ export function NotificationPageHeader({
   refreshing,
   onRefresh,
   onCreate,
-}: PageHeaderProps) {
+}: ToolbarProps) {
   return (
-    <>
-      <div className="flex items-center justify-between mb-1">
-        <div className="flex items-center gap-2">
-          <h1 className="text-2xl font-medium text-text-primary">{kind}s</h1>
-          <LiveBadge />
-        </div>
-        <div className="flex items-center gap-2">
-          {!loading && (
-            <>
-              <Button
-                variant="primary"
-                onClick={onCreate}
-                disabled={notAvailable}
-              >
-                Create {kind}
-              </Button>
-              <Button variant="ghost" onClick={onRefresh} disabled={refreshing}>
-                {refreshing ? "Refreshing..." : "Refresh"}
-              </Button>
-            </>
-          )}
-        </div>
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="m-0 text-[13px] text-text-muted">{description}</p>
+        <LiveBadge />
       </div>
-      <p className="text-sm text-text-muted mb-6">{description}</p>
-    </>
+      {!loading && (
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" onClick={onRefresh} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </Button>
+          <Button
+            variant={notAvailable ? "secondary" : "primary"}
+            onClick={onCreate}
+            disabled={notAvailable}
+          >
+            Create {kind.toLowerCase()}
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -75,14 +71,11 @@ export function NotificationUnavailableBanner({
 }: UnavailableBannerProps) {
   if (!visible) return null;
   return (
-    <div
-      className="mb-6 rounded-lg border p-4 bg-elevated"
-      style={{ borderColor: "var(--warning)" }}
-    >
-      <p className="text-sm font-medium" style={{ color: "var(--warning)" }}>
+    <div className="mb-6 rounded-lg border border-border-primary bg-elevated px-4 py-3">
+      <p className="text-sm text-text-secondary">
         Flux notification-controller not detected
       </p>
-      <p className="text-xs text-text-muted mt-1">
+      <p className="mt-1 text-xs text-text-muted">
         Install the Flux notification-controller to manage notification{" "}
         {resourceLabel}.{" "}
         <a
@@ -91,7 +84,7 @@ export function NotificationUnavailableBanner({
           rel="noopener noreferrer"
           className="text-brand hover:underline"
         >
-          Learn more &rarr;
+          Read the Flux documentation
         </a>
       </p>
     </div>
@@ -232,15 +225,21 @@ export function NotificationEmptyState({
   if (loading || error || filteredCount > 0 || notAvailable) return null;
   return (
     <div className="text-center py-12 rounded-lg border border-border-primary bg-elevated">
-      <p className="text-text-muted mb-4">
+      <p className="text-text-muted">
         {totalCount === 0
           ? `No notification ${kind.toLowerCase()}s configured.`
           : `No ${kind.toLowerCase()}s match your filters.`}
       </p>
       {totalCount === 0 && (
-        <Button variant="primary" onClick={onCreate}>
-          Create {kind}
-        </Button>
+        <>
+          {/* The list is RBAC-filtered, so empty can also mean no access. */}
+          <p className="mt-1 mb-4 text-xs text-text-muted">
+            Only namespaces you have permission to list are included.
+          </p>
+          <Button variant="secondary" onClick={onCreate}>
+            Create {kind.toLowerCase()}
+          </Button>
+        </>
       )}
     </div>
   );
@@ -340,7 +339,7 @@ export function NotificationFormShell({
       >
         <h3
           id={`${id}-title`}
-          className="text-lg font-semibold text-text-primary mb-4"
+          className="text-lg font-medium text-text-primary mb-4"
         >
           {title}
         </h3>
@@ -350,26 +349,16 @@ export function NotificationFormShell({
         <div className="space-y-3">{children}</div>
 
         <div className="mt-6 flex justify-end gap-3">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-text-secondary hover:bg-hover"
-          >
+          <Button variant="secondary" onClick={onCancel}>
             Cancel
-          </button>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onSubmit}
-            className="rounded-md px-4 py-2 text-sm font-medium disabled:opacity-50 bg-brand hover:bg-brand/90"
-            style={{ color: "var(--bg-base)" }}
-          >
+          </Button>
+          <Button disabled={submitting} onClick={onSubmit}>
             {submitting
-              ? "..."
+              ? "Saving…"
               : title.startsWith("Edit")
                 ? "Update"
                 : "Create"}
-          </button>
+          </Button>
         </div>
       </div>
     </div>
@@ -464,13 +453,13 @@ interface CountBadgeProps {
 
 export function CountBadge({ items, label }: CountBadgeProps) {
   const count = items.length;
-  if (count === 0) return <span className="text-xs text-text-muted">-</span>;
+  if (count === 0) return <span className="text-xs text-text-muted">—</span>;
 
   const tooltip = items.map((i) => `${i.kind}/${i.name}`).join("\n");
 
   return (
     <span
-      className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-accent/10 text-accent cursor-default"
+      className="cursor-default text-xs tabular-nums text-text-secondary"
       title={tooltip}
     >
       {count} {count === 1 ? label : `${label}s`}

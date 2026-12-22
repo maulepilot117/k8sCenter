@@ -34,6 +34,13 @@ type TailStatus = "connecting" | "connected" | "reconnecting" | "disconnected";
 
 const MAX_LINES = 5000;
 
+const STATUS_LABELS: Record<TailStatus, string> = {
+  connecting: "Connecting…",
+  connected: "Connected",
+  reconnecting: "Reconnecting…",
+  disconnected: "Disconnected",
+};
+
 /** A Loki timestamp the tail can send back as its `start`: an int64. */
 const NANOS = /^\d{1,19}$/;
 
@@ -43,7 +50,7 @@ const NANOS = /^\d{1,19}$/;
  */
 const RECONNECTED_MARKER: LogLine = {
   timestamp: "",
-  line: "--- reconnected ---",
+  line: "Reconnected",
   labels: {},
 };
 
@@ -90,6 +97,7 @@ export default function LogLiveTail(props: LogLiveTailProps) {
   const [autoScroll, setAutoScroll, autoScrollRef] = useStateRef(true);
   const [status, setStatus] = useState<TailStatus>("disconnected");
   const [error, setError] = useState("");
+  const [dropped, setDropped] = useState(false);
 
   // The socket and timer callbacks below outlive the render that made them,
   // so they read the query, namespace and line setter through these.
@@ -189,6 +197,7 @@ export default function LogLiveTail(props: LogLiveTailProps) {
     // A resume stays "reconnecting" until it subscribes or ends.
     if (!resume) setStatus("connecting");
     setError("");
+    if (!resume) setDropped(false);
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(
       `${protocol}//${location.host}/ws/v1/ws/logs-search`,
@@ -269,6 +278,7 @@ export default function LogLiveTail(props: LogLiveTailProps) {
             typeof msg.payload === "string"
               ? JSON.parse(msg.payload)
               : msg.payload;
+          if (payload.dropped_entries?.length) setDropped(true);
           const after = resumeAfter.current;
           const newLines: LogLine[] = [];
           for (const stream of payload.streams ?? []) {
@@ -340,31 +350,35 @@ export default function LogLiveTail(props: LogLiveTailProps) {
                 ? "bg-success"
                 : status === "disconnected"
                   ? "bg-danger"
-                  : "bg-warning animate-pulse"
+                  : "bg-warning"
             }`}
           />
-          <span className="text-text-muted capitalize">
-            {status === "reconnecting" ? "Reconnecting..." : status}
-          </span>
+          <span className="text-text-muted">{STATUS_LABELS[status]}</span>
           <SessionClusterBadge clusterId={pin.clusterId} />
           <span className="text-text-muted">
-            &middot; {props.lines.length} lines
+            &middot; {props.lines.length.toLocaleString()} lines, times in UTC
           </span>
+          {props.lines.length >= MAX_LINES && (
+            <span className="text-text-muted">
+              &middot; only the last {MAX_LINES.toLocaleString()} are kept
+            </span>
+          )}
+          {dropped && (
+            <span className="text-warning">
+              &middot; Loki dropped some lines
+            </span>
+          )}
           {error && <span className="text-danger">&middot; {error}</span>}
-          {error && status === "disconnected" && (
+          {status === "disconnected" && (
             <Button variant="ghost" size="sm" onClick={reconnect}>
               Reconnect
             </Button>
           )}
         </div>
         {!autoScroll && (
-          <button
-            type="button"
-            className="rounded bg-accent px-2 py-0.5 text-xs text-(--bg-base) font-semibold"
-            onClick={resumeScroll}
-          >
+          <Button variant="secondary" size="sm" onClick={resumeScroll}>
             Resume scroll
-          </button>
+          </Button>
         )}
       </div>
 
@@ -401,7 +415,10 @@ export default function LogLiveTail(props: LogLiveTailProps) {
                 })()}
               </span>
               {entry.labels?.pod && (
-                <span className="min-w-[120px] shrink-0 text-info">
+                <span
+                  className="min-w-[120px] shrink-0 text-info"
+                  title={entry.labels.pod}
+                >
                   {entry.labels.pod.slice(0, 18)}
                 </span>
               )}

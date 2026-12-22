@@ -50,12 +50,15 @@ test("shows the status cards, and Re-scan posts once and shows the new result", 
   await settle();
   expect(view.container.textContent).toContain("http://prom");
   expect(view.container.textContent).toContain("Not detected");
+  // Discovery never calls the service, so it cannot say "Running".
+  expect(view.container.textContent).toContain("Found");
+  expect(view.container.textContent).not.toContain("Running");
 
-  const button = body().getByRole("button", { name: "Re-scan Cluster" });
+  const button = body().getByRole("button", { name: "Re-scan cluster" });
   fireEvent.click(button);
   await settle();
-  expect(body().getByRole("button", { name: "Scanning..." })).toBeTruthy();
-  fireEvent.click(body().getByRole("button", { name: "Scanning..." }));
+  expect(body().getByRole("button", { name: "Scanning…" })).toBeTruthy();
+  fireEvent.click(body().getByRole("button", { name: "Scanning…" }));
   await settle();
   expect(calls.filter((c) => c.includes("rediscover")).length).toBe(1);
 
@@ -64,5 +67,5 @@ test("shows the status cards, and Re-scan posts once and shows the new result", 
   });
   await settle();
   expect(view.container.textContent).toContain("Detected (ServiceMonitor");
-  expect(body().getByRole("button", { name: "Re-scan Cluster" })).toBeTruthy();
+  expect(body().getByRole("button", { name: "Re-scan cluster" })).toBeTruthy();
 });

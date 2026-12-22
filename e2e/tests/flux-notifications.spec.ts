@@ -60,8 +60,10 @@ async function openTab(page: Page, tab: string): Promise<boolean> {
   return (await res.json()).data?.available === true;
 }
 
-function tabHeading(page: Page, name: string) {
-  return page.getByRole("heading", { name, exact: true, level: 1 });
+function selectedTab(page: Page, name: string) {
+  return page
+    .getByRole("link", { name, exact: true })
+    .and(page.locator('[aria-current="page"]'));
 }
 
 test.describe("Flux notifications", () => {
@@ -94,7 +96,7 @@ test.describe("Flux notifications", () => {
         page.getByRole("link", { name: heading, exact: true }),
       ).toBeVisible();
     }
-    await expect(tabHeading(page, "Providers")).toBeVisible();
+    await expect(selectedTab(page, "Providers")).toBeVisible();
   });
 
   // ── Tab navigation ──────────────────────────────────────────────
@@ -102,25 +104,25 @@ test.describe("Flux notifications", () => {
   test("selects the tab from the ?tab= parameter", async ({ page }) => {
     for (const { tab, heading } of [TABS[1], TABS[2], TABS[0]]) {
       await page.goto(`/gitops/notifications?tab=${tab}`);
-      await expect(tabHeading(page, heading)).toBeVisible();
+      await expect(selectedTab(page, heading)).toBeVisible();
     }
   });
 
   test("keeps the selected tab across a reload", async ({ page }) => {
     await page.goto("/gitops/notifications?tab=receivers");
-    await expect(tabHeading(page, "Receivers")).toBeVisible();
+    await expect(selectedTab(page, "Receivers")).toBeVisible();
     await page.reload();
-    await expect(tabHeading(page, "Receivers")).toBeVisible();
+    await expect(selectedTab(page, "Receivers")).toBeVisible();
   });
 
   test("switches tabs by clicking the tab links", async ({ page }) => {
     await page.goto("/gitops/notifications");
-    await expect(tabHeading(page, "Providers")).toBeVisible();
+    await expect(selectedTab(page, "Providers")).toBeVisible();
 
     for (const { tab, heading } of [TABS[1], TABS[2], TABS[0]]) {
       await page.getByRole("link", { name: heading, exact: true }).click();
       await expect(page).toHaveURL(new RegExp(`\\?tab=${tab}$`));
-      await expect(tabHeading(page, heading)).toBeVisible();
+      await expect(selectedTab(page, heading)).toBeVisible();
     }
   });
 
@@ -149,7 +151,7 @@ test.describe("Flux notifications", () => {
       );
       await expect(page.getByText(BANNER)).toBeVisible();
       await expect(
-        page.getByRole("button", { name: `Create ${kind}`, exact: true }),
+        page.getByRole("button", { name: `Create ${kind.toLowerCase()}`, exact: true }),
       ).toBeDisabled();
       // Not-installed is not a load failure: no error text, no table.
       await expect(
@@ -185,7 +187,7 @@ test.describe("Flux notifications", () => {
     test("opens and cancels the create provider form", async ({ page }) => {
       requireController(await openTab(page, "providers"));
       await page
-        .getByRole("button", { name: "Create Provider", exact: true })
+        .getByRole("button", { name: "Create provider", exact: true })
         .first()
         .click();
 
@@ -197,7 +199,7 @@ test.describe("Flux notifications", () => {
         "Type",
         "Address",
         "Channel",
-        "Secret Ref",
+        "Secret ref",
       ]) {
         await expect(dialog.getByText(label, { exact: true })).toBeVisible();
       }
@@ -209,7 +211,7 @@ test.describe("Flux notifications", () => {
     test("opens and cancels the create alert form", async ({ page }) => {
       requireController(await openTab(page, "alerts"));
       await page
-        .getByRole("button", { name: "Create Alert", exact: true })
+        .getByRole("button", { name: "Create alert", exact: true })
         .first()
         .click();
 
@@ -218,9 +220,9 @@ test.describe("Flux notifications", () => {
       for (const label of [
         "Name",
         "Namespace",
-        "Provider Reference",
-        "Event Severity",
-        "Event Sources",
+        "Provider reference",
+        "Event severity",
+        "Event sources",
       ]) {
         await expect(dialog.getByText(label, { exact: true })).toBeVisible();
       }
@@ -232,7 +234,7 @@ test.describe("Flux notifications", () => {
     test("opens and cancels the create receiver form", async ({ page }) => {
       requireController(await openTab(page, "receivers"));
       await page
-        .getByRole("button", { name: "Create Receiver", exact: true })
+        .getByRole("button", { name: "Create receiver", exact: true })
         .first()
         .click();
 
@@ -243,7 +245,7 @@ test.describe("Flux notifications", () => {
         "Namespace",
         "Type",
         "Resources",
-        "Secret Ref",
+        "Secret ref",
       ]) {
         await expect(dialog.getByText(label, { exact: true })).toBeVisible();
       }

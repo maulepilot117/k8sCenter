@@ -23,6 +23,9 @@ setupDom({ browser: true });
 
 const { default: LogExplorer } = await import("./LogExplorer.tsx");
 const { default: LogLiveTail } = await import("./LogLiveTail.tsx");
+const { default: LogVolumeHistogram } = await import(
+  "./LogVolumeHistogram.tsx"
+);
 
 /** Records what the island sends; opening is driven by the test. */
 class FakeWebSocket {
@@ -50,6 +53,7 @@ class FakeWebSocket {
 const REMOTE = "c-remote";
 const REMOTE_GENERATION = "2026-10-01T00:00:00Z";
 
+let requested: string[] = [];
 let refreshCalls = 0;
 /** When set, a session refresh waits for it before answering. */
 let refreshGate: Promise<void> | null = null;
@@ -74,12 +78,14 @@ function reply(status: number, body: unknown): Response {
 beforeEach(() => {
   FakeWebSocket.instances = [];
   globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  requested = [];
   refreshCalls = 0;
   refreshGate = null;
   statusReply = { status: 200, body: { data: { detected: false } } };
   queryReply = { status: 200, body: { data: { data: { result: [] } } } };
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
+    requested.push(url);
     if (url.includes("/auth/refresh")) {
       refreshCalls++;
       if (refreshGate) await refreshGate;
@@ -184,14 +190,14 @@ test("each reason Loki is unavailable on a remote cluster has its own copy", asy
     act(() => unmount());
   }
   expect(new Set(seen.values()).size).toBe(reasons.length);
-  expect(seen.get("loki_not_found")).toContain("Loki Not Found");
+  expect(seen.get("loki_not_found")).toContain("Loki not found");
   expect(seen.get("loki_not_found")).toContain("Settings > Clusters");
-  expect(seen.get("loki_unreachable")).toContain("Loki Unreachable");
+  expect(seen.get("loki_unreachable")).toContain("Loki unreachable");
   // Discovery lists Services cluster-wide when no well-known name answers,
   // so a grant without it still fails (loki/discovery.go).
   expect(seen.get("forbidden")).toContain("list on services cluster-wide");
   expect(seen.get("forbidden")).toContain("pods/portforward");
-  expect(seen.get("credentials_invalid")).toContain("Credentials Refused");
+  expect(seen.get("credentials_invalid")).toContain("Credentials refused");
 });
 
 test("a status request that fails without a reason does not claim Loki is missing", async () => {
@@ -199,8 +205,8 @@ test("a status request that fails without a reason does not claim Loki is missin
   statusReply = { status: 500, body: {} };
   await mountExplorer();
   const shown = byTestId("loki-unavailable")?.textContent ?? "";
-  expect(shown).toContain("Loki Status Unavailable");
-  expect(shown).not.toContain("Not Found");
+  expect(shown).toContain("Loki status unavailable");
+  expect(shown).not.toContain("not found");
 });
 
 test("the local cluster with no Loki keeps the deployment hint", async () => {
@@ -219,7 +225,7 @@ test("a status that cannot be read is shown as unavailable for its reason", asyn
   };
   await mountExplorer();
   expect(byTestId("loki-unavailable")?.textContent).toContain(
-    "Permission Needed",
+    "Permission needed",
   );
 });
 
@@ -411,7 +417,7 @@ test("a lost Loki connection resumes on the pinned cluster from the last line sh
       message: "server wording",
       retryable: true,
     });
-    expect(text()).toContain("Reconnecting...");
+    expect(text()).toContain("Reconnecting…");
 
     const second = await reconnectAfter(2_000);
     expect(second.sent[0]).toEqual({
@@ -432,7 +438,7 @@ test("a lost Loki connection resumes on the pinned cluster from the last line sh
     expect(tail.lines().map((l) => l.line)).toEqual([
       "one",
       "two",
-      "--- reconnected ---",
+      "Reconnected",
       "three",
     ]);
     expect(text()).not.toContain("server wording");
@@ -493,7 +499,7 @@ test("a resume whose socket closes before subscribing counts as a failed try", a
     });
     const second = await reconnectAfter(2_000);
     act(() => second.onclose?.());
-    expect(text()).toContain("Reconnecting...");
+    expect(text()).toContain("Reconnecting…");
     await reconnectAfter(5_000);
   } finally {
     jest.useRealTimers();
@@ -519,7 +525,7 @@ test("three failed tries stop and show the end, and Reconnect starts over", asyn
     expect(text()).toContain(
       "Loki on the selected cluster could not be reached.",
     );
-    expect(text()).not.toContain("Reconnecting...");
+    expect(text()).not.toContain("Reconnecting…");
 
     act(() => buttonNamed("Reconnect")?.click());
     expect(FakeWebSocket.instances.length).toBe(before + 1);
@@ -719,4 +725,99 @@ test("lines that arrive after the reader scrolled up do not pull the view down",
   } finally {
     globalThis.requestAnimationFrame = realRaf;
   }
+});
+
+test("a search names its namespace, reads newest first and says when capped", async () => {
+  statusReply = {
+    status: 200,
+    body: { data: { detected: true, detectedVia: "service-name" } },
+  };
+  const values = Array.from({ length: 999 }, (_, i) => [
+    String(1762300800000000000n + BigInt(i)),
+    `old ${i}`,
+  ]);
+  queryReply = {
+    status: 200,
+    body: {
+      data: {
+        data: {
+          result: [
+            { stream: {}, values },
+            { stream: {}, values: [["1762300900000000000", "newest line"]] },
+          ],
+        },
+      },
+    },
+  };
+  globalThis.history.replaceState(null, "", "/?namespace=team-a&pod=web-0");
+  try {
+    await mountExplorer();
+    expect(text()).toContain("select Run to search");
+    act(() => buttonNamed("Run")?.click());
+    await settle();
+    expect(byTestId("log-limit")?.textContent).toContain("Limit of 1,000");
+    expect(text().indexOf("newest line")).toBeLessThan(text().indexOf("old 0"));
+    const pod = document.querySelector(
+      'select[aria-label="Pod"]',
+    ) as HTMLSelectElement;
+    expect(pod.value).toBe("web-0");
+    const sent = requested.find((u) => u.includes("/v1/logs/query")) ?? "";
+    expect(
+      new URL(sent, "http://localhost").searchParams.get("namespace"),
+    ).toBe("team-a");
+  } finally {
+    globalThis.history.replaceState(null, "", "/");
+  }
+});
+
+test("a failed query is not reported as an empty result", async () => {
+  statusReply = { status: 200, body: { data: { detected: true } } };
+  queryReply = { status: 502, body: { error: { message: "boom" } } };
+  await mountExplorer();
+  act(() => buttonNamed("Run")?.click());
+  await settle();
+  expect(text()).toContain("boom");
+  expect(text()).not.toContain("No log entries found");
+});
+
+test("a line with no level is not called info", async () => {
+  statusReply = { status: 200, body: { data: { detected: true } } };
+  queryReply = {
+    status: 200,
+    body: {
+      data: {
+        data: {
+          result: [{ stream: {}, values: [["1762300800000000001", "hello"]] }],
+        },
+      },
+    },
+  };
+  await mountExplorer();
+  act(() => buttonNamed("Run")?.click());
+  await settle();
+  expect(text()).toContain("—hello");
+  expect(text()).not.toContain("Info—");
+});
+
+test("the volume strip counts bytes, as Loki's volume_range does", () => {
+  render(
+    <LogVolumeHistogram
+      data={[{ metric: {}, values: [[1762300800, "2048"]] }]}
+    />,
+  );
+  expect(text()).toContain("2.0 KiB in matched streams");
+});
+
+test("a tail that closes without a reason says so, offers Reconnect and reports drops", async () => {
+  mountTail();
+  const ws = openLatest();
+  deliver(ws, { type: "subscribed" });
+  deliver(ws, {
+    type: "log",
+    payload: { streams: [], dropped_entries: [{}] },
+  });
+  expect(text()).toContain("Loki dropped some lines");
+  act(() => ws.onclose?.());
+  expect(text()).toContain("Disconnected");
+  expect(buttonNamed("Reconnect")).toBeDefined();
 });
