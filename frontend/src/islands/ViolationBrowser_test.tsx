@@ -70,8 +70,8 @@ afterEach(() => {
   globalThis.history.replaceState({}, "", "/security/violations");
 });
 
-async function mount(): Promise<Element> {
-  const view = render(<ViolationBrowser />);
+async function mount(policy?: string): Promise<Element> {
+  const view = render(<ViolationBrowser policy={policy} />);
   for (let i = 0; i < 5; i++) {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
@@ -173,4 +173,22 @@ test("a list that shrinks under the reader's page and grows back stays on the cl
     selectedNamespace.value = "all";
   });
   expect(el.textContent).toContain("Page 1 of 2");
+});
+
+test("a ?policy= link lists that policy alone, not every name containing it", async () => {
+  VIOLATIONS = [
+    { ...violation("team-a", "one"), policy: "disallow-capabilities" },
+    { ...violation("team-a", "two"), policy: "disallow-capabilities-strict" },
+  ];
+  const el = await mount("disallow-capabilities");
+  expect(el.textContent).toContain("1 of 2 violations");
+  expect(el.textContent).toContain("Pod/one");
+
+  const clear = [...el.querySelectorAll("button")].find((b) =>
+    b.textContent?.startsWith("Clear policy filter"),
+  ) as HTMLButtonElement;
+  await act(async () => {
+    fireEvent.click(clear);
+  });
+  expect(el.textContent).toContain("2 of 2 violations");
 });
