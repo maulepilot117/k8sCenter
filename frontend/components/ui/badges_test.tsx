@@ -11,7 +11,6 @@ const { StatusBadge: CertStatusBadge, ExpiryBadge } = await import(
 const { ToolBadge } = await import("./GitOpsBadges.tsx");
 const { MeshBadge } = await import("./MeshBadges.tsx");
 const { SeverityDot, SourceBadge } = await import("./NotifCenterBadges.tsx");
-const { ProviderTypeBadge } = await import("./NotificationBadges.tsx");
 const { BlockingBadge, EngineBadge } = await import("./PolicyBadges.tsx");
 const { FixAvailableBadge, SeverityCount } = await import("./ScanBadges.tsx");
 
@@ -56,18 +55,16 @@ test("certificate badges", () => {
   expect(classOf("3d ago")).toContain("text-danger");
 });
 
-test("ToolBadge, MeshBadge, ProviderTypeBadge use ColorBadge, an engine is plain", () => {
+test("MeshBadge uses ColorBadge, a tool and an engine are plain", () => {
   render(
     <>
       <ToolBadge tool="argocd" />
       <MeshBadge mesh="istio" />
       <EngineBadge engine="kyverno" />
-      <ProviderTypeBadge type="slack" />
     </>,
   );
-  for (const text of ["Argo CD", "Istio", "slack"]) {
-    expect(classOf(text)).toBe(COLOR_BADGE_CLASS);
-  }
+  expect(classOf("Istio")).toBe(COLOR_BADGE_CLASS);
+  expect(classOf("Argo CD")).not.toBe(COLOR_BADGE_CLASS);
   expect(classOf("Kyverno")).toBe("text-text-secondary");
 });
 

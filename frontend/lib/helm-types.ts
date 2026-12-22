@@ -225,11 +225,11 @@ export function helmStatusExplanation(
 ): string | null {
   switch (status) {
     case "ambiguous":
-      return "Pick a source — several packages match this chart.";
+      return "Several packages match this chart. Pick a source.";
     case "none":
       return "No source found for this chart.";
     case "unlinked":
-      return "Unlinked — no source is being tracked.";
+      return "Unlinked. No source is being tracked.";
     case "unreachable":
       return `${helmUnreachableLabel(sourceKind)}.`;
     case "pending":

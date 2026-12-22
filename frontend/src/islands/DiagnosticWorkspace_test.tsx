@@ -221,8 +221,8 @@ for (const { name, results, text, banner, tone } of [
     name: "no failures",
     results: [check("pass", "info")],
     text: "All checks passed",
-    banner: "bg-success-dim",
-    tone: "text-success",
+    banner: "bg-surface",
+    tone: "text-text-primary",
   },
 ]) {
   test(`the status banner takes the ${tone} tone for ${name}`, async () => {
@@ -386,4 +386,16 @@ test("the namespace field follows a top-bar change until the user types one", as
   } finally {
     selectedNamespace.value = before;
   }
+});
+
+test("a response with no checks does not claim they passed", async () => {
+  const root = await mount(200, {
+    data: {
+      target: { kind: "Pod", name: "web", namespace: "team-a" },
+      results: [],
+      blastRadius: { directlyAffected: [], potentiallyAffected: [] },
+    },
+  });
+  expect(root.textContent).toContain("No checks ran");
+  expect(root.textContent).not.toContain("All checks passed");
 });

@@ -304,3 +304,47 @@ test("ApplicationSet Delete needs the name typed before it can be confirmed", as
   expect(confirm.disabled).toBe(false);
   expect(writes()).toHaveLength(0);
 });
+
+test("an unread child list is not reported as zero applications", async () => {
+  serve({
+    ...APPSET_DETAIL,
+    appSet: { ...APPSET_DETAIL.appSet, generatedAppCount: 0 },
+    applications: null,
+  });
+  render(<GitOpsAppSetDetail id="argocd:argocd:team-apps" />);
+  await settle();
+
+  expect(body().getByRole("tab", { name: "Applications" })).toBeTruthy();
+  fireEvent.click(body().getByRole("button", { name: "Delete" }));
+  await settle();
+  expect(body().getByRole("dialog").textContent).toContain("number unknown");
+});
+
+test("deleting with preserve on says the child Applications are deleted", async () => {
+  serve({
+    ...APPSET_DETAIL,
+    appSet: { ...APPSET_DETAIL.appSet, preserveOnDeletion: true },
+  });
+  render(<GitOpsAppSetDetail id="argocd:argocd:team-apps" />);
+  await settle();
+
+  fireEvent.click(body().getByRole("button", { name: "Delete" }));
+  await settle();
+  expect(body().getByRole("dialog").textContent).toContain(
+    "delete the ApplicationSet and 2 child Applications",
+  );
+});
+
+test("a HelmRelease does not claim it has no managed resources", async () => {
+  serve({
+    app: { ...APP, tool: "fluxcd", kind: "HelmRelease" },
+  });
+  render(<GitOpsAppDetail id="flux-hr:web:guestbook" />);
+  await settle();
+
+  fireEvent.click(body().getByRole("tab", { name: "Resources" }));
+  await settle();
+  expect(document.body.textContent).toContain(
+    "do not report their managed resources",
+  );
+});

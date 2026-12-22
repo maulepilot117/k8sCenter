@@ -2,12 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import DetailShell from "@/components/k8s/DetailShell.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import { Field, SectionHeader, Timestamp } from "@/components/ui/Field.tsx";
 import {
   HEALTH_COLORS,
   HealthStatusBadge,
   SYNC_COLORS,
-  SyncStatusBadge,
-  ToolBadge,
 } from "@/components/ui/GitOpsBadges.tsx";
 import GlassCard from "@/components/ui/GlassCard.tsx";
 import type { Tone } from "@/components/ui/glass/StatusBadge.tsx";
@@ -38,27 +37,9 @@ const SYNC_TONE: Record<string, Tone> = {
   unknown: "neutral",
 };
 
-/** GitOps icon — minimal SVG */
-function GitOpsIcon() {
-  return (
-    <svg
-      width="20"
-      height="20"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      style={{ color: "var(--accent)" }}
-    >
-      <circle cx="12" cy="12" r="3" />
-      <circle cx="12" cy="5" r="2" />
-      <circle cx="12" cy="19" r="2" />
-      <line x1="12" y1="7" x2="12" y2="9" />
-      <line x1="12" y1="15" x2="12" y2="17" />
-    </svg>
-  );
+/** Healthy states are plain text; only a problem takes a color. */
+function statusColor(color: string | undefined): string {
+  return !color || color === "var(--success)" ? "var(--text-secondary)" : color;
 }
 
 export default function GitOpsAppDetail({ id }: { id: string }) {
@@ -222,7 +203,10 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
     if (!app) return;
     const shortRev = revision.length > 7 ? revision.slice(0, 7) : revision;
     const dateStr = deployedAt
-      ? new Date(deployedAt).toLocaleString()
+      ? new Date(deployedAt).toLocaleString(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })
       : "unknown date";
     requestConfirm(
       `Roll back ${app.name}?`,
@@ -273,7 +257,7 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
   const syncLabel =
     {
       synced: "Synced",
-      outofsync: "Out of Sync",
+      outofsync: "Out of sync",
       progressing: "Progressing",
       stalled: "Stalled",
       failed: "Failed",
@@ -328,7 +312,7 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
         onClick={handleRefresh}
         disabled={refreshing || actionInFlight}
       >
-        {refreshing ? "Refreshing..." : "Refresh"}
+        {refreshing ? "Refreshing…" : "Refresh"}
       </Button>
     </>
   );
@@ -336,29 +320,12 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
   /* ── Overview tab ─────────────────────────────────────────────── */
   const overviewPanel = (
     <GlassCard>
-      <div className="flex items-center gap-2 flex-wrap mb-4">
-        <ToolBadge tool={app.tool as string} />
-        <SyncStatusBadge status={app.syncStatus} />
-        <HealthStatusBadge status={app.healthStatus} />
-        {app.suspended && (
-          <span
-            className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium"
-            style={{
-              color: "var(--text-muted)",
-              background: "var(--bg-elevated)",
-            }}
-          >
-            Suspended
-          </span>
-        )}
-      </div>
-      <h2
-        className="text-xs font-semibold uppercase tracking-wider mb-3"
-        style={{ color: "var(--text-muted)" }}
-      >
-        Source
-      </h2>
+      <SectionHeader>Source</SectionHeader>
       <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm">
+        <Field
+          label="Health"
+          value={<HealthStatusBadge status={app.healthStatus} />}
+        />
         {app.source.repoURL && (
           <div>
             <dt style={{ color: "var(--text-muted)" }}>Repository</dt>
@@ -389,7 +356,7 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
         )}
         {app.source.targetRevision && (
           <div>
-            <dt style={{ color: "var(--text-muted)" }}>Target Revision</dt>
+            <dt style={{ color: "var(--text-muted)" }}>Target revision</dt>
             <dd className="font-mono" style={{ color: "var(--text-primary)" }}>
               {app.source.targetRevision}
             </dd>
@@ -407,7 +374,7 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
         {app.destinationNamespace && (
           <div>
             <dt style={{ color: "var(--text-muted)" }}>
-              Destination Namespace
+              Destination namespace
             </dt>
             <dd style={{ color: "var(--text-primary)" }}>
               {app.destinationNamespace}
@@ -416,7 +383,7 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
         )}
         {app.destinationCluster && (
           <div>
-            <dt style={{ color: "var(--text-muted)" }}>Destination Cluster</dt>
+            <dt style={{ color: "var(--text-muted)" }}>Destination cluster</dt>
             <dd style={{ color: "var(--text-primary)" }}>
               {app.destinationCluster}
             </dd>
@@ -432,6 +399,8 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
   // defaults to false) and Flux inventories never carry it, so a column of
   // dashes would only look like missing data.
   const anyHealth = (resources ?? []).some((r) => r.health);
+  // The backend reads no inventory from a HelmRelease.
+  const isHelmRelease = app.kind === "HelmRelease";
   const resourcesPanel =
     resources && resources.length > 0 ? (
       <div className="space-y-2">
@@ -485,13 +454,13 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
             <tbody className="divide-y divide-border-subtle">
               {resources.map((r: ManagedResource, i: number) => {
                 const href = resourceHref(r.kind, r.namespace, r.name);
-                const syncColor =
-                  SYNC_COLORS[r.status.toLowerCase()] ??
-                  "var(--text-secondary)";
-                const healthColor = r.health
-                  ? (HEALTH_COLORS[r.health.toLowerCase()] ??
-                    "var(--text-secondary)")
-                  : undefined;
+                const syncColor = statusColor(
+                  SYNC_COLORS[r.status.toLowerCase()],
+                );
+                const health = r.health?.toLowerCase() ?? "";
+                const healthColor = statusColor(
+                  health === "missing" ? "var(--error)" : HEALTH_COLORS[health],
+                );
                 return (
                   <tr
                     // biome-ignore lint/suspicious/noArrayIndexKey: managed resources have no unique id, so the key is the identity plus position
@@ -523,17 +492,19 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
                       className="px-3 py-2"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      {r.namespace ?? "-"}
+                      {r.namespace || "—"}
                     </td>
                     <td className="px-3 py-2">
-                      <span style={{ color: syncColor }}>{r.status}</span>
+                      <span style={{ color: syncColor }}>
+                        {r.status || "—"}
+                      </span>
                     </td>
                     {anyHealth && (
                       <td className="px-3 py-2">
                         {r.health ? (
                           <span style={{ color: healthColor }}>{r.health}</span>
                         ) : (
-                          <span style={{ color: "var(--text-muted)" }}>-</span>
+                          <span style={{ color: "var(--text-muted)" }}>—</span>
                         )}
                       </td>
                     )}
@@ -560,12 +531,16 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
         }}
       >
         <p style={{ color: "var(--text-muted)" }}>
-          No managed resources found.
+          {isHelmRelease
+            ? "Flux HelmReleases do not report their managed resources."
+            : "No managed resources found."}
         </p>
       </div>
     );
 
   /* ── History tab ──────────────────────────────────────────────── */
+  // Argo CD history entries carry no status.
+  const anyStatus = (history ?? []).some((h) => h.status);
   const historyPanel =
     history && history.length > 0 ? (
       <div
@@ -587,12 +562,14 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
               >
                 Revision
               </th>
-              <th
-                className="px-3 py-2 text-left text-xs font-medium"
-                style={{ color: "var(--text-muted)" }}
-              >
-                Status
-              </th>
+              {anyStatus && (
+                <th
+                  className="px-3 py-2 text-left text-xs font-medium"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Status
+                </th>
+              )}
               <th
                 className="px-3 py-2 text-left text-xs font-medium"
                 style={{ color: "var(--text-muted)" }}
@@ -603,7 +580,7 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
                 className="px-3 py-2 text-left text-xs font-medium"
                 style={{ color: "var(--text-muted)" }}
               >
-                Deployed At
+                Deployed at
               </th>
               {isArgo && (
                 <th
@@ -617,8 +594,9 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
           </thead>
           <tbody className="divide-y divide-border-subtle">
             {history.map((h: RevisionEntry, i: number) => {
-              const syncColor =
-                SYNC_COLORS[h.status.toLowerCase()] ?? "var(--text-secondary)";
+              const syncColor = statusColor(
+                SYNC_COLORS[h.status.toLowerCase()],
+              );
               const ci = commits[h.revision];
               const commitUrl = ci?.webUrl?.startsWith("https://")
                 ? ci.webUrl
@@ -662,9 +640,13 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
                       </a>
                     )}
                   </td>
-                  <td className="px-3 py-2">
-                    <span style={{ color: syncColor }}>{h.status}</span>
-                  </td>
+                  {anyStatus && (
+                    <td className="px-3 py-2">
+                      <span style={{ color: syncColor }}>
+                        {h.status || "—"}
+                      </span>
+                    </td>
+                  )}
                   <td
                     className="px-3 py-2 max-w-xs"
                     style={{ color: "var(--text-secondary)" }}
@@ -696,16 +678,14 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
                         </div>
                       </div>
                     ) : (
-                      (h.message ?? "-")
+                      (h.message ?? "—")
                     )}
                   </td>
                   <td
                     className="px-3 py-2"
                     style={{ color: "var(--text-muted)" }}
                   >
-                    {h.deployedAt
-                      ? new Date(h.deployedAt).toLocaleString()
-                      : "-"}
+                    {h.deployedAt ? <Timestamp iso={h.deployedAt} /> : "—"}
                   </td>
                   {isArgo && (
                     <td className="px-3 py-2 text-right">
@@ -735,7 +715,9 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
         }}
       >
         <p style={{ color: "var(--text-muted)" }}>
-          Revision history not available for this application type.
+          {app.kind === "Kustomization"
+            ? "Flux Kustomizations do not keep revision history."
+            : "No revision history recorded."}
         </p>
       </div>
     );
@@ -743,7 +725,6 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
   return (
     <>
       <DetailShell
-        icon={<GitOpsIcon />}
         title={app.name}
         subtitle={`${
           isArgo ? "Argo CD" : "Flux"
@@ -752,7 +733,12 @@ export default function GitOpsAppDetail({ id }: { id: string }) {
         actions={actionButtons}
         tabs={[
           { id: "overview", label: "Overview" },
-          { id: "resources", label: `Resources (${resources?.length ?? 0})` },
+          {
+            id: "resources",
+            label: isHelmRelease
+              ? "Resources"
+              : `Resources (${resources?.length ?? 0})`,
+          },
           { id: "history", label: "History" },
         ]}
         active={activeTab}

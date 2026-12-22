@@ -285,3 +285,41 @@ test("a pan across several moves in one session ends at the final pointer positi
   });
   await waitFor(() => expect(viewBox(svg)[0]).toBeCloseTo(panX - 200, 5));
 });
+
+test("a capped graph says it is incomplete and why", async () => {
+  const root = await mount(200, {
+    data: { ...GRAPH, truncated: true, errors: { pods: "pods were not read" } },
+  });
+  const notice = root.querySelector('[data-testid="topology-partial"]');
+  expect(notice?.textContent).toContain("some resources are left out");
+  expect(notice?.textContent).toContain("pods were not read");
+});
+
+test("a whole graph carries no incomplete notice", async () => {
+  const root = await mount(200, { data: GRAPH });
+  expect(root.querySelector('[data-testid="topology-partial"]')).toBeNull();
+});
+
+test("with no namespace selected, one can be chosen in place", () => {
+  stubFetch(200, { data: [] });
+  const { container } = render(<NamespaceTopology />);
+  expect(
+    container.querySelector('select[aria-label="Namespace"]'),
+  ).not.toBeNull();
+});
+
+test("a node's Investigate link opens diagnostics for that resource", async () => {
+  const svg = await mountGraph();
+  const node = [...svg.querySelectorAll("g")].find((g) =>
+    g.textContent?.includes("pod-b"),
+  ) as SVGGElement;
+  await act(async () => {
+    node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  const link = [...document.querySelectorAll("a")].find(
+    (a) => a.textContent === "Investigate",
+  );
+  expect(link?.getAttribute("href")).toBe(
+    "/observability/investigate?namespace=foo&kind=Pod&name=pod-b",
+  );
+});

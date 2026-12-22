@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { act, render, setupDom } from "@/src/test-utils/render.tsx";
+import { act, fireEvent, render, setupDom } from "@/src/test-utils/render.tsx";
 
 /**
  * The filter bar starts from the global namespace picker. The picker's
@@ -65,4 +65,72 @@ test("a selected namespace is carried into the query", () => {
   selectedNamespace.value = "team-a";
   const { query } = mountAndRun();
   expect(query).toBe('{namespace="team-a"}');
+});
+
+test("the Warning level also matches level=warning", () => {
+  const queries: string[] = [];
+  const { container } = render(
+    <LogFilterBar
+      onSearch={(q) => queries.push(q)}
+      onLiveTail={() => {}}
+      onStopTail={() => {}}
+      isTailing={false}
+      loading={false}
+    />,
+  );
+  fireEvent.change(
+    container.querySelector('select[aria-label="Level"]') as HTMLSelectElement,
+    { target: { value: "warn" } },
+  );
+  const run = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent?.trim() === "Run",
+  );
+  act(() => run?.click());
+  expect(queries.at(-1)).toContain('level=~"(?i)warn(ing)?"');
+});
+
+test("quotes in the search text are escaped, not pasted into the query", () => {
+  const queries: string[] = [];
+  const { container } = render(
+    <LogFilterBar
+      onSearch={(q) => queries.push(q)}
+      onLiveTail={() => {}}
+      onStopTail={() => {}}
+      isTailing={false}
+      loading={false}
+    />,
+  );
+  fireEvent.change(
+    container.querySelector('input[placeholder^="Search"]') as HTMLInputElement,
+    { target: { value: 'status="failed"' } },
+  );
+  const run = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent?.trim() === "Run",
+  );
+  act(() => run?.click());
+  expect(queries.at(-1)).toContain('|= "status=\\"failed\\""');
+});
+
+test("a LogQL query still names the selected namespace", () => {
+  selectedNamespace.value = "team-a";
+  const scopes: string[] = [];
+  const { container } = render(
+    <LogFilterBar
+      onSearch={(...args) => scopes.push(args[5])}
+      onLiveTail={() => {}}
+      onStopTail={() => {}}
+      isTailing={false}
+      loading={false}
+    />,
+  );
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.trim() === label)
+        ?.click(),
+    );
+  press("LogQL");
+  press("Run");
+  // Without it the server refuses the query of anyone who is not an admin.
+  expect(scopes).toEqual(["team-a"]);
 });

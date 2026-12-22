@@ -1,5 +1,8 @@
 import { type KeyboardEvent, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
+import Segmented from "@/components/ui/form/Segmented.tsx";
 import { SparklineChart } from "@/components/ui/SparklineChart.tsx";
 import { apiGet } from "@/lib/api.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -48,7 +51,7 @@ export function summarizeSeries(
 }
 
 function formatSample(v: number | null): string {
-  if (v === null) return "N/A";
+  if (v === null) return "—";
   return Number.isInteger(v) ? String(v) : v.toPrecision(4);
 }
 
@@ -74,10 +77,10 @@ function RangeCell({ values }: { values: Array<[number, string]> }) {
 }
 
 const TIME_RANGES = [
-  { label: "Last 1h", value: "1h" },
-  { label: "Last 6h", value: "6h" },
-  { label: "Last 24h", value: "24h" },
-  { label: "Last 7d", value: "7d" },
+  { label: "Last hour", value: "1h" },
+  { label: "Last 6 hours", value: "6h" },
+  { label: "Last 24 hours", value: "24h" },
+  { label: "Last 7 days", value: "7d" },
 ];
 
 function subtractDuration(d: string): Date {
@@ -156,62 +159,44 @@ export default function PromQLQuery() {
       {/* Query input */}
       <div className="space-y-3">
         <div>
-          <label className="block text-sm font-medium text-text-secondary mb-1">
-            PromQL Expression
+          <label
+            htmlFor="promql-expression"
+            className="mb-1 block text-[13px] font-medium text-text-secondary"
+          >
+            PromQL expression
           </label>
           <textarea
+            id="promql-expression"
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={handleKeyDown}
             placeholder='up{job="prometheus"}'
             rows={3}
-            className="w-full rounded-md border border-border-primary bg-surface px-3 py-2 font-mono text-sm text-text-primary placeholder:text-text-muted focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand text-text-primary"
+            className="w-full rounded-md border border-border-primary bg-surface px-3 py-2 font-mono text-sm text-text-primary placeholder:text-text-muted focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
           />
           <p className="mt-1 text-xs text-text-muted">
-            Press Ctrl+Enter to run query
+            Ctrl+Enter runs the query
           </p>
         </div>
 
         {/* Query type and controls */}
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex rounded-md border border-border-primary">
-            <button
-              type="button"
-              onClick={() => setQueryType("instant")}
-              className={`px-3 py-1.5 text-sm ${
-                queryType === "instant"
-                  ? "bg-brand"
-                  : "text-text-secondary hover:bg-hover"
-              }`}
-              style={
-                queryType === "instant"
-                  ? { color: "var(--bg-base)" }
-                  : undefined
+          <div className="w-48">
+            <Segmented
+              value={queryType === "instant" ? "Instant" : "Range"}
+              options={["Instant", "Range"]}
+              onChange={(v) =>
+                setQueryType(v === "Instant" ? "instant" : "range")
               }
-            >
-              Instant
-            </button>
-            <button
-              type="button"
-              onClick={() => setQueryType("range")}
-              className={`px-3 py-1.5 text-sm border-l border-border-primary ${
-                queryType === "range"
-                  ? "bg-brand"
-                  : "text-text-secondary hover:bg-hover"
-              }`}
-              style={
-                queryType === "range" ? { color: "var(--bg-base)" } : undefined
-              }
-            >
-              Range
-            </button>
+            />
           </div>
 
           {queryType === "range" && (
             <select
+              aria-label="Time range"
               value={timeRange}
               onChange={(e) => setTimeRange(e.currentTarget.value)}
-              className="rounded-md border border-border-primary bg-surface px-3 py-1.5 text-sm text-text-secondary text-text-secondary"
+              className="rounded-md border border-border-primary bg-surface px-3 py-1.5 text-sm text-text-secondary"
             >
               {TIME_RANGES.map((r) => (
                 <option key={r.value} value={r.value}>
@@ -221,15 +206,9 @@ export default function PromQLQuery() {
             </select>
           )}
 
-          <button
-            type="button"
-            onClick={runQuery}
-            disabled={loading || !query.trim()}
-            className="rounded-md bg-brand px-4 py-1.5 text-sm font-medium hover:bg-brand/90 disabled:opacity-50"
-            style={{ color: "var(--bg-base)" }}
-          >
-            {loading ? "Running..." : "Run Query"}
-          </button>
+          <Button onClick={runQuery} disabled={loading || !query.trim()}>
+            {loading ? "Running…" : "Run query"}
+          </Button>
         </div>
       </div>
 
@@ -239,25 +218,20 @@ export default function PromQLQuery() {
       {/* Results */}
       {result && (
         <div className="space-y-2">
-          <div className="flex items-center gap-2 text-sm text-text-muted">
-            <span>Type: {result.resultType}</span>
-            <span>|</span>
-            <span>{result.result.length} result(s)</span>
-            {result.warnings && result.warnings.length > 0 && (
-              <span className="text-warning">
-                | {result.warnings.length} warning(s)
-              </span>
-            )}
-          </div>
+          <p className="m-0 text-[13px] text-text-muted">
+            {result.result.length}{" "}
+            {result.result.length === 1 ? "result" : "results"}, type{" "}
+            {result.resultType}
+          </p>
 
           {result.warnings?.map((w, i) => (
-            <div
+            <Alert
               // biome-ignore lint/suspicious/noArrayIndexKey: warnings are plain strings that can repeat, and the list is replaced whole on each query
               key={i}
-              className="rounded-md border border-warning bg-warning-dim px-3 py-2 text-sm text-warning"
+              variant="warning"
             >
               {w}
-            </div>
+            </Alert>
           ))}
 
           {result.result.length === 0 ? (
@@ -265,14 +239,14 @@ export default function PromQLQuery() {
               No results
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+            <div className="overflow-x-auto rounded-2xl border border-border-primary bg-surface">
+              <table className="w-full text-[13px]">
                 <thead>
                   <tr className="border-b border-border-primary">
-                    <th className="px-3 py-2 text-left font-medium text-text-muted">
+                    <th className="px-4 py-3 text-left text-xs font-medium text-text-muted">
                       Metric
                     </th>
-                    <th className="px-3 py-2 text-left font-medium text-text-muted">
+                    <th className="px-4 py-3 text-left text-xs font-medium text-text-muted">
                       Value
                     </th>
                   </tr>
@@ -287,7 +261,7 @@ export default function PromQLQuery() {
                     ) : r.values ? (
                       <RangeCell values={r.values} />
                     ) : (
-                      "N/A"
+                      "—"
                     );
                     return (
                       <tr
@@ -295,10 +269,10 @@ export default function PromQLQuery() {
                         key={i}
                         className="border-b border-border-subtle"
                       >
-                        <td className="px-3 py-2 font-mono text-xs text-text-secondary">
-                          {`{${metricLabel}}` || "{}"}
+                        <td className="px-4 py-3 font-mono text-xs text-text-secondary">
+                          {`{${metricLabel}}`}
                         </td>
-                        <td className="px-3 py-2 font-mono text-xs text-text-primary">
+                        <td className="px-4 py-3 font-mono text-xs text-text-primary">
                           {value}
                         </td>
                       </tr>

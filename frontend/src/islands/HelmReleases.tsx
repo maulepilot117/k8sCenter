@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/Button.tsx";
+import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { ApiError, apiGet, apiPost } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
@@ -20,25 +22,48 @@ import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 const COLUMNS: Column[] = [
-  { key: "name", label: "Name" },
-  { key: "namespace", label: "Namespace" },
-  { key: "chart", label: "Chart" },
-  { key: "chartVersion", label: "Chart Version", width: "120px" },
-  { key: "appVersion", label: "App Version", width: "120px" },
-  { key: "latest", label: "Latest", width: "170px" },
-  { key: "status", label: "Status", width: "150px" },
-  { key: "revision", label: "Revision", width: "80px", align: "right" },
-  { key: "updated", label: "Updated", width: "100px" },
+  { key: "name", label: "Name", width: "minmax(0, 2fr)" },
+  { key: "namespace", label: "Namespace", width: "minmax(0, 1.4fr)" },
+  { key: "chart", label: "Chart", width: "minmax(0, 1.4fr)" },
+  { key: "chartVersion", label: "Chart version", width: "90px" },
+  { key: "appVersion", label: "App version", width: "84px" },
+  { key: "latest", label: "Latest", width: "150px" },
+  { key: "status", label: "Status", width: "104px" },
+  { key: "revision", label: "Revision", width: "56px", align: "right" },
+  { key: "updated", label: "Updated", width: "64px" },
 ];
+
+/** A release status: healthy is quiet, only a problem is filled. */
+export function ReleaseStatus({ status }: { status: string }) {
+  const words = status.replaceAll("-", " ");
+  return (
+    <StatusBadge
+      label={words.charAt(0).toUpperCase() + words.slice(1)}
+      tone={helmStatusTone(status)}
+    />
+  );
+}
+
+/** Relative time with the exact value on hover. */
+export function Ago({ iso }: { iso: string }) {
+  return <span title={iso}>{timeAgo(iso)}</span>;
+}
+
+/** One line, ellipsized, with the full value on hover. */
+function Cut({ text }: { text: string }) {
+  return (
+    <span className="block truncate" title={text}>
+      {text || "—"}
+    </span>
+  );
+}
 
 const ALL_NAMESPACES_FORBIDDEN =
   "You don't have access to list Helm releases in every namespace. Pick a namespace to see the releases you can access.";
 
-const linkClass = "text-brand hover:underline";
-
 function UpdateBadge() {
   return (
-    <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-medium text-(--bg-base)">
+    <span className="rounded bg-(--accent-dim) px-1.5 py-0.5 text-xs font-medium text-brand">
       Update
     </span>
   );
@@ -52,7 +77,7 @@ function LatestCell({ r }: { r: HelmReleaseSummary }) {
   // "unlinked" is a removed link, treated like no source at all.
   if (t.status === "none" || t.status === "unlinked") {
     return (
-      <a href={href} className={linkClass}>
+      <a href={href} className="text-text-muted hover:underline">
         No source
       </a>
     );
@@ -62,7 +87,7 @@ function LatestCell({ r }: { r: HelmReleaseSummary }) {
   }
   if (t.status === "ambiguous") {
     return (
-      <a href={href} className={linkClass}>
+      <a href={href} className="text-text-secondary underline">
         Pick source
       </a>
     );
@@ -170,40 +195,35 @@ export default function HelmReleases() {
       )
     : releases;
 
+  // No counts until the list has loaded: a pending or failed load is not zero.
+  const count =
+    loading || error
+      ? undefined
+      : q
+        ? `${filtered.length} of ${releases.length} releases`
+        : `${releases.length} ${releases.length === 1 ? "release" : "releases"}`;
+
   return (
     <div>
-      <div className="flex items-center justify-between mb-1">
-        <h1 className="text-2xl font-medium text-text-primary">
-          Helm Releases
-        </h1>
-        <div className="flex gap-3">
-          {isAdmin && (
-            <button
-              type="button"
-              disabled={checking}
-              onClick={checkNow}
-              className="rounded-md border border-border-primary px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover disabled:opacity-50"
-            >
-              Check now
-            </button>
-          )}
-          <a
-            href="/helm/install"
-            className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-(--bg-base)"
-          >
-            Install chart
-          </a>
-        </div>
-      </div>
-      <p className="text-sm text-text-muted mb-6">
-        {filtered.length} of {releases.length} releases
-      </p>
+      <PageHeader title="Helm releases" description={count}>
+        {isAdmin && (
+          <Button variant="secondary" disabled={checking} onClick={checkNow}>
+            Check now
+          </Button>
+        )}
+        <a
+          href="/helm/install"
+          className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base)"
+        >
+          Install chart
+        </a>
+      </PageHeader>
 
       <div className="mb-4 max-w-xs">
         <SearchBar
           value={search}
           onInput={setSearch}
-          placeholder="Filter by name or chart..."
+          placeholder="Filter by name or chart…"
         />
       </div>
 
@@ -223,35 +243,44 @@ export default function HelmReleases() {
         <p className="text-sm py-4 text-text-muted">No Helm releases found.</p>
       )}
 
+      {!loading && !error && releases.length > 0 && filtered.length === 0 && (
+        <p className="text-sm py-4 text-text-muted">
+          No releases match the filter.
+        </p>
+      )}
+
       {!loading && !error && filtered.length > 0 && (
         <ResourceTable
           columns={COLUMNS}
+          chevron={false}
           rows={filtered.map((r) => ({
             id: `${r.namespace}/${r.name}`,
             cells: {
               name: (
                 <a
                   href={helmReleaseHref(r.namespace, r.name)}
-                  className="font-mono font-medium text-text-primary hover:underline"
+                  title={r.name}
+                  className="block truncate font-mono font-medium text-text-primary hover:underline"
                 >
                   {r.name}
                 </a>
               ),
               namespace: (
-                <span className="text-text-secondary">{r.namespace}</span>
-              ),
-              chart: r.chart,
-              chartVersion: <span className="font-mono">{r.chartVersion}</span>,
-              appVersion: <span className="font-mono">{r.appVersion}</span>,
-              latest: <LatestCell r={r} />,
-              status: (
-                <span className="inline-flex items-center gap-2">
-                  <StatusDot status={helmStatusTone(r.status)} size={8} />
-                  {r.status}
+                <span className="text-text-secondary">
+                  <Cut text={r.namespace} />
                 </span>
               ),
+              chart: <Cut text={r.chart} />,
+              chartVersion: (
+                <span className="font-mono">{r.chartVersion || "—"}</span>
+              ),
+              appVersion: (
+                <span className="font-mono">{r.appVersion || "—"}</span>
+              ),
+              latest: <LatestCell r={r} />,
+              status: <ReleaseStatus status={r.status} />,
               revision: r.revision,
-              updated: timeAgo(r.updated),
+              updated: <Ago iso={r.updated} />,
             },
           }))}
         />

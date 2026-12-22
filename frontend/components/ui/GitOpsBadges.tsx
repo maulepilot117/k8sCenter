@@ -2,11 +2,6 @@ import { ColorBadge } from "@/components/ui/PolicyBadges.tsx";
 import type { HealthStatus, SyncStatus } from "@/lib/gitops-types.ts";
 
 /** Shared color maps for GitOps UI */
-export const TOOL_COLORS: Record<string, string> = {
-  argocd: "var(--warning)",
-  fluxcd: "var(--accent)",
-};
-
 export const SYNC_COLORS: Record<string, string> = {
   synced: "var(--success)",
   outofsync: "var(--error)",
@@ -31,18 +26,13 @@ export function ToolBadge({ tool }: { tool: string }) {
     both: "Multi-tool",
     "": "Unknown",
   };
-  return (
-    <ColorBadge
-      label={labels[tool] ?? tool}
-      color={TOOL_COLORS[tool] ?? "var(--text-muted)"}
-    />
-  );
+  return <ColorBadge label={labels[tool] ?? tool} color="var(--text-muted)" />;
 }
 
 export function SyncStatusBadge({ status }: { status: SyncStatus }) {
   const labels: Record<string, string> = {
     synced: "Synced",
-    outofsync: "Out of Sync",
+    outofsync: "Out of sync",
     progressing: "Progressing",
     stalled: "Stalled",
     failed: "Failed",

@@ -1,4 +1,5 @@
-import { KIND_ROUTE_MAP } from "@/lib/types/diagnostics.ts";
+import StatusBadge, { type Tone } from "@/components/ui/glass/StatusBadge.tsx";
+import { getResourceSection, KIND_ROUTE_MAP } from "@/lib/types/diagnostics.ts";
 
 export interface AffectedResource {
   kind: string;
@@ -13,42 +14,19 @@ interface BlastRadiusPanelProps {
   namespace: string;
 }
 
-function healthColor(health: string): string {
-  switch (health) {
-    case "healthy":
-      return "var(--success)";
-    case "degraded":
-      return "var(--warning)";
-    case "failing":
-      return "var(--error)";
-    default:
-      return "var(--text-muted)";
-  }
-}
-
-function healthBg(health: string): string {
-  switch (health) {
-    case "healthy":
-      return "var(--success-dim)";
-    case "degraded":
-      return "var(--warning-dim)";
-    case "failing":
-      return "var(--error-dim)";
-    default:
-      return "var(--bg-elevated)";
-  }
-}
+const HEALTH: Record<string, { label: string; tone: Tone }> = {
+  healthy: { label: "Healthy", tone: "ok" },
+  degraded: { label: "Degraded", tone: "warn" },
+  failing: { label: "Failing", tone: "crit" },
+  unknown: { label: "Unknown", tone: "neutral" },
+};
 
 function detailHref(kind: string, name: string, namespace: string): string {
+  if (kind === "HorizontalPodAutoscaler") {
+    return `/scaling/hpas/${namespace}/${name}`;
+  }
   const route = KIND_ROUTE_MAP[kind] ?? `${kind.toLowerCase()}s`;
-  // Most resources live under /workloads; services under /networking
-  const section =
-    kind === "Service" || kind === "Ingress" || kind === "Endpoints"
-      ? "networking"
-      : kind === "ConfigMap" || kind === "Secret"
-        ? "config"
-        : "workloads";
-  return `/${section}/${route}/${namespace}/${name}`;
+  return `/${getResourceSection(kind)}/${route}/${namespace}/${name}`;
 }
 
 function ResourceRow({
@@ -58,67 +36,25 @@ function ResourceRow({
   resource: AffectedResource;
   namespace: string;
 }) {
+  const health = HEALTH[resource.health] ?? HEALTH.unknown;
   return (
     <a
       href={detailHref(resource.kind, resource.name, namespace)}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: "10px",
-        padding: "10px 14px",
-        borderBottom: "1px solid var(--border-primary)",
-        textDecoration: "none",
-        color: "inherit",
-      }}
+      className="flex items-center gap-3 border-b border-border-primary px-4 py-2 text-inherit no-underline"
     >
-      <span
-        style={{
-          fontSize: "11px",
-          fontWeight: 600,
-          padding: "2px 6px",
-          borderRadius: "var(--radius-sm)",
-          background: "var(--bg-elevated)",
-          color: "var(--text-secondary)",
-          minWidth: "60px",
-          textAlign: "center",
-        }}
-      >
+      <span className="min-w-[72px] text-[11px] text-text-muted">
         {resource.kind}
       </span>
       <span
-        style={{
-          fontSize: "13px",
-          fontWeight: 500,
-          color: "var(--accent)",
-          flex: 1,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-        }}
+        className="flex-1 truncate text-[13px] text-accent"
+        title={resource.name}
       >
         {resource.name}
       </span>
+      <StatusBadge label={health.label} tone={health.tone} />
       <span
-        style={{
-          fontSize: "11px",
-          fontWeight: 500,
-          padding: "2px 8px",
-          borderRadius: "var(--radius-sm)",
-          background: healthBg(resource.health),
-          color: healthColor(resource.health),
-        }}
-      >
-        {resource.health}
-      </span>
-      <span
-        style={{
-          fontSize: "12px",
-          color: "var(--text-muted)",
-          maxWidth: "140px",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-        }}
+        className="max-w-[140px] truncate text-xs text-text-muted"
+        title={resource.impact}
       >
         {resource.impact}
       </span>
@@ -128,46 +64,20 @@ function ResourceRow({
 
 function Section({
   title,
-  borderColor,
   resources,
   namespace,
 }: {
   title: string;
-  borderColor: string;
   resources: AffectedResource[];
   namespace: string;
 }) {
   return (
-    <div
-      style={{
-        border: "1px solid var(--border-primary)",
-        borderLeft: `3px solid ${borderColor}`,
-        borderRadius: "var(--radius)",
-        background: "var(--bg-surface)",
-        overflow: "hidden",
-      }}
-    >
-      <div
-        style={{
-          padding: "10px 14px",
-          fontSize: "12px",
-          fontWeight: 600,
-          color: "var(--text-secondary)",
-          textTransform: "uppercase",
-          letterSpacing: "0.05em",
-          borderBottom: "1px solid var(--border-primary)",
-        }}
-      >
+    <div className="overflow-hidden rounded-lg border border-border-primary bg-surface">
+      <div className="border-b border-border-primary px-4 py-2 text-xs font-medium text-text-secondary">
         {title} ({resources.length})
       </div>
       {resources.length === 0 ? (
-        <div
-          style={{
-            padding: "16px 14px",
-            fontSize: "13px",
-            color: "var(--text-muted)",
-          }}
-        >
+        <div className="p-4 text-[13px] text-text-muted">
           No affected resources
         </div>
       ) : (
@@ -189,16 +99,14 @@ export default function BlastRadiusPanel({
   namespace,
 }: BlastRadiusPanelProps) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+    <div className="flex flex-col gap-3">
       <Section
-        title="Directly Affected"
-        borderColor="var(--error)"
+        title="Directly affected"
         resources={directlyAffected}
         namespace={namespace}
       />
       <Section
-        title="Potentially Affected"
-        borderColor="var(--warning)"
+        title="Potentially affected"
         resources={potentiallyAffected}
         namespace={namespace}
       />

@@ -7,9 +7,9 @@ import {
   NotificationEmptyState,
   NotificationFormShell,
   NotificationLoadingSpinner,
-  NotificationPageHeader,
   NotificationPagination,
   NotificationSearchBar,
+  NotificationToolbar,
   NotificationUnavailableBanner,
 } from "@/components/ui/NotificationShared.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
@@ -198,9 +198,9 @@ export default function FluxReceivers() {
 
   return (
     <div>
-      <NotificationPageHeader
+      <NotificationToolbar
         kind="Receiver"
-        description="Flux notification receivers &mdash; webhook endpoints that trigger reconciliation."
+        description="Webhook endpoints that trigger reconciliation."
         loading={crud.loading}
         notAvailable={notAvailable}
         refreshing={crud.refreshing}
@@ -220,15 +220,17 @@ export default function FluxReceivers() {
         resourceLabel="receivers"
       />
 
-      <NotificationSearchBar
-        search={crud.search}
-        onSearchChange={crud.setSearch}
-        onPageChange={crud.setPage}
-        filteredCount={filtered.length}
-        totalCount={crud.items.length}
-        resourceLabel="receivers"
-        placeholder="Filter by name, namespace, type..."
-      />
+      {!crud.loading && !crud.error && !notAvailable && (
+        <NotificationSearchBar
+          search={crud.search}
+          onSearchChange={crud.setSearch}
+          onPageChange={crud.setPage}
+          filteredCount={filtered.length}
+          totalCount={crud.items.length}
+          resourceLabel="receivers"
+          placeholder="Filter by name, namespace, type…"
+        />
+      )}
 
       <NotificationLoadingSpinner loading={crud.loading} />
 
@@ -246,7 +248,7 @@ export default function FluxReceivers() {
             { key: "namespace", label: "Namespace", width: "120px" },
             { key: "type", label: "Type", width: "120px" },
             { key: "resources", label: "Resources", width: "90px" },
-            { key: "webhookPath", label: "Webhook Path" },
+            { key: "webhookPath", label: "Webhook path" },
             { key: "status", label: "Status", width: "110px" },
             { key: "createdAt", label: "Created", width: "100px" },
             { key: "actions", label: "", width: "60px" },
@@ -255,17 +257,7 @@ export default function FluxReceivers() {
             id: `${r.namespace}/${r.name}`,
             cells: {
               name: (
-                <div>
-                  <div className="font-medium text-text-primary">{r.name}</div>
-                  {r.suspend && (
-                    <span
-                      className="text-xs"
-                      style={{ color: "var(--warning)" }}
-                    >
-                      suspended
-                    </span>
-                  )}
-                </div>
+                <div className="font-medium text-text-primary">{r.name}</div>
               ),
               namespace: (
                 <span className="text-xs text-text-secondary">
@@ -273,14 +265,15 @@ export default function FluxReceivers() {
                 </span>
               ),
               type: (
-                <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-accent/10 text-accent">
-                  {r.type}
-                </span>
+                <span className="text-xs text-text-secondary">{r.type}</span>
               ),
               resources: <CountBadge items={r.resources} label="resource" />,
               webhookPath: r.webhookPath ? (
                 <div className="flex items-center gap-1.5 max-w-[200px]">
-                  <code className="text-xs text-text-secondary truncate">
+                  <code
+                    className="text-xs text-text-secondary truncate"
+                    title={r.webhookPath}
+                  >
                     {r.webhookPath}
                   </code>
                   <button
@@ -305,16 +298,14 @@ export default function FluxReceivers() {
                   </button>
                 </div>
               ) : (
-                <span className="text-xs text-text-muted italic">
-                  Pending...
-                </span>
+                <span className="text-xs text-text-muted">—</span>
               ),
               status: (
                 <StatusBadge status={r.suspend ? "suspended" : r.status} />
               ),
               createdAt: (
-                <span className="text-xs text-text-muted">
-                  {r.createdAt ? timeAgo(r.createdAt) : "-"}
+                <span className="text-xs text-text-muted" title={r.createdAt}>
+                  {r.createdAt ? timeAgo(r.createdAt) : "—"}
                 </span>
               ),
               actions: (
@@ -365,7 +356,7 @@ export default function FluxReceivers() {
       {crud.showForm && (
         <NotificationFormShell
           id="receiver-form"
-          title={crud.editingItem ? "Edit Receiver" : "Create Receiver"}
+          title={crud.editingItem ? "Edit receiver" : "Create receiver"}
           submitting={crud.formSubmitting}
           error={crud.formError}
           onSubmit={handleFormSubmit}
@@ -481,13 +472,13 @@ export default function FluxReceivers() {
               onClick={addResource}
               className="mt-2 text-xs font-medium text-brand hover:underline"
             >
-              + Add Resource
+              Add resource
             </button>
           </div>
 
           <div>
             <label className="block text-sm text-text-secondary mb-1">
-              Secret Ref
+              Secret ref
             </label>
             <input
               type="text"

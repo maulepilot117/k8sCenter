@@ -267,3 +267,21 @@ test("picker links an OCI reference", async () => {
     ref: "oci://ghcr.io/acme/charts/web",
   });
 });
+
+test("repositories still loading are not reported as none", async () => {
+  globalThis.fetch = (() =>
+    new Promise<Response>(() => {})) as unknown as typeof fetch;
+  render(
+    <HelmSourcePicker
+      namespace="team-a"
+      name="web"
+      chart="nginx"
+      candidates={[]}
+      onSaved={() => {}}
+      onClose={() => {}}
+    />,
+  );
+  fireEvent.click(body().getByRole("tab", { name: "Repository" }));
+  body().getByText("Loading…");
+  expect(body().queryByText(/No repositories yet/)).toBeNull();
+});

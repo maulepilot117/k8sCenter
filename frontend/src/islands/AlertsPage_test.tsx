@@ -119,7 +119,7 @@ test("lists the firing alerts with a count on the Active tab", async () => {
   expect(rows[0].textContent).toContain("critical");
   expect(rows[0].textContent).toContain("prod");
   expect(rows[1].textContent).toContain("warning");
-  expect(body().getByRole("button", { name: /Active/ }).textContent).toContain(
+  expect(body().getByRole("tab", { name: /Active/ }).textContent).toContain(
     "2",
   );
   expect(root.textContent).not.toContain("Resolved");
@@ -129,8 +129,8 @@ test("clicking a row shows its annotations and labels, and clicking again hides 
   active = [alertEvent("a"), alertEvent("b")];
   const root = await mount();
   await click(body().getByText("Alert-a"));
-  expect(root.textContent).toContain("Summary:summary a");
-  expect(root.textContent).toContain("Description:desc a");
+  expect(root.textContent).toContain("Summarysummary a");
+  expect(root.textContent).toContain("Descriptiondesc a");
   expect(root.textContent).toContain("team=core");
   await click(body().getByText("Alert-b"));
   expect(root.textContent).not.toContain("summary a");
@@ -142,13 +142,13 @@ test("clicking a row shows its annotations and labels, and clicking again hides 
 test("the History tab loads the history with a resolved column", async () => {
   const root = await mount();
   expect(historyCalls()).toHaveLength(0);
-  await click(body().getByRole("button", { name: "History" }));
+  await click(body().getByRole("tab", { name: "History" }));
   expect(historyCalls()).toHaveLength(1);
   expect(historyCalls()[0].url).toContain("limit=50");
   expect(root.textContent).not.toContain("No active alerts");
 });
 
-test("Load More passes the continue token and replaces the list", async () => {
+test("Load more passes the continue token and adds to the list", async () => {
   hold = (url) =>
     Promise.resolve(
       reply(
@@ -158,13 +158,13 @@ test("Load More passes the continue token and replaces the list", async () => {
       ),
     );
   const root = await mount();
-  await click(body().getByRole("button", { name: "History" }));
+  await click(body().getByRole("tab", { name: "History" }));
   expect(root.textContent).toContain("Alert-h1");
-  await click(body().getByRole("button", { name: "Load More" }));
+  await click(body().getByRole("button", { name: "Load more" }));
   expect(historyCalls()[1].url).toContain("continue=tok-1");
   expect(root.textContent).toContain("Alert-h2");
-  expect(root.textContent).not.toContain("Alert-h1");
-  expect(body().queryByRole("button", { name: "Load More" })).toBeNull();
+  expect(root.textContent).toContain("Alert-h1");
+  expect(body().queryByRole("button", { name: "Load more" })).toBeNull();
 });
 
 test("Refresh reloads the tab it is on", async () => {
@@ -177,7 +177,7 @@ test("Refresh reloads the tab it is on", async () => {
   );
   expect(root.textContent).toContain("Alert-fresh");
 
-  await click(body().getByRole("button", { name: "History" }));
+  await click(body().getByRole("tab", { name: "History" }));
   await click(body().getByRole("button", { name: "Refresh" }));
   expect(historyCalls()).toHaveLength(2);
 });
@@ -189,7 +189,7 @@ test("a slow history response that a newer request overtook is ignored", async (
       release.push(resolve);
     });
   const root = await mount();
-  await click(body().getByRole("button", { name: "History" }));
+  await click(body().getByRole("tab", { name: "History" }));
   await click(body().getByRole("button", { name: "Refresh" }));
   expect(release).toHaveLength(2);
   expect(historyCalls()[0].aborted()).toBe(true);
@@ -208,8 +208,37 @@ test("a slow history response that a newer request overtook is ignored", async (
 test("leaving the History tab aborts a history request still in flight", async () => {
   hold = () => new Promise<Response>(() => {});
   await mount();
-  await click(body().getByRole("button", { name: "History" }));
+  await click(body().getByRole("tab", { name: "History" }));
   expect(historyCalls()[0].aborted()).toBe(false);
-  await click(body().getByRole("button", { name: /Active/ }));
+  await click(body().getByRole("tab", { name: /Active/ }));
   expect(historyCalls()[0].aborted()).toBe(true);
+});
+
+test("Refresh on the History tab starts again from the newest page", async () => {
+  hold = () =>
+    Promise.resolve(reply({ items: [alertEvent("h1")], continue: "tok-1" }));
+  await mount();
+  await click(body().getByRole("tab", { name: "History" }));
+  await click(body().getByRole("button", { name: "Refresh" }));
+  expect(historyCalls()).toHaveLength(2);
+  expect(historyCalls()[1].url).not.toContain("continue=");
+});
+
+test("leaving a history load in flight does not leave Active loading", async () => {
+  hold = () => new Promise<Response>(() => {});
+  const root = await mount();
+  await click(body().getByRole("tab", { name: "History" }));
+  expect(root.textContent).toContain("Loading");
+  await click(body().getByRole("tab", { name: /Active/ }));
+  expect(root.textContent).toContain("No active alerts");
+});
+
+test("a failed load shows the error, not an empty feed", async () => {
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: { message: "boom" } }), {
+      status: 500,
+    })) as unknown as typeof globalThis.fetch;
+  const root = await mount();
+  expect(root.textContent).toContain("boom");
+  expect(root.textContent).not.toContain("No active alerts");
 });

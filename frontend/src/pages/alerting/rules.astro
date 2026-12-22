@@ -1,12 +1,7 @@
 ---
-import PageHeader from "@/components/ui/PageHeader.tsx";
 import AlertRulesIsland from "../../islands/AlertRulesPage.tsx";
 import ChromeLayout from "../../layouts/ChromeLayout.astro";
 ---
 <ChromeLayout>
-        <PageHeader
-          title="Alert Rules"
-          description="Manage PrometheusRule CRDs"
-        />
         <AlertRulesIsland client:load />
 </ChromeLayout>

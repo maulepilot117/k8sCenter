@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/Button.tsx";
+import { ColorBadge } from "@/components/ui/ColorBadge.tsx";
 import { apiGet, apiPut } from "@/lib/api.ts";
 import {
   type HelmRepositoryOption,
@@ -38,7 +40,7 @@ export default function HelmSourcePicker({
   const [results, setResults] = useState<HelmSearchResult[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [tab, setTab] = useState<"hub" | "repository">("hub");
-  const [repos, setRepos] = useState<HelmRepositoryOption[]>([]);
+  const [repos, setRepos] = useState<HelmRepositoryOption[] | null>(null);
   const [repoError, setRepoError] = useState<string | null>(null);
   const [repoId, setRepoId] = useState<number | null>(null);
   const [oci, setOci] = useState("");
@@ -155,7 +157,7 @@ export default function HelmSourcePicker({
       : null;
   const repoChoice: Choice | null = trimmedOci
     ? { kind: "oci", ref: trimmedOci }
-    : repoId !== null && repos.some((r) => r.id === repoId)
+    : repoId !== null && repos?.some((r) => r.id === repoId)
       ? { kind: "repository", ref: String(repoId) }
       : null;
   const choice = tab === "hub" ? hubChoice : repoChoice;
@@ -201,11 +203,7 @@ export default function HelmSourcePicker({
       />
       <span className="font-mono">{label}</span>
       <span className="text-text-muted">{detail}</span>
-      {verified && (
-        <span className="rounded px-1.5 py-0.5 text-xs font-medium bg-success-dim text-success">
-          Verified
-        </span>
-      )}
+      {verified && <ColorBadge label="Verified" color="var(--success)" />}
     </label>
   );
 
@@ -223,7 +221,7 @@ export default function HelmSourcePicker({
         className="glass-elevated w-full max-w-lg rounded-2xl p-6 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-lg font-semibold text-text-primary mb-4">
+        <h3 className="text-lg font-medium text-text-primary mb-4">
           Choose a chart source
         </h3>
 
@@ -242,7 +240,7 @@ export default function HelmSourcePicker({
               onClick={() => setTab(id)}
               className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-medium ${
                 tab === id
-                  ? "bg-accent text-(--bg-base)"
+                  ? "bg-hover text-text-primary"
                   : "text-text-secondary hover:bg-hover"
               }`}
             >
@@ -330,12 +328,15 @@ export default function HelmSourcePicker({
                 Repositories added in Settings
               </legend>
               {repoError && <p className="text-xs text-warning">{repoError}</p>}
-              {!repoError && repos.length === 0 && (
+              {!repoError && !repos && (
+                <p className="text-xs text-text-muted">Loading…</p>
+              )}
+              {repos?.length === 0 && (
                 <p className="text-xs text-text-muted">
                   No repositories yet. An admin adds them under Settings.
                 </p>
               )}
-              {repos.map((r) => (
+              {repos?.map((r) => (
                 <label
                   key={r.id}
                   className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-text-primary hover:bg-hover cursor-pointer"
@@ -381,21 +382,12 @@ export default function HelmSourcePicker({
         {error && <p className="mb-3 text-sm text-error">{error}</p>}
 
         <div className="flex justify-end gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-text-secondary hover:bg-hover"
-          >
+          <Button variant="secondary" onClick={onClose}>
             Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!choice || invalid || saving}
-            onClick={save}
-            className="cursor-pointer rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base) disabled:opacity-50"
-          >
-            {saving ? "Saving..." : "Save"}
-          </button>
+          </Button>
+          <Button disabled={!choice || invalid || saving} onClick={save}>
+            {saving ? "Saving…" : "Save"}
+          </Button>
         </div>
       </div>
     </div>

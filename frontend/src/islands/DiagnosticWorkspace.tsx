@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
+import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import { ApiError, apiGet } from "@/lib/api.ts";
 import type { AffectedResource } from "@/src/islands/BlastRadiusPanel.tsx";
 import BlastRadiusPanel from "@/src/islands/BlastRadiusPanel.tsx";
@@ -40,15 +42,19 @@ const LABEL_CLASS = "mb-1 block text-xs font-medium text-text-secondary";
 const FIELD_CLASS =
   "w-full rounded-md border border-border-primary bg-base px-2.5 py-1.5 text-sm text-text-primary";
 
-// Status banner colors, keyed by the worst result. Full class names (not
-// built from fragments) so Tailwind's scanner sees every one.
+// Status banner colors, keyed by the worst result; only a problem is
+// colored. Full class names (not built from fragments) so Tailwind's scanner
+// sees every one.
 const TONES = {
   critical: { banner: "border-error-dim bg-error-dim", text: "text-error" },
   warning: {
     banner: "border-warning-dim bg-warning-dim",
     text: "text-warning",
   },
-  passed: { banner: "border-success-dim bg-success-dim", text: "text-success" },
+  passed: {
+    banner: "border-border-primary bg-surface",
+    text: "text-text-primary",
+  },
 };
 
 const fromGlobal = (g: string) => (g && g !== "all" ? g : "");
@@ -180,7 +186,8 @@ export default function DiagnosticWorkspace() {
   ).length;
   const warningCount = results.filter(
     (r) =>
-      (r.status === "fail" && r.severity === "warning") || r.status === "warn",
+      r.status !== "pass" &&
+      !(r.status === "fail" && r.severity === "critical"),
   ).length;
   const tone =
     criticalCount > 0
@@ -194,9 +201,14 @@ export default function DiagnosticWorkspace() {
       {/* Resource Picker */}
       {!hasData && !loading && (
         <div className="rounded-lg border border-border-primary bg-surface p-6">
-          <h3 className="mb-4 text-sm font-semibold text-text-primary">
+          <h3 className="m-0 text-sm font-medium text-text-primary">
             Select a resource to investigate
           </h3>
+          <p className="mt-1 mb-4 text-xs text-text-muted">
+            Checks it for crash loops, image pull errors, pending pods or
+            claims, missing replicas and Services with no pods, and lists the
+            resources connected to it.
+          </p>
           <div className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-3">
             <div>
               <label htmlFor={`${fieldId}-namespace`} className={LABEL_CLASS}>
@@ -221,7 +233,7 @@ export default function DiagnosticWorkspace() {
                 onChange={(e) => setKind(e.currentTarget.value)}
                 className={FIELD_CLASS}
               >
-                <option value="">Select kind...</option>
+                <option value="">Choose a kind</option>
                 {KIND_OPTIONS.map((k) => (
                   <option key={k} value={k}>
                     {k}
@@ -242,14 +254,13 @@ export default function DiagnosticWorkspace() {
                 className={FIELD_CLASS}
               />
             </div>
-            <button
-              type="button"
+            <Button
+              size="sm"
               onClick={handleInvestigate}
               disabled={!namespace || !kind || !name}
-              className="cursor-pointer rounded-md border border-accent bg-accent px-4 py-1.5 text-sm font-semibold text-(--bg-base) disabled:cursor-not-allowed disabled:opacity-50"
             >
               Investigate
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -257,7 +268,7 @@ export default function DiagnosticWorkspace() {
       {/* Loading */}
       {loading && (
         <div className="p-12 text-center text-sm text-text-muted">
-          Running diagnostics...
+          Running diagnostics…
         </div>
       )}
 
@@ -274,11 +285,7 @@ export default function DiagnosticWorkspace() {
       )}
 
       {/* Error */}
-      {error && (
-        <div className="rounded-lg border border-error-dim bg-error-dim px-4 py-3 text-sm text-error">
-          {error}
-        </div>
-      )}
+      {error && <ErrorBanner message={error} />}
 
       {/* Results */}
       {hasData && !loading && (
@@ -288,14 +295,16 @@ export default function DiagnosticWorkspace() {
             className={`flex items-center justify-between rounded-lg border px-4 py-3 ${tone.banner}`}
           >
             <div className="flex items-center gap-3">
-              <span className={`text-sm font-semibold ${tone.text}`}>
+              <span className={`text-sm font-medium ${tone.text}`}>
                 {criticalCount > 0
                   ? `${criticalCount} critical issue${
                       criticalCount > 1 ? "s" : ""
                     }`
                   : warningCount > 0
                     ? `${warningCount} warning${warningCount > 1 ? "s" : ""}`
-                    : "All checks passed"}
+                    : results.length === 0
+                      ? "No checks ran"
+                      : "All checks passed"}
               </span>
               <span className="text-sm text-text-secondary">
                 {shown.kind}/{shown.name} in {shown.namespace}
@@ -309,15 +318,15 @@ export default function DiagnosticWorkspace() {
               name={shown.name}
               windowStart={earliestObservedAt(results)}
             />
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() =>
                 fetchDiagnostics(shown.namespace, shown.kind, shown.name)
               }
-              className="cursor-pointer rounded-md border border-border-primary bg-surface px-3 py-1 text-xs font-medium text-text-secondary"
             >
               Re-scan
-            </button>
+            </Button>
           </div>
 
           {/* Two-column layout */}
@@ -332,7 +341,7 @@ export default function DiagnosticWorkspace() {
                   data-testid="blast-radius-truncated"
                   className={`rounded-lg border px-3 py-2 text-xs ${TONES.warning.banner} ${TONES.warning.text}`}
                 >
-                  <p className="font-semibold">
+                  <p className="font-medium">
                     {Object.keys(truncationErrors).length > 0
                       ? "Blast radius is incomplete: some kinds could not be read from the selected cluster."
                       : "Blast radius is incomplete: the namespace graph was capped, so some resources are left out."}

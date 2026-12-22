@@ -56,20 +56,17 @@ export default function PromQLAdminGate(props: { children: ReactNode }) {
   if (!isAdmin) {
     return (
       <div className={GATE_ROOT_CLASS}>
-        <div className="rounded-lg border border-warning/40 bg-warning/5 p-6 space-y-3">
-          <h2 className="text-base font-semibold text-text-primary">
+        <div className="space-y-3 rounded-lg border border-border-primary bg-surface p-6">
+          <h2 className="text-base font-medium text-text-primary">
             Admin access required
           </h2>
           <p className="text-sm text-text-secondary">
-            Raw PromQL access is reserved for cluster administrators. The
-            backend rejects non-admin queries against this endpoint, and the UI
-            matches that boundary.
+            Raw PromQL can read metrics from every namespace, so only k8sCenter
+            administrators can run it.
           </p>
           <p className="text-sm text-text-secondary">
-            For per-resource metrics, open the resource's detail page (Pods,
-            Deployments, Nodes, etc.) and switch to the Metrics tab — those
-            panels use curated, server-owned queries that respect your
-            Kubernetes RBAC scope.
+            For one resource, open its detail page and choose the Metrics tab.
+            It shows what your Kubernetes permissions allow.
           </p>
           <div className="pt-2">
             <a

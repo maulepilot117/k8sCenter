@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import DetailShell from "@/components/k8s/DetailShell.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import { SectionHeader } from "@/components/ui/Field.tsx";
 import {
   HealthStatusBadge,
   SyncStatusBadge,
@@ -55,27 +56,6 @@ function statusToTone(status: string): Tone {
 }
 
 const APP_CAP = 200;
-
-// ApplicationSet icon SVG
-function AppSetIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      className="w-5 h-5"
-      style={{ color: "var(--accent)" }}
-      aria-hidden="true"
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2v-4M9 21H5a2 2 0 0 1-2-2v-4m0 0h18"
-      />
-    </svg>
-  );
-}
 
 export default function GitOpsAppSetDetail({ id }: { id: string }) {
   const isClient = useIsClient();
@@ -183,17 +163,20 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
   }
 
   const { appSet, generators, conditions, applications } = detail;
+  // The backend sends null, not [], when it could not list the children.
+  const childrenUnknown = !applications;
   const appList = applications ?? [];
   const isTruncated = appList.length > APP_CAP;
   const displayedApps = isTruncated ? appList.slice(0, APP_CAP) : appList;
-  const hasErrorConditions = (conditions ?? []).some(
-    (c) => c.status === "True" && c.type.toLowerCase().includes("error"),
-  );
-
   const tabs = [
     { id: "generators", label: `Generators (${generators.length})` },
     { id: "template", label: "Template" },
-    { id: "applications", label: `Applications (${appList.length})` },
+    {
+      id: "applications",
+      label: childrenUnknown
+        ? "Applications"
+        : `Applications (${appList.length})`,
+    },
     ...(conditions && conditions.length > 0
       ? [{ id: "conditions", label: `Conditions (${conditions.length})` }]
       : []),
@@ -231,7 +214,7 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
         onClick={handleRefresh}
         disabled={refreshing}
       >
-        {refreshing ? "Refreshing..." : "Reload"}
+        {refreshing ? "Refreshing…" : "Reload"}
       </Button>
     </>
   );
@@ -239,7 +222,6 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
   return (
     <>
       <DetailShell
-        icon={<AppSetIcon />}
         title={appSet.name}
         subtitle={`ApplicationSet · ${appSet.namespace}`}
         status={{ label: appSet.status, tone: statusToTone(appSet.status) }}
@@ -267,7 +249,7 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
                       onClick={() => toggleGenerator(idx)}
                     >
                       <span className="inline-flex items-center gap-2">
-                        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-brand/10 text-brand">
+                        <span className="text-sm text-text-primary">
                           {genType}
                         </span>
                         <span className="text-sm text-text-muted">
@@ -299,12 +281,7 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
         {/* Template tab */}
         {activeTab === "template" && (
           <GlassCard>
-            <h2
-              className="text-sm font-medium mb-3"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Template
-            </h2>
+            <SectionHeader>Template</SectionHeader>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
               {appSet.templateSource.repoURL && (
                 <div>
@@ -337,7 +314,7 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
               )}
               {appSet.templateSource.targetRevision && (
                 <div>
-                  <dt className="text-text-muted">Target Revision</dt>
+                  <dt className="text-text-muted">Target revision</dt>
                   <dd className="font-mono text-text-primary">
                     {appSet.templateSource.targetRevision}
                   </dd>
@@ -357,7 +334,7 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
               <div>
                 <dt className="text-text-muted">Destination</dt>
                 <dd className="text-text-primary">
-                  {appSet.templateDestination || "-"}
+                  {appSet.templateDestination.replace(/^\/|\/$/g, "") || "—"}
                 </dd>
               </div>
             </dl>
@@ -390,7 +367,7 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
                         Revision
                       </th>
                       <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                        Dest Namespace
+                        Destination namespace
                       </th>
                     </tr>
                   </thead>
@@ -419,10 +396,10 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
                         <td className="px-3 py-2 font-mono text-xs text-text-secondary">
                           {app.currentRevision
                             ? app.currentRevision.slice(0, 7)
-                            : "-"}
+                            : "—"}
                         </td>
                         <td className="px-3 py-2 text-text-secondary text-xs">
-                          {app.destinationNamespace || "-"}
+                          {app.destinationNamespace || "—"}
                         </td>
                       </tr>
                     ))}
@@ -432,7 +409,9 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
             ) : (
               <div className="text-center py-8 rounded-lg border border-border-primary bg-elevated">
                 <p className="text-text-muted">
-                  No generated applications found.
+                  {childrenUnknown
+                    ? "Could not list this ApplicationSet's applications."
+                    : "No generated applications found."}
                 </p>
               </div>
             )}
@@ -442,17 +421,6 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
         {/* Conditions tab */}
         {activeTab === "conditions" && conditions && conditions.length > 0 && (
           <div>
-            {hasErrorConditions && (
-              <span
-                className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium mb-3"
-                style={{
-                  color: "var(--error)",
-                  background: "var(--error-dim)",
-                }}
-              >
-                errors
-              </span>
-            )}
             <div className="overflow-x-auto rounded-lg border border-border-primary">
               <table className="w-full text-sm">
                 <thead>
@@ -502,11 +470,14 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
                         >
                           {c.status}
                         </td>
-                        <td className="px-3 py-2 text-text-secondary max-w-md truncate">
-                          {c.message ?? "-"}
+                        <td
+                          className="px-3 py-2 text-text-secondary max-w-md truncate"
+                          title={c.message}
+                        >
+                          {c.message || "—"}
                         </td>
                         <td className="px-3 py-2 text-text-muted">
-                          {c.reason ?? "-"}
+                          {c.reason || "—"}
                         </td>
                       </tr>
                     );
@@ -522,11 +493,17 @@ export default function GitOpsAppSetDetail({ id }: { id: string }) {
       {deleteConfirmOpen && (
         <ConfirmDialog
           title={`Delete ${appSet.name}?`}
-          message={
+          // preserveResourcesOnDeletion keeps what the Applications deployed,
+          // not the Applications themselves.
+          message={`This will delete the ApplicationSet and ${
+            childrenUnknown
+              ? "its child Applications (number unknown)"
+              : `${appSet.generatedAppCount} child Applications`
+          }. ${
             appSet.preserveOnDeletion
-              ? `This will delete the ApplicationSet. Child Applications (${appSet.generatedAppCount}) will be preserved as standalone resources.`
-              : `This will also delete ${appSet.generatedAppCount} child Applications and all their managed resources.`
-          }
+              ? "The resources they deployed are left in the cluster."
+              : "Their managed resources are deleted too."
+          }`}
           confirmLabel="Delete"
           danger
           typeToConfirm={appSet.name}

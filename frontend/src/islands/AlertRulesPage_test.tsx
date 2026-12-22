@@ -20,7 +20,6 @@ import {
  * JSON is parsed before it is sent), and deletes after a confirm prompt.
  */
 const bunFetch = globalThis.fetch;
-const bunConfirm = globalThis.confirm;
 setupDom({ browser: true });
 
 const { default: AlertRulesPage } = await import("./AlertRulesPage.tsx");
@@ -33,8 +32,6 @@ interface Call {
 let calls: Call[] = [];
 let rules: unknown[] = [];
 let failWrites = false;
-let answerConfirm = true;
-let asked: string[] = [];
 
 const reply = (data: unknown, status = 200) =>
   new Response(JSON.stringify({ data }), {
@@ -54,12 +51,6 @@ beforeEach(() => {
   calls = [];
   rules = [];
   failWrites = false;
-  answerConfirm = true;
-  asked = [];
-  globalThis.confirm = ((message: string) => {
-    asked.push(message);
-    return answerConfirm;
-  }) as typeof globalThis.confirm;
   setAccessToken("test-token");
   globalThis.fetch = (async (
     input: string | URL | Request,
@@ -84,7 +75,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = bunFetch;
-  globalThis.confirm = bunConfirm;
   setAccessToken(null);
   switchCluster(LOCAL_CLUSTER_ID, "local");
 });
@@ -126,7 +116,7 @@ test("no rules shows the empty state", async () => {
 test("lists each rule with its namespace and rule count", async () => {
   rules = [rule("cpu"), rule("mem", "other")];
   const root = await mount();
-  const rows = [...root.querySelectorAll("tbody tr")];
+  const rows = [...root.querySelectorAll('[role="row"]')].slice(1);
   expect(rows).toHaveLength(2);
   expect(rows[0].textContent).toContain("cpu");
   expect(rows[0].textContent).toContain("monitoring");
@@ -134,21 +124,21 @@ test("lists each rule with its namespace and rule count", async () => {
   expect(rows[1].textContent).toContain("other");
 });
 
-test("Create Rule opens the editor on the example rule, and Cancel returns to the list", async () => {
+test("Create rule opens the editor on the example rule, and Cancel returns to the list", async () => {
   rules = [rule("cpu")];
   const root = await mount();
-  await click(body().getByRole("button", { name: "Create Rule" }));
-  expect(root.textContent).toContain("Create Alert Rule");
+  await click(body().getByRole("button", { name: "Create rule" }));
+  expect(root.textContent).toContain("Create alert rule");
   expect(editor().value).toContain("kubecenter-example");
   expect(body().getByDisplayValue("default")).toBeTruthy();
   await click(body().getAllByRole("button", { name: "Cancel" })[0]);
   expect(root.textContent).toContain("cpu");
-  expect(root.textContent).not.toContain("Create Alert Rule");
+  expect(root.textContent).not.toContain("Create alert rule");
 });
 
 test("saving a new rule posts the namespace and the parsed content, then returns to the list", async () => {
   const root = await mount();
-  await click(body().getByRole("button", { name: "Create Rule" }));
+  await click(body().getByRole("button", { name: "Create rule" }));
   await act(async () => {
     fireEvent.change(body().getByDisplayValue("default"), {
       target: { value: "team-a" },
@@ -165,7 +155,7 @@ test("saving a new rule posts the namespace and the parsed content, then returns
     namespace: "team-a",
     content: { kind: "PrometheusRule" },
   });
-  expect(root.textContent).not.toContain("Create Alert Rule");
+  expect(root.textContent).not.toContain("Create alert rule");
   expect(
     calls.filter((c) => c.method === "GET" && c.url.endsWith("/alerts/rules")),
   ).toHaveLength(2);
@@ -173,7 +163,7 @@ test("saving a new rule posts the namespace and the parsed content, then returns
 
 test("invalid JSON shows an error and sends nothing", async () => {
   const root = await mount();
-  await click(body().getByRole("button", { name: "Create Rule" }));
+  await click(body().getByRole("button", { name: "Create rule" }));
   await act(async () => {
     fireEvent.change(editor(), { target: { value: "{nope" } });
   });
@@ -189,9 +179,9 @@ test("invalid JSON shows an error and sends nothing", async () => {
 test("a failed save keeps the editor open with the error", async () => {
   failWrites = true;
   const root = await mount();
-  await click(body().getByRole("button", { name: "Create Rule" }));
+  await click(body().getByRole("button", { name: "Create rule" }));
   await click(body().getByRole("button", { name: "Save" }));
-  expect(root.textContent).toContain("Create Alert Rule");
+  expect(root.textContent).toContain("Create alert rule");
   expect(root.textContent).toContain("denied");
 });
 
@@ -218,17 +208,28 @@ test("Edit loads the rule into the editor and Save puts it back", async () => {
 test("Delete asks first; declining sends nothing, accepting deletes and reloads", async () => {
   rules = [rule("cpu")];
   await mount();
-  answerConfirm = false;
   await click(body().getByRole("button", { name: "Delete" }));
-  expect(asked).toEqual(["Delete PrometheusRule monitoring/cpu?"]);
+  expect(body().getByRole("dialog").textContent).toContain("cpu");
+  await click(body().getByRole("button", { name: "Cancel" }));
   expect(writes()).toHaveLength(0);
 
-  answerConfirm = true;
   await click(body().getByRole("button", { name: "Delete" }));
+  await click(body().getByRole("button", { name: "Delete rule" }));
   expect(writes()).toHaveLength(1);
   expect(writes()[0].method).toBe("DELETE");
   expect(writes()[0].url).toContain("/v1/alerts/rules/monitoring/cpu");
   expect(
     calls.filter((c) => c.method === "GET" && c.url.endsWith("/alerts/rules")),
   ).toHaveLength(2);
+});
+
+test("a cluster without the PrometheusRule type is not reported as having no rules", async () => {
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ data: [], metadata: { total: 0, available: false } }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as unknown as typeof globalThis.fetch;
+  const root = await mount();
+  expect(root.textContent).toContain("Prometheus Operator is not installed");
+  expect(root.textContent).not.toContain("No alert rules");
 });

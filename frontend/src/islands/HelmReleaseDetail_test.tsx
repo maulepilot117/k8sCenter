@@ -367,3 +367,11 @@ test("polling ends at the wait cap", async () => {
   });
   expect(state.gets).toBe(after);
 });
+
+test("an empty manifest is not reported as creating nothing", async () => {
+  serve();
+  render(<HelmReleaseDetail namespace="team-a" name="web" />);
+  await waitFor(() =>
+    body().getByText("The release manifest declares no resources."),
+  );
+});

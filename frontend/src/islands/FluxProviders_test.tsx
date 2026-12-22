@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { ReactElement } from "react";
 import { setAccessToken } from "@/lib/api.ts";
 import {
   act,
@@ -21,6 +22,7 @@ const bunWebSocket = globalThis.WebSocket;
 setupDom({ browser: true });
 
 const { default: FluxProviders } = await import("./FluxProviders.tsx");
+const { default: FluxReceivers } = await import("./FluxReceivers.tsx");
 
 interface Call {
   method: string;
@@ -198,7 +200,7 @@ test("confirming a delete sends a single request even when hit twice", async () 
 test("submitting the create form twice sends one request", async () => {
   await mount(1);
   await act(async () => {
-    fireEvent.click(body().getByRole("button", { name: "Create Provider" }));
+    fireEvent.click(body().getByRole("button", { name: "Create provider" }));
   });
   const nameInput = body().getByPlaceholderText(
     "my-slack-provider",
@@ -214,4 +216,70 @@ test("submitting the create form twice sends one request", async () => {
   await settle();
   const posts = calls.filter((c) => c.method === "POST");
   expect(posts).toHaveLength(1);
+});
+
+/** Answers the status route and every list route with the given bodies. */
+function stubRoutes(status: unknown, list: unknown, listCode = 200) {
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const isStatus = String(input).endsWith("/status");
+    return new Response(JSON.stringify({ data: isStatus ? status : list }), {
+      status: isStatus ? 200 : listCode,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof globalThis.fetch;
+}
+
+async function mountWith(node: ReactElement) {
+  const view = render(node);
+  await settle();
+  return view.container as HTMLElement;
+}
+
+test("a missing controller shows a notice, no count, and Create disabled", async () => {
+  stubRoutes({ available: false }, { providers: [] });
+  const container = await mountWith(<FluxProviders />);
+  expect(container.textContent).toContain(
+    "notification-controller not detected",
+  );
+  expect(container.textContent).not.toContain("0 of 0");
+  const create = body().getByRole("button", {
+    name: "Create provider",
+  }) as HTMLButtonElement;
+  expect(create.disabled).toBe(true);
+});
+
+test("a failed load is an error, not a count or an empty list", async () => {
+  stubRoutes({ available: true }, {}, 500);
+  const container = await mountWith(<FluxProviders />);
+  expect(container.textContent).toContain(
+    "Failed to load notification providers",
+  );
+  expect(container.textContent).not.toContain("0 of 0");
+  expect(container.textContent).not.toContain("configured.");
+});
+
+test("an empty list says it covers only permitted namespaces", async () => {
+  stubRoutes({ available: true }, { providers: [] });
+  const container = await mountWith(<FluxProviders />);
+  expect(container.textContent).toContain("you have permission to list");
+});
+
+test("a suspended receiver says so once and claims no pending webhook", async () => {
+  stubRoutes(
+    { available: true },
+    {
+      receivers: [
+        {
+          ...provider(0),
+          suspend: true,
+          status: "Suspended",
+          resources: [],
+          webhookPath: "",
+        },
+      ],
+    },
+  );
+  const container = await mountWith(<FluxReceivers />);
+  expect(container.textContent?.match(/suspended/gi)).toHaveLength(1);
+  expect(container.textContent).not.toContain("Pending");
 });

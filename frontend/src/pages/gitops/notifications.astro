@@ -1,7 +1,4 @@
 ---
-import FluxAlerts from "../../islands/FluxAlerts.tsx";
-import FluxProviders from "../../islands/FluxProviders.tsx";
-import FluxReceivers from "../../islands/FluxReceivers.tsx";
 // Outlier (U8 unit brief): branches on a query parameter server-side and
 // mounts one of three islands, with tab navigation by full page reload
 // (plain <a href="?tab=..."> links, not client-side routing). Preserving
@@ -10,47 +7,39 @@ import FluxReceivers from "../../islands/FluxReceivers.tsx";
 // way, server-side, on every request.
 //
 // Ported from frontend/routes/gitops/notifications.tsx. That file also
-// declared a small `TabLink` helper component; Astro's frontmatter is plain
-// TS (no JSX), so it cannot host a JSX-returning helper the way a .tsx route
-// could. The three tab links are inlined below instead, each reproducing
-// TabLink's exact class/style ternary so the rendered markup is unchanged.
+// declared a small `TabLink` helper component; Astro's frontmatter cannot host
+// a JSX-returning helper, so the links are mapped in the template.
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import FluxAlerts from "../../islands/FluxAlerts.tsx";
+import FluxProviders from "../../islands/FluxProviders.tsx";
+import FluxReceivers from "../../islands/FluxReceivers.tsx";
 import ChromeLayout from "../../layouts/ChromeLayout.astro";
 
-const tab = Astro.url.searchParams.get("tab") ?? "providers";
+const TABS = [
+  { id: "providers", label: "Providers" },
+  { id: "alerts", label: "Alerts" },
+  { id: "receivers", label: "Receivers" },
+];
+// An unknown ?tab= falls back to the first tab rather than an empty page.
+const requested = Astro.url.searchParams.get("tab");
+const tab = TABS.find((t) => t.id === requested)?.id ?? "providers";
 ---
 <ChromeLayout>
-  {/* Sub-tab bar */}
-  <div class="flex gap-1 px-6 pt-4 border-b" style={{ borderColor: "var(--border-primary)" }}>
-    <a
-      href="?tab=providers"
-      class={`px-4 py-2 text-sm font-medium -mb-px ${tab === "providers" ? "border-b-2" : ""}`}
-      style={{
-        color: tab === "providers" ? "var(--accent)" : "var(--text-secondary)",
-        borderColor: tab === "providers" ? "var(--accent)" : "transparent",
-      }}
-    >
-      Providers
-    </a>
-    <a
-      href="?tab=alerts"
-      class={`px-4 py-2 text-sm font-medium -mb-px ${tab === "alerts" ? "border-b-2" : ""}`}
-      style={{
-        color: tab === "alerts" ? "var(--accent)" : "var(--text-secondary)",
-        borderColor: tab === "alerts" ? "var(--accent)" : "transparent",
-      }}
-    >
-      Alerts
-    </a>
-    <a
-      href="?tab=receivers"
-      class={`px-4 py-2 text-sm font-medium -mb-px ${tab === "receivers" ? "border-b-2" : ""}`}
-      style={{
-        color: tab === "receivers" ? "var(--accent)" : "var(--text-secondary)",
-        borderColor: tab === "receivers" ? "var(--accent)" : "transparent",
-      }}
-    >
-      Receivers
-    </a>
+  <PageHeader title="Flux notifications" />
+  <div class="mb-6 flex gap-1 border-b" style={{ borderColor: "var(--border-primary)" }}>
+    {TABS.map((t) => (
+      <a
+        href={`?tab=${t.id}`}
+        aria-current={tab === t.id ? "page" : undefined}
+        class={`px-4 py-2 text-sm font-medium -mb-px ${tab === t.id ? "border-b-2" : ""}`}
+        style={{
+          color: tab === t.id ? "var(--accent)" : "var(--text-secondary)",
+          borderColor: tab === t.id ? "var(--accent)" : "transparent",
+        }}
+      >
+        {t.label}
+      </a>
+    ))}
   </div>
   {/* Tab content */}
   {tab === "providers" && <FluxProviders client:load />}

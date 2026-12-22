@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
-import GlassCard from "@/components/ui/GlassCard.tsx";
+import { Input } from "@/components/ui/Input.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
+import { timeAgo } from "@/lib/timeAgo.ts";
 import { LOCAL_CLUSTER_ID, selectedCluster } from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -59,6 +63,8 @@ export default function AlertRulesPage() {
   const [editorContent, setEditorContent] = useState("");
   const [editorNamespace, setEditorNamespace] = useState("default");
   const [saving, setSaving] = useState(false);
+  const [installed, setInstalled] = useState(true);
+  const [deleting, setDeleting] = useState<RuleSummary | null>(null);
   const selected = useSignalValue(selectedCluster);
   // The selection is restored from localStorage, which the server cannot
   // read, so the remote-cluster notice waits for hydration.
@@ -69,6 +75,10 @@ export default function AlertRulesPage() {
     apiGet<RuleSummary[]>("/v1/alerts/rules")
       .then((res) => {
         setRules(res.data ?? []);
+        setInstalled(
+          (res.metadata as { available?: boolean } | undefined)?.available !==
+            false,
+        );
         setError(null);
       })
       .catch((err) => {
@@ -84,7 +94,13 @@ export default function AlertRulesPage() {
     fetchRules();
   }, [fetchRules]);
 
+  function closeEditor() {
+    setEditing(null);
+    setError(null);
+  }
+
   function handleNew() {
+    setError(null);
     setEditing("new");
     setEditorContent(DEFAULT_RULE_JSON);
   }
@@ -140,8 +156,7 @@ export default function AlertRulesPage() {
   }
 
   function handleDelete(ns: string, name: string) {
-    if (!confirm(`Delete PrometheusRule ${ns}/${name}?`)) return;
-
+    setDeleting(null);
     apiDelete(`/v1/alerts/rules/${ns}/${name}`)
       .then(() => fetchRules())
       .catch((err) => {
@@ -151,108 +166,53 @@ export default function AlertRulesPage() {
 
   if (editing) {
     return (
-      <GlassCard padding={24}>
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          {/* Editor header */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <h2
-              style={{
-                margin: 0,
-                fontSize: "17px",
-                fontWeight: 650,
-                color: "var(--text-primary)",
-              }}
-            >
-              {editing === "new" ? "Create Alert Rule" : `Edit ${editing}`}
-            </h2>
-            <Button variant="ghost" onClick={() => setEditing(null)}>
-              Cancel
-            </Button>
+      <div className="space-y-4">
+        <PageHeader
+          title={editing === "new" ? "Create alert rule" : `Edit ${editing}`}
+          description="A PrometheusRule, as JSON"
+        />
+        {editing === "new" && (
+          <div className="max-w-64">
+            <Input
+              label="Namespace"
+              value={editorNamespace}
+              onChange={(e) => setEditorNamespace(e.currentTarget.value)}
+            />
           </div>
+        )}
 
-          {editing === "new" && (
-            <div>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.05em",
-                  color: "var(--text-muted)",
-                  marginBottom: "6px",
-                }}
-              >
-                Namespace
-              </label>
-              <input
-                type="text"
-                value={editorNamespace}
-                onChange={(e) => setEditorNamespace(e.currentTarget.value)}
-                style={{
-                  width: "256px",
-                  padding: "7px 10px",
-                  fontSize: "13px",
-                  borderRadius: "9px",
-                  border: "1px solid var(--border-subtle)",
-                  background: "var(--bg-elevated)",
-                  color: "var(--text-primary)",
-                  outline: "none",
-                }}
-              />
-            </div>
-          )}
+        {error && <ErrorBanner message={error} />}
 
-          {error && <ErrorBanner message={error} />}
+        <textarea
+          aria-label="PrometheusRule JSON"
+          value={editorContent}
+          onChange={(e) => setEditorContent(e.currentTarget.value)}
+          spellCheck={false}
+          className="h-96 w-full resize-y rounded-lg border border-border-primary bg-surface px-4 py-3 font-mono text-[13px] text-text-primary focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
+        />
 
-          {/* Solid surface for the code editor */}
-          <textarea
-            value={editorContent}
-            onChange={(e) => setEditorContent(e.currentTarget.value)}
-            spellCheck={false}
-            style={{
-              width: "100%",
-              height: "384px",
-              fontFamily: "monospace",
-              fontSize: "13px",
-              padding: "12px 16px",
-              borderRadius: "9px",
-              border: "1px solid var(--border-subtle)",
-              background: "var(--bg-surface)",
-              color: "var(--text-primary)",
-              resize: "vertical",
-              outline: "none",
-              boxSizing: "border-box",
-            }}
-          />
-
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "flex-end",
-              gap: "8px",
-            }}
-          >
-            <Button variant="secondary" onClick={() => setEditing(null)}>
-              Cancel
-            </Button>
-            <Button onClick={handleSave} disabled={saving}>
-              {saving ? "Saving..." : "Save"}
-            </Button>
-          </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={closeEditor}>
+            Cancel
+          </Button>
+          <Button onClick={handleSave} disabled={saving}>
+            {saving ? "Saving…" : "Save"}
+          </Button>
         </div>
-      </GlassCard>
+      </div>
     );
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+    <div className="space-y-4">
+      <PageHeader
+        title="Alert rules"
+        description="PrometheusRules created in k8sCenter. Rules from other tools are not listed."
+      >
+        <Button onClick={handleNew} disabled={!installed}>
+          Create rule
+        </Button>
+      </PageHeader>
       {/* The rules listed here are the remote cluster's PrometheusRules, but
           the firing and history feeds always read the local Alertmanager
           (R-8 KTD13). Say so, or a quiet local feed reads as remote rules
@@ -264,166 +224,101 @@ export default function AlertRulesPage() {
           on the Alerts page come from the local cluster's Alertmanager.
         </Alert>
       )}
-      <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <Button onClick={handleNew}>Create Rule</Button>
-      </div>
 
       {error && <ErrorBanner message={error} />}
 
-      {/* Solid data surface wrapping the list */}
-      <GlassCard padding={0}>
-        {loading ? (
-          <div
-            style={{
-              textAlign: "center",
-              padding: "48px",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            Loading...
-          </div>
-        ) : rules.length === 0 ? (
-          <div
-            style={{
-              textAlign: "center",
-              padding: "48px 20px",
-              color: "var(--text-muted)",
-            }}
-          >
-            <p
-              style={{
-                fontSize: "15px",
-                fontWeight: 600,
-                color: "var(--text-primary)",
-                margin: "0 0 6px",
-              }}
-            >
-              No alert rules
-            </p>
-            <p style={{ fontSize: "13px", margin: 0 }}>
-              Create PrometheusRule resources to define alerting conditions.
-              Requires Prometheus Operator.
-            </p>
-          </div>
-        ) : (
-          <div style={{ overflowX: "auto" }}>
-            <table
-              style={{
-                width: "100%",
-                borderCollapse: "collapse",
-                fontSize: "13px",
-              }}
-            >
-              <thead>
-                <tr
-                  style={{
-                    borderBottom: "1px solid var(--border-subtle)",
-                    background: "var(--bg-surface)",
-                  }}
+      {loading ? (
+        <p className="py-12 text-center text-sm text-text-muted">Loading…</p>
+      ) : rules.length > 0 ? (
+        <ResourceTable
+          chevron={false}
+          columns={[
+            { key: "name", label: "Name", width: "minmax(0, 2fr)" },
+            { key: "namespace", label: "Namespace" },
+            { key: "rules", label: "Rules", width: "64px", align: "right" },
+            { key: "created", label: "Created", width: "112px" },
+            { key: "actions", label: "", width: "144px", align: "right" },
+          ]}
+          rows={rules.map((rule) => ({
+            id: `${rule.namespace}/${rule.name}`,
+            cells: {
+              name: (
+                <span className="font-mono font-medium text-text-primary">
+                  {rule.name}
+                </span>
+              ),
+              namespace: (
+                <span className="text-text-secondary">{rule.namespace}</span>
+              ),
+              rules: (
+                <span className="font-mono tabular-nums text-text-secondary">
+                  {rule.rulesCount}
+                </span>
+              ),
+              created: (
+                <span
+                  className="text-text-muted"
+                  title={new Date(rule.createdAt).toLocaleString()}
                 >
-                  {["Name", "Namespace", "Rules", "Created", ""].map((h, i) => (
-                    <th
-                      key={h || "actions"}
-                      style={{
-                        padding: "10px 16px",
-                        textAlign: i === 4 ? "right" : "left",
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rules.map((rule) => (
-                  <tr
-                    key={`${rule.namespace}/${rule.name}`}
-                    style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                  {timeAgo(rule.createdAt)}
+                </span>
+              ),
+              actions: (
+                <span className="inline-flex gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleEdit(rule.namespace, rule.name)}
                   >
-                    <td
-                      style={{
-                        padding: "12px 16px",
-                        fontWeight: 500,
-                        color: "var(--text-primary)",
-                      }}
-                    >
-                      {rule.name}
-                    </td>
-                    <td
-                      style={{
-                        padding: "12px 16px",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      {rule.namespace}
-                    </td>
-                    <td
-                      style={{
-                        padding: "12px 16px",
-                        color: "var(--text-muted)",
-                        fontVariantNumeric: "tabular-nums",
-                      }}
-                    >
-                      {rule.rulesCount}
-                    </td>
-                    <td
-                      style={{
-                        padding: "12px 16px",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      {new Date(rule.createdAt).toLocaleDateString()}
-                    </td>
-                    <td
-                      style={{
-                        padding: "12px 16px",
-                        textAlign: "right",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleEdit(rule.namespace, rule.name)}
-                        style={{
-                          marginRight: "12px",
-                          fontSize: "13px",
-                          color: "var(--accent)",
-                          background: "none",
-                          border: "none",
-                          cursor: "pointer",
-                          padding: 0,
-                        }}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(rule.namespace, rule.name)}
-                        style={{
-                          fontSize: "13px",
-                          color: "var(--error)",
-                          background: "none",
-                          border: "none",
-                          cursor: "pointer",
-                          padding: 0,
-                        }}
-                      >
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    Edit
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setDeleting(rule)}
+                  >
+                    Delete
+                  </Button>
+                </span>
+              ),
+            },
+          }))}
+        />
+      ) : (
+        !error && (
+          <div className="rounded-lg border border-border-primary bg-surface px-5 py-12 text-center">
+            <p className="text-sm font-medium text-text-primary">
+              {installed
+                ? "No alert rules created in k8sCenter"
+                : "Prometheus Operator is not installed on this cluster"}
+            </p>
+            <p className="mt-1 text-sm text-text-muted">
+              {installed
+                ? "Create a PrometheusRule to define when an alert is raised."
+                : "Alert rules need its PrometheusRule resource type."}
+            </p>
           </div>
-        )}
-      </GlassCard>
+        )
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title="Delete this alert rule?"
+          message={
+            <>
+              This deletes the PrometheusRule{" "}
+              <span className="font-medium text-text-primary">
+                {deleting.name}
+              </span>{" "}
+              in {deleting.namespace}. Its alerts stop being raised.
+            </>
+          }
+          confirmLabel="Delete rule"
+          danger
+          onConfirm={() => handleDelete(deleting.namespace, deleting.name)}
+          onCancel={() => setDeleting(null)}
+        />
+      )}
     </div>
   );
 }

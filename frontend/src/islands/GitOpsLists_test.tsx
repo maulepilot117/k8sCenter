@@ -178,9 +178,65 @@ test("the ApplicationSets search box narrows the rows by generator", async () =>
 
   expect(body().getByText("envs")).toBeTruthy();
   expect(body().queryByText("team-apps")).toBeNull();
-  expect(document.body.textContent).toContain("1 of 2 applicationsets");
+  expect(document.body.textContent).toContain("1 of 2 ApplicationSets");
 
   fireEvent.click(body().getByRole("button", { name: "Refresh" }));
   await settle();
   expect(urls).toHaveLength(2);
+});
+
+test("a count filters the list to as many rows as it says", async () => {
+  serve({
+    "/v1/gitops/status": {
+      detected: "argocd",
+      lastChecked: "2026-10-01T00:00:00Z",
+    },
+    "/v1/gitops/applications": {
+      applications: [
+        app("guestbook", "argocd"),
+        { ...app("billing", "payments"), syncStatus: "failed" },
+      ],
+      summary: SUMMARY,
+    },
+  });
+  render(<GitOpsApplications />);
+  await settle();
+  expect(
+    body().getByRole("button", { name: "0 Out of sync" }).style.color,
+  ).toBe("");
+
+  fireEvent.click(body().getByRole("button", { name: "1 Failed" }));
+  await settle();
+
+  expect(body().getByText("billing")).toBeTruthy();
+  expect(body().queryByText("guestbook")).toBeNull();
+});
+
+test("an unread remote discovery does not say no tool is installed", async () => {
+  serve({
+    "/v1/gitops/status": {
+      detected: "",
+      reason: "unreachable",
+      lastChecked: "2026-10-01T00:00:00Z",
+    },
+    "/v1/gitops/applications": { applications: [] },
+  });
+  render(<GitOpsApplications />);
+  await settle();
+
+  expect(body().queryByText("No GitOps tool detected")).toBeNull();
+});
+
+test("ApplicationSet counts read unknown when the child list failed", async () => {
+  serve({
+    "/v1/gitops/applicationsets": {
+      applicationSets: [appSet("team-apps", "list")],
+      coverage: [{ source: "applications", status: "unreachable" }],
+    },
+  });
+  render(<GitOpsAppSets />);
+  await settle();
+
+  const cells = body().getAllByRole("cell");
+  expect(cells[3].textContent).toBe("—");
 });

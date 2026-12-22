@@ -41,8 +41,8 @@ export default function AlertBanner() {
   const total = alerts.length;
 
   return (
-    <div className="bg-danger-dim border-b border-danger px-4 py-2">
-      <div className="flex items-center justify-between max-w-7xl mx-auto">
+    <div className="mb-6 rounded-lg bg-danger-dim px-4 py-2">
+      <div className="flex items-center justify-between">
         <a
           href="/alerting"
           className="flex items-center gap-2 text-sm text-danger hover:text-danger"

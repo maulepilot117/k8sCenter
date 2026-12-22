@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import { Field } from "@/components/ui/Field.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { ApiError, apiDelete, apiGet } from "@/lib/api.ts";
 import {
   type HelmReleaseDetail as Detail,
@@ -14,28 +16,27 @@ import {
   helmErrorMessage,
   helmSourceLabel,
   helmStatusExplanation,
-  helmStatusTone,
 } from "@/lib/helm-types.ts";
 import { resourceHref } from "@/lib/k8s-links.ts";
-import { timeAgo } from "@/lib/timeAgo.ts";
 import { selectedCluster } from "@/src/lib/cluster.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useHelmProgress } from "@/src/lib/use-helm-progress.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+import { Ago, ReleaseStatus } from "./HelmReleases.tsx";
 import HelmRollbackReview from "./HelmRollbackReview.tsx";
 import HelmSourcePicker from "./HelmSourcePicker.tsx";
 import HelmUninstall from "./HelmUninstall.tsx";
 import HelmUpgradeReview from "./HelmUpgradeReview.tsx";
 
 const HISTORY_COLUMNS: Column[] = [
-  { key: "revision", label: "Revision", width: "80px", align: "right" },
-  { key: "status", label: "Status", width: "150px" },
-  { key: "chartVersion", label: "Chart Version", width: "120px" },
-  { key: "appVersion", label: "App Version", width: "120px" },
-  { key: "updated", label: "Updated", width: "100px" },
-  { key: "description", label: "Description" },
-  { key: "actions", label: "", width: "100px" },
+  { key: "revision", label: "Revision", width: "64px", align: "right" },
+  { key: "status", label: "Status", width: "112px" },
+  { key: "chartVersion", label: "Chart version", width: "96px" },
+  { key: "appVersion", label: "App version", width: "96px" },
+  { key: "updated", label: "Updated", width: "72px" },
+  { key: "description", label: "Description", width: "minmax(0, 3fr)" },
+  { key: "actions", label: "", width: "72px" },
 ];
 
 const RESOURCE_COLUMNS: Column[] = [
@@ -43,15 +44,6 @@ const RESOURCE_COLUMNS: Column[] = [
   { key: "namespace", label: "Namespace", width: "180px" },
   { key: "name", label: "Name" },
 ];
-
-function Status({ status }: { status: string }) {
-  return (
-    <span className="inline-flex items-center gap-2">
-      <StatusDot status={helmStatusTone(status)} size={8} />
-      {status}
-    </span>
-  );
-}
 
 const WRITE_LABEL = {
   install: ["Installing…", "Install"],
@@ -93,15 +85,6 @@ function ManagedNotice({ managedBy }: { managedBy: HelmManagedBy }) {
         </>
       )}
     </Alert>
-  );
-}
-
-function Field({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div>
-      <dt className="text-xs text-text-muted">{label}</dt>
-      <dd className="font-mono text-text-primary">{value}</dd>
-    </div>
   );
 }
 
@@ -158,12 +141,9 @@ function SourceSection({
       ? "matched automatically"
       : `set by ${info?.link?.linkedBy ?? "a user"}`
     : null;
-  const btn =
-    "rounded-md border border-border-primary px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover";
-
   return (
     <section id="source" className="mb-8">
-      <h2 className="text-lg font-semibold text-text-primary mb-3">Source</h2>
+      <h2 className="text-lg font-medium text-text-primary mb-3">Source</h2>
       {helmStatusExplanation(t.status, t.source?.kind) && (
         <p className="text-sm text-text-secondary mb-3">
           {helmStatusExplanation(t.status, t.source?.kind)}
@@ -182,22 +162,22 @@ function SourceSection({
         <Field label="Latest version" value={t.latest || "—"} />
         <Field
           label="Last checked"
-          value={t.checkedAt ? timeAgo(t.checkedAt) : "Never"}
+          value={t.checkedAt ? <Ago iso={t.checkedAt} /> : "Never"}
         />
-        <Field label="Last seen" value={timeAgo(t.lastSeen)} />
+        <Field label="Last seen" value={<Ago iso={t.lastSeen} />} />
       </dl>
       <div className="flex gap-3">
-        <button type="button" className={btn} onClick={() => setPicking(true)}>
+        <Button variant="secondary" size="sm" onClick={() => setPicking(true)}>
           Change source
-        </button>
+        </Button>
         {t.source && (
-          <button
-            type="button"
-            className={btn}
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => setUnlinking(true)}
           >
             Unlink
-          </button>
+          </Button>
         )}
       </div>
       {picking && (
@@ -320,12 +300,14 @@ export default function HelmReleaseDetail({
 
   return (
     <div>
-      <a href="/helm" className="text-sm text-brand hover:underline">
-        &larr; Helm releases
-      </a>
+      <div className="mb-4">
+        <a href="/helm" className="text-sm text-brand hover:underline">
+          Back to Helm releases
+        </a>
+      </div>
 
       {linkCluster && linkCluster !== cluster && (
-        <Alert variant="info" className="mt-3">
+        <Alert variant="info" className="mb-4">
           This link is about a release on another cluster, not the one selected
           now. Choose that cluster in the cluster picker to see it.
         </Alert>
@@ -340,7 +322,7 @@ export default function HelmReleaseDetail({
                 ? "success"
                 : "info"
           }
-          className="my-6"
+          className="mb-6"
         >
           {progress.phase === "running" && WRITE_LABEL[progress.kind][0]}
           {progress.phase === "done" &&
@@ -371,28 +353,50 @@ export default function HelmReleaseDetail({
 
       {release && (
         <>
-          <div className="flex items-center gap-3 mt-2 mb-1">
-            <h1 className="text-2xl font-medium text-text-primary font-mono">
-              {release.name}
-            </h1>
-            <Status status={release.status} />
-          </div>
-          <p className="text-sm text-text-muted mb-6">{release.namespace}</p>
+          <PageHeader
+            title={release.name}
+            badge={<ReleaseStatus status={release.status} />}
+            description={
+              <>
+                Namespace <span className="font-mono">{release.namespace}</span>
+              </>
+            }
+          >
+            {writable && (
+              <>
+                {canUpgrade && (
+                  <Button onClick={() => setUpgrading(true)}>Upgrade</Button>
+                )}
+                <Button
+                  variant="secondary"
+                  style={{ color: "var(--error)" }}
+                  onClick={() => setUninstalling(true)}
+                >
+                  Uninstall
+                </Button>
+              </>
+            )}
+          </PageHeader>
 
           <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm mb-8">
             <Field
               label="Chart"
+              mono
               value={
                 release.chart ? `${release.chart} ${release.chartVersion}` : "—"
               }
             />
-            <Field label="App version" value={release.appVersion || "—"} />
-            <Field label="Revision" value={release.revision} />
-            <Field label="Last updated" value={timeAgo(release.updated)} />
+            <Field label="App version" mono value={release.appVersion || "—"} />
+            <Field label="Revision" mono value={release.revision} />
+            <Field label="Last updated" value={<Ago iso={release.updated} />} />
             <Field
               label="First deployed"
               value={
-                release.firstDeployed ? timeAgo(release.firstDeployed) : "—"
+                release.firstDeployed ? (
+                  <Ago iso={release.firstDeployed} />
+                ) : (
+                  "—"
+                )
               }
             />
             <Field
@@ -409,27 +413,6 @@ export default function HelmReleaseDetail({
 
           {release.managedBy && <ManagedNotice managedBy={release.managedBy} />}
 
-          {writable && (
-            <div className="mb-6 flex gap-3">
-              {canUpgrade && (
-                <button
-                  type="button"
-                  onClick={() => setUpgrading(true)}
-                  className="cursor-pointer rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base)"
-                >
-                  Upgrade
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setUninstalling(true)}
-                className="cursor-pointer rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-error hover:bg-hover"
-              >
-                Uninstall
-              </button>
-            </div>
-          )}
-
           {release.tracking && (
             <SourceSection
               release={release}
@@ -442,24 +425,32 @@ export default function HelmReleaseDetail({
             />
           )}
 
-          <h2 className="text-lg font-semibold text-text-primary mb-3">
+          <h2 className="text-lg font-medium text-text-primary mb-3">
             History
           </h2>
           <div className="mb-8">
             <ResourceTable
               columns={HISTORY_COLUMNS}
+              chevron={false}
               rows={release.history.map((h) => ({
                 id: String(h.revision),
                 cells: {
                   revision: h.revision,
-                  status: <Status status={h.status} />,
+                  status: <ReleaseStatus status={h.status} />,
                   chartVersion: (
-                    <span className="font-mono">{h.chartVersion}</span>
+                    <span className="font-mono">{h.chartVersion || "—"}</span>
                   ),
-                  appVersion: <span className="font-mono">{h.appVersion}</span>,
-                  updated: timeAgo(h.updated),
+                  appVersion: (
+                    <span className="font-mono">{h.appVersion || "—"}</span>
+                  ),
+                  updated: <Ago iso={h.updated} />,
                   description: (
-                    <span className="text-text-secondary">{h.description}</span>
+                    <span
+                      className="line-clamp-2 text-text-secondary"
+                      title={h.description}
+                    >
+                      {h.description || "—"}
+                    </span>
                   ),
                   actions:
                     writable && h.revision < release.revision ? (
@@ -476,25 +467,26 @@ export default function HelmReleaseDetail({
             />
           </div>
 
-          <h2 className="text-lg font-semibold text-text-primary mb-3">
+          <h2 className="text-lg font-medium text-text-primary mb-3">
             Resources
           </h2>
           {release.resourcesError ? (
             <p className="text-sm text-text-muted">{release.resourcesError}</p>
           ) : release.resources.length === 0 ? (
             <p className="text-sm text-text-muted">
-              This release created no resources.
+              The release manifest declares no resources.
             </p>
           ) : (
             <ResourceTable
               columns={RESOURCE_COLUMNS}
+              chevron={false}
               rows={release.resources.map((r, i) => {
                 const href = resourceHref(r.kind, r.namespace, r.name);
                 return {
                   id: `${i}-${r.kind}/${r.namespace ?? ""}/${r.name}`,
                   cells: {
                     kind: r.kind,
-                    namespace: r.namespace ?? "",
+                    namespace: r.namespace || "—",
                     name: href ? (
                       <a
                         href={href}

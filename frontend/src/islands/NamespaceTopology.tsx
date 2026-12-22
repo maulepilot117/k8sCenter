@@ -7,9 +7,12 @@ import {
   useState,
 } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
+import StatusBadge, { type Tone } from "@/components/ui/glass/StatusBadge.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { ApiError, apiGet } from "@/lib/api.ts";
+import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { withUniqueKeys } from "@/lib/unique-keys.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
@@ -99,6 +102,24 @@ const HEALTH_COLORS: Record<TopoNode["health"], string> = {
   failing: "var(--error)",
   unknown: "var(--text-muted)",
 };
+
+const HEALTH_BADGES: Record<TopoNode["health"], { label: string; tone: Tone }> =
+  {
+    healthy: { label: "Healthy", tone: "ok" },
+    degraded: { label: "Degraded", tone: "warn" },
+    failing: { label: "Failing", tone: "crit" },
+    unknown: { label: "Unknown", tone: "neutral" },
+  };
+
+// Kinds the Investigate page can check (diagnostics/handler.go).
+const DIAGNOSABLE = new Set([
+  "Deployment",
+  "StatefulSet",
+  "DaemonSet",
+  "Pod",
+  "Service",
+  "PersistentVolumeClaim",
+]);
 
 // Edge styles. The mesh entries set their own stroke color (themed); base
 // edges use var(--border-primary) at the line element level. The `stroke`
@@ -198,6 +219,7 @@ function getResourceHref(kind: string, ns: string, name: string): string {
     Job: `/workloads/jobs/${eNs}/${eName}`,
     CronJob: `/workloads/cronjobs/${eNs}/${eName}`,
     ReplicaSet: `/workloads/replicasets/${eNs}/${eName}`,
+    HorizontalPodAutoscaler: `/scaling/hpas/${eNs}/${eName}`,
   };
   return (
     kindRoutes[kind] ??
@@ -241,6 +263,62 @@ function focusedSubgraph(graph: TopoGraph, focusedNodeId?: string): TopoGraph {
     nodes: graph.nodes.filter((n) => keep.has(n.id)),
     edges,
   };
+}
+
+/** The namespace choice offered while no single namespace is selected. */
+function NamespacePrompt() {
+  const [namespaces] = useNamespaces();
+  return (
+    <div className="flex flex-col items-center gap-3 rounded-lg border border-border-primary bg-surface p-12">
+      <p className="m-0 text-sm text-text-muted">
+        Select a namespace to view its resource topology.
+      </p>
+      <select
+        aria-label="Namespace"
+        className="rounded-md border border-border-primary bg-base px-2.5 py-1.5 text-sm text-text-primary"
+        value=""
+        onChange={(e) => {
+          selectedNamespace.value = e.currentTarget.value;
+        }}
+      >
+        <option value="" disabled>
+          Choose a namespace
+        </option>
+        {namespaces.map((n) => (
+          <option key={n} value={n}>
+            {n}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+/** What the backend left out of this graph; nothing when it is whole. */
+function PartialNotice({ graph }: { graph: TopoGraph }) {
+  const errors = Object.entries(graph.errors ?? {});
+  if (!graph.truncated && !graph.edgesTruncated && errors.length === 0) {
+    return null;
+  }
+  return (
+    <div
+      data-testid="topology-partial"
+      className="mb-3 rounded-lg border border-warning-dim bg-warning-dim px-3 py-2 text-xs text-warning"
+    >
+      <p className="m-0 font-medium">This graph is incomplete.</p>
+      {graph.truncated && (
+        <p className="m-0">It was capped, so some resources are left out.</p>
+      )}
+      {graph.edgesTruncated && (
+        <p className="m-0">Some overlay connections are left out.</p>
+      )}
+      {errors.map(([k, msg]) => (
+        <p className="m-0" key={k}>
+          {msg}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 // ── Component ──
@@ -574,7 +652,7 @@ export default function NamespaceTopology({
   const loadingPanel = (
     <div className="flex items-center justify-center rounded-lg border border-border-primary bg-surface p-12">
       <Spinner className="text-accent" />
-      <span className="ml-3 text-text-secondary">Loading topology...</span>
+      <span className="ml-3 text-text-secondary">Loading topology…</span>
     </div>
   );
 
@@ -582,15 +660,7 @@ export default function NamespaceTopology({
 
   if (!isClient) return loadingPanel;
 
-  if (ns === "all") {
-    return (
-      <div className="flex items-center justify-center rounded-lg border border-border-primary bg-surface p-12">
-        <p className="text-text-secondary">
-          Select a namespace to view its resource topology.
-        </p>
-      </div>
-    );
-  }
+  if (ns === "all") return <NamespacePrompt />;
 
   if (loading) return loadingPanel;
 
@@ -614,14 +684,13 @@ export default function NamespaceTopology({
     return (
       <div className="space-y-4">
         <ErrorBanner message={error} />
-        <button
-          type="button"
-          className="rounded bg-accent px-3 py-1.5 text-sm font-medium hover:opacity-90"
-          style={{ color: "var(--bg-base)" }}
+        <Button
+          variant="secondary"
+          size="sm"
           onClick={() => fetchGraph(ns, overlayMode, focusedNodeId)}
         >
           Retry
-        </button>
+        </Button>
       </div>
     );
   }
@@ -630,10 +699,15 @@ export default function NamespaceTopology({
 
   if (!graph || graph.nodes.length === 0) {
     return (
-      <div className="flex items-center justify-center rounded-lg border border-border-primary bg-surface p-12">
-        <p className="text-text-secondary">
-          No resources found in this namespace.
-        </p>
+      <div>
+        {graph && <PartialNotice graph={graph} />}
+        <div className="flex items-center justify-center rounded-lg border border-border-primary bg-surface p-12">
+          <p className="text-text-secondary">
+            {focusedNodeId
+              ? "No connections found for this resource."
+              : "No resources found in this namespace."}
+          </p>
+        </div>
       </div>
     );
   }
@@ -647,450 +721,449 @@ export default function NamespaceTopology({
   // ── Main render ──
 
   return (
-    <div className="relative flex gap-0">
-      {/* Graph area */}
-      <div
-        className="flex-1 overflow-hidden rounded-lg border border-border-primary bg-surface"
-        style={{ minHeight: `${panelMinHeight}px` }}
-      >
-        {/* Toolbar */}
-        <div className="flex items-center justify-between border-b border-border-primary px-4 py-2">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="rounded border border-border-primary bg-surface px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
-              onClick={fitToView}
-            >
-              Fit to view
-            </button>
-            <button
-              type="button"
-              className="rounded border border-border-primary bg-surface px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
-              onClick={() => fetchGraph(ns, overlayMode, focusedNodeId)}
-            >
-              Refresh
-            </button>
-            <div
-              role="radiogroup"
-              aria-label="Topology overlay"
-              className="ml-2 inline-flex overflow-hidden rounded border border-border-primary"
-            >
-              {(
-                [
-                  ["none", "Base"],
-                  ["mesh", "Mesh"],
-                  ["eso-chain", "ESO chain"],
-                ] as Array<[OverlayMode, string]>
-              ).map(([mode, label]) => {
-                const disabled = unavailableOverlay === mode;
-                const active = overlayMode === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    disabled={disabled}
-                    title={
-                      disabled
-                        ? mode === "eso-chain"
-                          ? "ESO not installed in this cluster"
-                          : "No service mesh detected in this cluster"
-                        : label
-                    }
-                    className={`px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      active
-                        ? "bg-accent"
-                        : "bg-surface text-text-secondary hover:text-text-primary"
-                    }`}
-                    style={active ? { color: "var(--bg-base)" } : undefined}
-                    onClick={() => setOverlayMode(mode)}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
+    <>
+      <PartialNotice graph={graph} />
+      <div className="relative flex gap-0">
+        {/* Graph area */}
+        <div
+          className="flex-1 overflow-hidden rounded-lg border border-border-primary bg-surface"
+          style={{ minHeight: `${panelMinHeight}px` }}
+        >
+          {/* Toolbar */}
+          <div className="flex items-center justify-between border-b border-border-primary px-4 py-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="rounded border border-border-primary bg-surface px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
+                onClick={fitToView}
+              >
+                Fit to view
+              </button>
+              <button
+                type="button"
+                className="rounded border border-border-primary bg-surface px-2.5 py-1 text-xs text-text-secondary hover:text-text-primary"
+                onClick={() => fetchGraph(ns, overlayMode, focusedNodeId)}
+              >
+                Refresh
+              </button>
+              <div
+                role="radiogroup"
+                aria-label="Topology overlay"
+                className="ml-2 inline-flex overflow-hidden rounded border border-border-primary"
+              >
+                {(
+                  [
+                    ["none", "Base"],
+                    ["mesh", "Mesh"],
+                    ["eso-chain", "ESO chain"],
+                  ] as Array<[OverlayMode, string]>
+                ).map(([mode, label]) => {
+                  const disabled = unavailableOverlay === mode;
+                  const active = overlayMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={disabled}
+                      title={
+                        disabled
+                          ? mode === "eso-chain"
+                            ? "ESO not installed in this cluster"
+                            : "No service mesh detected, or its routes could not be read"
+                          : label
+                      }
+                      className={`px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                        active
+                          ? "bg-accent"
+                          : "bg-surface text-text-secondary hover:text-text-primary"
+                      }`}
+                      style={active ? { color: "var(--bg-base)" } : undefined}
+                      onClick={() => setOverlayMode(mode)}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              {overlayMode === "mesh" && graph.overlay === "mesh" && (
+                <div className="flex items-center gap-3 text-xs text-text-muted">
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className="inline-block h-0.5 w-4"
+                      style={{ backgroundColor: "var(--accent)" }}
+                      aria-hidden="true"
+                    />
+                    Istio
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className="inline-block h-0.5 w-4"
+                      style={{ backgroundColor: "var(--accent-secondary)" }}
+                      aria-hidden="true"
+                    />
+                    Linkerd
+                  </span>
+                </div>
+              )}
+              {overlayMode === "eso-chain" && graph.overlay === "eso-chain" && (
+                <div className="flex items-center gap-3 text-xs text-text-muted">
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className="inline-block h-0.5 w-4"
+                      style={{ backgroundColor: "var(--accent)" }}
+                      aria-hidden="true"
+                    />
+                    Auth
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className="inline-block h-0.5 w-4"
+                      style={{ backgroundColor: "var(--accent-secondary)" }}
+                      aria-hidden="true"
+                    />
+                    Sync
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span
+                      className="inline-block h-0.5 w-4"
+                      style={{ backgroundColor: "var(--text-muted)" }}
+                      aria-hidden="true"
+                    />
+                    Consumer
+                  </span>
+                </div>
+              )}
+              {graph.computedAt && (
+                <span
+                  className="text-xs text-text-muted"
+                  title={graph.computedAt}
+                >
+                  Updated {timeAgo(graph.computedAt)}
+                </span>
+              )}
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            {overlayMode === "mesh" && graph.overlay === "mesh" && (
-              <div className="flex items-center gap-3 text-xs text-text-muted">
-                <span className="flex items-center gap-1.5">
-                  <span
-                    className="inline-block h-0.5 w-4"
-                    style={{ backgroundColor: "var(--accent)" }}
-                    aria-hidden="true"
-                  />
-                  Istio
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span
-                    className="inline-block h-0.5 w-4"
-                    style={{ backgroundColor: "var(--accent-secondary)" }}
-                    aria-hidden="true"
-                  />
-                  Linkerd
-                </span>
-              </div>
-            )}
-            {overlayMode === "eso-chain" && graph.overlay === "eso-chain" && (
-              <div className="flex items-center gap-3 text-xs text-text-muted">
-                <span className="flex items-center gap-1.5">
-                  <span
-                    className="inline-block h-0.5 w-4"
-                    style={{ backgroundColor: "var(--accent)" }}
-                    aria-hidden="true"
-                  />
-                  Auth
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span
-                    className="inline-block h-0.5 w-4"
-                    style={{ backgroundColor: "var(--accent-secondary)" }}
-                    aria-hidden="true"
-                  />
-                  Sync
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span
-                    className="inline-block h-0.5 w-4"
-                    style={{ backgroundColor: "var(--text-muted)" }}
-                    aria-hidden="true"
-                  />
-                  Consumer
-                </span>
-              </div>
-            )}
-            {graph.computedAt && (
-              <span className="text-xs text-text-muted">
-                Updated {timeAgo(graph.computedAt)}
-              </span>
-            )}
-          </div>
-        </div>
 
-        {/* SVG Graph */}
-        <svg
-          ref={svgRef}
-          width="100%"
-          height="100%"
-          viewBox={`${view.panX} ${view.panY} ${vbW} ${vbH}`}
-          preserveAspectRatio="xMidYMid meet"
-          aria-label="Namespace resource topology graph"
-          style={{
-            cursor: dragging ? "grabbing" : "grab",
-            minHeight: `${svgMinHeight}px`,
-            // Without a height the SVG takes its viewBox's aspect ratio and
-            // on a wide page runs past the bottom of the window, so a fitted
-            // graph still needs a page scroll. A full page caps it to the
-            // space below the page header and the graph toolbar.
-            ...(embedded ? {} : { height: "calc(100dvh - 260px)" }),
-          }}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-        >
-          <defs>
-            <style>
-              {`
+          {/* SVG Graph */}
+          <svg
+            ref={svgRef}
+            width="100%"
+            height="100%"
+            viewBox={`${view.panX} ${view.panY} ${vbW} ${vbH}`}
+            preserveAspectRatio="xMidYMid meet"
+            aria-label="Namespace resource topology graph"
+            style={{
+              cursor: dragging ? "grabbing" : "grab",
+              minHeight: `${svgMinHeight}px`,
+              // Without a height the SVG takes its viewBox's aspect ratio and
+              // on a wide page runs past the bottom of the window, so a fitted
+              // graph still needs a page scroll. A full page caps it to the
+              // space below the page header and the graph toolbar.
+              ...(embedded ? {} : { height: "calc(100dvh - 260px)" }),
+            }}
+            onMouseDown={handleMouseDown}
+            onMouseMove={handleMouseMove}
+            onMouseUp={handleMouseUp}
+            onMouseLeave={handleMouseUp}
+          >
+            <defs>
+              <style>
+                {`
 @keyframes nsTopoPulse {
   0%, 100% { stroke-opacity: 1; }
   50% { stroke-opacity: 0.4; }
 }
 .ns-topo-failing rect { animation: nsTopoPulse 1.5s ease-in-out infinite; }
 `}
-            </style>
-            {/* Arrowhead markers: default for owner/selector/ingress, separate for mount */}
-            <marker
-              id="arrow-default"
-              viewBox="0 0 10 6"
-              refX="10"
-              refY="3"
-              markerWidth="8"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path d="M0,0 L10,3 L0,6 Z" fill="var(--border-primary)" />
-            </marker>
-            <marker
-              id="arrow-mount"
-              viewBox="0 0 10 6"
-              refX="10"
-              refY="3"
-              markerWidth="8"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path
-                d="M0,0 L10,3 L0,6 Z"
-                fill="var(--text-muted)"
-                opacity="0.5"
-              />
-            </marker>
-            <marker
-              id="arrow-mesh-vs"
-              viewBox="0 0 10 6"
-              refX="10"
-              refY="3"
-              markerWidth="8"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path d="M0,0 L10,3 L0,6 Z" fill="var(--accent)" />
-            </marker>
-            <marker
-              id="arrow-mesh-sp"
-              viewBox="0 0 10 6"
-              refX="10"
-              refY="3"
-              markerWidth="8"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path d="M0,0 L10,3 L0,6 Z" fill="var(--accent-secondary)" />
-            </marker>
-            <marker
-              id="arrow-eso-auth"
-              viewBox="0 0 10 6"
-              refX="10"
-              refY="3"
-              markerWidth="8"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path d="M0,0 L10,3 L0,6 Z" fill="var(--accent)" />
-            </marker>
-            <marker
-              id="arrow-eso-sync"
-              viewBox="0 0 10 6"
-              refX="10"
-              refY="3"
-              markerWidth="8"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path d="M0,0 L10,3 L0,6 Z" fill="var(--accent-secondary)" />
-            </marker>
-            <marker
-              id="arrow-eso-consumer"
-              viewBox="0 0 10 6"
-              refX="10"
-              refY="3"
-              markerWidth="8"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path d="M0,0 L10,3 L0,6 Z" fill="var(--text-muted)" />
-            </marker>
-          </defs>
-
-          {/* Edges */}
-          {withUniqueKeys(
-            graph.edges,
-            (e) => `${e.type}:${e.source}:${e.target}`,
-          ).map(({ item: edge, key }) => {
-            const src = layoutNodeMap.get(edge.source);
-            const tgt = layoutNodeMap.get(edge.target);
-            if (!src || !tgt) return null;
-            // Backend EdgeType is a Go string typedef (open enum); a new
-            // type added server-side would land in the response before
-            // any frontend-side TS update. Fall back to the owner style
-            // so an unknown edge renders as a generic dependency line
-            // rather than crashing on style.dasharray of undefined.
-            const style = EDGE_STYLES[edge.type] ?? EDGE_STYLES.owner;
-            const op = edgeOpacity(edge.source, edge.target, style.opacity);
-            const stroke = style.stroke ?? "var(--border-primary)";
-            const markerId =
-              style.markerId ??
-              (edge.type === "mount" ? "arrow-mount" : "arrow-default");
-            return (
-              <line
-                key={key}
-                x1={src.x}
-                y1={src.y}
-                x2={tgt.x}
-                y2={tgt.y}
-                stroke={stroke}
-                strokeWidth={isOverlayEdge(edge.type) ? 2 : 1.5}
-                strokeDasharray={style.dasharray}
-                opacity={op}
-                markerEnd={`url(#${markerId})`}
-              />
-            );
-          })}
-
-          {/* Nodes */}
-          {layoutNodes.map((node) => {
-            const healthColor = HEALTH_COLORS[node.health];
-            const op = nodeOpacity(node.id);
-            const isSelected = selectedNode === node.id;
-            return (
-              <g
-                key={node.id}
-                className={node.health === "failing" ? "ns-topo-failing" : ""}
-                transform={`translate(${node.x - NODE_WIDTH / 2}, ${
-                  node.y - NODE_HEIGHT / 2
-                })`}
-                opacity={op}
-                style={{ cursor: "pointer" }}
-                onMouseEnter={() => setHoveredNode(node.id)}
-                onMouseLeave={() => setHoveredNode(null)}
-                onClick={() =>
-                  setSelectedNode((prev) => (prev === node.id ? null : node.id))
-                }
+              </style>
+              {/* Arrowhead markers: default for owner/selector/ingress, separate for mount */}
+              <marker
+                id="arrow-default"
+                viewBox="0 0 10 6"
+                refX="10"
+                refY="3"
+                markerWidth="8"
+                markerHeight="6"
+                orient="auto"
               >
-                <rect
-                  width={NODE_WIDTH}
-                  height={NODE_HEIGHT}
-                  rx={8}
-                  fill="var(--bg-surface)"
-                  stroke={healthColor}
-                  strokeWidth={isSelected ? 2.5 : 1.5}
-                />
-                {/* Kind label */}
-                <text
-                  x={10}
-                  y={20}
-                  fontSize="10"
+                <path d="M0,0 L10,3 L0,6 Z" fill="var(--border-primary)" />
+              </marker>
+              <marker
+                id="arrow-mount"
+                viewBox="0 0 10 6"
+                refX="10"
+                refY="3"
+                markerWidth="8"
+                markerHeight="6"
+                orient="auto"
+              >
+                <path
+                  d="M0,0 L10,3 L0,6 Z"
                   fill="var(--text-muted)"
-                  fontFamily="var(--font-mono, monospace)"
+                  opacity="0.5"
+                />
+              </marker>
+              <marker
+                id="arrow-mesh-vs"
+                viewBox="0 0 10 6"
+                refX="10"
+                refY="3"
+                markerWidth="8"
+                markerHeight="6"
+                orient="auto"
+              >
+                <path d="M0,0 L10,3 L0,6 Z" fill="var(--accent)" />
+              </marker>
+              <marker
+                id="arrow-mesh-sp"
+                viewBox="0 0 10 6"
+                refX="10"
+                refY="3"
+                markerWidth="8"
+                markerHeight="6"
+                orient="auto"
+              >
+                <path d="M0,0 L10,3 L0,6 Z" fill="var(--accent-secondary)" />
+              </marker>
+              <marker
+                id="arrow-eso-auth"
+                viewBox="0 0 10 6"
+                refX="10"
+                refY="3"
+                markerWidth="8"
+                markerHeight="6"
+                orient="auto"
+              >
+                <path d="M0,0 L10,3 L0,6 Z" fill="var(--accent)" />
+              </marker>
+              <marker
+                id="arrow-eso-sync"
+                viewBox="0 0 10 6"
+                refX="10"
+                refY="3"
+                markerWidth="8"
+                markerHeight="6"
+                orient="auto"
+              >
+                <path d="M0,0 L10,3 L0,6 Z" fill="var(--accent-secondary)" />
+              </marker>
+              <marker
+                id="arrow-eso-consumer"
+                viewBox="0 0 10 6"
+                refX="10"
+                refY="3"
+                markerWidth="8"
+                markerHeight="6"
+                orient="auto"
+              >
+                <path d="M0,0 L10,3 L0,6 Z" fill="var(--text-muted)" />
+              </marker>
+            </defs>
+
+            {/* Edges */}
+            {withUniqueKeys(
+              graph.edges,
+              (e) => `${e.type}:${e.source}:${e.target}`,
+            ).map(({ item: edge, key }) => {
+              const src = layoutNodeMap.get(edge.source);
+              const tgt = layoutNodeMap.get(edge.target);
+              if (!src || !tgt) return null;
+              // Backend EdgeType is a Go string typedef (open enum); a new
+              // type added server-side would land in the response before
+              // any frontend-side TS update. Fall back to the owner style
+              // so an unknown edge renders as a generic dependency line
+              // rather than crashing on style.dasharray of undefined.
+              const style = EDGE_STYLES[edge.type] ?? EDGE_STYLES.owner;
+              const op = edgeOpacity(edge.source, edge.target, style.opacity);
+              const stroke = style.stroke ?? "var(--border-primary)";
+              const markerId =
+                style.markerId ??
+                (edge.type === "mount" ? "arrow-mount" : "arrow-default");
+              return (
+                <line
+                  key={key}
+                  x1={src.x}
+                  y1={src.y}
+                  x2={tgt.x}
+                  y2={tgt.y}
+                  stroke={stroke}
+                  strokeWidth={isOverlayEdge(edge.type) ? 2 : 1.5}
+                  strokeDasharray={style.dasharray}
+                  opacity={op}
+                  markerEnd={`url(#${markerId})`}
+                />
+              );
+            })}
+
+            {/* Nodes */}
+            {layoutNodes.map((node) => {
+              const healthColor = HEALTH_COLORS[node.health];
+              const op = nodeOpacity(node.id);
+              const isSelected = selectedNode === node.id;
+              return (
+                <g
+                  key={node.id}
+                  className={node.health === "failing" ? "ns-topo-failing" : ""}
+                  transform={`translate(${node.x - NODE_WIDTH / 2}, ${
+                    node.y - NODE_HEIGHT / 2
+                  })`}
+                  opacity={op}
+                  style={{ cursor: "pointer" }}
+                  onMouseEnter={() => setHoveredNode(node.id)}
+                  onMouseLeave={() => setHoveredNode(null)}
+                  onClick={() =>
+                    setSelectedNode((prev) =>
+                      prev === node.id ? null : node.id,
+                    )
+                  }
                 >
-                  {displayKind(node.kind)}
-                </text>
-                {/* Resource name */}
-                <text
-                  x={10}
-                  y={40}
-                  fontSize="13"
-                  fontWeight="600"
-                  fill="var(--text-primary)"
-                  fontFamily="var(--font-sans, sans-serif)"
+                  <rect
+                    width={NODE_WIDTH}
+                    height={NODE_HEIGHT}
+                    rx={8}
+                    fill="var(--bg-surface)"
+                    stroke={healthColor}
+                    strokeWidth={isSelected ? 2.5 : 1.5}
+                  />
+                  <title>{node.name}</title>
+                  {/* Kind label */}
+                  <text
+                    x={10}
+                    y={20}
+                    fontSize="11"
+                    fill="var(--text-muted)"
+                    fontFamily="var(--font-mono, monospace)"
+                  >
+                    {displayKind(node.kind)}
+                  </text>
+                  {/* Resource name */}
+                  <text
+                    x={10}
+                    y={40}
+                    fontSize="13"
+                    fontWeight="500"
+                    fill="var(--text-primary)"
+                    fontFamily="var(--font-sans, sans-serif)"
+                  >
+                    {node.name.length > 20
+                      ? `${node.name.substring(0, 18)}…`
+                      : node.name}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+
+        {/* Slide-out detail panel */}
+        {selected && (
+          <div
+            className="shrink-0 overflow-y-auto border-l border-border-primary bg-surface"
+            style={{
+              width: `${PANEL_WIDTH}px`,
+              minHeight: `${panelMinHeight}px`,
+            }}
+          >
+            {/* Panel header */}
+            <div className="flex items-center justify-between border-b border-border-primary px-4 py-3">
+              <div className="min-w-0">
+                <span className="text-xs text-text-muted">{selected.kind}</span>
+                <h3
+                  className="mt-1 truncate text-sm font-medium text-text-primary"
+                  title={selected.name}
                 >
-                  {node.name.length > 20
-                    ? `${node.name.substring(0, 18)}...`
-                    : node.name}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-
-      {/* Slide-out detail panel */}
-      {selected && (
-        <div
-          className="shrink-0 overflow-y-auto border-l border-border-primary bg-surface"
-          style={{
-            width: `${PANEL_WIDTH}px`,
-            minHeight: `${panelMinHeight}px`,
-          }}
-        >
-          {/* Panel header */}
-          <div className="flex items-center justify-between border-b border-border-primary px-4 py-3">
-            <div className="min-w-0">
-              <span
-                className="inline-block rounded px-1.5 py-0.5 text-xs font-medium"
-                style={{
-                  backgroundColor: "var(--bg-elevated)",
-                  color: "var(--text-secondary)",
-                }}
-              >
-                {selected.kind}
-              </span>
-              <h3 className="mt-1 truncate text-sm font-semibold text-text-primary">
-                {selected.name}
-              </h3>
-            </div>
-            <button
-              type="button"
-              className="ml-2 shrink-0 rounded p-1 text-text-muted hover:text-text-primary"
-              onClick={() => setSelectedNode(null)}
-              aria-label="Close panel"
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <path d="M4 4l8 8M12 4l-8 8" />
-              </svg>
-            </button>
-          </div>
-
-          {/* Panel body */}
-          <div className="space-y-4 p-4">
-            {/* Health badge */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-text-muted">Health</span>
-              <span
-                className="inline-block rounded-full px-2 py-0.5 text-xs font-medium"
-                style={{
-                  backgroundColor:
-                    selected.health === "healthy"
-                      ? "color-mix(in srgb, var(--success) 15%, transparent)"
-                      : selected.health === "degraded"
-                        ? "color-mix(in srgb, var(--warning) 15%, transparent)"
-                        : selected.health === "failing"
-                          ? "color-mix(in srgb, var(--error) 15%, transparent)"
-                          : "var(--bg-elevated)",
-                  color: HEALTH_COLORS[selected.health],
-                }}
-              >
-                {selected.health}
-              </span>
-            </div>
-
-            {/* Summary */}
-            {selected.summary && (
-              <div>
-                <span className="text-xs text-text-muted">Summary</span>
-                <p className="mt-1 text-sm text-text-secondary">
-                  {selected.summary}
-                </p>
+                  {selected.name}
+                </h3>
               </div>
-            )}
-
-            {/* Quick actions */}
-            <div className="space-y-2 pt-2">
-              <span className="text-xs font-medium text-text-muted">
-                Quick Actions
-              </span>
-              <a
-                href={getResourceHref(
-                  selected.kind,
-                  selected.namespace,
-                  selected.name,
-                )}
-                className="block rounded border border-border-primary px-3 py-2 text-sm text-text-primary hover:bg-elevated"
+              <button
+                type="button"
+                className="ml-2 shrink-0 rounded p-1 text-text-muted hover:text-text-primary"
+                onClick={() => setSelectedNode(null)}
+                aria-label="Close panel"
               >
-                View Detail
-              </a>
-              {selected.kind === "Pod" && (
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                >
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Panel body */}
+            <div className="space-y-4 p-4">
+              {/* Health badge */}
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-text-muted">Health</span>
+                <StatusBadge {...HEALTH_BADGES[selected.health]} />
+              </div>
+
+              {/* Summary */}
+              {selected.summary && (
+                <div>
+                  <span className="text-xs text-text-muted">Summary</span>
+                  <p className="mt-1 text-sm text-text-secondary">
+                    {selected.summary}
+                  </p>
+                </div>
+              )}
+
+              {/* Quick actions */}
+              <div className="space-y-2 pt-2">
+                <span className="text-xs font-medium text-text-muted">
+                  Quick actions
+                </span>
                 <a
-                  href={`/observability/logs?namespace=${encodeURIComponent(
+                  href={getResourceHref(
+                    selected.kind,
                     selected.namespace,
-                  )}&pod=${encodeURIComponent(selected.name)}`}
+                    selected.name,
+                  )}
                   className="block rounded border border-border-primary px-3 py-2 text-sm text-text-primary hover:bg-elevated"
                 >
-                  View Logs
+                  View details
                 </a>
-              )}
-              <a
-                href={`/observability/logs?namespace=${encodeURIComponent(
-                  selected.namespace,
-                )}`}
-                className="block rounded border border-border-primary px-3 py-2 text-sm text-text-primary hover:bg-elevated"
-              >
-                Investigate
-              </a>
+                {selected.kind === "Pod" && (
+                  <a
+                    href={`/observability/logs?namespace=${encodeURIComponent(
+                      selected.namespace,
+                    )}&pod=${encodeURIComponent(selected.name)}`}
+                    className="block rounded border border-border-primary px-3 py-2 text-sm text-text-primary hover:bg-elevated"
+                  >
+                    View logs
+                  </a>
+                )}
+                <a
+                  href={
+                    DIAGNOSABLE.has(selected.kind)
+                      ? `/observability/investigate?${new URLSearchParams({
+                          namespace: selected.namespace,
+                          kind: selected.kind,
+                          name: selected.name,
+                        })}`
+                      : `/observability/logs?namespace=${encodeURIComponent(
+                          selected.namespace,
+                        )}`
+                  }
+                  className="block rounded border border-border-primary px-3 py-2 text-sm text-text-primary hover:bg-elevated"
+                >
+                  {DIAGNOSABLE.has(selected.kind)
+                    ? "Investigate"
+                    : "View namespace logs"}
+                </a>
+              </div>
             </div>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+      </div>
+    </>
   );
 }

@@ -12,7 +12,7 @@ export function DiffSection({
 }) {
   return (
     <section className="mb-4">
-      <h4 className="mb-1 text-sm font-semibold text-text-primary">{title}</h4>
+      <h4 className="mb-1 text-sm font-medium text-text-primary">{title}</h4>
       <UnifiedDiff diff={diff} truncated={truncated} />
     </section>
   );
@@ -87,9 +87,7 @@ export function HelmReviewDialog({
         className="glass-elevated w-full max-w-3xl rounded-2xl p-6 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-lg font-semibold text-text-primary mb-4">
-          {title}
-        </h3>
+        <h3 className="text-lg font-medium text-text-primary mb-4">{title}</h3>
         {children}
         {error && <p className="mb-3 text-sm text-error">{error}</p>}
         <div className="flex justify-end gap-3">

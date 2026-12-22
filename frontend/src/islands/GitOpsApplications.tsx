@@ -1,26 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import {
-  HEALTH_COLORS,
   HealthStatusBadge,
-  SYNC_COLORS,
   SyncStatusBadge,
   ToolBadge,
 } from "@/components/ui/GitOpsBadges.tsx";
 import { LiveBadge } from "@/components/ui/LiveBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { SourceCoverageNotice } from "@/components/ui/SourceCoverageNotice.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { apiGet } from "@/lib/api.ts";
 import {
   type AppListResponse,
   GITOPS_SOURCE_LABELS,
   type GitOpsStatus,
-  type HealthStatus,
   type NormalizedApp,
 } from "@/lib/gitops-types.ts";
+import { timeAgo } from "@/lib/timeAgo.ts";
 import { useWsRefetch } from "@/lib/useWsRefetch.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { filterByNamespace, selectedNamespace } from "@/src/lib/namespace.ts";
@@ -29,26 +27,69 @@ import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 const PAGE_SIZE = 100;
 
-const HEALTH_DOT_STATUS: Record<
-  HealthStatus,
-  "success" | "error" | "info" | "neutral"
-> = {
-  healthy: "success",
-  degraded: "error",
-  progressing: "info",
-  suspended: "neutral",
-  unknown: "neutral",
-};
-
 const RT_COLUMNS: Column[] = [
-  { key: "name", label: "Name" },
-  { key: "tool", label: "Tool", width: "100px" },
-  { key: "sync", label: "Sync", width: "120px" },
-  { key: "health", label: "Health", width: "120px" },
-  { key: "source", label: "Source" },
-  { key: "revision", label: "Revision", width: "90px" },
-  { key: "destns", label: "Dest Namespace", width: "130px" },
-  { key: "resources", label: "Resources", width: "80px", align: "right" },
+  { key: "name", label: "Name", width: "minmax(0, 2fr)" },
+  { key: "tool", label: "Tool", width: "72px" },
+  { key: "sync", label: "Sync", width: "110px" },
+  { key: "health", label: "Health", width: "110px" },
+  { key: "source", label: "Source", width: "minmax(0, 1.5fr)" },
+  { key: "revision", label: "Revision", width: "72px" },
+  { key: "destns", label: "Destination", width: "120px" },
+  { key: "resources", label: "Resources", width: "72px", align: "right" },
+];
+
+/** The last two path segments of a repository URL, such as owner/repo. */
+function repoTail(url: string): string {
+  return url
+    .replace(/^[a-z+]+:\/\//i, "")
+    .replace(/(\.git)?\/*$/, "")
+    .split(/[/:]/)
+    .filter(Boolean)
+    .slice(-2)
+    .join("/");
+}
+
+/**
+ * One count per filter value, so clicking a count lists exactly that many
+ * rows. `color` marks a count that needs attention once it is above zero.
+ */
+const COUNTS: {
+  label: string;
+  field: "sync" | "health";
+  value: string;
+  color?: string;
+  /** Shown only above zero. */
+  optional?: boolean;
+}[] = [
+  { label: "Synced", field: "sync", value: "synced" },
+  {
+    label: "Out of sync",
+    field: "sync",
+    value: "outofsync",
+    color: "var(--error)",
+  },
+  {
+    label: "Failed",
+    field: "sync",
+    value: "failed",
+    color: "var(--error)",
+    optional: true,
+  },
+  {
+    label: "Stalled",
+    field: "sync",
+    value: "stalled",
+    color: "var(--warning)",
+    optional: true,
+  },
+  { label: "Sync progressing", field: "sync", value: "progressing" },
+  {
+    label: "Degraded",
+    field: "health",
+    value: "degraded",
+    color: "var(--error)",
+  },
+  { label: "Suspended", field: "health", value: "suspended" },
 ];
 
 export default function GitOpsApplications() {
@@ -56,9 +97,6 @@ export default function GitOpsApplications() {
   const namespace = useSignalValue(selectedNamespace);
   const [status, setStatus] = useState<GitOpsStatus | null>(null);
   const [applications, setApplications] = useState<NormalizedApp[]>([]);
-  const [summary, setSummary] = useState<AppListResponse["summary"] | null>(
-    null,
-  );
   const [coverage, setCoverage] = useState<AppListResponse["coverage"]>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +119,6 @@ export default function GitOpsApplications() {
           ? appsRes.data.applications
           : [],
       );
-      setSummary(appsRes.data.summary ?? null);
       setCoverage(appsRes.data.coverage);
       setError(null);
     } catch {
@@ -114,17 +151,15 @@ export default function GitOpsApplications() {
 
   if (!isClient) return null;
 
-  const noEngine = status && !status.detected;
+  // A remote cluster whose discovery could not be read also reports no tool;
+  // only a definite absence may say nothing is installed.
+  const reason = (status as { reason?: string } | null)?.reason;
+  const noEngine =
+    status && !status.detected && (!reason || reason === "discovery_missing");
 
   const nsByNs = filterByNamespace(applications, namespace);
-  const filtered = nsByNs.filter((app) => {
+  const scoped = nsByNs.filter((app) => {
     if (filterTool !== "all" && app.tool !== filterTool) {
-      return false;
-    }
-    if (filterSync !== "all" && app.syncStatus !== filterSync) {
-      return false;
-    }
-    if (filterHealth !== "all" && app.healthStatus !== filterHealth) {
       return false;
     }
     if (search) {
@@ -139,6 +174,16 @@ export default function GitOpsApplications() {
     }
     return true;
   });
+  const filtered = scoped.filter(
+    (app) =>
+      (filterSync === "all" || app.syncStatus === filterSync) &&
+      (filterHealth === "all" || app.healthStatus === filterHealth),
+  );
+
+  const tools = [
+    (status?.detected === "argocd" || status?.detected === "both") && "Argo CD",
+    (status?.detected === "fluxcd" || status?.detected === "both") && "Flux",
+  ].filter(Boolean);
 
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE) || 1;
   const currentPage = Math.min(page, totalPages);
@@ -150,14 +195,26 @@ export default function GitOpsApplications() {
 
   return (
     <div>
-      {/* Page header */}
-      <div className="flex items-center justify-between mb-1">
-        <div className="flex items-center gap-2">
-          <h1 className="text-2xl font-medium text-text-primary">
-            Applications
-          </h1>
-          <LiveBadge />
-        </div>
+      <PageHeader
+        title="Applications"
+        badge={<LiveBadge />}
+        description={
+          !loading && !error ? (
+            <>
+              {filtered.length} of {applications.length} applications
+              {tools.length > 0 && status && (
+                <>
+                  {" · "}
+                  {tools.join(" and ")} detected,{" "}
+                  <span title={status.lastChecked}>
+                    checked {timeAgo(status.lastChecked)}
+                  </span>
+                </>
+              )}
+            </>
+          ) : undefined
+        }
+      >
         {!loading && (
           <Button
             type="button"
@@ -165,14 +222,10 @@ export default function GitOpsApplications() {
             onClick={handleRefresh}
             disabled={refreshing}
           >
-            {refreshing ? "Refreshing..." : "Refresh"}
+            {refreshing ? "Refreshing…" : "Refresh"}
           </Button>
         )}
-      </div>
-      <p className="text-sm text-text-muted mb-6">
-        {filtered.length} of {applications.length} applications &mdash; Argo CD
-        &amp; Flux.
-      </p>
+      </PageHeader>
 
       {/* A remote list that could not load one source still lists the
           rest; name the missing source so it is not read as empty. */}
@@ -183,54 +236,38 @@ export default function GitOpsApplications() {
         />
       )}
 
-      {/* Summary counts */}
-      {summary && !noEngine && !loading && (
-        <div className="mb-6 flex flex-wrap gap-3">
-          <SummaryBadge
-            label="Synced"
-            count={summary.synced}
-            color={SYNC_COLORS.synced}
-          />
-          <SummaryBadge
-            label="Out of Sync"
-            count={summary.outOfSync}
-            color={SYNC_COLORS.outofsync}
-          />
-          <SummaryBadge
-            label="Degraded"
-            count={summary.degraded}
-            color={HEALTH_COLORS.degraded}
-          />
-          <SummaryBadge
-            label="Progressing"
-            count={summary.progressing}
-            color={SYNC_COLORS.progressing}
-          />
-          <SummaryBadge
-            label="Suspended"
-            count={summary.suspended}
-            color="var(--text-muted)"
-          />
-        </div>
-      )}
-
-      {/* Tool status banner */}
-      {status && !noEngine && (
-        <div className="mb-6 rounded-lg border border-border-primary p-4 flex items-center gap-4 bg-elevated">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-text-primary">
-              Tools detected:
-            </span>
-            {(status.detected === "argocd" || status.detected === "both") && (
-              <ToolBadge tool="argocd" />
-            )}
-            {(status.detected === "fluxcd" || status.detected === "both") && (
-              <ToolBadge tool="fluxcd" />
-            )}
-          </div>
-          <span className="text-xs text-text-muted ml-auto">
-            Last checked: {new Date(status.lastChecked).toLocaleString()}
-          </span>
+      {!noEngine && !loading && !error && (
+        <div className="mb-4 flex flex-wrap gap-x-4 gap-y-2 text-sm">
+          {COUNTS.map((c) => {
+            const count = scoped.filter(
+              (app) =>
+                (c.field === "sync" ? app.syncStatus : app.healthStatus) ===
+                c.value,
+            ).length;
+            const active =
+              (c.field === "sync" ? filterSync : filterHealth) === c.value;
+            if (c.optional && count === 0 && !active) return null;
+            return (
+              <button
+                key={c.label}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  const next = active ? "all" : c.value;
+                  setFilterSync(c.field === "sync" ? next : "all");
+                  setFilterHealth(c.field === "health" ? next : "all");
+                  setPage(1);
+                }}
+                className={`cursor-pointer text-text-secondary hover:underline ${
+                  active ? "underline" : ""
+                }`}
+                style={count > 0 && c.color ? { color: c.color } : undefined}
+              >
+                <span className="font-medium tabular-nums">{count}</span>{" "}
+                {c.label}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -250,7 +287,7 @@ export default function GitOpsApplications() {
               rel="noopener noreferrer"
               className="text-sm text-brand hover:underline"
             >
-              Install Argo CD &rarr;
+              Install Argo CD
             </a>
             <a
               href="https://fluxcd.io/docs/installation/"
@@ -258,7 +295,7 @@ export default function GitOpsApplications() {
               rel="noopener noreferrer"
               className="text-sm text-brand hover:underline"
             >
-              Install Flux &rarr;
+              Install Flux
             </a>
           </div>
         </div>
@@ -284,7 +321,7 @@ export default function GitOpsApplications() {
             setPage(1);
           }}
         >
-          <option value="all">All Tools</option>
+          <option value="all">All tools</option>
           <option value="argocd">Argo CD</option>
           <option value="fluxcd">Flux</option>
         </select>
@@ -296,9 +333,9 @@ export default function GitOpsApplications() {
             setPage(1);
           }}
         >
-          <option value="all">All Sync</option>
+          <option value="all">All sync states</option>
           <option value="synced">Synced</option>
-          <option value="outofsync">Out of Sync</option>
+          <option value="outofsync">Out of sync</option>
           <option value="progressing">Progressing</option>
           <option value="stalled">Stalled</option>
           <option value="failed">Failed</option>
@@ -311,7 +348,7 @@ export default function GitOpsApplications() {
             setPage(1);
           }}
         >
-          <option value="all">All Health</option>
+          <option value="all">All health states</option>
           <option value="healthy">Healthy</option>
           <option value="degraded">Degraded</option>
           <option value="progressing">Progressing</option>
@@ -338,20 +375,18 @@ export default function GitOpsApplications() {
             id: app.id,
             cells: {
               name: (
-                <div className="flex items-start gap-2">
-                  <div className="mt-0.5 shrink-0">
-                    <StatusDot
-                      status={HEALTH_DOT_STATUS[app.healthStatus] ?? "neutral"}
-                      size={8}
-                    />
+                <div className="min-w-0">
+                  <div
+                    className="truncate font-medium text-text-primary"
+                    title={app.name}
+                  >
+                    {app.name}
                   </div>
-                  <div>
-                    <div className="font-mono font-medium text-text-primary">
-                      {app.name}
-                    </div>
-                    <div className="text-xs text-text-muted">
-                      {app.namespace} &middot; {app.kind}
-                    </div>
+                  <div
+                    className="truncate text-xs text-text-muted"
+                    title={`${app.namespace} · ${app.kind}`}
+                  >
+                    {app.namespace} &middot; {app.kind}
                   </div>
                 </div>
               ),
@@ -359,25 +394,34 @@ export default function GitOpsApplications() {
               sync: <SyncStatusBadge status={app.syncStatus} />,
               health: <HealthStatusBadge status={app.healthStatus} />,
               source: (
-                <span className="text-xs text-text-secondary truncate block max-w-[200px]">
-                  {app.source.chartName
-                    ? app.source.chartName
-                    : (app.source.repoURL ?? "-")}
+                <span
+                  className="block truncate text-xs text-text-secondary"
+                  title={app.source.chartName || app.source.repoURL}
+                >
+                  {app.source.chartName ||
+                    (app.source.repoURL ? repoTail(app.source.repoURL) : "—")}
                 </span>
               ),
               revision: (
-                <span className="font-mono text-xs text-text-secondary">
-                  {app.currentRevision ? app.currentRevision.slice(0, 7) : "-"}
+                <span
+                  className="font-mono text-xs text-text-secondary"
+                  title={app.currentRevision}
+                >
+                  {app.currentRevision ? app.currentRevision.slice(0, 7) : "—"}
                 </span>
               ),
               destns: (
-                <span className="text-xs text-text-secondary">
-                  {app.destinationNamespace || "-"}
+                <span
+                  className="block truncate text-xs text-text-secondary"
+                  title={app.destinationNamespace}
+                >
+                  {app.destinationNamespace || "—"}
                 </span>
               ),
               resources: (
-                <span className="text-xs text-text-secondary">
-                  {app.managedResourceCount}
+                // The backend reports no inventory for a HelmRelease.
+                <span className="text-xs tabular-nums text-text-secondary">
+                  {app.kind === "HelmRelease" ? "—" : app.managedResourceCount}
                 </span>
               ),
             },
@@ -430,29 +474,5 @@ export default function GitOpsApplications() {
         </div>
       )}
     </div>
-  );
-}
-
-/** Inline colored count badge for the summary row. */
-function SummaryBadge({
-  label,
-  count,
-  color,
-}: {
-  label: string;
-  count: number;
-  color: string;
-}) {
-  return (
-    <span
-      className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium"
-      style={{
-        color,
-        backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
-      }}
-    >
-      <span className="font-bold">{count}</span>
-      {label}
-    </span>
   );
 }

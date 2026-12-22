@@ -146,7 +146,7 @@ test("choosing a namespace loads its pods and choosing a pod loads its container
   await mountExplorer();
   const [namespace, pod, container] = selects();
   expect(optionTexts(namespace)).toEqual([
-    "All Namespaces",
+    "All namespaces",
     "team-a",
     "team-b",
   ]);
@@ -159,7 +159,7 @@ test("choosing a namespace loads its pods and choosing a pod loads its container
     '{namespace="team-a"}',
   );
   expect(lookups("pod")[0]).toContain("namespace=team-a");
-  expect(optionTexts(pod)).toEqual(["All Pods", "web-0", "web-1"]);
+  expect(optionTexts(pod)).toEqual(["All pods", "web-0", "web-1"]);
   expect(lookups("container")).toEqual([]);
 
   choose(pod, "web-1");
@@ -168,7 +168,7 @@ test("choosing a namespace loads its pods and choosing a pod loads its container
   expect(decodeURIComponent(lookups("container")[0])).toContain(
     '{namespace="team-a",pod="web-1"}',
   );
-  expect(optionTexts(container)).toEqual(["All Containers", "app", "sidecar"]);
+  expect(optionTexts(container)).toEqual(["All containers", "app", "sidecar"]);
   expect(pod.value).toBe("web-1");
 
   // Changing the namespace clears the pod and container choices.
@@ -189,7 +189,7 @@ test("a search sends a query that reflects every selected filter", async () => {
   choose(severity, "error");
   choose(timePreset, "6h");
   const search = document.querySelector(
-    'input[placeholder="Search text..."]',
+    'input[placeholder="Search text…"]',
   ) as HTMLInputElement;
   fireEvent.change(search, { target: { value: "boom" } });
 
@@ -215,7 +215,7 @@ test("the LogQL toggle sends the text as the whole query", async () => {
   await settle();
   act(() => button("LogQL").click());
   const input = document.querySelector(
-    'input[placeholder="LogQL query..."]',
+    'input[placeholder="LogQL query…"]',
   ) as HTMLInputElement;
   fireEvent.change(input, { target: { value: '{app="x"} |= "y"' } });
   act(() => button("Run").click());
@@ -232,7 +232,7 @@ test("Run is disabled while a search is loading and comes back after", async () 
   act(() => button("Run").click());
   await settle();
   expect(button("Run").disabled).toBe(true);
-  expect(body().getByText("Searching logs...")).toBeTruthy();
+  expect(body().getByText("Searching logs…")).toBeTruthy();
   release();
   await waitFor(() => expect(body().getByText("hello from web")).toBeTruthy());
   expect(button("Run").disabled).toBe(false);
@@ -243,7 +243,7 @@ test("live tail flips the bar into the tailing state and stop returns it", async
   await mountExplorer();
   expect(selects()[0].value).toBe("team-a");
 
-  act(() => button("Live Tail").click());
+  act(() => button("Live tail").click());
   await settle();
   expect(button("Stop")).toBeTruthy();
   expect(FakeWebSocket.instances.length).toBe(1);
@@ -256,11 +256,13 @@ test("live tail flips the bar into the tailing state and stop returns it", async
     limit: 30,
   });
   // The tail replaces the search results.
-  expect(body().queryByText(/No log entries found/)).toBeNull();
+  expect(body().queryByText(/select Run to search/)).toBeNull();
 
   act(() => button("Stop").click());
   await settle();
-  expect(button("Live Tail")).toBeTruthy();
+  expect(button("Live tail")).toBeTruthy();
   expect(ws.closed).toBe(true);
-  expect(body().getByText(/No log entries found/)).toBeTruthy();
+  // No search has run, so none is claimed to have found nothing.
+  expect(body().getByText(/select Run to search/)).toBeTruthy();
+  expect(body().queryByText(/No log entries found/)).toBeNull();
 });

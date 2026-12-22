@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
+import { Field, Timestamp } from "@/components/ui/Field.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
-import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 interface ComponentStatus {
   available: boolean;
@@ -32,7 +33,6 @@ export default function MonitoringStatus() {
   const [loading, setLoading] = useState(true);
   const [rescanning, setRescanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const isClient = useIsClient();
 
   function handleRescan() {
     setRescanning(true);
@@ -64,191 +64,104 @@ export default function MonitoringStatus() {
       });
   }, []);
 
-  if (!isClient) return null;
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center p-12">
-        <Spinner className="text-brand" />
-      </div>
-    );
-  }
-
-  if (error) {
-    return <ErrorBanner message={error} />;
-  }
-
-  const s = status;
-  if (!s) return null;
-
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      {/* Component cards — glass chrome widgets */}
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: "16px",
-        }}
+    <div>
+      <PageHeader
+        title="Monitoring"
+        description="The Prometheus and Grafana that k8sCenter found on this cluster"
       >
-        {/* Prometheus */}
-        <WidgetShell
-          title="Prometheus"
-          action={
-            <StatusBadge
-              label={s.prometheus.available ? "Running" : "Unavailable"}
-              tone={s.prometheus.available ? "ok" : "crit"}
-            />
-          }
-          style={{ flex: "1 1 240px", minWidth: "200px" }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            {s.prometheus.url && (
-              <p
-                style={{
-                  fontSize: "13px",
-                  color: "var(--text-muted)",
-                  margin: 0,
-                }}
-              >
-                <span style={{ fontWeight: 500 }}>URL:</span> {s.prometheus.url}
-              </p>
-            )}
-            {s.prometheus.detectionMethod && (
-              <p
-                style={{
-                  fontSize: "13px",
-                  color: "var(--text-muted)",
-                  margin: 0,
-                }}
-              >
-                <span style={{ fontWeight: 500 }}>Detected via:</span>{" "}
-                {s.prometheus.detectionMethod}
-              </p>
-            )}
-            <p
-              style={{
-                fontSize: "12px",
-                color: "var(--text-muted)",
-                margin: 0,
-              }}
-            >
-              Last checked: {s.prometheus.lastChecked}
-            </p>
-          </div>
-        </WidgetShell>
-
-        {/* Grafana */}
-        <WidgetShell
-          title="Grafana"
-          action={
-            <StatusBadge
-              label={s.grafana.available ? "Running" : "Unavailable"}
-              tone={s.grafana.available ? "ok" : "crit"}
-            />
-          }
-          style={{ flex: "1 1 240px", minWidth: "200px" }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            {s.grafana.url && (
-              <p
-                style={{
-                  fontSize: "13px",
-                  color: "var(--text-muted)",
-                  margin: 0,
-                }}
-              >
-                <span style={{ fontWeight: 500 }}>URL:</span> {s.grafana.url}
-              </p>
-            )}
-            {s.grafana.detectionMethod && (
-              <p
-                style={{
-                  fontSize: "13px",
-                  color: "var(--text-muted)",
-                  margin: 0,
-                }}
-              >
-                <span style={{ fontWeight: 500 }}>Detected via:</span>{" "}
-                {s.grafana.detectionMethod}
-              </p>
-            )}
-            <p
-              style={{
-                fontSize: "12px",
-                color: "var(--text-muted)",
-                margin: 0,
-              }}
-            >
-              Last checked: {s.grafana.lastChecked}
-            </p>
-          </div>
-        </WidgetShell>
-
-        {/* Dashboards */}
-        <WidgetShell
-          title="Dashboards"
-          action={
-            <StatusBadge
-              label={
-                s.dashboards.provisioned ? "Provisioned" : "Not provisioned"
-              }
-              tone={s.dashboards.provisioned ? "ok" : "neutral"}
-            />
-          }
-          style={{ flex: "1 1 240px", minWidth: "200px" }}
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <p
-              style={{
-                fontSize: "13px",
-                color: "var(--text-muted)",
-                margin: 0,
-              }}
-            >
-              <span style={{ fontWeight: 500 }}>Count:</span>{" "}
-              {s.dashboards.count}
-            </p>
-            {s.dashboards.error && (
-              <p
-                style={{
-                  fontSize: "13px",
-                  color: "var(--error)",
-                  margin: 0,
-                }}
-              >
-                {s.dashboards.error}
-              </p>
-            )}
-          </div>
-        </WidgetShell>
-      </div>
-
-      {/* Operator info + rescan action */}
-      <WidgetShell
-        title="Prometheus Operator"
-        action={
+        {status && (
           <Button
             variant="secondary"
             onClick={handleRescan}
             disabled={rescanning}
           >
-            {rescanning ? "Scanning..." : "Re-scan Cluster"}
+            {rescanning ? "Scanning…" : "Re-scan cluster"}
           </Button>
-        }
-      >
-        <p
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            margin: 0,
-          }}
-        >
-          {s.hasOperator
-            ? "Detected (ServiceMonitor CRD found)"
-            : "Not detected"}
-        </p>
-      </WidgetShell>
+        )}
+      </PageHeader>
+      {error && <ErrorBanner message={error} />}
+      {loading && (
+        <div className="flex items-center justify-center p-12">
+          <Spinner className="text-brand" />
+        </div>
+      )}
+      {status && (
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <ServiceCard title="Prometheus" service={status.prometheus}>
+            <Field
+              label="Prometheus Operator"
+              value={
+                status.hasOperator
+                  ? "Detected (ServiceMonitor CRD found)"
+                  : "Not detected"
+              }
+            />
+          </ServiceCard>
+          <ServiceCard title="Grafana" service={status.grafana}>
+            <Field label="Dashboards" value={dashboardText(status)} />
+          </ServiceCard>
+        </div>
+      )}
     </div>
+  );
+}
+
+function dashboardText({ dashboards, grafana }: MonitoringStatusData): string {
+  if (dashboards.error) return `Could not be added: ${dashboards.error}`;
+  if (dashboards.provisioned) return `${dashboards.count} added by k8sCenter`;
+  return grafana.available
+    ? "None added by k8sCenter: no Grafana provisioning token is set"
+    : "None added by k8sCenter";
+}
+
+const DETECTION: Record<string, string> = {
+  "config-override": "k8sCenter configuration",
+  "service-name": "Service name",
+  "service-label": "Service label",
+};
+
+/**
+ * Discovery finds a Service or a configured URL and never calls it, so this
+ * says "found", not "running".
+ */
+function ServiceCard({
+  title,
+  service,
+  children,
+}: {
+  title: string;
+  service: ComponentStatus;
+  children: ReactNode;
+}) {
+  return (
+    <WidgetShell
+      title={title}
+      action={
+        <StatusBadge
+          label={service.available ? "Found" : "Not found"}
+          tone={service.available ? "ok" : "warn"}
+        />
+      }
+    >
+      <dl className="m-0 space-y-3">
+        {service.url && <Field label="URL" value={service.url} mono />}
+        {service.detectionMethod && (
+          <Field
+            label="Found by"
+            value={
+              DETECTION[service.detectionMethod] ?? service.detectionMethod
+            }
+          />
+        )}
+        {children}
+        {service.lastChecked && (
+          <Field
+            label="Last checked"
+            value={<Timestamp iso={service.lastChecked} />}
+          />
+        )}
+      </dl>
+    </WidgetShell>
   );
 }

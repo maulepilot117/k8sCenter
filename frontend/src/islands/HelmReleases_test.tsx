@@ -76,6 +76,17 @@ function listWith(tracking: Record<string, unknown>) {
 
 const base = { updateAvailable: false, comparable: true, lastSeen: "" };
 
+test("a failed load shows the error and no release count", async () => {
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: { code: 500, message: "boom" } }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    })) as unknown as typeof fetch;
+  render(<HelmReleases />);
+  await waitFor(() => body().getByText(/boom|500/));
+  expect(body().queryByText(/\d+ releases?$/)).toBeNull();
+});
+
 test("shows Update when a newer version exists", async () => {
   listWith({
     ...base,
