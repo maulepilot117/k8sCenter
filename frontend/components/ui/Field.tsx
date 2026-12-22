@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { age } from "@/lib/format.ts";
+import { relativeTime } from "@/lib/format.ts";
 
 /** Reusable label/value field pair for detail views. */
 export function Field({
@@ -33,7 +33,7 @@ export function Timestamp({ iso }: { iso: string }) {
         dateStyle: "medium",
         timeStyle: "short",
       })}{" "}
-      ({age(iso)} ago)
+      ({relativeTime(iso)})
     </span>
   );
 }
