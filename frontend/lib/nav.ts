@@ -27,7 +27,7 @@ function initial(): boolean {
 export const navCollapsed = signal<boolean>(initial());
 
 /** Below this width both nav columns are a drawer (ChromeLayout's `max-md`). */
-const NARROW = "(max-width: 767px)";
+export const NARROW = "(max-width: 767px)";
 
 /** true = the narrow-screen nav drawer is open. Never persisted. */
 export const navDrawerOpen = signal<boolean>(false);

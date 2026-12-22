@@ -293,6 +293,34 @@ test("confirming a row delete twice before the request resolves sends one DELETE
   expect(deletes.length).toBe(1);
 });
 
+test("the row menu follows its row, and closes when the row goes away", async () => {
+  const { view, sock } = await mountWithSocket([pod("beta", "uid-b")]);
+  const button = view.getByTitle("Actions");
+  let bottom = 100;
+  const cell = button.parentElement as HTMLElement;
+  cell.getBoundingClientRect = () =>
+    ({ top: bottom - 20, bottom, right: 400 }) as DOMRect;
+  await act(async () => {
+    fireEvent.click(button);
+  });
+  const menu = () =>
+    document.querySelector<HTMLElement>("[data-row-menu]") as HTMLElement;
+  expect(menu().style.top).toBe("104px");
+
+  bottom = 140;
+  await act(async () => {
+    sock.receive(event("ADDED", pod("alpha", "uid-a")));
+    flushFrame();
+  });
+  expect(menu().style.top).toBe("144px");
+
+  await act(async () => {
+    sock.receive(event("DELETED", pod("beta", "uid-b")));
+    flushFrame();
+  });
+  expect(menu()).toBeNull();
+});
+
 test("the row menu closes on Escape and on scroll", async () => {
   const { view } = await mountWithSocket([pod("alpha", "uid-a")]);
   const open = () =>
@@ -305,6 +333,7 @@ test("the row menu closes on Escape and on scroll", async () => {
     fireEvent.keyDown(document, { key: "Escape" });
   });
   expect(view.queryByText("Delete")).toBeNull();
+  expect(document.activeElement).toBe(view.getByTitle("Actions"));
   await open();
   view.getByText("Delete");
   await act(async () => {

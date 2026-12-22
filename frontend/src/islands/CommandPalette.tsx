@@ -428,8 +428,10 @@ export default function CommandPalette() {
                   role="option"
                   aria-selected={index === selectedIndex}
                   onClick={() => selectItem(item)}
-                  onMouseEnter={() => {
-                    setSelectedIndex(index);
+                  onMouseMove={(e) => {
+                    // The arrow keys scroll rows under a resting pointer,
+                    // which is not the user pointing at them.
+                    if (e.movementX || e.movementY) setSelectedIndex(index);
                   }}
                   style={{
                     display: "flex",

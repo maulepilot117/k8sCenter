@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   closeNavDrawer,
+  NARROW,
   navCollapsed,
   navDrawerOpen,
   toggleNav,
@@ -13,6 +14,18 @@ export default function NavToggle() {
   const collapsed = useSignalValue(navCollapsed);
   const drawerOpen = useSignalValue(navDrawerOpen);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const [narrow, setNarrow] = useState(false);
+
+  useEffect(() => {
+    const query = globalThis.matchMedia(NARROW);
+    const update = () => {
+      setNarrow(query.matches);
+      closeNavDrawer();
+    };
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
 
   // ChromeLayout is static markup, so the drawer's state reaches it as an
   // attribute on <html>.
@@ -24,19 +37,23 @@ export default function NavToggle() {
       if (e.key === "Escape") closeNavDrawer();
     };
     const scrim = document.getElementById("nav-scrim");
-    const desktop = globalThis.matchMedia("(min-width: 768px)");
+    // The drawer covers these, so Tab must not reach them.
+    const covered = document.querySelectorAll("main, #top-bar");
+    for (const el of covered) el.setAttribute("inert", "");
     root.setAttribute("data-nav-open", "");
     document.querySelector<HTMLElement>("#nav-drawer a")?.focus();
     document.addEventListener("keydown", onKey);
     scrim?.addEventListener("click", closeNavDrawer);
-    desktop.addEventListener("change", closeNavDrawer);
     return () => {
       root.removeAttribute("data-nav-open");
       document.removeEventListener("keydown", onKey);
       scrim?.removeEventListener("click", closeNavDrawer);
-      desktop.removeEventListener("change", closeNavDrawer);
-      // After the Escape press finishes: its other listeners blur.
-      setTimeout(() => button?.focus());
+      for (const el of covered) el.removeAttribute("inert");
+      // After the Escape press finishes: its other listeners blur. A screen
+      // that grew wide keeps the drawer's columns, and the focus in them.
+      if (globalThis.matchMedia(NARROW).matches) {
+        setTimeout(() => button?.focus());
+      }
     };
   }, [drawerOpen]);
 
@@ -47,6 +64,8 @@ export default function NavToggle() {
       onClick={toggleNav}
       title="Toggle navigation"
       aria-label="Toggle navigation panel"
+      aria-expanded={narrow ? drawerOpen : !collapsed}
+      aria-controls="nav-drawer"
       style={{
         width: "36px",
         height: "36px",

@@ -51,11 +51,13 @@ const bypass = shouldBypassChrome(pathname);
     >
       {/* Below md the two nav columns are one drawer, opened by NavToggle
           through data-nav-open on <html>. */}
-      <div
+      <button
         id="nav-scrim"
+        type="button"
+        aria-label="Close navigation"
         class="fixed inset-0 z-60 hidden bg-black/50 md:!hidden [[data-nav-open]_&]:block"
       >
-      </div>
+      </button>
       <div
         id="nav-drawer"
         class="max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-61 max-md:hidden max-md:max-w-[calc(100vw-48px)] max-md:bg-base max-md:[--topbar-height:56px] md:contents max-md:[[data-nav-open]_&]:flex"
@@ -74,7 +76,7 @@ const bypass = shouldBypassChrome(pathname);
       </div>
 
       {/* Top bar — overlays the content column, row 1 */}
-      <div class="relative z-50 col-start-1 row-start-1 md:col-start-3">
+      <div id="top-bar" class="relative z-50 col-start-1 row-start-1 md:col-start-3">
         <TopBarV2 client:load />
       </div>
 

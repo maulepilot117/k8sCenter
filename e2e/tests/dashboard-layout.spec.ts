@@ -564,31 +564,12 @@ test.describe.serial("Dashboard layout acceptance", () => {
   });
 
   /**
-   * The other half of "usable at 400px", and it does not hold today.
-   *
-   * `test.fail()` rather than a deleted assertion or a `test.skip`: the spec
-   * runs, the failure is the expected result, and the day somebody gives the
-   * chrome a mobile breakpoint this turns red with "expected to fail but
-   * passed" and forces this comment to be rewritten. A skipped test would go
-   * on being skipped forever, and a dropped assertion would leave the suite
-   * claiming a 400px promise it never checks.
-   *
-   * What is broken is the page chrome, not the grid. ChromeLayout.astro has no
-   * media query at all, so the sidebar never collapses: at a 400px viewport
-   * `main` measures 86px and the grid inside it 54px, and every card overflows
-   * its cell -- the utilization chart by 157px. The grid's own collapse (the
-   * test above) is correct; it is being handed 54 pixels to do it in.
-   *
-   * Not fixed here because giving the chrome a mobile breakpoint is a design
-   * decision about the whole application shell, not about the dashboard, and
-   * the phone surface this product actually ships is the Flutter app under
-   * mobile/. Assert it, do not fix it, until that decision is made.
+   * The other half of "usable at 400px": the shell hides both navigation
+   * columns behind a drawer below 768px, so the grid gets the whole width.
    */
-  test("the page chrome does not leave room for the dashboard at 400px", async ({
+  test("the page chrome leaves room for the dashboard at 400px", async ({
     page,
   }) => {
-    test.fail();
-
     await page.setViewportSize({ width: 400, height: 900 });
     await page.goto("/");
     await expect(page.locator('[data-widget-state="ready"]')).toHaveCount(10);
@@ -610,8 +591,7 @@ test.describe.serial("Dashboard layout acceptance", () => {
       })),
     );
     // The grid plus its ten cells. A selector that matched nothing would
-    // otherwise make the loop below pass by having nothing to check -- and on
-    // a test.fail() spec, a vacuous pass reads as "fixed".
+    // otherwise make the loop below pass by having nothing to check.
     expect(overflowX).toHaveLength(11);
     for (const { what, over } of overflowX) {
       expect(over, `${what} scrolls sideways`).toBeLessThanOrEqual(1);

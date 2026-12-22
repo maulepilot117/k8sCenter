@@ -2,6 +2,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -187,7 +188,6 @@ export function toolbarCountText(opts: {
 function placeMenu(menu: HTMLDivElement | null) {
   const anchor = menu?.parentElement?.getBoundingClientRect();
   if (!menu || !anchor) return;
-  menu.showPopover?.();
   const below = anchor.bottom + 4;
   const top =
     below + menu.offsetHeight > window.innerHeight
@@ -195,6 +195,16 @@ function placeMenu(menu: HTMLDivElement | null) {
       : below;
   menu.style.top = `${Math.max(8, top)}px`;
   menu.style.left = `${Math.max(8, anchor.right - menu.offsetWidth)}px`;
+}
+
+function openRowMenu(menu: HTMLDivElement | null) {
+  menu?.showPopover?.();
+  placeMenu(menu);
+}
+
+/** The open row menu; only one is open at a time. */
+function rowMenu(): HTMLDivElement | null {
+  return document.querySelector<HTMLDivElement>("[data-row-menu]");
 }
 
 /**
@@ -236,7 +246,8 @@ function KebabCell({
       </button>
       {isOpen && (
         <div
-          ref={placeMenu}
+          ref={openRowMenu}
+          data-row-menu=""
           popover="manual"
           className="fixed inset-auto m-0 w-40 rounded-md border border-border-primary bg-surface py-1 shadow-lg"
           onClick={(e) => e.stopPropagation()}
@@ -726,7 +737,10 @@ export default function ResourceTableIsland({
       setActionMenuUid(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") handler();
+      if (e.key !== "Escape") return;
+      // Back to the row's Actions button, as the menu holding focus goes away.
+      (rowMenu()?.previousElementSibling as HTMLElement | null)?.focus();
+      handler();
     };
     globalThis.addEventListener("click", handler);
     globalThis.addEventListener("keydown", onKey);
@@ -740,6 +754,16 @@ export default function ResourceTableIsland({
       globalThis.removeEventListener("resize", handler);
     };
   }, [menuIsOpen]);
+
+  // The menu is fixed to the window, so it follows its row when live events
+  // reorder the list, and closes when the row leaves it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `displayed` moves the rows
+  useLayoutEffect(() => {
+    if (!menuIsOpen) return;
+    const menu = rowMenu();
+    if (menu) placeMenu(menu);
+    else setActionMenuUid(null);
+  }, [menuIsOpen, displayed]);
 
   // Action execution — guarded against concurrent invocation
   const runAction = async (

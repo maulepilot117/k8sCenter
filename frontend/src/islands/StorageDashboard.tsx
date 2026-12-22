@@ -7,6 +7,7 @@ import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import SnapshotList from "@/src/islands/SnapshotList.tsx";
 import StorageClassWizard from "@/src/islands/StorageClassWizard.tsx";
 import { formatCount, useCountSubtitle } from "@/src/lib/resource-counts.ts";
+import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 function resolveTab(currentPath: string): {
   kind: string;
@@ -136,6 +137,8 @@ export default function StorageDashboard({
   const { kind, title, createHref, clusterScoped, isOverview, isSnapshots } =
     resolveTab(currentPath);
 
+  // The counts store can fill before this island hydrates.
+  const isClient = useIsClient();
   const pageTitle = isOverview ? "Storage" : title;
   const counted = useCountSubtitle(kind, title.toLowerCase());
   const subtitle = isOverview
@@ -170,17 +173,17 @@ export default function StorageDashboard({
             <div style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
               <CountTile
                 label="Persistent volume claims"
-                value={formatCount("pvcs")}
+                value={isClient ? formatCount("pvcs") : null}
                 href="/storage/pvcs"
               />
               <CountTile
                 label="Persistent volumes"
-                value={formatCount("pvs")}
+                value={isClient ? formatCount("pvs") : null}
                 href="/cluster/pvs"
               />
               <CountTile
                 label="Storage classes"
-                value={formatCount("storageclasses")}
+                value={isClient ? formatCount("storageclasses") : null}
                 href="/cluster/storageclasses"
               />
             </div>

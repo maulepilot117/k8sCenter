@@ -180,12 +180,12 @@ test.describe("Namespace Limits", () => {
 
   // ── Navigation ──────────────────────────────────────────────────
 
-  test("shows a Namespace Limits link in the Config navigation", async ({
+  test("shows a Namespace limits link in the Config navigation", async ({
     page,
   }) => {
     await page.goto("/config/configmaps");
     const link = page.getByRole("link", {
-      name: "Namespace Limits",
+      name: "Namespace limits",
       exact: true,
     });
     await expect(link).toBeVisible();

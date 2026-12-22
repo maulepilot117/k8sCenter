@@ -136,6 +136,17 @@ test("arrow keys move the selection and Enter navigates to the selected item", a
   expect(dialog()).toBeNull();
 });
 
+test("a row scrolled under a resting pointer does not take the selection", () => {
+  render(<CommandPalette />);
+  pressCtrlK();
+  const second = options()[1];
+  fireEvent.mouseEnter(second);
+  fireEvent.mouseMove(second, { movementX: 0, movementY: 0 });
+  expect(options()[0].getAttribute("aria-selected")).toBe("true");
+  fireEvent.mouseMove(second, { movementX: 0, movementY: 3 });
+  expect(options()[1].getAttribute("aria-selected")).toBe("true");
+});
+
 test("Enter on the first Create Deployment result goes to its create URL", () => {
   render(<CommandPalette />);
   pressCtrlK();
