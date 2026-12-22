@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -230,6 +231,101 @@ func TestResourceRefs_LargeRealCharts(t *testing.T) {
 	big := "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: big\ndata:\n  k: " + strings.Repeat("x", 3<<20) + "\n"
 	if refs, err := resourceRefs(big); err != nil || len(refs) != 1 {
 		t.Errorf("3 MiB manifest: refs %d, err %v", len(refs), err)
+	}
+}
+
+// A few KB of gzip can hold a manifest that parses into gigabytes.
+func TestResourceRefs_PlantedManifestsStaySmall(t *testing.T) {
+	const head = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n"
+	alias := "&a " + strings.Repeat("x", 100<<10) + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n"
+	for name, tc := range map[string]struct {
+		manifest string
+		err      error
+	}{
+		"flow items":          {head + "spec: [0" + strings.Repeat(",0", 2<<20) + "]\n", errManifestTooDense},
+		"nested block items":  {head + "spec:\n" + strings.Repeat("- - - - 0\n", 400<<10), errManifestTooDense},
+		"block pairs":         {head + "spec:\n" + strings.Repeat("  a: b\n", 1<<20), errManifestTooDense},
+		"explicit keys":       {head + "spec:\n" + strings.Repeat("  ? a\n", 1<<20), errManifestTooDense},
+		"JSON label":          {`{"kind":"C","metadata":{"labels":{"a":[0` + strings.Repeat(",0", 2<<20) + `]}}}`, errManifestTooDense},
+		"aliases":             {head + "spec: {a: " + alias, nil},
+		"aliases in metadata": {head + "  labels: {a: " + alias, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var refs []ResourceRef
+			var err error
+			peak := peakHeap(func() { refs, err = resourceRefs(tc.manifest) })
+			if !errors.Is(err, tc.err) || (err == nil && len(refs) != 1) {
+				t.Errorf("%d refs, err %v; want err %v", len(refs), err, tc.err)
+			}
+			if peak > 100 {
+				t.Errorf("peak +%d MiB, want at most 100", peak)
+			}
+		})
+	}
+}
+
+func TestResourceRefs_ItemLimitIsPerDocument(t *testing.T) {
+	// Each document has 4 more items than its spec: three "key: value" lines and "spec:".
+	doc := func(n int) string {
+		return "kind: C\nmetadata:\n  name: c\nspec: [" + strings.Repeat("0,", n-5) + "0]\n"
+	}
+	if refs, err := resourceRefs(doc(maxManifestItems) + "---\n" + doc(maxManifestItems)); err != nil || len(refs) != 2 {
+		t.Errorf("at the limit: %d refs, err %v; want 2", len(refs), err)
+	}
+	if _, err := resourceRefs(doc(maxManifestItems + 1)); !errors.Is(err, errManifestTooDense) {
+		t.Errorf("over the limit: err %v", err)
+	}
+}
+
+func TestGetRelease_TooDenseManifestIsUnreadable(t *testing.T) {
+	cs := fake.NewClientset()
+	m := managedManifest("  labels:\n    helm.toolkit.fluxcd.io/name: web\n") + "---\nspec: [" + strings.Repeat("0,", maxManifestItems) + "0]\n"
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
+	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ResourcesError != releaseUnreadable || d.ManagedBy == nil {
+		t.Errorf("resourcesError %q, managedBy %v; want unreadable, and the owner already seen kept", d.ResourcesError, d.ManagedBy)
+	}
+}
+
+func TestGetRelease_ScansUnderADecodeSlot(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", manifestOf(4000, ""), nil))
+	stop, done := make(chan struct{}), make(chan struct{})
+	var free atomic.Bool // a slot was free while a scan ran
+	go func() {
+		defer close(done)
+		buf := make([]byte, 1<<20)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if decodeSlots.TryAcquire(decodeSlotCount) {
+				if bytes.Contains(buf[:runtime.Stack(buf, true)], []byte("helm.scanManifest(")) {
+					free.Store(true)
+				}
+				decodeSlots.Release(decodeSlotCount)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	_, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	close(stop)
+	<-done
+	if err != nil || free.Load() {
+		t.Errorf("err %v, scanned without a slot %v", err, free.Load())
+	}
+}
+
+func TestResourceRefs_SkipsWhatIsNotAnObject(t *testing.T) {
+	refs, err := resourceRefs("just text\n---\n- kind: List\n---\nkind: C\nmetadata: text\n---\n# comment\n---\n" +
+		`{"kind":"C","metadata":{"name":"json"}}` + "\n---\nkind: C\nmetadata: {name: &n yaml, labels: {app: *n, helm.toolkit.fluxcd.io/name: [1]}}\n")
+	if err != nil || fmt.Sprint(refs) != "[{ C  json} { C  yaml}]" {
+		t.Errorf("refs = %v, err %v", refs, err)
 	}
 }
 

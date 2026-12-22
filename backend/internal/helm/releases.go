@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v2" // the parser Helm and kubectl read manifests with
 	"golang.org/x/sync/semaphore"
 	"helm.sh/helm/v4/pkg/release/common"
 	corev1 "k8s.io/api/core/v1"
@@ -37,9 +39,12 @@ const (
 // Release Secrets are attacker-plantable by anyone who can write Secrets in a
 // namespace, so every step of reading them is bounded:
 //   - maxDecodedRelease caps one inflated release (Helm gzips them);
-//   - decodeSlotCount caps how many decode at once, across all requests;
+//   - decodeSlotCount caps how many decode, or have their manifest scanned, at once
+//     across all requests;
 //   - listPageSize caps how many Secrets one list response holds;
 //   - maxResources caps the documents read from one manifest;
+//   - maxManifestItems caps the YAML items in one manifest document, as the
+//     parser builds a node of a hundred or more bytes for each;
 //   - maxField, maxURL, maxListField and maxDescription cap the strings kept
 //     after decoding, as a few KB of gzip can hold megabytes of one letter;
 //   - maxListItems caps the list items built while decoding, as each takes
@@ -49,6 +54,7 @@ const (
 	decodeSlotCount   = 2
 	listPageSize      = 25
 	maxResources      = 5000
+	maxManifestItems  = 200_000 // a 1 MiB ConfigMap of JSON has about 100,000
 	maxField          = 256
 	maxURL            = 2 << 10
 	maxListField      = 4 << 10
@@ -62,6 +68,7 @@ var (
 	gzipMagic           = []byte{0x1f, 0x8b, 0x08}
 	errReleaseTooLarge  = errors.New("release exceeds the decode limit")
 	errTooManyResources = errors.New("too many resources")
+	errManifestTooDense = errors.New("a manifest document has too many items")
 )
 
 // storedRelease holds only the fields this package reads from Helm's release
@@ -378,10 +385,16 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 		d.FirstDeployed = &fd
 	}
 	d.Description = truncate(best.Info.Description, maxDescription)
+	if err := decodeSlots.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
 	refs, managed, err := scanManifest(best.Manifest)
+	decodeSlots.Release(1)
 	switch {
 	case errors.Is(err, errTooManyResources):
 		d.ResourcesError = tooManyResources
+	case errors.Is(err, errManifestTooDense):
+		d.ResourcesError = releaseUnreadable
 	case err != nil:
 		d.ResourcesError = manifestParseError
 	default:
@@ -391,25 +404,60 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 	return d, nil
 }
 
-// manifestObject is the part of a manifest document resourceRefs reads.
+// manifestObject is the part of a manifest document scanManifest reads. The
+// parser skips everything else without building it or expanding its aliases.
 type manifestObject struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
 	Metadata   struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-		// Values are decoded loosely: one non-string value must not hide the object.
-		Labels      map[string]any `json:"labels"`
-		Annotations map[string]any `json:"annotations"`
-	} `json:"metadata"`
+		Name      string `yaml:"name"`
+		Namespace string `yaml:"namespace"`
+		Labels    struct {
+			FluxName      looseString `yaml:"helm.toolkit.fluxcd.io/name"`
+			FluxNamespace looseString `yaml:"helm.toolkit.fluxcd.io/namespace"`
+			ArgoInstance  looseString `yaml:"argocd.argoproj.io/instance"`
+		} `yaml:"labels"`
+		Annotations struct {
+			ArgoTrackingID looseString `yaml:"argocd.argoproj.io/tracking-id"`
+		} `yaml:"annotations"`
+	} `yaml:"metadata"`
+}
+
+// looseString is empty for a value that is not a string: one bad label must
+// not hide the object.
+type looseString string
+
+func (l *looseString) UnmarshalYAML(unmarshal func(any) error) error {
+	var s string
+	if unmarshal(&s) == nil {
+		*l = looseString(s)
+	}
+	return nil
+}
+
+// tooDense reports whether doc could hold more than maxManifestItems YAML
+// items, by counting the characters that can start or separate one.
+func tooDense(doc []byte) bool {
+	n := 0
+	for i, c := range doc {
+		switch c {
+		case ',', '[', '{', ':':
+			n++
+		case '-', '?': // indicators only before white space
+			if i+1 == len(doc) || doc[i+1] <= ' ' {
+				n++
+			}
+		}
+	}
+	return n > maxManifestItems
 }
 
 // resourceRefs lists the objects a release manifest declares. The manifest
 // comes from a Secret anyone with write access to the namespace could have
-// planted, so it gets YAML apply's unsafe-tag and expansion-ratio checks. Its
-// size is already bounded by maxDecodedRelease, and real charts exceed apply's
-// 2 MiB and 100-document limits, so maxResources replaces those. Documents
-// without a kind (comments, empty documents) are skipped.
+// planted, so it gets YAML apply's unsafe-tag check. Its size is already
+// bounded by maxDecodedRelease, and real charts exceed apply's 2 MiB and
+// 100-document limits, so maxResources and maxManifestItems replace those.
+// Documents without a kind (comments, empty documents) are skipped.
 func resourceRefs(manifest string) ([]ResourceRef, error) {
 	refs, _, err := scanManifest(manifest)
 	return refs, err
@@ -426,12 +474,11 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 	if err := k8syaml.CheckUnsafeTags(data); err != nil {
 		return nil, nil, err
 	}
-	dec := k8sutilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	rd := k8sutilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
 	out := []ResourceRef{}
-	parsed := 0
 	for docs := 0; ; docs++ {
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err == io.EOF {
+		doc, err := rd.Read()
+		if err == io.EOF {
 			break
 		} else if err != nil {
 			return nil, managed, err
@@ -439,12 +486,17 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 		if docs >= maxResources {
 			return nil, managed, errTooManyResources
 		}
-		parsed += len(raw)
-		if err := k8syaml.CheckExpansionRatio(len(data), parsed); err != nil {
-			return nil, managed, err
+		if tooDense(doc) {
+			return nil, managed, errManifestTooDense
 		}
 		var o manifestObject
-		if json.Unmarshal(raw, &o) != nil || o.Kind == "" {
+		var wrongType *yaml.TypeError
+		if err := yaml.Unmarshal(doc, &o); errors.As(err, &wrongType) {
+			continue
+		} else if err != nil {
+			return nil, managed, err
+		}
+		if o.Kind == "" {
 			continue
 		}
 		if managed == nil {
@@ -482,13 +534,11 @@ func scopeRefs(m meta.RESTMapper, namespace string, refs []ResourceRef) {
 // helm-controller labels, then Argo CD's tracking-id annotation, then its
 // legacy instance label.
 func managedByObject(o *manifestObject) *ManagedBy {
-	str := func(m map[string]any, k string) string { v, _ := m[k].(string); return v }
-	l := func(k string) string { return str(o.Metadata.Labels, k) }
-	a := func(k string) string { return str(o.Metadata.Annotations, k) }
-	if n := l("helm.toolkit.fluxcd.io/name"); n != "" {
-		return &ManagedBy{Tool: "flux", Namespace: l("helm.toolkit.fluxcd.io/namespace"), Name: n}
+	l := &o.Metadata.Labels
+	if l.FluxName != "" {
+		return &ManagedBy{Tool: "flux", Namespace: string(l.FluxNamespace), Name: string(l.FluxName)}
 	}
-	if id := a("argocd.argoproj.io/tracking-id"); id != "" {
+	if id := string(o.Metadata.Annotations.ArgoTrackingID); id != "" {
 		app, _, _ := strings.Cut(id, ":")
 		// An Argo CD app name is a DNS label, so "_" can only be the separator
 		// of the namespace-qualified form.
@@ -500,8 +550,8 @@ func managedByObject(o *manifestObject) *ManagedBy {
 			return &ManagedBy{Tool: "argocd", Namespace: ns, Name: name}
 		}
 	}
-	if n := l("argocd.argoproj.io/instance"); n != "" {
-		return &ManagedBy{Tool: "argocd", Name: n}
+	if l.ArgoInstance != "" {
+		return &ManagedBy{Tool: "argocd", Name: string(l.ArgoInstance)}
 	}
 	return nil
 }
