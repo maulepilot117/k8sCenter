@@ -143,6 +143,41 @@ test("apiBlob parses an error envelope into ApiError with reason, extra and head
 
 // api() now runs over the same send(); these pin what it kept.
 
+// Adding a first passkey ends every older token and answers with a new one,
+// while requests sent with the old token are still in flight.
+test("a 401 for a token already replaced retries with the new one, without a refresh", async () => {
+  setAccessToken("old");
+  stubFetch([
+    () => {
+      setAccessToken("new");
+      return unauthorized();
+    },
+    file,
+  ]);
+  await apiBlob("/v1/things");
+  expect(calls.map((c) => c.url)).toEqual(["/api/v1/things", "/api/v1/things"]);
+  expect(calls[1].headers.get("Authorization")).toBe("Bearer new");
+});
+
+test("a refused refresh does not end a session whose token was just replaced", async () => {
+  setAccessToken("old");
+  stubFetch([
+    unauthorized,
+    () => {
+      setAccessToken("new");
+      return unauthorized();
+    },
+    file,
+  ]);
+  await apiBlob("/v1/things");
+  expect(calls.map((c) => c.url)).toEqual([
+    "/api/v1/things",
+    "/api/v1/auth/refresh",
+    "/api/v1/things",
+  ]);
+  expect(calls[2].headers.get("Authorization")).toBe("Bearer new");
+});
+
 test("api() answers a 204 with an empty envelope", async () => {
   stubFetch([() => new Response(null, { status: 204 })]);
   const res = await api("/v1/things/1", { method: "DELETE" });
