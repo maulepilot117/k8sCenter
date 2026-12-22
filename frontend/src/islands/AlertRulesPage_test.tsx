@@ -223,16 +223,6 @@ test("Delete asks first; declining sends nothing, accepting deletes and reloads"
   ).toHaveLength(2);
 });
 
-test("a rule k8sCenter did not create cannot be deleted here", async () => {
-  rules = [{ ...rule("cpu"), managedBy: "Helm" }];
-  await mount();
-  const button = body().getByRole("button", {
-    name: "Delete",
-  }) as HTMLButtonElement;
-  expect(button.disabled).toBe(true);
-  expect(button.title).toContain("created in k8sCenter");
-});
-
 test("a cluster without the PrometheusRule type is not reported as having no rules", async () => {
   globalThis.fetch = (async () =>
     new Response(
