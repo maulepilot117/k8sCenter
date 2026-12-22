@@ -44,7 +44,7 @@ const RESTORES_URL = "/v1/rubrik/restores";
 const SELECT_CLASS =
   "w-full rounded-[9px] border border-border-subtle bg-elevated px-3 py-2 text-[13.5px] text-text-primary outline-none focus:border-accent";
 const LABEL_CLASS =
-  "mb-1.5 block text-[12.5px] font-semibold text-text-secondary";
+  "mb-1.5 block text-[12.5px] font-medium text-text-secondary";
 
 // RSC's pseudo SLA domains for "not protected" (model.go unprotectedSLAIDs).
 // Used only to decide whether the snapshot dialog asks for an SLA up front;
@@ -220,10 +220,7 @@ export function Modal({
         className="glass-elevated flex max-h-[90vh] w-full max-w-lg flex-col gap-3 overflow-y-auto rounded-2xl p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3
-          id={titleId}
-          className="m-0 text-lg font-semibold text-text-primary"
-        >
+        <h3 id={titleId} className="m-0 text-lg font-medium text-text-primary">
           {title}
         </h3>
         {children}
@@ -766,7 +763,10 @@ export function RubrikRestoreDialog({
     };
   }, [namespace, object.id]);
 
-  const taken = new Date(snapshot.time).toLocaleString();
+  const taken = new Date(snapshot.time).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
   const into = target ? restoreInto(object, target) : [];
   const several = into.length > 1;
 

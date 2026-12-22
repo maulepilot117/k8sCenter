@@ -5,7 +5,8 @@
  *
  * Honesty rule (plan §7): backup freshness is not demonstrated
  * recoverability. The page therefore
- *   - opens with a persistent, non-dismissible banner saying so;
+ *   - says so in a persistent, non-dismissible notice directly under the
+ *     page title;
  *   - shows no aggregate score, percentage, shield or "protected" badge —
  *     counts are per condition and always labelled with the condition;
  *   - uses the R3 six-state vocabulary verbatim and never renders an
@@ -18,9 +19,6 @@
  * remote_assurance_unsupported and the page says so instead of rendering an
  * empty list that would read as "no exceptions".
  *
- * Glass is chrome-only: the banner and page header use `.glass-bar`; every
- * data surface (counts, exception cards, policy table) is solid.
- *
  * This island owns state, requests and orchestration. The presentational
  * pieces live in components/velero/Assurance*.tsx: status panels, the
  * exception list, the policy editor/table, and their shared chips.
@@ -29,6 +27,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import {
   ExceptionList,
@@ -492,34 +491,62 @@ export default function BackupAssurance() {
   }
 
   const st = status;
+  // With no policy anywhere there is one statement to make, so the policy
+  // section below it (and its button) is folded into that statement.
+  const showPolicies =
+    (st?.policyCount ?? 0) > 0 ||
+    (policies?.length ?? 0) > 0 ||
+    policiesFailure !== null;
+  // Admin only: a non-admin's policyCount omits cluster-wide policies, whose
+  // exceptions they may still see.
+  const hideExceptions =
+    isAdmin &&
+    st?.policyCount === 0 &&
+    exState === "open" &&
+    exTotal === 0 &&
+    !exFailure &&
+    !exLoading;
+  const editor = editorOpen && (
+    <PolicyEditor
+      editing={editing}
+      form={form}
+      fieldErrors={fieldErrors}
+      formError={formError}
+      conflict={conflict}
+      saving={saving}
+      onChange={(patch) => {
+        setForm((prev) => ({ ...prev, ...patch }));
+      }}
+      onSubmit={submitPolicy}
+      onCancel={closeEditor}
+      onReload={reloadEditedPolicy}
+    />
+  );
 
   return (
     <div className={ROOT_CLASS} data-testid={ROOT_TEST_ID}>
-      {/* Honesty banner — first element, persistent, non-dismissible. */}
-      <div
-        className="glass-bar rounded-2xl px-5 py-3 text-sm text-text-primary"
-        role="note"
-        data-testid="assurance-honesty-banner"
-      >
-        {HONESTY_TEXT}
-      </div>
-
-      <header className="glass-bar flex flex-wrap items-start justify-between gap-4 rounded-2xl px-5 py-4">
-        <div>
-          <h1 className="text-2xl font-medium tracking-[-0.01em] text-text-primary">
-            Backup Assurance
-          </h1>
-          <p className="mt-1 text-sm text-text-muted">
-            Freshness of what Velero reported for the local cluster, judged
-            against the policies below. Freshness is not demonstrated
-            recoverability and is not a recovery-point or recovery-time
-            objective.
-          </p>
+      <div>
+        <PageHeader
+          title="Backup assurance"
+          description="Backup freshness on the local cluster, judged against the policies below. Not a recovery-point or recovery-time objective."
+        >
+          <Button
+            variant="secondary"
+            onClick={() => loadAll()}
+            loading={loading}
+          >
+            Refresh
+          </Button>
+        </PageHeader>
+        {/* Honesty notice: persistent and non-dismissible. */}
+        <div
+          className="-mt-2 rounded-md border border-border-primary px-4 py-2 text-[13px] text-text-secondary"
+          role="note"
+          data-testid="assurance-honesty-banner"
+        >
+          {HONESTY_TEXT}
         </div>
-        <Button variant="secondary" onClick={() => loadAll()} loading={loading}>
-          Refresh
-        </Button>
-      </header>
+      </div>
 
       {notice && (
         <div
@@ -540,13 +567,13 @@ export default function BackupAssurance() {
           className="rounded-lg border border-border-subtle bg-surface p-6"
           data-testid="assurance-remote-unsupported"
         >
-          <h2 className="text-base font-semibold text-text-primary">
+          <h2 className="text-base font-medium text-text-primary">
             Local cluster only
           </h2>
           <p className="mt-2 text-sm text-text-secondary">
             Backup assurance is collected by the k8sCenter instance running in
             each cluster, for that cluster. The selected cluster is a remote
-            cluster, so nothing is shown here — this does not mean it has no
+            cluster, so nothing is shown here. This does not mean it has no
             backup exceptions. Switch to the local cluster to view its backup
             assurance.
           </p>
@@ -579,7 +606,7 @@ export default function BackupAssurance() {
 
           {st.policyCount === 0 && (
             <section
-              className="rounded-lg border border-border-subtle bg-surface p-6"
+              className="flex flex-col items-start gap-3 rounded-lg border border-border-subtle bg-surface p-6"
               data-testid="assurance-empty-policies"
             >
               <p className="text-sm text-text-primary">
@@ -587,6 +614,12 @@ export default function BackupAssurance() {
                   ? "No freshness policies configured. Backup assurance evaluates nothing until you add one."
                   : "No freshness policies apply to namespaces you can see. Backup assurance evaluates nothing for you until an administrator adds one."}
               </p>
+              {isAdmin && !showPolicies && !editorOpen && (
+                <Button size="sm" onClick={openCreate}>
+                  Add policy
+                </Button>
+              )}
+              {isAdmin && !showPolicies && editor}
             </section>
           )}
 
@@ -594,81 +627,70 @@ export default function BackupAssurance() {
 
           {st.runtime && <RuntimePanel runtime={st.runtime} />}
 
-          <ExceptionList
-            exState={exState}
-            exceptions={exceptions}
-            total={exTotal}
-            offset={exOffset}
-            loading={exLoading}
-            failure={exFailure}
-            state={state}
-            policyCount={st.policyCount}
-            onSwitchState={switchExState}
-            onChangePage={changePage}
-          />
+          {!hideExceptions && (
+            <ExceptionList
+              exState={exState}
+              exceptions={exceptions}
+              total={exTotal}
+              offset={exOffset}
+              loading={exLoading}
+              failure={exFailure}
+              state={state}
+              policyCount={st.policyCount}
+              onSwitchState={switchExState}
+              onChangePage={changePage}
+            />
+          )}
 
-          <section
-            aria-label="Freshness policies"
-            className="flex flex-col gap-3"
-            data-testid="assurance-policies"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold text-text-primary">
-                Freshness policies
-              </h2>
-              {isAdmin && !editorOpen && (
-                <Button size="sm" onClick={openCreate}>
-                  Add policy
-                </Button>
-              )}
-            </div>
-            {!isAdmin ? (
-              <p
-                className="rounded-lg border border-border-subtle bg-surface p-4 text-sm text-text-secondary"
-                data-testid="assurance-policies-readonly"
-              >
-                Freshness policies are managed by administrators.{" "}
-                {st.policyCount === 1
-                  ? "1 policy applies"
-                  : `${st.policyCount} policies apply`}{" "}
-                to namespaces you can see.
-              </p>
-            ) : (
-              <>
-                {editorOpen && (
-                  <PolicyEditor
-                    editing={editing}
-                    form={form}
-                    fieldErrors={fieldErrors}
-                    formError={formError}
-                    conflict={conflict}
-                    saving={saving}
-                    onChange={(patch) => {
-                      setForm((prev) => ({ ...prev, ...patch }));
-                    }}
-                    onSubmit={submitPolicy}
-                    onCancel={closeEditor}
-                    onReload={reloadEditedPolicy}
-                  />
+          {showPolicies && (
+            <section
+              aria-label="Freshness policies"
+              className="flex flex-col gap-3"
+              data-testid="assurance-policies"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-sm font-medium text-text-primary">
+                  Freshness policies
+                </h2>
+                {isAdmin && !editorOpen && (
+                  <Button size="sm" onClick={openCreate}>
+                    Add policy
+                  </Button>
                 )}
-                {policiesFailure ? (
-                  <p
-                    className="rounded-md bg-error-dim px-4 py-3 text-sm text-error"
-                    role="alert"
-                  >
-                    Policies could not be loaded: {policiesFailure.message}
-                  </p>
-                ) : policies && policies.length > 0 ? (
-                  <PolicyTable
-                    policies={policies}
-                    busy={saving || deleting}
-                    onEdit={openEdit}
-                    onDelete={requestDelete}
-                  />
-                ) : null}
-              </>
-            )}
-          </section>
+              </div>
+              {!isAdmin ? (
+                <p
+                  className="rounded-lg border border-border-subtle bg-surface p-4 text-sm text-text-secondary"
+                  data-testid="assurance-policies-readonly"
+                >
+                  Freshness policies are managed by administrators.{" "}
+                  {st.policyCount === 1
+                    ? "1 policy applies"
+                    : `${st.policyCount} policies apply`}{" "}
+                  to namespaces you can see.
+                </p>
+              ) : (
+                <>
+                  {editor}
+                  {policiesFailure ? (
+                    <p
+                      className="rounded-md bg-error-dim px-4 py-3 text-sm text-error"
+                      role="alert"
+                    >
+                      Policies could not be loaded: {policiesFailure.message}
+                    </p>
+                  ) : policies && policies.length > 0 ? (
+                    <PolicyTable
+                      policies={policies}
+                      busy={saving || deleting}
+                      onEdit={openEdit}
+                      onDelete={requestDelete}
+                    />
+                  ) : null}
+                </>
+              )}
+            </section>
+          )}
         </>
       ) : null}
 

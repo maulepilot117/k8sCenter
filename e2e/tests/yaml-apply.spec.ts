@@ -1,11 +1,11 @@
 import { test, expect } from "../fixtures/base.ts";
 import { fillYamlEditor } from "../helpers.ts";
 
-test.describe("YAML Apply", () => {
+test.describe("Apply YAML", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/tools/yaml-apply");
     await expect(
-      page.getByRole("heading", { name: "YAML Apply" }),
+      page.getByRole("heading", { name: "Apply YAML" }),
     ).toBeVisible();
   });
 

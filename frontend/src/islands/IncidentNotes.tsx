@@ -18,7 +18,6 @@ import {
   BUTTON_PRIMARY,
   BUTTON_SECONDARY,
   FIELD,
-  HEADING,
 } from "@/src/components/incidents/ui.tsx";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
@@ -490,7 +489,10 @@ export default function IncidentNotes({
       aria-labelledby="incident-notes-heading"
       className="flex flex-col gap-3"
     >
-      <h2 id="incident-notes-heading" className={HEADING}>
+      <h2
+        id="incident-notes-heading"
+        className="m-0 text-base font-medium text-text-primary"
+      >
         Notes
       </h2>
 

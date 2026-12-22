@@ -1,4 +1,5 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { within } from "@testing-library/react";
 import "react";
 import {
   act,
@@ -109,9 +110,12 @@ test("renders a row per instance with its columns and links", async () => {
   expect(body().getAllByText("team-a").length).toBe(2);
   expect(body().getByText("size-alpha")).toBeTruthy();
   expect(body().getByText("Size")).toBeTruthy();
+  // The filter button and one status badge each.
   expect(body().getAllByText("Ready").length).toBe(2);
-  expect(body().getAllByText("Not Ready").length).toBe(2);
-  expect(body().getAllByText("Widgets").length).toBe(2);
+  expect(body().getAllByText("Not ready").length).toBe(2);
+  expect(body().getByRole("heading", { name: "Widget" })).toBeTruthy();
+  expect(body().queryByText(/Widgets/)).toBeNull();
+  expect(body().getByText("2 of 2 shown")).toBeTruthy();
   const link = body().getByText("alpha").closest("a");
   expect(link?.getAttribute("href")).toBe(
     "/extensions/example.io/widgets/team-a/alpha",
@@ -132,7 +136,7 @@ test("the search box filters rows by name", async () => {
   render(<CRDResourceList group="example.io" resource="widgets" />);
   await waitFor(() => body().getByText("alpha"));
 
-  const input = body().getByPlaceholderText("Search widgets...");
+  const input = body().getByPlaceholderText("Search by name…");
   fireEvent.input(input, { target: { value: "alp" } });
   await waitFor(() => expect(body().queryByText("beta")).toBeNull());
   expect(body().getByText("alpha")).toBeTruthy();
@@ -165,18 +169,12 @@ test("confirming a delete sends one DELETE, drops the row and toasts", async () 
   render(<CRDResourceList group="example.io" resource="widgets" />);
   await waitFor(() => body().getByText("alpha"));
 
-  const kebabs = body().getAllByText("⋮");
-  fireEvent.click(kebabs[0]);
-  fireEvent.click(body().getByText("Delete"));
+  fireEvent.click(body().getByRole("button", { name: "Delete alpha" }));
   body().getByText(/Are you sure you want to delete/);
 
-  const confirm = body()
-    .getAllByText("Delete")
-    .find(
-      (el: HTMLElement) => el.tagName === "BUTTON" && el.closest("p") === null,
-    );
-  expect(confirm).toBeTruthy();
-  const target = confirm as HTMLElement;
+  const target = within(body().getByRole("dialog")).getByRole("button", {
+    name: "Delete",
+  });
   // A double click must still send a single request.
   act(() => {
     fireEvent.click(target);
@@ -191,4 +189,77 @@ test("confirming a delete sends one DELETE, drops the row and toasts", async () 
   );
   expect(toasts).toEqual([{ message: "Deleted alpha", type: "success" }]);
   expect(body().queryByText(/Are you sure/)).toBeNull();
+});
+
+/** Answer the definition and list requests with the given responses. */
+function respond(definition: [unknown, number], list: [unknown, number]) {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const [payload, status] = String(input).includes("/extensions/crds/")
+      ? definition
+      : list;
+    return new Response(JSON.stringify(payload), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+}
+
+test("an unknown resource type is not found and offers no create", async () => {
+  const missing: [unknown, number] = [{ error: { code: 404 } }, 404];
+  respond(missing, missing);
+  render(<CRDResourceList group="traefik.io" resource="middlewares" />);
+  await waitFor(() => body().getByText("Resource type not found"));
+  expect(body().queryByText(/^New /)).toBeNull();
+  expect(body().queryByText(/middlewaress/)).toBeNull();
+});
+
+test("a forbidden or failed list is not shown as empty", async () => {
+  respond([{ data: meta }, 200], [{ error: { code: 403 } }, 403]);
+  const view = render(
+    <CRDResourceList group="example.io" resource="widgets" />,
+  );
+  await waitFor(() =>
+    body().getByText("You do not have permission to list Widget resources."),
+  );
+  expect(body().queryByText(/No Widget resources/)).toBeNull();
+  view.unmount();
+
+  respond([{ data: meta }, 200], [{ error: { message: "boom" } }, 500]);
+  render(<CRDResourceList group="example.io" resource="widgets" />);
+  await waitFor(() =>
+    body().getByText("Failed to load Widget resources: boom"),
+  );
+});
+
+test("no Ready condition means no status; date and filter columns resolve", async () => {
+  const past = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const col = (name: string, type: string, jsonPath: string) => ({
+    name,
+    type,
+    jsonPath,
+  });
+  const info = {
+    ...meta.info,
+    additionalPrinterColumns: [
+      col("Since", "date", ".status.since"),
+      col("Reason", "string", '.status.conditions[?(@.type == "Ok")].reason'),
+      col("Age", "date", ".metadata.creationTimestamp"),
+    ],
+  };
+  const row = {
+    ...item("alpha", "team-a", null),
+    status: {
+      since: past,
+      conditions: [{ type: "Ok", status: "True", reason: "Synced" }],
+    },
+  };
+  respond([{ data: { info } }, 200], [{ data: [row] }, 200]);
+  render(<CRDResourceList group="example.io" resource="widgets" />);
+  await waitFor(() => body().getByText("alpha"));
+
+  expect(body().getByText("3d").getAttribute("title")).toBe(past);
+  expect(body().getByText("Synced")).toBeTruthy();
+  expect(body().getAllByText("Age").length).toBe(1);
+  expect(body().queryByText("Status")).toBeNull();
+  expect(body().queryByText("Not ready")).toBeNull();
 });

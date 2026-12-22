@@ -800,6 +800,12 @@ function setValue(el: Element | null, value: string) {
   fireEvent.input(input, { target: { value } });
 }
 
+/** The list's rows, without the header row. */
+const bodyRows = (root: HTMLElement) =>
+  [...root.querySelectorAll('[role="row"]')].filter(
+    (r) => !r.querySelector('[role="columnheader"]'),
+  );
+
 test("IncidentList: lists incidents with status, role and a detail link", async () => {
   stubFetch({
     status: 200,
@@ -818,7 +824,7 @@ test("IncidentList: lists incidents with status, role and a detail link", async 
   const root = await mount();
   expect(calls[0].url).toBe("/api/v1/incidents?limit=50");
   expect(calls[0].clusterHeader).toBe("local");
-  const rows = root.querySelectorAll("tbody tr");
+  const rows = bodyRows(root);
   expect(rows).toHaveLength(2);
   expect(rows[0].querySelector("a")?.getAttribute("href")).toBe(
     `/observability/incidents/${incident(1).id}`,
@@ -873,7 +879,7 @@ test("IncidentList: a store failure is retryable and distinct from no database",
   act(() => retry?.click());
   await flush();
   expect(calls).toHaveLength(2);
-  expect(root.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect(bodyRows(root)).toHaveLength(1);
 });
 
 test("IncidentList: Load more follows the continue cursor and appends", async () => {
@@ -892,7 +898,7 @@ test("IncidentList: Load more follows the continue cursor and appends", async ()
   act(() => more?.click());
   await flush();
   expect(calls[1].url).toBe("/api/v1/incidents?limit=50&continue=cur%2F2");
-  expect(root.querySelectorAll("tbody tr")).toHaveLength(2);
+  expect(bodyRows(root)).toHaveLength(2);
   expect(root.textContent).not.toContain("Load more");
 });
 
@@ -1048,13 +1054,13 @@ test("IncidentList: Load more after a failed page re-requests the same cursor an
   act(() => button(root, "Load more")?.click());
   await until(() => root.querySelector('[role="alert"]') !== null);
   // The failed page keeps the rows already shown and offers Retry.
-  expect(root.querySelectorAll("tbody tr")).toHaveLength(1);
+  expect(bodyRows(root)).toHaveLength(1);
   expect(button(root, "Retry")).toBeDefined();
   expect(button(root, "Load more")).toBeDefined();
 
   // Load more again: the identical request is issued, not swallowed.
   act(() => button(root, "Load more")?.click());
-  await until(() => root.querySelectorAll("tbody tr").length === 2);
+  await until(() => bodyRows(root).length === 2);
   expect(listCalls().map((c) => c.url)).toEqual([
     "/api/v1/incidents?limit=50",
     "/api/v1/incidents?limit=50&continue=p2",
@@ -1077,7 +1083,7 @@ test("IncidentList: Retry after a failed page re-requests the same cursor and ap
   act(() => button(root, "Load more")?.click());
   await until(() => button(root, "Retry") !== undefined);
   act(() => button(root, "Retry")?.click());
-  await until(() => root.querySelectorAll("tbody tr").length === 2);
+  await until(() => bodyRows(root).length === 2);
   expect(listCalls()[2].url).toBe("/api/v1/incidents?limit=50&continue=p2");
 });
 
@@ -1103,7 +1109,7 @@ test("IncidentList: a retry clears the stale error while it runs; Retry is inert
   expect(listCalls()).toHaveLength(2);
 
   gate.resolve();
-  await until(() => root.querySelectorAll("tbody tr").length === 1);
+  await until(() => bodyRows(root).length === 1);
   expect(button(root, "Retry")).toBeUndefined();
 });
 
@@ -1125,7 +1131,7 @@ test("IncidentList: Load more is inert while its page is loading", async () => {
   await flush();
   expect(listCalls()).toHaveLength(2);
   gate.resolve();
-  await until(() => root.querySelectorAll("tbody tr").length === 2);
+  await until(() => bodyRows(root).length === 2);
 });
 
 test("IncidentList: busy list reads say so", async () => {
@@ -1148,7 +1154,7 @@ test("IncidentList: an unknown status renders neutrally; a collaborator who may 
     },
   });
   const root = await mount();
-  const row = root.querySelector("tbody tr");
+  const row = bodyRows(root)[0];
   expect(row?.textContent).toContain("archived");
   expect(row?.textContent).not.toContain("Open");
   expect(row?.textContent).toContain("Collaborator");
@@ -1339,7 +1345,7 @@ test("IncidentList: two Load more clicks in the same frame issue one request", a
   more?.click();
   await Promise.resolve();
   more?.click();
-  await until(() => root.querySelectorAll("tbody tr").length === 2);
+  await until(() => bodyRows(root).length === 2);
   await flush();
   expect(listCalls().map((c) => c.url)).toEqual([
     "/api/v1/incidents?limit=50",

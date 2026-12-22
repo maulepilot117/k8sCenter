@@ -73,7 +73,7 @@ export function ConfirmDialog({
         className="glass-elevated w-full max-w-md rounded-2xl p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 id={titleId} className="text-lg font-semibold text-text-primary">
+        <h3 id={titleId} className="text-lg font-medium text-text-primary">
           {title}
         </h3>
         {message && (
@@ -117,7 +117,7 @@ export function ConfirmDialog({
             }`}
             style={{ color: "var(--bg-base)" }}
           >
-            {loading ? "..." : confirmLabel}
+            {loading ? "…" : confirmLabel}
           </button>
         </div>
       </div>

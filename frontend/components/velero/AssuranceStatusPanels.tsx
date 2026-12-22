@@ -40,13 +40,13 @@ export function FreshnessRow({
       data-state={state}
     >
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-sm font-semibold text-text-primary">
+        <span className="text-sm font-medium text-text-primary">
           Collection
         </span>
         <Chip className={STATE_CLASS[state]} testId="assurance-state-word">
           {copy.word}
         </Chip>
-        {status && (
+        {status && state !== "empty" && (
           <span className="text-xs text-text-muted">
             {collectionSourceLabel(status.collectionSource)}
           </span>
@@ -57,7 +57,10 @@ export function FreshnessRow({
           </span>
         )}
       </div>
-      <p className="mt-2 text-sm text-text-secondary">{copy.sentence}</p>
+      {/* "empty" means no policy applies; the page says that once, below. */}
+      {state !== "empty" && (
+        <p className="mt-2 text-sm text-text-secondary">{copy.sentence}</p>
+      )}
       {veleroDetected === false && (
         <p
           className="mt-2 text-sm text-text-secondary"
@@ -81,7 +84,7 @@ export function ConditionCounts({
   const current = countsAreCurrent(state);
   return (
     <section aria-label="Open exceptions by condition">
-      <h2 className="mb-2 text-sm font-semibold text-text-primary">
+      <h2 className="mb-2 text-sm font-medium text-text-primary">
         Open exceptions by condition
       </h2>
       {!current && (
@@ -103,7 +106,7 @@ export function ConditionCounts({
               data-testid={`assurance-count-${c}`}
               data-unknown={unknown ? "true" : "false"}
             >
-              <span className="block text-xs font-medium uppercase tracking-wide text-text-muted">
+              <span className="block text-xs font-medium text-text-muted">
                 {conditionLabel(c)}
               </span>
               {unknown ? (
@@ -111,7 +114,7 @@ export function ConditionCounts({
                   <Chip className={STATE_CLASS.unknown}>unknown</Chip>
                 </span>
               ) : (
-                <span className="mt-1 block font-mono text-xl font-bold tabular-nums text-text-primary">
+                <span className="mt-1 block font-mono text-xl font-medium tabular-nums text-text-primary">
                   {n}
                 </span>
               )}
@@ -131,7 +134,7 @@ export function RuntimePanel({ runtime }: { runtime: AssuranceRuntime }) {
       aria-label="Collector (admin)"
       data-testid="assurance-runtime"
     >
-      <h2 className="text-sm font-semibold text-text-primary">Collector</h2>
+      <h2 className="text-sm font-medium text-text-primary">Collector</h2>
       <dl className="mt-2 grid grid-cols-1 gap-x-6 gap-y-1 text-xs sm:grid-cols-2 lg:grid-cols-3">
         <div className="flex gap-2">
           <dt className="text-text-muted">This replica</dt>
@@ -140,19 +143,24 @@ export function RuntimePanel({ runtime }: { runtime: AssuranceRuntime }) {
           </dd>
         </div>
         <div className="flex gap-2">
-          <dt className="text-text-muted">Last run here</dt>
+          <dt className="text-text-muted">Last run on this replica</dt>
           <dd className="text-text-secondary">
             {runtime.lastRunAt ? <When iso={runtime.lastRunAt} /> : "never"}
             {runtime.lastCollection && ` (${runtime.lastCollection})`}
           </dd>
         </div>
         <div className="flex gap-2">
-          <dt className="text-text-muted">Lease</dt>
-          <dd className="break-all text-text-secondary">
-            {runtime.lease
-              ? `${runtime.lease.holder}${runtime.lease.expired ? " (expired)" : ""}`
-              : "never held"}
-            {runtime.leaseHeld && " — held by this replica"}
+          <dt className="shrink-0 text-text-muted">Collection lease</dt>
+          <dd className="text-text-secondary [overflow-wrap:anywhere]">
+            {runtime.lease ? (
+              <>
+                <span className="font-mono">{runtime.lease.holder}</span>
+                {runtime.lease.expired && " (expired)"}
+              </>
+            ) : (
+              "never held"
+            )}
+            {runtime.leaseHeld && ", held by this replica"}
           </dd>
         </div>
         <div className="flex gap-2">

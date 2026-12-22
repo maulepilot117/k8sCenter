@@ -85,6 +85,12 @@ afterEach(() => {
   toasts.value = [];
 });
 
+/** A ResourceTable's body rows: every row after the header. */
+const dataRows = (root: ParentNode) =>
+  [...root.querySelectorAll('[role="table"] > [role="row"]')].slice(
+    1,
+  ) as HTMLElement[];
+
 async function mount() {
   const view = render(<NotificationChannels />);
   await settle();
@@ -117,7 +123,7 @@ test("lists each channel with its type, status and config", async () => {
   expect(root.textContent).toContain("chan-a");
   expect(root.textContent).toContain("Slack");
   expect(root.textContent).toContain("webhookUrl: https://hooks.slack.com/x");
-  expect(root.textContent).toContain("OK");
+  expect(root.textContent).toContain("Send failed");
   expect(root.textContent).toContain("ops-hook");
   expect(root.textContent).toContain("Webhook");
   expect(root.textContent).toContain("connection refused");
@@ -131,13 +137,13 @@ test("an empty list says no channels are configured", async () => {
 test("a failed load shows the error instead of the list", async () => {
   listFails = true;
   const root = await mount();
-  expect(root.textContent).not.toContain("Notification Channels");
-  expect(root.textContent?.length).toBeGreaterThan(0);
+  expect(root.textContent).toContain("Could not load channels");
+  expect(root.textContent).not.toContain("No channels configured yet");
 });
 
 test("creating a slack channel posts its name and webhook URL, then reloads", async () => {
   await mount();
-  await click(body().getByRole("button", { name: "Create Channel" }));
+  await click(body().getByRole("button", { name: "Create channel" }));
   await type(body().getByPlaceholderText("my-slack-alerts"), "  alerts  ");
   await type(
     body().getByPlaceholderText("https://hooks.slack.com/services/..."),
@@ -160,7 +166,7 @@ test("creating a slack channel posts its name and webhook URL, then reloads", as
 
 test("a name and a valid URL are required before anything is sent", async () => {
   await mount();
-  await click(body().getByRole("button", { name: "Create Channel" }));
+  await click(body().getByRole("button", { name: "Create channel" }));
   await click(body().getByRole("button", { name: "Save" }));
   expect(toasts.value.at(-1)?.message).toBe("Name is required");
 
@@ -178,7 +184,7 @@ test("a name and a valid URL are required before anything is sent", async () => 
 
 test("an email channel sends the split recipients and the schedule", async () => {
   await mount();
-  await click(body().getByRole("button", { name: "Create Channel" }));
+  await click(body().getByRole("button", { name: "Create channel" }));
   await type(body().getByPlaceholderText("my-slack-alerts"), "digest");
   await click(body().getByLabelText(/Email/));
   await type(
@@ -197,7 +203,7 @@ test("an email channel sends the split recipients and the schedule", async () =>
 
 test("a webhook channel sends the secret only when one is typed", async () => {
   await mount();
-  await click(body().getByRole("button", { name: "Create Channel" }));
+  await click(body().getByRole("button", { name: "Create channel" }));
   await type(body().getByPlaceholderText("my-slack-alerts"), "hook");
   await click(body().getByLabelText(/Webhook/));
   await type(
@@ -212,7 +218,7 @@ test("a webhook channel sends the secret only when one is typed", async () => {
     config: { url: "https://example.com/h" },
   });
 
-  await click(body().getByRole("button", { name: "Create Channel" }));
+  await click(body().getByRole("button", { name: "Create channel" }));
   await type(body().getByPlaceholderText("my-slack-alerts"), "hook2");
   await click(body().getByLabelText(/Webhook/));
   await type(
@@ -233,7 +239,7 @@ test("editing prefills the form and saves with a PUT", async () => {
   channels = [channel("a")];
   await mount();
   await click(body().getByRole("button", { name: "Edit" }));
-  expect(body().getByText("Edit Channel")).toBeTruthy();
+  expect(body().getByText("Edit channel")).toBeTruthy();
   const name = body().getByPlaceholderText(
     "my-slack-alerts",
   ) as HTMLInputElement;
@@ -256,7 +262,7 @@ test("editing prefills the form and saves with a PUT", async () => {
 
 test("Cancel closes the modal without sending anything", async () => {
   await mount();
-  await click(body().getByRole("button", { name: "Create Channel" }));
+  await click(body().getByRole("button", { name: "Create channel" }));
   await click(body().getByRole("button", { name: "Cancel" }));
   expect(body().queryByPlaceholderText("my-slack-alerts")).toBeNull();
   expect(writes()).toHaveLength(0);
@@ -272,7 +278,7 @@ test("a failed save keeps the modal open and toasts the error", async () => {
           }),
         )
       : null;
-  await click(body().getByRole("button", { name: "Create Channel" }));
+  await click(body().getByRole("button", { name: "Create channel" }));
   await type(body().getByPlaceholderText("my-slack-alerts"), "x");
   await type(
     body().getByPlaceholderText("https://hooks.slack.com/services/..."),
@@ -284,7 +290,7 @@ test("a failed save keeps the modal open and toasts the error", async () => {
   expect(body().getByPlaceholderText("my-slack-alerts")).toBeTruthy();
 });
 
-test("Test shows a tick for one channel and a cross for another, kept apart", async () => {
+test("Test reports Sent for one channel and Failed for another, kept apart", async () => {
   channels = [channel("a"), channel("b")];
   const release: Record<string, (r: Response) => void> = {};
   handler = (c) =>
@@ -305,10 +311,10 @@ test("Test shows a tick for one channel and a cross for another, kept apart", as
     release.a(reply(null, 500));
     await new Promise((r) => setTimeout(r, 0));
   });
-  const rows = [...root.querySelectorAll("tbody tr")];
-  expect(rows[0].textContent).toContain("✗");
-  expect(rows[0].textContent).not.toContain("✓");
-  expect(rows[1].textContent).toContain("✓");
+  const rows = dataRows(root);
+  expect(rows[0].textContent).toContain("Failed");
+  expect(rows[0].textContent).not.toContain("Sent");
+  expect(rows[1].textContent).toContain("Sent");
 });
 
 test("deleting needs the channel's name typed, then sends one DELETE and reloads", async () => {
@@ -329,4 +335,36 @@ test("deleting needs the channel's name typed, then sends one DELETE and reloads
   expect(deletes[0].url).toContain("/notifications/channels/a");
   expect(toasts.value.map((t) => t.message)).toContain('Deleted "chan-a"');
   expect(calls.filter((c) => c.method === "GET")).toHaveLength(2);
+});
+
+test("editing a webhook never sends the masked secret back", async () => {
+  channels = [
+    channel("a", {
+      type: "webhook",
+      config: { url: "****/hook", secret: "****cret" },
+    }),
+  ];
+  await mount();
+  await click(body().getByRole("button", { name: "Edit" }));
+  // The channel's type cannot change on update.
+  expect((body().getByLabelText("Slack") as HTMLInputElement).disabled).toBe(
+    true,
+  );
+  await type(
+    body().getByPlaceholderText("https://example.com/webhook"),
+    "https://example.com/h",
+  );
+  await click(body().getByRole("button", { name: "Save" }));
+  await settle();
+  expect(writes()).toHaveLength(0);
+  expect(toasts.value.at(-1)?.message).toContain("Enter the signing secret");
+
+  await type(body().getByPlaceholderText("HMAC signing secret"), "new-secret");
+  await click(body().getByRole("button", { name: "Save" }));
+  await settle();
+  expect(writes()[0].body).toEqual({
+    name: "chan-a",
+    type: "webhook",
+    config: { url: "https://example.com/h", secret: "new-secret" },
+  });
 });

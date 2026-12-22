@@ -6,7 +6,10 @@ import {
   useState,
 } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
+import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
 import { Input } from "@/components/ui/Input.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { ApiError } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
@@ -42,9 +45,7 @@ import {
   BUTTON_PRIMARY,
   BUTTON_SECONDARY,
   FIELD,
-  HEADING,
   LINK,
-  StatusBadge,
 } from "@/src/components/incidents/ui.tsx";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
@@ -76,6 +77,14 @@ const PAGE_SIZE = 50;
 const TITLE_ID = "incident-title";
 const NOT_READY_ID = "new-incident-not-ready";
 
+const COLUMNS: Column[] = [
+  { key: "title", label: "Incident", width: "minmax(0, 2.4fr)" },
+  { key: "status", label: "Status", width: "80px" },
+  { key: "role", label: "Your role" },
+  { key: "created", label: "Created", width: "96px" },
+  { key: "updated", label: "Updated", width: "96px" },
+];
+
 const incidentHref = (id: string) =>
   `/observability/incidents/${encodeURIComponent(id)}`;
 
@@ -103,24 +112,9 @@ function listErrorText(err: unknown): string {
   return "Could not load incidents.";
 }
 
-function RoleBadge({ incident }: { incident: IncidentView }) {
-  if (incident.role === "owner") {
-    return (
-      <span className="inline-flex rounded-full bg-accent-dim px-2 py-0.5 text-xs font-medium text-accent">
-        Owner
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex flex-wrap items-center gap-1.5">
-      <span className="inline-flex rounded-full border border-border-primary px-2 py-0.5 text-xs font-medium text-text-secondary">
-        Collaborator
-      </span>
-      {!incident.canAnnotate && (
-        <span className="text-xs text-text-muted">read-only</span>
-      )}
-    </span>
-  );
+function roleText(incident: IncidentView): string {
+  if (incident.role === "owner") return "Owner";
+  return incident.canAnnotate ? "Collaborator" : "Collaborator (read-only)";
 }
 
 function When({ at }: { at: string }) {
@@ -445,7 +439,10 @@ function NewIncidentForm({
       onSubmit={submit}
       className="flex flex-col gap-4 rounded-lg border border-border-subtle bg-surface p-4"
     >
-      <h2 id="new-incident-heading" className={HEADING}>
+      <h2
+        id="new-incident-heading"
+        className="m-0 text-base font-medium text-text-primary"
+      >
         New incident
       </h2>
       {error && (
@@ -730,28 +727,25 @@ export default function IncidentList() {
 
   return (
     <div className={ROOT_CLASS}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <h1 className="m-0 text-2xl font-medium tracking-[-0.01em] text-text-primary">
-            Incidents
-          </h1>
-          <p className="m-0 text-sm text-text-muted">
-            Investigations you own or were invited to. Each one collects
-            evidence from the cluster and notes from the people working it.
-          </p>
-        </div>
-        {canCreate && !formOpen && (
-          <button
-            type="button"
-            ref={newButtonRef}
-            onClick={() => {
-              setFormOpen(true);
-            }}
-            className={BUTTON_PRIMARY}
-          >
-            New incident
-          </button>
-        )}
+      {/* The wrapper cancels PageHeader's margin: the root's gap spaces it. */}
+      <div className="-mb-6">
+        <PageHeader
+          title="Incidents"
+          description="Investigations you own or were invited to. Each one collects evidence from the cluster and notes from the people working it."
+        >
+          {canCreate && !formOpen && (
+            <button
+              type="button"
+              ref={newButtonRef}
+              onClick={() => {
+                setFormOpen(true);
+              }}
+              className={BUTTON_PRIMARY}
+            >
+              New incident
+            </button>
+          )}
+        </PageHeader>
       </div>
 
       {canCreate && formOpen && !userChanged && (
@@ -769,7 +763,7 @@ export default function IncidentList() {
           role="status"
           className="flex flex-col gap-1 rounded-lg border border-border-subtle bg-surface p-4"
         >
-          <p className="m-0 text-sm font-semibold text-text-primary">
+          <p className="m-0 text-sm font-medium text-text-primary">
             Incidents are unavailable: this deployment has no database
           </p>
           <p className="m-0 text-sm text-text-secondary">
@@ -811,66 +805,60 @@ export default function IncidentList() {
       )}
 
       {loaded && rows.length === 0 && !failed && (
-        <p className="m-0 text-sm text-text-secondary">
+        <p className="m-0 rounded-lg border border-border-subtle bg-surface p-8 text-center text-sm text-text-secondary">
           No incidents yet. Open one with “New incident” when you start
           investigating a problem.
         </p>
       )}
 
       {rows.length > 0 && (
-        <div
-          aria-busy={busy}
-          className="overflow-x-auto rounded-lg border border-border-subtle bg-surface"
-        >
-          <table className="w-full border-collapse text-left text-sm">
-            <caption className="sr-only">Your incidents</caption>
-            <thead>
-              <tr className="text-xs uppercase tracking-wide text-text-muted">
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Incident
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Status
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Your role
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Created
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Updated
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((incident) => (
-                <tr key={incident.id} className="border-t border-border-subtle">
-                  <td className="px-3 py-2 align-top">
-                    <a
-                      href={incidentHref(incident.id)}
-                      className={`font-medium ${LINK}`}
-                    >
-                      {incident.title}
-                    </a>
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    <StatusBadge status={incident.status} />
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    <RoleBadge incident={incident} />
-                  </td>
-                  <td className="px-3 py-2 align-top text-text-secondary">
+        <section aria-label="Your incidents">
+          <ResourceTable
+            columns={COLUMNS}
+            chevron={false}
+            busy={busy}
+            rows={rows.map((incident) => ({
+              id: incident.id,
+              cells: {
+                title: (
+                  <a
+                    href={incidentHref(incident.id)}
+                    className={`font-medium hover:underline ${LINK}`}
+                  >
+                    {incident.title}
+                  </a>
+                ),
+                status:
+                  incident.status === "open" ? (
+                    <StatusBadge label="Open" tone="warn" />
+                  ) : (
+                    <StatusBadge
+                      label={
+                        incident.status === "closed"
+                          ? "Closed"
+                          : String(incident.status)
+                      }
+                    />
+                  ),
+                role: (
+                  <span className="text-text-secondary">
+                    {roleText(incident)}
+                  </span>
+                ),
+                created: (
+                  <span className="text-text-secondary">
                     <When at={incident.createdAt} />
-                  </td>
-                  <td className="px-3 py-2 align-top text-text-secondary">
+                  </span>
+                ),
+                updated: (
+                  <span className="text-text-secondary">
                     <When at={incident.updatedAt} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </span>
+                ),
+              },
+            }))}
+          />
+        </section>
       )}
 
       {nextCursor && rows.length > 0 && (

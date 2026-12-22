@@ -122,7 +122,12 @@ export function setupText(state: string): ReactNode {
 }
 
 export function when(t: string | undefined): string {
-  return t ? new Date(t).toLocaleString() : "—";
+  return t
+    ? new Date(t).toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : "—";
 }
 
 export function slaName(o: RubrikObject): string {
@@ -143,21 +148,27 @@ export function FreshnessNote({
       <div role="alert">
         <Alert variant="warning">
           {failureText(freshness.error)}. Showing the {what} RSC last returned,
-          fetched {timeAgo(freshness.fetchedAt)}.
+          fetched{" "}
+          <span title={when(freshness.fetchedAt)}>
+            {timeAgo(freshness.fetchedAt)}
+          </span>
+          .
         </Alert>
       </div>
     );
   }
   return (
-    <p className="m-0 text-xs text-text-muted">
+    <p
+      className="m-0 text-xs text-text-muted"
+      title={when(freshness.fetchedAt)}
+    >
       {what[0]?.toUpperCase()}
       {what.slice(1)} fetched from RSC {timeAgo(freshness.fetchedAt)}
     </p>
   );
 }
 
-export const TH =
-  "px-3 py-2 text-left text-[12px] font-semibold text-text-muted";
+export const TH = "px-3 py-2 text-left text-[12px] font-medium text-text-muted";
 export const TD = "px-3 py-2 align-top text-[13px] text-text-primary";
 
 // ---------------------------------------------------------------------------
@@ -340,7 +351,7 @@ export function RubrikNamespacePanel({
         <h2
           ref={heading}
           tabIndex={-1}
-          className="m-0 font-mono text-[15px] font-semibold text-text-primary outline-none"
+          className="m-0 font-mono text-[15px] font-medium text-text-primary outline-none"
         >
           {namespace}
         </h2>
@@ -383,7 +394,7 @@ function ObjectSections({
     <div className="flex flex-col gap-4 pt-3">
       {objects.map((o) => (
         <section key={o.id} className="flex flex-col gap-2">
-          <h3 className="m-0 text-[13.5px] font-semibold text-text-primary">
+          <h3 className="m-0 text-[13.5px] font-medium text-text-primary">
             {o.family === "protectionSet"
               ? `Protection set ${o.name}`
               : `Namespace ${o.name}`}

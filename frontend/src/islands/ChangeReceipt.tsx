@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
+import { Timestamp } from "@/components/ui/Field.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { ApiError } from "@/lib/api.ts";
 import { getReceipt, getVerification } from "@/lib/change-api.ts";
 import {
@@ -25,7 +27,6 @@ import type {
   ReceiptObjectView,
   VerificationView,
 } from "@/lib/change-types.ts";
-import { timeAgo } from "@/lib/timeAgo.ts";
 import { ChangeStateBadges } from "@/src/components/changes/ChangeStateBadges.tsx";
 import { OwnershipList } from "@/src/components/changes/OwnershipList.tsx";
 
@@ -96,11 +97,7 @@ const ACCESS_LABEL: Record<ReceiptAccess, string> = {
 
 function When({ at }: { at?: string }) {
   if (!at) return <span className="text-text-muted">—</span>;
-  return (
-    <time dateTime={at} title={at}>
-      {new Date(at).toLocaleString()} ({timeAgo(at)})
-    </time>
-  );
+  return <Timestamp iso={at} />;
 }
 
 export default function ChangeReceipt({
@@ -232,38 +229,37 @@ export default function ChangeReceipt({
   }, [id, attempt, msPerSecond]);
 
   return (
-    <div className={ROOT_CLASS}>
-      <div className="flex flex-col gap-1">
-        <a href="/changes" className="text-xs font-medium text-accent">
-          ← All recorded changes
-        </a>
-        <h1 className="m-0 text-2xl font-medium tracking-[-0.01em] text-text-primary">
-          Change receipt
-        </h1>
-        <p className="m-0 break-all font-mono text-xs text-text-muted">{id}</p>
+    <div>
+      <a href="/changes" className="text-xs font-medium text-accent">
+        All recorded changes
+      </a>
+      <PageHeader
+        title="Change receipt"
+        description={<span className="break-all font-mono">{id}</span>}
+      />
+      <div className={ROOT_CLASS}>
+        {err && (
+          <div role="alert">
+            <Alert variant="error">{err.message}</Alert>
+          </div>
+        )}
+
+        {!err && !rec && (
+          <p role="status" className="m-0 text-sm text-text-muted">
+            Loading change receipt…
+          </p>
+        )}
+
+        {rec && (
+          <ReceiptBody
+            receipt={rec}
+            verification={verification}
+            polling={polling}
+            verifyError={verifyError}
+            onCheckAgain={() => setAttempt((n) => n + 1)}
+          />
+        )}
       </div>
-
-      {err && (
-        <div role="alert">
-          <Alert variant="error">{err.message}</Alert>
-        </div>
-      )}
-
-      {!err && !rec && (
-        <p role="status" className="m-0 text-sm text-text-muted">
-          Loading change receipt…
-        </p>
-      )}
-
-      {rec && (
-        <ReceiptBody
-          receipt={rec}
-          verification={verification}
-          polling={polling}
-          verifyError={verifyError}
-          onCheckAgain={() => setAttempt((n) => n + 1)}
-        />
-      )}
     </div>
   );
 }
@@ -339,7 +335,7 @@ function ReceiptBody({
         <div className="flex flex-wrap items-center gap-3">
           <h2
             id="verification-heading"
-            className="m-0 text-base font-semibold text-text-primary"
+            className="m-0 text-base font-medium text-text-primary"
           >
             Verification
           </h2>
@@ -382,7 +378,7 @@ function ReceiptBody({
       >
         <h2
           id="ownership-heading"
-          className="m-0 text-base font-semibold text-text-primary"
+          className="m-0 text-base font-medium text-text-primary"
         >
           GitOps ownership when applied
         </h2>
@@ -487,8 +483,6 @@ function actionTone(action: string | undefined) {
   switch (action) {
     case "created":
       return "ok" as const;
-    case "configured":
-      return "info" as const;
     case "failed":
       return "crit" as const;
     default:
@@ -501,16 +495,18 @@ function ObjectRow({ o }: { o: ReceiptObjectView }) {
   if (o.redacted) {
     return (
       <tr className="border-t border-border-subtle">
-        <td className="px-3 py-2 align-top text-text-muted">{n}</td>
+        <td className="px-3 py-2 align-top tabular-nums text-text-muted">
+          {n}
+        </td>
         <td colSpan={4} className="px-3 py-2 text-text-muted">
-          Object #{n} — you no longer have access to this resource
+          Object #{n}: you no longer have access to this resource
         </td>
       </tr>
     );
   }
   return (
     <tr className="border-t border-border-subtle">
-      <td className="px-3 py-2 align-top text-text-muted">{n}</td>
+      <td className="px-3 py-2 align-top tabular-nums text-text-muted">{n}</td>
       <td className="px-3 py-2 align-top text-text-secondary">
         {o.kind ?? "—"}
       </td>
@@ -521,7 +517,7 @@ function ObjectRow({ o }: { o: ReceiptObjectView }) {
         {o.name ?? "—"}
       </td>
       <td className="px-3 py-2 align-top">
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col items-start gap-1">
           {o.action ? (
             <StatusBadge label={o.action} tone={actionTone(o.action)} />
           ) : (
@@ -539,7 +535,7 @@ function ObjectsSection({ receipt: rec }: { receipt: ReceiptDetail }) {
     <section aria-labelledby="objects-heading" className="flex flex-col gap-2">
       <h2
         id="objects-heading"
-        className="m-0 text-base font-semibold text-text-primary"
+        className="m-0 text-base font-medium text-text-primary"
       >
         Objects
       </h2>
@@ -548,20 +544,20 @@ function ObjectsSection({ receipt: rec }: { receipt: ReceiptDetail }) {
           <table className="w-full border-collapse text-left text-sm">
             <caption className="sr-only">Objects in this change</caption>
             <thead>
-              <tr className="text-xs uppercase tracking-wide text-text-muted">
-                <th scope="col" className="px-3 py-2 font-semibold">
+              <tr className="text-xs text-text-muted">
+                <th scope="col" className="px-3 py-2 font-medium">
                   #
                 </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
+                <th scope="col" className="px-3 py-2 font-medium">
                   Kind
                 </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
+                <th scope="col" className="px-3 py-2 font-medium">
                   Namespace
                 </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
+                <th scope="col" className="px-3 py-2 font-medium">
                   Name
                 </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
+                <th scope="col" className="px-3 py-2 font-medium">
                   Result
                 </th>
               </tr>
@@ -649,7 +645,7 @@ function RepairSection({ receipt: rec }: { receipt: ReceiptDetail }) {
     <section aria-labelledby="repair-heading" className="flex flex-col gap-2">
       <h2
         id="repair-heading"
-        className="m-0 text-base font-semibold text-text-primary"
+        className="m-0 text-base font-medium text-text-primary"
       >
         Retry
       </h2>
@@ -662,12 +658,12 @@ function RepairSection({ receipt: rec }: { receipt: ReceiptDetail }) {
         <>
           <p className="m-0 text-sm text-text-secondary">
             k8sCenter does not store applied content, so a retry starts from
-            manifests you supply. YAML Apply opens linked to this change; you
+            manifests you supply. Apply YAML opens linked to this change; you
             validate and apply the current content as a new change.
           </p>
           <a
             href={repairHref(rec.operationId, rec.clusterId)}
-            className="self-start rounded-md bg-accent px-4 py-2 text-sm font-semibold no-underline"
+            className="self-start rounded-md bg-accent px-4 py-2 text-sm font-medium no-underline"
             style={{ color: "var(--bg-base)" }}
           >
             Retry failed objects

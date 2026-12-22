@@ -274,7 +274,7 @@ const CONDITION_EXPLANATIONS: Record<AssuranceCondition, string> = {
   location_unavailable:
     "The backup storage location this schedule writes to is not reported as Available.",
   collection_unknown:
-    "Velero could not be observed — backup state is unknown. Whether backups exist, and how recent they are, cannot be told from here.",
+    "Velero could not be observed, so backup state is unknown. Whether backups exist, and how recent they are, cannot be told from here.",
 };
 
 export function conditionLabel(c: AssuranceCondition): string {
@@ -311,7 +311,7 @@ export function surfaceStateCopy(state: SurfaceState): {
     case "unknown":
       return {
         word: "unknown",
-        sentence: "Backup state is unknown — Velero could not be observed.",
+        sentence: "Backup state is unknown: Velero could not be observed.",
       };
     case "forbidden":
       return {

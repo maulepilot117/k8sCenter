@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Skeleton } from "@/components/ui/Skeleton.tsx";
 import { ApiError, apiGet, apiPost, apiPut } from "@/lib/api.ts";
 import type { CRDInfo, SchemaProperty } from "@/lib/crd-types.ts";
@@ -108,11 +109,9 @@ const sectionHeaderStyle: Record<string, string | number> = {
   display: "flex",
   alignItems: "center",
   gap: "8px",
-  fontSize: "10px",
-  fontWeight: 600,
-  textTransform: "uppercase",
-  letterSpacing: "0.08em",
-  color: "var(--text-muted)",
+  fontSize: "13px",
+  fontWeight: 500,
+  color: "var(--text-primary)",
   marginTop: "20px",
   marginBottom: "12px",
 };
@@ -189,6 +188,7 @@ const kvRemoveBtnStyle: Record<string, string | number> = {
 };
 
 const kvAddBtnStyle: Record<string, string | number> = {
+  alignSelf: "flex-start",
   background: "none",
   border: "1px dashed var(--border-primary)",
   borderRadius: "6px",
@@ -342,6 +342,9 @@ export default function SchemaForm({
   // was typed, valid YAML or not; it shows the parsed spec until typing starts.
   const [specText, setSpecText] = useState<string | null>(null);
   const [resourceVersion, setResourceVersion] = useState("");
+  // The object being edited. The PUT replaces it whole, so a save starts from
+  // it: what the form does not show (finalizers, owners, data) must survive.
+  const [loaded, setLoaded] = useState<Record<string, unknown>>({});
   const [namespaces] = useNamespaces();
 
   // ── Fetch CRD schema ─────────────────────────────────────────────────
@@ -378,6 +381,7 @@ export default function SchemaForm({
           );
           const instance = instanceRes.data;
           if (instance) {
+            setLoaded(instance);
             const meta = instance.metadata as
               | Record<string, unknown>
               | undefined;
@@ -456,10 +460,19 @@ export default function SchemaForm({
   const buildBody = (): Record<string, unknown> => {
     const labels = toRecord(formLabels);
     const annotations = toRecord(formAnnotations);
+    const {
+      labels: _labels,
+      annotations: _annotations,
+      managedFields: _managedFields,
+      ...loadedMeta
+    } = (loaded.metadata ?? {}) as Record<string, unknown>;
+    const { spec: _spec, ...loadedRest } = loaded;
     const body: Record<string, unknown> = {
+      ...loadedRest,
       apiVersion: `${group}/${storageVersion}`,
       kind,
       metadata: {
+        ...loadedMeta,
         name: formName,
         ...(scope === "Namespaced" ? { namespace: formNamespace } : {}),
         ...(Object.keys(labels).length > 0 ? { labels } : {}),
@@ -498,6 +511,9 @@ export default function SchemaForm({
           `/v1/extensions/resources/${group}/${resource}/${ns}/${name}`,
           body,
         );
+        // The next save starts from what the server stored: a webhook may have
+        // added a finalizer or changed a field the form does not show.
+        if (res.data?.metadata) setLoaded(res.data);
         // Update resourceVersion so subsequent saves don't 409
         const resMeta = res.data?.metadata as
           | Record<string, unknown>
@@ -643,38 +659,14 @@ export default function SchemaForm({
         </span>
       </nav>
 
-      {/* Header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          marginBottom: "20px",
-        }}
-      >
-        <div>
-          <h1
-            style={{
-              fontSize: "24px",
-              fontWeight: 500,
-              color: "var(--text-primary)",
-              margin: 0,
-              letterSpacing: "-0.01em",
-            }}
-          >
-            {mode === "create" ? `New ${kind}` : `Edit ${name}`}
-          </h1>
-          <p
-            style={{
-              fontSize: "12px",
-              color: "var(--text-muted)",
-              margin: "2px 0 0",
-            }}
-          >
+      <PageHeader
+        title={mode === "create" ? `New ${kind}` : `Edit ${name}`}
+        description={
+          <span className="font-mono">
             {resource}.{group}/{storageVersion}
-          </p>
-        </div>
-
+          </span>
+        }
+      >
         {/* Form/YAML toggle */}
         <div
           style={{
@@ -706,7 +698,7 @@ export default function SchemaForm({
             </button>
           ))}
         </div>
-      </div>
+      </PageHeader>
 
       {/* YAML preview mode */}
       {viewMode === "yaml" && <YamlPreview yaml={yamlPreview} />}
@@ -798,7 +790,7 @@ export default function SchemaForm({
             title="Labels"
             entries={formLabels}
             setEntries={setFormLabels}
-            addLabel="+ Add Label"
+            addLabel="Add label"
           />
 
           {/* ── Annotations Section ─────────────────────────────────── */}
@@ -806,7 +798,7 @@ export default function SchemaForm({
             title="Annotations"
             entries={formAnnotations}
             setEntries={setFormAnnotations}
-            addLabel="+ Add Annotation"
+            addLabel="Add annotation"
             useTextarea
           />
 
@@ -871,7 +863,7 @@ export default function SchemaForm({
                     // invalid YAML
                   }
                 }}
-                placeholder="# Enter spec YAML..."
+                placeholder="# Enter spec YAML…"
                 spellCheck={false}
               />
             </div>
@@ -923,25 +915,28 @@ export default function SchemaForm({
         >
           {submitting
             ? mode === "create"
-              ? "Creating..."
-              : "Updating..."
+              ? "Creating…"
+              : "Updating…"
             : mode === "create"
               ? "Create"
               : "Update"}
         </button>
 
-        <button
-          type="button"
-          onClick={handleValidate}
-          disabled={validating}
-          style={{
-            ...btnSecondaryStyle,
-            opacity: validating ? 0.6 : 1,
-            cursor: validating ? "default" : "pointer",
-          }}
-        >
-          {validating ? "Validating..." : "Validate"}
-        </button>
+        {/* It dry-runs a create, which an existing object always fails. */}
+        {mode === "create" && (
+          <button
+            type="button"
+            onClick={handleValidate}
+            disabled={validating}
+            style={{
+              ...btnSecondaryStyle,
+              opacity: validating ? 0.6 : 1,
+              cursor: validating ? "default" : "pointer",
+            }}
+          >
+            {validating ? "Validating…" : "Validate"}
+          </button>
+        )}
 
         {viewMode === "form" && (
           <button

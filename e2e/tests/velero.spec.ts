@@ -6,7 +6,7 @@ import { expect, test } from "../fixtures/base.ts";
  * Velero backup & restore UI.
  *
  * The CI kind cluster does not install Velero, so the section renders its
- * "Velero Not Detected" state there. Everything that does not need Velero's
+ * "Velero not detected" state there. Everything that does not need Velero's
  * CRDs -- navigation, the not-detected state, and the three wizards, whose
  * previews are generated server-side without touching the cluster -- runs
  * unconditionally. The one test that needs real Velero data skips with a
@@ -39,11 +39,11 @@ async function openBackups(page: Page): Promise<boolean> {
 }
 
 test.describe("Velero backup section", () => {
-  test("/backup renders the Backup & Restore overview", async ({ page }) => {
+  test("/backup renders the Backup and restore overview", async ({ page }) => {
     await page.goto("/backup");
     await expect(page).toHaveURL(/\/backup$/);
     await expect(
-      page.getByRole("heading", { name: "Backup & Restore", level: 1 }),
+      page.getByRole("heading", { name: "Backup and restore", level: 1 }),
     ).toBeVisible();
   });
 
@@ -85,7 +85,7 @@ test.describe("Velero backup section", () => {
     await page.goto("/backup/backups");
     await waitForDashboard(page);
 
-    await page.getByRole("button", { name: /New Backup/ }).click();
+    await page.getByRole("button", { name: /New backup/ }).click();
     await expect(page.getByText("Create Backup", { exact: true })).toBeVisible();
     await expect(page.getByLabel("Backup Name")).toBeVisible();
 
@@ -102,9 +102,9 @@ test.describe("Velero backup section", () => {
       "Velero is installed on this cluster",
     );
 
-    await expect(page.getByText("Velero Not Detected")).toBeVisible();
+    await expect(page.getByText("Velero not detected")).toBeVisible();
     await expect(
-      page.getByRole("link", { name: /View Velero Installation Docs/ }),
+      page.getByRole("link", { name: /View Velero installation docs/ }),
     ).toBeVisible();
     // A load failure renders an error banner instead; not-installed must not.
     await expect(page.getByText("Failed to load Velero data")).toBeHidden();
@@ -117,7 +117,7 @@ test.describe("Velero backup section", () => {
     );
 
     await expect(page.getByPlaceholder("Search…")).toBeVisible();
-    await expect(page.getByText("Velero Not Detected")).toBeHidden();
+    await expect(page.getByText("Velero not detected")).toBeHidden();
   });
 });
 

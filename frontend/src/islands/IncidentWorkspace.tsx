@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
+import { Timestamp } from "@/components/ui/Field.tsx";
+import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { ApiError } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
@@ -16,7 +19,6 @@ import {
   pageItems,
   sortTimeline,
 } from "@/lib/incident-types.ts";
-import { timeAgo } from "@/lib/timeAgo.ts";
 import { CapturePanel } from "@/src/components/incidents/CapturePanel.tsx";
 import { ExportMenu } from "@/src/components/incidents/ExportMenu.tsx";
 import {
@@ -26,11 +28,8 @@ import {
 import { GrantsPanel } from "@/src/components/incidents/GrantsPanel.tsx";
 import {
   BUTTON_SECONDARY,
-  CHROME,
-  HEADING,
   LINK,
   PANEL,
-  StatusBadge,
 } from "@/src/components/incidents/ui.tsx";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
@@ -101,7 +100,7 @@ function loadErrorFor(err: unknown, cursor: string): LoadError {
 function When({ at }: { at: string }) {
   return (
     <time dateTime={at} title={at}>
-      {new Date(at).toLocaleString()} ({timeAgo(at)})
+      <Timestamp iso={at} />
     </time>
   );
 }
@@ -121,37 +120,49 @@ function Header({
 }) {
   const owner = incident.role === "owner";
   return (
-    <header className={CHROME}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-2">
-          <h1 className="m-0 text-2xl font-medium tracking-[-0.01em] text-text-primary">
-            {incident.title}
-          </h1>
-          <div className="flex flex-wrap items-center gap-2 text-sm text-text-secondary">
-            <StatusBadge status={incident.status} />
-            <span>
-              {owner
-                ? "You own this incident"
-                : incident.canAnnotate
-                  ? "Shared with you (can add notes)"
-                  : "Shared with you (read-only)"}
-            </span>
-          </div>
-        </div>
-        {owner && (
-          <button
-            type="button"
-            aria-disabled={statusBusy}
-            onClick={() => {
-              if (!statusBusy) {
-                onStatus(incident.status === "open" ? "closed" : "open");
-              }
-            }}
-            className={BUTTON_SECONDARY}
-          >
-            {incident.status === "open" ? "Close incident" : "Reopen incident"}
-          </button>
-        )}
+    <header className="flex flex-col gap-3">
+      {/* The wrapper cancels PageHeader's margin: the header's gap spaces it. */}
+      <div className="-mb-6">
+        <PageHeader
+          title={incident.title}
+          badge={
+            incident.status === "open" ? (
+              <StatusBadge label="Open" tone="warn" />
+            ) : (
+              <StatusBadge
+                label={
+                  incident.status === "closed"
+                    ? "Closed"
+                    : String(incident.status)
+                }
+              />
+            )
+          }
+          description={
+            owner
+              ? "You own this incident"
+              : incident.canAnnotate
+                ? "Shared with you (can add notes)"
+                : "Shared with you (read-only)"
+          }
+        >
+          {owner && (
+            <button
+              type="button"
+              aria-disabled={statusBusy}
+              onClick={() => {
+                if (!statusBusy) {
+                  onStatus(incident.status === "open" ? "closed" : "open");
+                }
+              }}
+              className={BUTTON_SECONDARY}
+            >
+              {incident.status === "open"
+                ? "Close incident"
+                : "Reopen incident"}
+            </button>
+          )}
+        </PageHeader>
       </div>
       {statusError && (
         <div role="alert">
@@ -323,7 +334,7 @@ export default function IncidentWorkspace({ id }: { id: string }) {
 
       {noDatabase && (
         <div role="status" className={PANEL}>
-          <p className="m-0 text-sm font-semibold text-text-primary">
+          <p className="m-0 text-sm font-medium text-text-primary">
             Incidents are unavailable: this deployment has no database
           </p>
           <p className="m-0 text-sm text-text-secondary">
@@ -378,7 +389,10 @@ export default function IncidentWorkspace({ id }: { id: string }) {
             aria-labelledby="incident-evidence-heading"
             className="flex flex-col gap-3"
           >
-            <h2 id="incident-evidence-heading" className={HEADING}>
+            <h2
+              id="incident-evidence-heading"
+              className="m-0 text-base font-medium text-text-primary"
+            >
               Evidence
             </h2>
             {items.length === 0 && !busy && !err && (

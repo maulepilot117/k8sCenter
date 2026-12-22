@@ -44,8 +44,7 @@ import { coverage } from "./page-coverage.ts";
 /**
  * The multi-cluster registry page.
  *
- * `/settings/clusters`, NOT `/admin/clusters` -- the latter appears in
- * lib/notif-action.ts and is not a route this build serves.
+ * `/settings/clusters`, NOT `/admin/clusters`, which this build does not serve.
  */
 export const CLUSTERS_PAGE_HREF = "/settings/clusters";
 
@@ -301,8 +300,7 @@ export function notificationsFeedView(
 /**
  * The audit log page.
  *
- * `/settings/audit`, NOT `/admin/audit` -- the latter appears in
- * lib/notif-action.ts and is not a route this build serves.
+ * `/settings/audit`, NOT `/admin/audit`, which this build does not serve.
  */
 export const AUDIT_PAGE_HREF = "/settings/audit";
 

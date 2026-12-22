@@ -1,7 +1,9 @@
-import { type CSSProperties, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { ValidationResults } from "@/components/ui/ValidationResults.tsx";
 import {
   type CapabilityExplanation,
@@ -107,7 +109,7 @@ export default function YamlApplyPage() {
   // Set document title
   useEffect(() => {
     if (!IS_BROWSER) return;
-    document.title = "YAML Apply - k8sCenter";
+    document.title = "Apply YAML - k8sCenter";
     return () => {
       document.title = "k8sCenter";
     };
@@ -219,280 +221,218 @@ export default function YamlApplyPage() {
       : null;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
-      {/* Page header */}
-      <div>
-        <h1
+    <div>
+      <PageHeader
+        title="Apply YAML"
+        description="Apply Kubernetes resources from YAML. Supports multi-document YAML with server-side apply."
+      />
+      <div className="flex flex-col gap-5">
+        {capabilityNotices.map((n) => (
+          <CapabilityNotice key={n.message} notice={n} />
+        ))}
+
+        {errorText && (
+          <div role="alert">
+            <ErrorBanner
+              message={refusal ? trackedRefusalText(refusal) : errorText}
+            />
+          </div>
+        )}
+
+        {refusal?.receiptId && (
+          <p className="m-0 text-sm">
+            <a
+              href={receiptHref(refusal.receiptId)}
+              className="font-medium text-accent"
+            >
+              Open the change receipt of the apply still running
+            </a>
+          </p>
+        )}
+
+        {attemptReceiptId && (
+          <p className="m-0 text-sm text-text-secondary">
+            This attempt may have changed the cluster. If the server recorded
+            it, its receipt shows what was applied:{" "}
+            <a
+              href={receiptHref(attemptReceiptId)}
+              className="font-medium text-accent"
+            >
+              change receipt {shortId(attemptReceiptId)}
+            </a>
+            . It may not exist if the request never reached the server.
+          </p>
+        )}
+
+        <RepairBanner
+          repair={repairNow}
+          tracked={trackedNow}
+          onStop={stopRepair}
+          selectedClusterId={selected}
+          clusterLabel={clusterLabel}
+        />
+
+        {managedText && !resultNow && (
+          <div role="status">
+            <Alert variant="warning">{managedText}</Alert>
+          </div>
+        )}
+
+        {pinNow && stale && (
+          <div role="status">
+            <Alert
+              variant="warning"
+              className="flex flex-wrap items-center justify-between gap-3"
+            >
+              <span>
+                You are now viewing <strong>{clusterLabel(selected)}</strong>.
+                Apply still targets{" "}
+                <strong>{clusterLabel(pinNow.target.clusterId)}</strong>.
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleRepreview}
+                disabled={isWorking || isEmpty}
+              >
+                Re-preview on {clusterLabel(selected)}
+              </Button>
+            </Alert>
+          </div>
+        )}
+
+        {/* Toolbar: the source and apply options, then the two actions */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-4">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleFileUpload}
+              disabled={isWorking}
+            >
+              Upload file
+            </Button>
+            <fieldset className="m-0 flex flex-wrap items-center gap-4 border-0 border-l border-solid border-border-primary p-0 pl-4">
+              <legend className="sr-only">Apply options</legend>
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-text-secondary">
+                <input
+                  type="checkbox"
+                  checked={forceNow}
+                  onChange={(e) => {
+                    setForceConflicts(e.currentTarget.checked);
+                  }}
+                  className="accent-accent"
+                />
+                Force conflicts
+              </label>
+              <label
+                className={`flex items-center gap-2 text-[13px] text-text-secondary ${
+                  trackingDisabled
+                    ? "cursor-not-allowed opacity-60"
+                    : "cursor-pointer"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={trackedNow}
+                  disabled={trackingDisabled || isWorking}
+                  aria-describedby={trackingNote ? TRACKING_NOTE_ID : undefined}
+                  onChange={(e) => {
+                    setTracked(e.currentTarget.checked);
+                  }}
+                  className="accent-accent"
+                />
+                Keep a record of this change
+              </label>
+            </fieldset>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[13px] text-text-secondary">
+              {pinNow ? (
+                <>
+                  Applies to{" "}
+                  <strong className="font-medium text-text-primary">
+                    {clusterLabel(pinNow.target.clusterId)}
+                  </strong>
+                  , previewed <PinAge pinnedAt={pinNow.pinnedAt} />
+                </>
+              ) : (
+                "Validate to choose the cluster Apply targets"
+              )}
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleValidate}
+              disabled={isWorking || isEmpty}
+            >
+              {validatingNow ? "Validating…" : "Validate"}
+            </Button>
+            <Button size="sm" onClick={handleApply} disabled={applyDisabled}>
+              {applyingNow ? "Applying…" : "Apply"}
+            </Button>
+          </div>
+        </div>
+
+        {trackingNote && (
+          <p
+            id={TRACKING_NOTE_ID}
+            className="-mt-3 mb-0 text-xs text-text-muted"
+          >
+            {trackingNote}
+          </p>
+        )}
+
+        {/* Editor — SOLID surface, keep as-is */}
+        <div
           style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-            margin: 0,
+            borderRadius: "9px",
+            border: "1px solid var(--border-primary)",
+            background: "var(--bg-surface)",
+            overflow: "hidden",
           }}
         >
-          YAML Apply
-        </h1>
-        <p
-          style={{
-            marginTop: "4px",
-            fontSize: "13px",
-            color: "var(--text-muted)",
-          }}
-        >
-          Apply Kubernetes resources from YAML. Supports multi-document YAML
-          with server-side apply.
-        </p>
-      </div>
-
-      {capabilityNotices.map((n) => (
-        <CapabilityNotice key={n.message} notice={n} />
-      ))}
-
-      {errorText && (
-        <div role="alert">
-          <ErrorBanner
-            message={refusal ? trackedRefusalText(refusal) : errorText}
+          <YamlEditor
+            value={yamlText}
+            onChange={(v) => {
+              // Editors can echo programmatic value changes (e.g. re-applying
+              // the same value); ignore those so a valid pin isn't dropped for
+              // content that never actually changed. A real edit invalidates
+              // the previous verdict, so clear the pin until re-validated.
+              if (v === yamlContentRef.current) return;
+              setYamlContent(v);
+              clearPin();
+            }}
+            readOnly={isWorking}
+            height="calc(100vh - 320px)"
           />
         </div>
-      )}
 
-      {refusal?.receiptId && (
-        <p className="m-0 text-sm">
-          <a
-            href={receiptHref(refusal.receiptId)}
-            className="font-medium text-accent"
-          >
-            Open the change receipt of the apply still running
-          </a>
-        </p>
-      )}
-
-      {attemptReceiptId && (
-        <p className="m-0 text-sm text-text-secondary">
-          This attempt may have changed the cluster. If the server recorded it,
-          its receipt shows what was applied:{" "}
-          <a
-            href={receiptHref(attemptReceiptId)}
-            className="font-medium text-accent"
-          >
-            change receipt {shortId(attemptReceiptId)}
-          </a>
-          . It may not exist if the request never reached the server.
-        </p>
-      )}
-
-      <RepairBanner
-        repair={repairNow}
-        tracked={trackedNow}
-        onStop={stopRepair}
-        selectedClusterId={selected}
-        clusterLabel={clusterLabel}
-      />
-
-      {managedText && !resultNow && (
-        <div role="status">
-          <Alert variant="warning">{managedText}</Alert>
-        </div>
-      )}
-
-      {pinNow && stale && (
-        <div role="status">
-          <Alert
-            variant="warning"
-            className="flex flex-wrap items-center justify-between gap-3"
-          >
-            <span>
-              You are now viewing <strong>{clusterLabel(selected)}</strong>.
-              Apply still targets{" "}
-              <strong>{clusterLabel(pinNow.target.clusterId)}</strong>.
-            </span>
-            <button
-              type="button"
-              onClick={handleRepreview}
-              disabled={isWorking || isEmpty}
-              style={ghostButtonStyle(isWorking || isEmpty)}
-            >
-              Re-preview on {clusterLabel(selected)}
-            </button>
-          </Alert>
-        </div>
-      )}
-
-      {/* Toolbar — glass chrome */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "12px",
-          flexWrap: "wrap",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "10px",
-            flexWrap: "wrap",
-          }}
-        >
-          <button
-            type="button"
-            onClick={handleFileUpload}
-            disabled={isWorking}
-            style={ghostButtonStyle(isWorking)}
-          >
-            Upload File
-          </button>
-          <label
+        {/* Results */}
+        {(applyingNow || validatingNow) && (
+          <div
             style={{
               display: "flex",
-              alignItems: "center",
-              gap: "6px",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-              cursor: "pointer",
+              justifyContent: "center",
+              padding: "16px 0",
             }}
           >
-            <input
-              type="checkbox"
-              checked={forceNow}
-              onChange={(e) => {
-                setForceConflicts(e.currentTarget.checked);
-              }}
-              style={{ accentColor: "var(--accent)" }}
-            />
-            Force conflicts
-          </label>
-          <label
-            className={`flex items-center gap-1.5 text-[13px] text-text-muted ${
-              trackingDisabled
-                ? "cursor-not-allowed opacity-60"
-                : "cursor-pointer"
-            }`}
-          >
-            <input
-              type="checkbox"
-              checked={trackedNow}
-              disabled={trackingDisabled || isWorking}
-              aria-describedby={trackingNote ? TRACKING_NOTE_ID : undefined}
-              onChange={(e) => {
-                setTracked(e.currentTarget.checked);
-              }}
-              className="accent-accent"
-            />
-            Keep a record of this change
-          </label>
-        </div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            flexWrap: "wrap",
-          }}
-        >
-          <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-            {pinNow ? (
-              <>
-                Applies to{" "}
-                <strong style={{ color: "var(--text-primary)" }}>
-                  {clusterLabel(pinNow.target.clusterId)}
-                </strong>{" "}
-                — previewed <PinAge pinnedAt={pinNow.pinnedAt} />
-              </>
-            ) : (
-              "Validate to choose the cluster Apply targets"
-            )}
-          </span>
-          <button
-            type="button"
-            onClick={handleValidate}
-            disabled={isWorking || isEmpty}
-            style={ghostButtonStyle(isWorking || isEmpty)}
-          >
-            {validatingNow ? "Validating…" : "Validate"}
-          </button>
-          <button
-            type="button"
-            onClick={handleApply}
-            disabled={applyDisabled}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "7px 16px",
-              borderRadius: "9px",
-              border: "none",
-              background: "var(--accent)",
-              color: "var(--bg-base)",
-              fontSize: "13px",
-              fontWeight: 600,
-              fontFamily: "inherit",
-              cursor: applyDisabled ? "not-allowed" : "pointer",
-              opacity: applyDisabled ? 0.5 : 1,
-              transition: "opacity 0.15s",
-            }}
-          >
-            {applyingNow ? "Applying…" : "Apply"}
-          </button>
-        </div>
+            <LoadingSpinner />
+          </div>
+        )}
+
+        {previewNow && !resultNow && (
+          <ValidationResults response={previewNow} />
+        )}
+        {resultNow && <ApplyResults response={resultNow} />}
+        {resultNow && (
+          <TrackedApplyPanel
+            tracking={resultNow.tracking}
+            sentOperationId={lastOpId}
+          />
+        )}
+        <OwnershipSection state={ownershipNow} />
       </div>
-
-      {trackingNote && (
-        <p id={TRACKING_NOTE_ID} className="-mt-3 mb-0 text-xs text-text-muted">
-          {trackingNote}
-        </p>
-      )}
-
-      {/* Editor — SOLID surface, keep as-is */}
-      <div
-        style={{
-          borderRadius: "9px",
-          border: "1px solid var(--border-primary)",
-          background: "var(--bg-surface)",
-          overflow: "hidden",
-        }}
-      >
-        <YamlEditor
-          value={yamlText}
-          onChange={(v) => {
-            // Editors can echo programmatic value changes (e.g. re-applying
-            // the same value); ignore those so a valid pin isn't dropped for
-            // content that never actually changed. A real edit invalidates
-            // the previous verdict, so clear the pin until re-validated.
-            if (v === yamlContentRef.current) return;
-            setYamlContent(v);
-            clearPin();
-          }}
-          readOnly={isWorking}
-          height="calc(100vh - 320px)"
-        />
-      </div>
-
-      {/* Results */}
-      {(applyingNow || validatingNow) && (
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "center",
-            padding: "16px 0",
-          }}
-        >
-          <LoadingSpinner />
-        </div>
-      )}
-
-      {previewNow && !resultNow && <ValidationResults response={previewNow} />}
-      {resultNow && <ApplyResults response={resultNow} />}
-      {resultNow && (
-        <TrackedApplyPanel
-          tracking={resultNow.tracking}
-          sentOperationId={lastOpId}
-        />
-      )}
-      <OwnershipSection state={ownershipNow} />
     </div>
   );
 }
@@ -568,21 +508,26 @@ function ApplyResults({ response }: { response: ApplyResponse }) {
   if (summary.failed > 0) summaryParts.push(`${summary.failed} failed`);
 
   const hasFailed = summary.failed > 0;
-  const accentTone = hasFailed ? "var(--warning)" : "var(--success)";
+  // Color only when something failed.
+  const accentTone = hasFailed ? "var(--warning)" : "var(--text-secondary)";
 
   return (
     <div
       style={{
         borderRadius: "12px",
-        border: `1px solid color-mix(in srgb, ${accentTone} 30%, transparent)`,
-        background: `color-mix(in srgb, ${accentTone} 8%, transparent)`,
+        border: hasFailed
+          ? `1px solid color-mix(in srgb, ${accentTone} 30%, transparent)`
+          : "1px solid var(--border-primary)",
+        background: hasFailed
+          ? `color-mix(in srgb, ${accentTone} 8%, transparent)`
+          : "transparent",
         padding: "16px",
       }}
     >
       <p
         style={{
           fontSize: "13px",
-          fontWeight: 600,
+          fontWeight: 500,
           color: accentTone,
           margin: "0 0 12px",
         }}
@@ -606,12 +551,10 @@ function ApplyResults({ response }: { response: ApplyResponse }) {
               display: "grid",
               gridTemplateColumns: "120px 1fr 120px 1fr",
               gap: "12px",
-              padding: "8px 14px",
+              padding: "8px 12px",
               borderBottom: "1px solid var(--border-subtle)",
-              fontSize: "11px",
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: "0.05em",
+              fontSize: "12px",
+              fontWeight: 500,
               color: "var(--text-muted)",
             }}
           >
@@ -628,7 +571,7 @@ function ApplyResults({ response }: { response: ApplyResponse }) {
                 display: "grid",
                 gridTemplateColumns: "120px 1fr 120px 1fr",
                 gap: "12px",
-                padding: "9px 14px",
+                padding: "8px 12px",
                 borderBottom: "1px solid var(--border-subtle)",
                 fontSize: "13px",
                 alignItems: "center",
@@ -636,6 +579,7 @@ function ApplyResults({ response }: { response: ApplyResponse }) {
             >
               <span style={{ color: "var(--text-muted)" }}>{r.kind}</span>
               <span
+                title={r.name}
                 style={{
                   color: "var(--text-primary)",
                   fontFamily: "var(--font-mono)",
@@ -655,16 +599,7 @@ function ApplyResults({ response }: { response: ApplyResponse }) {
                     failed: {r.error}
                   </span>
                 ) : (
-                  <span
-                    style={{
-                      color:
-                        r.action === "created"
-                          ? "var(--success)"
-                          : r.action === "configured"
-                            ? "var(--accent)"
-                            : "var(--text-muted)",
-                    }}
-                  >
+                  <span style={{ color: "var(--text-secondary)" }}>
                     {r.action}
                   </span>
                 )}
@@ -688,25 +623,4 @@ function ApplyResults({ response }: { response: ApplyResponse }) {
       )}
     </div>
   );
-}
-
-// ── Shared style helpers ──────────────────────────────────────────────────────
-
-function ghostButtonStyle(disabled: boolean): CSSProperties {
-  return {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "6px",
-    padding: "7px 14px",
-    borderRadius: "9px",
-    border: "1px solid var(--border-primary)",
-    background: "transparent",
-    color: "var(--text-muted)",
-    fontSize: "13px",
-    fontWeight: 600,
-    fontFamily: "inherit",
-    cursor: disabled ? "not-allowed" : "pointer",
-    opacity: disabled ? 0.5 : 1,
-    transition: "background 0.15s",
-  };
 }

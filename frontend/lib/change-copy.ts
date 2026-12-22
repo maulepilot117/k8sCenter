@@ -41,7 +41,7 @@ import type { TrackedApplyRefusal, ValidateDocument } from "./yaml-apply.ts";
 /**
  * Why change records cannot be read or written: GET/POST under /v1/changes
  * answered 503. One sentence everywhere, so the cause reads the same on
- * YAML Apply, the receipt list and a receipt.
+ * Apply YAML, the receipt list and a receipt.
  */
 export const RECORDS_UNAVAILABLE =
   "Change records are unavailable: the server has no database configured, or it cannot be reached.";
@@ -654,7 +654,7 @@ export function isOperationId(s: string | null | undefined): s is string {
   return typeof s === "string" && UUID_V4.test(s);
 }
 
-/** The YAML Apply URL that starts a repair of `operationId`. Carries no content. */
+/** The Apply YAML URL that starts a repair of `operationId`. Carries no content. */
 export function repairHref(operationId: string, clusterId?: string): string {
   const q = new URLSearchParams({ repairOf: operationId });
   if (clusterId) q.set("cluster", clusterId);

@@ -134,8 +134,7 @@ describe("clusterStatusView", () => {
   });
 
   test("the page href is the settings route, not the stale /admin one", () => {
-    // `/admin/clusters` appears in lib/notif-action.ts and does not exist in
-    // this build; the page is `/settings/clusters`.
+    // `/admin/clusters` does not exist in this build.
     expect(CLUSTERS_PAGE_HREF).toBe("/settings/clusters");
   });
 });

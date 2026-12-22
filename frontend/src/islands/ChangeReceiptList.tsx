@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
+import { Timestamp } from "@/components/ui/Field.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { ApiError } from "@/lib/api.ts";
 import { listReceipts, type ReceiptPage } from "@/lib/change-api.ts";
 import {
@@ -9,7 +12,6 @@ import {
   receiptHref,
   shortId,
 } from "@/lib/change-copy.ts";
-import { timeAgo } from "@/lib/timeAgo.ts";
 import { ChangeStateBadges } from "@/src/components/changes/ChangeStateBadges.tsx";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
@@ -122,130 +124,116 @@ export default function ChangeReceiptList() {
   const pages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
 
   return (
-    <div className={ROOT_CLASS}>
-      <div className="flex flex-col gap-1">
-        <h1 className="m-0 text-2xl font-medium tracking-[-0.01em] text-text-primary">
-          Recorded changes
-        </h1>
-        <p className="m-0 text-sm text-text-muted">
-          Changes you applied from YAML Apply with “Keep a record of this
-          change” on. Each receipt records what the cluster accepted and,
-          separately, whether the result was verified. Receipts shared with you
-          open from their link and are not listed here.
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title="Recorded changes"
+        description="Your own recorded applies. Receipts shared with you open from their link and are not listed here."
+      />
+      <div className={ROOT_CLASS}>
+        {busy && !data && (
+          <p role="status" className="m-0 text-sm text-text-muted">
+            Loading recorded changes…
+          </p>
+        )}
 
-      {busy && !data && (
-        <p role="status" className="m-0 text-sm text-text-muted">
-          Loading recorded changes…
-        </p>
-      )}
+        {error && (
+          <div role="alert">
+            <Alert variant="error">{error}</Alert>
+          </div>
+        )}
 
-      {error && (
-        <div role="alert">
-          <Alert variant="error">{error}</Alert>
-        </div>
-      )}
+        {data && !error && data.total === 0 && (
+          <p className="m-0 text-sm text-text-secondary">
+            No recorded changes yet.{" "}
+            <a href="/tools/yaml-apply" className="font-medium text-accent">
+              Apply YAML
+            </a>{" "}
+            with “Keep a record of this change” on to create one.
+          </p>
+        )}
 
-      {data && !error && data.total === 0 && (
-        <p className="m-0 text-sm text-text-secondary">
-          No recorded changes yet.{" "}
-          <a href="/tools/yaml-apply" className="font-medium text-accent">
-            Apply YAML
-          </a>{" "}
-          with “Keep a record of this change” on to create one.
-        </p>
-      )}
-
-      {data && !failed && data.items.length > 0 && (
-        <div
-          aria-busy={busy}
-          className="overflow-x-auto rounded-lg border border-border-subtle bg-surface"
-        >
-          <table className="w-full border-collapse text-left text-sm">
-            <caption className="sr-only">Your recorded changes</caption>
-            <thead>
-              <tr className="text-xs uppercase tracking-wide text-text-muted">
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Receipt
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  State
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Cluster
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Documents
-                </th>
-                <th scope="col" className="px-3 py-2 font-semibold">
-                  Recorded
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map((r) => (
-                <tr
-                  key={r.operationId}
-                  className="border-t border-border-subtle"
-                >
-                  <td className="px-3 py-2 align-top">
+        {data && !failed && data.items.length > 0 && (
+          <section aria-label="Your recorded changes">
+            <ResourceTable
+              busy={busy}
+              chevron={false}
+              columns={[
+                { key: "receipt", label: "Receipt", width: "110px" },
+                { key: "state", label: "State", width: "2fr" },
+                { key: "cluster", label: "Cluster" },
+                {
+                  key: "documents",
+                  label: "Documents",
+                  width: "90px",
+                  align: "right",
+                },
+                { key: "recorded", label: "Recorded", width: "1.4fr" },
+              ]}
+              rows={data.items.map((r) => ({
+                id: r.operationId,
+                cells: {
+                  receipt: (
                     <a
                       href={receiptHref(r.operationId)}
                       className="font-mono text-accent"
+                      title={r.operationId}
                       aria-label={`Change receipt ${r.operationId}`}
                     >
                       {shortId(r.operationId)}
                     </a>
-                  </td>
-                  <td className="px-3 py-2 align-top">
+                  ),
+                  state: (
                     <ChangeStateBadges
                       state={r.state}
                       verification={r.verification.state}
                     />
-                  </td>
-                  <td className="px-3 py-2 align-top text-text-secondary">
-                    {clusterDisplayName(r.clusterId)}
-                  </td>
-                  <td className="px-3 py-2 align-top text-text-secondary">
-                    {r.documentCount}
-                  </td>
-                  <td className="px-3 py-2 align-top text-text-secondary">
-                    <time dateTime={r.createdAt} title={r.createdAt}>
-                      {timeAgo(r.createdAt)}
-                    </time>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                  ),
+                  cluster: (
+                    <span className="text-text-secondary">
+                      {clusterDisplayName(r.clusterId)}
+                    </span>
+                  ),
+                  documents: (
+                    <span className="tabular-nums text-text-secondary">
+                      {r.documentCount}
+                    </span>
+                  ),
+                  recorded: (
+                    <span className="text-text-secondary">
+                      <Timestamp iso={r.createdAt} />
+                    </span>
+                  ),
+                },
+              }))}
+            />
+          </section>
+        )}
 
-      {data && data.total > PAGE_SIZE && (
-        <nav
-          aria-label="Recorded changes pages"
-          className="flex items-center justify-between gap-3 text-sm"
-        >
-          <PagerButton
-            label="Previous"
-            inactive={busy || current <= 1}
-            onActivate={() => goTo(current - 1)}
-          />
-          <span role="status" className="text-text-muted">
-            {busy
-              ? `Loading page ${requested}…`
-              : failed
-                ? `Could not load page ${requested} of ${pages}.`
-                : `Page ${current} of ${pages}`}
-          </span>
-          <PagerButton
-            label="Next"
-            inactive={busy || current >= pages}
-            onActivate={() => goTo(current + 1)}
-          />
-        </nav>
-      )}
+        {data && data.total > PAGE_SIZE && (
+          <nav
+            aria-label="Recorded changes pages"
+            className="flex items-center justify-between gap-3 text-sm"
+          >
+            <PagerButton
+              label="Previous"
+              inactive={busy || current <= 1}
+              onActivate={() => goTo(current - 1)}
+            />
+            <span role="status" className="text-text-muted">
+              {busy
+                ? `Loading page ${requested}…`
+                : failed
+                  ? `Could not load page ${requested} of ${pages}.`
+                  : `Page ${current} of ${pages}`}
+            </span>
+            <PagerButton
+              label="Next"
+              inactive={busy || current >= pages}
+              onActivate={() => goTo(current + 1)}
+            />
+          </nav>
+        )}
+      </div>
     </div>
   );
 }

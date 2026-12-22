@@ -379,7 +379,7 @@ test("SchemaForm: adding and removing primitive array items keeps the others' va
   mountForm();
   await ready();
   // The optional array starts collapsed into a plain field with an Add button.
-  const add = () => body().getAllByText("+ Add").at(-1) as HTMLElement;
+  const add = () => body().getAllByText("Add").at(-1) as HTMLElement;
   for (const v of ["a", "b", "c"]) {
     act(() => add().click());
     const inputs = document.querySelectorAll<HTMLInputElement>(
@@ -402,7 +402,7 @@ test("SchemaForm: adding and removing primitive array items keeps the others' va
 test("SchemaForm: removing an object-array item keeps the other items and their state", async () => {
   mountForm();
   await ready();
-  const addRule = () => body().getByText("+ Add rules");
+  const addRule = () => body().getByText("Add rules");
   act(() => addRule().click());
   act(() => addRule().click());
   act(() => addRule().click());
@@ -426,4 +426,85 @@ test("SchemaForm: removing an object-array item keeps the other items and their 
   // only item 2's path input shows, with its value.
   expect(body().getAllByText(/^Item \d$/)).toHaveLength(2);
   expect(paths().map((p) => p.value)).toEqual(["/p2"]);
+});
+
+test("SchemaForm: saving an edit keeps what the form does not show", async () => {
+  const puts: { body: Record<string, unknown> }[] = [];
+  routes.push((c) => {
+    if (c.method === "PUT") {
+      puts.push(c as unknown as { body: Record<string, unknown> });
+      // What a mutating webhook added on the way in.
+      return json({
+        ...(c as unknown as { body: Record<string, unknown> }).body,
+        metadata: {
+          name: "w1",
+          namespace: "team-a",
+          resourceVersion: "8",
+          finalizers: ["example.io/cleanup", "webhook.io/added"],
+        },
+      });
+    }
+    if (c.method === "GET" && c.url.includes("/v1/extensions/crds/")) {
+      return json(CRD);
+    }
+    if (c.method === "GET" && c.url.includes("/widgets/team-a/w1")) {
+      return json({
+        apiVersion: "example.io/v1",
+        kind: "Widget",
+        metadata: {
+          name: "w1",
+          namespace: "team-a",
+          resourceVersion: "7",
+          finalizers: ["example.io/cleanup"],
+          ownerReferences: [{ kind: "Parent", name: "p", uid: "u" }],
+          managedFields: [{ manager: "x" }],
+        },
+        data: { kept: "yes" },
+        spec: { host: "a.example.com" },
+      });
+    }
+    return undefined;
+  });
+  render(
+    <SchemaForm
+      group="example.io"
+      resource="widgets"
+      mode="edit"
+      namespace="team-a"
+      name="w1"
+    />,
+  );
+  await ready();
+  expect(body().queryByText("Validate")).toBeNull();
+  type(document.getElementById("field-spec-host") as Element, "b.example.com");
+  await act(async () =>
+    body()
+      .getByText(/^(Save|Update)/)
+      .click(),
+  );
+  await waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0].body).toEqual({
+    apiVersion: "example.io/v1",
+    kind: "Widget",
+    metadata: {
+      name: "w1",
+      namespace: "team-a",
+      resourceVersion: "7",
+      finalizers: ["example.io/cleanup"],
+      ownerReferences: [{ kind: "Parent", name: "p", uid: "u" }],
+    },
+    data: { kept: "yes" },
+    spec: { host: "b.example.com" },
+  });
+
+  await act(async () =>
+    body()
+      .getByText(/^(Save|Update)/)
+      .click(),
+  );
+  await waitFor(() => expect(puts).toHaveLength(2));
+  expect(puts[1].body.metadata).toMatchObject({
+    resourceVersion: "8",
+    finalizers: ["example.io/cleanup", "webhook.io/added"],
+  });
 });

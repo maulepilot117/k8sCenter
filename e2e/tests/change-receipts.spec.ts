@@ -114,7 +114,7 @@ async function trackedApply(
 
 async function openYamlApply(page: Page, path = PAGE): Promise<void> {
   await page.goto(path);
-  await expect(page.getByRole("heading", { name: "YAML Apply" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Apply YAML" })).toBeVisible();
 }
 
 /** The YAML Apply page's error banner (validate, apply or refusal errors). */

@@ -1,23 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import BarRow from "@/components/charts/BarRow.tsx";
 import Donut from "@/components/charts/Donut.tsx";
 import {
   type RestoreSource,
   RestoreSourceDialog,
 } from "@/components/rubrik/RestoreSourceDialog.tsx";
 import { useRubrikLink } from "@/components/rubrik/RubrikLink.tsx";
-import { RubrikNamespacePanel } from "@/components/rubrik/RubrikNamespacePanel.tsx";
+import {
+  RubrikNamespacePanel,
+  when,
+} from "@/components/rubrik/RubrikNamespacePanel.tsx";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
 import { KpiTile } from "@/components/ui/KpiTile.tsx";
 import { LegendRow } from "@/components/ui/LegendRow.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import {
+  Ago,
   BackupsResourceTable,
+  phaseLabel,
   rubrikBackupRows,
 } from "@/components/velero/BackupsResourceTable.tsx";
 import { RestoresResourceTable } from "@/components/velero/RestoresResourceTable.tsx";
@@ -31,7 +36,6 @@ import {
   surfaceStateCopy,
   surfaceStateFor,
 } from "@/lib/backup-assurance-types.ts";
-import { age } from "@/lib/format.ts";
 import type { RubrikInput } from "@/lib/protection-overview.ts";
 import type {
   RubrikOperation,
@@ -58,6 +62,12 @@ import { rubrikStaleReason, useRubrikList } from "@/src/lib/use-rubrik-list.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 type Tab = "overview" | "backups" | "restores" | "schedules";
+
+interface PendingDelete {
+  kind: "backup" | "schedule";
+  ns: string;
+  name: string;
+}
 
 /** The three lists the page reads that can come back denied. */
 type ListName = "backups" | "restores" | "schedules";
@@ -112,6 +122,10 @@ export default function VeleroDashboard({
   const [search, setSearch] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(
+    null,
+  );
 
   const [backupWizardOpen, setBackupWizardOpen] = useState(false);
   const [restoreWizardOpen, setRestoreWizardOpen] = useState(false);
@@ -170,6 +184,9 @@ export default function VeleroDashboard({
     void epoch;
     rubrikOpener.current = null;
     setRubrikPanel(null);
+    // The DELETE goes to the selected cluster, which is no longer this row's.
+    setPendingDelete(null);
+    setDeleteError(null);
   }, [cluster, epoch]);
   /**
    * Rubrik restores for the Restores tab. `failed` means the listing could
@@ -280,30 +297,18 @@ export default function VeleroDashboard({
     setRefreshing(false);
   }
 
-  async function handleDeleteBackup(ns: string, name: string) {
-    if (
-      !confirm(`Delete backup "${name}"? This will remove the backup data.`)
-    ) {
-      return;
-    }
-    setDeleting(`backup-${ns}-${name}`);
+  async function handleDelete({ kind, ns, name }: PendingDelete) {
+    setPendingDelete(null);
+    setDeleteError(null);
+    setDeleting(`${kind}-${ns}-${name}`);
     try {
-      await apiDelete(`/v1/velero/backups/${ns}/${name}`);
+      await apiDelete(`/v1/velero/${kind}s/${ns}/${name}`);
       await fetchData();
-    } catch {
-      alert("Failed to delete backup");
-    }
-    setDeleting(null);
-  }
-
-  async function handleDeleteSchedule(ns: string, name: string) {
-    if (!confirm(`Delete schedule "${name}"?`)) return;
-    setDeleting(`schedule-${ns}-${name}`);
-    try {
-      await apiDelete(`/v1/velero/schedules/${ns}/${name}`);
-      await fetchData();
-    } catch {
-      alert("Failed to delete schedule");
+    } catch (err) {
+      const reason = err instanceof ApiError && err.body?.error?.message;
+      setDeleteError(
+        `Could not delete the ${kind} "${name}"${reason ? `: ${reason}` : ""}`,
+      );
     }
     setDeleting(null);
   }
@@ -375,7 +380,7 @@ export default function VeleroDashboard({
   // Page header labels
   // ---------------------------------------------------------------------------
   const titles: Record<Tab, string> = {
-    overview: "Backup & Restore",
+    overview: "Backup and restore",
     backups: "Backups",
     restores: "Restores",
     schedules: "Schedules",
@@ -384,9 +389,11 @@ export default function VeleroDashboard({
   const countOf = (list: ListName, n: number, noun: string) =>
     loading
       ? "Loading…"
-      : denied[list]
-        ? "Not visible to you"
-        : `${n} ${noun}${n !== 1 ? "s" : ""}`;
+      : error
+        ? "Could not load"
+        : denied[list]
+          ? "Not visible to you"
+          : `${n} ${noun}${n !== 1 ? "s" : ""}`;
   const subtitles: Record<Tab, string> = {
     overview: "Velero backup and restore management",
     backups: countOf("backups", backups.length, "backup") + rubrikCount,
@@ -395,9 +402,9 @@ export default function VeleroDashboard({
     schedules: countOf("schedules", schedules.length, "schedule") + rubrikCount,
   };
   const createLabels: Partial<Record<Tab, string>> = {
-    backups: "New Backup",
-    restores: "New Restore",
-    schedules: "New Schedule",
+    backups: "New backup",
+    restores: "New restore",
+    schedules: "New schedule",
   };
 
   const pageTitle = titles[initialTab];
@@ -405,271 +412,236 @@ export default function VeleroDashboard({
   const createLabel = createLabels[initialTab];
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "20px",
-      }}
-    >
-      {/* ── Page header ──────────────────────────────────────────── */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "16px",
-        }}
-      >
-        <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
+    <div>
+      <PageHeader title={pageTitle} description={pageSubtitle}>
+        {!loading && createLabel && (
+          <Button
+            type="button"
+            variant="primary"
+            onClick={() => {
+              if (initialTab === "backups") setBackupWizardOpen(true);
+              else if (initialTab === "restores") {
+                // With a Rubrik namespace to restore, ask which provider.
+                if (rubrikRestorable.length > 0) setRestoreSourceOpen(true);
+                else setRestoreWizardOpen(true);
+              } else if (initialTab === "schedules") {
+                setScheduleWizardOpen(true);
+              }
             }}
           >
-            {pageTitle}
-          </h1>
-          <p
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              style={{ marginRight: "4px", verticalAlign: "middle" }}
+            >
+              <path d="M4 8h8M8 4v8" />
+            </svg>
+            {createLabel}
+          </Button>
+        )}
+        {!loading && (
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={handleRefresh}
+            disabled={refreshing}
+          >
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </Button>
+        )}
+      </PageHeader>
+
+      <div className="flex flex-col gap-5">
+        {/* ── Loading ──────────────────────────────────────────────── */}
+        {loading && (
+          <div
             style={{
-              margin: "4px 0 0",
-              fontSize: "13px",
-              color: "var(--text-muted)",
+              display: "flex",
+              justifyContent: "center",
+              padding: "48px 0",
             }}
           >
-            {pageSubtitle}
-          </p>
-        </div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            flexShrink: 0,
-          }}
-        >
-          {!loading && createLabel && (
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => {
-                if (initialTab === "backups") setBackupWizardOpen(true);
-                else if (initialTab === "restores") {
-                  // With a Rubrik namespace to restore, ask which provider.
-                  if (rubrikRestorable.length > 0) setRestoreSourceOpen(true);
-                  else setRestoreWizardOpen(true);
-                } else if (initialTab === "schedules") {
-                  setScheduleWizardOpen(true);
-                }
-              }}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                style={{ marginRight: "4px", verticalAlign: "middle" }}
-              >
-                <path d="M4 8h8M8 4v8" />
-              </svg>
-              {createLabel}
-            </Button>
-          )}
-          {!loading && (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={handleRefresh}
-              disabled={refreshing}
-            >
-              {refreshing ? "Refreshing…" : "Refresh"}
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {/* ── Loading ──────────────────────────────────────────────── */}
-      {loading && (
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "center",
-            padding: "48px 0",
-          }}
-        >
-          <Spinner />
-        </div>
-      )}
-
-      {/* ── Error ────────────────────────────────────────────────── */}
-      {error && (
-        <div
-          style={{
-            borderRadius: "9px",
-            border:
-              "1px solid color-mix(in srgb, var(--error) 30%, transparent)",
-            background: "color-mix(in srgb, var(--error) 10%, transparent)",
-            padding: "12px 16px",
-            fontSize: "13px",
-            color: "var(--error)",
-          }}
-        >
-          {error}
-        </div>
-      )}
-
-      {/* ── Velero not detected ──────────────────────────────────── */}
-      {notDetected && !loading && (
-        <WidgetShell title="Velero Not Detected">
-          <div style={{ textAlign: "center", padding: "16px 0" }}>
-            <p
-              style={{
-                fontSize: "13px",
-                color: "var(--text-muted)",
-                margin: "0 0 16px",
-              }}
-            >
-              Velero CRDs were not found in this cluster. Install Velero to
-              enable backup and restore functionality.
-            </p>
-            <a
-              href="https://velero.io/docs/v1.12/basic-install/"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ fontSize: "13px", color: "var(--accent)" }}
-              className="hover:underline"
-            >
-              View Velero Installation Docs &rarr;
-            </a>
+            <Spinner />
           </div>
-        </WidgetShell>
-      )}
+        )}
 
-      {/* ── Main content (Velero detected, not loading) ──────────── */}
-      {!loading && !error && status?.detected && (
-        <>
-          {initialTab === "overview" && <AssuranceStrip />}
+        {/* ── Error ────────────────────────────────────────────────── */}
+        {error && <Alert variant="error">{error}</Alert>}
+        {deleteError && <Alert variant="error">{deleteError}</Alert>}
 
-          {initialTab === "overview" && (
-            <DeniedListsNote
-              counts
-              names={(Object.keys(denied) as ListName[]).filter(
-                (k) => denied[k],
-              )}
-            />
-          )}
+        {/* ── Velero not detected ──────────────────────────────────── */}
+        {notDetected && !loading && (
+          <WidgetShell title="Velero not detected">
+            <div style={{ textAlign: "center", padding: "16px 0" }}>
+              <p
+                style={{
+                  fontSize: "13px",
+                  color: "var(--text-muted)",
+                  margin: "0 0 16px",
+                }}
+              >
+                Velero CRDs were not found in this cluster. Install Velero to
+                enable backup and restore functionality.
+              </p>
+              <a
+                href="https://velero.io/docs/v1.12/basic-install/"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ fontSize: "13px", color: "var(--accent)" }}
+                className="hover:underline"
+              >
+                View Velero installation docs
+              </a>
+            </div>
+          </WidgetShell>
+        )}
 
-          {initialTab === "overview" && (
-            <VeleroOverview
-              denied={denied}
-              backups={backups}
-              restores={restores}
-              schedules={schedules}
-              locations={locations}
-              status={status}
-            />
-          )}
+        {/* ── Main content (Velero detected, not loading) ──────────── */}
+        {!loading && !error && status?.detected && (
+          <>
+            {initialTab === "overview" && <AssuranceStrip />}
 
-          {initialTab !== "overview" && denied[initialTab] && (
-            <DeniedListsNote names={[initialTab]} />
-          )}
-        </>
-      )}
+            {initialTab === "overview" && (
+              <DeniedListsNote
+                counts
+                names={(Object.keys(denied) as ListName[]).filter(
+                  (k) => denied[k],
+                )}
+              />
+            )}
 
-      {/* ── Backups and Schedules: Velero and Rubrik, one row each ── */}
-      {/* Rubrik rows show whether or not Velero is installed or readable. */}
-      {!loading && withRubrik && (
-        <>
-          {rubrikLink.notice}
-          <RubrikNote list={rubrik} />
-          {initialTab === "restores" && rubrikRestores.failed && (
-            <Alert variant="warning">
-              The Rubrik restores could not be loaded.
-            </Alert>
-          )}
-          {initialTab === "restores" && rubrikRestores.truncated && (
-            <Alert variant="info">
-              Showing the most recent Rubrik restores; older ones are not
-              listed.
-            </Alert>
-          )}
-          {(veleroListed(initialTab) || rubrikHasRows) && (
-            <>
-              <div style={{ maxWidth: "320px" }}>
-                <SearchBar
-                  value={search}
-                  onInput={setSearch}
-                  placeholder="Search…"
-                />
-              </div>
-              {initialTab === "restores" ? (
-                <RestoresResourceTable
-                  restores={veleroListed("restores") ? filteredRestores : []}
-                  rubrik={filteredRubrikRestores}
-                  objectNames={rubrikObjectNames}
-                />
-              ) : initialTab === "backups" ? (
-                <BackupsResourceTable
-                  backups={veleroListed("backups") ? filteredBackups : []}
-                  deleting={deleting}
-                  onDelete={handleDeleteBackup}
-                  rubrik={filteredRubrik}
-                  onOpenRubrik={openRubrikPanel}
-                />
-              ) : (
-                <SchedulesResourceTable
-                  schedules={veleroListed("schedules") ? filteredSchedules : []}
-                  deleting={deleting}
-                  onDelete={handleDeleteSchedule}
-                  rubrik={filteredRubrik}
-                  slaFrequency={slaFrequency}
-                  onOpenRubrik={openRubrikPanel}
-                />
-              )}
-            </>
-          )}
-        </>
-      )}
-      {rubrikPanel && (
-        <RubrikNamespacePanel
-          key={rubrikPanel}
-          namespace={rubrikPanel}
-          writesEnabled={
-            rubrikState.kind === "enabled" && rubrikState.status.writesEnabled
-          }
-          onClose={closeRubrikPanel}
-        />
-      )}
+            {initialTab === "overview" && (
+              <VeleroOverview
+                denied={denied}
+                backups={backups}
+                restores={restores}
+                schedules={schedules}
+                locations={locations}
+                status={status}
+              />
+            )}
 
-      {restoreSourceOpen && (
-        <RestoreSourceDialog
-          veleroAvailable={veleroListed("backups")}
-          rubrikNamespaces={rubrikRestorable}
-          onClose={() => setRestoreSourceOpen(false)}
-          onChoose={(source: RestoreSource) => {
-            setRestoreSourceOpen(false);
-            if (source.provider === "velero") setRestoreWizardOpen(true);
-            else setRubrikPanel(source.namespace);
-          }}
-        />
-      )}
+            {initialTab !== "overview" && denied[initialTab] && (
+              <DeniedListsNote names={[initialTab]} />
+            )}
+          </>
+        )}
 
-      {/* ── Wizard modals ─────────────────────────────────────────── */}
-      {backupWizardOpen && (
-        <VeleroBackupWizard onClose={() => setBackupWizardOpen(false)} />
-      )}
-      {restoreWizardOpen && (
-        <VeleroRestoreWizard onClose={() => setRestoreWizardOpen(false)} />
-      )}
-      {scheduleWizardOpen && (
-        <VeleroScheduleWizard onClose={() => setScheduleWizardOpen(false)} />
-      )}
+        {/* ── Backups and Schedules: Velero and Rubrik, one row each ── */}
+        {/* Rubrik rows show whether or not Velero is installed or readable. */}
+        {!loading && withRubrik && (
+          <>
+            {rubrikLink.notice}
+            <RubrikNote list={rubrik} />
+            {initialTab === "restores" && rubrikRestores.failed && (
+              <Alert variant="warning">
+                The Rubrik restores could not be loaded.
+              </Alert>
+            )}
+            {initialTab === "restores" && rubrikRestores.truncated && (
+              <Alert variant="info">
+                Showing the most recent Rubrik restores; older ones are not
+                listed.
+              </Alert>
+            )}
+            {(veleroListed(initialTab) || rubrikHasRows) && (
+              <>
+                <div style={{ maxWidth: "320px" }}>
+                  <SearchBar
+                    value={search}
+                    onInput={setSearch}
+                    placeholder="Search…"
+                  />
+                </div>
+                {initialTab === "restores" ? (
+                  <RestoresResourceTable
+                    restores={veleroListed("restores") ? filteredRestores : []}
+                    rubrik={filteredRubrikRestores}
+                    objectNames={rubrikObjectNames}
+                  />
+                ) : initialTab === "backups" ? (
+                  <BackupsResourceTable
+                    backups={veleroListed("backups") ? filteredBackups : []}
+                    deleting={deleting}
+                    onDelete={(ns, name) =>
+                      setPendingDelete({ kind: "backup", ns, name })
+                    }
+                    rubrik={filteredRubrik}
+                    onOpenRubrik={openRubrikPanel}
+                  />
+                ) : (
+                  <SchedulesResourceTable
+                    schedules={
+                      veleroListed("schedules") ? filteredSchedules : []
+                    }
+                    deleting={deleting}
+                    onDelete={(ns, name) =>
+                      setPendingDelete({ kind: "schedule", ns, name })
+                    }
+                    rubrik={filteredRubrik}
+                    slaFrequency={slaFrequency}
+                    onOpenRubrik={openRubrikPanel}
+                  />
+                )}
+              </>
+            )}
+          </>
+        )}
+        {rubrikPanel && (
+          <RubrikNamespacePanel
+            key={rubrikPanel}
+            namespace={rubrikPanel}
+            writesEnabled={
+              rubrikState.kind === "enabled" && rubrikState.status.writesEnabled
+            }
+            onClose={closeRubrikPanel}
+          />
+        )}
+
+        {pendingDelete && (
+          <ConfirmDialog
+            title={`Delete ${pendingDelete.kind}`}
+            message={
+              pendingDelete.kind === "backup"
+                ? `Velero deletes the backup "${pendingDelete.name}", its files in the backup storage location, its volume snapshots and the restore records made from it. This cannot be undone.`
+                : `Velero stops making backups from the schedule "${pendingDelete.name}". Backups it has already made stay in storage.`
+            }
+            confirmLabel={`Delete ${pendingDelete.kind}`}
+            typeToConfirm={pendingDelete.name}
+            danger
+            onConfirm={() => void handleDelete(pendingDelete)}
+            onCancel={() => setPendingDelete(null)}
+          />
+        )}
+
+        {restoreSourceOpen && (
+          <RestoreSourceDialog
+            veleroAvailable={veleroListed("backups")}
+            rubrikNamespaces={rubrikRestorable}
+            onClose={() => setRestoreSourceOpen(false)}
+            onChoose={(source: RestoreSource) => {
+              setRestoreSourceOpen(false);
+              if (source.provider === "velero") setRestoreWizardOpen(true);
+              else setRubrikPanel(source.namespace);
+            }}
+          />
+        )}
+
+        {/* ── Wizard modals ─────────────────────────────────────────── */}
+        {backupWizardOpen && (
+          <VeleroBackupWizard onClose={() => setBackupWizardOpen(false)} />
+        )}
+        {restoreWizardOpen && (
+          <VeleroRestoreWizard onClose={() => setRestoreWizardOpen(false)} />
+        )}
+        {scheduleWizardOpen && (
+          <VeleroScheduleWizard onClose={() => setScheduleWizardOpen(false)} />
+        )}
+      </div>
     </div>
   );
 }
@@ -700,7 +672,8 @@ function RubrikNote({ list }: { list: RubrikInput }) {
       return (
         <Alert variant="warning">
           Rubrik: {rubrikStaleReason(fresh.error)}. The Rubrik rows show what
-          RSC last returned, fetched {timeAgo(fresh.fetchedAt)}.
+          RSC last returned, fetched{" "}
+          <span title={when(fresh.fetchedAt)}>{timeAgo(fresh.fetchedAt)}</span>.
         </Alert>
       );
     }
@@ -720,7 +693,7 @@ function RubrikNote({ list }: { list: RubrikInput }) {
       );
     case "not_set_up":
       return (
-        <Alert variant="info">
+        <p className="m-0 text-[13px] text-text-muted">
           Rubrik is not set up for this cluster.
           {list.setupLink && (
             <>
@@ -733,7 +706,7 @@ function RubrikNote({ list }: { list: RubrikInput }) {
               </a>
             </>
           )}
-        </Alert>
+        </p>
       );
     default:
       return null;
@@ -826,15 +799,17 @@ function AssuranceStrip() {
       )}
       {ready && !current && (
         <span data-testid="velero-assurance-state" data-state={state}>
-          State: {copy.word}
+          {copy.sentence}
         </span>
       )}
-      {lastRun && <span>Last evaluated {age(lastRun)} ago</span>}
+      {lastRun && (
+        <span title={when(lastRun)}>Last evaluated {timeAgo(lastRun)}</span>
+      )}
       <a
         href="/backup/assurance"
         className="text-[var(--accent)] hover:underline"
       >
-        View recovery readiness &rarr;
+        View recovery readiness
       </a>
       <span
         data-testid="velero-assurance-honesty"
@@ -850,6 +825,9 @@ function AssuranceStrip() {
 // Overview — glass WidgetShell cards
 // ---------------------------------------------------------------------------
 
+/** The lists show a partial failure in red, so its share is a paler red. */
+const PARTIAL_COLOR = "color-mix(in srgb, var(--error) 50%, transparent)";
+
 function VeleroOverview({
   denied,
   backups,
@@ -858,7 +836,7 @@ function VeleroOverview({
   locations,
   status,
 }: {
-  /** Lists the user may not read: no tile, bar or donut claims a zero. */
+  /** Lists the user may not read: no tile or donut claims a zero. */
   denied: Denied;
   backups: Backup[];
   restores: Restore[];
@@ -870,12 +848,13 @@ function VeleroOverview({
   const successBackups = backups.filter(
     (b) => getPhaseCategory(b.phase) === "success",
   ).length;
-  const failedBackups = backups.filter(
-    (b) => getPhaseCategory(b.phase) === "error",
-  ).length;
+  // getPhaseCategory reads "PartiallyFailed" as an error.
   const warnBackups = backups.filter(
-    (b) => getPhaseCategory(b.phase) === "warning",
+    (b) => b.phase === "PartiallyFailed",
   ).length;
+  const failedBackups =
+    backups.filter((b) => getPhaseCategory(b.phase) === "error").length -
+    warnBackups;
   const inProgressBackups = backups.filter(
     (b) => getPhaseCategory(b.phase) === "progress",
   ).length;
@@ -894,14 +873,20 @@ function VeleroOverview({
       ? [{ value: failedBackups, color: "var(--error)", label: "Failed" }]
       : []),
     ...(warnBackups > 0
-      ? [{ value: warnBackups, color: "var(--warning)", label: "Partial" }]
+      ? [
+          {
+            value: warnBackups,
+            color: PARTIAL_COLOR,
+            label: "Partially failed",
+          },
+        ]
       : []),
     ...(inProgressBackups > 0
       ? [
           {
             value: inProgressBackups,
             color: "var(--info)",
-            label: "In Progress",
+            label: "In progress",
           },
         ]
       : []),
@@ -922,15 +907,6 @@ function VeleroOverview({
   ];
 
   const bslCount = locations?.backupStorageLocations.length ?? status.bslCount;
-  const vslCount = locations?.volumeSnapshotLocations.length ?? status.vslCount;
-  // The bars share one scale, taken from the lists the user may read.
-  const barMax = Math.max(
-    denied.backups ? 0 : backups.length,
-    denied.restores ? 0 : restores.length,
-    denied.schedules ? 0 : schedules.length,
-    1,
-  );
-
   return (
     <div
       style={{
@@ -939,7 +915,7 @@ function VeleroOverview({
         gap: "20px",
       }}
     >
-      {/* Row 1: 2×2 KPI tiles */}
+      {/* Row 1: counts */}
       <div
         style={{
           display: "flex",
@@ -951,7 +927,7 @@ function VeleroOverview({
           <KpiTile
             label="Backups"
             value={backups.length}
-            color="var(--accent)"
+            color="var(--text-primary)"
             href="/backup/backups"
           />
         )}
@@ -959,7 +935,7 @@ function VeleroOverview({
           <KpiTile
             label="Restores"
             value={restores.length}
-            color="var(--success)"
+            color="var(--text-primary)"
             href="/backup/restores"
           />
         )}
@@ -967,18 +943,18 @@ function VeleroOverview({
           <KpiTile
             label="Schedules"
             value={schedules.length}
-            color="var(--warning)"
+            color="var(--text-primary)"
             href="/backup/schedules"
           />
         )}
         <KpiTile
-          label="Storage Locations"
+          label="Storage locations"
           value={bslCount}
-          color="var(--info)"
+          color="var(--text-primary)"
         />
       </div>
 
-      {/* Row 2: Backup health donut + Storage location list */}
+      {/* Row 2: the state of recent backups */}
       <div
         style={{
           display: "flex",
@@ -988,7 +964,7 @@ function VeleroOverview({
       >
         {/* Backup health donut */}
         <WidgetShell
-          title="Backup Health"
+          title="Backup health"
           style={{ flex: "1 1 260px", minWidth: "220px" }}
         >
           {denied.backups ? (
@@ -1014,7 +990,7 @@ function VeleroOverview({
                     <div
                       style={{
                         fontSize: "20px",
-                        fontWeight: 700,
+                        fontWeight: 500,
                         fontVariantNumeric: "tabular-nums",
                         color: "var(--text-primary)",
                       }}
@@ -1023,10 +999,7 @@ function VeleroOverview({
                     </div>
                     <div
                       style={{
-                        fontSize: "10px",
-                        fontWeight: 600,
-                        letterSpacing: "0.05em",
-                        textTransform: "uppercase",
+                        fontSize: "11px",
                         color: "var(--text-muted)",
                       }}
                     >
@@ -1038,138 +1011,68 @@ function VeleroOverview({
               <div
                 style={{ display: "flex", flexDirection: "column", gap: "6px" }}
               >
-                <LegendRow
-                  color="var(--success)"
-                  label="Completed"
-                  count={successBackups}
-                />
-                <LegendRow
-                  color="var(--error)"
-                  label="Failed"
-                  count={failedBackups}
-                />
-                <LegendRow
-                  color="var(--warning)"
-                  label="Partial"
-                  count={warnBackups}
-                />
-                <LegendRow
-                  color="var(--info)"
-                  label="In Progress"
-                  count={inProgressBackups}
-                />
+                {(
+                  [
+                    ["Completed", successBackups, "var(--success)"],
+                    ["Failed", failedBackups, "var(--error)"],
+                    ["Partially failed", warnBackups, PARTIAL_COLOR],
+                    ["In progress", inProgressBackups, "var(--info)"],
+                  ] as const
+                ).map(([label, count, color]) => (
+                  <LegendRow
+                    key={label}
+                    // A zero count is not colored.
+                    color={count > 0 ? color : "var(--bg-elevated)"}
+                    label={label}
+                    count={count}
+                  />
+                ))}
               </div>
             </div>
           )}
         </WidgetShell>
 
-        {/* Resource counts bar chart */}
-        <WidgetShell
-          title="Velero Resources"
-          style={{ flex: "2 1 300px", minWidth: "260px" }}
-        >
-          <div style={{ paddingTop: "4px" }}>
-            {!denied.backups && (
-              <BarRow
-                label="Backups"
-                value={backups.length}
-                max={barMax}
-                suffix={String(backups.length)}
-                color="var(--accent)"
-              />
-            )}
-            {!denied.restores && (
-              <BarRow
-                label="Restores"
-                value={restores.length}
-                max={barMax}
-                suffix={String(restores.length)}
-                color="var(--success)"
-              />
-            )}
-            {!denied.schedules && (
-              <BarRow
-                label="Schedules"
-                value={schedules.length}
-                max={barMax}
-                suffix={String(schedules.length)}
-                color="var(--warning)"
-              />
-            )}
-            <BarRow
-              label="BSLs"
-              value={bslCount}
-              max={Math.max(bslCount, vslCount, 1)}
-              suffix={String(bslCount)}
-              color="var(--info)"
-            />
-          </div>
-        </WidgetShell>
+        {backups.length > 0 && (
+          <WidgetShell
+            title="Recent backups"
+            style={{ flex: "2 1 420px", minWidth: 0 }}
+            action={
+              <a
+                href="/backup/backups"
+                className="text-xs text-accent hover:underline"
+              >
+                View all
+              </a>
+            }
+          >
+            <div className="flex flex-col">
+              {/* Not links: there is no per-backup detail page. */}
+              {backups.slice(0, 5).map((b) => (
+                <div
+                  key={`${b.namespace}/${b.name}`}
+                  className="flex items-center gap-3 border-b border-border-subtle py-2"
+                >
+                  <span
+                    title={b.name}
+                    className="min-w-0 flex-1 truncate font-mono text-[13px] font-medium text-text-primary"
+                  >
+                    {b.name}
+                  </span>
+                  <StatusBadge
+                    label={phaseLabel(b.phase)}
+                    tone={phaseTone(b.phase)}
+                  />
+                  <Ago iso={b.startTime} />
+                </div>
+              ))}
+            </div>
+          </WidgetShell>
+        )}
       </div>
 
-      {/* Row 3: Recent backups list */}
-      {backups.length > 0 && (
-        <WidgetShell
-          title="Recent Backups"
-          action={
-            <a
-              href="/backup/backups"
-              style={{ fontSize: "12px", color: "var(--accent)" }}
-              className="hover:underline"
-            >
-              View all &rarr;
-            </a>
-          }
-        >
-          <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-            {/* Not links: there is no per-backup detail page. */}
-            {backups.slice(0, 5).map((b) => (
-              <div
-                key={`${b.namespace}/${b.name}`}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "10px",
-                  padding: "8px 0",
-                  borderBottom:
-                    "1px solid color-mix(in srgb, var(--border-primary) 50%, transparent)",
-                }}
-              >
-                <StatusDot status={phaseTone(b.phase)} />
-                <span
-                  style={{
-                    flex: 1,
-                    fontSize: "13px",
-                    fontWeight: 500,
-                    color: "var(--text-primary)",
-                    fontFamily: "var(--font-mono, monospace)",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {b.name}
-                </span>
-                <StatusBadge label={b.phase} tone={phaseTone(b.phase)} />
-                <span
-                  style={{
-                    fontSize: "12px",
-                    color: "var(--text-muted)",
-                    fontVariantNumeric: "tabular-nums",
-                    flexShrink: 0,
-                  }}
-                >
-                  {b.startTime ? age(b.startTime) : "—"}
-                </span>
-              </div>
-            ))}
-          </div>
-        </WidgetShell>
-      )}
-
-      {/* Row 4: Storage locations */}
+      {/* Row 3: storage locations */}
       {locations && locations.backupStorageLocations.length > 0 && (
-        <WidgetShell title="Backup Storage Locations">
+        <WidgetShell title="Backup storage locations">
           <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
             {locations.backupStorageLocations.map((bsl) => (
               <div
@@ -1183,7 +1086,6 @@ function VeleroOverview({
                     "1px solid color-mix(in srgb, var(--border-primary) 50%, transparent)",
                 }}
               >
-                <StatusDot status={phaseTone(bsl.phase)} />
                 <span
                   style={{
                     flex: 1,
@@ -1196,22 +1098,15 @@ function VeleroOverview({
                   {bsl.name}
                 </span>
                 {bsl.default && (
-                  <span
-                    style={{
-                      fontSize: "10px",
-                      fontWeight: 600,
-                      letterSpacing: "0.05em",
-                      textTransform: "uppercase",
-                      color: "var(--text-muted)",
-                    }}
-                  >
-                    default
-                  </span>
+                  <span className="text-xs text-text-muted">Default</span>
                 )}
                 <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
                   {bsl.provider}
                 </span>
-                <StatusBadge label={bsl.phase} tone={phaseTone(bsl.phase)} />
+                <StatusBadge
+                  label={phaseLabel(bsl.phase, "Not checked yet")}
+                  tone={phaseTone(bsl.phase)}
+                />
               </div>
             ))}
           </div>

@@ -299,3 +299,21 @@ test("with the panel open, a Rubrik row's id-only frame re-fetches the count and
   expect(body().getAllByText("Rubrik snapshot failed")).toHaveLength(1);
   expect(container.textContent).not.toContain("frame-only-9");
 });
+
+test("a failed load is not shown as an empty panel", async () => {
+  globalThis.fetch = (async (input: string | URL | Request) =>
+    String(input).includes("unread-count")
+      ? new Response(JSON.stringify({ data: { count: 0 } }), { status: 200 })
+      : new Response("{}", {
+          status: 500,
+        })) as unknown as typeof globalThis.fetch;
+  setAccessToken("t");
+  render(<NotificationBell />);
+  await settle();
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Notifications" }));
+  });
+  await settle();
+  expect(document.body.textContent).toContain("Could not load notifications");
+  expect(document.body.textContent).not.toContain("No notifications yet");
+});

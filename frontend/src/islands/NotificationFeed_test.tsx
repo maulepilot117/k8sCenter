@@ -121,6 +121,14 @@ afterAll(() => {
   disconnectWS();
 });
 
+/** A ResourceTable's body rows: every row after the header. */
+const dataRows = (root: ParentNode) =>
+  [...root.querySelectorAll('[role="table"] > [role="row"]')].slice(
+    1,
+  ) as HTMLElement[];
+const cellsOf = (row: ParentNode) =>
+  row.querySelectorAll<HTMLElement>('[role="cell"]');
+
 async function mount() {
   const view = render(<NotificationFeed />);
   await settle();
@@ -131,9 +139,7 @@ const lists = () =>
   calls.filter((c) => c.method === "GET" && c.url.startsWith("/api/v1/notif"));
 const lastList = () => new URL(lists().at(-1)?.url ?? "", "http://localhost/");
 const titles = (root: HTMLElement) =>
-  [...root.querySelectorAll("tbody tr")].map(
-    (r) => r.querySelectorAll("td")[2].textContent,
-  );
+  dataRows(root).map((r) => cellsOf(r)[2].textContent);
 
 const choose = async (label: string, value: string) => {
   const select = [...document.querySelectorAll("label")]
@@ -162,10 +168,27 @@ test("an empty feed says there are no notifications", async () => {
   expect(root.textContent).toContain("No notifications yet");
 });
 
-test("a failed fetch shows the empty state", async () => {
+test("a failed fetch says so instead of the empty state, and Retry reloads", async () => {
   feedFails = true;
   const root = await mount();
-  expect(root.textContent).toContain("No notifications yet");
+  expect(root.textContent).toContain("Could not load notifications.");
+  expect(root.textContent).not.toContain("No notifications yet");
+  feedFails = false;
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Retry" }));
+  });
+  await settle();
+  expect(titles(root)).toHaveLength(25);
+});
+
+test("a single page has a count and no pager; a filtered empty feed says so", async () => {
+  total = 3;
+  const root = await mount();
+  expect(root.textContent).toContain("Showing 1-3 of 3");
+  expect(body().queryByRole("button", { name: "Next" })).toBeNull();
+  total = 0;
+  await choose("Severity", "info");
+  expect(root.textContent).toContain("No notifications match these filters");
 });
 
 test("Next and Previous move by one page and stop at both ends", async () => {
@@ -277,11 +300,13 @@ test("clicking an unread row marks it read at once and sends one keepalive reque
   }) as unknown as typeof globalThis.fetch;
   const root = await mount();
   const cell = (text: string) =>
-    [...root.querySelectorAll("tbody td")].find(
+    [...root.querySelectorAll<HTMLElement>('[role="cell"]')].find(
       (td) => td.textContent === text,
     ) as HTMLElement;
-  expect(cell("Unread one").style.fontWeight).toBe("500");
-  expect(cell("Read one").style.fontWeight).toBe("400");
+  const bold = (text: string) =>
+    cell(text).firstElementChild?.className.includes("font-medium");
+  expect(bold("Unread one")).toBe(true);
+  expect(bold("Read one")).toBe(false);
 
   await act(async () => {
     fireEvent.click(cell("Read one"));
@@ -295,7 +320,7 @@ test("clicking an unread row marks it read at once and sends one keepalive reque
   expect(posts).toHaveLength(1);
   expect(posts[0].url).toBe("/api/v1/notifications/n-1/read");
   expect(posts[0].keepalive).toBe(true);
-  expect(cell("Unread one").style.fontWeight).toBe("400");
+  expect(bold("Unread one")).toBe(false);
 
   await act(async () => {
     fireEvent.click(cell("Unread one"));
@@ -329,15 +354,17 @@ test("admin-only destinations link for an admin and not for a viewer", async () 
   }) as unknown as typeof globalThis.fetch;
   const root = await mount();
   const titleCell = () =>
-    [...root.querySelectorAll("tbody td")].find(
+    [...root.querySelectorAll<HTMLElement>('[role="cell"]')].find(
       (td) => td.textContent === "Cluster event",
     ) as HTMLElement;
-  expect(titleCell().querySelector("span")).toBeNull();
+  expect(titleCell().querySelector("a")).toBeNull();
 
   await act(async () => {
     await fetchCurrentUser();
   });
-  expect(titleCell().querySelector("span")?.textContent).toBe("Cluster event");
+  expect(titleCell().querySelector("a")?.getAttribute("href")).toBe(
+    "/settings/clusters",
+  );
 });
 
 test("a live notifications event refetches after the debounce with the current filters", async () => {
@@ -439,20 +466,20 @@ function stubRubrikFeed() {
 
 /** Each row's title-cell context line, or null when it has none. */
 const contexts = (root: HTMLElement) =>
-  [...root.querySelectorAll("tbody tr")].map(
+  dataRows(root).map(
     (r) =>
-      r.querySelectorAll("td")[2].querySelector('[data-testid="notif-context"]')
+      cellsOf(r)[2].querySelector('[data-testid="notif-context"]')
         ?.textContent ?? null,
   );
 
-test("a Rubrik row shows the Rubrik badge and links to the Rubrik page", async () => {
+test("a Rubrik row names its source and links to the Rubrik page", async () => {
   stubRubrikFeed();
   const root = await mount();
-  const row = root.querySelectorAll("tbody tr")[0] as HTMLElement;
-  const cells = row.querySelectorAll("td");
+  const row = dataRows(root)[0];
+  const cells = cellsOf(row);
   expect(cells[1].textContent).toBe("Rubrik");
   // The title is drawn as a link: the row has a destination for any reader.
-  expect(cells[2].querySelector("span")?.textContent).toBe(
+  expect(cells[2].querySelector("a")?.textContent).toBe(
     "Rubrik snapshot failed",
   );
   expect(row.style.cursor).toBe("pointer");
@@ -549,11 +576,11 @@ test("an id-only Rubrik frame refetches, and the new row comes from the feed", a
     await new Promise((r) => setTimeout(r, 2100));
   });
   expect(lists()).toHaveLength(before + 1);
-  const row = root.querySelectorAll("tbody tr");
+  const row = dataRows(root);
   expect(row).toHaveLength(1);
-  expect(
-    row[0].querySelectorAll("td")[2].querySelector("span")?.textContent,
-  ).toBe("Rubrik connection failing");
+  expect(cellsOf(row[0])[2].querySelector("a")?.textContent).toBe(
+    "Rubrik connection failing",
+  );
   expect(contexts(root)).toEqual([
     "k8sCenter could not read from Rubrik Security Cloud.",
   ]);
@@ -577,4 +604,42 @@ test("a Helm alert opens its release, naming a remote cluster", async () => {
   expect(helm({ clusterId: "c-remote" })).toBe(
     "/helm/team-a/web?cluster=c-remote",
   );
+});
+
+test("every notification link leads to a page this build serves", async () => {
+  const { notifActionUrl } = await import("@/lib/notif-action.ts");
+  const pages = `${import.meta.dir}/../pages`;
+  for (const source of [
+    "alert",
+    "policy",
+    "gitops",
+    "diagnostic",
+    "scan",
+    "cluster",
+    "audit",
+    "limits",
+    "velero",
+    "certmanager",
+    "external_secrets",
+    "helm",
+    "rubrik",
+    "security",
+  ]) {
+    const url = notifActionUrl(
+      asNote(
+        note(1, {
+          source,
+          resourceNamespace: undefined,
+          resourceName: undefined,
+        }),
+      ),
+      { isAdmin: true },
+    );
+    const found = await Promise.all(
+      [`${pages}${url}.astro`, `${pages}${url}/index.astro`].map((f) =>
+        Bun.file(f).exists(),
+      ),
+    );
+    expect([source, url, found.includes(true)]).toEqual([source, url, true]);
+  }
 });

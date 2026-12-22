@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
+import { when } from "@/components/rubrik/RubrikNamespacePanel.tsx";
 import { Button } from "@/components/ui/Button.tsx";
+import { Card } from "@/components/ui/Card.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
 import ResourceTable, {
   type Column,
   type Row,
 } from "@/components/ui/ResourceTable.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { phaseTone } from "@/components/velero/velero-utils.ts";
 import { age } from "@/lib/format.ts";
 import type { RubrikInput } from "@/lib/protection-overview.ts";
@@ -79,13 +80,13 @@ export const RUBRIK_COMPLIANCE: Record<
 };
 
 const BACKUPS_COLUMNS: Column[] = [
-  { key: "name", label: "Name", width: "2fr" },
-  { key: "provider", label: "Provider", width: "90px" },
-  { key: "status", label: "Status", width: "120px" },
-  { key: "schedule", label: "Schedule", width: "1fr" },
-  { key: "started", label: "Started", width: "80px", align: "right" },
+  { key: "name", label: "Name", width: "minmax(0, 1fr)" },
+  { key: "provider", label: "Provider", width: "64px" },
+  { key: "status", label: "Status", width: "116px" },
+  { key: "schedule", label: "Schedule", width: "88px" },
+  { key: "started", label: "Started", width: "56px", align: "right" },
   { key: "items", label: "Items", width: "80px", align: "right" },
-  { key: "issues", label: "Issues", width: "80px", align: "right" },
+  { key: "issues", label: "Issues", width: "88px", align: "right" },
   { key: "actions", label: "", width: "120px" },
 ];
 
@@ -105,89 +106,32 @@ export function BackupsResourceTable({
   onOpenRubrik?: (namespace: string) => void;
 }) {
   if (backups.length === 0 && rubrik.length === 0) {
-    return (
-      <div
-        style={{
-          textAlign: "center",
-          padding: "48px 0",
-          color: "var(--text-muted)",
-          fontSize: "13px",
-        }}
-      >
-        No backups found.
-      </div>
-    );
+    return <Empty>No backups found.</Empty>;
   }
 
   const rows: Row[] = backups.map((b) => ({
     id: `${b.namespace}/${b.name}`,
     cells: {
-      name: (
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <StatusDot status={phaseTone(b.phase)} />
-          <div>
-            <div
-              style={{
-                fontSize: "13px",
-                fontWeight: 500,
-                color: "var(--text-primary)",
-                fontFamily: "var(--font-mono, monospace)",
-              }}
-            >
-              {b.name}
-            </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-              {b.namespace}
-            </div>
-          </div>
-        </div>
-      ),
+      name: <Name name={b.name} sub={b.namespace} />,
       provider: <Muted>Velero</Muted>,
-      status: <StatusBadge label={b.phase} tone={phaseTone(b.phase)} />,
+      status: (
+        <StatusBadge label={phaseLabel(b.phase)} tone={phaseTone(b.phase)} />
+      ),
       schedule: (
-        <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-          {b.scheduleName || "—"}
-        </span>
+        <Truncated text={b.scheduleName || "—"}>
+          <Muted>{b.scheduleName || "—"}</Muted>
+        </Truncated>
       ),
-      started: (
-        <span
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
-          {b.startTime ? age(b.startTime) : "—"}
-        </span>
-      ),
+      started: <Ago iso={b.startTime} />,
       items: (
-        <span
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
+        <Muted>
           {b.itemsBackedUp}/{b.totalItems}
-        </span>
+        </Muted>
       ),
-      issues:
-        b.warnings > 0 || b.errors > 0 ? (
-          <span
-            style={{
-              fontSize: "13px",
-              color: "var(--warning)",
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {b.warnings}W/{b.errors}E
-          </span>
-        ) : (
-          <span style={{ fontSize: "13px", color: "var(--success)" }}>0</span>
-        ),
+      issues: <Issues warnings={b.warnings} errors={b.errors} />,
       actions: (
         <div
-          style={{ display: "flex", gap: "4px" }}
+          className="flex gap-1 whitespace-nowrap"
           onClick={(e) => e.stopPropagation()}
         >
           <a href={`/backup/restores/new?backup=${b.name}`}>
@@ -216,29 +160,15 @@ export function BackupsResourceTable({
       id: `rubrik/${r.id}`,
       cells: {
         name: (
-          <div>
-            <div
-              style={{
-                fontSize: "13px",
-                fontWeight: 500,
-                color: "var(--text-primary)",
-                fontFamily: "var(--font-mono, monospace)",
-              }}
-            >
-              {r.name}
-            </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-              {r.kind}
-              {r.relic ? " · no longer seen by RSC" : ""}
-            </div>
-          </div>
+          <Name
+            name={r.name}
+            sub={`${r.kind}${r.relic ? " · no longer seen by RSC" : ""}`}
+          />
         ),
         provider: <Muted>Rubrik</Muted>,
         status: <StatusBadge label={badge.label} tone={badge.tone} />,
         schedule: <Muted>SLA {r.sla}</Muted>,
-        started: (
-          <Muted>{r.newestSnapshot ? age(r.newestSnapshot) : "—"}</Muted>
-        ),
+        started: <Ago iso={r.newestSnapshot} />,
         items: <Muted>—</Muted>,
         issues: <Muted>—</Muted>,
         actions:
@@ -268,16 +198,89 @@ export function BackupsResourceTable({
   );
 }
 
-function Muted({ children }: { children: ReactNode }) {
+/** "PartiallyFailed" reads "Partially failed". */
+export function phaseLabel(phase: string, empty = "Not started"): string {
+  if (!phase) return empty;
+  const words = phase.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function Muted({ children }: { children: ReactNode }) {
   return (
-    <span
-      style={{
-        fontSize: "13px",
-        color: "var(--text-muted)",
-        fontVariantNumeric: "tabular-nums",
-      }}
-    >
+    <span className="text-[13px] tabular-nums text-text-muted">{children}</span>
+  );
+}
+
+export function Truncated({
+  text,
+  children,
+}: {
+  text: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="truncate" title={text}>
       {children}
+    </div>
+  );
+}
+
+export function Name({ name, sub }: { name: string; sub: string }) {
+  return (
+    <div className="min-w-0">
+      <Truncated text={name}>
+        <span className="font-mono text-[13px] font-medium text-text-primary">
+          {name}
+        </span>
+      </Truncated>
+      <Truncated text={sub}>
+        <span className="text-[11px] text-text-muted">{sub}</span>
+      </Truncated>
+    </div>
+  );
+}
+
+/** A compact age, with the date and time on hover. */
+export function Ago({
+  iso,
+  missing = "—",
+}: {
+  iso: string | undefined;
+  missing?: string;
+}) {
+  if (!iso) return <Muted>{missing}</Muted>;
+  return (
+    <span title={when(iso)}>
+      <Muted>{age(iso)}</Muted>
     </span>
+  );
+}
+
+export function Issues({
+  warnings,
+  errors,
+}: {
+  warnings: number;
+  errors: number;
+}) {
+  const parts = [
+    [errors, "error"],
+    [warnings, "warning"],
+  ]
+    .filter(([n]) => Number(n) > 0)
+    .map(([n, word]) => `${n} ${word}${n === 1 ? "" : "s"}`);
+  if (parts.length === 0) return <Muted>0</Muted>;
+  return (
+    <span className="text-[13px] tabular-nums text-warning [overflow-wrap:normal]">
+      {parts.join(", ")}
+    </span>
+  );
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return (
+    <Card className="text-center">
+      <p className="m-0 text-[13px] text-text-muted">{children}</p>
+    </Card>
   );
 }

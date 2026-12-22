@@ -1,7 +1,9 @@
-import { type ChangeEvent, useEffect, useState } from "react";
-import GlassCard from "@/components/ui/GlassCard.tsx";
+import { useEffect, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Skeleton } from "@/components/ui/Skeleton.tsx";
-import { apiGet } from "@/lib/api.ts";
+import { ApiError, apiGet } from "@/lib/api.ts";
 import type {
   CRDCountsResponse,
   CRDGroupedResponse,
@@ -10,10 +12,21 @@ import type {
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
+/** The backend stops counting here (crd_discovery.go). */
+const COUNT_CAP = 10000;
+const GRID =
+  "grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_96px_80px] gap-4 px-4";
+
+function formatCount(n: number): string {
+  return n >= COUNT_CAP ? "10,000+" : String(n);
+}
+
 export default function ExtensionsHub() {
   const isClient = useIsClient();
   const [crds, setCrds] = useState<CRDGroupedResponse>({});
-  const [counts, setCounts] = useState<CRDCountsResponse>({});
+  // null = the counts request failed. A missing key is an unknown count.
+  const [counts, setCounts] = useState<CRDCountsResponse | null>({});
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
 
@@ -21,19 +34,24 @@ export default function ExtensionsHub() {
     if (!IS_BROWSER) return;
 
     const fetchData = async () => {
-      try {
-        const [crdsRes, countsRes] = await Promise.all([
-          apiGet<CRDGroupedResponse>("/v1/extensions/crds"),
-          apiGet<CRDCountsResponse>("/v1/extensions/crds/counts"),
-        ]);
-        setCrds(crdsRes.data ?? {});
-        setCounts(countsRes.data ?? {});
-      } catch {
-        setCrds({});
-        setCounts({});
-      } finally {
-        setLoading(false);
+      const [crdsRes, countsRes] = await Promise.allSettled([
+        apiGet<CRDGroupedResponse>("/v1/extensions/crds"),
+        apiGet<CRDCountsResponse>("/v1/extensions/crds/counts"),
+      ]);
+      if (crdsRes.status === "fulfilled") {
+        setCrds(crdsRes.value.data ?? {});
+      } else {
+        const err = crdsRes.reason;
+        setError(
+          err instanceof ApiError && err.detail
+            ? `Failed to load custom resource types: ${err.detail}`
+            : "Failed to load custom resource types.",
+        );
       }
+      setCounts(
+        countsRes.status === "fulfilled" ? (countsRes.value.data ?? {}) : null,
+      );
+      setLoading(false);
     };
 
     fetchData();
@@ -43,283 +61,150 @@ export default function ExtensionsHub() {
     return <div style={{ minHeight: "400px" }} />;
   }
 
-  const allGroups = crds;
-  const query = search.toLowerCase().trim();
-
-  // Filter CRDs by search query
-  const filteredGroups: Record<string, CRDInfo[]> = {};
-  let totalCRDs = 0;
-
-  for (const [group, items] of Object.entries(allGroups)) {
-    const filtered = query
-      ? items.filter(
-          (c) =>
-            c.kind.toLowerCase().includes(query) ||
-            `${c.resource}.${c.group}`.toLowerCase().includes(query),
-        )
-      : items;
-    if (filtered.length > 0) {
-      filteredGroups[group] = filtered;
-      totalCRDs += filtered.length;
-    }
-  }
-
-  const groupCount = Object.keys(filteredGroups).length;
-  const sortedGroups = Object.entries(filteredGroups).sort(([a], [b]) =>
-    a.localeCompare(b),
-  );
-
-  // Count total instances for a group
-  const groupInstanceCount = (items: CRDInfo[]): number => {
-    let total = 0;
-    for (const item of items) {
-      const key = `${item.group}/${item.resource}`;
-      total += counts[key] ?? 0;
-    }
-    return total;
-  };
-
   if (loading) {
     return (
-      <div style={{ padding: "0" }}>
-        {/* Header skeleton */}
-        <div style={{ marginBottom: "24px" }}>
-          <Skeleton className="h-7 w-40 mb-2" />
-          <Skeleton className="h-4 w-64" />
-        </div>
-        {/* Search skeleton */}
-        <Skeleton className="h-10 w-full mb-6" style={{ maxWidth: "400px" }} />
-        {/* Card grid skeleton */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-            gap: "12px",
-          }}
-        >
-          {Array.from({ length: 8 }).map((_, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: static skeleton placeholders, never reordered
-            <Skeleton key={i} className="h-20 w-full rounded-lg" />
-          ))}
-        </div>
+      <div>
+        <Skeleton className="h-7 w-40 mb-2" />
+        <Skeleton className="h-4 w-64 mb-6" />
+        <Skeleton className="h-10 w-full mb-4" />
+        <Skeleton className="h-64 w-full rounded-lg" />
       </div>
     );
   }
 
+  const query = search.toLowerCase().trim();
+  const groups = Object.entries(crds)
+    .map(([group, items]): [string, CRDInfo[]] => [
+      group,
+      query
+        ? items.filter(
+            (c) =>
+              c.kind.toLowerCase().includes(query) ||
+              `${c.resource}.${c.group}`.toLowerCase().includes(query),
+          )
+        : items,
+    ])
+    .filter(([, items]) => items.length > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
+  const totalCRDs = groups.reduce((n, [, items]) => n + items.length, 0);
+
+  const countOf = (info: CRDInfo): number | undefined =>
+    counts?.[`${info.group}/${info.resource}`];
+
+  /** " · 4 instances", or nothing when any count in the group is unknown. */
+  const groupTotal = (items: CRDInfo[]): string => {
+    let total = 0;
+    let capped = false;
+    for (const item of items) {
+      const n = countOf(item);
+      if (n === undefined) return "";
+      total += n;
+      capped ||= n >= COUNT_CAP;
+    }
+    return ` · ${total}${capped ? "+" : ""} instance${total !== 1 ? "s" : ""}`;
+  };
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      {/* Page header */}
-      <div style={{ marginBottom: "20px" }}>
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-            margin: 0,
-          }}
-        >
-          Extensions
-        </h1>
-        <p
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            marginTop: "4px",
-          }}
-        >
-          {totalCRDs} CRDs across {groupCount} API group
-          {groupCount !== 1 ? "s" : ""}
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title="Extensions"
+        description={
+          error
+            ? undefined
+            : `${totalCRDs} CRD${totalCRDs !== 1 ? "s" : ""} across ${groups.length} API group${groups.length !== 1 ? "s" : ""}`
+        }
+      />
 
-      {/* Search bar — glass-elevated input */}
-      <div style={{ marginBottom: "20px" }}>
-        <input
-          type="text"
-          placeholder="Search CRDs by kind or resource name…"
-          value={search}
-          onChange={(e: ChangeEvent<HTMLInputElement>) =>
-            setSearch(e.currentTarget.value)
-          }
-          style={{
-            width: "100%",
-            maxWidth: "400px",
-            background: "var(--bg-elevated)",
-            border: "1px solid var(--border-primary)",
-            borderRadius: "9px",
-            padding: "8px 12px",
-            fontSize: "13px",
-            color: "var(--text-primary)",
-            outline: "none",
-            fontFamily: "inherit",
-          }}
-        />
-      </div>
-
-      {/* Content */}
-      {sortedGroups.length === 0 ? (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flex: 1,
-            color: "var(--text-muted)",
-            fontSize: "13px",
-          }}
-        >
-          No custom resource definitions found in this cluster.
-        </div>
+      {error ? (
+        <Alert>{error}</Alert>
       ) : (
-        <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-          {sortedGroups.map(([group, items]) => {
-            const instances = groupInstanceCount(items);
-            return (
-              <div key={group} style={{ marginBottom: "28px" }}>
-                {/* Group section label */}
+        <>
+          <div className="mb-4 max-w-[400px]">
+            <SearchBar
+              value={search}
+              onInput={setSearch}
+              placeholder="Search CRDs by kind or resource name…"
+            />
+          </div>
+
+          {counts === null && (
+            <Alert variant="warning" className="mb-4">
+              Instance counts could not be loaded.
+            </Alert>
+          )}
+
+          {groups.length === 0 ? (
+            <p className="py-12 text-center text-[13px] text-text-muted">
+              {query
+                ? "No custom resource types match this search."
+                : "No custom resource types found that you can list."}
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-border-primary bg-surface">
+              <div className="min-w-[640px]">
                 <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "12px",
-                    marginBottom: "12px",
-                  }}
+                  className={`${GRID} py-3 text-xs font-medium text-text-muted`}
                 >
+                  <span>Kind</span>
+                  <span>Resource</span>
+                  <span>Scope</span>
                   <span
-                    style={{
-                      fontSize: "11px",
-                      fontWeight: 600,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.08em",
-                      color: "var(--text-muted)",
-                      whiteSpace: "nowrap",
-                    }}
+                    className="text-right"
+                    title="Across the whole cluster, all namespaces"
                   >
-                    {group}
-                  </span>
-                  <div
-                    style={{
-                      flex: 1,
-                      height: "1px",
-                      background: "var(--border-subtle)",
-                    }}
-                  />
-                  <span
-                    style={{
-                      fontSize: "11px",
-                      color: "var(--text-muted)",
-                      whiteSpace: "nowrap",
-                      fontFamily: "var(--font-mono)",
-                    }}
-                  >
-                    {items.length} type{items.length !== 1 ? "s" : ""} &middot;{" "}
-                    {instances} instance{instances !== 1 ? "s" : ""}
+                    Instances
                   </span>
                 </div>
-
-                {/* CRD card grid — GlassCard per card */}
-                <div
-                  className="stagger-in"
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns:
-                      "repeat(auto-fill, minmax(280px, 1fr))",
-                    gap: "10px",
-                  }}
-                >
-                  {items.map((info) => {
-                    const fullName = `${info.resource}.${info.group}`;
-                    const countKey = `${info.group}/${info.resource}`;
-                    const instanceCount = counts[countKey] ?? 0;
-
-                    return (
-                      <a
-                        key={fullName}
-                        href={`/extensions/${info.group}/${info.resource}`}
-                        style={{ textDecoration: "none", display: "block" }}
-                      >
-                        <GlassCard
-                          padding="12px 14px"
-                          radius={16}
-                          style={{ cursor: "pointer" }}
+                {groups.map(([group, items]) => (
+                  <section key={group}>
+                    <div className="flex items-baseline justify-between gap-4 border-t border-border-primary bg-elevated px-4 py-2">
+                      <h2 className="m-0 font-mono text-[13px] font-medium text-text-primary">
+                        {group}
+                      </h2>
+                      <span className="text-[11px] tabular-nums text-text-muted">
+                        {items.length} type{items.length !== 1 ? "s" : ""}
+                        {groupTotal(items)}
+                      </span>
+                    </div>
+                    {items.map((info) => {
+                      const fullName = `${info.resource}.${info.group}`;
+                      const n = countOf(info);
+                      return (
+                        <a
+                          key={fullName}
+                          href={`/extensions/${info.group}/${info.resource}`}
+                          className={`${GRID} items-center border-t border-border-subtle py-2 text-[13px] no-underline hover:bg-hover`}
                         >
-                          {/* Kind name + instance count */}
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              marginBottom: "6px",
-                            }}
+                          <span
+                            className="truncate text-text-primary"
+                            title={info.kind}
                           >
-                            <span
-                              style={{
-                                fontSize: "14px",
-                                fontWeight: 650,
-                                color: "var(--text-primary)",
-                              }}
-                            >
-                              {info.kind}
-                            </span>
-                            <span
-                              style={{
-                                fontSize: "13px",
-                                fontFamily: "var(--font-mono)",
-                                fontWeight: 600,
-                                color: "var(--accent)",
-                                fontVariantNumeric: "tabular-nums",
-                              }}
-                            >
-                              {instanceCount}
-                            </span>
-                          </div>
-
-                          {/* Full resource name + scope pill */}
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: "8px",
-                            }}
+                            {info.kind}
+                          </span>
+                          <span
+                            className="truncate font-mono text-xs text-text-muted"
+                            title={fullName}
                           >
-                            <span
-                              style={{
-                                fontSize: "11px",
-                                fontFamily: "var(--font-mono)",
-                                color: "var(--text-muted)",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {fullName}
-                            </span>
-                            <span
-                              style={{
-                                fontSize: "10px",
-                                fontWeight: 600,
-                                color: "var(--text-muted)",
-                                whiteSpace: "nowrap",
-                                padding: "2px 7px",
-                                borderRadius: "6px",
-                                background:
-                                  "color-mix(in srgb, var(--text-muted) 12%, transparent)",
-                              }}
-                            >
-                              {info.scope}
-                            </span>
-                          </div>
-                        </GlassCard>
-                      </a>
-                    );
-                  })}
-                </div>
+                            {fullName}
+                          </span>
+                          <span className="text-text-muted">{info.scope}</span>
+                          <span
+                            className="text-right tabular-nums text-text-secondary"
+                            title={
+                              n === undefined ? "Count unavailable" : undefined
+                            }
+                          >
+                            {n === undefined ? "—" : formatCount(n)}
+                          </span>
+                        </a>
+                      );
+                    })}
+                  </section>
+                ))}
               </div>
-            );
-          })}
-        </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

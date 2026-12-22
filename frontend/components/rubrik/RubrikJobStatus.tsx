@@ -97,7 +97,7 @@ export function RubrikJobStatus({
       className="flex flex-col gap-1 rounded-lg border border-border-subtle bg-elevated px-3 py-2 text-[13px]"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold text-text-primary">
+        <span className="font-medium text-text-primary">
           {KIND[op.kind] ?? "Operation"} · {op.namespace}
         </span>
         {gone ? (

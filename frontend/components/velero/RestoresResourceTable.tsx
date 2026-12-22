@@ -1,12 +1,18 @@
-import type { ReactNode } from "react";
 import StatusBadge, { type Tone } from "@/components/ui/glass/StatusBadge.tsx";
 import ResourceTable, {
   type Column,
   type Row,
 } from "@/components/ui/ResourceTable.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
+import {
+  Ago,
+  Empty,
+  Issues,
+  Muted,
+  Name,
+  phaseLabel,
+  Truncated,
+} from "@/components/velero/BackupsResourceTable.tsx";
 import { phaseTone } from "@/components/velero/velero-utils.ts";
-import { age } from "@/lib/format.ts";
 import type {
   RubrikOperation,
   RubrikOperationState,
@@ -27,13 +33,18 @@ const RUBRIK_STATE: Record<
 };
 
 const RESTORES_COLUMNS: Column[] = [
-  { key: "name", label: "Name", width: "2fr" },
-  { key: "provider", label: "Provider", width: "90px" },
-  { key: "status", label: "Status", width: "120px" },
-  { key: "backup", label: "Backup", width: "1fr" },
-  { key: "started", label: "Started", width: "80px", align: "right" },
+  { key: "name", label: "Name", width: "minmax(0, 3fr)" },
+  { key: "provider", label: "Provider", width: "64px" },
+  { key: "status", label: "Status", width: "130px" },
+  { key: "backup", label: "Backup", width: "minmax(0, 2fr)" },
+  { key: "started", label: "Started", width: "56px", align: "right" },
   { key: "items", label: "Items", width: "80px", align: "right" },
-  { key: "issues", label: "Issues", width: "80px", align: "right" },
+  {
+    key: "issues",
+    label: "Issues",
+    width: "minmax(88px, 1fr)",
+    align: "right",
+  },
 ];
 
 export function RestoresResourceTable({
@@ -48,86 +59,29 @@ export function RestoresResourceTable({
   objectNames?: Record<string, string>;
 }) {
   if (restores.length === 0 && rubrik.length === 0) {
-    return (
-      <div
-        style={{
-          textAlign: "center",
-          padding: "48px 0",
-          color: "var(--text-muted)",
-          fontSize: "13px",
-        }}
-      >
-        No restores found.
-      </div>
-    );
+    return <Empty>No restores found.</Empty>;
   }
 
   const rows: Row[] = restores.map((r) => ({
     id: `${r.namespace}/${r.name}`,
     cells: {
-      name: (
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <StatusDot status={phaseTone(r.phase)} />
-          <div>
-            <div
-              style={{
-                fontSize: "13px",
-                fontWeight: 500,
-                color: "var(--text-primary)",
-                fontFamily: "var(--font-mono, monospace)",
-              }}
-            >
-              {r.name}
-            </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-              {r.namespace}
-            </div>
-          </div>
-        </div>
-      ),
+      name: <Name name={r.name} sub={r.namespace} />,
       provider: <Muted>Velero</Muted>,
-      status: <StatusBadge label={r.phase} tone={phaseTone(r.phase)} />,
+      status: (
+        <StatusBadge label={phaseLabel(r.phase)} tone={phaseTone(r.phase)} />
+      ),
       backup: (
-        <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-          {r.backupName || r.scheduleName || "—"}
-        </span>
+        <Truncated text={r.backupName || r.scheduleName || "—"}>
+          <Muted>{r.backupName || r.scheduleName || "—"}</Muted>
+        </Truncated>
       ),
-      started: (
-        <span
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
-          {r.startTime ? age(r.startTime) : "—"}
-        </span>
-      ),
+      started: <Ago iso={r.startTime} />,
       items: (
-        <span
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
+        <Muted>
           {r.itemsRestored}/{r.totalItems}
-        </span>
+        </Muted>
       ),
-      issues:
-        r.warnings > 0 || r.errors > 0 ? (
-          <span
-            style={{
-              fontSize: "13px",
-              color: "var(--warning)",
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {r.warnings}W/{r.errors}E
-          </span>
-        ) : (
-          <span style={{ fontSize: "13px", color: "var(--success)" }}>0</span>
-        ),
+      issues: <Issues warnings={r.warnings} errors={r.errors} />,
     },
   }));
 
@@ -139,32 +93,18 @@ export function RestoresResourceTable({
       id: `rubrik/${op.id}`,
       cells: {
         name: (
-          <div>
-            <div
-              style={{
-                fontSize: "13px",
-                fontWeight: 500,
-                color: "var(--text-primary)",
-                fontFamily: "var(--font-mono, monospace)",
-              }}
-            >
-              {objectNames[op.objectId] ?? op.namespace}
-            </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-              {op.namespace}
-            </div>
-          </div>
+          <Name
+            name={objectNames[op.objectId] ?? op.namespace}
+            sub={op.namespace}
+          />
         ),
         provider: <Muted>Rubrik</Muted>,
         status: <StatusBadge label={state.label} tone={state.tone} />,
         backup: <Muted>Rubrik snapshot</Muted>,
-        started: <Muted>{age(op.createdAt)}</Muted>,
+        started: <Ago iso={op.createdAt} />,
         items: <Muted>—</Muted>,
         issues: issue ? (
-          <span
-            title={issue}
-            style={{ fontSize: "13px", color: "var(--warning)" }}
-          >
+          <span title={issue} className="line-clamp-2 text-[13px] text-warning">
             {issue}
           </span>
         ) : (
@@ -175,18 +115,4 @@ export function RestoresResourceTable({
   }
 
   return <ResourceTable columns={RESTORES_COLUMNS} rows={rows} />;
-}
-
-function Muted({ children }: { children: ReactNode }) {
-  return (
-    <span
-      style={{
-        fontSize: "13px",
-        color: "var(--text-muted)",
-        fontVariantNumeric: "tabular-nums",
-      }}
-    >
-      {children}
-    </span>
-  );
 }

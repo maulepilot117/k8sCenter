@@ -84,7 +84,7 @@ export function PolicyEditor({
         onSubmit();
       }}
     >
-      <h3 className="text-sm font-semibold text-text-primary">
+      <h3 className="text-sm font-medium text-text-primary">
         {creating
           ? "New freshness policy"
           : `Edit policy for ${scopeLabel(
@@ -233,9 +233,9 @@ export function PolicyEditor({
 function scheduleStatusNote(p: AssurancePolicy): string | null {
   switch (p.scheduleStatus) {
     case "not_found":
-      return `${p.scheduleNote ?? "schedule not found"} — this policy currently watches nothing`;
+      return `${p.scheduleNote ?? "schedule not found"}; this policy currently watches nothing`;
     case "unknown":
-      return "schedule existence unknown — Velero could not be read";
+      return "schedule existence unknown; Velero could not be read";
     default:
       return null;
   }
@@ -255,22 +255,22 @@ export function PolicyTable({
   return (
     <div className="overflow-x-auto rounded-lg border border-border-subtle bg-surface">
       <table className="w-full text-left text-sm">
-        <thead className="border-b border-border-subtle text-xs uppercase tracking-wide text-text-muted">
+        <thead className="border-b border-border-subtle text-xs text-text-muted">
           <tr>
             <th scope="col" className="px-4 py-2 font-medium">
               Scope
             </th>
-            <th scope="col" className="px-4 py-2 font-medium">
+            <th scope="col" className="px-4 py-2 text-right font-medium">
               Max age
             </th>
-            <th scope="col" className="px-4 py-2 font-medium">
+            <th scope="col" className="px-4 py-2 text-right font-medium">
               Grace
             </th>
             <th scope="col" className="px-4 py-2 font-medium">
               PartiallyFailed
             </th>
             <th scope="col" className="px-4 py-2 font-medium">
-              Paused
+              When paused
             </th>
             <th scope="col" className="px-4 py-2 font-medium">
               State
@@ -297,10 +297,10 @@ export function PolicyTable({
                     <span className="block text-xs text-warning">{note}</span>
                   )}
                 </td>
-                <td className="px-4 py-2 text-text-secondary">
+                <td className="px-4 py-2 text-right tabular-nums text-text-secondary">
                   {formatSeconds(p.maxAgeSeconds)}
                 </td>
-                <td className="px-4 py-2 text-text-secondary">
+                <td className="px-4 py-2 text-right tabular-nums text-text-secondary">
                   {formatSeconds(p.graceSeconds)}
                 </td>
                 <td className="px-4 py-2 text-text-secondary">

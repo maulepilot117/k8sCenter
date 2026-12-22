@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { notifApi } from "@/lib/api.ts";
 import type {
   NotifChannel,
@@ -19,11 +24,26 @@ function capFirst(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+const COLUMNS: Column[] = [
+  { key: "name", label: "Name" },
+  { key: "sources", label: "Sources" },
+  { key: "severities", label: "Severities" },
+  { key: "channel", label: "Channel" },
+  { key: "enabled", label: "Enabled", width: "72px" },
+  { key: "actions", label: "Actions", width: "140px", align: "right" },
+];
+
+const INPUT_CLASS =
+  "block w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-[13px] text-text-primary";
+
 export default function NotificationRules() {
   const [rules, setRules] = useState<NotifRule[]>([]);
   const [channels, setChannels] = useState<NotifChannel[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // A failed read is not an empty list.
+  const [rulesFailed, setRulesFailed] = useState(false);
+  const [channelsFailed, setChannelsFailed] = useState(false);
 
   // Modal state
   const [showModal, setShowModal] = useState(false);
@@ -36,14 +56,16 @@ export default function NotificationRules() {
   const [saving, setSaving] = useState(false);
 
   // Delete confirmation
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<NotifRule | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchRules = useCallback(async () => {
     try {
       const res = await notifApi.listRules();
       setRules(res.data ?? []);
+      setRulesFailed(false);
     } catch {
-      setError("Failed to load rules");
+      setRulesFailed(true);
     }
     setLoading(false);
   }, []);
@@ -52,8 +74,9 @@ export default function NotificationRules() {
     try {
       const res = await notifApi.listChannels();
       setChannels(res.data ?? []);
+      setChannelsFailed(false);
     } catch {
-      // channels will be empty — dropdown shows nothing
+      setChannelsFailed(true);
     }
   }, []);
 
@@ -70,6 +93,7 @@ export default function NotificationRules() {
     setFormSeverities([]);
     setFormChannelId(channels.length > 0 ? channels[0].id : "");
     setFormEnabled(true);
+    setError("");
     setShowModal(true);
   };
 
@@ -80,6 +104,7 @@ export default function NotificationRules() {
     setFormSeverities([...rule.severityFilter]);
     setFormChannelId(rule.channelId);
     setFormEnabled(rule.enabled);
+    setError("");
     setShowModal(true);
   };
 
@@ -138,14 +163,17 @@ export default function NotificationRules() {
   };
 
   const handleDelete = async (id: string) => {
+    setDeleting(true);
     try {
       await notifApi.deleteRule(id);
-      setConfirmDeleteId(null);
+      setDeleteTarget(null);
       setLoading(true);
       await fetchRules();
     } catch {
+      setDeleteTarget(null);
       setError("Failed to delete rule");
     }
+    setDeleting(false);
   };
 
   const toggleSource = (src: NotifSource) => {
@@ -160,430 +188,170 @@ export default function NotificationRules() {
     );
   };
 
-  // --- Styles ---
-
-  const pillStyle = (color: string): Record<string, string> => ({
-    display: "inline-block",
-    padding: "2px 8px",
-    borderRadius: "9999px",
-    fontSize: "11px",
-    fontWeight: "500",
-    background: `color-mix(in srgb, ${color} 15%, transparent)`,
-    color: color,
-    marginRight: "4px",
-    marginBottom: "2px",
-  });
-
-  const btnStyle: Record<string, string> = {
-    padding: "6px 14px",
-    borderRadius: "6px",
-    border: "1px solid var(--border-primary)",
-    background: "var(--bg-surface)",
-    color: "var(--text-primary)",
-    fontSize: "13px",
-    cursor: "pointer",
-  };
-
-  const primaryBtnStyle: Record<string, string> = {
-    ...btnStyle,
-    background: "var(--accent)",
-    color: "var(--bg-base)",
-    border: "1px solid var(--accent)",
-  };
-
-  const dangerBtnStyle: Record<string, string> = {
-    ...btnStyle,
-    background: "var(--error)",
-    color: "var(--bg-base)",
-    border: "1px solid var(--error)",
-  };
-
   // --- Render ---
 
   if (loading) {
     return (
-      <div
-        style={{
-          padding: "24px",
-          textAlign: "center",
-          color: "var(--text-muted)",
-        }}
-      >
-        Loading rules...
-      </div>
+      <p role="status" className="py-12 text-center text-sm text-text-muted">
+        Loading rules…
+      </p>
     );
   }
 
+  const channelsAlert = (
+    <div className="flex flex-col items-start gap-2">
+      <div role="alert" className="w-full">
+        <Alert variant="error">Channels could not be loaded.</Alert>
+      </div>
+      <Button variant="secondary" size="sm" onClick={fetchChannels}>
+        Retry channels
+      </Button>
+    </div>
+  );
+
   return (
     <div>
-      {/* Header */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: "16px",
-        }}
+      <PageHeader
+        title="Routing rules"
+        description="Which notifications are sent to which channel"
       >
-        <h3
-          style={{
-            margin: 0,
-            fontSize: "16px",
-            fontWeight: 600,
-            color: "var(--text-primary)",
-          }}
-        >
-          Routing Rules
-        </h3>
-        <button type="button" style={primaryBtnStyle} onClick={openCreate}>
-          Create Rule
-        </button>
-      </div>
+        <Button onClick={openCreate}>Create rule</Button>
+      </PageHeader>
 
-      {/* Error banner */}
-      {error && (
-        <div
-          style={{
-            padding: "8px 12px",
-            marginBottom: "12px",
-            borderRadius: "6px",
-            background: "color-mix(in srgb, var(--error) 10%, transparent)",
-            color: "var(--error)",
-            fontSize: "13px",
-          }}
-        >
-          {error}
+      {error && !showModal && (
+        <div role="alert" className="mb-3">
+          <Alert variant="error">{error}</Alert>
         </div>
       )}
+      {rulesFailed && (
+        <div className="mb-3 flex flex-col items-start gap-2">
+          <div role="alert" className="w-full">
+            <Alert variant="error">Failed to load rules</Alert>
+          </div>
+          <Button variant="secondary" size="sm" onClick={fetchRules}>
+            Retry
+          </Button>
+        </div>
+      )}
+      {channelsFailed && !showModal && (
+        <div className="mb-3">{channelsAlert}</div>
+      )}
 
-      {/* Empty state */}
       {rules.length === 0 ? (
-        <div
-          style={{
-            padding: "32px",
-            textAlign: "center",
-            color: "var(--text-muted)",
-            fontSize: "13px",
-            border: "1px dashed var(--border-primary)",
-            borderRadius: "8px",
-          }}
-        >
-          No rules configured — notifications will only appear in-app
-        </div>
+        !rulesFailed && (
+          <p className="py-8 text-center text-sm text-text-muted">
+            No rules configured. Notifications only appear in-app.
+          </p>
+        )
       ) : (
-        /* Rules table */
-        <div
-          style={{
-            border: "1px solid var(--border-primary)",
-            borderRadius: "8px",
-            overflow: "hidden",
-          }}
-        >
-          <table
-            style={{
-              width: "100%",
-              borderCollapse: "collapse",
-              fontSize: "13px",
-            }}
-          >
-            <thead>
-              <tr
-                style={{
-                  background: "var(--bg-surface)",
-                  borderBottom: "1px solid var(--border-primary)",
-                }}
-              >
-                {[
-                  "Name",
-                  "Sources",
-                  "Severities",
-                  "Channel",
-                  "Enabled",
-                  "",
-                ].map((h) => (
-                  <th
-                    key={h}
-                    style={{
-                      padding: "8px 12px",
-                      textAlign: "left",
-                      fontWeight: 500,
-                      color: "var(--text-muted)",
-                      fontSize: "12px",
-                    }}
-                  >
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rules.map((rule) => (
-                <tr
-                  key={rule.id}
-                  style={{
-                    borderBottom: "1px solid var(--border-primary)",
-                  }}
+        <ResourceTable
+          columns={COLUMNS}
+          chevron={false}
+          rows={rules.map((rule) => ({
+            id: rule.id,
+            cells: {
+              name: (
+                <span className="font-medium text-text-primary">
+                  {rule.name}
+                </span>
+              ),
+              sources: (
+                <span className="text-text-secondary">
+                  {rule.sourceFilter.length === 0
+                    ? "All"
+                    : rule.sourceFilter
+                        .map((src) => SOURCE_LABELS[src] ?? src)
+                        .join(", ")}
+                </span>
+              ),
+              severities: (
+                <span className="text-text-secondary">
+                  {rule.severityFilter.length === 0
+                    ? "All"
+                    : rule.severityFilter.map(capFirst).join(", ")}
+                </span>
+              ),
+              channel: (
+                <span className="text-text-primary">
+                  {rule.channelName ?? rule.channelId}
+                </span>
+              ),
+              enabled: (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => handleToggle(rule)}
                 >
-                  {/* Name */}
-                  <td
-                    style={{
-                      padding: "10px 12px",
-                      color: "var(--text-primary)",
-                      fontWeight: 500,
-                    }}
+                  {rule.enabled ? "On" : "Off"}
+                </Button>
+              ),
+              actions: (
+                <div className="flex justify-end gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => openEdit(rule)}
                   >
-                    {rule.name}
-                  </td>
-
-                  {/* Sources */}
-                  <td style={{ padding: "10px 12px" }}>
-                    {rule.sourceFilter.length === 0 ? (
-                      <span style={{ color: "var(--text-muted)" }}>All</span>
-                    ) : (
-                      rule.sourceFilter.map((src) => (
-                        <span key={src} style={pillStyle("var(--accent)")}>
-                          {SOURCE_LABELS[src]}
-                        </span>
-                      ))
-                    )}
-                  </td>
-
-                  {/* Severities */}
-                  <td style={{ padding: "10px 12px" }}>
-                    {rule.severityFilter.length === 0 ? (
-                      <span style={{ color: "var(--text-muted)" }}>All</span>
-                    ) : (
-                      rule.severityFilter.map((sev) => {
-                        const color =
-                          sev === "critical"
-                            ? "var(--error)"
-                            : sev === "warning"
-                              ? "var(--warning)"
-                              : "var(--accent)";
-                        return (
-                          <span key={sev} style={pillStyle(color)}>
-                            {capFirst(sev)}
-                          </span>
-                        );
-                      })
-                    )}
-                  </td>
-
-                  {/* Channel */}
-                  <td
-                    style={{
-                      padding: "10px 12px",
-                      color: "var(--text-primary)",
-                    }}
+                    Edit
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    style={{ color: "var(--error)" }}
+                    onClick={() => setDeleteTarget(rule)}
                   >
-                    {rule.channelName ?? rule.channelId}
-                  </td>
-
-                  {/* Toggle */}
-                  <td style={{ padding: "10px 12px" }}>
-                    <button
-                      type="button"
-                      onClick={() => handleToggle(rule)}
-                      style={{
-                        padding: "2px 10px",
-                        borderRadius: "9999px",
-                        border: "none",
-                        fontSize: "12px",
-                        fontWeight: 500,
-                        cursor: "pointer",
-                        background: rule.enabled
-                          ? "color-mix(in srgb, var(--success) 15%, transparent)"
-                          : "color-mix(in srgb, var(--text-muted) 15%, transparent)",
-                        color: rule.enabled
-                          ? "var(--success)"
-                          : "var(--text-muted)",
-                      }}
-                    >
-                      {rule.enabled ? "On" : "Off"}
-                    </button>
-                  </td>
-
-                  {/* Actions */}
-                  <td
-                    style={{
-                      padding: "10px 12px",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      style={{
-                        ...btnStyle,
-                        padding: "4px 10px",
-                        marginRight: "6px",
-                      }}
-                      onClick={() => openEdit(rule)}
-                    >
-                      Edit
-                    </button>
-                    {confirmDeleteId === rule.id ? (
-                      <>
-                        <button
-                          type="button"
-                          style={{
-                            ...dangerBtnStyle,
-                            padding: "4px 10px",
-                            marginRight: "4px",
-                          }}
-                          onClick={() => handleDelete(rule.id)}
-                        >
-                          Confirm
-                        </button>
-                        <button
-                          type="button"
-                          style={{ ...btnStyle, padding: "4px 10px" }}
-                          onClick={() => setConfirmDeleteId(null)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        style={{
-                          ...btnStyle,
-                          padding: "4px 10px",
-                          color: "var(--error)",
-                        }}
-                        onClick={() => setConfirmDeleteId(rule.id)}
-                      >
-                        Delete
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
+          }))}
+        />
       )}
 
-      {/* Modal overlay */}
       {showModal && (
         <div
-          className="glass-scrim"
-          style={{
-            position: "fixed",
-            inset: 0,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 1000,
-          }}
+          className="glass-scrim fixed inset-0 z-50 flex items-center justify-center"
           onClick={(e) => {
             if (e.target === e.currentTarget) closeModal();
           }}
         >
-          <div
-            className="glass-elevated rounded-2xl"
-            style={{
-              padding: "24px",
-              width: "100%",
-              maxWidth: "480px",
-              maxHeight: "80vh",
-              overflowY: "auto",
-            }}
-          >
-            <h3
-              style={{
-                margin: "0 0 16px",
-                fontSize: "16px",
-                fontWeight: 600,
-                color: "var(--text-primary)",
-              }}
-            >
-              {editingId ? "Edit Rule" : "Create Rule"}
+          <div className="glass-elevated max-h-[80vh] w-full max-w-[480px] overflow-y-auto rounded-2xl p-6">
+            <h3 className="m-0 mb-4 text-base font-medium text-text-primary">
+              {editingId ? "Edit rule" : "Create rule"}
             </h3>
+            {error && (
+              <div role="alert" className="mb-4">
+                <Alert variant="error">{error}</Alert>
+              </div>
+            )}
 
-            {/* Name */}
-            <div style={{ marginBottom: "14px" }}>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: "12px",
-                  fontWeight: 500,
-                  color: "var(--text-muted)",
-                  marginBottom: "4px",
-                }}
-              >
-                Name
-              </label>
+            <label className="mb-4 block text-xs font-medium text-text-muted">
+              Name
               <input
                 type="text"
                 value={formName}
                 onChange={(e) => setFormName(e.currentTarget.value)}
                 placeholder="e.g. Critical alerts to Slack"
-                style={{
-                  width: "100%",
-                  padding: "8px 10px",
-                  borderRadius: "6px",
-                  border: "1px solid var(--border-primary)",
-                  background: "var(--bg-surface)",
-                  color: "var(--text-primary)",
-                  fontSize: "13px",
-                  boxSizing: "border-box",
-                }}
+                className={`mt-1 ${INPUT_CLASS}`}
               />
-            </div>
+            </label>
 
-            {/* Source filter */}
-            <div style={{ marginBottom: "14px" }}>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: "12px",
-                  fontWeight: 500,
-                  color: "var(--text-muted)",
-                  marginBottom: "6px",
-                }}
-              >
-                Source filter{" "}
-                <span style={{ fontWeight: 400 }}>(empty = all sources)</span>
-              </label>
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "10px",
-                }}
-              >
+            <fieldset className="m-0 mb-4 border-0 p-0">
+              <legend className="mb-2 text-xs font-medium text-text-muted">
+                Source filter (empty = all sources)
+              </legend>
+              <div className="flex flex-col gap-3">
                 {NOTIF_SOURCE_CATEGORIES.map((cat) => (
                   <div key={cat.label}>
-                    <div
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: 600,
-                        textTransform: "uppercase",
-                        letterSpacing: "0.05em",
-                        color: "var(--text-muted)",
-                        marginBottom: "4px",
-                      }}
-                    >
+                    <div className="mb-1 text-[11px] font-medium text-text-muted">
                       {cat.label}
                     </div>
-                    <div
-                      style={{
-                        display: "flex",
-                        flexWrap: "wrap",
-                        gap: "8px 14px",
-                      }}
-                    >
+                    <div className="flex flex-wrap gap-x-4 gap-y-2">
                       {cat.sources.map((src) => (
                         <label
                           key={src}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            fontSize: "13px",
-                            color: "var(--text-primary)",
-                            cursor: "pointer",
-                          }}
+                          className="flex cursor-pointer items-center gap-1 text-[13px] text-text-primary"
                         >
                           <input
                             type="checkbox"
@@ -597,36 +365,17 @@ export default function NotificationRules() {
                   </div>
                 ))}
               </div>
-            </div>
+            </fieldset>
 
-            {/* Severity filter */}
-            <div style={{ marginBottom: "14px" }}>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: "12px",
-                  fontWeight: 500,
-                  color: "var(--text-muted)",
-                  marginBottom: "6px",
-                }}
-              >
-                Severity filter{" "}
-                <span style={{ fontWeight: 400 }}>
-                  (empty = all severities)
-                </span>
-              </label>
-              <div style={{ display: "flex", gap: "12px" }}>
+            <fieldset className="m-0 mb-4 border-0 p-0">
+              <legend className="mb-2 text-xs font-medium text-text-muted">
+                Severity filter (empty = all severities)
+              </legend>
+              <div className="flex gap-3">
                 {NOTIF_SEVERITIES.map((sev) => (
                   <label
                     key={sev}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "4px",
-                      fontSize: "13px",
-                      color: "var(--text-primary)",
-                      cursor: "pointer",
-                    }}
+                    className="flex cursor-pointer items-center gap-1 text-[13px] text-text-primary"
                   >
                     <input
                       type="checkbox"
@@ -637,96 +386,71 @@ export default function NotificationRules() {
                   </label>
                 ))}
               </div>
+            </fieldset>
+
+            <div className="mb-4">
+              {channelsFailed ? (
+                channelsAlert
+              ) : (
+                <label className="block text-xs font-medium text-text-muted">
+                  Channel
+                  <select
+                    value={formChannelId}
+                    onChange={(e) => setFormChannelId(e.currentTarget.value)}
+                    className={`mt-1 ${INPUT_CLASS}`}
+                  >
+                    {channels.length === 0 ? (
+                      <option value="">No channels available</option>
+                    ) : (
+                      !formChannelId && (
+                        <option value="">Select a channel</option>
+                      )
+                    )}
+                    {channels.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.name} ({ch.type})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
 
-            {/* Channel */}
-            <div style={{ marginBottom: "14px" }}>
-              <label
-                style={{
-                  display: "block",
-                  fontSize: "12px",
-                  fontWeight: 500,
-                  color: "var(--text-muted)",
-                  marginBottom: "4px",
-                }}
-              >
-                Channel
-              </label>
-              <select
-                value={formChannelId}
-                onChange={(e) => setFormChannelId(e.currentTarget.value)}
-                style={{
-                  width: "100%",
-                  padding: "8px 10px",
-                  borderRadius: "6px",
-                  border: "1px solid var(--border-primary)",
-                  background: "var(--bg-surface)",
-                  color: "var(--text-primary)",
-                  fontSize: "13px",
-                  boxSizing: "border-box",
-                }}
-              >
-                {channels.length === 0 && (
-                  <option value="">No channels available</option>
-                )}
-                {channels.map((ch) => (
-                  <option key={ch.id} value={ch.id}>
-                    {ch.name} ({ch.type})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <label className="mb-6 flex cursor-pointer items-center gap-2 text-[13px] text-text-primary">
+              <input
+                type="checkbox"
+                checked={formEnabled}
+                onChange={() => setFormEnabled(!formEnabled)}
+              />
+              Enabled
+            </label>
 
-            {/* Enabled */}
-            <div style={{ marginBottom: "20px" }}>
-              <label
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  fontSize: "13px",
-                  color: "var(--text-primary)",
-                  cursor: "pointer",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={formEnabled}
-                  onChange={() => setFormEnabled(!formEnabled)}
-                />
-                Enabled
-              </label>
-            </div>
-
-            {/* Actions */}
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "flex-end",
-                gap: "8px",
-              }}
-            >
-              <button type="button" style={btnStyle} onClick={closeModal}>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={closeModal}>
                 Cancel
-              </button>
-              <button
-                type="button"
-                style={{
-                  ...primaryBtnStyle,
-                  opacity: saving ? 0.6 : 1,
-                }}
+              </Button>
+              <Button
                 disabled={saving || !formName.trim() || !formChannelId}
                 onClick={handleSave}
               >
-                {saving ? "Saving..." : editingId ? "Update" : "Create"}
-              </button>
+                {saving ? "Saving…" : editingId ? "Update" : "Create"}
+              </Button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Delete confirmation dialog */}
-      {/* (inline in table row — no separate overlay needed) */}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Delete rule"
+          message={`This permanently deletes the routing rule "${deleteTarget.name}".`}
+          confirmLabel="Delete"
+          danger
+          loading={deleting}
+          onConfirm={() => handleDelete(deleteTarget.id)}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </div>
   );
 }

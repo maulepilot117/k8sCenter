@@ -307,7 +307,7 @@ test("a redacted object shows only its position", async () => {
   const rows = [...root.querySelectorAll("tbody tr")];
   expect(rows).toHaveLength(3);
   expect(rows[1].textContent).toBe(
-    "2Object #2 — you no longer have access to this resource",
+    "2Object #2: you no longer have access to this resource",
   );
   expect(root.textContent).toContain(
     "2 objects are hidden because you no longer have access to them.",
