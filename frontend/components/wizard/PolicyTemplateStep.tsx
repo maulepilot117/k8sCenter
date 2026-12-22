@@ -28,7 +28,7 @@ export function PolicyTemplateStep({
 
         return (
           <div key={cat}>
-            <h3 className="text-sm font-semibold text-text-primary mb-3">
+            <h3 className="text-sm font-medium text-text-primary mb-3">
               {cat}
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -53,7 +53,7 @@ export function PolicyTemplateStep({
                     <p className="text-xs text-text-muted mb-3">
                       {tmpl.description}
                     </p>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-3">
                       {tmpl.engines.map((eng) => (
                         <EngineBadge key={eng} engine={eng} />
                       ))}

@@ -28,12 +28,11 @@ test("StatusBadge and DriftBadge show the label in the lifecycle color", () => {
       <DriftBadge status="InSync" />
     </>,
   );
-  expect((getByText("SyncFailed") as HTMLElement).style.color).toBe(
+  expect((getByText("Sync failed") as HTMLElement).style.color).toBe(
     "var(--error)",
   );
-  expect((getByText("InSync") as HTMLElement).style.color).toBe(
-    "var(--success)",
-  );
+  // Healthy is a dot and plain text.
+  expect((getByText("In sync") as HTMLElement).style.color).toBe("");
 });
 
 test("SourceBadge labels the source and renders nothing without one", () => {
@@ -63,7 +62,7 @@ test("ESODriftIndicator explains each drift state", () => {
   expect(container.textContent).toContain("matches the hash ESO recorded");
 
   rerender(<ESODriftIndicator status="Unknown" />);
-  expect(container.textContent).toBe("Unknown");
+  expect(container.textContent).toBe("Drift unknown");
 
   const reason: DriftUnknownReason = "rbac_denied";
   rerender(<ESODriftIndicator status="Unknown" reason={reason} />);
@@ -88,6 +87,12 @@ test("ESONotDetected links to the ESO chart in a new tab", () => {
   expect(a.getAttribute("rel")).toBe("noopener noreferrer");
   expect(a.className).toContain("text-brand");
   body().getByText(/External Secrets Operator is not installed/);
+});
+
+test("ESONotDetected does not call an unreachable cluster uninstalled", () => {
+  render(<ESONotDetected reason="unreachable" />);
+  body().getByText(/Could not check this cluster/);
+  expect(body().queryByText(/is not installed/)).toBeNull();
 });
 
 test("BackendRefsTable links resolved Services and marks resolution", () => {

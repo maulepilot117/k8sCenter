@@ -225,3 +225,23 @@ test("closing the dialog while a poll is in flight schedules no further poll", a
   await settle();
   expect(pending.length).toBe(0);
 });
+
+test("a failed progress poll says so and clears once a poll succeeds", async () => {
+  const pending = capturePollTimers();
+  stub("resolveStoreScope", async () => scopeOf(1));
+  stub("bulkRefresh", async () => ({ data: { jobId: "job-1" } }));
+  let polls = 0;
+  stub("getBulkRefreshJob", async () => {
+    if (++polls === 1) throw new Error("job lookup failed");
+    return { data: jobOf(false) };
+  });
+
+  await mount();
+  fireEvent.click(body().getByRole("button", { name: "Refresh 1" }));
+  await settle();
+  expect(body().getByRole("alert").textContent).toContain("job lookup failed");
+
+  await act(async () => pending.shift()?.());
+  await settle();
+  expect(body().queryByRole("alert")).toBeNull();
+});

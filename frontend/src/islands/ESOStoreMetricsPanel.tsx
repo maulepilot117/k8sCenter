@@ -24,6 +24,14 @@ interface Props {
 
 const EM_DASH = "—";
 
+/** The backend's in-band error strings, as sentences. */
+const ERROR_TEXT: Record<string, string> = {
+  "rate metrics offline":
+    "Rate metrics are unavailable. Check that Prometheus is reachable.",
+  "rate metrics unavailable on remote clusters":
+    "Rate metrics are not available on remote clusters.",
+};
+
 function formatRate(rpm: number | null): string {
   if (rpm === null) return EM_DASH;
   if (rpm < 0.01) return "< 0.01";
@@ -77,7 +85,7 @@ export default function ESOStoreMetricsPanel({
           setData({
             ratePerMin: null,
             last24h: null,
-            error: "rate metrics offline",
+            error: "Rate metrics could not be loaded.",
           });
         }
       } finally {
@@ -97,34 +105,30 @@ export default function ESOStoreMetricsPanel({
       aria-label="Store request rate and cost"
     >
       <div className="flex items-baseline justify-between mb-4">
-        <h2 className="text-sm font-semibold text-text-primary">
-          Request rate
-        </h2>
+        <h2 className="text-sm font-medium text-text-primary">Request rate</h2>
         {loading && <Spinner className="text-brand" />}
       </div>
 
       {!loading && data?.error ? (
         <p className="text-sm text-text-muted">
-          {data.error === "rate metrics offline"
-            ? "Rate metrics offline — Prometheus is unavailable."
-            : data.error}
+          {ERROR_TEXT[data.error] ?? data.error}
         </p>
       ) : !loading && data ? (
         <>
           <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
             <div>
-              <dt className="text-text-muted text-xs uppercase tracking-wide">
-                Per minute (last 5m)
+              <dt className="text-xs text-text-muted">
+                Requests per minute (last 5m)
               </dt>
-              <dd className="text-text-primary font-mono mt-1 text-lg">
+              <dd className="text-text-primary font-mono tabular-nums mt-1 text-lg">
                 {formatRate(data.ratePerMin)}
               </dd>
             </div>
             <div>
-              <dt className="text-text-muted text-xs uppercase tracking-wide">
-                Last 24h
+              <dt className="text-xs text-text-muted">
+                Requests in the last 24h
               </dt>
-              <dd className="text-text-primary font-mono mt-1 text-lg">
+              <dd className="text-text-primary font-mono tabular-nums mt-1 text-lg">
                 {formatCount(data.last24h)}
               </dd>
             </div>
@@ -133,7 +137,7 @@ export default function ESOStoreMetricsPanel({
           {data.cost && (
             <div className="mt-4 pt-4 border-t border-border-subtle">
               <div className="flex items-baseline justify-between mb-1">
-                <span className="text-text-muted text-xs uppercase tracking-wide">
+                <span className="text-xs text-text-muted">
                   Estimated 24h spend
                 </span>
                 <span className="text-text-primary font-mono text-base">
@@ -146,12 +150,14 @@ export default function ESOStoreMetricsPanel({
               <p className="text-xs text-text-muted leading-snug">
                 Rates as of {formatSnapshotDate(data.cost.lastUpdated)} for{" "}
                 {data.cost.billingProvider}; not connected to live billing.
+                {data.cost.billingProvider === "aws-parameter-store-advanced" &&
+                  " Assumes advanced parameters; standard parameters are free."}
               </p>
             </div>
           )}
-          {!data.cost && data.ratePerMin !== null && (
+          {!data.cost && data.last24h !== null && (
             <p className="text-xs text-text-muted mt-3 leading-snug">
-              Self-hosted provider — no cost estimate.
+              No cost estimate for this provider.
             </p>
           )}
         </>

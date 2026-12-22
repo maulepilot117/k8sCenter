@@ -4,6 +4,8 @@ import {
   ExpiryBadge,
   StatusBadge,
 } from "@/components/ui/CertificateBadges.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
@@ -79,80 +81,30 @@ export default function CertificatesList() {
   );
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "20px",
-      }}
-    >
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-        }}
+    <div>
+      <PageHeader
+        title="Certificates"
+        description={
+          expiringOnly
+            ? "cert-manager certificates that are expiring or expired"
+            : "cert-manager certificates in all namespaces"
+        }
       >
-        <div>
-          <h1 style={{ fontSize: "24px", fontWeight: 500, margin: 0 }}>
-            Certificates
-          </h1>
-          <p
-            style={{
-              fontSize: "13px",
-              color: "var(--text-muted)",
-              margin: "4px 0 0",
-            }}
-          >
-            cert-manager certificates across all namespaces.
-            {expiringOnly && " Showing expiring and expired certificates only."}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setWizardOpen(true)}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "6px",
-            padding: "8px 16px",
-            fontSize: "13px",
-            fontWeight: 600,
-            color: "var(--bg-base)",
-            background: "var(--accent)",
-            borderRadius: "9px",
-            border: "none",
-            cursor: "pointer",
-            whiteSpace: "nowrap",
-            fontFamily: "inherit",
-          }}
-        >
-          Create Certificate
-        </button>
+        <Button onClick={() => setWizardOpen(true)}>Create certificate</Button>
+      </PageHeader>
 
-        {wizardOpen && (
-          <CertificateWizard onClose={() => setWizardOpen(false)} />
-        )}
-      </div>
+      {wizardOpen && <CertificateWizard onClose={() => setWizardOpen(false)} />}
 
       {/* Filters */}
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "16px",
-        }}
-      >
-        <div style={{ flex: 1, maxWidth: "320px" }}>
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <div className="max-w-xs flex-1">
           <SearchBar
             value={search}
             onInput={(v) => {
               setSearch(v);
               setPage(1);
             }}
-            placeholder="Filter by name, namespace, issuer..."
+            placeholder="Filter by name, namespace, issuer…"
           />
         </div>
         <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
@@ -181,73 +133,62 @@ export default function CertificatesList() {
       )}
 
       {!loading && !error && filtered.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-border-primary">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border-primary bg-surface">
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Name
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Namespace
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Status
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Issuer
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  DNS Names
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Expires
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {displayed.map((c) => (
-                <tr key={c.uid} className="hover:bg-hover/30">
-                  <td className="px-3 py-2">
-                    <a
-                      href={`/security/certificates/${c.namespace}/${c.name}`}
-                      className="font-medium hover:underline"
-                      style={{ color: "var(--accent)" }}
-                    >
-                      {c.name}
-                    </a>
-                  </td>
-                  <td className="px-3 py-2 text-text-secondary">
-                    {c.namespace}
-                  </td>
-                  <td className="px-3 py-2">
-                    <StatusBadge status={c.status} />
-                  </td>
-                  <td className="px-3 py-2 text-text-secondary">
+        <ResourceTable
+          chevron={false}
+          columns={[
+            { key: "name", label: "Name", width: "1.4fr" },
+            { key: "namespace", label: "Namespace", width: "1fr" },
+            { key: "status", label: "Status", width: "96px" },
+            { key: "issuer", label: "Issuer", width: "1fr" },
+            { key: "dns", label: "DNS names", width: "1.6fr" },
+            { key: "expires", label: "Expires", width: "88px" },
+          ]}
+          rows={displayed.map((c) => {
+            const dns = (c.dnsNames ?? []).join(", ");
+            return {
+              id: c.uid,
+              cells: {
+                name: (
+                  <a
+                    href={`/security/certificates/${c.namespace}/${c.name}`}
+                    className="font-mono text-[13px] hover:underline"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    {c.name}
+                  </a>
+                ),
+                namespace: (
+                  <span className="text-text-secondary">{c.namespace}</span>
+                ),
+                status: <StatusBadge status={c.status} />,
+                issuer: (
+                  <span className="text-text-secondary">
                     {c.issuerRef.name}
-                  </td>
-                  <td className="px-3 py-2 text-text-secondary text-xs truncate max-w-[200px]">
-                    {(c.dnsNames ?? []).join(", ") || "—"}
-                  </td>
-                  <td className="px-3 py-2">
-                    <ExpiryBadge daysRemaining={c.daysRemaining} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </span>
+                ),
+                dns: (
+                  <span
+                    className="line-clamp-2 text-xs text-text-secondary"
+                    title={dns}
+                  >
+                    {dns || "—"}
+                  </span>
+                ),
+                expires: (
+                  <ExpiryBadge
+                    daysRemaining={c.daysRemaining}
+                    criticalDays={c.criticalThresholdDays}
+                  />
+                ),
+              },
+            };
+          })}
+        />
       )}
 
       {/* Pagination */}
       {!loading && !error && filtered.length > PAGE_SIZE && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
+        <div className="mt-4 flex items-center justify-between">
           <p className="text-sm text-text-muted">
             {filtered.length} certificates &middot; Page {currentPage} of{" "}
             {totalPages}
@@ -289,8 +230,10 @@ export default function CertificatesList() {
               }}
             >
               {certs.length === 0
-                ? "No certificates found. Certificates will appear here once cert-manager issues them."
-                : "No certificates match your filters."}
+                ? "No certificates yet. They appear here once cert-manager issues them."
+                : expiringOnly && !search
+                  ? "No certificates are expiring or expired."
+                  : "No certificates match your filters."}
             </p>
           </div>
         </WidgetShell>

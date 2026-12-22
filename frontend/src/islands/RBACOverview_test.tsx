@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { setAccessToken } from "@/lib/api.ts";
+import { computeEffectivePermissions, subjectKey } from "@/lib/rbac-utils.ts";
 import {
   act,
   body,
@@ -139,7 +140,7 @@ test("the filter matches subject, role and binding names", async () => {
   render(<RBACOverview />);
   await settle();
   const box = body().getByPlaceholderText(
-    "Filter by subject, role, or binding...",
+    "Filter by subject, role, or binding…",
   );
   fireEvent.change(box, { target: { value: "DEVS" } });
   expect(body().getByText("1 of 4 entries")).toBeTruthy();
@@ -153,16 +154,16 @@ test("clicking a subject lists its effective permissions, clicking again hides t
   stubApi();
   render(<RBACOverview />);
   await settle();
-  expect(body().queryByText(/Effective Permissions/)).toBeNull();
+  expect(body().queryByText(/Permissions bound to/)).toBeNull();
   fireEvent.click(rowOf("devs"));
-  expect(body().getByText("Effective Permissions: devs")).toBeTruthy();
-  expect(body().getByText("pods,pods/log")).toBeTruthy();
+  expect(body().getByText("Permissions bound to devs")).toBeTruthy();
+  expect(body().getByText("pods, pods/log")).toBeTruthy();
   expect(body().getByText("deployments")).toBeTruthy();
   expect(
     body().getAllByText("Role: developer (via dev-binding in default)").length,
   ).toBe(2);
   fireEvent.click(rowOf("devs"));
-  expect(body().queryByText(/Effective Permissions/)).toBeNull();
+  expect(body().queryByText(/Permissions bound to/)).toBeNull();
 });
 
 test("clicking another subject switches the panel", async () => {
@@ -174,7 +175,7 @@ test("clicking another subject switches the panel", async () => {
     .getAllByRole("cell", { name: "alice" })
     .map((c: HTMLElement) => c.closest("tr") as HTMLElement)[0];
   fireEvent.click(aliceRow);
-  expect(body().getByText("Effective Permissions: alice")).toBeTruthy();
+  expect(body().getByText("Permissions bound to alice")).toBeTruthy();
 });
 
 test("clicking a link in a row does not select the subject", async () => {
@@ -184,7 +185,7 @@ test("clicking a link in a row does not select the subject", async () => {
   const link = rowOf("devs").querySelector("a") as HTMLAnchorElement;
   link.addEventListener("click", (e) => e.preventDefault());
   fireEvent.click(link);
-  expect(body().queryByText(/Effective Permissions/)).toBeNull();
+  expect(body().queryByText(/Permissions bound to/)).toBeNull();
 });
 
 test("a failed load shows the error and no table", async () => {
@@ -206,4 +207,31 @@ test("renders nothing and fetches nothing on the server", async () => {
   } finally {
     setBrowser(true);
   }
+});
+
+test("two service accounts with one name keep their own permissions", async () => {
+  const bind = (ns: string, role: string) => ({
+    metadata: { name: `${role}-binding`, namespace: ns },
+    roleRef: { kind: "Role", name: role, apiGroup: "" },
+    subjects: [{ kind: "ServiceAccount", name: "runner", namespace: ns }],
+  });
+  const role = (ns: string, name: string, resource: string) => [
+    `${ns}:${name}`,
+    {
+      metadata: { name, namespace: ns },
+      rules: [{ apiGroups: [""], resources: [resource], verbs: ["get"] }],
+    },
+  ];
+  const rules = computeEffectivePermissions(
+    subjectKey("ServiceAccount", "runner", "a"),
+    [bind("a", "reader"), bind("b", "secrets"), bind("a", "missing")],
+    new Map([
+      role("a", "reader", "pods"),
+      role("b", "secrets", "secrets"),
+    ] as never),
+  );
+  expect(rules.map((r) => r.resources[0])).toEqual([
+    "pods",
+    "(role not found)",
+  ]);
 });

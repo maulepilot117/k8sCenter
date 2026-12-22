@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import BarRow from "@/components/charts/BarRow.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { GaugeRing } from "@/components/ui/GaugeRing.tsx";
 import { RemoteRefreshHint } from "@/components/ui/LiveBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import {
-  EngineBadge,
-  SEVERITY_COLORS,
   SEVERITY_ORDER,
   SeverityBadge,
 } from "@/components/ui/PolicyBadges.tsx";
@@ -20,7 +20,6 @@ import { resourceHref } from "@/lib/k8s-links.ts";
 import type {
   ComplianceScore,
   NormalizedViolation,
-  SeverityCounts,
 } from "@/lib/policy-types.ts";
 import { scoreColor } from "@/lib/score-color.ts";
 import { useWsRefetch } from "@/lib/useWsRefetch.ts";
@@ -33,43 +32,11 @@ import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 const TOP_POLICIES = 5;
 const TOP_RESOURCES = 8;
 
-function SeverityBar({
-  label,
-  counts,
-}: {
-  label: string;
-  counts: SeverityCounts;
-}) {
-  const pct = counts.total > 0 ? (counts.pass / counts.total) * 100 : 100;
-  const color = SEVERITY_COLORS[label] ?? "var(--text-muted)";
-  return (
-    <div className="flex items-center gap-3">
-      <span className="text-xs font-medium w-16 text-right" style={{ color }}>
-        {label}
-      </span>
-      <div className="flex-1 h-3 rounded-full overflow-hidden bg-elevated">
-        <div
-          className="h-full rounded-full"
-          style={{
-            width: "100%",
-            backgroundColor: color,
-            opacity: 0.8,
-            transform: `scaleX(${pct / 100})`,
-            transformOrigin: "left center",
-            transition: "transform 0.8s cubic-bezier(0.16, 1, 0.3, 1)",
-          }}
-        />
-      </div>
-      <span className="text-xs text-text-muted w-20">
-        {counts.pass}/{counts.total} pass
-      </span>
-    </div>
-  );
-}
-
 export default function ComplianceDashboard() {
   const [scores, setScores] = useState<ComplianceScore[]>([]);
-  const [violations, setViolations] = useState<NormalizedViolation[]>([]);
+  const [violations, setViolations] = useState<
+    NormalizedViolation[] | null | undefined
+  >();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -102,8 +69,8 @@ export default function ComplianceDashboard() {
 
   // Violations power the "what's in violation" preview. Fetched once (the
   // full RBAC-filtered list) and filtered client-side by the picker, so a
-  // namespace change needs no refetch. Failures here are non-fatal — the
-  // score is the primary content; the preview just stays empty.
+  // namespace change needs no refetch. A failure is not fatal, since the score
+  // is the primary content, but the preview says so: undefined is loading, null is failed.
   const fetchViolations = useCallback(async () => {
     try {
       const res = await apiGet<NormalizedViolation[]>(
@@ -111,7 +78,7 @@ export default function ComplianceDashboard() {
       );
       setViolations(Array.isArray(res.data) ? res.data : []);
     } catch {
-      // keep the page usable even if the violations list is unavailable
+      setViolations(null);
     }
   }, []);
 
@@ -160,7 +127,7 @@ export default function ComplianceDashboard() {
 
   // Derive the "what's in violation" preview from the full list, scoped the
   // same way the score is (namespace-strict), so the two always agree.
-  const scopedViolations = scopeViolations(violations, ns);
+  const scopedViolations = scopeViolations(violations ?? [], ns);
   const topPolicies = failingPolicies(scopedViolations, TOP_POLICIES);
   const topResources = worstResources(scopedViolations, TOP_RESOURCES);
   const violationsHref = scoped
@@ -168,61 +135,22 @@ export default function ComplianceDashboard() {
     : "/security/violations";
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "20px",
-      }}
-    >
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "16px",
-        }}
+    <div>
+      <PageHeader
+        title="Compliance"
+        description={
+          scoped
+            ? `Share of policies with no violations in ${ns}, weighted by severity`
+            : "Share of policies with no violations, weighted by severity"
+        }
       >
-        <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            Compliance
-          </h1>
-          <p
-            style={{
-              margin: "4px 0 0",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            {scoped
-              ? `Weighted compliance for namespace "${ns}".`
-              : "Weighted cluster-wide compliance based on policy pass/fail rates."}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <RemoteRefreshHint />
-          {!loading && (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={handleRefresh}
-              disabled={refreshing}
-            >
-              {refreshing ? "Refreshing..." : "Refresh"}
-            </Button>
-          )}
-        </div>
-      </div>
+        <RemoteRefreshHint />
+        {!loading && (
+          <Button variant="ghost" onClick={handleRefresh} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </Button>
+        )}
+      </PageHeader>
 
       {loading && (
         <div className="flex justify-center py-12">
@@ -240,47 +168,41 @@ export default function ComplianceDashboard() {
         <WidgetShell>
           <div style={{ textAlign: "center", padding: "32px 0" }}>
             <p style={{ color: "var(--text-muted)" }}>
-              No compliance data available. Install a policy engine and define
-              policies to see scores.
+              No compliance data. Install a policy engine and define policies to
+              see a score.
             </p>
           </div>
         </WidgetShell>
       )}
 
       {!loading && !error && primaryScore && (
-        <>
+        <div className="flex flex-col gap-5">
           {/* Cluster overview */}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "20px" }}>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
             {/* Score ring */}
-            <div style={{ flex: "1 1 280px", minWidth: "260px" }}>
-              <WidgetShell
-                title={scoped ? `Namespace: ${ns}` : "Cluster Score"}
-              >
+            <div className="min-w-0">
+              <WidgetShell title={scoped ? `Score for ${ns}` : "Cluster score"}>
                 <div className="flex flex-col items-center justify-center">
                   <GaugeRing
                     value={primaryScore.score}
                     size={140}
                     strokeWidth={10}
                     color={scoreColor(primaryScore.score)}
-                    label={scoped ? "Namespace" : "Cluster"}
+                    label="weighted"
                     valueSize="28px"
                   />
                   <p className="mt-3 text-sm text-text-secondary">
-                    {primaryScore.pass}/{primaryScore.total} passing
-                    {primaryScore.warn > 0 && (
-                      <span className="text-warning ml-2">
-                        ({primaryScore.warn} warnings)
-                      </span>
-                    )}
+                    {primaryScore.pass} of {primaryScore.total} policies pass
+                    {primaryScore.warn > 0 && `, ${primaryScore.warn} warnings`}
                   </p>
                 </div>
               </WidgetShell>
             </div>
 
             {/* Severity breakdown */}
-            <div style={{ flex: "2 1 340px", minWidth: "300px" }}>
-              <WidgetShell title="Severity Breakdown">
-                <div className="space-y-3">
+            <div className="min-w-0 lg:col-span-2">
+              <WidgetShell title="Policies passing, by severity">
+                <div>
                   {SEVERITY_ORDER.map((sev) => {
                     const counts = primaryScore.bySeverity?.[sev] ?? {
                       pass: 0,
@@ -289,7 +211,14 @@ export default function ComplianceDashboard() {
                     };
                     if (counts.total === 0) return null;
                     return (
-                      <SeverityBar key={sev} label={sev} counts={counts} />
+                      <BarRow
+                        key={sev}
+                        label={sev.charAt(0).toUpperCase() + sev.slice(1)}
+                        labelWidth={72}
+                        value={counts.pass}
+                        max={counts.total}
+                        suffix={`${counts.pass} of ${counts.total}`}
+                      />
                     );
                   })}
                   {!primaryScore.bySeverity && (
@@ -303,7 +232,13 @@ export default function ComplianceDashboard() {
           </div>
 
           {/* What's in violation */}
-          {scopedViolations.length === 0 ? (
+          {violations === undefined ? null : violations === null ? (
+            <WidgetShell title="Violations">
+              <p className="m-0 text-sm text-text-muted">
+                Could not load violations. Use Refresh to try again.
+              </p>
+            </WidgetShell>
+          ) : scopedViolations.length === 0 ? (
             <WidgetShell title="Violations">
               <p className="text-sm text-text-muted py-2">
                 No active violations in{" "}
@@ -318,24 +253,13 @@ export default function ComplianceDashboard() {
                 gap: "12px",
               }}
             >
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "20px" }}>
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
                 {/* Failing policies — grouped by impact */}
-                <div style={{ flex: "1 1 320px", minWidth: "300px" }}>
-                  <WidgetShell title="Failing Policies">
+                <div className="min-w-0">
+                  <WidgetShell title="Failing policies">
                     <div className="space-y-2">
                       {topPolicies.map((g) => (
                         <div key={g.policy} className="flex items-center gap-3">
-                          <span
-                            style={{
-                              width: "6px",
-                              height: "6px",
-                              borderRadius: "50%",
-                              flexShrink: 0,
-                              background:
-                                SEVERITY_COLORS[g.severity] ??
-                                "var(--text-muted)",
-                            }}
-                          />
                           <span
                             className="text-sm font-medium flex-1 truncate"
                             style={{ color: "var(--text-primary)" }}
@@ -344,9 +268,9 @@ export default function ComplianceDashboard() {
                             {g.policy}
                           </span>
                           <SeverityBadge severity={g.severity} />
-                          <EngineBadge engine={g.engine} />
-                          <span className="text-xs text-text-muted w-24 text-right tabular-nums">
-                            {g.count} {g.count === 1 ? "resource" : "resources"}
+                          <span className="text-xs text-text-muted w-24 whitespace-nowrap text-right tabular-nums">
+                            {g.count}{" "}
+                            {g.count === 1 ? "violation" : "violations"}
                           </span>
                         </div>
                       ))}
@@ -355,9 +279,9 @@ export default function ComplianceDashboard() {
                 </div>
 
                 {/* Worst individual violating resources */}
-                <div style={{ flex: "2 1 360px", minWidth: "320px" }}>
-                  <WidgetShell title="Worst Resources">
-                    <div className="space-y-2">
+                <div className="min-w-0 lg:col-span-2">
+                  <WidgetShell title="Most severe violations">
+                    <div className="space-y-3">
                       {topResources.map((vio, i) => {
                         const href = resourceHref(
                           vio.kind,
@@ -403,7 +327,7 @@ export default function ComplianceDashboard() {
                                 title={vio.message}
                               >
                                 {vio.policy}
-                                {vio.message ? ` — ${vio.message}` : ""}
+                                {vio.message ? `: ${vio.message}` : ""}
                               </p>
                             </div>
                           </div>
@@ -419,14 +343,14 @@ export default function ComplianceDashboard() {
                 className="text-sm hover:underline self-start"
                 style={{ color: "var(--accent)" }}
               >
-                View all violations →
+                View all violations
               </a>
             </div>
           )}
 
           {/* Compliance trend chart */}
           <ComplianceTrendChart />
-        </>
+        </div>
       )}
     </div>
   );

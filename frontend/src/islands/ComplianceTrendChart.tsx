@@ -471,10 +471,10 @@ export default function ComplianceTrendChart() {
   const ranges: TimeRange[] = [7, 30, 90];
 
   return (
-    <div className="rounded-lg border border-border-primary p-6 bg-elevated mb-8">
+    <div className="rounded-2xl border border-border-primary bg-surface p-5">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-lg font-semibold text-text-primary">
-          Compliance Trend
+        <h3 className="m-0 text-sm font-medium text-text-primary">
+          Cluster score over time
         </h3>
         <div className="flex gap-1">
           {ranges.map((r) => (
@@ -544,7 +544,7 @@ export default function ComplianceTrendChart() {
         realPoints.length === 0 &&
         gapDays.length === 0 && (
           <p className="text-sm text-text-muted py-12 text-center">
-            Compliance trend data will appear after the first snapshot.
+            The trend starts with the first recorded score.
           </p>
         )}
 
@@ -553,49 +553,49 @@ export default function ComplianceTrendChart() {
           <div className="flex gap-6 mb-4 text-sm">
             {current !== null && (
               <div>
-                <span className="text-text-muted">Current:</span>
+                <span className="text-text-muted">Latest</span>
                 <span
-                  className="font-semibold"
+                  className="ml-2 font-mono tabular-nums"
                   style={{ color: scoreColor(current) }}
                 >
-                  {current.toFixed(1)}
+                  {current.toFixed(1)}%
                 </span>
               </div>
             )}
             {delta !== null && (
               <div>
-                <span className="text-text-muted">&#916;</span>
+                <span className="text-text-muted">Change</span>
                 <span
                   data-testid="compliance-trend-delta"
-                  className="font-semibold"
+                  className="ml-2 font-mono tabular-nums"
                   style={{
-                    color: delta >= 0 ? "var(--success)" : "var(--error)",
+                    color: delta < 0 ? "var(--error)" : "var(--text-primary)",
                   }}
                 >
                   {delta >= 0 ? "+" : ""}
-                  {delta.toFixed(1)}
+                  {delta.toFixed(1)} points
                 </span>
               </div>
             )}
             {best !== null && (
               <div>
-                <span className="text-text-muted">Best:</span>
+                <span className="text-text-muted">Best</span>
                 <span
                   data-testid="compliance-trend-best"
-                  className="font-semibold text-text-primary"
+                  className="ml-2 font-mono tabular-nums text-text-primary"
                 >
-                  {best.toFixed(1)}
+                  {best.toFixed(1)}%
                 </span>
               </div>
             )}
             {worst !== null && (
               <div>
-                <span className="text-text-muted">Worst:</span>
+                <span className="text-text-muted">Worst</span>
                 <span
                   data-testid="compliance-trend-worst"
-                  className="font-semibold text-text-primary"
+                  className="ml-2 font-mono tabular-nums text-text-primary"
                 >
-                  {worst.toFixed(1)}
+                  {worst.toFixed(1)}%
                 </span>
               </div>
             )}

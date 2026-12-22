@@ -95,7 +95,7 @@ test("certificates list honours ?status=expiring", async () => {
   const root = view.container;
   expect(root.textContent).toContain("2 of 3 certificates");
   expect(root.textContent).toContain(
-    "Showing expiring and expired certificates only.",
+    "certificates that are expiring or expired",
   );
   expect(root.textContent).not.toContain("alpha");
   expect(root.textContent).toContain("beta");
@@ -160,7 +160,7 @@ test("issuers list merges issuers and cluster issuers", async () => {
   expect(text).toContain("root-ca");
   expect(text).toContain("https://acme.example");
   expect(text).toContain("BadCA");
-  expect(text).toContain("Not Ready");
+  expect(text).toContain("Not ready");
 });
 
 const DETAIL = {
@@ -193,9 +193,9 @@ test("certificate detail renders threshold attribution", async () => {
   const view = render(<CertificateDetail namespace="default" name="alpha" />);
   await settle();
   const text = view.container.textContent ?? "";
-  expect(text).toContain("Warns at 60d");
+  expect(text).toContain("Warns at 60 days");
   expect(text).toContain("From Issuer le");
-  expect(text).toContain("critical at 10d");
+  expect(text).toContain("critical at 10 days");
   expect(text).toContain("From this certificate");
 });
 
@@ -225,24 +225,24 @@ test("re-issue asks for confirmation before posting", async () => {
   await act(async () => {
     fireEvent.click(buttonByLabel(root, "Re-issue"));
   });
-  expect(root.textContent).toContain("Confirm Re-issue");
+  expect(root.textContent).toContain("Re-issue this certificate?");
   expect(posts).toEqual([]);
   await act(async () => {
     fireEvent.click(buttonByLabel(root, "Cancel"));
   });
-  expect(root.textContent).not.toContain("Confirm Re-issue");
+  expect(root.textContent).not.toContain("Re-issue this certificate?");
   await act(async () => {
     fireEvent.click(buttonByLabel(root, "Re-issue"));
   });
   await act(async () => {
-    fireEvent.click(buttonByLabel(root, "Yes, re-issue"));
+    fireEvent.click(buttonByLabel(root, "Re-issue certificate"));
   });
   await settle();
   expect(posts).toEqual([
     "/api/v1/certificates/certificates/default/alpha/reissue",
   ]);
   expect(root.textContent).toContain("Re-issue triggered.");
-  expect(root.textContent).not.toContain("Confirm Re-issue");
+  expect(root.textContent).not.toContain("Re-issue this certificate?");
 });
 
 test("chain panel shows the prompt until a namespace is typed, then links to topology", async () => {

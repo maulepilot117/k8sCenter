@@ -47,7 +47,7 @@ const policy = (
   targetKinds: ["Pod"],
 });
 
-const POLICIES = [
+let POLICIES = [
   policy("kv-high-enforce", "kyverno", "high", true),
   policy("kv-low-audit", "kyverno", "low", false),
   policy("gk-high-audit", "gatekeeper", "high", false),
@@ -113,4 +113,33 @@ test("typing in the search box filters by name", async () => {
   });
   expect(el.textContent).toContain("1 of 3 policies");
   expect(el.textContent).toContain("kv-low-audit");
+});
+
+test("a violation count links by resource name, not display title", async () => {
+  const original = POLICIES;
+  const titled = (id: string, engine: string) => ({
+    ...policy("Disallow Capabilities", engine, "high", false),
+    id,
+    violationCount: 3,
+  });
+  POLICIES = [
+    titled("kyverno::disallow-capabilities", "kyverno"),
+    titled("kyverno:team-a/local-rule", "kyverno"),
+    titled("gatekeeper::K8sRequiredLabels/owner", "gatekeeper"),
+  ];
+  try {
+    const el = await mount();
+    const hrefs = [...el.querySelectorAll('a[href*="policy="]')].map((a) =>
+      new URL(a.getAttribute("href") ?? "", "http://x").searchParams.get(
+        "policy",
+      ),
+    );
+    expect(hrefs).toEqual([
+      "disallow-capabilities",
+      "local-rule",
+      "K8sRequiredLabels/owner",
+    ]);
+  } finally {
+    POLICIES = original;
+  }
 });

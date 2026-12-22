@@ -1,4 +1,5 @@
 import { useState } from "react";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import NamespaceTopology from "@/src/islands/NamespaceTopology.tsx";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
@@ -19,13 +20,10 @@ export default function ESOChainPage({
 
   return (
     <div>
-      <div className="flex items-start justify-between mb-1">
-        <h1 className="text-2xl font-medium text-text-primary">ESO Chain</h1>
-      </div>
-      <p className="text-sm text-text-muted mb-6">
-        Visualize the path from a SecretStore through ExternalSecrets to the
-        Pods consuming the resulting Secret.
-      </p>
+      <PageHeader
+        title="ESO chain"
+        description="Shows how a SecretStore feeds ExternalSecrets and the Pods that use the resulting Secrets."
+      />
 
       <div className="space-y-4">
         <div className="flex items-center gap-3">
@@ -38,7 +36,7 @@ export default function ESOChainPage({
           <input
             id="eso-chain-ns"
             type="text"
-            className="flex-1 rounded border border-border-primary px-3 py-1.5 text-sm bg-base text-text-primary"
+            className="w-full max-w-xs rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
             placeholder="e.g. payments-prod"
             value={namespace}
             aria-describedby="eso-chain-ns-hint"
@@ -54,8 +52,13 @@ export default function ESOChainPage({
         {ns ? (
           <NamespaceTopology namespace={ns} defaultOverlay="eso-chain" />
         ) : (
-          <div className="rounded-lg border border-border-primary bg-elevated p-5 text-sm text-text-muted">
-            Select a namespace
+          <div className="rounded-lg border border-border-primary bg-surface p-12 text-center">
+            <h2 className="m-0 text-sm font-medium text-text-primary">
+              Select a namespace
+            </h2>
+            <p className="m-0 mt-1 text-sm text-text-muted">
+              Enter a namespace above to see its chain.
+            </p>
           </div>
         )}
       </div>

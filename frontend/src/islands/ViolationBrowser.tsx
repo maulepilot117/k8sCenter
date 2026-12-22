@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { RemoteRefreshHint } from "@/components/ui/LiveBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import {
   ActionBadge,
   EngineBadge,
   SeverityBadge,
 } from "@/components/ui/PolicyBadges.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
@@ -34,7 +36,9 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
   const [violations, setViolations] = useState<NormalizedViolation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState(
+  const [search, setSearch] = useState("");
+  // An exact match, so the list agrees with the count that linked here.
+  const [policyFilter, setPolicyFilter] = useState(
     policy && policy !== "all" ? policy : "",
   );
   const [filterSeverity, setFilterSeverity] = useState<string>("all");
@@ -110,6 +114,7 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
     if (filterEngine !== "all" && v.engine !== filterEngine) {
       return false;
     }
+    if (policyFilter && v.policy !== policyFilter) return false;
     if (search) {
       const q = search.toLowerCase();
       return (
@@ -130,100 +135,42 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
     currentPage * PAGE_SIZE,
   );
 
-  const selectStyle = {
-    borderRadius: "9px",
-    border: "1px solid var(--border-primary)",
-    background: "var(--bg-elevated)",
-    color: "var(--text-primary)",
-    padding: "6px 10px",
-    fontSize: "13px",
-    outline: "none",
-  };
-
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "20px",
-      }}
-    >
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "16px",
-        }}
+    <div>
+      <PageHeader
+        title="Violations"
+        description="Resources that break a policy, whether it blocks them or only reports them"
       >
-        <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            Violations
-          </h1>
-          <p
-            style={{
-              margin: "4px 0 0",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            Policy violations across the cluster — denied, warned, and audited
-            resources.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <RemoteRefreshHint />
-          {!loading && (
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={handleRefresh}
-              disabled={refreshing}
-            >
-              {refreshing ? "Refreshing..." : "Refresh"}
-            </Button>
-          )}
-        </div>
-      </div>
+        <RemoteRefreshHint />
+        {!loading && (
+          <Button variant="ghost" onClick={handleRefresh} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh"}
+          </Button>
+        )}
+      </PageHeader>
 
       {/* Filters */}
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "12px",
-        }}
-      >
-        <div style={{ flex: 1, maxWidth: "320px" }}>
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <div className="max-w-xs flex-1">
           <SearchBar
             value={search}
             onInput={(v) => {
               setSearch(v);
               setPage(1);
             }}
-            placeholder="Filter by policy, resource, message..."
+            placeholder="Filter by policy, resource, message…"
           />
         </div>
         <select
-          style={selectStyle}
+          aria-label="Namespace"
+          className="rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
           value={globalNs}
           onChange={(e) => {
             selectedNamespace.value = e.currentTarget.value;
             setPage(1);
           }}
         >
-          <option value="all">All Namespaces</option>
+          <option value="all">All namespaces</option>
           {namespaces.map((ns) => (
             <option key={ns} value={ns}>
               {ns}
@@ -231,31 +178,45 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
           ))}
         </select>
         <select
-          style={selectStyle}
+          aria-label="Severity"
+          className="rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
           value={filterSeverity}
           onChange={(e) => {
             setFilterSeverity(e.currentTarget.value);
             setPage(1);
           }}
         >
-          <option value="all">All Severities</option>
+          <option value="all">All severities</option>
           <option value="critical">Critical</option>
           <option value="high">High</option>
           <option value="medium">Medium</option>
           <option value="low">Low</option>
         </select>
         <select
-          style={selectStyle}
+          aria-label="Engine"
+          className="rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
           value={filterEngine}
           onChange={(e) => {
             setFilterEngine(e.currentTarget.value);
             setPage(1);
           }}
         >
-          <option value="all">All Engines</option>
+          <option value="all">All engines</option>
           <option value="kyverno">Kyverno</option>
           <option value="gatekeeper">Gatekeeper</option>
         </select>
+        {policyFilter && (
+          <Button
+            variant="secondary"
+            title="Show violations of every policy"
+            onClick={() => {
+              setPolicyFilter("");
+              setPage(1);
+            }}
+          >
+            Clear policy filter: {policyFilter}
+          </Button>
+        )}
         <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
           {filtered.length} of {violations.length} violations
         </span>
@@ -282,97 +243,70 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
       )}
 
       {!loading && !error && filtered.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-border-primary">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border-primary bg-surface">
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Policy
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Severity
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Resource
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Namespace
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Message
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Action
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Engine
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {displayed.map((v, i) => {
-                const href = resourceHref(v.kind, v.namespace, v.name);
-                return (
-                  <tr
-                    // biome-ignore lint/suspicious/noArrayIndexKey: a violation has no unique id, and the same policy can hit one resource name twice
-                    key={`${v.policy}-${v.name}-${i}`}
-                    className="hover:bg-hover/30"
+        <ResourceTable
+          chevron={false}
+          columns={[
+            { key: "resource", label: "Resource", width: "1.5fr" },
+            { key: "namespace", label: "Namespace", width: "112px" },
+            { key: "policy", label: "Policy", width: "1.4fr" },
+            { key: "severity", label: "Severity", width: "72px" },
+            { key: "message", label: "Message", width: "2.2fr" },
+            { key: "action", label: "Result", width: "56px" },
+            { key: "engine", label: "Engine", width: "80px" },
+          ]}
+          rows={displayed.map((v, i) => {
+            const href = resourceHref(v.kind, v.namespace, v.name);
+            return {
+              // A violation has no unique id, and the same policy can hit one
+              // resource name twice.
+              id: `${v.policy}-${v.name}-${i}`,
+              cells: {
+                resource: href ? (
+                  <a
+                    href={href}
+                    className="font-mono text-[13px] hover:underline"
+                    style={{ color: "var(--accent)" }}
                   >
-                    <td className="px-3 py-2">
-                      <div className="font-medium text-text-primary">
-                        {v.policy}
-                      </div>
-                      {v.rule && (
-                        <div className="text-xs text-text-muted">{v.rule}</div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">
-                      <SeverityBadge severity={v.severity} />
-                    </td>
-                    <td className="px-3 py-2">
-                      {href ? (
-                        <a
-                          href={href}
-                          style={{ color: "var(--accent)" }}
-                          className="hover:underline"
-                        >
-                          {v.kind}/{v.name}
-                        </a>
-                      ) : (
-                        <span className="text-text-secondary">
-                          {v.kind}/{v.name}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 text-text-secondary">
-                      {v.namespace ?? "(cluster)"}
-                    </td>
-                    <td className="px-3 py-2 text-text-secondary text-xs max-w-xs truncate">
-                      {v.message}
-                    </td>
-                    <td className="px-3 py-2">
-                      <ActionBadge action={v.action} />
-                    </td>
-                    <td className="px-3 py-2">
-                      <EngineBadge engine={v.engine} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    {v.kind}/{v.name}
+                  </a>
+                ) : (
+                  <span className="font-mono text-[13px] text-text-secondary">
+                    {v.kind}/{v.name}
+                  </span>
+                ),
+                namespace: (
+                  <span className="text-text-secondary">
+                    {v.namespace ?? "(cluster)"}
+                  </span>
+                ),
+                policy: (
+                  <>
+                    <div className="text-text-primary">{v.policy}</div>
+                    {v.rule && (
+                      <div className="text-xs text-text-muted">{v.rule}</div>
+                    )}
+                  </>
+                ),
+                severity: <SeverityBadge severity={v.severity} />,
+                message: (
+                  <span
+                    className="line-clamp-2 text-xs text-text-secondary"
+                    title={v.message}
+                  >
+                    {v.message || "—"}
+                  </span>
+                ),
+                action: <ActionBadge action={v.action} />,
+                engine: <EngineBadge engine={v.engine} />,
+              },
+            };
+          })}
+        />
       )}
 
       {/* Pagination */}
       {!loading && !error && filtered.length > PAGE_SIZE && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
+        <div className="mt-4 flex items-center justify-between">
           <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
             {filtered.length} violations &middot; Page {currentPage} of{" "}
             {totalPages}
@@ -414,7 +348,7 @@ export default function ViolationBrowser({ policy }: ViolationBrowserProps) {
               }}
             >
               {violations.length === 0
-                ? "No violations found. Your cluster is compliant!"
+                ? "No violations reported. This also reads empty when no policy engine is installed."
                 : "No violations match your filters."}
             </p>
           </div>

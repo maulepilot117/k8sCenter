@@ -1,21 +1,18 @@
 import { useEffect, useState } from "react";
-import { ProviderBadge, StatusBadge } from "@/components/eso/ESOBadges.tsx";
+import { StoreStatusBadge } from "@/components/eso/ESOBadges.tsx";
 import { ESONotDetected } from "@/components/eso/ESONotDetected.tsx";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
+import { Card } from "@/components/ui/Card.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
+import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import type { SecretStore } from "@/lib/eso-types.ts";
 import SecretStoreWizard from "@/src/islands/SecretStoreWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
-
-const TH_STYLE = {
-  fontSize: "11px",
-  fontWeight: 600,
-  textTransform: "uppercase" as const,
-  letterSpacing: "0.05em",
-  color: "var(--text-muted)",
-};
 
 export default function ESOClusterStoresList() {
   const isClient = useIsClient();
@@ -24,6 +21,7 @@ export default function ESOClusterStoresList() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [detected, setDetected] = useState<boolean | null>(null);
+  const [notDetectedReason, setNotDetectedReason] = useState<string>();
   const [wizardOpen, setWizardOpen] = useState(false);
 
   useEffect(() => {
@@ -42,6 +40,7 @@ export default function ESOClusterStoresList() {
         const statusRes = await esoApi.status();
         const present = statusRes.data?.detected !== false;
         setDetected(present);
+        setNotDetectedReason(statusRes.data?.reason);
         if (present) await fetchData();
       } catch {
         setDetected(true);
@@ -63,18 +62,8 @@ export default function ESOClusterStoresList() {
   if (!loading && detected === false) {
     return (
       <div>
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-          className="mb-6"
-        >
-          ClusterSecretStores
-        </h1>
-        <ESONotDetected />
+        <PageHeader title="ClusterSecretStores" />
+        <ESONotDetected reason={notDetectedReason} />
       </div>
     );
   }
@@ -88,70 +77,31 @@ export default function ESOClusterStoresList() {
     );
   });
 
-  const inputStyle =
-    "rounded-lg px-3 py-1.5 text-sm max-w-xs focus:outline-none focus:ring-1";
-
   return (
     <div>
-      {/* Page header */}
-      <div className="flex items-start justify-between mb-1">
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            letterSpacing: "-0.01em",
-            color: "var(--text-primary)",
-          }}
-        >
-          ClusterSecretStores
-        </h1>
-        <button
-          type="button"
-          onClick={() => setWizardOpen(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-opacity hover:opacity-90"
-          style={{ background: "var(--accent)", color: "var(--bg-base)" }}
-        >
-          + New ClusterSecretStore
-        </button>
-      </div>
-      <p
-        className="mb-6"
-        style={{ fontSize: "13px", color: "var(--text-muted)" }}
+      <PageHeader
+        title="ClusterSecretStores"
+        description="Cluster-scoped SecretStores accessible to ExternalSecrets in any namespace."
       >
-        Cluster-scoped SecretStores accessible to ExternalSecrets in any
-        namespace.
-      </p>
+        <Button onClick={() => setWizardOpen(true)}>
+          New ClusterSecretStore
+        </Button>
+      </PageHeader>
 
-      {/* Filters */}
-      <div className="mb-4 flex flex-wrap items-center gap-4">
-        <div className="flex items-center gap-2">
-          <label
-            style={{
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--text-muted)",
-            }}
-            htmlFor="eso-cstores-search"
-          >
-            Search
-          </label>
-          <input
-            id="eso-cstores-search"
-            type="text"
-            className={inputStyle}
-            style={{
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-primary)",
-            }}
-            placeholder="name, provider…"
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <label className="block min-w-48 max-w-xs flex-1">
+          <span className="sr-only">Search</span>
+          <SearchBar
             value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
+            onInput={setSearch}
+            placeholder="Filter by name, provider…"
           />
-        </div>
-        <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-          {filtered.length} of {items.length} ClusterSecretStores
-        </span>
+        </label>
+        {!loading && !error && (
+          <span className="text-xs tabular-nums text-text-muted">
+            {filtered.length} of {items.length} ClusterSecretStores
+          </span>
+        )}
       </div>
 
       {loading && (
@@ -160,156 +110,52 @@ export default function ESOClusterStoresList() {
         </div>
       )}
 
-      {!loading && error && (
-        <p style={{ fontSize: "13px", color: "var(--error)" }} className="py-4">
-          {error}
-        </p>
-      )}
+      {!loading && error && <Alert>{error}</Alert>}
 
       {!loading && !error && filtered.length > 0 && (
-        <div
-          className="overflow-x-auto rounded-lg"
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <table className="w-full">
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-left"
-                  style={TH_STYLE}
-                >
-                  Name
-                </th>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-left"
-                  style={TH_STYLE}
-                >
-                  Status
-                </th>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-left"
-                  style={TH_STYLE}
-                >
-                  Provider
-                </th>
-                <th
-                  scope="col"
-                  className="px-3 py-2 text-left"
-                  style={TH_STYLE}
-                >
-                  Ready
-                </th>
-                <th scope="col" className="px-3 py-2" style={TH_STYLE} />
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((s) => {
-                const detailHref = `/external-secrets/cluster-stores/${encodeURIComponent(
-                  s.name,
-                )}`;
-                return (
-                  <tr
-                    key={s.uid}
-                    className="hover:bg-hover/30 cursor-pointer"
-                    style={{ borderTop: "1px solid var(--border-subtle)" }}
-                    onClick={() => {
-                      globalThis.location.href = detailHref;
-                    }}
+        <ResourceTable
+          columns={[
+            { key: "name", label: "Name", width: "1.6fr" },
+            { key: "status", label: "Status", width: "110px" },
+            { key: "provider", label: "Provider", width: "1fr" },
+          ]}
+          rows={filtered.map((s) => {
+            const href = `/external-secrets/cluster-stores/${encodeURIComponent(s.name)}`;
+            return {
+              id: s.uid,
+              cells: {
+                name: (
+                  <a
+                    href={href}
+                    className="font-mono font-medium text-accent hover:underline"
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    <td className="px-3 py-2">
-                      <span className="inline-flex items-center gap-2">
-                        <StatusDot status={s.ready ? "success" : "error"} />
-                        <a
-                          href={detailHref}
-                          className="hover:underline"
-                          style={{
-                            fontSize: "13px",
-                            fontWeight: 500,
-                            fontFamily: "var(--font-mono, monospace)",
-                            color: "var(--text-primary)",
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {s.name}
-                        </a>
-                      </span>
-                    </td>
-                    <td className="px-3 py-2">
-                      <StatusBadge status={s.status} />
-                    </td>
-                    <td className="px-3 py-2">
-                      <ProviderBadge provider={s.provider} />
-                    </td>
-                    <td className="px-3 py-2">
-                      {s.ready ? (
-                        <span
-                          style={{
-                            fontSize: "12px",
-                            fontWeight: 500,
-                            color: "var(--success)",
-                          }}
-                        >
-                          Ready
-                        </span>
-                      ) : (
-                        <span
-                          style={{
-                            fontSize: "12px",
-                            fontWeight: 500,
-                            color: "var(--error)",
-                          }}
-                        >
-                          Not Ready
-                        </span>
-                      )}
-                    </td>
-                    <td
-                      className="px-3 py-2 text-right"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      ›
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                    {s.name}
+                  </a>
+                ),
+                status: <StoreStatusBadge status={s.status} />,
+                provider: (
+                  <span className="text-text-secondary">
+                    {s.provider || "—"}
+                  </span>
+                ),
+              },
+              onClick: () => {
+                globalThis.location.href = href;
+              },
+            };
+          })}
+        />
       )}
 
-      {!loading && !error && filtered.length === 0 && items.length > 0 && (
-        <div
-          className="text-center py-12 rounded-lg"
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-            No ClusterSecretStores match your filters.
+      {!loading && !error && filtered.length === 0 && (
+        <Card className="text-center">
+          <p className="m-0 text-[13px] text-text-muted">
+            {items.length === 0
+              ? "No ClusterSecretStores visible. None exist, or you do not have permission to see them."
+              : "No ClusterSecretStores match these filters."}
           </p>
-        </div>
-      )}
-
-      {!loading && !error && items.length === 0 && (
-        <div
-          className="text-center py-12 rounded-lg"
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-            No ClusterSecretStores visible. Your permissions may restrict
-            visibility, or no ClusterSecretStores exist.
-          </p>
-        </div>
+        </Card>
       )}
 
       {wizardOpen && (

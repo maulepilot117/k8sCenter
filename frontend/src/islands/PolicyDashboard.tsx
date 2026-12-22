@@ -1,21 +1,35 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
 import { LiveBadge } from "@/components/ui/LiveBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import {
   BlockingBadge,
   EngineBadge,
   SeverityBadge,
 } from "@/components/ui/PolicyBadges.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { apiGet } from "@/lib/api.ts";
 import type { EngineStatus, NormalizedPolicy } from "@/lib/policy-types.ts";
+import { timeAgo } from "@/lib/timeAgo.ts";
 import { useWsRefetch } from "@/lib/useWsRefetch.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 const PAGE_SIZE = 100;
+
+/**
+ * The name violations are reported under. `name` is a display title, so a link
+ * built from it matches nothing. Ids read kyverno::name, kyverno:ns/name
+ * or gatekeeper::Kind/name, and only Gatekeeper reports the prefixed form.
+ */
+function violationKey(p: NormalizedPolicy): string {
+  const key = p.id.slice(p.id.lastIndexOf(":") + 1);
+  return p.engine === "kyverno" ? key.slice(key.lastIndexOf("/") + 1) : key;
+}
 
 export default function PolicyDashboard() {
   const [status, setStatus] = useState<EngineStatus | null>(null);
@@ -102,113 +116,37 @@ export default function PolicyDashboard() {
   );
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "20px",
-      }}
-    >
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "16px",
-        }}
+    <div>
+      <PageHeader
+        title="Policies"
+        description="Kyverno and OPA Gatekeeper policies, and how many violations each one has"
+        badge={<LiveBadge />}
       >
-        <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            Policies
-          </h1>
-          <p
-            style={{
-              margin: "4px 0 0",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            Policy engine integration — Kyverno &amp; OPA Gatekeeper.
-          </p>
-        </div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            flexShrink: 0,
-          }}
-        >
-          <LiveBadge />
-          {!loading && (
-            <>
-              {!noEngine && (
-                <a href="/security/create-policy">
-                  <Button type="button" variant="primary">
-                    Create Policy
-                  </Button>
-                </a>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={handleRefresh}
-                disabled={refreshing}
-              >
-                {refreshing ? "Refreshing..." : "Refresh"}
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Engine status banner */}
-      {status && !noEngine && (
-        <WidgetShell title="Policy Engines">
-          <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <span
-                style={{
-                  fontSize: "13px",
-                  fontWeight: 500,
-                  color: "var(--text-primary)",
-                }}
-              >
-                Engines detected:
-              </span>
-              {(status.detected === "kyverno" ||
-                status.detected === "both") && <EngineBadge engine="kyverno" />}
-              {(status.detected === "gatekeeper" ||
-                status.detected === "both") && (
-                <EngineBadge engine="gatekeeper" />
-              )}
-            </div>
-            <span
-              style={{
-                fontSize: "12px",
-                color: "var(--text-muted)",
-                marginLeft: "auto",
-              }}
+        {!loading && (
+          <>
+            <Button
+              variant="ghost"
+              onClick={handleRefresh}
+              disabled={refreshing}
             >
-              Last checked: {new Date(status.lastChecked).toLocaleString()}
-            </span>
-          </div>
-        </WidgetShell>
-      )}
+              {refreshing ? "Refreshing…" : "Refresh"}
+            </Button>
+            {!noEngine && (
+              <a
+                href="/security/create-policy"
+                className="inline-flex items-center rounded-md bg-brand px-4 py-2 text-sm font-medium hover:bg-brand/90"
+                style={{ color: "var(--bg-base)" }}
+              >
+                Create policy
+              </a>
+            )}
+          </>
+        )}
+      </PageHeader>
 
       {/* No engine state */}
       {noEngine && !loading && (
-        <WidgetShell title="Policy Engines">
+        <WidgetShell>
           <div style={{ textAlign: "center", padding: "16px 0" }}>
             <p
               style={{
@@ -243,7 +181,7 @@ export default function PolicyDashboard() {
                 }}
                 className="hover:underline"
               >
-                Install Kyverno &rarr;
+                Install Kyverno
               </a>
               <a
                 href="https://open-policy-agent.github.io/gatekeeper/website/docs/install/"
@@ -256,7 +194,7 @@ export default function PolicyDashboard() {
                 }}
                 className="hover:underline"
               >
-                Install Gatekeeper &rarr;
+                Install Gatekeeper
               </a>
             </div>
           </div>
@@ -264,89 +202,74 @@ export default function PolicyDashboard() {
       )}
 
       {/* Filters */}
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "16px",
-        }}
-      >
-        <div style={{ flex: 1, maxWidth: "320px" }}>
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <div className="max-w-xs flex-1">
           <SearchBar
             value={search}
             onInput={(v) => {
               setSearch(v);
               setPage(1);
             }}
-            placeholder="Filter by name, kind, category..."
+            placeholder="Filter by name, kind, category…"
           />
         </div>
         <select
-          style={{
-            borderRadius: "9px",
-            border: "1px solid var(--border-primary)",
-            padding: "6px 8px",
-            fontSize: "13px",
-            background: "var(--bg-elevated)",
-            color: "var(--text-primary)",
-            cursor: "pointer",
-          }}
+          aria-label="Engine"
+          className="rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
           value={filterEngine}
           onChange={(e) => {
             setFilterEngine(e.currentTarget.value);
             setPage(1);
           }}
         >
-          <option value="all">All Engines</option>
+          <option value="all">All engines</option>
           <option value="kyverno">Kyverno</option>
           <option value="gatekeeper">Gatekeeper</option>
         </select>
         <select
-          style={{
-            borderRadius: "9px",
-            border: "1px solid var(--border-primary)",
-            padding: "6px 8px",
-            fontSize: "13px",
-            background: "var(--bg-elevated)",
-            color: "var(--text-primary)",
-            cursor: "pointer",
-          }}
+          aria-label="Severity"
+          className="rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
           value={filterSeverity}
           onChange={(e) => {
             setFilterSeverity(e.currentTarget.value);
             setPage(1);
           }}
         >
-          <option value="all">All Severities</option>
+          <option value="all">All severities</option>
           <option value="critical">Critical</option>
           <option value="high">High</option>
           <option value="medium">Medium</option>
           <option value="low">Low</option>
         </select>
         <select
-          style={{
-            borderRadius: "9px",
-            border: "1px solid var(--border-primary)",
-            padding: "6px 8px",
-            fontSize: "13px",
-            background: "var(--bg-elevated)",
-            color: "var(--text-primary)",
-            cursor: "pointer",
-          }}
+          aria-label="Mode"
+          className="rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-brand"
           value={filterBlocking}
           onChange={(e) => {
             setFilterBlocking(e.currentTarget.value);
             setPage(1);
           }}
         >
-          <option value="all">All Modes</option>
+          <option value="all">All modes</option>
           <option value="blocking">Enforce</option>
           <option value="audit">Audit</option>
         </select>
         <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
           {filtered.length} of {policies.length} policies
         </span>
+        {status && !noEngine && (
+          <span
+            className="ml-auto text-xs text-text-muted"
+            title={status.lastChecked}
+          >
+            {status.detected === "both"
+              ? "Kyverno and Gatekeeper"
+              : status.detected === "kyverno"
+                ? "Kyverno"
+                : "Gatekeeper"}{" "}
+            detected, checked {timeAgo(status.lastChecked)}
+          </span>
+        )}
       </div>
 
       {loading && (
@@ -364,105 +287,78 @@ export default function PolicyDashboard() {
       )}
 
       {!loading && !error && filtered.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-border-primary">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border-primary bg-surface">
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Name
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Engine
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Mode
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Severity
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Violations
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Targets
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Status
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {displayed.map((p) => (
-                <tr key={p.id} className="hover:bg-hover/30">
-                  <td className="px-3 py-2">
-                    <div className="font-medium text-text-primary">
-                      {p.name}
+        <ResourceTable
+          chevron={false}
+          columns={[
+            { key: "name", label: "Name", width: "3fr" },
+            { key: "engine", label: "Engine", width: "88px" },
+            { key: "mode", label: "Mode", width: "64px" },
+            { key: "severity", label: "Severity", width: "80px" },
+            { key: "targets", label: "Targets", width: "1fr" },
+            { key: "status", label: "Status", width: "96px" },
+            {
+              key: "violations",
+              label: "Violations",
+              width: "72px",
+              align: "right",
+            },
+          ]}
+          rows={displayed.map((p) => ({
+            id: p.id,
+            cells: {
+              name: (
+                <>
+                  <div className="font-medium text-text-primary">{p.name}</div>
+                  {p.namespace && (
+                    <div className="text-xs text-text-muted">{p.namespace}</div>
+                  )}
+                  {p.description && (
+                    <div
+                      className="truncate text-xs text-text-muted"
+                      title={p.description}
+                    >
+                      {p.description}
                     </div>
-                    {p.namespace && (
-                      <div className="text-xs text-text-muted">
-                        {p.namespace}
-                      </div>
-                    )}
-                    {p.description && (
-                      <div className="text-xs text-text-muted truncate max-w-xs">
-                        {p.description}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-3 py-2">
-                    <EngineBadge engine={p.engine} />
-                  </td>
-                  <td className="px-3 py-2">
-                    <BlockingBadge blocking={p.blocking} />
-                  </td>
-                  <td className="px-3 py-2">
-                    <SeverityBadge severity={p.severity} />
-                  </td>
-                  <td className="px-3 py-2">
-                    {p.violationCount > 0 ? (
-                      <a
-                        href={`/security/violations?policy=${encodeURIComponent(
-                          p.name,
-                        )}`}
-                        style={{ color: "var(--error)", fontWeight: 500 }}
-                        className="hover:underline"
-                      >
-                        {p.violationCount}
-                      </a>
-                    ) : (
-                      <span className="text-text-muted">0</span>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 text-text-secondary text-xs">
-                    {(p.targetKinds ?? []).join(", ") || "-"}
-                  </td>
-                  <td className="px-3 py-2">
-                    {p.ready ? (
-                      <span className="text-xs text-success font-medium">
-                        Ready
-                      </span>
-                    ) : (
-                      <span className="text-xs text-warning font-medium">
-                        Not Ready
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  )}
+                </>
+              ),
+              engine: <EngineBadge engine={p.engine} />,
+              mode: <BlockingBadge blocking={p.blocking} />,
+              severity: <SeverityBadge severity={p.severity} />,
+              targets: (
+                <span className="text-xs text-text-secondary">
+                  {(p.targetKinds ?? []).join(", ") || "—"}
+                </span>
+              ),
+              status: (
+                <StatusBadge
+                  label={p.ready ? "Ready" : "Not ready"}
+                  tone={p.ready ? "ok" : "warn"}
+                />
+              ),
+              violations:
+                p.violationCount > 0 ? (
+                  <a
+                    href={`/security/violations?policy=${encodeURIComponent(
+                      violationKey(p),
+                    )}`}
+                    className="font-mono text-xs tabular-nums text-danger hover:underline"
+                  >
+                    {p.violationCount}
+                  </a>
+                ) : (
+                  <span className="font-mono text-xs tabular-nums text-text-muted">
+                    0
+                  </span>
+                ),
+            },
+          }))}
+        />
       )}
 
       {/* Pagination */}
       {!loading && !error && filtered.length > PAGE_SIZE && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
+        <div className="mt-4 flex items-center justify-between">
           <p className="text-sm text-text-muted">
             {filtered.length} policies &middot; Page {currentPage} of{" "}
             {totalPages}
@@ -504,7 +400,7 @@ export default function PolicyDashboard() {
             }}
           >
             {policies.length === 0
-              ? "No policies found. Policies will appear here once defined in your cluster."
+              ? "This cluster has no policies yet."
               : "No policies match your filters."}
           </p>
         </WidgetShell>

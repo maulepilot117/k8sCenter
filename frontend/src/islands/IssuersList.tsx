@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { IssuerTypeBadge } from "@/components/ui/CertificateBadges.tsx";
+import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { apiGet } from "@/lib/api.ts";
 import type { Issuer } from "@/lib/certmanager-types.ts";
@@ -36,27 +39,24 @@ export default function IssuersList() {
 
   return (
     <div>
-      <div className="flex items-start justify-between mb-1">
-        <h1 className="text-2xl font-medium text-text-primary">Issuers</h1>
-        <div className="flex gap-2">
-          <a
-            href="/security/certificates/issuers/new"
-            className="inline-flex items-center gap-2 rounded-md border border-border-primary px-3 py-1.5 text-sm font-medium text-text-primary hover:bg-hover"
-          >
-            Create Issuer
-          </a>
-          <a
-            href="/security/certificates/cluster-issuers/new"
-            className="inline-flex items-center gap-2 rounded-md bg-brand px-3 py-1.5 text-sm font-medium hover:bg-brand/90"
-            style={{ color: "var(--bg-base)" }}
-          >
-            Create ClusterIssuer
-          </a>
-        </div>
-      </div>
-      <p className="text-sm text-text-muted mb-6">
-        cert-manager Issuers and ClusterIssuers.
-      </p>
+      <PageHeader
+        title="Issuers"
+        description="cert-manager Issuers and ClusterIssuers, which sign certificates"
+      >
+        <a
+          href="/security/certificates/issuers/new"
+          className="inline-flex items-center rounded-md border border-border-primary px-4 py-2 text-sm font-medium text-text-secondary hover:bg-hover"
+        >
+          Create Issuer
+        </a>
+        <a
+          href="/security/certificates/cluster-issuers/new"
+          className="inline-flex items-center rounded-md bg-brand px-4 py-2 text-sm font-medium hover:bg-brand/90"
+          style={{ color: "var(--bg-base)" }}
+        >
+          Create ClusterIssuer
+        </a>
+      </PageHeader>
 
       {loading && (
         <div className="flex justify-center py-12">
@@ -67,69 +67,61 @@ export default function IssuersList() {
       {error && <p className="text-sm text-danger py-4">{error}</p>}
 
       {!loading && !error && issuers.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-border-primary">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border-primary bg-surface">
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Name
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Scope
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Namespace
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Type
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Ready
-                </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                  Details
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {issuers.map((iss) => (
-                <tr key={iss.uid} className="hover:bg-hover/30">
-                  <td className="px-3 py-2 font-medium text-text-primary">
+        <ResourceTable
+          chevron={false}
+          columns={[
+            { key: "name", label: "Name", width: "1.4fr" },
+            { key: "scope", label: "Scope", width: "104px" },
+            { key: "namespace", label: "Namespace", width: "1fr" },
+            { key: "type", label: "Type", width: "104px" },
+            { key: "status", label: "Status", width: "104px" },
+            { key: "details", label: "Details", width: "2fr" },
+          ]}
+          rows={issuers.map((iss) => {
+            // A failing issuer's reason matters more than its server address.
+            const details = iss.ready
+              ? iss.acmeServer || iss.reason
+              : iss.reason || iss.acmeServer;
+            return {
+              id: iss.uid,
+              cells: {
+                name: (
+                  <span className="font-mono text-[13px] text-text-primary">
                     {iss.name}
-                  </td>
-                  <td className="px-3 py-2 text-text-secondary">{iss.scope}</td>
-                  <td className="px-3 py-2 text-text-secondary">
-                    {iss.namespace || "\u2014"}
-                  </td>
-                  <td className="px-3 py-2">
-                    <IssuerTypeBadge type={iss.type} />
-                  </td>
-                  <td className="px-3 py-2">
-                    {iss.ready ? (
-                      <span className="text-success text-xs font-medium">
-                        Ready
-                      </span>
-                    ) : (
-                      <span className="text-danger text-xs font-medium">
-                        Not Ready
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 text-text-secondary text-xs truncate max-w-[280px]">
-                    {iss.acmeServer || iss.reason || "\u2014"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </span>
+                ),
+                scope: <span className="text-text-secondary">{iss.scope}</span>,
+                namespace: (
+                  <span className="text-text-secondary">
+                    {iss.namespace || "—"}
+                  </span>
+                ),
+                type: <IssuerTypeBadge type={iss.type} />,
+                status: (
+                  <StatusBadge
+                    label={iss.ready ? "Ready" : "Not ready"}
+                    tone={iss.ready ? "ok" : "crit"}
+                  />
+                ),
+                details: (
+                  <span
+                    className="line-clamp-2 text-xs text-text-secondary"
+                    title={details}
+                  >
+                    {details || "—"}
+                  </span>
+                ),
+              },
+            };
+          })}
+        />
       )}
 
       {!loading && !error && issuers.length === 0 && (
         <div className="text-center py-12 rounded-lg border border-border-primary bg-elevated">
           <p className="text-text-muted">
-            No cert-manager Issuers or ClusterIssuers found. External issuers
-            (such as step-issuer's StepClusterIssuer) are not listed here.
+            No Issuers or ClusterIssuers found. External issuers, such as
+            step-issuer's StepClusterIssuer, are not listed here.
           </p>
         </div>
       )}

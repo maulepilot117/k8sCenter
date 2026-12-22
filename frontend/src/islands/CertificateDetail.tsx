@@ -4,6 +4,9 @@ import {
   ExpiryBadge,
   StatusBadge,
 } from "@/components/ui/CertificateBadges.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import { Timestamp } from "@/components/ui/Field.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
 import type {
@@ -21,9 +24,8 @@ interface Props {
   name: string;
 }
 
-function formatDate(iso?: string): string {
-  if (!iso) return "\u2014";
-  return new Date(iso).toLocaleString();
+function DateValue({ iso }: { iso?: string }) {
+  return iso ? <Timestamp iso={iso} /> : "\u2014";
 }
 
 // keySourceLabel returns the per-key source attribution shown next to
@@ -50,7 +52,7 @@ function keySourceLabel(
 // English so an operator unfamiliar with the annotation contract can
 // read the tile without diving into docs.
 function thresholdResolutionTooltip(): string {
-  return "Set kubecenter.io/cert-warn-threshold-days or kubecenter.io/cert-critical-threshold-days on a Certificate, its Issuer, or its ClusterIssuer to override these values. Resolution chain: cert annotation > issuer > clusterissuer > package default. Each key resolves independently — a cert can override warn alone and inherit critical from its issuer.";
+  return "Set kubecenter.io/cert-warn-threshold-days or kubecenter.io/cert-critical-threshold-days on a Certificate, its Issuer, or its ClusterIssuer to override these values. Resolution chain: cert annotation > issuer > clusterissuer > package default. Each key resolves independently: a certificate can override warn alone and inherit critical from its issuer.";
 }
 
 export default function CertificateDetailIsland({ namespace, name }: Props) {
@@ -138,41 +140,33 @@ export default function CertificateDetailIsland({ namespace, name }: Props) {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-medium text-text-primary">{cert.name}</h1>
-        <StatusBadge status={cert.status} />
-        <ExpiryBadge daysRemaining={cert.daysRemaining} />
-      </div>
-
-      {/* Actions */}
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" variant="primary" onClick={handleRenew}>
-          Renew
-        </Button>
-        <Button
-          type="button"
-          variant="danger"
-          onClick={() => {
-            setConfirmReissue(true);
-          }}
-        >
-          Re-issue
-        </Button>
+      <PageHeader
+        title={cert.name}
+        badge={
+          <>
+            <StatusBadge status={cert.status} />
+            <ExpiryBadge
+              daysRemaining={cert.daysRemaining}
+              criticalDays={cert.criticalThresholdDays}
+            />
+          </>
+        }
+      >
         {actionMsg && (
           <span className="text-sm text-text-muted">{actionMsg}</span>
         )}
-      </div>
+        <Button variant="secondary" onClick={() => setConfirmReissue(true)}>
+          Re-issue
+        </Button>
+        <Button onClick={handleRenew}>Renew</Button>
+      </PageHeader>
 
-      {/* Re-issue confirmation modal */}
       {confirmReissue && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center glass-scrim">
-          <div className="glass-elevated rounded-2xl p-6 max-w-md w-full">
-            <h2 className="text-lg font-semibold text-text-primary mb-3">
-              Confirm Re-issue
-            </h2>
-            <p className="text-sm text-text-secondary mb-6">
-              Re-issue will delete Secret{" "}
+        <ConfirmDialog
+          title="Re-issue this certificate?"
+          message={
+            <>
+              This deletes the Secret{" "}
               <span className="font-medium text-text-primary">
                 {cert.secretName}
               </span>{" "}
@@ -180,32 +174,20 @@ export default function CertificateDetailIsland({ namespace, name }: Props) {
               <span className="font-medium text-text-primary">
                 {cert.namespace}
               </span>
-              . Applications using this Secret will briefly lose TLS until
-              cert-manager completes re-issuance. Continue?
-            </p>
-            <div className="flex gap-3 justify-end">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setConfirmReissue(false);
-                }}
-              >
-                Cancel
-              </Button>
-              <Button type="button" variant="danger" onClick={handleReissue}>
-                Yes, re-issue
-              </Button>
-            </div>
-          </div>
-        </div>
+              . Applications using it lose TLS until cert-manager issues a new
+              one.
+            </>
+          }
+          confirmLabel="Re-issue certificate"
+          danger
+          onConfirm={handleReissue}
+          onCancel={() => setConfirmReissue(false)}
+        />
       )}
 
       {/* Details */}
       <div className="rounded-lg border border-border-primary bg-elevated p-5">
-        <h2 className="text-sm font-semibold text-text-primary mb-4">
-          Details
-        </h2>
+        <h2 className="text-sm font-medium text-text-primary mb-4">Details</h2>
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-sm">
           <div>
             <dt className="text-text-muted">Namespace</dt>
@@ -229,42 +211,46 @@ export default function CertificateDetailIsland({ namespace, name }: Props) {
             </dd>
           </div>
           <div>
-            <dt className="text-text-muted">Common Name</dt>
+            <dt className="text-text-muted">Common name</dt>
             <dd className="text-text-primary">{cert.commonName || "\u2014"}</dd>
           </div>
           <div className="sm:col-span-2">
-            <dt className="text-text-muted">DNS Names</dt>
+            <dt className="text-text-muted">DNS names</dt>
             <dd className="text-text-primary">
               {(cert.dnsNames ?? []).join(", ") || "\u2014"}
             </dd>
           </div>
           <div>
-            <dt className="text-text-muted">Not Before</dt>
-            <dd className="text-text-primary">{formatDate(cert.notBefore)}</dd>
-          </div>
-          <div>
-            <dt className="text-text-muted">Not After</dt>
-            <dd className="text-text-primary">{formatDate(cert.notAfter)}</dd>
-          </div>
-          <div>
-            <dt className="text-text-muted">Renewal Time</dt>
+            <dt className="text-text-muted">Valid from</dt>
             <dd className="text-text-primary">
-              {formatDate(cert.renewalTime)}
+              <DateValue iso={cert.notBefore} />
+            </dd>
+          </div>
+          <div>
+            <dt className="text-text-muted">Expires</dt>
+            <dd className="text-text-primary">
+              <DateValue iso={cert.notAfter} />
+            </dd>
+          </div>
+          <div>
+            <dt className="text-text-muted">Renews</dt>
+            <dd className="text-text-primary">
+              <DateValue iso={cert.renewalTime} />
             </dd>
           </div>
           {cert.warningThresholdDays !== undefined &&
             cert.warningThresholdDays > 0 && (
               <div className="sm:col-span-2">
-                <dt className="text-text-muted">Expiry Thresholds</dt>
+                <dt className="text-text-muted">Expiry thresholds</dt>
                 <dd
                   className="text-text-primary"
                   title={thresholdResolutionTooltip()}
                 >
-                  Warns at {cert.warningThresholdDays}d{" "}
+                  Warns at {cert.warningThresholdDays} days{" "}
                   <span className="text-xs text-text-muted">
                     ({keySourceLabel(cert.warningThresholdSource, cert)})
                   </span>
-                  , critical at {cert.criticalThresholdDays ?? "—"}d{" "}
+                  , critical at {cert.criticalThresholdDays ?? "—"} days{" "}
                   <span className="text-xs text-text-muted">
                     ({keySourceLabel(cert.criticalThresholdSource, cert)})
                   </span>
@@ -278,7 +264,7 @@ export default function CertificateDetailIsland({ namespace, name }: Props) {
                       }}
                       title="Resolved threshold pair would have violated critical < warning. Using package defaults until you fix one of the annotations."
                     >
-                      Override conflict — using defaults
+                      Thresholds conflict, using defaults
                     </span>
                   )}
                 </dd>
@@ -302,8 +288,8 @@ export default function CertificateDetailIsland({ namespace, name }: Props) {
       {/* CertificateRequests */}
       {requests.length > 0 && (
         <div className="rounded-lg border border-border-primary">
-          <h2 className="text-sm font-semibold text-text-primary px-4 py-3 border-b border-border-primary">
-            Certificate Requests ({requests.length})
+          <h2 className="text-sm font-medium text-text-primary px-4 py-3 border-b border-border-primary">
+            Certificate requests ({requests.length})
           </h2>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -336,7 +322,7 @@ export default function CertificateDetailIsland({ namespace, name }: Props) {
                       {cr.reason || "\u2014"}
                     </td>
                     <td className="px-3 py-2 text-text-secondary">
-                      {formatDate(cr.createdAt)}
+                      <DateValue iso={cr.createdAt} />
                     </td>
                   </tr>
                 ))}
@@ -349,7 +335,7 @@ export default function CertificateDetailIsland({ namespace, name }: Props) {
       {/* Orders */}
       {orders.length > 0 && (
         <div className="rounded-lg border border-border-primary">
-          <h2 className="text-sm font-semibold text-text-primary px-4 py-3 border-b border-border-primary">
+          <h2 className="text-sm font-medium text-text-primary px-4 py-3 border-b border-border-primary">
             Orders ({orders.length})
           </h2>
           <div className="overflow-x-auto">
@@ -388,7 +374,7 @@ export default function CertificateDetailIsland({ namespace, name }: Props) {
       {/* Challenges */}
       {challenges.length > 0 && (
         <div className="rounded-lg border border-border-primary">
-          <h2 className="text-sm font-semibold text-text-primary px-4 py-3 border-b border-border-primary">
+          <h2 className="text-sm font-medium text-text-primary px-4 py-3 border-b border-border-primary">
             Challenges ({challenges.length})
           </h2>
           <div className="overflow-x-auto">

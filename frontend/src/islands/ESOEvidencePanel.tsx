@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from "react";
+import { Button } from "@/components/ui/Button.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { Tabs } from "@/components/ui/Tabs.tsx";
 import { ApiError } from "@/lib/api.ts";
@@ -370,13 +371,9 @@ function Unavailable(p: {
       </p>
       {p.detail && <p className="text-text-muted">{p.detail}</p>}
       {transient && p.retry && (
-        <button
-          type="button"
-          onClick={p.retry}
-          className="rounded border border-border-primary px-3 py-1 text-xs text-text-primary hover:bg-base"
-        >
+        <Button variant="secondary" size="sm" onClick={p.retry}>
           Try again
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -429,11 +426,11 @@ function EventsView({ data }: { data: EvidenceEventsResponse }) {
           <table className="w-full text-left text-sm">
             <thead className="bg-surface text-xs text-text-muted">
               <tr>
-                <th className="px-3 py-2">Type</th>
-                <th className="px-3 py-2">Reason</th>
-                <th className="px-3 py-2">Count</th>
-                <th className="px-3 py-2">Last seen</th>
-                <th className="px-3 py-2">Details</th>
+                <th className="px-3 py-2 font-medium">Type</th>
+                <th className="px-3 py-2 font-medium">Reason</th>
+                <th className="px-3 py-2 font-medium text-right">Count</th>
+                <th className="px-3 py-2 font-medium">Last seen</th>
+                <th className="px-3 py-2 font-medium">Details</th>
               </tr>
             </thead>
             <tbody>
@@ -446,7 +443,9 @@ function EventsView({ data }: { data: EvidenceEventsResponse }) {
                     {ev.type}
                   </td>
                   <td className="px-3 py-2 text-text-primary">{ev.reason}</td>
-                  <td className="px-3 py-2 text-text-muted">{ev.count}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-text-muted">
+                    {ev.count}
+                  </td>
                   <td className="px-3 py-2 text-text-muted">
                     <When at={ev.lastTimestamp} />
                   </td>
@@ -482,7 +481,7 @@ function EventsView({ data }: { data: EvidenceEventsResponse }) {
 }
 
 function outcomeClass(outcome: string): string {
-  if (outcome === "success") return "text-success";
+  if (outcome === "success") return "text-text-primary";
   if (outcome === "failure") return "text-danger";
   return "text-text-muted";
 }
@@ -525,7 +524,8 @@ function HistoryView(p: { data: HistoryState; loadMore: () => void }) {
                   </span>
                   <span className="text-text-primary">{e.reason}</span>
                   <span className="text-xs text-text-muted">
-                    +{c.added} −{c.removed} ~{c.changed} keys
+                    Keys: {c.added} added, {c.removed} removed, {c.changed}{" "}
+                    changed
                   </span>
                   <span className="ml-auto text-xs text-text-muted">
                     <When at={e.attemptAt} />
@@ -549,14 +549,14 @@ function HistoryView(p: { data: HistoryState; loadMore: () => void }) {
       )}
       {moreError && <Unavailable reason={moreError} />}
       {next && (
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           disabled={loadingMore}
           onClick={p.loadMore}
-          className="rounded border border-border-primary px-3 py-1.5 text-sm text-text-primary hover:bg-base disabled:opacity-50"
         >
           {loadingMore ? "Loading…" : "Load more"}
-        </button>
+        </Button>
       )}
     </div>
   );

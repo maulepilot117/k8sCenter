@@ -1,4 +1,5 @@
-import { type ChangeEvent, useEffect, useState } from "react";
+import { type ChangeEvent, Fragment, useEffect, useState } from "react";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { apiGet } from "@/lib/api.ts";
@@ -10,6 +11,7 @@ import {
   resolveBindings,
   resolveRoleHref,
   roleMapKey,
+  subjectKey,
 } from "@/lib/rbac-utils.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -29,6 +31,50 @@ interface Role {
   }>;
 }
 
+function SubjectPermissions({
+  name,
+  rules,
+}: {
+  name: string;
+  rules: EffectiveRule[];
+}) {
+  const th = "py-2 pr-6 text-left text-xs font-medium text-text-muted";
+  return (
+    <>
+      <h2 className="m-0 text-sm font-medium text-text-primary">
+        Permissions bound to {name}
+      </h2>
+      <p className="m-0 mt-1 mb-2 text-xs text-text-muted">
+        From all of its own bindings. Rights it gets through a group are not
+        included.
+      </p>
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="border-b border-border-subtle">
+            <th className={th}>Resources</th>
+            <th className={th}>Verbs</th>
+            <th className={th}>Source</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border-subtle">
+          {rules.map((rule, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: rules have no id and the list is replaced whole, never reordered
+            <tr key={i} className="align-top">
+              <td className="py-2 pr-6 font-mono text-text-secondary">
+                {rule.resources.join(", ")}
+              </td>
+              <td className="py-2 pr-6 text-text-secondary">
+                {rule.verbs.join(", ")}
+              </td>
+              <td className="py-2 text-text-muted">{rule.source}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
 export default function RBACOverview() {
   const isClient = useIsClient();
   const [rows, setRows] = useState<ResolvedBinding[]>([]);
@@ -36,8 +82,9 @@ export default function RBACOverview() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [hideSystem, setHideSystem] = useState(true);
-  const [selectedSubject, setSelectedSubject] = useState<string | null>(null);
-  const [effectiveRules, setEffectiveRules] = useState<EffectiveRule[]>([]);
+  // The open row, by index: a subject has one row per binding.
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
 
   // Store raw data for effective permissions computation
   const [rawBindings, setRawBindings] = useState<Binding[]>([]);
@@ -54,6 +101,10 @@ export default function RBACOverview() {
           apiGet<Role[]>("/v1/resources/roles?limit=500"),
           apiGet<Role[]>("/v1/resources/clusterroles?limit=500"),
         ]);
+
+        setTruncated(
+          [rb, crb, roles, clusterRoles].some((r) => !!r.metadata?.continue),
+        );
 
         const allBindings: Binding[] = [];
         if (Array.isArray(rb.data)) allBindings.push(...rb.data);
@@ -90,18 +141,6 @@ export default function RBACOverview() {
     fetchData();
   }, []);
 
-  function handleSubjectClick(subjectName: string) {
-    if (selectedSubject === subjectName) {
-      setSelectedSubject(null);
-      setEffectiveRules([]);
-      return;
-    }
-    setSelectedSubject(subjectName);
-    setEffectiveRules(
-      computeEffectivePermissions(subjectName, rawBindings, roleMap),
-    );
-  }
-
   if (!isClient) return null;
 
   const filtered = rows.filter((r) => {
@@ -121,12 +160,10 @@ export default function RBACOverview() {
 
   return (
     <div>
-      <h1 className="text-2xl font-medium text-text-primary mb-1">
-        RBAC Overview
-      </h1>
-      <p className="text-sm text-text-muted mb-6">
-        Subject → Binding → Role relationships across the cluster.
-      </p>
+      <PageHeader
+        title="RBAC overview"
+        description="Who is bound to which role. Select a subject to see what its bindings grant."
+      />
 
       {/* Filters */}
       <div className="mb-4 flex items-center gap-4">
@@ -134,7 +171,7 @@ export default function RBACOverview() {
           <SearchBar
             value={search}
             onInput={setSearch}
-            placeholder="Filter by subject, role, or binding..."
+            placeholder="Filter by subject, role, or binding…"
           />
         </div>
         <label className="flex items-center gap-2 text-sm text-text-secondary">
@@ -150,6 +187,8 @@ export default function RBACOverview() {
         </label>
         <span className="text-xs text-text-muted">
           {filtered.length} of {rows.length} entries
+          {truncated &&
+            " loaded. The cluster has more roles or bindings than this page reads."}
         </span>
       </div>
 
@@ -163,9 +202,17 @@ export default function RBACOverview() {
 
       {!loading && !error && (
         <div className="overflow-x-auto rounded-lg border border-border-primary">
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[840px] table-fixed text-sm">
+            <colgroup>
+              <col className="w-[22%]" />
+              <col className="w-[120px]" />
+              <col />
+              <col />
+              <col className="w-[136px]" />
+              <col className="w-[64px]" />
+            </colgroup>
             <thead>
-              <tr className="border-b border-border-primary bg-surface bg-surface">
+              <tr className="border-b border-border-primary bg-surface">
                 <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
                   Subject
                 </th>
@@ -181,7 +228,7 @@ export default function RBACOverview() {
                 <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
                   Namespace
                 </th>
-                <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
+                <th className="px-3 py-2 text-right text-xs font-medium text-text-muted">
                   Rules
                 </th>
               </tr>
@@ -204,94 +251,88 @@ export default function RBACOverview() {
                   r.bindingNamespace,
                 );
 
-                const isSelected = selectedSubject === r.subjectName;
+                const key = `${r.subjectName}-${r.bindingName}-${i}`;
+                const isOpen = openRow === key;
+                const toggle = () => setOpenRow(isOpen ? null : key);
 
                 return (
-                  <tr
-                    // biome-ignore lint/suspicious/noArrayIndexKey: a subject can repeat within one binding, so the index disambiguates; rows are replaced whole
-                    key={`${r.subjectName}-${r.bindingName}-${i}`}
-                    className={`cursor-pointer hover:bg-hover/30 ${
-                      isSelected ? "bg-accent-dim" : ""
-                    }`}
-                    onClick={() => handleSubjectClick(r.subjectName)}
-                  >
-                    <td className="px-3 py-2 font-medium text-text-primary">
-                      {r.subjectName}
-                    </td>
-                    <td className="px-3 py-2 text-text-secondary">
-                      {r.subjectKind}
-                    </td>
-                    <td className="px-3 py-2">
-                      <a
-                        href={bindingHref}
-                        className="text-brand hover:underline"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {r.bindingName}
-                      </a>
-                    </td>
-                    <td className="px-3 py-2">
-                      <a
-                        href={roleHref}
-                        className="text-brand hover:underline"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {r.roleName}
-                      </a>
-                    </td>
-                    <td className="px-3 py-2 text-text-secondary">
-                      {r.bindingNamespace ?? "(cluster)"}
-                    </td>
-                    <td className="px-3 py-2 text-text-secondary">
-                      {r.rulesCount || "-"}
-                    </td>
-                  </tr>
+                  <Fragment key={key}>
+                    <tr
+                      className={`cursor-pointer hover:bg-hover/30 ${
+                        isOpen ? "bg-accent-dim" : ""
+                      }`}
+                      onClick={toggle}
+                    >
+                      <td className="px-3 py-2">
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          className="cursor-pointer max-w-full text-left break-words font-mono text-[13px] text-text-primary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggle();
+                          }}
+                        >
+                          {r.subjectName}
+                        </button>
+                        {r.subjectNamespace &&
+                          r.subjectNamespace !== r.bindingNamespace && (
+                            <div className="text-xs text-text-muted">
+                              from namespace {r.subjectNamespace}
+                            </div>
+                          )}
+                      </td>
+                      <td className="px-3 py-2 text-text-secondary">
+                        {r.subjectKind}
+                      </td>
+                      <td className="px-3 py-2">
+                        <a
+                          href={bindingHref}
+                          className="break-words font-mono text-[13px] text-brand hover:underline"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {r.bindingName}
+                        </a>
+                      </td>
+                      <td className="px-3 py-2">
+                        <a
+                          href={roleHref}
+                          className="break-words font-mono text-[13px] text-brand hover:underline"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {r.roleName}
+                        </a>
+                      </td>
+                      <td className="break-words px-3 py-2 text-text-secondary">
+                        {r.bindingNamespace ?? "(cluster)"}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-xs tabular-nums text-text-secondary">
+                        {r.rulesCount ?? "—"}
+                      </td>
+                    </tr>
+                    {isOpen && (
+                      <tr>
+                        <td colSpan={6} className="bg-elevated px-3 py-4">
+                          <SubjectPermissions
+                            name={r.subjectName}
+                            rules={computeEffectivePermissions(
+                              subjectKey(
+                                r.subjectKind,
+                                r.subjectName,
+                                r.subjectNamespace,
+                              ),
+                              rawBindings,
+                              roleMap,
+                            )}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>
           </table>
-        </div>
-      )}
-
-      {/* Effective Permissions Panel */}
-      {selectedSubject && effectiveRules.length > 0 && (
-        <div className="mt-6">
-          <h2 className="text-lg font-semibold text-text-primary mb-3">
-            Effective Permissions: {selectedSubject}
-          </h2>
-          <div className="overflow-x-auto rounded-lg border border-border-primary">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border-primary bg-surface bg-surface">
-                  <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                    Resources
-                  </th>
-                  <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                    Verbs
-                  </th>
-                  <th className="px-3 py-2 text-left text-xs font-medium text-text-muted">
-                    Source
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border-subtle">
-                {effectiveRules.map((rule, i) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: rules have no id and the list is replaced whole, never reordered
-                  <tr key={i}>
-                    <td className="px-3 py-2 font-mono text-xs text-text-secondary">
-                      {rule.resources.join(",")}
-                    </td>
-                    <td className="px-3 py-2 text-text-secondary">
-                      {rule.verbs.join(",")}
-                    </td>
-                    <td className="px-3 py-2 text-xs text-text-muted">
-                      {rule.source}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </div>
       )}
     </div>

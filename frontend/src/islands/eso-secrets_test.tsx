@@ -134,6 +134,42 @@ test("ExternalSecrets list: typing a namespace refetches once after the pause", 
   expect(body().getByText("Refresh namespace")).toBeTruthy();
 });
 
+test("ExternalSecrets list: ?status= preselects the status filter", async () => {
+  stub((url) =>
+    url.includes("/status")
+      ? json({ detected: true })
+      : json([
+          es("n-ok", "team-a"),
+          es("n-bad", "team-a", { status: "SyncFailed" }),
+        ]),
+  );
+  const { container, unmount } = render(
+    <ESOExternalSecretsList status="SyncFailed" />,
+  );
+  await settle();
+  const select = body().getByLabelText("Status") as HTMLSelectElement;
+  expect(select.value).toBe("SyncFailed");
+  expect(rowNames(container)).toEqual(["n-bad"]);
+  fireEvent.change(select, { target: { value: "Stale" } });
+  expect(container.textContent).toContain("No ExternalSecrets match");
+  unmount();
+
+  const unknown = render(<ESOExternalSecretsList status="toString" />);
+  await settle();
+  expect(rowNames(unknown.container)).toEqual(["n-ok", "n-bad"]);
+});
+
+test("ExternalSecrets list: an unchecked drift filter says so", async () => {
+  stub((url) =>
+    url.includes("/status")
+      ? json({ detected: true })
+      : json([es("n-a", "team-a", { lastObservedDriftStatus: "Unknown" })]),
+  );
+  const { container } = render(<ESOExternalSecretsList status="Drifted" />);
+  await settle();
+  expect(container.textContent).toContain("Drift is not checked for this list");
+});
+
 test("ExternalSecrets list: not-detected shows the install hint", async () => {
   stub(() => json({ detected: false }));
   const { container } = render(<ESOExternalSecretsList />);
@@ -224,8 +260,15 @@ test("ExternalSecret detail: drift states render their labels", async () => {
       <ESOExternalSecretDetail namespace="team-a" name="db" />,
     );
     await settle();
-    expect(container.textContent).toContain(driftStatus);
-    expect(container.textContent).toContain(text);
+    const drift = Array.from(container.querySelectorAll("dt")).find(
+      (dt) => dt.textContent === "Drift",
+    )?.nextElementSibling;
+    expect(drift?.textContent).toContain(
+      { InSync: "In sync", Drifted: "Drifted", Unknown: "Drift unknown" }[
+        driftStatus
+      ],
+    );
+    expect(drift?.textContent).toContain(text);
     unmount();
   }
 });
@@ -318,7 +361,7 @@ test("ExternalSecret detail: an accepted force sync is observed to the outcome",
     () => expect(body().getByRole("status").textContent).toContain("Synced."),
     { timeout: 4000 },
   );
-  expect(container.textContent).toContain("Last Sync");
+  expect(container.textContent).toContain("Last sync");
   expect(requests.filter((r) => r.method === "POST")).toHaveLength(1);
 }, 8000);
 
@@ -349,7 +392,9 @@ test("ClusterExternalSecret detail: overview lists namespaces and switches tabs"
   expect(container.textContent).toContain("Failed namespaces (1)");
   expect(container.textContent).toContain("env=prod");
   fireEvent.click(body().getByRole("tab", { name: "Chain" }));
-  expect(container.textContent).toContain("Chain visualization coming");
+  expect(container.textContent).toContain(
+    "not available for ClusterExternalSecrets",
+  );
   expect(container.textContent).not.toContain("Provisioned namespaces");
   fireEvent.click(body().getByRole("tab", { name: "Overview" }));
   expect(container.textContent).toContain("Provisioned namespaces (2)");
@@ -373,6 +418,6 @@ test("PushSecret detail: overview shows push targets and switches tabs", async (
   expect(container.textContent).toContain("Push targets (1)");
   expect(container.textContent).toContain("SecretStore/s1");
   fireEvent.click(body().getByRole("tab", { name: "Chain" }));
-  expect(container.textContent).toContain("Chain visualization coming");
+  expect(container.textContent).toContain("not available for PushSecrets");
   expect(container.textContent).not.toContain("Push targets");
 });

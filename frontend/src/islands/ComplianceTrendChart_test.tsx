@@ -118,7 +118,7 @@ test("a partial point is drawn as partial and its tooltip names Gatekeeper", asy
     ],
     gaps: [],
   });
-  const root = await mountUntil("Current:");
+  const root = await mountUntil("Latest");
 
   const marker = root.querySelector(
     `[data-testid="compliance-trend-partial-${d}"]`,
@@ -142,7 +142,7 @@ test("an identity change is marked and the delta, best and worst count only poin
     ],
     gaps: [],
   });
-  const root = await mountUntil("Current:");
+  const root = await mountUntil("Latest");
 
   expect(
     root.querySelector(
@@ -151,13 +151,13 @@ test("an identity change is marked and the delta, best and worst count only poin
   ).not.toBeNull();
   expect(
     root.querySelector('[data-testid="compliance-trend-delta"]')?.textContent,
-  ).toBe("+10.0");
+  ).toBe("+10.0 points");
   expect(
     root.querySelector('[data-testid="compliance-trend-best"]')?.textContent,
-  ).toBe("60.0");
+  ).toBe("60.0%");
   expect(
     root.querySelector('[data-testid="compliance-trend-worst"]')?.textContent,
-  ).toBe("50.0");
+  ).toBe("50.0%");
 });
 
 test("a gap after the last point is shown with its reason's message", async () => {
@@ -166,7 +166,7 @@ test("a gap after the last point is shown with its reason's message", async () =
     data: [pt(today(-4), 80), pt(last, 82)],
     gaps: [{ date: today(-1), reason: "unreachable" }],
   });
-  const root = await mountUntil("Current:");
+  const root = await mountUntil("Latest");
 
   const gap = root.querySelector(
     `[data-testid="compliance-trend-gap-${today(-1)}"]`,
@@ -210,7 +210,7 @@ test("switching the selected cluster refetches the chart", async () => {
     );
   }) as unknown as typeof globalThis.fetch;
   selectedCluster.value = "local";
-  await mountUntil("Current:");
+  await mountUntil("Latest");
   const before = seen.length;
 
   await act(async () => {
@@ -273,7 +273,7 @@ test("choosing a range refetches that many days", async () => {
       }),
     );
   }) as unknown as typeof globalThis.fetch;
-  const root = await mountUntil("Current:");
+  const root = await mountUntil("Latest");
   expect(urls.at(-1)).toContain("days=30");
 
   const sevenDays = [...root.querySelectorAll("button")].find(
@@ -294,7 +294,7 @@ const { settle } = await import("@/src/test-utils/render.tsx");
 
 async function mountChart(body: unknown): Promise<HTMLElement> {
   serve(200, body);
-  const root = (await mountUntil("Current:")) as HTMLElement;
+  const root = (await mountUntil("Latest")) as HTMLElement;
   await settle();
   return root;
 }

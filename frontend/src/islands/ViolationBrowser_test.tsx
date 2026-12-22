@@ -3,7 +3,7 @@ import { act, fireEvent, render, setupDom } from "@/src/test-utils/render.tsx";
 
 /**
  * The violations list had two namespace filters: the global picker, applied
- * silently, and the page's own select, which kept reading "All Namespaces".
+ * silently, and the page's own select, which kept reading "All namespaces".
  * With the global picker on a namespace the page showed "0 of 53
  * violations" under a select that claimed everything was shown. There is now
  * one filter: the select shows and sets the global namespace.
@@ -70,8 +70,8 @@ afterEach(() => {
   globalThis.history.replaceState({}, "", "/security/violations");
 });
 
-async function mount(): Promise<Element> {
-  const view = render(<ViolationBrowser />);
+async function mount(policy?: string): Promise<Element> {
+  const view = render(<ViolationBrowser policy={policy} />);
   for (let i = 0; i < 5; i++) {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
@@ -82,7 +82,7 @@ async function mount(): Promise<Element> {
 
 const namespaceSelect = (el: Element) =>
   [...el.querySelectorAll("select")].find((s) =>
-    s.textContent?.includes("All Namespaces"),
+    s.textContent?.includes("All namespaces"),
   ) as HTMLSelectElement;
 
 test("the namespace select shows the global namespace it filters by", async () => {
@@ -93,7 +93,7 @@ test("the namespace select shows the global namespace it filters by", async () =
   expect(el.textContent).toContain("2 of 3 violations");
 });
 
-test("choosing All Namespaces in the select clears the global filter", async () => {
+test("choosing All namespaces in the select clears the global filter", async () => {
   selectedNamespace.value = "team-a";
   const el = await mount();
   const select = namespaceSelect(el);
@@ -173,4 +173,22 @@ test("a list that shrinks under the reader's page and grows back stays on the cl
     selectedNamespace.value = "all";
   });
   expect(el.textContent).toContain("Page 1 of 2");
+});
+
+test("a ?policy= link lists that policy alone, not every name containing it", async () => {
+  VIOLATIONS = [
+    { ...violation("team-a", "one"), policy: "disallow-capabilities" },
+    { ...violation("team-a", "two"), policy: "disallow-capabilities-strict" },
+  ];
+  const el = await mount("disallow-capabilities");
+  expect(el.textContent).toContain("1 of 2 violations");
+  expect(el.textContent).toContain("Pod/one");
+
+  const clear = [...el.querySelectorAll("button")].find((b) =>
+    b.textContent?.startsWith("Clear policy filter"),
+  ) as HTMLButtonElement;
+  await act(async () => {
+    fireEvent.click(clear);
+  });
+  expect(el.textContent).toContain("2 of 2 violations");
 });

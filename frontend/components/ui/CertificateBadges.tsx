@@ -10,15 +10,6 @@ const STATUS_COLORS: Record<CertStatus, string> = {
   Unknown: "var(--text-muted)",
 };
 
-/** Issuer type color map. */
-const ISSUER_TYPE_COLORS: Record<Issuer["type"], string> = {
-  ACME: "var(--accent)",
-  CA: "var(--success)",
-  Vault: "var(--warning)",
-  SelfSigned: "var(--text-muted)",
-  Unknown: "var(--text-muted)",
-};
-
 /** Renders a pill badge for certificate status. */
 export function StatusBadge({ status }: { status: CertStatus }) {
   return (
@@ -33,27 +24,36 @@ export function StatusBadge({ status }: { status: CertStatus }) {
 export function IssuerTypeBadge({ type }: { type: Issuer["type"] }) {
   return (
     <ColorBadge
-      label={type}
-      color={ISSUER_TYPE_COLORS[type] ?? "var(--text-muted)"}
+      label={type === "SelfSigned" ? "Self-signed" : type}
+      color="var(--text-muted)"
     />
   );
 }
 
-/** Renders a badge showing days remaining until certificate expiry. */
-export function ExpiryBadge({ daysRemaining }: { daysRemaining?: number }) {
+/**
+ * Days until expiry. The status badge beside it already says "Expiring", so
+ * this is text, red only past the certificate's own critical threshold (an
+ * annotation can change it).
+ */
+export function ExpiryBadge({
+  daysRemaining,
+  criticalDays,
+}: {
+  daysRemaining?: number;
+  criticalDays?: number;
+}) {
   if (daysRemaining === undefined || daysRemaining === null) {
     return <span className="text-xs text-text-muted">&mdash;</span>;
   }
-  if (daysRemaining < 0) {
-    return <ColorBadge label="Expired" color="var(--error)" />;
-  }
-  if (daysRemaining <= 7) {
-    return <ColorBadge label={`${daysRemaining}d left`} color="var(--error)" />;
-  }
-  if (daysRemaining <= 30) {
-    return (
-      <ColorBadge label={`${daysRemaining}d left`} color="var(--warning)" />
-    );
-  }
-  return <ColorBadge label={`${daysRemaining}d`} color="var(--text-muted)" />;
+  // 0 means the backend resolved no threshold, as does a missing value.
+  const critical = daysRemaining <= (criticalDays || 7);
+  return (
+    <span
+      className={`whitespace-nowrap font-mono text-xs tabular-nums ${
+        critical ? "text-danger" : "text-text-secondary"
+      }`}
+    >
+      {daysRemaining < 0 ? `${-daysRemaining}d ago` : `${daysRemaining}d left`}
+    </span>
+  );
 }
