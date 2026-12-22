@@ -132,6 +132,8 @@ export default function FlowViewer() {
   const [flows, setFlows, flowsRef] = useStateRef<FlowRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Whether the flows request has answered: before that, no rows means nothing.
+  const [flowsRead, setFlowsRead] = useState(false);
   const [wsState, setWsState, wsStateRef] = useStateRef<
     "disconnected" | "connecting" | "live" | "reconnecting"
   >("disconnected");
@@ -181,6 +183,7 @@ export default function FlowViewer() {
     apiGet<FlowRecord[]>(url)
       .then((resp) => {
         setFlows(Array.isArray(resp.data) ? resp.data : []);
+        setFlowsRead(true);
       })
       .catch((err: unknown) => {
         const msg =
@@ -228,6 +231,7 @@ export default function FlowViewer() {
   const connectWS = () => {
     clearTimers();
     setEnded(null);
+    setFlowsRead(false);
     // Close existing connection
     if (wsRef.current) {
       wsRef.current.close();
@@ -641,7 +645,13 @@ export default function FlowViewer() {
                       ? "Failed to load flows"
                       : wsState === "live"
                         ? "Waiting for flows..."
-                        : "No traffic seen in this namespace"}
+                        : wsState !== "disconnected"
+                          ? "Connecting..."
+                          : !flowsRead
+                            ? "No flows loaded yet"
+                            : verdict
+                              ? "No flows with this verdict"
+                              : "No traffic seen in this namespace"}
                 </td>
               </tr>
             )}
