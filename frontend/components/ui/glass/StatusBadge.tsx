@@ -1,4 +1,4 @@
-import type { StatusValue } from "@/components/ui/StatusDot.tsx";
+import { StatusDot, type StatusValue } from "@/components/ui/StatusDot.tsx";
 
 export type Tone = "ok" | "warn" | "crit" | "info" | "neutral";
 
@@ -29,7 +29,11 @@ const MAP: Record<Tone, { color: string; bg: string }> = {
   neutral: { color: "var(--text-muted)", bg: "var(--bg-elevated)" },
 };
 
-/** Pill badge for resource status (Available / Degraded / Failed / …). */
+/**
+ * Resource status (Available / Degraded / Failed / …). Healthy and neutral
+ * states are a dot and plain text, so only a state that needs attention is
+ * filled.
+ */
 export default function StatusBadge({
   label,
   tone = "neutral",
@@ -40,6 +44,25 @@ export default function StatusBadge({
   const resolved: Tone =
     CANONICAL_TO_TONE[tone as StatusValue] ?? (tone as Tone);
   const t = MAP[resolved];
+  if (resolved === "ok" || resolved === "neutral") {
+    return (
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "8px",
+          fontSize: "12px",
+          whiteSpace: "nowrap",
+        }}
+      >
+        <StatusDot
+          status={resolved === "ok" ? "success" : "neutral"}
+          size={6}
+        />
+        <span style={{ color: "var(--text-secondary)" }}>{label}</span>
+      </span>
+    );
+  }
   return (
     <span
       style={{

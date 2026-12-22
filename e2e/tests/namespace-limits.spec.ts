@@ -17,7 +17,7 @@ import { bearerHeaders, e2eName } from "../helpers.ts";
  * cluster. The dashboard lists only namespaces that carry a ResourceQuota or
  * a LimitRange, and kind's own namespaces carry neither, so the suite creates
  * two throwaway namespaces of its own: one with a quota and a limit range,
- * one with a limit range only (the "No Quota" case).
+ * one with a limit range only (the "No quota" case).
  */
 
 const DASHBOARD = "/config/namespace-limits";
@@ -112,12 +112,12 @@ async function openDashboard(page: Page) {
   });
 }
 
-/** Data rows of the dashboard table (excludes the "No namespaces found" row). */
+/** Data rows of the dashboard table (excludes the "No namespaces match" row). */
 function dataRows(page: Page): Locator {
   return page
     .getByRole("table")
     .locator("tbody tr")
-    .filter({ hasNotText: "No namespaces found" });
+    .filter({ hasNotText: "No namespaces match" });
 }
 
 /** The row for one namespace. */
@@ -205,7 +205,7 @@ test.describe("Namespace Limits", () => {
       page.getByRole("heading", { name: "Namespace Limits", level: 1 }),
     ).toBeVisible();
     await expect(
-      page.getByText("ResourceQuota and LimitRange management"),
+      page.getByText("Resource quotas and limit ranges, by namespace"),
     ).toBeVisible();
   });
 
@@ -225,7 +225,7 @@ test.describe("Namespace Limits", () => {
     await openDashboard(page);
     // The tiles precede the status filter, whose <option>s carry the same
     // words, so the first exact match is the tile label.
-    for (const label of ["With Quota", "Warning", "Critical", "No Quota"]) {
+    for (const label of ["With quota", "Warning", "Critical", "No quota"]) {
       await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
     }
   });
@@ -287,7 +287,7 @@ test.describe("Namespace Limits", () => {
     for (const [value, names] of Object.entries(expected)) {
       await statusFilter(page).selectOption(value);
       if (names.length === 0) {
-        await expect(page.getByText("No namespaces found")).toBeVisible();
+        await expect(page.getByText("No namespaces match")).toBeVisible();
         continue;
       }
       await expect
@@ -308,7 +308,7 @@ test.describe("Namespace Limits", () => {
       .toEqual([LIMITS_ONLY_NS]);
 
     await search.fill("no-such-namespace-e2e");
-    await expect(page.getByText("No namespaces found")).toBeVisible();
+    await expect(page.getByText("No namespaces match")).toBeVisible();
   });
 
   // ── Slide-out panel ─────────────────────────────────────────────
@@ -317,32 +317,32 @@ test.describe("Namespace Limits", () => {
     await openDashboard(page);
     await rowFor(page, QUOTA_NS).click();
 
-    await expect(page.getByText("Namespace Details")).toBeVisible();
+    await expect(page.getByText("Namespace details")).toBeVisible();
     await expect(
       page.getByRole("heading", { name: QUOTA_NS, level: 2 }),
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "ResourceQuotas (1)" }),
+      page.getByRole("heading", { name: "Resource quotas (1)" }),
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "LimitRanges (1)" }),
+      page.getByRole("heading", { name: "Limit ranges (1)" }),
     ).toBeVisible();
   });
 
   test("closes the detail panel with its close button", async ({ page }) => {
     await openDashboard(page);
     await rowFor(page, LIMITS_ONLY_NS).click();
-    await expect(page.getByText("Namespace Details")).toBeVisible();
+    await expect(page.getByText("Namespace details")).toBeVisible();
 
     await page.getByRole("button", { name: "Close panel" }).click();
-    await expect(page.getByText("Namespace Details")).toBeHidden();
+    await expect(page.getByText("Namespace details")).toBeHidden();
   });
 
   // ── Header actions ──────────────────────────────────────────────
 
-  test("Create Limits opens the limits wizard", async ({ page }) => {
+  test("Create limits opens the limits wizard", async ({ page }) => {
     await openDashboard(page);
-    await page.getByRole("button", { name: "Create Limits" }).click();
+    await page.getByRole("button", { name: "Create limits" }).click();
     await expect(
       page.getByText("Create Namespace Limits", { exact: true }),
     ).toBeVisible();

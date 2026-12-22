@@ -90,9 +90,14 @@ test("workloads: heading and subtitle follow the path and the counts store", asy
   });
   expect(subtitleOf("StatefulSets")).toBe("3 statefulsets");
   await act(async () => {
-    resourceCounts.value = {};
+    resourceCounts.value = { statefulsets: 0 };
   });
   expect(subtitleOf("StatefulSets")).toBe("0 statefulsets");
+  // A kind missing from the counts is unknown, not zero.
+  await act(async () => {
+    resourceCounts.value = {};
+  });
+  expect(subtitleOf("StatefulSets")).toBe("");
 });
 
 test("workloads: an unknown path falls back to deployments, a nested path matches its tab", async () => {
@@ -215,7 +220,7 @@ test("hpas: heading, subtitle, New HPA wizard and table", async () => {
   render(<HPAsDashboard />);
   await settle();
   expect(
-    body().getByRole("heading", { name: "HorizontalPodAutoscalers" }),
+    body().getByRole("heading", { name: "Horizontal Pod Autoscalers" }),
   ).toBeTruthy();
   expect(body().getByText("Loading horizontal pod autoscalers…")).toBeTruthy();
   await act(async () => {
@@ -244,7 +249,7 @@ test("pdbs: heading, subtitle, New PDB wizard and table", async () => {
   render(<PDBsDashboard />);
   await settle();
   expect(
-    body().getByRole("heading", { name: "PodDisruptionBudgets" }),
+    body().getByRole("heading", { name: "Pod Disruption Budgets" }),
   ).toBeTruthy();
   expect(body().getByText("Loading pod disruption budgets…")).toBeTruthy();
   await act(async () => {

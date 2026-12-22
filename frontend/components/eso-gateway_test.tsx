@@ -114,7 +114,7 @@ test("BackendRefsTable links resolved Services and marks resolution", () => {
       ]}
     />,
   );
-  body().getByText("Backend References");
+  body().getByText("Backend references");
   const link = body().getByText("web") as HTMLAnchorElement;
   expect(link.getAttribute("href")).toBe("/networking/services/shop/web");
   expect(body().getByText("gone").tagName).toBe("SPAN");
@@ -123,7 +123,7 @@ test("BackendRefsTable links resolved Services and marks resolution", () => {
   expect(rows.length).toBe(3);
   expect(rows[0].textContent).toContain("80");
   expect(rows[1].textContent).toContain("-");
-  expect(body().getAllByText("Yes")[0].className).toBe("text-success");
+  expect(body().getAllByText("Yes")[0].className).toBe("text-text-secondary");
   expect(body().getByText("No").className).toBe("text-danger");
 });
 
@@ -151,13 +151,13 @@ test("ConditionsTable colours by status and dashes empty cells", () => {
     />,
   );
   body().getByText("Conditions");
-  expect(body().getByText("True").className).toBe("text-success");
+  expect(body().getByText("True").className).toBe("text-text-secondary");
   expect(body().getByText("False").className).toBe("text-danger");
   expect(body().getByText("Unknown").className).toBe("text-warning");
   const rows = container.querySelectorAll("tbody tr");
-  expect(rows[0].textContent).toContain(
-    `${new Date("2026-01-02T03:04:05Z").toLocaleDateString()} `,
-  );
+  expect(
+    rows[0].querySelector("[title='2026-01-02T03:04:05Z']"),
+  ).not.toBeNull();
   expect(rows[1].querySelectorAll("td")[2].textContent).toBe("-");
   expect(rows[1].querySelectorAll("td")[4].textContent).toBe("-");
 });
@@ -198,13 +198,13 @@ test("ParentGatewaysTable links Gateway parents only", () => {
       ]}
     />,
   );
-  body().getByText("Parent Gateways");
+  body().getByText("Parent gateways");
   expect(body().getByText("gw").getAttribute("href")).toBe(
     "/networking/gateway-api/gateways/infra/gw",
   );
   expect(body().getByText("svc").tagName).toBe("SPAN");
   expect(body().getByText("nons").tagName).toBe("SPAN");
-  expect(body().getByText("Accepted").className).toBe("text-success");
+  expect(body().getByText("Accepted").className).toBe("text-text-secondary");
   expect(body().getByText("Rejected").className).toBe("text-danger");
   const last = container.querySelectorAll("tbody tr")[2].querySelectorAll("td");
   expect(last[3].textContent).toBe("-");

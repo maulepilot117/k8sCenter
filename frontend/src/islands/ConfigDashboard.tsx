@@ -3,7 +3,7 @@ import ConfigMapWizard from "@/src/islands/ConfigMapWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import SecretWizard from "@/src/islands/SecretWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
+import { countSubtitle, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 type WizardComponent = ComponentType<{ onClose: () => void }> | null;
@@ -71,14 +71,8 @@ export default function ConfigDashboard({
   // Subtitle derived from live counts — no invented data. Secrets are never
   // counted (they stay out of the informer cache), so their count is unknown
   // and the subtitle is left out rather than reading "0 secrets".
-  const countsReady = useSignalValue(resourceCounts) !== null;
-  const count = formatCount(kind);
-
-  const subtitle = !countsReady
-    ? `Loading ${title.toLowerCase()}…`
-    : count !== null
-      ? `${count} ${title.toLowerCase()}`
-      : null;
+  useSignalValue(resourceCounts);
+  const subtitle = countSubtitle(kind, title.toLowerCase());
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>

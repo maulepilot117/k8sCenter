@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
-import { KindBadge, MeshBadge } from "@/components/ui/MeshBadges.tsx";
+import { KIND_LABELS, MeshBadge } from "@/components/ui/MeshBadges.tsx";
+import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
@@ -16,6 +17,15 @@ const PAGE_SIZE = 100;
  *  (`pods`, `policies`, per-CRD fetch failures like `istio/VirtualService`)
  *  render as error-level. Mirrors the classification in `MTLSPosture.tsx`. */
 const WARN_KEYS = new Set(["prometheus-cross-check", "truncated"]);
+
+const COLUMNS: Column[] = [
+  { key: "name", label: "Name", width: "minmax(0, 2fr)" },
+  { key: "mesh", label: "Mesh", width: "96px" },
+  { key: "kind", label: "Kind" },
+  { key: "namespace", label: "Namespace" },
+  { key: "hosts", label: "Hosts", width: "minmax(0, 2fr)" },
+  { key: "destinations", label: "Destinations", width: "88px", align: "right" },
+];
 
 export default function MeshRoutingList() {
   const isClient = useIsClient();
@@ -112,7 +122,7 @@ export default function MeshRoutingList() {
             margin: 0,
           }}
         >
-          Mesh Routing
+          Mesh routing
         </h1>
         {!loading && (
           <Button
@@ -133,7 +143,7 @@ export default function MeshRoutingList() {
           marginBottom: "24px",
         }}
       >
-        Traffic-routing resources across Istio and Linkerd.
+        Istio and Linkerd resources that route traffic
       </p>
 
       {/* Partial-failure banners — non-dismissible. Severity-classified to
@@ -166,11 +176,11 @@ export default function MeshRoutingList() {
                   border: `1px solid color-mix(in srgb, ${color} 30%, transparent)`,
                 }}
               >
-                <span style={{ color, fontWeight: 600, flexShrink: 0 }}>
+                <span style={{ color, fontWeight: 500, flexShrink: 0 }}>
                   {isWarn ? "Notice" : "Error"}
                 </span>
                 <span style={{ color: "var(--text-primary)" }}>
-                  <span style={{ fontWeight: 600 }}>{key}:</span> {errors[key]}
+                  <span style={{ fontWeight: 500 }}>{key}:</span> {errors[key]}
                 </span>
               </div>
             );
@@ -230,7 +240,7 @@ export default function MeshRoutingList() {
             setPage(1);
           }}
         >
-          <option value="all">All Meshes</option>
+          <option value="all">All meshes</option>
           <option value="istio">Istio</option>
           <option value="linkerd">Linkerd</option>
         </select>
@@ -280,127 +290,56 @@ export default function MeshRoutingList() {
 
       {/* Table */}
       {!loading && !error && filtered.length > 0 && (
-        <div
-          style={{
-            borderRadius: "9px",
-            border: "1px solid var(--border-primary)",
-            overflowX: "auto",
-          }}
-        >
-          <table
-            style={{
-              width: "100%",
-              fontSize: "13px",
-              borderCollapse: "collapse",
-            }}
-          >
-            <thead>
-              <tr
-                style={{
-                  borderBottom: "1px solid var(--border-primary)",
-                  background: "var(--bg-surface)",
-                }}
-              >
-                <th
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.07em",
-                    color: "var(--text-muted)",
-                    padding: "10px 12px",
-                    textAlign: "left",
-                  }}
-                >
-                  Name
-                </th>
-                <th
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.07em",
-                    color: "var(--text-muted)",
-                    padding: "10px 12px",
-                    textAlign: "left",
-                  }}
-                >
-                  Mesh
-                </th>
-                <th
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.07em",
-                    color: "var(--text-muted)",
-                    padding: "10px 12px",
-                    textAlign: "left",
-                  }}
-                >
-                  Kind
-                </th>
-                <th
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.07em",
-                    color: "var(--text-muted)",
-                    padding: "10px 12px",
-                    textAlign: "left",
-                  }}
-                >
-                  Namespace
-                </th>
-                <th
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.07em",
-                    color: "var(--text-muted)",
-                    padding: "10px 12px",
-                    textAlign: "left",
-                  }}
-                >
-                  Hosts
-                </th>
-                <th
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    textTransform: "uppercase",
-                    letterSpacing: "0.07em",
-                    color: "var(--text-muted)",
-                    padding: "10px 12px",
-                    textAlign: "left",
-                  }}
-                >
-                  Destinations
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {displayed.map((r) => {
-                const hosts = r.hosts ?? [];
-                const hostsDisplay =
-                  hosts.length > 2
-                    ? `${hosts.slice(0, 2).join(", ")} +${hosts.length - 2} more`
-                    : hosts.join(", ") || "—";
-                const destCount = (r.destinations ?? []).length;
-                return (
-                  <RoutingRow
-                    key={r.id}
-                    r={r}
-                    hostsDisplay={hostsDisplay}
-                    destCount={destCount}
-                  />
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <ResourceTable
+          columns={COLUMNS}
+          rows={displayed.map((r) => {
+            const hosts = r.hosts ?? [];
+            const href = `/networking/mesh/routing/${encodeURIComponent(r.id)}`;
+            return {
+              id: r.id,
+              onClick: () => {
+                globalThis.location.href = href;
+              },
+              cells: {
+                name: (
+                  <a
+                    href={href}
+                    className="font-mono font-medium text-accent hover:underline"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {r.name}
+                  </a>
+                ),
+                mesh: <MeshBadge mesh={r.mesh} />,
+                kind: (
+                  <span className="text-text-secondary">
+                    {KIND_LABELS[r.kind.toLowerCase()] ?? r.kind}
+                  </span>
+                ),
+                namespace: (
+                  <span className="font-mono text-xs text-text-secondary">
+                    {r.namespace ?? "—"}
+                  </span>
+                ),
+                hosts: (
+                  <span
+                    className="font-mono text-xs text-text-secondary"
+                    title={hosts.join(", ")}
+                  >
+                    {hosts.length > 2
+                      ? `${hosts.slice(0, 2).join(", ")} +${hosts.length - 2} more`
+                      : hosts.join(", ") || "—"}
+                  </span>
+                ),
+                destinations: (
+                  <span className="font-mono text-xs tabular-nums text-text-secondary">
+                    {(r.destinations ?? []).length}
+                  </span>
+                ),
+              },
+            };
+          })}
+        />
       )}
 
       {/* Pagination */}
@@ -453,91 +392,15 @@ export default function MeshRoutingList() {
           <div style={{ textAlign: "center", padding: "48px 24px" }}>
             <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>
               {routes.length === 0
-                ? "No routes found. Routes will appear once a mesh is installed and resources exist."
-                : "No routes match your filters."}
+                ? errorKeys.length > 0
+                  ? "No routing resources could be read"
+                  : "No routing resources that you can view"
+                : "No routes match these filters"}
             </p>
           </div>
         </WidgetShell>
       )}
     </div>
-  );
-}
-
-/** Individual routing row with hover state via mouse events. */
-function RoutingRow({
-  r,
-  hostsDisplay,
-  destCount,
-}: {
-  r: TrafficRoute;
-  hostsDisplay: string;
-  destCount: number;
-}) {
-  const [hovered, setHovered] = useState(false);
-
-  return (
-    <tr
-      style={{
-        borderBottom: "1px solid var(--border-primary)",
-        cursor: "pointer",
-        background: hovered
-          ? "color-mix(in srgb, var(--accent) 5%, transparent)"
-          : "transparent",
-      }}
-      onMouseEnter={() => {
-        setHovered(true);
-      }}
-      onMouseLeave={() => {
-        setHovered(false);
-      }}
-      onClick={() => {
-        globalThis.location.href = `/networking/mesh/routing/${encodeURIComponent(r.id)}`;
-      }}
-    >
-      <td style={{ padding: "10px 12px" }}>
-        <div style={{ fontWeight: 500, color: "var(--text-primary)" }}>
-          {r.name}
-        </div>
-      </td>
-      <td style={{ padding: "10px 12px" }}>
-        <MeshBadge mesh={r.mesh} />
-      </td>
-      <td style={{ padding: "10px 12px" }}>
-        <KindBadge kind={r.kind} />
-      </td>
-      <td
-        style={{
-          padding: "10px 12px",
-          color: "var(--text-secondary)",
-          fontSize: "12px",
-        }}
-      >
-        {r.namespace ?? "—"}
-      </td>
-      <td
-        style={{
-          padding: "10px 12px",
-          color: "var(--text-secondary)",
-          fontSize: "12px",
-          maxWidth: "220px",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-        }}
-      >
-        {hostsDisplay}
-      </td>
-      <td
-        style={{
-          padding: "10px 12px",
-          color: "var(--text-secondary)",
-          fontSize: "12px",
-          fontVariantNumeric: "tabular-nums",
-        }}
-      >
-        {destCount}
-      </td>
-    </tr>
   );
 }
 
@@ -559,7 +422,7 @@ function SummaryChip({ label, count }: { label: string; count: number }) {
       <span
         style={{
           color: "var(--text-primary)",
-          fontWeight: 700,
+          fontWeight: 500,
           fontVariantNumeric: "tabular-nums",
         }}
       >

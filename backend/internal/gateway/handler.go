@@ -501,29 +501,17 @@ func computeSummary(gatewayClasses []GatewayClassSummary, gateways []GatewaySumm
 
 	s.GatewayClasses.Total = len(gatewayClasses)
 	for _, gc := range gatewayClasses {
-		if hasCondition(gc.Conditions, "Accepted", "True") {
-			s.GatewayClasses.Healthy++
-		} else {
-			s.GatewayClasses.Degraded++
-		}
+		s.GatewayClasses.tally(gc.Conditions, "Accepted")
 	}
 
 	s.Gateways.Total = len(gateways)
 	for _, gw := range gateways {
-		if hasCondition(gw.Conditions, "Programmed", "True") {
-			s.Gateways.Healthy++
-		} else {
-			s.Gateways.Degraded++
-		}
+		s.Gateways.tally(gw.Conditions, "Programmed")
 	}
 
 	s.HTTPRoutes.Total = len(httpRoutes)
 	for _, hr := range httpRoutes {
-		if hasCondition(hr.Conditions, "Accepted", "True") {
-			s.HTTPRoutes.Healthy++
-		} else {
-			s.HTTPRoutes.Degraded++
-		}
+		s.HTTPRoutes.tally(hr.Conditions, "Accepted")
 	}
 
 	routesByKind := map[string]*KindSummary{
@@ -538,14 +526,22 @@ func computeSummary(gatewayClasses []GatewayClassSummary, gateways []GatewaySumm
 			continue
 		}
 		ks.Total++
-		if hasCondition(rt.Conditions, "Accepted", "True") {
-			ks.Healthy++
-		} else {
-			ks.Degraded++
-		}
+		ks.tally(rt.Conditions, "Accepted")
 	}
 
 	return s
+}
+
+// tally counts an object as degraded only when its controller says so. One
+// whose controller has not reported yet (a missing or Unknown condition) is in
+// Total alone.
+func (ks *KindSummary) tally(conds []Condition, readyType string) {
+	switch {
+	case hasCondition(conds, "Accepted", "False") || hasCondition(conds, readyType, "False"):
+		ks.Degraded++
+	case hasCondition(conds, readyType, "True"):
+		ks.Healthy++
+	}
 }
 
 // hasCondition checks if the conditions slice contains a condition with the given type and status.

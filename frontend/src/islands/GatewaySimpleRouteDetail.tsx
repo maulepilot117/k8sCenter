@@ -74,7 +74,7 @@ export default function GatewaySimpleRouteDetailIsland({
       {/* Back link */}
       <a
         href={`/networking/gateway-api?kind=${kind}`}
-        className="text-sm text-brand hover:underline"
+        className="block w-fit text-sm text-brand hover:underline"
       >
         &larr; Back to {kindLabel}s
       </a>
@@ -93,7 +93,7 @@ export default function GatewaySimpleRouteDetailIsland({
       {/* Hostnames (TLS only) */}
       {detail.hostnames && detail.hostnames.length > 0 && (
         <div>
-          <h2 className="text-sm font-semibold text-text-primary mb-2">
+          <h2 className="text-sm font-medium text-text-primary mb-2">
             Hostnames
           </h2>
           <div className="flex flex-wrap gap-2">

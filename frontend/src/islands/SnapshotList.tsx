@@ -72,7 +72,7 @@ export default function SnapshotList() {
     );
     try {
       await apiDelete(`/v1/storage/snapshots/${snap.namespace}/${snap.name}`);
-      showToast(`Deleted snapshot"${snap.name}"`, "success");
+      showToast(`Deleted snapshot "${snap.name}"`, "success");
       setDeleteTarget(null);
     } catch (err) {
       setSnapshots(prev);
@@ -100,96 +100,22 @@ export default function SnapshotList() {
 
   if (!available) {
     return (
-      <div
-        style={{
-          background: "var(--error-dim)",
-          border: "1px solid var(--error)",
-          borderRadius: "var(--radius)",
-          padding: "20px 24px",
-          display: "flex",
-          alignItems: "flex-start",
-          gap: "14px",
-        }}
-      >
-        <svg
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="var(--error)"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={{ flexShrink: 0, marginTop: "2px" }}
+      <Card title="Volume snapshots are not available">
+        <p className="m-0 max-w-[64ch] text-[13px] text-text-secondary">
+          This cluster does not have the{" "}
+          <code className="font-mono text-xs">snapshot.storage.k8s.io</code>{" "}
+          CRDs. Kubernetes does not include them; they come with the CSI
+          snapshot controller.
+        </p>
+        <a
+          href="https://kubernetes-csi.github.io/docs/snapshot-controller.html"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-3 inline-block text-[13px] text-accent hover:underline"
         >
-          <circle cx="12" cy="12" r="10" />
-          <line x1="12" y1="8" x2="12" y2="12" />
-          <line x1="12" y1="16" x2="12.01" y2="16" />
-        </svg>
-        <div>
-          <div
-            style={{
-              fontSize: "15px",
-              fontWeight: 600,
-              color: "var(--error)",
-              marginBottom: "6px",
-            }}
-          >
-            VolumeSnapshot CRDs Not Installed
-          </div>
-          <p
-            style={{
-              fontSize: "13px",
-              color: "var(--text-secondary)",
-              margin: "0 0 12px 0",
-              lineHeight: 1.5,
-            }}
-          >
-            The{" "}
-            <code
-              style={{
-                fontFamily: "var(--font-mono)",
-                fontSize: "12px",
-                padding: "1px 5px",
-                background: "var(--bg-elevated)",
-                borderRadius: "3px",
-              }}
-            >
-              snapshot.storage.k8s.io
-            </code>{" "}
-            CRDs are required for VolumeSnapshot support. These CRDs are not
-            included in Kubernetes by default and must be installed separately.
-          </p>
-          <a
-            href="https://kubernetes-csi.github.io/docs/snapshot-controller.html"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--accent)",
-              textDecoration: "none",
-            }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-            >
-              <path d="M6 3H3v10h10v-3" />
-              <path d="M9 2h5v5" />
-              <path d="M14 2L7 9" />
-            </svg>
-            View installation documentation
-          </a>
-        </div>
-      </div>
+          Install the snapshot controller
+        </a>
+      </Card>
     );
   }
 
@@ -208,7 +134,7 @@ export default function SnapshotList() {
             cursor: "pointer",
           }}
         >
-          Create Snapshot
+          Create snapshot
         </button>
         <button
           type="button"
@@ -220,7 +146,7 @@ export default function SnapshotList() {
             background: "transparent",
           }}
         >
-          Schedule Snapshots
+          Schedule snapshots
         </button>
       </div>
 
@@ -234,14 +160,14 @@ export default function SnapshotList() {
       {snapshots.length === 0 ? (
         <Card>
           <div className="p-6 text-center text-text-muted">
-            <p className="text-lg font-medium">No Volume Snapshots</p>
-            <p className="mt-2 text-sm">
-              No VolumeSnapshot resources found in the cluster.
+            <p className="text-sm font-medium text-text-primary">
+              No volume snapshots
             </p>
+            <p className="mt-2 text-sm">Create one from an existing claim</p>
           </div>
         </Card>
       ) : (
-        <Card title={`Volume Snapshots (${snapshots.length})`}>
+        <Card title={`Volume snapshots (${snapshots.length})`}>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
@@ -282,13 +208,13 @@ export default function SnapshotList() {
                       {snap.namespace}
                     </td>
                     <td className="py-2 px-3 font-mono text-xs text-text-secondary">
-                      {snap.sourcePVC || "N/A"}
+                      {snap.sourcePVC || "—"}
                     </td>
                     <td className="py-2 px-3 text-xs text-text-secondary">
-                      {snap.volumeSnapshotClassName || "N/A"}
+                      {snap.volumeSnapshotClassName || "—"}
                     </td>
                     <td className="py-2 px-3 text-xs text-text-secondary">
-                      {snap.restoreSize || "N/A"}
+                      {snap.restoreSize || "—"}
                     </td>
                     <td className="py-2 px-3">
                       {snap.errorMessage ? (
@@ -350,7 +276,7 @@ export default function SnapshotList() {
       {deleteTarget && (
         <ConfirmDialog
           title={`Delete ${deleteTarget.name}`}
-          message={`This will permanently delete the snapshot"${deleteTarget.name}" in namespace"${deleteTarget.namespace}".`}
+          message={`This will permanently delete the snapshot "${deleteTarget.name}" in namespace "${deleteTarget.namespace}".`}
           confirmLabel="Delete"
           danger
           typeToConfirm={deleteTarget.name}

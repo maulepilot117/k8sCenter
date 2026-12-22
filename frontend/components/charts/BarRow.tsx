@@ -6,6 +6,7 @@ interface BarRowProps {
   /** right-aligned value text, e.g. "4.2 cores" */
   suffix?: string;
   color?: string;
+  /** 0 leaves the visible label out, for a bar inside a labelled column */
   labelWidth?: number;
 }
 
@@ -31,22 +32,25 @@ export default function BarRow({
         display: "flex",
         alignItems: "center",
         gap: "12px",
-        marginBottom: "12px",
+        marginBottom: labelWidth === 0 ? 0 : "12px",
       }}
     >
-      <span
-        style={{
-          width: `${labelWidth}px`,
-          fontSize: "13px",
-          fontWeight: 600,
-          whiteSpace: "nowrap",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          color: "var(--text-primary)",
-        }}
-      >
-        {label}
-      </span>
+      {labelWidth > 0 && (
+        <span
+          title={label}
+          style={{
+            width: `${labelWidth}px`,
+            fontSize: "13px",
+            fontWeight: 500,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            color: "var(--text-primary)",
+          }}
+        >
+          {label}
+        </span>
+      )}
       <div
         style={{
           flex: 1,
@@ -69,7 +73,9 @@ export default function BarRow({
       {suffix && (
         <span
           style={{
-            width: "56px",
+            width: labelWidth === 0 ? "32px" : "56px",
+            fontFamily: "var(--font-mono)",
+            fontVariantNumeric: "tabular-nums",
             fontSize: "12px",
             color: "var(--text-secondary)",
             textAlign: "right",

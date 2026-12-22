@@ -361,7 +361,7 @@ test.describe("Change receipts (live)", () => {
           probe.remove();
           return c;
         }, cssVar);
-      expect(color).toBe(await tone("--text-muted"));
+      expect(color).toBe(await tone("--text-secondary"));
       expect(color).not.toBe(await tone("--success"));
     } finally {
       await deleteConfigMap(page, name);

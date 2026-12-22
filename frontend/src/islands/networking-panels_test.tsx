@@ -100,7 +100,7 @@ test("a CNI read for an unknown cluster asks for a reload", async () => {
   const root = await mount(CniOverview, fail(404, "cluster_unknown"));
   expect(root.textContent).toContain("registration changed");
   expect(buttons(root, "Reload")).toHaveLength(1);
-  expect(root.textContent).not.toContain("No CNI Plugin Detected");
+  expect(root.textContent).not.toContain("No CNI plugin detected");
 });
 
 function ok(data: unknown): Reply {
@@ -228,5 +228,29 @@ test("CRDs whose presence could not be read show as Unknown, not Not Found", asy
     }),
   );
   expect(root.textContent).toContain("Unknown");
-  expect(root.textContent).not.toContain("Not Found");
+  expect(root.textContent).not.toContain("Not found");
+});
+
+test("an address pool Cilium does not report is unknown, not free of risk", async () => {
+  const ipam = (allocated: number, total: number) => ({
+    status: 200,
+    body: {
+      data: {
+        configured: true,
+        mode: "kubernetes",
+        podCIDRs: [],
+        allocated,
+        available: total - allocated,
+        total,
+        exhaustionRisk: "none",
+        perNode: [],
+      },
+    },
+  });
+  const empty = await mount(IpamStatus, ipam(0, 0));
+  expect(empty.textContent).toContain("unknown");
+  expect(empty.textContent).not.toContain("None");
+  const known = await mount(IpamStatus, ipam(10, 254));
+  expect(known.textContent).toContain("10 / 254");
+  expect(known.textContent).toContain("None");
 });

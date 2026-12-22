@@ -469,7 +469,7 @@ test("Snapshot: a preselected PVC seeds the source and name", async () => {
 test("Snapshot: shows a notice when the snapshot CRDs are not installed", async () => {
   snapshotClassesBody = { data: [], metadata: { available: false } };
   render(<SnapshotWizard onClose={() => {}} />);
-  await waitFor(() => body().getByText("VolumeSnapshot CRDs Not Installed"));
+  await waitFor(() => body().getByText("VolumeSnapshot CRDs not installed"));
 });
 
 // ----------------------------------------------------------------- Restore
@@ -544,5 +544,5 @@ test("Restore: shows a notice when the snapshot CRDs are not installed", async (
   render(
     <RestoreSnapshotWizard onClose={() => {}} snapshotParams={SNAPSHOT} />,
   );
-  await waitFor(() => body().getByText("VolumeSnapshot CRDs Not Installed"));
+  await waitFor(() => body().getByText("VolumeSnapshot CRDs not installed"));
 });

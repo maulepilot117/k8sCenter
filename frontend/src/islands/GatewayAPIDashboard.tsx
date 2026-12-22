@@ -1,5 +1,6 @@
-import type { CSSProperties } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { SourceCoverageNotice } from "@/components/ui/SourceCoverageNotice.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
@@ -15,7 +16,6 @@ import {
   type GatewaySummary,
   type HTTPRouteSummary,
   type KindSummary,
-  type RouteSummary,
 } from "@/lib/gateway-types.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { filterByNamespace, selectedNamespace } from "@/src/lib/namespace.ts";
@@ -55,39 +55,22 @@ function formatAge(ageStr: string): string {
   return `${days}d`;
 }
 
-function getAcceptedStatus(
-  conditions?: { type: string; status: string }[],
-): boolean {
-  if (!conditions || conditions.length === 0) return false;
-  const accepted = conditions.find(
-    (c) => c.type === "Accepted" || c.type === "Programmed",
-  );
-  return accepted?.status === "True";
-}
-
+/** An object whose controller has not reported yet is unknown, not failed. */
 function GatewayStatusBadge({
   conditions,
 }: {
   conditions?: { type: string; status: string }[];
 }) {
-  const ok = getAcceptedStatus(conditions);
-  return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        borderRadius: "9999px",
-        padding: "2px 8px",
-        fontSize: "12px",
-        fontWeight: 500,
-        background: ok
-          ? "color-mix(in srgb, var(--success) 15%, transparent)"
-          : "color-mix(in srgb, var(--error) 15%, transparent)",
-        color: ok ? "var(--success)" : "var(--error)",
-      }}
-    >
-      {ok ? "Accepted" : "Not Ready"}
-    </span>
+  const reported = (conditions ?? []).filter(
+    (c) => c.type === "Accepted" || c.type === "Programmed",
+  );
+  if (reported.some((c) => c.status === "False")) {
+    return <StatusBadge label="Not ready" tone="crit" />;
+  }
+  return reported.length > 0 && reported.every((c) => c.status === "True") ? (
+    <StatusBadge label="Accepted" tone="ok" />
+  ) : (
+    <StatusBadge label="Not reported" tone="neutral" />
   );
 }
 
@@ -226,9 +209,9 @@ export default function GatewayAPIDashboard() {
             margin: "0 0 8px 0",
           }}
         >
-          Gateway API Not Detected
+          Gateway API not detected
         </h3>
-        <p style={{ fontSize: "14px", color: "var(--text-muted)", margin: 0 }}>
+        <p style={{ fontSize: "13px", color: "var(--text-muted)", margin: 0 }}>
           No Gateway API CRDs found in this cluster. Install Gateway API to
           manage Gateways, HTTPRoutes, and other resources.
         </p>
@@ -287,7 +270,7 @@ export default function GatewayAPIDashboard() {
         <h2
           style={{
             fontSize: "20px",
-            fontWeight: 600,
+            fontWeight: 500,
             color: "var(--text-primary)",
             margin: "0 0 16px 0",
           }}
@@ -379,9 +362,9 @@ export default function GatewayAPIDashboard() {
             margin: "0 0 8px 0",
           }}
         >
-          No Gateway API Resources
+          No Gateway API resources
         </h3>
-        <p style={{ fontSize: "14px", color: "var(--text-muted)", margin: 0 }}>
+        <p style={{ fontSize: "13px", color: "var(--text-muted)", margin: 0 }}>
           Gateway API CRDs are installed but no resource kinds were detected.
         </p>
       </WidgetShell>
@@ -427,10 +410,11 @@ export default function GatewayAPIDashboard() {
                 <div
                   style={{
                     fontSize: "24px",
-                    fontWeight: 700,
+                    fontWeight: 500,
                     color: "var(--text-primary)",
                     fontVariantNumeric: "tabular-nums",
-                    lineHeight: 1.2,
+                    fontFamily: "var(--font-mono)",
+                    lineHeight: "32px",
                   }}
                 >
                   {kindSummary.total}
@@ -445,7 +429,7 @@ export default function GatewayAPIDashboard() {
                   }}
                 >
                   {kindSummary.healthy > 0 && (
-                    <span style={{ color: "var(--success)" }}>
+                    <span style={{ color: "var(--text-muted)" }}>
                       {kindSummary.healthy} healthy
                     </span>
                   )}
@@ -454,6 +438,16 @@ export default function GatewayAPIDashboard() {
                       {kindSummary.degraded} degraded
                     </span>
                   )}
+                  {kindSummary.healthy + kindSummary.degraded > 0 &&
+                    kindSummary.total >
+                      kindSummary.healthy + kindSummary.degraded && (
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {kindSummary.total -
+                          kindSummary.healthy -
+                          kindSummary.degraded}{" "}
+                        not reported
+                      </span>
+                    )}
                   {/* Every card keeps a status line, so a kind with nothing
                       to report ("None") lines up with its neighbours. */}
                   {kindSummary.healthy === 0 && kindSummary.degraded === 0 && (
@@ -502,43 +496,72 @@ function getDetailHref(
   }
 }
 
-const thStyle: CSSProperties = {
-  fontSize: "11px",
-  fontWeight: 600,
-  textTransform: "uppercase",
-  letterSpacing: "0.07em",
-  color: "var(--text-muted)",
-  padding: "10px 12px",
-  textAlign: "left",
-};
+const NAME: Column = { key: "name", label: "Name", width: "minmax(0, 2fr)" };
+const NAMESPACE: Column = { key: "namespace", label: "Namespace" };
+const STATUS: Column = { key: "status", label: "Status" };
+const AGE: Column = { key: "age", label: "Age", width: "64px", align: "right" };
+const numeric = (key: string, label: string): Column => ({
+  key,
+  label,
+  width: "80px",
+  align: "right",
+});
 
-const tdStyle: CSSProperties = {
-  padding: "8px 12px",
-  color: "var(--text-primary)",
-  fontSize: "14px",
+const COLUMNS: Partial<Record<GatewayResourceKind, Column[]>> = {
+  gatewayclasses: [
+    NAME,
+    { key: "controller", label: "Controller", width: "minmax(0, 2fr)" },
+    { key: "description", label: "Description", width: "minmax(0, 2fr)" },
+    STATUS,
+    AGE,
+  ],
+  gateways: [
+    NAME,
+    NAMESPACE,
+    { key: "class", label: "Class" },
+    numeric("listeners", "Listeners"),
+    { key: "addresses", label: "Addresses" },
+    STATUS,
+    AGE,
+  ],
+  httproutes: [
+    NAME,
+    NAMESPACE,
+    { key: "hostnames", label: "Hostnames", width: "minmax(0, 2fr)" },
+    numeric("parents", "Parents"),
+    numeric("backends", "Backends"),
+    STATUS,
+    AGE,
+  ],
 };
+/** gRPC, TCP, TLS and UDP routes share one summary shape. */
+const ROUTE_COLUMNS: Column[] = [
+  NAME,
+  NAMESPACE,
+  numeric("parents", "Parents"),
+  STATUS,
+  AGE,
+];
 
-const tdSecStyle: CSSProperties = {
-  padding: "8px 12px",
-  color: "var(--text-secondary)",
-  fontSize: "14px",
-};
+/** Any kind's summary: the columns decide which fields a row shows. */
+type GatewayListItem = { name: string; namespace?: string } & Partial<
+  Omit<GatewayClassSummary, "name"> &
+    Omit<GatewaySummary, "name" | "namespace"> &
+    Omit<HTTPRouteSummary, "name" | "namespace">
+>;
 
-const tableWrapStyle: CSSProperties = {
-  overflowX: "auto",
-  borderRadius: "9px",
-  border: "1px solid var(--border-primary)",
-};
-
-const theadRowStyle: CSSProperties = {
-  borderBottom: "1px solid var(--border-primary)",
-  background: "var(--bg-surface)",
-};
-
-const tbodyRowStyle: CSSProperties = {
-  borderBottom: "1px solid var(--border-subtle)",
-  cursor: "pointer",
-};
+function text(value: ReactNode, mono = false) {
+  return (
+    <span
+      style={{
+        color: "var(--text-secondary)",
+        ...(mono && { fontFamily: "var(--font-mono)", fontSize: "12px" }),
+      }}
+    >
+      {value}
+    </span>
+  );
+}
 
 function renderTable(
   kind: GatewayResourceKind,
@@ -546,389 +569,69 @@ function renderTable(
   query: string,
   ns: string,
 ) {
-  switch (kind) {
-    case "gatewayclasses":
-      // Cluster-scoped — do NOT namespace-filter.
-      return renderGatewayClassesTable(
-        filterBySearch(data.items as GatewayClassSummary[], query),
-      );
-    case "gateways":
-      return renderGatewaysTable(
-        filterBySearch(
-          filterByNamespace(data.items as GatewaySummary[], ns),
-          query,
-        ),
-      );
-    case "httproutes":
-      return renderHTTPRoutesTable(
-        filterBySearch(
-          filterByNamespace(data.items as HTTPRouteSummary[], ns),
-          query,
-        ),
-      );
-    default:
-      // grpcroutes, tcproutes, tlsroutes, udproutes — all namespaced.
-      return renderRoutesTable(
-        kind,
-        filterBySearch(
-          filterByNamespace(data.items as RouteSummary[], ns),
-          query,
-        ),
-      );
-  }
-}
-
-function EmptyTable({ message }: { message: string }) {
-  return (
-    <div
-      style={{
-        textAlign: "center",
-        padding: "48px 0",
-        borderRadius: "9px",
-        border: "1px solid var(--border-primary)",
-        background: "var(--bg-elevated)",
-      }}
-    >
-      <p style={{ color: "var(--text-muted)", margin: 0 }}>{message}</p>
-    </div>
+  // Every kind but GatewayClass is namespaced.
+  const all = data.items as GatewayListItem[];
+  const items = filterBySearch(
+    kind === "gatewayclasses" ? all : filterByNamespace(all, ns),
+    query,
   );
-}
-
-function renderGatewayClassesTable(items: GatewayClassSummary[]) {
-  if (items.length === 0) {
-    return <EmptyTable message="No gateway classes found." />;
-  }
-  return (
-    <div style={tableWrapStyle}>
-      <table
-        style={{ width: "100%", fontSize: "14px", borderCollapse: "collapse" }}
-      >
-        <thead>
-          <tr style={theadRowStyle}>
-            <th style={thStyle}>Name</th>
-            <th style={thStyle}>Controller</th>
-            <th style={thStyle}>Description</th>
-            <th style={thStyle}>Status</th>
-            <th style={thStyle}>Age</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <tr
-              key={item.name}
-              style={tbodyRowStyle}
-              onClick={() => {
-                globalThis.location.href = getDetailHref(
-                  "gatewayclasses",
-                  item,
-                );
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLTableRowElement).style.background =
-                  "color-mix(in srgb, var(--bg-hover) 30%, transparent)";
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLTableRowElement).style.background = "";
-              }}
-            >
-              <td style={tdStyle}>
-                <a
-                  href={getDetailHref("gatewayclasses", item)}
-                  style={{
-                    fontWeight: 500,
-                    color: "var(--accent)",
-                    textDecoration: "none",
-                  }}
-                  onMouseEnter={(e) => {
-                    (
-                      e.currentTarget as HTMLAnchorElement
-                    ).style.textDecoration = "underline";
-                  }}
-                  onMouseLeave={(e) => {
-                    (
-                      e.currentTarget as HTMLAnchorElement
-                    ).style.textDecoration = "none";
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {item.name}
-                </a>
-              </td>
-              <td style={tdSecStyle}>{item.controllerName}</td>
-              <td
-                style={{
-                  ...tdSecStyle,
-                  maxWidth: "200px",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {item.description || "—"}
-              </td>
-              <td style={tdStyle}>
-                <GatewayStatusBadge conditions={item.conditions} />
-              </td>
-              <td style={tdSecStyle}>{formatAge(item.age)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function renderGatewaysTable(items: GatewaySummary[]) {
-  if (items.length === 0) {
-    return <EmptyTable message="No gateways found." />;
-  }
-  return (
-    <div style={tableWrapStyle}>
-      <table
-        style={{ width: "100%", fontSize: "14px", borderCollapse: "collapse" }}
-      >
-        <thead>
-          <tr style={theadRowStyle}>
-            <th style={thStyle}>Name</th>
-            <th style={thStyle}>Namespace</th>
-            <th style={thStyle}>Class</th>
-            <th style={thStyle}>Listeners</th>
-            <th style={thStyle}>Addresses</th>
-            <th style={thStyle}>Status</th>
-            <th style={thStyle}>Age</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <tr
-              key={`${item.namespace}/${item.name}`}
-              style={tbodyRowStyle}
-              onClick={() => {
-                globalThis.location.href = getDetailHref("gateways", item);
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLTableRowElement).style.background =
-                  "color-mix(in srgb, var(--bg-hover) 30%, transparent)";
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLTableRowElement).style.background = "";
-              }}
-            >
-              <td style={tdStyle}>
-                <a
-                  href={getDetailHref("gateways", item)}
-                  style={{
-                    fontWeight: 500,
-                    color: "var(--accent)",
-                    textDecoration: "none",
-                  }}
-                  onMouseEnter={(e) => {
-                    (
-                      e.currentTarget as HTMLAnchorElement
-                    ).style.textDecoration = "underline";
-                  }}
-                  onMouseLeave={(e) => {
-                    (
-                      e.currentTarget as HTMLAnchorElement
-                    ).style.textDecoration = "none";
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {item.name}
-                </a>
-              </td>
-              <td style={tdSecStyle}>{item.namespace}</td>
-              <td style={tdSecStyle}>{item.gatewayClassName}</td>
-              <td style={{ ...tdSecStyle, fontVariantNumeric: "tabular-nums" }}>
-                {item.listeners?.length ?? 0}
-              </td>
-              <td
-                style={{
-                  ...tdSecStyle,
-                  maxWidth: "200px",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  fontSize: "12px",
-                }}
-              >
-                {(item.addresses ?? []).join(", ") || "—"}
-              </td>
-              <td style={tdStyle}>
-                <GatewayStatusBadge conditions={item.conditions} />
-              </td>
-              <td style={tdSecStyle}>{formatAge(item.age)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function renderHTTPRoutesTable(items: HTTPRouteSummary[]) {
-  if (items.length === 0) {
-    return <EmptyTable message="No HTTP routes found." />;
-  }
-  return (
-    <div style={tableWrapStyle}>
-      <table
-        style={{ width: "100%", fontSize: "14px", borderCollapse: "collapse" }}
-      >
-        <thead>
-          <tr style={theadRowStyle}>
-            <th style={thStyle}>Name</th>
-            <th style={thStyle}>Namespace</th>
-            <th style={thStyle}>Hostnames</th>
-            <th style={thStyle}>Parents</th>
-            <th style={thStyle}>Backends</th>
-            <th style={thStyle}>Status</th>
-            <th style={thStyle}>Age</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <tr
-              key={`${item.namespace}/${item.name}`}
-              style={tbodyRowStyle}
-              onClick={() => {
-                globalThis.location.href = getDetailHref("httproutes", item);
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLTableRowElement).style.background =
-                  "color-mix(in srgb, var(--bg-hover) 30%, transparent)";
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLTableRowElement).style.background = "";
-              }}
-            >
-              <td style={tdStyle}>
-                <a
-                  href={getDetailHref("httproutes", item)}
-                  style={{
-                    fontWeight: 500,
-                    color: "var(--accent)",
-                    textDecoration: "none",
-                  }}
-                  onMouseEnter={(e) => {
-                    (
-                      e.currentTarget as HTMLAnchorElement
-                    ).style.textDecoration = "underline";
-                  }}
-                  onMouseLeave={(e) => {
-                    (
-                      e.currentTarget as HTMLAnchorElement
-                    ).style.textDecoration = "none";
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {item.name}
-                </a>
-              </td>
-              <td style={tdSecStyle}>{item.namespace}</td>
-              <td
-                style={{
-                  ...tdSecStyle,
-                  maxWidth: "200px",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  fontSize: "12px",
-                }}
-              >
-                {(item.hostnames ?? []).join(", ") || "—"}
-              </td>
-              <td style={{ ...tdSecStyle, fontVariantNumeric: "tabular-nums" }}>
-                {item.parentRefs?.length ?? 0}
-              </td>
-              <td style={{ ...tdSecStyle, fontVariantNumeric: "tabular-nums" }}>
-                {item.backendCount ?? 0}
-              </td>
-              <td style={tdStyle}>
-                <GatewayStatusBadge conditions={item.conditions} />
-              </td>
-              <td style={tdSecStyle}>{formatAge(item.age)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function renderRoutesTable(kind: GatewayResourceKind, items: RouteSummary[]) {
   if (items.length === 0) {
     return (
-      <EmptyTable
-        message={`No ${GATEWAY_KIND_LABELS[kind]?.toLowerCase() ?? "routes"} found.`}
-      />
+      <WidgetShell style={{ textAlign: "center" }}>
+        <p
+          style={{
+            margin: 0,
+            padding: "24px 0",
+            fontSize: "13px",
+            color: "var(--text-muted)",
+          }}
+        >
+          {data.items.length === 0
+            ? `No ${GATEWAY_KIND_LABELS[kind]} that you can view`
+            : `No ${GATEWAY_KIND_LABELS[kind]} match`}
+        </p>
+      </WidgetShell>
     );
   }
   return (
-    <div style={tableWrapStyle}>
-      <table
-        style={{ width: "100%", fontSize: "14px", borderCollapse: "collapse" }}
-      >
-        <thead>
-          <tr style={theadRowStyle}>
-            <th style={thStyle}>Name</th>
-            <th style={thStyle}>Namespace</th>
-            <th style={thStyle}>Parents</th>
-            <th style={thStyle}>Status</th>
-            <th style={thStyle}>Age</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <tr
-              key={`${item.namespace}/${item.name}`}
-              style={tbodyRowStyle}
-              onClick={() => {
-                globalThis.location.href = getDetailHref(kind, item);
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLTableRowElement).style.background =
-                  "color-mix(in srgb, var(--bg-hover) 30%, transparent)";
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLTableRowElement).style.background = "";
-              }}
-            >
-              <td style={tdStyle}>
-                <a
-                  href={getDetailHref(kind, item)}
-                  style={{
-                    fontWeight: 500,
-                    color: "var(--accent)",
-                    textDecoration: "none",
-                  }}
-                  onMouseEnter={(e) => {
-                    (
-                      e.currentTarget as HTMLAnchorElement
-                    ).style.textDecoration = "underline";
-                  }}
-                  onMouseLeave={(e) => {
-                    (
-                      e.currentTarget as HTMLAnchorElement
-                    ).style.textDecoration = "none";
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {item.name}
-                </a>
-              </td>
-              <td style={tdSecStyle}>{item.namespace}</td>
-              <td style={{ ...tdSecStyle, fontVariantNumeric: "tabular-nums" }}>
-                {item.parentRefs?.length ?? 0}
-              </td>
-              <td style={tdStyle}>
-                <GatewayStatusBadge conditions={item.conditions} />
-              </td>
-              <td style={tdSecStyle}>{formatAge(item.age)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <ResourceTable
+      columns={COLUMNS[kind] ?? ROUTE_COLUMNS}
+      rows={items.map((item) => {
+        const href = getDetailHref(kind, item);
+        return {
+          id: `${item.namespace ?? ""}/${item.name}`,
+          onClick: () => {
+            globalThis.location.href = href;
+          },
+          cells: {
+            name: (
+              <a
+                href={href}
+                className="hover:underline"
+                style={{
+                  color: "var(--accent)",
+                  fontWeight: 500,
+                  fontFamily: "var(--font-mono)",
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {item.name}
+              </a>
+            ),
+            namespace: text(item.namespace, true),
+            controller: text(item.controllerName, true),
+            description: text(item.description || "—"),
+            class: text(item.gatewayClassName, true),
+            listeners: text(item.listeners?.length ?? 0, true),
+            addresses: text((item.addresses ?? []).join(", ") || "—", true),
+            hostnames: text((item.hostnames ?? []).join(", ") || "—", true),
+            parents: text(item.parentRefs?.length ?? 0, true),
+            backends: text(item.backendCount ?? 0, true),
+            status: <GatewayStatusBadge conditions={item.conditions} />,
+            age: text(formatAge(item.age ?? ""), true),
+          },
+        };
+      })}
+    />
   );
 }

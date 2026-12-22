@@ -13,7 +13,7 @@ export default function ParentGatewaysTable({
   return (
     <div className="mt-4">
       <h3 className="text-sm font-medium text-text-secondary mb-2">
-        Parent Gateways
+        Parent gateways
       </h3>
       <div className="rounded-lg border border-border-primary overflow-hidden">
         <table className="min-w-full divide-y divide-border-subtle">
@@ -62,7 +62,7 @@ export default function ParentGatewaysTable({
                   <span
                     className={
                       ref.status === "Accepted"
-                        ? "text-success"
+                        ? "text-text-secondary"
                         : ref.status
                           ? "text-danger"
                           : "text-text-muted"

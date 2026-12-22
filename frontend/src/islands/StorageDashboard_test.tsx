@@ -68,36 +68,23 @@ test("overview shows the counts from the shared store", async () => {
     storageclasses: 3,
   };
   await settle();
-  const text = view.container.textContent ?? "";
   expect(view.container.querySelector("h1")?.textContent).toBe("Storage");
-  expect(text).toContain("Manage persistent volumes, claims");
-  expect(text).toContain("PVC Health");
-  expect(text).toContain("Storage Resources");
-  for (const label of ["PVCs", "Volumes", "StorageClasses"]) {
-    expect(text).toContain(label);
-  }
-  expect(text).toContain("7");
-  expect(text).toContain("4");
-  expect(text).toContain("3");
+  const tile = (href: string) =>
+    view.container.querySelector(`a[href="${href}"]`)?.textContent;
+  expect(tile("/storage/pvcs")).toBe("Persistent volume claims7");
+  expect(tile("/cluster/pvs")).toBe("Persistent volumes4");
+  expect(tile("/cluster/storageclasses")).toBe("Storage classes3");
 });
 
-test("the PVC donut names its count, and says there are none when there are none", async () => {
+test("a count the backend did not return reads as unknown, not zero", async () => {
   const view = render(<StorageDashboard currentPath="/storage" />);
-  await settle();
-  const donutLabel = () =>
-    view.container
-      .querySelector('[data-chart="donut"]')
-      ?.getAttribute("aria-label");
-
-  await act(async () => {
-    resourceCounts.value = { persistentvolumeclaims: 7 };
-  });
-  expect(donutLabel()).toBe("Total: 7");
-
   await act(async () => {
     resourceCounts.value = { persistentvolumeclaims: 0 };
   });
-  expect(donutLabel()).toBe("No PVCs");
+  const tile = (href: string) =>
+    view.container.querySelector(`a[href="${href}"]`)?.textContent;
+  expect(tile("/storage/pvcs")).toBe("Persistent volume claims0");
+  expect(tile("/cluster/pvs")).toBe("Persistent volumes—");
 });
 
 test("overview shows dashes until the counts have loaded", async () => {
@@ -146,10 +133,10 @@ test("the snapshots page renders the snapshot list", async () => {
   await settle();
   expect(view.container.querySelector("h1")?.textContent).toBe("Snapshots");
   expect(view.container.querySelector("p")?.textContent).toBe(
-    "Volume snapshots",
+    "Point-in-time copies of persistent volumes",
   );
   expect(urls.some((u) => u.includes("/v1/storage/snapshots"))).toBe(true);
-  expect(view.container.textContent).toContain("No Volume Snapshots");
+  expect(view.container.textContent).toContain("No volume snapshots");
 });
 
 test("New PVC and New StorageClass open their wizards", async () => {

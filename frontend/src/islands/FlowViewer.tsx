@@ -99,10 +99,7 @@ interface StreamFrame {
 function verdictStyle(verdict: string): CSSProperties {
   switch (verdict) {
     case "FORWARDED":
-      return {
-        background: "color-mix(in srgb, var(--success) 15%, transparent)",
-        color: "var(--success)",
-      };
+      return { padding: 0, color: "var(--text-secondary)" };
     case "DROPPED":
     case "ERROR":
       return {
@@ -135,6 +132,8 @@ export default function FlowViewer() {
   const [flows, setFlows, flowsRef] = useStateRef<FlowRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Whether the flows request has answered: before that, no rows means nothing.
+  const [flowsRead, setFlowsRead] = useState(false);
   const [wsState, setWsState, wsStateRef] = useStateRef<
     "disconnected" | "connecting" | "live" | "reconnecting"
   >("disconnected");
@@ -184,6 +183,7 @@ export default function FlowViewer() {
     apiGet<FlowRecord[]>(url)
       .then((resp) => {
         setFlows(Array.isArray(resp.data) ? resp.data : []);
+        setFlowsRead(true);
       })
       .catch((err: unknown) => {
         const msg =
@@ -231,6 +231,7 @@ export default function FlowViewer() {
   const connectWS = () => {
     clearTimers();
     setEnded(null);
+    setFlowsRead(false);
     // Close existing connection
     if (wsRef.current) {
       wsRef.current.close();
@@ -377,67 +378,6 @@ export default function FlowViewer() {
 
   return (
     <div>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginBottom: "24px",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          {wsState === "live" && (
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "3px 10px",
-                borderRadius: "12px",
-                fontSize: "11px",
-                fontWeight: 600,
-                background:
-                  "color-mix(in srgb, var(--success) 15%, transparent)",
-                color: "var(--success)",
-              }}
-            >
-              <span
-                style={{
-                  width: "6px",
-                  height: "6px",
-                  borderRadius: "50%",
-                  background: "var(--success)",
-                  animation: "pulse 2s infinite",
-                }}
-              />
-              Live
-            </span>
-          )}
-          {(wsState === "connecting" || wsState === "reconnecting") && (
-            <span
-              role="status"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-                padding: "3px 10px",
-                borderRadius: "12px",
-                fontSize: "11px",
-                fontWeight: 600,
-                background:
-                  "color-mix(in srgb, var(--warning) 15%, transparent)",
-                color: "var(--warning)",
-              }}
-            >
-              {wsState === "reconnecting" ? "Reconnecting..." : "Connecting..."}
-            </span>
-          )}
-        </div>
-        <Button variant="secondary" onClick={fetchFlows} disabled={loading}>
-          {loading ? "Loading..." : "Refresh"}
-        </Button>
-      </div>
-
       {/* Filters */}
       <div
         style={{
@@ -451,10 +391,8 @@ export default function FlowViewer() {
           <label
             style={{
               display: "block",
-              fontSize: "11px",
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: "0.07em",
+              fontSize: "12px",
+              fontWeight: 500,
               color: "var(--text-muted)",
               marginBottom: "4px",
             }}
@@ -485,10 +423,8 @@ export default function FlowViewer() {
           <label
             style={{
               display: "block",
-              fontSize: "11px",
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: "0.07em",
+              fontSize: "12px",
+              fontWeight: 500,
               color: "var(--text-muted)",
               marginBottom: "4px",
             }}
@@ -524,6 +460,68 @@ export default function FlowViewer() {
         >
           {flows.length} flows
         </div>
+        <div
+          style={{
+            marginLeft: "auto",
+            alignSelf: "flex-end",
+            display: "flex",
+            alignItems: "center",
+            gap: "12px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            {wsState === "live" && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "3px 10px",
+                  borderRadius: "12px",
+                  fontSize: "11px",
+                  fontWeight: 500,
+                  background:
+                    "color-mix(in srgb, var(--success) 15%, transparent)",
+                  color: "var(--success)",
+                }}
+              >
+                <span
+                  style={{
+                    width: "6px",
+                    height: "6px",
+                    borderRadius: "50%",
+                    background: "var(--success)",
+                  }}
+                />
+                Live
+              </span>
+            )}
+            {(wsState === "connecting" || wsState === "reconnecting") && (
+              <span
+                role="status"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "3px 10px",
+                  borderRadius: "12px",
+                  fontSize: "11px",
+                  fontWeight: 500,
+                  background:
+                    "color-mix(in srgb, var(--warning) 15%, transparent)",
+                  color: "var(--warning)",
+                }}
+              >
+                {wsState === "reconnecting"
+                  ? "Reconnecting..."
+                  : "Connecting..."}
+              </span>
+            )}
+          </div>
+          <Button variant="secondary" onClick={fetchFlows} disabled={loading}>
+            {loading ? "Loading..." : "Refresh"}
+          </Button>
+        </div>
       </div>
 
       {ended && (
@@ -553,8 +551,9 @@ export default function FlowViewer() {
       <div
         style={{
           overflowX: "auto",
-          borderRadius: "9px",
+          borderRadius: "16px",
           border: "1px solid var(--border-primary)",
+          background: "var(--bg-surface)",
         }}
       >
         <table
@@ -569,10 +568,8 @@ export default function FlowViewer() {
               <th
                 style={{
                   padding: "10px 12px",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.07em",
+                  fontSize: "12px",
+                  fontWeight: 500,
                   color: "var(--text-muted)",
                 }}
               >
@@ -581,10 +578,8 @@ export default function FlowViewer() {
               <th
                 style={{
                   padding: "10px 12px",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.07em",
+                  fontSize: "12px",
+                  fontWeight: 500,
                   color: "var(--text-muted)",
                 }}
               >
@@ -593,10 +588,8 @@ export default function FlowViewer() {
               <th
                 style={{
                   padding: "10px 12px",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.07em",
+                  fontSize: "12px",
+                  fontWeight: 500,
                   color: "var(--text-muted)",
                 }}
               >
@@ -605,10 +598,8 @@ export default function FlowViewer() {
               <th
                 style={{
                   padding: "10px 12px",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.07em",
+                  fontSize: "12px",
+                  fontWeight: 500,
                   color: "var(--text-muted)",
                 }}
               >
@@ -617,10 +608,8 @@ export default function FlowViewer() {
               <th
                 style={{
                   padding: "10px 12px",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.07em",
+                  fontSize: "12px",
+                  fontWeight: 500,
                   color: "var(--text-muted)",
                 }}
               >
@@ -629,10 +618,8 @@ export default function FlowViewer() {
               <th
                 style={{
                   padding: "10px 12px",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.07em",
+                  fontSize: "12px",
+                  fontWeight: 500,
                   color: "var(--text-muted)",
                 }}
               >
@@ -652,11 +639,19 @@ export default function FlowViewer() {
                     fontSize: "13px",
                   }}
                 >
-                  {error
-                    ? "Failed to load flows"
-                    : wsState === "live"
-                      ? "Waiting for flows..."
-                      : "No flows found. Hubble may not be enabled or there is no traffic in this namespace."}
+                  {ended
+                    ? "No flows to show"
+                    : error
+                      ? "Failed to load flows"
+                      : wsState === "live"
+                        ? "Waiting for flows..."
+                        : wsState !== "disconnected"
+                          ? "Connecting..."
+                          : !flowsRead
+                            ? "No flows loaded yet"
+                            : verdict
+                              ? "No flows with this verdict"
+                              : "No traffic seen in this namespace"}
                 </td>
               </tr>
             )}
@@ -726,7 +721,7 @@ function FlowRow({ f }: { f: FlowRecord }) {
           color: "var(--text-muted)",
         }}
       >
-        {f.direction === "INGRESS" ? "⬇" : "⬆"} {f.direction}
+        {f.direction}
       </td>
       <td style={{ padding: "6px 12px", whiteSpace: "nowrap" }}>
         <div>
@@ -774,7 +769,7 @@ function FlowRow({ f }: { f: FlowRecord }) {
             padding: "2px 8px",
             borderRadius: "6px",
             fontSize: "11px",
-            fontWeight: 600,
+            fontWeight: 500,
             ...verdictStyle(f.verdict),
           }}
           title={f.dropReason || undefined}

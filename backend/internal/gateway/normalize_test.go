@@ -880,3 +880,18 @@ func TestExtractParentRefs_StatusMissingAcceptedCondition(t *testing.T) {
 		t.Fatalf("got %+v; want one ref with empty Status", got)
 	}
 }
+
+func TestComputeSummary_UnreportedIsNotDegraded(t *testing.T) {
+	gw := func(accepted, programmed string) GatewaySummary {
+		return GatewaySummary{Conditions: []Condition{
+			{Type: "Accepted", Status: accepted},
+			{Type: "Programmed", Status: programmed},
+		}}
+	}
+	got := computeSummary(nil, []GatewaySummary{
+		gw("True", "True"), gw("True", "False"), gw("False", "Unknown"), gw("Unknown", "Unknown"), {},
+	}, nil, nil).Gateways
+	if want := (KindSummary{Total: 5, Healthy: 1, Degraded: 2}); got != want {
+		t.Errorf("Gateways = %+v, want %+v", got, want)
+	}
+}

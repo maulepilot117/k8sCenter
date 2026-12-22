@@ -32,8 +32,14 @@ function thresholdTone(status: ThresholdStatus): Tone {
 function barColor(status: ThresholdStatus): string {
   if (status === "critical") return "var(--error)";
   if (status === "warning") return "var(--warning)";
-  return "var(--success)";
+  return "var(--accent)";
 }
+
+const STATUS_LABELS: Record<ThresholdStatus, string> = {
+  ok: "OK",
+  warning: "Warning",
+  critical: "Critical",
+};
 
 export default function NamespaceLimitsDashboard() {
   const isClient = useIsClient();
@@ -157,10 +163,10 @@ export default function NamespaceLimitsDashboard() {
 
   // KPI tile data
   const kpiTiles = [
-    { label: "With Quota", value: withQuota, color: "var(--accent)" },
+    { label: "With quota", value: withQuota, color: "var(--text-primary)" },
     { label: "Warning", value: warningCount, color: "var(--warning)" },
     { label: "Critical", value: criticalCount, color: "var(--error)" },
-    { label: "No Quota", value: noQuotaCount, color: "var(--text-muted)" },
+    { label: "No quota", value: noQuotaCount, color: "var(--text-primary)" },
   ];
 
   return (
@@ -207,7 +213,7 @@ export default function NamespaceLimitsDashboard() {
                 variant="primary"
                 onClick={() => setWizardOpen(true)}
               >
-                Create Limits
+                Create limits
               </Button>
               <Button
                 type="button"
@@ -227,7 +233,7 @@ export default function NamespaceLimitsDashboard() {
             color: "var(--text-muted)",
           }}
         >
-          ResourceQuota and LimitRange management for namespaces.
+          Resource quotas and limit ranges, by namespace
         </p>
 
         {loading && (
@@ -264,10 +270,8 @@ export default function NamespaceLimitsDashboard() {
                 >
                   <div
                     style={{
-                      fontSize: "11px",
-                      fontWeight: 600,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
+                      fontSize: "12px",
+                      fontWeight: 500,
                       color: "var(--text-muted)",
                       marginBottom: "6px",
                     }}
@@ -277,9 +281,9 @@ export default function NamespaceLimitsDashboard() {
                   <div
                     style={{
                       fontSize: "24px",
-                      fontWeight: 700,
+                      fontWeight: 500,
                       fontFamily: "var(--font-mono)",
-                      color: tile.color,
+                      color: tile.value > 0 ? tile.color : "var(--text-muted)",
                       lineHeight: 1,
                       fontVariantNumeric: "tabular-nums",
                     }}
@@ -326,11 +330,11 @@ export default function NamespaceLimitsDashboard() {
                   setPage(1);
                 }}
               >
-                <option value="all">All Status</option>
+                <option value="all">All statuses</option>
                 <option value="ok">OK</option>
                 <option value="warning">Warning</option>
                 <option value="critical">Critical</option>
-                <option value="no-quota">No Quota</option>
+                <option value="no-quota">No quota</option>
               </select>
             </div>
 
@@ -355,20 +359,18 @@ export default function NamespaceLimitsDashboard() {
                       "Namespace",
                       "CPU",
                       "Memory",
-                      "Highest %",
+                      "Highest use",
                       "Status",
                       "Quotas",
-                      "LimitRanges",
+                      "Limit ranges",
                     ].map((col) => (
                       <th
                         key={col}
                         style={{
                           padding: "10px 16px",
                           textAlign: "left",
-                          fontSize: "11px",
-                          fontWeight: 600,
-                          textTransform: "uppercase",
-                          letterSpacing: "0.05em",
+                          fontSize: "12px",
+                          fontWeight: 500,
                           color: "var(--text-muted)",
                           whiteSpace: "nowrap",
                         }}
@@ -390,7 +392,9 @@ export default function NamespaceLimitsDashboard() {
                           color: "var(--text-muted)",
                         }}
                       >
-                        No namespaces found
+                        {summaries.length === 0
+                          ? "No quotas or limit ranges that you can view"
+                          : "No namespaces match"}
                       </td>
                     </tr>
                   )}
@@ -425,14 +429,14 @@ export default function NamespaceLimitsDashboard() {
                       >
                         {s.namespace}
                       </td>
-                      <td style={{ padding: "10px 16px", width: "120px" }}>
+                      <td style={{ padding: "10px 16px", width: "180px" }}>
                         {s.cpuUsedPercent !== undefined ? (
                           <BarRow
                             label={`${s.namespace} CPU`}
                             value={s.cpuUsedPercent}
                             max={100}
                             suffix={`${s.cpuUsedPercent.toFixed(0)}%`}
-                            color={barColor(s.status)}
+                            color={barColor(s.cpuStatus ?? s.status)}
                             labelWidth={0}
                           />
                         ) : (
@@ -446,14 +450,14 @@ export default function NamespaceLimitsDashboard() {
                           </span>
                         )}
                       </td>
-                      <td style={{ padding: "10px 16px", width: "120px" }}>
+                      <td style={{ padding: "10px 16px", width: "180px" }}>
                         {s.memoryUsedPercent !== undefined ? (
                           <BarRow
                             label={`${s.namespace} memory`}
                             value={s.memoryUsedPercent}
                             max={100}
                             suffix={`${s.memoryUsedPercent.toFixed(0)}%`}
-                            color={barColor(s.status)}
+                            color={barColor(s.memoryStatus ?? s.status)}
                             labelWidth={0}
                           />
                         ) : (
@@ -482,8 +486,12 @@ export default function NamespaceLimitsDashboard() {
                       </td>
                       <td style={{ padding: "10px 16px" }}>
                         <StatusBadge
-                          label={s.status}
-                          tone={thresholdTone(s.status)}
+                          label={
+                            s.hasQuota ? STATUS_LABELS[s.status] : "No quota"
+                          }
+                          tone={
+                            s.hasQuota ? thresholdTone(s.status) : "neutral"
+                          }
                         />
                       </td>
                       <td
@@ -587,8 +595,8 @@ export default function NamespaceLimitsDashboard() {
               <h2
                 style={{
                   margin: 0,
-                  fontSize: "17px",
-                  fontWeight: 650,
+                  fontSize: "16px",
+                  fontWeight: 500,
                   color: "var(--text-primary)",
                   fontFamily: "var(--font-mono, monospace)",
                 }}
@@ -602,7 +610,7 @@ export default function NamespaceLimitsDashboard() {
                   color: "var(--text-muted)",
                 }}
               >
-                Namespace Details
+                Namespace details
               </p>
             </div>
             <button
@@ -658,14 +666,12 @@ export default function NamespaceLimitsDashboard() {
                   <h3
                     style={{
                       margin: "0 0 12px",
-                      fontSize: "11px",
-                      fontWeight: 600,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
+                      fontSize: "12px",
+                      fontWeight: 500,
                       color: "var(--text-muted)",
                     }}
                   >
-                    ResourceQuotas ({detailData.quotas.length})
+                    Resource quotas ({detailData.quotas.length})
                   </h3>
                   {detailData.quotas.length === 0 ? (
                     <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
@@ -680,7 +686,7 @@ export default function NamespaceLimitsDashboard() {
                       }}
                     >
                       {detailData.quotas.map((quota) => (
-                        <WidgetShell key={quota.name} padding={14}>
+                        <WidgetShell key={quota.name} padding={16}>
                           <div
                             style={{
                               display: "flex",
@@ -705,8 +711,8 @@ export default function NamespaceLimitsDashboard() {
                                 color: "var(--text-muted)",
                               }}
                             >
-                              {quota.warnThreshold}% / {quota.criticalThreshold}
-                              %
+                              Warns at {quota.warnThreshold}%, critical at{" "}
+                              {quota.criticalThreshold}%
                             </span>
                           </div>
                           <div
@@ -725,7 +731,7 @@ export default function NamespaceLimitsDashboard() {
                                   max={100}
                                   suffix={`${util.percentage.toFixed(0)}%`}
                                   color={barColor(util.status)}
-                                  labelWidth={120}
+                                  labelWidth={176}
                                 />
                               ),
                             )}
@@ -741,14 +747,12 @@ export default function NamespaceLimitsDashboard() {
                   <h3
                     style={{
                       margin: "0 0 12px",
-                      fontSize: "11px",
-                      fontWeight: 600,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
+                      fontSize: "12px",
+                      fontWeight: 500,
                       color: "var(--text-muted)",
                     }}
                   >
-                    LimitRanges ({detailData.limitRanges.length})
+                    Limit ranges ({detailData.limitRanges.length})
                   </h3>
                   {detailData.limitRanges.length === 0 ? (
                     <p style={{ fontSize: "13px", color: "var(--text-muted)" }}>
@@ -763,7 +767,7 @@ export default function NamespaceLimitsDashboard() {
                       }}
                     >
                       {detailData.limitRanges.map((lr) => (
-                        <WidgetShell key={lr.name} padding={14}>
+                        <WidgetShell key={lr.name} padding={16}>
                           <div
                             style={{
                               fontSize: "13px",
@@ -780,10 +784,8 @@ export default function NamespaceLimitsDashboard() {
                             <div key={i} style={{ marginBottom: "10px" }}>
                               <div
                                 style={{
-                                  fontSize: "11px",
-                                  fontWeight: 600,
-                                  textTransform: "uppercase",
-                                  letterSpacing: "0.05em",
+                                  fontSize: "12px",
+                                  fontWeight: 500,
                                   color: "var(--text-muted)",
                                   marginBottom: "6px",
                                 }}

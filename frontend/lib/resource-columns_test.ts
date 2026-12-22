@@ -167,3 +167,20 @@ test("workloadState reads each kind's own replica fields", () => {
   expect(ds(2, 3)).toBe("progressing");
   expect(ds(3, 3)).toBe("running");
 });
+
+test("a policy's selector names expressions, and only an empty one is all pods", () => {
+  const selector = (podSelector: unknown) =>
+    cell("networkpolicies", "podSelector", {
+      metadata: meta,
+      spec: { podSelector },
+    });
+  expect(
+    selector({
+      matchExpressions: [{ key: "tier", operator: "In", values: ["a", "b"] }],
+    }),
+  ).toContain("tier In a|b");
+  expect(
+    selector({ matchLabels: { "app.kubernetes.io/name": "web" } }),
+  ).toContain(">name=web<");
+  expect(selector({})).toContain("All pods");
+});

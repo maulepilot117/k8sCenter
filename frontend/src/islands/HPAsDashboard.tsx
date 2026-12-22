@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import HPAWizard from "@/src/islands/HPAWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
+import { countSubtitle, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 export default function HPAsDashboard() {
@@ -21,10 +21,8 @@ export default function HPAsDashboard() {
     }
   }, []);
 
-  const countsReady = useSignalValue(resourceCounts) !== null;
-  const subtitle = countsReady
-    ? `${formatCount("hpas") ?? 0} horizontal pod autoscalers`
-    : "Loading horizontal pod autoscalers…";
+  useSignalValue(resourceCounts);
+  const subtitle = countSubtitle("hpas", "horizontal pod autoscalers");
 
   return (
     <div className="flex flex-col h-full">
@@ -52,7 +50,7 @@ export default function HPAsDashboard() {
               lineHeight: 1.2,
             }}
           >
-            HorizontalPodAutoscalers
+            Horizontal Pod Autoscalers
           </h1>
           <p
             style={{
@@ -101,7 +99,7 @@ export default function HPAsDashboard() {
       <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         <ResourceTable
           kind="hpas"
-          title="HorizontalPodAutoscalers"
+          title="Horizontal Pod Autoscalers"
           createHref="/scaling/hpas/new"
           hideHeader
         />

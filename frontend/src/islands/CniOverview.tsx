@@ -54,8 +54,9 @@ export default function CniOverview() {
     setRefreshing(true);
     try {
       await apiGet<CNIInfo>("/v1/networking/cni?refresh=true");
+      refetch();
     } catch {
-      /* ignore — next poll cycle picks up refreshed data */
+      /* ignore: the next poll reads again */
     }
     setRefreshing(false);
   };
@@ -88,7 +89,7 @@ export default function CniOverview() {
       <div className="md:col-span-2">
         <Card>
           <div className="p-6 text-center text-text-muted">
-            <p className="text-lg font-medium">No CNI Plugin Detected</p>
+            <p className="text-lg font-medium">No CNI plugin detected</p>
             <p className="mt-2 text-sm">
               Could not detect a supported CNI plugin (Cilium, Calico, or
               Flannel).
@@ -99,7 +100,7 @@ export default function CniOverview() {
               disabled={refreshing}
               className="mt-4"
             >
-              {refreshing ? "Scanning..." : "Re-scan Cluster"}
+              {refreshing ? "Scanning..." : "Re-scan cluster"}
             </Button>
           </div>
         </Card>
@@ -111,9 +112,9 @@ export default function CniOverview() {
     <>
       {/* Overview card */}
       <Card title="Overview">
-        <div className="flex justify-end -mt-8 mb-2">
+        <div className="-mt-11 mb-2 flex justify-end">
           <Button variant="ghost" onClick={handleRefresh} disabled={refreshing}>
-            {refreshing ? "..." : "Refresh"}
+            {refreshing ? "Refreshing..." : "Refresh"}
           </Button>
         </div>
         <div className="space-y-3">
@@ -147,9 +148,9 @@ export default function CniOverview() {
                   ? "Installed"
                   : info.crdsUnknown
                     ? "Unknown"
-                    : "Not Found"
+                    : "Not found"
               }
-              tone={info.hasCRDs ? "ok" : "neutral"}
+              tone="neutral"
             />
           </div>
         </div>
@@ -167,7 +168,7 @@ export default function CniOverview() {
               />
             </div>
             <div className="flex justify-between">
-              <span className="text-text-muted">Ready Pods</span>
+              <span className="text-text-muted">Ready pods</span>
               <span className="font-mono text-sm">
                 {info.status.ready} / {info.status.desired}
               </span>
