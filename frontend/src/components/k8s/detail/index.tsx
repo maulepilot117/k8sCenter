@@ -17,15 +17,14 @@ import { RoleBindingOverview } from "@/components/k8s/detail/RoleBindingOverview
 import { RoleOverview } from "@/components/k8s/detail/RoleOverview.tsx";
 import { SecretOverview } from "@/components/k8s/detail/SecretOverview.tsx";
 import { StatefulSetOverview } from "@/components/k8s/detail/StatefulSetOverview.tsx";
+import { SectionHeader } from "@/components/ui/Field.tsx";
 import type { K8sResource } from "@/lib/k8s-types.ts";
 import { ServiceOverview } from "@/src/components/k8s/detail/ServiceOverview.tsx";
 
 function GenericOverview({ resource }: { resource: K8sResource }) {
   return (
     <div className="space-y-4">
-      <p className="text-sm text-text-muted">
-        No specialized overview available for this resource type.
-      </p>
+      <SectionHeader>Full object</SectionHeader>
       <pre className="overflow-x-auto rounded-md border border-border-primary bg-surface p-3 text-xs font-mono text-text-secondary">
         {JSON.stringify(resource, null, 2)}
       </pre>

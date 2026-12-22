@@ -1,6 +1,6 @@
-import { age } from "@/lib/format.ts";
+import { SectionHeader, Timestamp } from "@/components/ui/Field.tsx";
 import type { Deployment, K8sResource } from "@/lib/k8s-types.ts";
-import { ConditionsGrid, SectionTitle } from "./ConditionsGrid.tsx";
+import { ConditionsGrid } from "./ConditionsGrid.tsx";
 import type { InfoGridItem } from "./InfoGrid.tsx";
 import { InfoGrid } from "./InfoGrid.tsx";
 import { VulnerabilityLink } from "./VulnerabilityLink.tsx";
@@ -38,17 +38,13 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
     {
       label: "Status",
       value: (
-        <span style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+        <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           <span
             style={{
-              width: "7px",
-              height: "7px",
+              width: "8px",
+              height: "8px",
               borderRadius: "50%",
               background: statusColor,
-              boxShadow:
-                availableCondition?.status === "True"
-                  ? "0 0 6px var(--success-dim)"
-                  : undefined,
             }}
           />
           {statusText}
@@ -65,11 +61,11 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
     { label: "Strategy", value: dep.spec?.strategy?.type ?? "-" },
     {
       label: "Created",
-      value: dep.metadata.creationTimestamp
-        ? `${dep.metadata.creationTimestamp} (${age(
-            dep.metadata.creationTimestamp,
-          )})`
-        : "-",
+      value: dep.metadata.creationTimestamp ? (
+        <Timestamp iso={dep.metadata.creationTimestamp} />
+      ) : (
+        "-"
+      ),
     },
     {
       label: "Revision",
@@ -111,7 +107,7 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
 
       {containers.length > 0 && (
         <div style={{ marginBottom: "20px" }}>
-          <SectionTitle title="Containers" />
+          <SectionHeader>Containers</SectionHeader>
           {containers.map((c) => {
             const ports = (
               c as {
@@ -156,19 +152,12 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                   background: "var(--bg-surface)",
                   border: "1px solid var(--border-primary)",
                   borderRadius: "var(--radius)",
-                  padding: "14px",
-                  marginBottom: "10px",
+                  padding: "16px",
+                  marginBottom: "8px",
                 }}
               >
                 {/* Header */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginBottom: "10px",
-                  }}
-                >
+                <div style={{ marginBottom: "12px" }}>
                   <span
                     style={{
                       fontFamily: "var(--font-mono)",
@@ -178,20 +167,6 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                     }}
                   >
                     {c.name}
-                  </span>
-                  <span
-                    style={{
-                      padding: "2px 8px",
-                      borderRadius: "10px",
-                      fontSize: "10px",
-                      fontWeight: 500,
-                      textTransform: "uppercase",
-                      letterSpacing: "0.05em",
-                      background: "var(--success-dim)",
-                      color: "var(--success)",
-                    }}
-                  >
-                    Running
                   </span>
                 </div>
                 {/* 2x2 details */}
@@ -205,11 +180,11 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                   <ContainerDetail label="Image" value={c.image} />
                   <ContainerDetail label="Ports" value={portsStr} />
                   <ContainerDetail
-                    label="CPU Request/Limit"
+                    label="CPU request / limit"
                     value={`${cpuReq} / ${cpuLim}`}
                   />
                   <ContainerDetail
-                    label="Memory Request/Limit"
+                    label="Memory request / limit"
                     value={`${memReq} / ${memLim}`}
                   />
                 </div>
@@ -234,7 +209,7 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                           }}
                         >
                           <span style={{ color: "var(--text-muted)" }}>
-                            CPU
+                            CPU request, share of limit
                           </span>
                           <span
                             style={{
@@ -242,7 +217,7 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                               color: "var(--text-secondary)",
                             }}
                           >
-                            {cpuReq} / {cpuLim}
+                            {Math.round(cpuPercent)}%
                           </span>
                         </div>
                         <div
@@ -258,8 +233,7 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                               height: "100%",
                               borderRadius: "2px",
                               width: `${cpuPercent}%`,
-                              background:
-                                "linear-gradient(90deg, var(--accent), var(--success))",
+                              background: "var(--accent)",
                             }}
                           />
                         </div>
@@ -276,7 +250,7 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                           }}
                         >
                           <span style={{ color: "var(--text-muted)" }}>
-                            Memory
+                            Memory request, share of limit
                           </span>
                           <span
                             style={{
@@ -284,7 +258,7 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                               color: "var(--text-secondary)",
                             }}
                           >
-                            {memReq} / {memLim}
+                            {Math.round(memPercent)}%
                           </span>
                         </div>
                         <div
@@ -300,8 +274,7 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
                               height: "100%",
                               borderRadius: "2px",
                               width: `${memPercent}%`,
-                              background:
-                                "linear-gradient(90deg, var(--accent), var(--accent-secondary))",
+                              background: "var(--accent)",
                             }}
                           />
                         </div>
@@ -323,10 +296,8 @@ function ContainerDetail({ label, value }: { label: string; value: string }) {
     <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
       <span
         style={{
-          fontSize: "10px",
+          fontSize: "12px",
           color: "var(--text-muted)",
-          textTransform: "uppercase",
-          letterSpacing: "0.05em",
         }}
       >
         {label}

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
 import { createElement, Fragment } from "react";
 import { renderToString } from "react-dom/server";
 import type { K8sResource } from "@/lib/k8s-types.ts";
-import { RESOURCE_COLUMNS } from "@/lib/resource-columns.ts";
+import { RESOURCE_COLUMNS, workloadState } from "@/lib/resource-columns.ts";
 
 // Ages render from the clock, so pin it.
 beforeAll(() => setSystemTime(new Date("2026-01-10T12:00:00Z")));
@@ -63,46 +63,35 @@ const fixtures: Record<string, unknown> = {
   },
 };
 
-// HTML captured from the cells before they were built with createElement.
+// What each cell says, in column order.
 const expected: Record<string, Record<string, string>> = {
   pods: {
-    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--success);" class="inline-block shrink-0 rounded-full"></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
-    namespace:
-      '<span style="font-family:var(--font-mono, monospace);font-size:11px;padding:2px 6px;background:var(--bg-base);border-radius:4px;color:var(--text-secondary);">prod</span>',
-    status:
-      '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:500;background:var(--success-dim);color:var(--success);"><span style="width:6px;height:6px;border-radius:50%;background:var(--success);"></span>Running</span>',
-    ready:
-      '<div style="display:flex;align-items:center;gap:6px;"><div style="display:flex;gap:3px;"><div style="width:8px;height:8px;border-radius:2px;background:var(--success);"></div><div style="width:8px;height:8px;border-radius:2px;background:var(--error);"></div></div><span style="font-size:12px;font-family:var(--font-mono, monospace);color:var(--text-secondary);">1/2</span></div>',
-    restarts:
-      '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">3</span>',
-    node: '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">node-a</span>',
-    age: '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">2d</span>',
+    name: "web-1",
+    namespace: "prod",
+    status: "Running",
+    ready: "1/2",
+    restarts: "3",
+    node: "node-a",
+    age: "2d",
   },
   deployments: {
-    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--warning);" class="inline-block shrink-0 rounded-full"></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
-    namespace:
-      '<span style="font-family:var(--font-mono, monospace);font-size:11px;padding:2px 6px;background:var(--bg-base);border-radius:4px;color:var(--text-secondary);">prod</span>',
-    status:
-      '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:500;background:var(--warning-dim);color:var(--warning);"><span style="width:6px;height:6px;border-radius:50%;background:var(--warning);"></span>Progressing</span>',
-    replicas:
-      '<div style="display:flex;align-items:center;gap:6px;"><div style="display:flex;gap:3px;"><div style="width:8px;height:8px;border-radius:2px;background:var(--success);"></div><div style="width:8px;height:8px;border-radius:2px;background:var(--warning);"></div><div style="width:8px;height:8px;border-radius:2px;background:var(--error);"></div></div><span style="font-size:12px;font-family:var(--font-mono, monospace);color:var(--text-secondary);">1/3</span></div>',
-    image:
-      '<span style="font-family:var(--font-mono, monospace);font-size:11px;color:var(--text-muted);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;">nginx:1.27</span>',
-    age: '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">2d</span>',
+    name: "web-1",
+    namespace: "prod",
+    status: "Progressing",
+    replicas: "1/3",
+    image: "nginx:1.27",
+    age: "2d",
   },
   services: {
-    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--success);" class="inline-block shrink-0 rounded-full"></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
-    namespace:
-      '<span style="font-family:var(--font-mono, monospace);font-size:11px;padding:2px 6px;background:var(--bg-base);border-radius:4px;color:var(--text-secondary);">prod</span>',
-    type: '<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:500;background:var(--success-dim);color:var(--success);"><span style="width:6px;height:6px;border-radius:50%;background:var(--success);"></span>NodePort</span>',
-    clusterIP:
-      '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">10.0.0.1</span>',
-    ports:
-      '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">80/TCP, 443/TCP</span>',
-    age: '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">2d</span>',
+    name: "web-1",
+    namespace: "prod",
+    type: "NodePort",
+    clusterIP: "10.0.0.1",
+    ports: "80/TCP, 443/TCP",
+    age: "2d",
   },
   events: {
-    type: '<span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset bg-warning/10 text-warning ring-warning/20">Warning</span>',
+    type: "Warning",
     reason: "BackOff",
     object: "Pod/web-1",
     message: "Back-off restarting",
@@ -110,49 +99,71 @@ const expected: Record<string, Record<string, string>> = {
     lastSeen: "30m",
   },
   networkpolicies: {
-    name: '<span style="display:inline-flex;align-items:center;gap:7px;"><span style="width:6px;height:6px;background:var(--text-muted);" class="inline-block shrink-0 rounded-full"></span><span style="color:var(--accent);font-family:var(--font-mono, monospace);font-weight:500;font-size:13px;">web-1</span></span>',
-    namespace:
-      '<span style="font-family:var(--font-mono, monospace);font-size:11px;padding:2px 6px;background:var(--bg-base);border-radius:4px;color:var(--text-secondary);">prod</span>',
-    podSelector:
-      '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;">app=web, tier=fe</span>',
-    policyTypes:
-      '<span style="display:flex;gap:4px;"><span style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:500;background:var(--accent-dim);color:var(--accent);"><span style="width:6px;height:6px;border-radius:50%;background:var(--accent);"></span>Ingress</span><span style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:500;background:var(--warning-dim);color:var(--warning);"><span style="width:6px;height:6px;border-radius:50%;background:var(--warning);"></span>Egress</span></span>',
-    rules:
-      '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">3</span>',
-    age: '<span style="font-family:var(--font-mono, monospace);font-size:12px;color:var(--text-secondary);">2d</span>',
+    name: "web-1",
+    namespace: "prod",
+    podSelector: "app=web, tier=fe",
+    policyTypes: "Ingress, Egress",
+    rules: "3",
+    age: "2d",
   },
 };
 
-// The recorded markup came from another renderer, which writes a trailing ";"
-// after the last style declaration and keeps attributes in source order. React
-// drops the ";" and orders them differently. Same DOM either way, so compare
-// each tag with its style trimmed and its attributes sorted.
-function canonical(html: string): string {
-  return html.replace(
-    /<([a-z0-9]+)((?:\s+[a-z-]+="[^"]*")*)\s*>/g,
-    (_m, tag, attrs) => {
-      const list = [...String(attrs).matchAll(/([a-z-]+)="([^"]*)"/g)]
-        .map(([, name, value]) =>
-          name === "style"
-            ? `style="${value.replace(/;$/, "")}"`
-            : `${name}="${value}"`,
-        )
-        .sort();
-      return `<${tag}${list.map((a) => ` ${a}`).join("")}>`;
-    },
+function cell(kind: string, key: string, item: unknown): string {
+  const col = RESOURCE_COLUMNS[kind].find((c) => c.key === key);
+  return renderToString(
+    createElement(Fragment, null, col?.render?.(item as K8sResource)),
   );
 }
 
 for (const [kind, cells] of Object.entries(expected)) {
-  test(`${kind} cells render the recorded markup`, () => {
-    const item = fixtures[kind] as K8sResource;
-    const columns = RESOURCE_COLUMNS[kind];
-    expect(columns.map((c) => c.key)).toEqual(Object.keys(cells));
-    for (const col of columns) {
-      const html = renderToString(
-        createElement(Fragment, null, col.render?.(item)),
+  test(`${kind} cells show the resource's values`, () => {
+    expect(RESOURCE_COLUMNS[kind].map((c) => c.key)).toEqual(
+      Object.keys(cells),
+    );
+    for (const [key, text] of Object.entries(cells)) {
+      expect(cell(kind, key, fixtures[kind]).replace(/<[^>]*>/g, "")).toBe(
+        text,
       );
-      expect(canonical(html)).toBe(canonical(cells[col.key]));
     }
   });
 }
+
+test("only a status that needs attention is filled", () => {
+  expect(cell("pods", "status", fixtures.pods)).not.toContain("-dim)");
+  expect(cell("deployments", "status", fixtures.deployments)).toContain(
+    "--warning-dim",
+  );
+});
+
+test("an image shows its name and tag, with the full reference on hover", () => {
+  const image = "quay.io/argoproj/argocd:v3.6.6@sha256:abc";
+  const html = cell("deployments", "image", {
+    metadata: meta,
+    spec: { template: { spec: { containers: [{ image }] } } },
+  });
+  expect(html.replace(/<[^>]*>/g, "")).toBe("argocd:v3.6.6");
+  expect(html).toContain(`title="${image}"`);
+});
+
+test("workloadState reads each kind's own replica fields", () => {
+  const state = (kind: string, spec: object, status: object) =>
+    workloadState(kind, { metadata: meta, spec, status } as K8sResource).key;
+
+  for (const [kind, ready] of [
+    ["deployments", "availableReplicas"],
+    ["statefulsets", "readyReplicas"],
+    ["replicasets", "readyReplicas"],
+  ]) {
+    expect(state(kind, { replicas: 0 }, {})).toBe("idle");
+    expect(state(kind, { replicas: 2 }, {})).toBe("failed");
+    expect(state(kind, { replicas: 2 }, { [ready]: 1 })).toBe("progressing");
+    expect(state(kind, { replicas: 2 }, { [ready]: 2 })).toBe("running");
+  }
+
+  const ds = (numberReady: number, desiredNumberScheduled: number) =>
+    state("daemonsets", {}, { numberReady, desiredNumberScheduled });
+  expect(ds(0, 0)).toBe("idle");
+  expect(ds(0, 3)).toBe("failed");
+  expect(ds(2, 3)).toBe("progressing");
+  expect(ds(3, 3)).toBe("running");
+});

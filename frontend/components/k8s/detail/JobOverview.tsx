@@ -16,7 +16,7 @@ export function JobOverview({ resource }: { resource: K8sResource }) {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <Field label="Completions" value={String(spec.completions ?? 1)} />
           <Field label="Parallelism" value={String(spec.parallelism ?? 1)} />
-          <Field label="Backoff Limit" value={String(spec.backoffLimit ?? 6)} />
+          <Field label="Backoff limit" value={String(spec.backoffLimit ?? 6)} />
         </div>
       </div>
 
@@ -28,11 +28,11 @@ export function JobOverview({ resource }: { resource: K8sResource }) {
           <Field label="Succeeded" value={String(status.succeeded ?? 0)} />
           <Field label="Failed" value={String(status.failed ?? 0)} />
           <Field
-            label="Start Time"
+            label="Start time"
             value={status.startTime ? `${age(status.startTime)} ago` : "-"}
           />
           <Field
-            label="Completion Time"
+            label="Completion time"
             value={
               status.completionTime ? `${age(status.completionTime)} ago` : "-"
             }

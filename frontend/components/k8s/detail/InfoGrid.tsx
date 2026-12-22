@@ -15,8 +15,7 @@ export function InfoGrid({ items }: InfoGridProps) {
       style={{
         display: "grid",
         gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
-        gap: "1px",
-        background: "var(--border-subtle)",
+        background: "var(--bg-surface)",
         border: "1px solid var(--border-primary)",
         borderRadius: "var(--radius)",
         overflow: "hidden",
@@ -27,16 +26,13 @@ export function InfoGrid({ items }: InfoGridProps) {
         <div
           key={item.label}
           style={{
-            background: "var(--bg-surface)",
-            padding: "12px 14px",
+            boxShadow: "1px 1px 0 var(--border-subtle)",
+            padding: "12px 16px",
           }}
         >
           <div
             style={{
-              fontSize: "10px",
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: "0.08em",
+              fontSize: "12px",
               color: "var(--text-muted)",
               marginBottom: "4px",
             }}
@@ -48,6 +44,7 @@ export function InfoGrid({ items }: InfoGridProps) {
               fontSize: "13px",
               fontFamily: "var(--font-mono)",
               color: "var(--text-primary)",
+              overflowWrap: "anywhere",
             }}
           >
             {item.value}

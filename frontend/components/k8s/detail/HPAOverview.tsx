@@ -82,24 +82,24 @@ export function HPAOverview({ resource }: { resource: K8sResource }) {
             }
           />
           <Field
-            label="Min Replicas"
+            label="Min replicas"
             value={min === 0 ? "0 (scale to zero)" : String(min)}
           />
           <Field
-            label="Max Replicas"
+            label="Max replicas"
             value={String(spec?.maxReplicas ?? "-")}
           />
           <Field
-            label="Current Replicas"
+            label="Current replicas"
             value={String(status?.currentReplicas ?? 0)}
           />
           <Field
-            label="Desired Replicas"
+            label="Desired replicas"
             value={String(status?.desiredReplicas ?? 0)}
           />
-          {scaleUp && <Field label="Scale-up Tolerance" value={scaleUp} />}
+          {scaleUp && <Field label="Scale-up tolerance" value={scaleUp} />}
           {scaleDown && (
-            <Field label="Scale-down Tolerance" value={scaleDown} />
+            <Field label="Scale-down tolerance" value={scaleDown} />
           )}
         </div>
         {scaledToZero && (

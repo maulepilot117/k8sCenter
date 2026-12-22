@@ -32,7 +32,7 @@ import {
   SAVED_VIEW_SORT_KEYS,
   type TableViewState,
 } from "@/lib/preference-types.ts";
-import { RESOURCE_COLUMNS } from "@/lib/resource-columns.ts";
+import { RESOURCE_COLUMNS, workloadState } from "@/lib/resource-columns.ts";
 import SavedViews from "@/src/islands/SavedViews.tsx";
 import { LOCAL_CLUSTER_ID, selectedCluster } from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
@@ -624,12 +624,7 @@ export default function ResourceTableIsland({
         kind === "statefulsets" ||
         kind === "daemonsets"
       ) {
-        const dep = r as Deployment;
-        const available = dep.status?.availableReplicas ?? 0;
-        const replicas = dep.spec?.replicas ?? 0;
-        if (available === 0 && replicas > 0) return "failed";
-        if (available < replicas) return "progressing";
-        return "running";
+        return workloadState(kind, r).key;
       }
       if (kind === "pods") {
         return podChipStatus((r as Pod).status?.phase);
@@ -806,16 +801,8 @@ export default function ResourceTableIsland({
       columns.map((col) => ({
         key: col.key,
         label: col.label,
-        // Right-align numeric/age columns
-        align:
-          col.key === "age" ||
-          col.key === "restarts" ||
-          col.key === "replicas" ||
-          col.key === "completions" ||
-          col.key === "active" ||
-          col.key === "upToDate"
-            ? "right"
-            : "left",
+        width: col.width,
+        align: col.align,
         // The displayed-sort comparator only handles these keys, and a saved view
         // may only store one of them. Deriving the gate from that same constant
         // keeps the two from drifting apart: a column made sortable here without
@@ -890,7 +877,7 @@ export default function ResourceTableIsland({
     () =>
       actions.length === 0
         ? uiColumns
-        : [...uiColumns, { key: "_actions", label: "", width: "40px" }],
+        : [...uiColumns, { key: "_actions", label: "", width: "32px" }],
     [uiColumns, actions],
   );
 
@@ -938,7 +925,7 @@ export default function ResourceTableIsland({
             alignItems: "flex-start",
             justifyContent: "space-between",
             gap: "16px",
-            marginBottom: "4px",
+            marginBottom: "24px",
           }}
         >
           <div>
@@ -1005,7 +992,7 @@ export default function ResourceTableIsland({
                   gap: "6px",
                   padding: "8px 16px",
                   fontSize: "13px",
-                  fontWeight: 600,
+                  fontWeight: 500,
                   color: "var(--bg-base)",
                   background: "var(--accent)",
                   borderRadius: "9px",
@@ -1021,7 +1008,7 @@ export default function ResourceTableIsland({
                   viewBox="0 0 16 16"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2.5"
+                  strokeWidth="1.8"
                 >
                   <path d="M4 8h8M8 4v8" />
                 </svg>
@@ -1044,8 +1031,8 @@ export default function ResourceTableIsland({
           style={{
             display: "flex",
             alignItems: "flex-start",
-            gap: "10px",
-            padding: "8px 10px",
+            gap: "8px",
+            padding: "8px 12px",
             marginBottom: "8px",
             borderRadius: "9px",
             fontSize: "12px",
@@ -1072,12 +1059,22 @@ export default function ResourceTableIsland({
               border: "none",
               color: "inherit",
               cursor: "pointer",
-              fontSize: "14px",
-              lineHeight: 1,
-              padding: "0 2px",
+              display: "flex",
+              padding: "4px",
             }}
           >
-            x
+            <svg
+              aria-hidden="true"
+              width="12"
+              height="12"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+            >
+              <path d="M5 5l10 10M15 5L5 15" />
+            </svg>
           </button>
         </div>
       )}
@@ -1087,8 +1084,8 @@ export default function ResourceTableIsland({
         style={{
           display: "flex",
           alignItems: "center",
-          gap: "10px",
-          marginBottom: "8px",
+          gap: "8px",
+          marginBottom: "16px",
         }}
       >
         <div style={{ maxWidth: "280px", flex: "1 1 auto" }}>
@@ -1106,7 +1103,7 @@ export default function ResourceTableIsland({
           onApply={applyView}
         />
         {showFilterChips && (
-          <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+          <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
             {filterChips.map((chip) => {
               const val = chip.toLowerCase();
               const isActive = statusFilter === val;
@@ -1114,21 +1111,22 @@ export default function ResourceTableIsland({
                 <button
                   key={chip}
                   type="button"
+                  aria-pressed={isActive}
                   onClick={() => setStatusFilter(val)}
                   style={{
-                    padding: "4px 10px",
-                    borderRadius: "9px",
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    background: isActive
-                      ? "color-mix(in srgb, var(--accent) 14%, transparent)"
-                      : "var(--bg-elevated)",
+                    padding: "4px 12px",
+                    borderRadius: "8px",
+                    fontSize: "12px",
+                    fontWeight: 500,
+                    background: isActive ? "var(--bg-hover)" : "transparent",
                     border: `1px solid ${
-                      isActive ? "var(--accent)" : "var(--border-primary)"
+                      isActive ? "var(--border-primary)" : "transparent"
                     }`,
-                    color: isActive ? "var(--accent)" : "var(--text-muted)",
+                    color: isActive
+                      ? "var(--text-primary)"
+                      : "var(--text-muted)",
                     cursor: "pointer",
-                    transition: "all 120ms ease",
+                    transition: "background 120ms ease, color 120ms ease",
                   }}
                 >
                   {chip}

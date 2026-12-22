@@ -206,13 +206,41 @@ async function refreshAccessToken(): Promise<boolean> {
 }
 
 /**
+ * The request replacing this session's tokens, while it is in flight. The
+ * server ends the old tokens before it answers, so until then the refresh
+ * cookie is refused and a refresh would sign the user out.
+ */
+let sessionChange: Promise<void> | null = null;
+
+/** Takes the tokens a `replacesSession` request answered with. */
+async function adoptTokens(request: Promise<Response>): Promise<void> {
+  try {
+    const res = await request;
+    if (!res.ok) return;
+    const token = (await res.clone().json())?.data?.accessToken;
+    if (token) accessToken = token;
+  } catch {
+    // The caller sees the failure; there is no token to take.
+  }
+}
+
+async function refreshOrAdopt(): Promise<boolean> {
+  if (sessionChange) {
+    const before = accessToken;
+    await sessionChange;
+    if (accessToken && accessToken !== before) return true;
+  }
+  return await refreshAccessToken();
+}
+
+/**
  * Refreshes the access token, joining a refresh already in flight. Resolves
  * whether it succeeded. For callers that hold the token outside api(), such
  * as a WebSocket that must authenticate again after its token expired.
  */
 export function refreshSession(): Promise<boolean> {
   if (!refreshPromise) {
-    refreshPromise = refreshAccessToken().finally(() => {
+    refreshPromise = refreshOrAdopt().finally(() => {
       refreshPromise = null;
     });
   }
@@ -241,6 +269,12 @@ export interface RequestTargeting {
    * handler 409s.
    */
   clusterId?: string;
+  /**
+   * Set on a request that ends the session's tokens and answers with new
+   * ones (`data.accessToken`), such as adding a first passkey. The new token
+   * is taken from the response, and refreshes wait for it.
+   */
+  replacesSession?: boolean;
 }
 
 /**
@@ -312,10 +346,12 @@ async function send(
   path: string,
   options: RequestInit & RequestTargeting,
 ): Promise<Response> {
-  const { clusterId, ...init } = options;
+  const { clusterId, replacesSession, ...init } = options;
   const targetCluster = clusterId ?? selectedCluster.value;
 
-  const doFetch = (): Promise<Response> => {
+  const doFetch = async (): Promise<Response> => {
+    // A refresh finishing later would put the old session's token back.
+    if (replacesSession && refreshPromise) await refreshPromise;
     const headers = new Headers(init.headers);
     if (accessToken) {
       headers.set("Authorization", `Bearer ${accessToken}`);
@@ -329,12 +365,19 @@ async function send(
       headers.set("X-Requested-With", "XMLHttpRequest");
     }
 
-    return fetch(`/api${path}`, {
+    const request = fetch(`/api${path}`, {
       ...init,
       headers,
       credentials: "include",
       signal: init.signal,
     });
+    if (replacesSession) {
+      sessionChange = adoptTokens(request).finally(() => {
+        sessionChange = null;
+      });
+      await sessionChange;
+    }
+    return await request;
   };
 
   let joined: boolean | undefined;
@@ -346,8 +389,11 @@ async function send(
   // Check even when accessToken is null — after a full page reload the
   // in-memory token is gone but the httpOnly refresh cookie may still exist.
   const fetchWithRefresh = async (): Promise<Response> => {
+    const sent = accessToken;
     const first = await doFetch();
     if (first.status !== 401) return first;
+    // The token was replaced while this was in flight: retry with the new one.
+    if (accessToken !== null && accessToken !== sent) return await doFetch();
     const refreshed = joined === false ? false : await refreshSession();
     if (refreshed) return await doFetch();
     // Refresh failed — clear token and redirect to login

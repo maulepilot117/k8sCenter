@@ -24,7 +24,7 @@ export function ConfigMapOverview({ resource }: { resource: K8sResource }) {
                     Key
                   </th>
                   <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                    Value Preview
+                    Value preview
                   </th>
                 </tr>
               </thead>

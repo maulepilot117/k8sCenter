@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { relativeTime } from "@/lib/format.ts";
 
 /** Reusable label/value field pair for detail views. */
 export function Field({
@@ -24,10 +25,23 @@ export function Field({
   );
 }
 
+/** Local date and time, with the exact value on hover. */
+export function Timestamp({ iso }: { iso: string }) {
+  return (
+    <span title={iso}>
+      {new Date(iso).toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })}{" "}
+      ({relativeTime(iso)})
+    </span>
+  );
+}
+
 /** Section header used across overview components. */
 export function SectionHeader({ children }: { children: ReactNode }) {
   return (
-    <h4 className="text-xs font-medium uppercase text-text-muted mb-2">
+    <h4 className="m-0 mb-2 text-[13px] font-medium text-text-primary">
       {children}
     </h4>
   );

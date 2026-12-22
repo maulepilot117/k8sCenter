@@ -18,19 +18,19 @@ export function NodeOverview({ resource }: { resource: K8sResource }) {
       {/* System Info */}
       {status?.nodeInfo && (
         <div>
-          <SectionHeader>System Info</SectionHeader>
+          <SectionHeader>System info</SectionHeader>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Field
-              label="Kubelet Version"
+              label="Kubelet version"
               value={status.nodeInfo.kubeletVersion ?? "-"}
             />
-            <Field label="OS Image" value={status.nodeInfo.osImage ?? "-"} />
+            <Field label="OS image" value={status.nodeInfo.osImage ?? "-"} />
             <Field
               label="Architecture"
               value={status.nodeInfo.architecture ?? "-"}
             />
             <Field
-              label="Container Runtime"
+              label="Container runtime"
               value={status.nodeInfo.containerRuntimeVersion ?? "-"}
             />
           </div>
@@ -52,7 +52,7 @@ export function NodeOverview({ resource }: { resource: K8sResource }) {
       {/* Capacity vs Allocatable */}
       {capacityKeys.length > 0 && (
         <div>
-          <SectionHeader>Capacity vs Allocatable</SectionHeader>
+          <SectionHeader>Capacity vs allocatable</SectionHeader>
           <div className="overflow-x-auto rounded-md border border-border-primary">
             <table className="w-full text-sm">
               <thead>
@@ -130,7 +130,7 @@ export function NodeOverview({ resource }: { resource: K8sResource }) {
       {/* Declared Features */}
       {status?.declaredFeatures && status.declaredFeatures.length > 0 && (
         <div>
-          <SectionHeader>Declared Features</SectionHeader>
+          <SectionHeader>Declared features</SectionHeader>
           <div className="flex flex-wrap gap-1.5">
             {status.declaredFeatures.map((f) => (
               <span

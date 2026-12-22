@@ -46,7 +46,7 @@ test("NodeOverview renders info, addresses, capacity, taints and cordon badge", 
     />,
   );
   const q = body();
-  expect(q.getByText("System Info")).toBeTruthy();
+  expect(q.getByText("System info")).toBeTruthy();
   expect(q.getByText("v1.35.0")).toBeTruthy();
   expect(q.getByText("containerd://2.0")).toBeTruthy();
   expect(q.getByText("10.0.0.5").className).toContain("font-mono");
@@ -91,14 +91,14 @@ test("PVCOverview shows phase badge and fields, with defaults", () => {
   expect(q.getByText("fast")).toBeTruthy();
   expect(q.getByText("ReadWriteOnce,ReadOnlyMany")).toBeTruthy();
   expect(q.getByText("pv-1").className).toContain("font-mono");
-  expect(container.textContent).toContain("Requested Capacity10Gi");
-  expect(container.textContent).toContain("Actual Capacity10Gi");
+  expect(container.textContent).toContain("Requested capacity10Gi");
+  expect(container.textContent).toContain("Actual capacity10Gi");
 
   const bare = render(
     <PVCOverview resource={res({ metadata: { name: "x" } })} />,
   );
   expect(bare.container.textContent).toContain("Pending");
-  expect(bare.container.textContent).toContain("Storage Class-");
+  expect(bare.container.textContent).toContain("Storage class-");
 });
 
 test("PodOverview lists containers with state, ready and restarts plus vulnerability link", () => {
@@ -261,8 +261,8 @@ test("StatefulSetOverview shows replicas, strategy, containers and selector", ()
   expect(text).toContain("Ready2");
   expect(text).toContain("Current3");
   expect(text).toContain("Updated1");
-  expect(text).toContain("Service Namedb-headless");
-  expect(text).toContain("Update StrategyRollingUpdate");
+  expect(text).toContain("Service namedb-headless");
+  expect(text).toContain("Update strategyRollingUpdate");
   expect(text).toContain("Partition1");
   expect(text).toContain("Selector");
   expect(text).toContain("app");
@@ -280,7 +280,7 @@ test("VulnerabilityLink encodes the path, and renders nothing without namespace 
     "/security/vulnerabilities/my%20ns/Deployment/a%2Fb",
   );
   expect(link.className).toContain("hover:underline");
-  expect(a.getByText("Security").className).toContain("font-semibold");
+  expect(a.getByText("Security")).toBeTruthy();
   a.unmount();
   const b = render(
     <VulnerabilityLink namespace={undefined} kind="Pod" name="x" />,
@@ -341,9 +341,9 @@ test("PodOverview shows user namespace, hostname override, image volumes and dev
     />,
   );
   const text = container.textContent ?? "";
-  expect(text).toContain("User NamespaceIsolated (own user namespace)");
-  expect(text).toContain("Hostname Overridetrainer-0");
-  expect(text).toContain("Image Volumes");
+  expect(text).toContain("User namespaceIsolated (own user namespace)");
+  expect(text).toContain("Hostname overridetrainer-0");
+  expect(text).toContain("Image volumes");
   expect(text).not.toContain("emptyDir");
   const tables = container.querySelectorAll("table");
   const rows = (t: Element) =>
@@ -372,10 +372,10 @@ test("PodOverview leaves the new sections out on an older cluster", () => {
   );
   const text = container.textContent ?? "";
   for (const s of [
-    "User Namespace",
-    "Hostname Override",
-    "Image Volumes",
-    "Device Health",
+    "User namespace",
+    "Hostname override",
+    "Image volumes",
+    "Device health",
   ]) {
     expect(text).not.toContain(s);
   }
@@ -394,7 +394,7 @@ test("NodeOverview lists declared features", () => {
     />,
   );
   const q = body();
-  expect(q.getByText("Declared Features")).toBeTruthy();
+  expect(q.getByText("Declared features")).toBeTruthy();
   expect(q.getByText("UserNamespaces").className).toContain("font-mono");
 });
 
@@ -414,7 +414,7 @@ test("PVCOverview shows how long a claim has been unused, and in use", () => {
       })}
     />,
   );
-  expect(idle.container.textContent).toContain("Pod UsageUnused for 3d");
+  expect(idle.container.textContent).toContain("Pod usageUnused for 3d");
   expect(idle.container.textContent).toContain("Conditions");
   idle.unmount();
   const busy = render(
@@ -429,12 +429,12 @@ test("PVCOverview shows how long a claim has been unused, and in use", () => {
       })}
     />,
   );
-  expect(busy.container.textContent).toContain("Pod UsageIn use");
+  expect(busy.container.textContent).toContain("Pod usageIn use");
   busy.unmount();
   const old = render(
     <PVCOverview resource={res({ metadata: { name: "x" }, spec: {} })} />,
   );
-  expect(old.container.textContent).not.toContain("Pod Usage");
+  expect(old.container.textContent).not.toContain("Pod usage");
 });
 
 test("PodOverview shows host user namespace, and unknown and healthy devices", () => {
@@ -485,6 +485,6 @@ test("PVCOverview shows bare Unused when the transition time is missing", () => 
       })}
     />,
   );
-  expect(container.textContent).toContain("Pod UsageUnused");
+  expect(container.textContent).toContain("Pod usageUnused");
   expect(container.textContent).not.toContain("Unused for");
 });

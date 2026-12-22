@@ -2,7 +2,7 @@
  * Column definitions for each resource type used by ResourceTable.
  */
 import { createElement, type ReactNode } from "react";
-import { StatusDot, type StatusValue } from "@/components/ui/StatusDot.tsx";
+import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { age } from "@/lib/format.ts";
 import type {
   ClusterRole,
@@ -33,56 +33,23 @@ import type {
   StatefulSet,
   StorageClass,
 } from "@/lib/k8s-types.ts";
-import { statusColor } from "@/lib/status-colors.ts";
 
 interface Column<T> {
   key: string;
   label: string;
   sortable?: boolean;
   render?: (item: T) => ReactNode;
-  class?: string;
+  /** CSS track size; default is an equal share. */
+  width?: string;
+  align?: "left" | "right";
 }
 
-// Helper to create a StatusBadge lazily (avoids importing island in server context)
-function badge(text: string): ReactNode {
-  return createElement(
-    "span",
-    {
-      className: `inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusColor(
-        text,
-      )}`,
-    },
-    text,
-  );
-}
-
-// Shared columns
-const namespaceCol: Column<K8sResource> = {
-  key: "namespace",
-  label: "Namespace",
+const nameCol: Column<K8sResource> = {
+  key: "name",
+  label: "Name",
   sortable: true,
-  render: (r) => r.metadata.namespace ?? "-",
-};
-const ageCol: Column<K8sResource> = {
-  key: "age",
-  label: "Age",
-  sortable: true,
-  render: (r) => age(r.metadata.creationTimestamp),
-};
-
-// ---- Shared styled column helpers matching the mockup design ----
-
-function styledName(name: string, status: StatusValue = "neutral"): ReactNode {
-  return createElement(
-    "span",
-    {
-      style: {
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "7px",
-      },
-    },
-    createElement(StatusDot, { status, size: 6 }),
+  width: "minmax(0, 2.4fr)",
+  render: (r) =>
     createElement(
       "span",
       {
@@ -93,101 +60,107 @@ function styledName(name: string, status: StatusValue = "neutral"): ReactNode {
           fontSize: "13px",
         },
       },
-      name,
+      r.metadata.name,
     ),
-  );
-}
-
-const nameCol: Column<K8sResource> = {
-  key: "name",
-  label: "Name",
-  sortable: true,
-  render: (r) => styledName(r.metadata.name, "neutral"),
 };
 
-function styledNamespace(ns: string): ReactNode {
-  return createElement(
-    "span",
-    {
-      style: {
-        fontFamily: "var(--font-mono, monospace)",
-        fontSize: "11px",
-        padding: "2px 6px",
-        background: "var(--bg-base)",
-        borderRadius: "4px",
-        color: "var(--text-secondary)",
-      },
-    },
-    ns,
-  );
-}
+const namespaceCol: Column<K8sResource> = {
+  key: "namespace",
+  label: "Namespace",
+  sortable: true,
+  render: (r) => styledMono(r.metadata.namespace ?? "-"),
+};
+
+const ageCol: Column<K8sResource> = {
+  key: "age",
+  label: "Age",
+  sortable: true,
+  align: "right",
+  width: "64px",
+  render: (r) => styledAge(r.metadata.creationTimestamp),
+};
 
 function styledAge(timestamp: string): ReactNode {
-  return createElement(
-    "span",
-    {
-      style: {
-        fontFamily: "var(--font-mono, monospace)",
-        fontSize: "12px",
-        color: "var(--text-secondary)",
-      },
-    },
-    age(timestamp),
-  );
+  return styledMono(age(timestamp));
 }
 
+const BADGE_COLORS = {
+  success: { dot: "var(--success)", text: "var(--text-secondary)" },
+  neutral: { dot: "var(--text-muted)", text: "var(--text-secondary)" },
+  warning: { bg: "var(--warning-dim)", text: "var(--warning)" },
+  error: { bg: "var(--error-dim)", text: "var(--error)" },
+};
+
+/** Healthy states stay quiet; only a state that needs attention is filled. */
 function styledBadge(
   text: string,
-  status: "success" | "warning" | "error" | "info",
+  status: keyof typeof BADGE_COLORS,
 ): ReactNode {
-  const colors = {
-    success: {
-      dot: "var(--success)",
-      bg: "var(--success-dim)",
-      text: "var(--success)",
-    },
-    warning: {
-      dot: "var(--warning)",
-      bg: "var(--warning-dim)",
-      text: "var(--warning)",
-    },
-    error: {
-      dot: "var(--error)",
-      bg: "var(--error-dim)",
-      text: "var(--error)",
-    },
-    info: {
-      dot: "var(--accent)",
-      bg: "var(--accent-dim)",
-      text: "var(--accent)",
-    },
-  };
-  const c = colors[status];
+  const c = BADGE_COLORS[status];
+  const filled = "bg" in c;
   return createElement(
     "span",
     {
       style: {
         display: "inline-flex",
         alignItems: "center",
-        gap: "5px",
-        padding: "3px 10px",
-        borderRadius: "12px",
-        fontSize: "11px",
-        fontWeight: 500,
-        background: c.bg,
+        gap: "8px",
+        padding: filled ? "4px 8px" : 0,
+        borderRadius: "8px",
+        fontSize: "12px",
+        fontWeight: filled ? 500 : 400,
+        background: filled ? c.bg : undefined,
         color: c.text,
       },
     },
-    createElement("span", {
-      style: {
-        width: "6px",
-        height: "6px",
-        borderRadius: "50%",
-        background: c.dot,
-      },
-    }),
+    filled ? null : createElement(StatusDot, { status, size: 6 }),
     text,
   );
+}
+
+export interface WorkloadState {
+  /** Filter chip this state belongs to; "idle" belongs to none. */
+  key: "running" | "progressing" | "failed" | "idle";
+  label: string;
+  tone: keyof typeof BADGE_COLORS;
+}
+
+/** One reading of a workload's replica counts, for the badge and the filter. */
+export function workloadState(kind: string, r: K8sResource): WorkloadState {
+  let up: number;
+  let want: number;
+  if (kind === "daemonsets") {
+    const { status } = r as DaemonSet;
+    up = status?.numberReady ?? 0;
+    want = status?.desiredNumberScheduled ?? 0;
+  } else {
+    const { spec, status } = r as Deployment;
+    up =
+      (kind === "deployments"
+        ? status?.availableReplicas
+        : status?.readyReplicas) ?? 0;
+    want = spec?.replicas ?? 0;
+  }
+  if (want === 0) {
+    const label = kind === "daemonsets" ? "No nodes" : "Scaled to 0";
+    return { key: "idle", label, tone: "neutral" };
+  }
+  if (up === 0) return { key: "failed", label: "Failed", tone: "error" };
+  if (up < want) {
+    return { key: "progressing", label: "Progressing", tone: "warning" };
+  }
+  return { key: "running", label: "Running", tone: "success" };
+}
+
+function workloadStatusCol(kind: string): Column<K8sResource> {
+  return {
+    key: "status",
+    label: "Status",
+    render: (r) => {
+      const { label, tone } = workloadState(kind, r);
+      return styledBadge(label, tone);
+    },
+  };
 }
 
 function styledReplicaDots(
@@ -232,22 +205,13 @@ function styledReplicaDots(
   );
 }
 
+/** Registry paths truncate to the part every image shares, so show the end. */
 function styledImage(image: string): ReactNode {
+  const short = image.split("@")[0].split("/").pop() ?? image;
   return createElement(
-    "span",
-    {
-      style: {
-        fontFamily: "var(--font-mono, monospace)",
-        fontSize: "11px",
-        color: "var(--text-muted)",
-        maxWidth: "200px",
-        overflow: "hidden",
-        textOverflow: "ellipsis",
-        whiteSpace: "nowrap",
-        display: "block",
-      },
-    },
-    image,
+    "div",
+    { title: image, className: "truncate" },
+    styledMono(short),
   );
 }
 
@@ -265,30 +229,15 @@ function styledMono(text: string): ReactNode {
   );
 }
 
+function styledNumber(value: number | string): ReactNode {
+  return styledMono(String(value));
+}
+
 // ---- Per-resource column sets ----
 
 const podColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const phase = (r as Pod).status?.phase ?? "Unknown";
-      const status: StatusValue =
-        phase === "Running" || phase === "Succeeded"
-          ? "success"
-          : phase === "Pending"
-            ? "warning"
-            : "error";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "status",
     label: "Status",
@@ -316,6 +265,7 @@ const podColumns: Column<K8sResource>[] = [
   {
     key: "restarts",
     label: "Restarts",
+    align: "right",
     sortable: true,
     render: (r) => {
       const containers = (r as Pod).status?.containerStatuses ?? [];
@@ -328,53 +278,13 @@ const podColumns: Column<K8sResource>[] = [
     label: "Node",
     render: (r) => styledMono((r as Pod).spec?.nodeName ?? "-"),
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const deploymentColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const dep = r as Deployment;
-      const available = dep.status?.availableReplicas ?? 0;
-      const replicas = dep.spec?.replicas ?? 0;
-      const status: StatusValue =
-        available === 0 && replicas > 0
-          ? "error"
-          : available < replicas
-            ? "warning"
-            : "success";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
-  {
-    key: "status",
-    label: "Status",
-    sortable: true,
-    render: (r) => {
-      const dep = r as Deployment;
-      const available = dep.status?.availableReplicas ?? 0;
-      const replicas = dep.spec?.replicas ?? 0;
-      if (available === 0 && replicas > 0) {
-        return styledBadge("Failed", "error");
-      }
-      if (available < replicas) return styledBadge("Progressing", "warning");
-      return styledBadge("Running", "success");
-    },
-  },
+  nameCol,
+  namespaceCol,
+  workloadStatusCol("deployments"),
   {
     key: "replicas",
     label: "Replicas",
@@ -391,6 +301,7 @@ const deploymentColumns: Column<K8sResource>[] = [
   {
     key: "image",
     label: "Image",
+    width: "minmax(0, 1.6fr)",
     sortable: false,
     render: (r) => {
       const dep = r as Deployment;
@@ -399,51 +310,13 @@ const deploymentColumns: Column<K8sResource>[] = [
       );
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const statefulsetColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const s = r as StatefulSet;
-      const ready = s.status?.readyReplicas ?? 0;
-      const desired = s.spec?.replicas ?? 0;
-      const status: StatusValue =
-        ready === 0 && desired > 0
-          ? "error"
-          : ready < desired
-            ? "warning"
-            : "success";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
-  {
-    key: "status",
-    label: "Status",
-    sortable: true,
-    render: (r) => {
-      const s = r as StatefulSet;
-      const ready = s.status?.readyReplicas ?? 0;
-      const desired = s.spec?.replicas ?? 0;
-      if (ready === 0 && desired > 0) return styledBadge("Failed", "error");
-      if (ready < desired) return styledBadge("Progressing", "warning");
-      return styledBadge("Running", "success");
-    },
-  },
+  nameCol,
+  namespaceCol,
+  workloadStatusCol("statefulsets"),
   {
     key: "replicas",
     label: "Replicas",
@@ -458,59 +331,22 @@ const statefulsetColumns: Column<K8sResource>[] = [
   {
     key: "image",
     label: "Image",
+    width: "minmax(0, 1.6fr)",
     render: (r) => {
       const s = r as StatefulSet;
       return styledImage(s.spec?.template?.spec?.containers?.[0]?.image ?? "-");
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const daemonsetColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const ds = r as DaemonSet;
-      const ready = ds.status?.numberReady ?? 0;
-      const desired = ds.status?.desiredNumberScheduled ?? 0;
-      const status: StatusValue =
-        ready === 0 && desired > 0
-          ? "error"
-          : ready < desired
-            ? "warning"
-            : "success";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
-  {
-    key: "status",
-    label: "Status",
-    sortable: true,
-    render: (r) => {
-      const ds = r as DaemonSet;
-      const ready = ds.status?.numberReady ?? 0;
-      const desired = ds.status?.desiredNumberScheduled ?? 0;
-      if (ready === 0 && desired > 0) return styledBadge("Failed", "error");
-      if (ready < desired) return styledBadge("Progressing", "warning");
-      return styledBadge("Running", "success");
-    },
-  },
+  nameCol,
+  namespaceCol,
+  workloadStatusCol("daemonsets"),
   {
     key: "replicas",
-    label: "Nodes Ready",
+    label: "Nodes ready",
     render: (r) => {
       const ds = r as DaemonSet;
       return styledReplicaDots(
@@ -523,6 +359,7 @@ const daemonsetColumns: Column<K8sResource>[] = [
   {
     key: "image",
     label: "Image",
+    width: "minmax(0, 1.6fr)",
     render: (r) => {
       const ds = r as DaemonSet;
       return styledImage(
@@ -530,38 +367,17 @@ const daemonsetColumns: Column<K8sResource>[] = [
       );
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const serviceColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "success"),
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "type",
     label: "Type",
     sortable: true,
-    render: (r) => {
-      const svcType = (r as Service).spec?.type ?? "ClusterIP";
-      if (svcType === "ClusterIP") return styledBadge(svcType, "info");
-      if (svcType === "NodePort") return styledBadge(svcType, "success");
-      if (svcType === "LoadBalancer") return styledBadge(svcType, "info");
-      return styledBadge(svcType, "warning");
-    },
+    render: (r) => styledMono((r as Service).spec?.type ?? "ClusterIP"),
   },
   {
     key: "clusterIP",
@@ -579,31 +395,12 @@ const serviceColumns: Column<K8sResource>[] = [
       );
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const ingressColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const hasAddress =
-        ((r as Ingress).status?.loadBalancer?.ingress?.length ?? 0) > 0;
-      return styledName(r.metadata.name, hasAddress ? "success" : "warning");
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "hosts",
     label: "Hosts",
@@ -622,80 +419,43 @@ const ingressColumns: Column<K8sResource>[] = [
       return styledMono(lb.map((i) => i.ip ?? i.hostname ?? "").join(", "));
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const configmapColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "neutral"),
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "keys",
     label: "Keys",
+    align: "right",
     render: (r) => {
       const data = (r as ConfigMap).data;
       return styledMono(String(data ? Object.keys(data).length : 0));
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const secretColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "neutral"),
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "type",
     label: "Type",
     sortable: true,
-    render: (r) => {
-      const t = (r as Secret).type ?? "Opaque";
-      const status = t === "kubernetes.io/tls" ? "success" : "info";
-      return styledBadge(t, status);
-    },
+    render: (r) => styledMono((r as Secret).type ?? "Opaque"),
   },
   {
     key: "keys",
     label: "Keys",
+    align: "right",
     render: (r) => {
       const data = (r as Secret).data;
       return styledMono(String(data ? Object.keys(data).length : 0));
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const namespaceColumns: Column<K8sResource>[] = [
@@ -704,7 +464,10 @@ const namespaceColumns: Column<K8sResource>[] = [
     key: "status",
     label: "Status",
     sortable: true,
-    render: (r) => badge((r as Namespace).status?.phase ?? "Active"),
+    render: (r) => {
+      const phase = (r as Namespace).status?.phase ?? "Active";
+      return styledBadge(phase, phase === "Active" ? "success" : "warning");
+    },
   },
   ageCol,
 ];
@@ -717,7 +480,9 @@ const nodeColumns: Column<K8sResource>[] = [
     render: (r) => {
       const n = r as Node;
       const ready = n.status?.conditions?.find((c) => c.type === "Ready");
-      return badge(ready?.status === "True" ? "Ready" : "Not Ready");
+      return ready?.status === "True"
+        ? styledBadge("Ready", "success")
+        : styledBadge("Not ready", "error");
     },
   },
   {
@@ -728,39 +493,21 @@ const nodeColumns: Column<K8sResource>[] = [
       const roles = Object.keys(labels)
         .filter((k) => k.startsWith("node-role.kubernetes.io/"))
         .map((k) => k.replace("node-role.kubernetes.io/", ""));
-      return roles.length ? roles.join(", ") : "<none>";
+      return styledMono(roles.length ? roles.join(", ") : "-");
     },
   },
   {
     key: "version",
     label: "Version",
-    render: (r) => (r as Node).status?.nodeInfo?.kubeletVersion ?? "-",
+    render: (r) =>
+      styledMono((r as Node).status?.nodeInfo?.kubeletVersion ?? "-"),
   },
   ageCol,
 ];
 
 const pvcColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const phase = (r as PersistentVolumeClaim).status?.phase ?? "Pending";
-      const status: StatusValue =
-        phase === "Bound"
-          ? "success"
-          : phase === "Pending"
-            ? "warning"
-            : "error";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "status",
     label: "Status",
@@ -782,41 +529,16 @@ const pvcColumns: Column<K8sResource>[] = [
   },
   {
     key: "storageClass",
-    label: "Storage Class",
+    label: "Storage class",
     render: (r) =>
       styledMono((r as PersistentVolumeClaim).spec?.storageClassName ?? "-"),
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const jobColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const j = r as Job;
-      const status: StatusValue = j.status?.completionTime
-        ? "success"
-        : (j.status?.failed ?? 0) > 0
-          ? "error"
-          : (j.status?.active ?? 0) > 0
-            ? "info"
-            : "warning";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "status",
     label: "Status",
@@ -824,7 +546,7 @@ const jobColumns: Column<K8sResource>[] = [
       const j = r as Job;
       if (j.status?.completionTime) return styledBadge("Complete", "success");
       if ((j.status?.failed ?? 0) > 0) return styledBadge("Failed", "error");
-      if ((j.status?.active ?? 0) > 0) return styledBadge("Running", "info");
+      if ((j.status?.active ?? 0) > 0) return styledBadge("Running", "success");
       return styledBadge("Pending", "warning");
     },
   },
@@ -839,30 +561,12 @@ const jobColumns: Column<K8sResource>[] = [
       );
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const cronjobColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const suspended = (r as CronJob).spec?.suspend;
-      return styledName(r.metadata.name, suspended ? "warning" : "success");
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "schedule",
     label: "Schedule",
@@ -880,36 +584,21 @@ const cronjobColumns: Column<K8sResource>[] = [
   },
   {
     key: "lastSchedule",
-    label: "Last Schedule",
+    label: "Last schedule",
     render: (r) => {
       const t = (r as CronJob).status?.lastScheduleTime;
       return t ? styledAge(t) : styledMono("-");
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const networkpolicyColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "neutral"),
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "podSelector",
-    label: "Applies To",
+    label: "Applies to",
     render: (r) => {
       const labels = (r as NetworkPolicy).spec?.podSelector?.matchLabels;
       if (!labels || Object.keys(labels).length === 0) {
@@ -938,21 +627,16 @@ const networkpolicyColumns: Column<K8sResource>[] = [
   },
   {
     key: "policyTypes",
-    label: "Policy Types",
+    label: "Policy types",
     render: (r) => {
       const types = (r as NetworkPolicy).spec?.policyTypes ?? ["Ingress"];
-      return createElement(
-        "span",
-        { style: { display: "flex", gap: "4px" } },
-        ...types.map((t) =>
-          styledBadge(t, t === "Ingress" ? "info" : "warning"),
-        ),
-      );
+      return styledMono(types.join(", "));
     },
   },
   {
     key: "rules",
     label: "Rules",
+    align: "right",
     render: (r) => {
       const spec = (r as NetworkPolicy).spec;
       const ing = spec?.ingress?.length ?? 0;
@@ -961,12 +645,7 @@ const networkpolicyColumns: Column<K8sResource>[] = [
       return styledMono(String(total));
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const roleColumns: Column<K8sResource>[] = [
@@ -975,7 +654,8 @@ const roleColumns: Column<K8sResource>[] = [
   {
     key: "rules",
     label: "Rules",
-    render: (r) => String((r as Role).rules?.length ?? 0),
+    align: "right",
+    render: (r) => styledNumber((r as Role).rules?.length ?? 0),
   },
   ageCol,
 ];
@@ -985,7 +665,8 @@ const clusterroleColumns: Column<K8sResource>[] = [
   {
     key: "rules",
     label: "Rules",
-    render: (r) => String((r as ClusterRole).rules?.length ?? 0),
+    align: "right",
+    render: (r) => styledNumber((r as ClusterRole).rules?.length ?? 0),
   },
   ageCol,
 ];
@@ -996,15 +677,17 @@ const rolebindingColumns: Column<K8sResource>[] = [
   {
     key: "roleRef",
     label: "Role",
+    width: "minmax(0, 2fr)",
     render: (r) => {
       const rb = r as RoleBinding;
-      return `${rb.roleRef.kind}/${rb.roleRef.name}`;
+      return styledMono(`${rb.roleRef.kind}/${rb.roleRef.name}`);
     },
   },
   {
     key: "subjects",
     label: "Subjects",
-    render: (r) => String((r as RoleBinding).subjects?.length ?? 0),
+    align: "right",
+    render: (r) => styledNumber((r as RoleBinding).subjects?.length ?? 0),
   },
   ageCol,
 ];
@@ -1014,15 +697,18 @@ const clusterrolebindingColumns: Column<K8sResource>[] = [
   {
     key: "roleRef",
     label: "Role",
+    width: "minmax(0, 2fr)",
     render: (r) => {
       const crb = r as ClusterRoleBinding;
-      return `${crb.roleRef.kind}/${crb.roleRef.name}`;
+      return styledMono(`${crb.roleRef.kind}/${crb.roleRef.name}`);
     },
   },
   {
     key: "subjects",
     label: "Subjects",
-    render: (r) => String((r as ClusterRoleBinding).subjects?.length ?? 0),
+    align: "right",
+    render: (r) =>
+      styledNumber((r as ClusterRoleBinding).subjects?.length ?? 0),
   },
   ageCol,
 ];
@@ -1032,41 +718,51 @@ const eventColumns: Column<K8sResource>[] = [
     key: "type",
     label: "Type",
     sortable: true,
-    render: (r) => badge((r as K8sEvent).type ?? "Normal"),
+    width: "88px",
+    render: (r) => {
+      const type = (r as K8sEvent).type ?? "Normal";
+      return type === "Normal"
+        ? styledBadge(type, "neutral")
+        : styledBadge(type, "warning");
+    },
   },
   {
     key: "reason",
     label: "Reason",
+    width: "minmax(0, 1.4fr)",
     sortable: true,
     render: (r) => (r as K8sEvent).reason ?? "-",
   },
   {
     key: "object",
     label: "Object",
+    width: "minmax(0, 2fr)",
     render: (r) => {
       const obj = (r as K8sEvent).involvedObject;
       if (!obj) return "-";
-      return `${obj.kind}/${obj.name}`;
+      return styledMono(`${obj.kind}/${obj.name}`);
     },
   },
   {
     key: "message",
     label: "Message",
     render: (r) => (r as K8sEvent).message ?? "-",
-    class: "max-w-md truncate",
+    width: "minmax(0, 3fr)",
   },
   {
     key: "count",
     label: "Count",
-    render: (r) => String((r as K8sEvent).count ?? 1),
+    width: "56px",
+    align: "right",
+    render: (r) => styledNumber((r as K8sEvent).count ?? 1),
   },
   {
     key: "lastSeen",
-    label: "Last Seen",
+    label: "Last seen",
     sortable: true,
     render: (r) => {
       const t = (r as K8sEvent).lastTimestamp;
-      return t ? age(t) : "-";
+      return t ? styledAge(t) : styledMono("-");
     },
   },
 ];
@@ -1076,9 +772,10 @@ const validatingWebhookColumns: Column<K8sResource>[] = [
   {
     key: "webhooks",
     label: "Webhooks",
+    align: "right",
     render: (r) => {
       const webhooks = (r as K8sResource & { webhooks?: unknown[] }).webhooks;
-      return String(webhooks?.length ?? 0);
+      return styledNumber(webhooks?.length ?? 0);
     },
   },
   ageCol,
@@ -1089,50 +786,19 @@ const mutatingWebhookColumns: Column<K8sResource>[] = [
   {
     key: "webhooks",
     label: "Webhooks",
+    align: "right",
     render: (r) => {
       const webhooks = (r as K8sResource & { webhooks?: unknown[] }).webhooks;
-      return String(webhooks?.length ?? 0);
+      return styledNumber(webhooks?.length ?? 0);
     },
   },
   ageCol,
 ];
 
 const replicasetColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const rs = r as ReplicaSet;
-      const ready = rs.status?.readyReplicas ?? 0;
-      const desired = rs.spec?.replicas ?? 0;
-      const status: StatusValue =
-        ready === 0 && desired > 0
-          ? "error"
-          : ready < desired
-            ? "warning"
-            : "success";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
-  {
-    key: "status",
-    label: "Status",
-    render: (r) => {
-      const rs = r as ReplicaSet;
-      const ready = rs.status?.readyReplicas ?? 0;
-      const desired = rs.spec?.replicas ?? 0;
-      if (ready === 0 && desired > 0) return styledBadge("Failed", "error");
-      if (ready < desired) return styledBadge("Progressing", "warning");
-      return styledBadge("Running", "success");
-    },
-  },
+  nameCol,
+  namespaceCol,
+  workloadStatusCol("replicasets"),
   {
     key: "replicas",
     label: "Replicas",
@@ -1144,12 +810,7 @@ const replicasetColumns: Column<K8sResource>[] = [
       );
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const hpaColumns: Column<K8sResource>[] = [
@@ -1181,40 +842,29 @@ const hpaColumns: Column<K8sResource>[] = [
   {
     key: "minReplicas",
     label: "Min",
+    align: "right",
     render: (r) =>
-      String((r as HorizontalPodAutoscaler).spec?.minReplicas ?? 1),
+      styledNumber((r as HorizontalPodAutoscaler).spec?.minReplicas ?? 1),
   },
   {
     key: "maxReplicas",
     label: "Max",
+    align: "right",
     render: (r) =>
-      String((r as HorizontalPodAutoscaler).spec?.maxReplicas ?? 0),
+      styledNumber((r as HorizontalPodAutoscaler).spec?.maxReplicas ?? 0),
   },
   {
     key: "currentReplicas",
     label: "Replicas",
+    align: "right",
     render: (r) =>
-      String((r as HorizontalPodAutoscaler).status?.currentReplicas ?? 0),
+      styledNumber((r as HorizontalPodAutoscaler).status?.currentReplicas ?? 0),
   },
   ageCol,
 ];
 
 const pvColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const phase = (r as PersistentVolume).status?.phase ?? "Available";
-      const status: StatusValue =
-        phase === "Available" || phase === "Bound"
-          ? "success"
-          : phase === "Released"
-            ? "warning"
-            : "error";
-      return styledName(r.metadata.name, status);
-    },
-  },
+  nameCol,
   {
     key: "capacity",
     label: "Capacity",
@@ -1223,13 +873,13 @@ const pvColumns: Column<K8sResource>[] = [
   },
   {
     key: "accessModes",
-    label: "Access Modes",
+    label: "Access modes",
     render: (r) =>
       styledMono((r as PersistentVolume).spec?.accessModes?.join(", ") ?? "-"),
   },
   {
     key: "reclaimPolicy",
-    label: "Reclaim Policy",
+    label: "Reclaim policy",
     render: (r) =>
       styledMono(
         (r as PersistentVolume).spec?.persistentVolumeReclaimPolicy ?? "-",
@@ -1250,7 +900,7 @@ const pvColumns: Column<K8sResource>[] = [
   },
   {
     key: "storageClass",
-    label: "Storage Class",
+    label: "Storage class",
     render: (r) =>
       styledMono((r as PersistentVolume).spec?.storageClassName ?? "-"),
   },
@@ -1262,21 +912,11 @@ const pvColumns: Column<K8sResource>[] = [
       return styledMono(ref ? `${ref.namespace}/${ref.name}` : "-");
     },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const storageclassColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "neutral"),
-  },
+  nameCol,
   {
     key: "provisioner",
     label: "Provisioner",
@@ -1284,94 +924,40 @@ const storageclassColumns: Column<K8sResource>[] = [
   },
   {
     key: "reclaimPolicy",
-    label: "Reclaim Policy",
-    render: (r) => {
-      const policy = (r as StorageClass).reclaimPolicy ?? "-";
-      if (policy === "Delete") return styledBadge(policy, "warning");
-      if (policy === "Retain") return styledBadge(policy, "success");
-      return styledMono(policy);
-    },
+    label: "Reclaim policy",
+    render: (r) => styledMono((r as StorageClass).reclaimPolicy ?? "-"),
   },
   {
     key: "volumeBindingMode",
-    label: "Volume Binding Mode",
+    label: "Volume binding mode",
     render: (r) => styledMono((r as StorageClass).volumeBindingMode ?? "-"),
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const resourcequotaColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "neutral"),
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  nameCol,
+  namespaceCol,
+  ageCol,
 ];
 
 const limitrangeColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "neutral"),
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  nameCol,
+  namespaceCol,
+  ageCol,
 ];
 
 const serviceaccountColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "neutral"),
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "secrets",
     label: "Secrets",
+    align: "right",
     render: (r) =>
       styledMono(String((r as ServiceAccount).secrets?.length ?? 0)),
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const pdbColumns: Column<K8sResource>[] = [
@@ -1379,59 +965,46 @@ const pdbColumns: Column<K8sResource>[] = [
   namespaceCol,
   {
     key: "minAvailable",
-    label: "Min Available",
+    label: "Min available",
+    align: "right",
     render: (r) => {
       const v = (r as PodDisruptionBudget).spec?.minAvailable;
-      return v != null ? String(v) : "-";
+      return styledNumber(v ?? "-");
     },
   },
   {
     key: "maxUnavailable",
-    label: "Max Unavailable",
+    label: "Max unavailable",
+    align: "right",
     render: (r) => {
       const v = (r as PodDisruptionBudget).spec?.maxUnavailable;
-      return v != null ? String(v) : "-";
+      return styledNumber(v ?? "-");
     },
   },
   {
     key: "currentHealthy",
-    label: "Current Healthy",
+    label: "Current healthy",
+    align: "right",
     render: (r) =>
-      String((r as PodDisruptionBudget).status?.currentHealthy ?? 0),
+      styledNumber((r as PodDisruptionBudget).status?.currentHealthy ?? 0),
   },
   {
     key: "desiredHealthy",
-    label: "Desired Healthy",
+    label: "Desired healthy",
+    align: "right",
     render: (r) =>
-      String((r as PodDisruptionBudget).status?.desiredHealthy ?? 0),
+      styledNumber((r as PodDisruptionBudget).status?.desiredHealthy ?? 0),
   },
   ageCol,
 ];
 
 const endpointsliceColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => {
-      const eps = (r as EndpointSlice).endpoints ?? [];
-      const allReady =
-        eps.length > 0 && eps.every((e) => e.conditions?.ready !== false);
-      const status: StatusValue =
-        eps.length === 0 ? "neutral" : allReady ? "success" : "warning";
-      return styledName(r.metadata.name, status);
-    },
-  },
-  {
-    key: "namespace",
-    label: "Namespace",
-    sortable: true,
-    render: (r) => styledNamespace(r.metadata.namespace ?? "-"),
-  },
+  nameCol,
+  namespaceCol,
   {
     key: "addressType",
-    label: "Address Type",
-    render: (r) => styledBadge((r as EndpointSlice).addressType ?? "-", "info"),
+    label: "Address type",
+    render: (r) => styledMono((r as EndpointSlice).addressType ?? "-"),
   },
   {
     key: "ports",
@@ -1447,28 +1020,23 @@ const endpointsliceColumns: Column<K8sResource>[] = [
   {
     key: "endpoints",
     label: "Endpoints",
-    render: (r) =>
-      styledMono(String((r as EndpointSlice).endpoints?.length ?? 0)),
+    render: (r) => {
+      const eps = (r as EndpointSlice).endpoints ?? [];
+      const ready = eps.filter((e) => e.conditions?.ready !== false).length;
+      return ready < eps.length
+        ? styledBadge(`${ready}/${eps.length} ready`, "warning")
+        : styledMono(String(eps.length));
+    },
   },
-  {
-    key: "age",
-    label: "Age",
-    sortable: true,
-    render: (r) => styledAge(r.metadata.creationTimestamp),
-  },
+  ageCol,
 ];
 
 const ciliumnetworkpolicyColumns: Column<K8sResource>[] = [
-  {
-    key: "name",
-    label: "Name",
-    sortable: true,
-    render: (r) => styledName(r.metadata.name, "neutral"),
-  },
+  nameCol,
   namespaceCol,
   {
     key: "endpointSelector",
-    label: "Endpoint Selector",
+    label: "Endpoint selector",
     render: (r) => {
       const spec = (
         r as K8sResource & {
@@ -1483,11 +1051,11 @@ const ciliumnetworkpolicyColumns: Column<K8sResource>[] = [
         .map(([k, v]) => `${k}=${v}`)
         .join(", ");
     },
-    class: "max-w-xs truncate",
   },
   {
     key: "rules",
     label: "Rules",
+    align: "right",
     render: (r) => {
       const spec = (
         r as K8sResource & {
@@ -1504,7 +1072,7 @@ const ciliumnetworkpolicyColumns: Column<K8sResource>[] = [
         (spec?.ingressDeny?.length ?? 0) +
         (spec?.egress?.length ?? 0) +
         (spec?.egressDeny?.length ?? 0);
-      return String(count);
+      return styledNumber(count);
     },
   },
   ageCol,
@@ -1541,6 +1109,7 @@ function countColumn(path: string, label: string): Column<K8sResource> {
   return {
     key: path,
     label,
+    align: "right",
     render: (r) => {
       const v = field(r, path);
       return styledMono(String(Array.isArray(v) ? v.length : 0));
@@ -1552,38 +1121,13 @@ function versionedColumns(
   namespaced: boolean,
   ...extra: Column<K8sResource>[]
 ): Column<K8sResource>[] {
-  return [
-    {
-      key: "name",
-      label: "Name",
-      sortable: true,
-      render: (r) => styledName(r.metadata.name, "neutral"),
-    },
-    ...(namespaced
-      ? [
-          {
-            key: "namespace",
-            label: "Namespace",
-            sortable: true,
-            render: (r: K8sResource) =>
-              styledNamespace(r.metadata.namespace ?? "-"),
-          },
-        ]
-      : []),
-    ...extra,
-    {
-      key: "age",
-      label: "Age",
-      sortable: true,
-      render: (r) => styledAge(r.metadata.creationTimestamp),
-    },
-  ];
+  return [nameCol, ...(namespaced ? [namespaceCol] : []), ...extra, ageCol];
 }
 
 const versionedKindColumns: Record<string, Column<K8sResource>[]> = {
   validatingadmissionpolicies: versionedColumns(
     false,
-    textColumn("spec.failurePolicy", "Failure Policy"),
+    textColumn("spec.failurePolicy", "Failure policy"),
     countColumn("spec.validations", "Validations"),
   ),
   validatingadmissionpolicybindings: versionedColumns(
@@ -1593,7 +1137,7 @@ const versionedKindColumns: Record<string, Column<K8sResource>[]> = {
   ),
   mutatingadmissionpolicies: versionedColumns(
     false,
-    textColumn("spec.failurePolicy", "Failure Policy"),
+    textColumn("spec.failurePolicy", "Failure policy"),
     countColumn("spec.mutations", "Mutations"),
   ),
   mutatingadmissionpolicybindings: versionedColumns(
@@ -1630,7 +1174,7 @@ const versionedKindColumns: Record<string, Column<K8sResource>[]> = {
   ),
   devicetaintrules: versionedColumns(
     false,
-    textColumn("spec.taint.key", "Taint Key"),
+    textColumn("spec.taint.key", "Taint key"),
     textColumn("spec.taint.effect", "Effect"),
   ),
   resourceclaims: versionedColumns(
@@ -1643,7 +1187,7 @@ const versionedKindColumns: Record<string, Column<K8sResource>[]> = {
           ? styledBadge("Allocated", "success")
           : styledBadge("Pending", "warning"),
     },
-    countColumn("status.reservedFor", "Reserved For"),
+    countColumn("status.reservedFor", "Reserved for"),
   ),
   resourceclaimtemplates: versionedColumns(true),
 };

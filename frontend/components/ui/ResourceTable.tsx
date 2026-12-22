@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 export interface Column {
   key: string;
   label: string;
-  /** CSS track size, e.g. "1.6fr" | "120px". Default "1fr". */
+  /** CSS track size, e.g. "1.6fr" | "120px". Default is an equal share. */
   width?: string;
   align?: "left" | "right";
   /** when true (and onSort is provided) the header toggles sort on this key */
@@ -53,7 +53,8 @@ export default function ResourceTable({
   busy,
 }: ResourceTableProps) {
   const grid =
-    columns.map((c) => c.width ?? "1fr").join(" ") + (chevron ? " 40px" : "");
+    columns.map((c) => c.width ?? "minmax(0, 1fr)").join(" ") +
+    (chevron ? " 16px" : "");
 
   return (
     <div
@@ -72,7 +73,7 @@ export default function ResourceTable({
         style={{
           display: "grid",
           gridTemplateColumns: grid,
-          gap: "12px",
+          gap: "20px",
           padding: "12px 16px",
           borderBottom: "1px solid var(--border-subtle)",
           fontSize: "12px",
@@ -146,8 +147,9 @@ export default function ResourceTable({
           style={{
             display: "grid",
             gridTemplateColumns: grid,
-            gap: "12px",
+            gap: "20px",
             padding: "12px 16px",
+            fontSize: "13px",
             borderBottom: "1px solid var(--border-subtle)",
             alignItems: "center",
             cursor: r.onClick ? "pointer" : "default",
@@ -158,7 +160,11 @@ export default function ResourceTable({
             <div
               key={c.key}
               role="cell"
-              style={{ textAlign: c.align ?? "left", minWidth: 0 }}
+              style={{
+                textAlign: c.align ?? "left",
+                minWidth: 0,
+                overflowWrap: "anywhere",
+              }}
             >
               {r.cells[c.key]}
             </div>

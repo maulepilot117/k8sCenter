@@ -37,6 +37,7 @@ import type {
   Deployment,
   K8sEvent,
   K8sResource,
+  Node,
   Pod,
   StatefulSet,
 } from "@/lib/k8s-types.ts";
@@ -95,10 +96,13 @@ interface K8sCondition {
 function deriveStatus(
   kind: string,
   resource: K8sResource,
-): { label: string; tone: Tone } {
+): { label: string; tone: Tone } | undefined {
   // Deployments — use Available/Progressing conditions (only Deployment has them typed)
   if (kind === "deployments") {
     const dep = resource as Deployment;
+    if (dep.spec?.replicas === 0) {
+      return { label: "Scaled to 0", tone: "neutral" };
+    }
     const conds = dep.status?.conditions ?? [];
     const available = conds.find((c) => c.type === "Available");
     if (available?.status === "True") return { label: "Available", tone: "ok" };
@@ -114,9 +118,8 @@ function deriveStatus(
     const ss = resource as StatefulSet;
     const ready = ss.status?.readyReplicas ?? 0;
     const desired = ss.spec?.replicas ?? 0;
-    if (desired === 0 || ready >= desired) {
-      return { label: "Available", tone: "ok" };
-    }
+    if (desired === 0) return { label: "Scaled to 0", tone: "neutral" };
+    if (ready >= desired) return { label: "Available", tone: "ok" };
     if (ready > 0) return { label: "Progressing", tone: "warn" };
     return { label: "Unavailable", tone: "crit" };
   }
@@ -126,9 +129,8 @@ function deriveStatus(
     const ds = resource as DaemonSet;
     const ready = ds.status?.numberReady ?? 0;
     const desired = ds.status?.desiredNumberScheduled ?? 0;
-    if (desired === 0 || ready >= desired) {
-      return { label: "Available", tone: "ok" };
-    }
+    if (desired === 0) return { label: "No nodes", tone: "neutral" };
+    if (ready >= desired) return { label: "Available", tone: "ok" };
     if (ready > 0) return { label: "Progressing", tone: "warn" };
     return { label: "Unavailable", tone: "crit" };
   }
@@ -142,7 +144,7 @@ function deriveStatus(
         pod.status?.containerStatuses?.every((c) => c.ready) ?? false;
       return allReady
         ? { label: "Running", tone: "ok" }
-        : { label: "Not Ready", tone: "warn" };
+        : { label: "Not ready", tone: "warn" };
     }
     if (phase === "Succeeded") return { label: "Succeeded", tone: "ok" };
     if (phase === "Pending") return { label: "Pending", tone: "warn" };
@@ -171,7 +173,29 @@ function deriveStatus(
     return { label: "Active", tone: "ok" };
   }
 
-  return { label: "Ready", tone: "ok" };
+  if (kind === "nodes") {
+    const ready = (resource as Node).status?.conditions?.find(
+      (c) => c.type === "Ready",
+    );
+    return ready?.status === "True"
+      ? { label: "Ready", tone: "ok" }
+      : { label: "Not ready", tone: "crit" };
+  }
+
+  if (kind === "namespaces" || kind === "pvcs" || kind === "pvs") {
+    const phase = (resource.status as { phase?: string } | undefined)?.phase;
+    if (!phase) return undefined;
+    if (["Active", "Bound", "Available"].includes(phase)) {
+      return { label: phase, tone: "ok" };
+    }
+    return {
+      label: phase,
+      tone: ["Lost", "Failed"].includes(phase) ? "crit" : "warn",
+    };
+  }
+
+  // Every other kind has no single status to report, so claim none.
+  return undefined;
 }
 
 /** Build subtitle: "Deployment · namespace prod · 6/6 replicas" */
@@ -573,7 +597,7 @@ export default function ResourceDetail({
         if (!resource) return null;
         const OverviewComponent = getOverviewComponent(kind);
         return (
-          <div style={{ padding: "20px" }}>
+          <div className="flex flex-col gap-6 p-5">
             {kind !== "deployments" && <MetadataSection resource={resource} />}
             <OverviewComponent resource={resource} />
             {(kind === "roles" || kind === "clusterroles") && (
@@ -585,7 +609,7 @@ export default function ResourceDetail({
             )}
             {/* Related pods for workload kinds — moved from SplitPane */}
             {isWorkload && namespace && podSelector && (
-              <div style={{ marginTop: "20px" }}>
+              <div>
                 <RelatedPods
                   namespace={namespace}
                   labelSelector={podSelector}
@@ -707,7 +731,7 @@ export default function ResourceDetail({
                   marginBottom: "12px",
                 }}
               >
-                <p style={{ fontWeight: 600, margin: "0 0 4px" }}>
+                <p style={{ fontWeight: 500, margin: "0 0 4px" }}>
                   Apply failed
                 </p>
                 <p style={{ margin: 0 }}>{yamlApplyError}</p>
@@ -984,7 +1008,7 @@ export default function ResourceDetail({
   if (hasLokiTab && namespace) {
     tabDefs.push({
       id: "loki-logs",
-      label: "Loki Logs",
+      label: "Loki logs",
       content: () => {
         const logsUrl = `/observability/logs?namespace=${encodeURIComponent(
           namespace,
@@ -1016,7 +1040,7 @@ export default function ResourceDetail({
                 background: "var(--accent)",
                 color: "var(--bg-base)",
                 fontSize: "13px",
-                fontWeight: 600,
+                fontWeight: 500,
                 textDecoration: "none",
               }}
             >
@@ -1058,20 +1082,18 @@ export default function ResourceDetail({
             onClick={() => handleAction(actionId)}
             disabled={actionLoading}
             style={{
-              padding: "6px 12px",
+              padding: "8px 12px",
               borderRadius: "9px",
               fontSize: "12px",
-              fontWeight: 600,
+              fontWeight: 500,
               fontFamily: "inherit",
-              border: isDanger
-                ? "1px solid color-mix(in srgb, var(--error) 40%, transparent)"
-                : "1px solid var(--border-primary)",
+              border: "1px solid var(--border-primary)",
               background: "transparent",
               color: isDanger ? "var(--error)" : "var(--text-muted)",
               cursor: actionLoading ? "not-allowed" : "pointer",
               display: "flex",
               alignItems: "center",
-              gap: "5px",
+              gap: "8px",
               opacity: actionLoading ? 0.5 : 1,
               transition: "background 0.15s",
             }}
@@ -1100,17 +1122,17 @@ export default function ResourceDetail({
             RESOURCE_API_KINDS[kind] ?? kind
           }&name=${name}`}
           style={{
-            padding: "6px 12px",
+            padding: "8px 12px",
             borderRadius: "9px",
             fontSize: "12px",
-            fontWeight: 600,
+            fontWeight: 500,
             fontFamily: "inherit",
             border: "1px solid var(--border-primary)",
             background: "transparent",
             color: "var(--text-muted)",
             display: "inline-flex",
             alignItems: "center",
-            gap: "5px",
+            gap: "8px",
             textDecoration: "none",
             transition: "background 0.15s, color 0.15s",
           }}
@@ -1180,7 +1202,7 @@ export default function ResourceDetail({
           <a
             href={listUrl}
             style={{
-              fontWeight: 600,
+              fontWeight: 500,
               color: "inherit",
               textDecoration: "underline",
             }}
@@ -1287,10 +1309,10 @@ export default function ResourceDetail({
 
 function primaryButtonStyle(disabled: boolean): CSSProperties {
   return {
-    padding: "6px 14px",
+    padding: "8px 16px",
     borderRadius: "9px",
     fontSize: "12px",
-    fontWeight: 600,
+    fontWeight: 500,
     fontFamily: "inherit",
     border: "none",
     background: "var(--accent)",
@@ -1318,10 +1340,10 @@ function GhostButton({
       disabled={disabled}
       title={title}
       style={{
-        padding: "6px 12px",
+        padding: "8px 12px",
         borderRadius: "9px",
         fontSize: "12px",
-        fontWeight: 600,
+        fontWeight: 500,
         fontFamily: "inherit",
         border: "1px solid var(--border-primary)",
         background: "transparent",
@@ -1393,16 +1415,14 @@ function EventsTable({ events }: { events: K8sEvent[] }) {
               borderBottom: "1px solid var(--border-primary)",
             }}
           >
-            {["Type", "Reason", "Message", "Count", "Last Seen"].map((h) => (
+            {["Type", "Reason", "Message", "Count", "Last seen"].map((h) => (
               <th
                 key={h}
                 style={{
-                  padding: "10px 16px",
+                  padding: "12px 16px",
                   textAlign: "left",
-                  fontSize: "11px",
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.07em",
+                  fontSize: "12px",
+                  fontWeight: 500,
                   color: "var(--text-muted)",
                 }}
               >
@@ -1417,7 +1437,7 @@ function EventsTable({ events }: { events: K8sEvent[] }) {
               key={e.metadata.uid}
               style={{ borderBottom: "1px solid var(--border-subtle)" }}
             >
-              <td style={{ padding: "10px 16px" }}>
+              <td style={{ padding: "12px 16px" }}>
                 <span
                   style={{
                     display: "inline-flex",
@@ -1425,7 +1445,7 @@ function EventsTable({ events }: { events: K8sEvent[] }) {
                     padding: "2px 8px",
                     borderRadius: "6px",
                     fontSize: "11px",
-                    fontWeight: 600,
+                    fontWeight: 500,
                     background:
                       e.type === "Warning"
                         ? "color-mix(in srgb, var(--warning) 14%, transparent)"
@@ -1441,7 +1461,7 @@ function EventsTable({ events }: { events: K8sEvent[] }) {
               </td>
               <td
                 style={{
-                  padding: "10px 16px",
+                  padding: "12px 16px",
                   color: "var(--text-muted)",
                   fontSize: "13px",
                 }}
@@ -1450,20 +1470,16 @@ function EventsTable({ events }: { events: K8sEvent[] }) {
               </td>
               <td
                 style={{
-                  padding: "10px 16px",
+                  padding: "12px 16px",
                   color: "var(--text-muted)",
                   fontSize: "13px",
-                  maxWidth: "400px",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
                 }}
               >
                 {e.message ?? "-"}
               </td>
               <td
                 style={{
-                  padding: "10px 16px",
+                  padding: "12px 16px",
                   color: "var(--text-muted)",
                   fontSize: "13px",
                 }}
@@ -1472,7 +1488,7 @@ function EventsTable({ events }: { events: K8sEvent[] }) {
               </td>
               <td
                 style={{
-                  padding: "10px 16px",
+                  padding: "12px 16px",
                   color: "var(--text-muted)",
                   fontSize: "13px",
                 }}

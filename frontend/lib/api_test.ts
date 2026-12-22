@@ -143,6 +143,63 @@ test("apiBlob parses an error envelope into ApiError with reason, extra and head
 
 // api() now runs over the same send(); these pin what it kept.
 
+// Adding a first passkey ends every older token and answers with a new one,
+// while requests sent with the old token are still in flight.
+test("a 401 for a token already replaced retries with the new one, without a refresh", async () => {
+  setAccessToken("old");
+  stubFetch([
+    () => {
+      setAccessToken("new");
+      return unauthorized();
+    },
+    file,
+  ]);
+  await apiBlob("/v1/things");
+  expect(calls.map((c) => c.url)).toEqual(["/api/v1/things", "/api/v1/things"]);
+  expect(calls[1].headers.get("Authorization")).toBe("Bearer new");
+});
+
+test("a refresh waits for the request that is replacing the session", async () => {
+  setAccessToken("old");
+  let answer: (r: Response) => void = () => {};
+  stubFetch([]);
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    calls.push({ url: String(input), method: init?.method ?? "GET", headers });
+    if (String(input).endsWith("/finish")) {
+      return new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+    }
+    return Promise.resolve(
+      headers.get("Authorization") === "Bearer new" ? file() : unauthorized(),
+    );
+  }) as typeof globalThis.fetch;
+
+  const change = apiPost("/v1/finish", {}, { replacesSession: true });
+  const other = apiBlob("/v1/things");
+  await new Promise((r) => setTimeout(r, 5));
+  answer(
+    new Response(JSON.stringify({ data: { accessToken: "new" } }), {
+      status: 201,
+    }),
+  );
+  await change;
+  expect((await other).status).toBe(200);
+  expect(calls.map((c) => c.url)).not.toContain("/api/v1/auth/refresh");
+});
+
+test("a session-replacing request whose own token expired still refreshes", async () => {
+  setAccessToken("old");
+  stubFetch([
+    unauthorized,
+    refreshed,
+    () => new Response(null, { status: 204 }),
+  ]);
+  await apiPost("/v1/finish", {}, { replacesSession: true });
+  expect(calls[2].headers.get("Authorization")).toBe("Bearer fresh");
+});
+
 test("api() answers a 204 with an empty envelope", async () => {
   stubFetch([() => new Response(null, { status: 204 })]);
   const res = await api("/v1/things/1", { method: "DELETE" });

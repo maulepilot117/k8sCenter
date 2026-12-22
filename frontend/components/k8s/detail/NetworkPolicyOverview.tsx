@@ -18,16 +18,16 @@ function formatPort(p: NetworkPolicyPort): string {
 
 function formatPorts(ports?: NetworkPolicyPort[]): string {
   if (!ports || ports.length === 0) return "All ports";
-  return ports.map(formatPort).join(",");
+  return ports.map(formatPort).join(", ");
 }
 
 function PeerBadge({ peer }: { peer: NetworkPolicyPeer }) {
   if (peer.ipBlock) {
     return (
-      <span className="inline-flex items-center gap-1 rounded bg-accent-dim px-2 py-0.5 text-xs font-mono text-accent-secondary">
+      <span className="inline-flex items-center gap-1 rounded bg-elevated px-2 py-0.5 text-xs font-mono text-text-secondary">
         CIDR: {peer.ipBlock.cidr}
         {peer.ipBlock.except && peer.ipBlock.except.length > 0 && (
-          <span className="text-accent-secondary">
+          <span className="text-text-secondary">
             {` (except ${peer.ipBlock.except.join(",")})`}
           </span>
         )}
@@ -68,8 +68,8 @@ function PeerBadge({ peer }: { peer: NetworkPolicyPeer }) {
     return <span className="text-xs text-text-muted">-</span>;
 
   return (
-    <span className="inline-flex items-center rounded bg-accent-dim px-2 py-0.5 text-xs text-accent">
-      {parts.join(" /")}
+    <span className="inline-flex items-center rounded bg-elevated px-2 py-0.5 text-xs text-text-secondary">
+      {parts.join(" / ")}
     </span>
   );
 }
@@ -115,18 +115,16 @@ function RulesSection({
   rules: NetworkPolicyRule[];
   direction: "ingress" | "egress";
 }) {
-  const icon = direction === "ingress" ? "\u2192" : "\u2190";
   const label = direction === "ingress" ? "Ingress" : "Egress";
-  const color = direction === "ingress" ? "text-success" : "text-warning";
 
   return (
     <div>
       <SectionHeader>
-        <span className={color}>{icon}</span> {label} Rules ({rules.length})
+        {label} rules ({rules.length})
       </SectionHeader>
       {rules.length === 0 ? (
-        <p className="text-xs text-text-muted italic">
-          No {direction} rules — all {direction} traffic is blocked
+        <p className="text-xs text-text-muted">
+          No {direction} rules, so all {direction} traffic is blocked
         </p>
       ) : (
         <div className="overflow-x-auto rounded-md border border-border-primary">
@@ -168,13 +166,13 @@ export function NetworkPolicyOverview({ resource }: { resource: K8sResource }) {
       <div>
         <SectionHeader>Summary</SectionHeader>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Field label="Policy Types" value={policyTypes.join(",")} />
+          <Field label="Policy types" value={policyTypes.join(", ")} />
           <Field
-            label="Ingress Rules"
+            label="Ingress rules"
             value={String(spec?.ingress?.length ?? 0)}
           />
           <Field
-            label="Egress Rules"
+            label="Egress rules"
             value={String(spec?.egress?.length ?? 0)}
           />
         </div>
@@ -182,15 +180,15 @@ export function NetworkPolicyOverview({ resource }: { resource: K8sResource }) {
 
       {/* Pod Selector */}
       <div>
-        <SectionHeader>Applies To</SectionHeader>
+        <SectionHeader>Applies to</SectionHeader>
         {spec?.podSelector?.matchLabels &&
         Object.keys(spec.podSelector.matchLabels).length > 0 ? (
           <KeyValueTable
-            title="Pod Selector"
+            title="Pod selector"
             data={spec.podSelector.matchLabels}
           />
         ) : (
-          <p className="text-xs text-text-muted italic">
+          <p className="text-xs text-text-muted">
             All pods in namespace (empty selector)
           </p>
         )}

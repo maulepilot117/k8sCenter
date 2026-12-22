@@ -18,7 +18,7 @@ export function BindingDetail({ resource }: { resource: K8sResource }) {
     <div className="space-y-4">
       {/* Role Reference */}
       <div>
-        <SectionHeader>Role Reference</SectionHeader>
+        <SectionHeader>Role reference</SectionHeader>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Field label="Kind" value={roleRef?.kind ?? "-"} />
           <Field
@@ -41,7 +41,7 @@ export function BindingDetail({ resource }: { resource: K8sResource }) {
             }
           />
           <Field
-            label="API Group"
+            label="API group"
             value={roleRef?.apiGroup ?? "rbac.authorization.k8s.io"}
           />
         </div>

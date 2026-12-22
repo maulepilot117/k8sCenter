@@ -37,7 +37,7 @@ export function ServiceOverview({ resource }: { resource: K8sResource }) {
                     Port
                   </th>
                   <th className="px-3 py-1.5 text-left text-xs font-medium text-text-muted">
-                    Target Port
+                    Target port
                   </th>
                 </tr>
               </thead>
