@@ -357,7 +357,7 @@ export default function NamespaceLimitsDashboard() {
                         }}
                       >
                         {summaries.length === 0
-                          ? "No namespace has a quota or limit range"
+                          ? "No quotas or limit ranges that you can view"
                           : "No namespaces match"}
                       </td>
                     </tr>
@@ -400,11 +400,7 @@ export default function NamespaceLimitsDashboard() {
                             value={s.cpuUsedPercent}
                             max={100}
                             suffix={`${s.cpuUsedPercent.toFixed(0)}%`}
-                            color={barColor(
-                              s.cpuUsedPercent >= s.highestUtilization
-                                ? s.status
-                                : "ok",
-                            )}
+                            color={barColor(s.cpuStatus ?? s.status)}
                             labelWidth={0}
                           />
                         ) : (
@@ -425,11 +421,7 @@ export default function NamespaceLimitsDashboard() {
                             value={s.memoryUsedPercent}
                             max={100}
                             suffix={`${s.memoryUsedPercent.toFixed(0)}%`}
-                            color={barColor(
-                              s.memoryUsedPercent >= s.highestUtilization
-                                ? s.status
-                                : "ok",
-                            )}
+                            color={barColor(s.memoryStatus ?? s.status)}
                             labelWidth={0}
                           />
                         ) : (

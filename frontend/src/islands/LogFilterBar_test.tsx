@@ -110,3 +110,27 @@ test("quotes in the search text are escaped, not pasted into the query", () => {
   act(() => run?.click());
   expect(queries.at(-1)).toContain('|= "status=\\"failed\\""');
 });
+
+test("a LogQL query still names the selected namespace", () => {
+  selectedNamespace.value = "team-a";
+  const scopes: string[] = [];
+  const { container } = render(
+    <LogFilterBar
+      onSearch={(...args) => scopes.push(args[5])}
+      onLiveTail={() => {}}
+      onStopTail={() => {}}
+      isTailing={false}
+      loading={false}
+    />,
+  );
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent?.trim() === label)
+        ?.click(),
+    );
+  press("LogQL");
+  press("Run");
+  // Without it the server refuses the query of anyone who is not an admin.
+  expect(scopes).toEqual(["team-a"]);
+});

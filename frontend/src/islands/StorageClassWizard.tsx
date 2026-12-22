@@ -4,6 +4,7 @@ import Field from "@/components/ui/form/Field.tsx";
 import Select from "@/components/ui/form/Select.tsx";
 import TextField from "@/components/ui/form/TextField.tsx";
 import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
+import { keyValueError } from "@/components/wizard/ContainerForm.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
 import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
@@ -132,6 +133,10 @@ export default function StorageClassWizard({
           "Must be a valid DNS subdomain (lowercase, hyphens, dots, max 253)";
       }
       if (!f.provisioner) errs.provisioner = "Required";
+    }
+    if (s === 1) {
+      const parameters = keyValueError(f.parameters);
+      if (parameters) errs.parameters = parameters;
     }
     setErrors(errs);
     return Object.keys(errs).length === 0;
@@ -308,7 +313,12 @@ export default function StorageClassWizard({
       )}
 
       {step === 1 && (
-        <ParametersStep form={f} presets={presets} onChange={updateField} />
+        <ParametersStep
+          form={f}
+          presets={presets}
+          error={errors.parameters}
+          onChange={updateField}
+        />
       )}
 
       {step === 2 && (
@@ -327,10 +337,12 @@ export default function StorageClassWizard({
 function ParametersStep({
   form,
   presets,
+  error,
   onChange,
 }: {
   form: FormState;
   presets: Record<string, PresetInfo>;
+  error?: string;
   onChange: (field: string, value: unknown) => void;
 }) {
   const preset = presets[form.provisioner];
@@ -455,6 +467,11 @@ function ParametersStep({
             </div>
           );
         })}
+        {error && (
+          <p role="alert" className="text-xs text-danger">
+            {error}
+          </p>
+        )}
         <AddButton onClick={addParameter}>Add parameter</AddButton>
       </section>
 

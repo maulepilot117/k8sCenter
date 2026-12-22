@@ -104,7 +104,10 @@ test("a failed provider load says so, not that none are configured", async () =>
   body().getByText("The sign-in providers could not be loaded.");
   expect(body().queryByText("No providers configured.")).toBeNull();
   failProviders = false;
-  await click(button("Retry"));
+  // Still failed until the retry answers: an empty list would be a claim.
+  fireEvent.click(button("Retry"));
+  expect(body().queryByText("No providers configured.")).toBeNull();
+  await settle();
   body().getByText("Corp SSO");
 });
 

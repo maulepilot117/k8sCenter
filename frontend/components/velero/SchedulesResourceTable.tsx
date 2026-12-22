@@ -104,7 +104,7 @@ export function SchedulesResourceTable({
       name: <Name name={s.name} sub={s.namespace} />,
       status: (
         <StatusBadge
-          label={s.paused ? "Paused" : phaseLabel(s.phase)}
+          label={s.paused ? "Paused" : phaseLabel(s.phase, "Not checked yet")}
           tone={phaseTone(s.paused ? "Paused" : s.phase)}
         />
       ),

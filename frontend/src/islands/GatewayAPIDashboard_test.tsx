@@ -219,7 +219,12 @@ test("a gateway is failed only when its controller says so", async () => {
     [
       "/v1/gateway/gateways",
       200,
-      [row("good", "True", "True"), row("half", "True", "False"), row("new")],
+      [
+        row("good", "True", "True"),
+        row("half", "True", "False"),
+        row("new"),
+        row("pending", "Unknown", "Unknown"),
+      ],
     ],
   ]);
   render(<GatewayAPIDashboard />);
@@ -230,4 +235,6 @@ test("a gateway is failed only when its controller says so", async () => {
   expect(statusOf("good")).toContain("Accepted");
   expect(statusOf("half")).toContain("Not ready");
   expect(statusOf("new")).toContain("Not reported");
+  // The CRDs default both conditions to Unknown until a controller reports.
+  expect(statusOf("pending")).toContain("Not reported");
 });

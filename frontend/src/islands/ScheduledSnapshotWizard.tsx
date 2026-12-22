@@ -6,6 +6,7 @@ import Stepper from "@/components/ui/form/Stepper.tsx";
 import TextField from "@/components/ui/form/TextField.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
+import { useStorageClasses } from "@/lib/hooks/use-storage-classes.ts";
 import { DNS_LABEL_REGEX } from "@/lib/wizard-constants.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
@@ -27,11 +28,14 @@ interface ScheduledSnapshotFormState {
 
 interface PVCItem {
   metadata: { name: string; namespace: string };
+  spec?: { storageClassName?: string };
   status?: { phase?: string };
 }
 
 interface SnapshotClassItem {
   name: string;
+  driver: string;
+  isDefault: boolean;
 }
 
 const STEPS: WizardStep[] = [
@@ -111,6 +115,7 @@ export default function ScheduledSnapshotWizard({
   >(null);
   const pvcs = Array.isArray(pvcList) ? pvcList : [];
   const snapshotClasses = Array.isArray(classList) ? classList : [];
+  const storageClasses = useStorageClasses();
   const [snapshotsAvailable, setSnapshotsAvailable] = useState(true);
 
   const [previewYaml, setPreviewYaml] = useState("");
@@ -157,18 +162,33 @@ export default function ScheduledSnapshotWizard({
           setSnapshotsAvailable(false);
           return;
         }
-        const classes = Array.isArray(resp.data) ? resp.data : [];
-        setSnapshotClasses(classes);
-        if (classes.length > 0) {
-          setForm((prev) =>
-            prev.volumeSnapshotClassName
-              ? prev
-              : { ...prev, volumeSnapshotClassName: classes[0].name },
-          );
-        }
+        setSnapshotClasses(Array.isArray(resp.data) ? resp.data : []);
       })
       .catch(() => setSnapshotClasses("failed"));
   }, []);
+
+  // A class only works with a PVC of its own driver, so offer those alone and
+  // preselect one when there is a default or no choice.
+  const storageClassName = pvcs.find((p) => p.metadata.name === form.sourcePVC)
+    ?.spec?.storageClassName;
+  const provisioner = storageClasses.find(
+    (sc) => sc.metadata.name === storageClassName,
+  )?.provisioner;
+  const usableClasses = provisioner
+    ? snapshotClasses.filter((sc) => sc.driver === provisioner)
+    : snapshotClasses;
+  const classFits = usableClasses.some(
+    (sc) => sc.name === form.volumeSnapshotClassName,
+  );
+  const suggestedClass =
+    (
+      usableClasses.find((sc) => sc.isDefault) ??
+      (usableClasses.length === 1 ? usableClasses[0] : undefined)
+    )?.name ?? "";
+  useEffect(() => {
+    if (classFits) return;
+    setForm((prev) => ({ ...prev, volumeSnapshotClassName: suggestedClass }));
+  }, [classFits, suggestedClass]);
 
   const updateField = (field: string, value: unknown) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -244,7 +264,7 @@ export default function ScheduledSnapshotWizard({
   const f = form;
   const snapshotClassOptions = [
     { value: "", label: "Select a class" },
-    ...snapshotClasses.map((sc) => sc.name),
+    ...usableClasses.map((sc) => sc.name),
   ];
 
   // CRD unavailable notice
@@ -355,6 +375,12 @@ export default function ScheduledSnapshotWizard({
             {errors.volumeSnapshotClassName && (
               <p className="text-xs text-danger">
                 {errors.volumeSnapshotClassName}
+              </p>
+            )}
+            {snapshotClasses.length > 0 && usableClasses.length === 0 && (
+              <p className="text-xs text-warning">
+                No VolumeSnapshotClass matches the provisioner{" "}
+                <span className="font-mono">{provisioner}</span>.
               </p>
             )}
             {snapshotClasses.length === 0 && (

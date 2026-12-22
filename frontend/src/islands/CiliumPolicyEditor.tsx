@@ -11,7 +11,10 @@ import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import type { LabelEntry } from "@/lib/wizard-types.ts";
-import { selectedNamespaceOrDefault } from "@/src/lib/namespace.ts";
+import {
+  DEFAULT_NAMESPACE,
+  useAdoptSelectedNamespace,
+} from "@/src/lib/namespace.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 interface RuleRow {
@@ -84,7 +87,8 @@ export default function CiliumPolicyEditor({
   const close = onClose ?? (() => globalThis.history.back());
   const isClient = useIsClient();
   const [name, setName] = useState("");
-  const [namespace, setNamespace] = useState(selectedNamespaceOrDefault);
+  const [namespace, setNamespace] = useState(DEFAULT_NAMESPACE);
+  useAdoptSelectedNamespace(setNamespace);
   const [namespaceList] = useNamespaces();
   const [endpointSelector, setEndpointSelector] = useState<LabelEntry[]>([
     { key: "", value: "" },

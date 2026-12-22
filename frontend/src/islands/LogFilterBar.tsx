@@ -69,7 +69,7 @@ export default function LogFilterBar(props: LogFilterBarProps) {
   // Fetch pods when namespace changes
   useEffect(() => {
     if (!IS_BROWSER || !namespace) return;
-    const query = `{namespace="${namespace}"}`;
+    const query = `{namespace=${quote(namespace)}}`;
     apiGet<string[]>(
       `/v1/logs/labels/pod/values?query=${encodeURIComponent(
         query,
@@ -85,7 +85,7 @@ export default function LogFilterBar(props: LogFilterBarProps) {
   // for a namespace alone.
   useEffect(() => {
     if (!IS_BROWSER || !namespace || !pod) return;
-    const query = `{namespace="${namespace}",pod="${pod}"}`;
+    const query = `{namespace=${quote(namespace)},pod=${quote(pod)}}`;
     apiGet<string[]>(
       `/v1/logs/labels/container/values?query=${encodeURIComponent(
         query,
@@ -136,14 +136,7 @@ export default function LogFilterBar(props: LogFilterBarProps) {
 
   function handleSearch() {
     const { start, end } = getTimeRange();
-    props.onSearch(
-      buildQuery(),
-      start,
-      end,
-      1000,
-      "backward",
-      mode === "logql" ? "" : namespace,
-    );
+    props.onSearch(buildQuery(), start, end, 1000, "backward", namespace);
   }
 
   function handleLiveTail() {

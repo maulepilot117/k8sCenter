@@ -199,8 +199,8 @@ export function BackupsResourceTable({
 }
 
 /** "PartiallyFailed" reads "Partially failed". */
-export function phaseLabel(phase: string): string {
-  if (!phase) return "Not started";
+export function phaseLabel(phase: string, empty = "Not started"): string {
+  if (!phase) return empty;
   const words = phase.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }

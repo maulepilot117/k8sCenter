@@ -13,6 +13,12 @@ export function age(timestamp: string): string {
   return `${days}d`;
 }
 
+/** "5m ago" for a past time, "in 5m" for a future one. */
+export function relativeTime(timestamp: string): string {
+  const ms = Date.parse(timestamp) - Date.now();
+  return ms > 0 ? `in ${durationShort(ms)}` : `${age(timestamp)} ago`;
+}
+
 /**
  * Formats an already-computed duration in milliseconds the way `age` formats
  * a timestamp.

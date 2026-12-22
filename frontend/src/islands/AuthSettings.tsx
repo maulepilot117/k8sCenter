@@ -39,12 +39,12 @@ export default function AuthSettings() {
   }, []);
 
   async function loadProviders() {
-    setLoadFailed(false);
     try {
       const res = await api<ProviderInfo[]>("/v1/auth/providers", {
         method: "GET",
       });
       setProviders(res.data);
+      setLoadFailed(false);
       // The provider list carries the passkey flag, so one request serves both.
       setPasskeysAvailable(passkeysAvailableFrom(res.metadata));
     } catch {

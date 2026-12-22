@@ -6,6 +6,7 @@ import {
   lastDelta,
   parseGoDuration,
   percentile,
+  relativeTime,
 } from "./format.ts";
 
 // --- percentile ---
@@ -165,4 +166,10 @@ test("deltaBaseline names the step, or nothing when it is unknown", () => {
   expect(deltaBaseline("2m0s")).toBe("vs 2m ago");
   expect(deltaBaseline("48m0s")).toBe("vs 48m ago");
   expect(deltaBaseline(undefined)).toBeNull();
+});
+
+test("relativeTime: a future time counts down instead of a negative age", () => {
+  const from = (ms: number) => new Date(Date.now() + ms).toISOString();
+  expect(relativeTime(from(60 * 86_400_000 + 5_000))).toBe("in 60d");
+  expect(relativeTime(from(-5 * 60_000 - 500))).toBe("5m ago");
 });

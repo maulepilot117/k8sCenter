@@ -511,6 +511,9 @@ export default function SchemaForm({
           `/v1/extensions/resources/${group}/${resource}/${ns}/${name}`,
           body,
         );
+        // The next save starts from what the server stored: a webhook may have
+        // added a finalizer or changed a field the form does not show.
+        if (res.data?.metadata) setLoaded(res.data);
         // Update resourceVersion so subsequent saves don't 409
         const resMeta = res.data?.metadata as
           | Record<string, unknown>
