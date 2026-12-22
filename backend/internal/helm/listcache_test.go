@@ -389,7 +389,7 @@ func TestSummaryCache_EvictsOneCluster(t *testing.T) {
 // A few KB of gzip can hold megabytes of one letter in any field.
 func TestReadsBoundPlantedStrings(t *testing.T) {
 	big := strings.Repeat("€", 400<<10) // 3 bytes each, so a cut splits one; all of it fits maxDecodedRelease
-	many := strings.Repeat(`"`+strings.Repeat("x", 100)+`",`, maxListItems) + `"https://example.com"`
+	many := strings.Repeat(`"`+strings.Repeat("x", 100)+`",`, maxListField/16) + `"https://example.com"`
 	payload := fmt.Sprintf(`{"version":1,"apply_method":%q,"info":{"status":%q,"description":%q},"chart":{"metadata":{`+
 		`"name":%q,"version":%q,"appVersion":%q,"icon":%q,"home":%q,"sources":[%q,%s],"maintainers":[{"name":%q},{"name":"ann"}]}}}`,
 		big, big, big, big, big, big, big, big, big, many, big)

@@ -2,7 +2,10 @@ package yaml
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+
+	"go.yaml.in/yaml/v2" // the parser sigs.k8s.io/yaml converts with
 )
 
 const (
@@ -12,9 +15,22 @@ const (
 	// MaxDocumentCount is the maximum number of documents in a multi-doc YAML.
 	MaxDocumentCount = 100
 
-	// maxExpansionRatio is the maximum allowed ratio of parsed JSON size to raw YAML size.
-	// A ratio above this threshold indicates a possible YAML bomb (anchor/alias expansion).
-	maxExpansionRatio = 100
+	// MaxItems caps the YAML items in one document, as the parser builds a node
+	// of a hundred or more bytes for each. A 1 MiB ConfigMap of JSON has about
+	// 100,000.
+	MaxItems = 200_000
+
+	// maxAliasGrowth is how much larger than its text a document may become
+	// once its aliases are expanded.
+	maxAliasGrowth = 4 << 20
+
+	// maxParsedSize caps the JSON all documents of one body expand to.
+	maxParsedSize = 16 << 20
+)
+
+var (
+	ErrTooManyItems   = fmt.Errorf("document has more than %d items", MaxItems)
+	errAliasExpansion = errors.New("aliases expand to too much data, possible YAML bomb")
 )
 
 // unsafeTags are YAML language-specific tags that can trigger code execution
@@ -35,9 +51,8 @@ var unsafeTags = []string{
 //   - Body size exceeding MaxBodySize
 //   - Unsafe YAML tags (code execution prevention)
 //
-// YAML bomb prevention is handled post-parse by CheckExpansionRatio, which
-// catches actual exponential expansion without false positives on legitimate
-// values containing & or * (URLs, glob patterns, etc.).
+// YAML bombs are caught per document by CheckDocument, which measures the real
+// expansion, so values containing & or * (URLs, glob patterns) pass.
 func CheckSecurity(data []byte) error {
 	if len(data) == 0 {
 		return fmt.Errorf("empty YAML body")
@@ -53,17 +68,71 @@ func CheckSecurity(data []byte) error {
 	return nil
 }
 
-// CheckExpansionRatio verifies that the parsed output is not suspiciously
-// larger than the input, which would indicate a YAML bomb.
-func CheckExpansionRatio(inputSize, outputSize int) error {
-	if inputSize <= 0 {
-		return nil
+// CheckItems fails with ErrTooManyItems if doc, YAML or JSON, could hold more
+// than MaxItems items. It counts the characters that can start or separate
+// one, so it needs no parsing.
+func CheckItems(doc []byte) error {
+	n := 0
+	for i, c := range doc {
+		switch c {
+		case ',', '[', '{', ':':
+			n++
+		case '-', '?': // indicators only before white space
+			if i+1 == len(doc) || doc[i+1] <= ' ' {
+				n++
+			}
+		}
 	}
-	ratio := float64(outputSize) / float64(inputSize)
-	if ratio > maxExpansionRatio {
-		return fmt.Errorf("suspicious expansion ratio %.0fx detected (max %dx), possible YAML bomb", ratio, maxExpansionRatio)
+	if n > MaxItems {
+		return ErrTooManyItems
 	}
 	return nil
+}
+
+// CheckDocument bounds the memory one YAML document takes to convert to JSON:
+// CheckItems, then the size its aliases expand to. Call it before converting,
+// as the conversion writes every alias out in full. A document that does not
+// parse passes: converting it fails the same way.
+func CheckDocument(doc []byte) error {
+	if err := CheckItems(doc); err != nil {
+		return err
+	}
+	if bytes.IndexByte(doc, '&') < 0 || bytes.IndexByte(doc, '*') < 0 {
+		return nil
+	}
+	// Decoding shares aliased strings, and the parser limits how many aliased
+	// items it copies, so this stays small where the JSON would not.
+	var v any
+	if yaml.Unmarshal(doc, &v) != nil {
+		return nil
+	}
+	budget := len(doc) + maxAliasGrowth
+	if !fits(v, &budget) {
+		return errAliasExpansion
+	}
+	return nil
+}
+
+// fits takes the size of v off budget, reporting whether it was enough.
+func fits(v any, budget *int) bool {
+	*budget--
+	switch t := v.(type) {
+	case string:
+		*budget -= len(t)
+	case []any:
+		for _, e := range t {
+			if !fits(e, budget) {
+				return false
+			}
+		}
+	case map[any]any:
+		for k, e := range t {
+			if !fits(k, budget) || !fits(e, budget) {
+				return false
+			}
+		}
+	}
+	return *budget >= 0
 }
 
 // CheckUnsafeTags scans raw YAML bytes, of any size, for language-specific tags that could

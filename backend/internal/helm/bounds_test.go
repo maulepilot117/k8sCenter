@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -23,6 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
 )
 
 // rawSecret is a release Secret, labelled as Helm labels them, holding
@@ -51,14 +52,11 @@ func rawSecret(t *testing.T, ns, name string, rev int, payload []byte) *corev1.S
 // one Secret OOMs the backend.
 func TestDecodeRelease_DoesNotBuildPlantedItems(t *testing.T) {
 	const values, sources, maintainers = `"config":{"v":[`, `"chart":{"metadata":{"sources":[`, `"chart":{"metadata":{"maintainers":[`
-	for _, tc := range []struct {
-		what, open, item, end string
-		unreadable            bool
-	}{
-		{"values", values, `0`, `]}`, false},
-		{"sources", sources, `""`, `]}}`, false},
-		{"sources of the wrong type", sources, `0`, `]}}`, true},
-		{"maintainers", maintainers, `{}`, `]}}`, false},
+	for _, tc := range []struct{ what, open, item, end string }{
+		{"values", values, `0`, `]}`},
+		{"sources", sources, `""`, `]}}`},
+		{"sources of the wrong type", sources, `0`, `]}}`},
+		{"maintainers", maintainers, `{}`, `]}}`},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			var b bytes.Buffer
@@ -70,13 +68,10 @@ func TestDecodeRelease_DoesNotBuildPlantedItems(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&before)
-			rel, err := decodeRelease(context.Background(), s)
+			_, err := decodeRelease(context.Background(), s)
 			runtime.ReadMemStats(&after)
-			if (err != nil) != tc.unreadable {
-				t.Fatalf("err = %v, want unreadable %v", err, tc.unreadable)
-			}
-			if err == nil && rel.Info.Status != "deployed" {
-				t.Errorf("release = %+v", rel)
+			if !errors.Is(err, k8syaml.ErrTooManyItems) {
+				t.Fatalf("err = %v, want too many items", err)
 			}
 			if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
 				t.Errorf("decode allocated %d MiB, want under 64 MiB", got>>20)
@@ -85,18 +80,18 @@ func TestDecodeRelease_DoesNotBuildPlantedItems(t *testing.T) {
 	}
 }
 
-func TestCappedList(t *testing.T) {
-	for in, want := range map[string]struct {
-		n  int
-		ok bool
-	}{
-		`null`: {0, true}, `[]`: {0, true}, `["a","b"]`: {2, true}, `"a"`: {0, false}, `{}`: {0, false}, `["a",1]`: {1, false},
-		`["a"` + strings.Repeat(`,"a"`, maxListItems) + `]`: {maxListItems, true},
-	} {
-		var l cappedList[string]
-		if err := json.Unmarshal([]byte(in), &l); (err == nil) != want.ok || len(l) != want.n {
-			t.Errorf("%.20s: %d items, err %v; want %d, ok %v", in, len(l), err, want.n, want.ok)
-		}
+// Only items outside strings count: a manifest is one string however long.
+func TestDecodeRelease_ItemLimit(t *testing.T) {
+	rel := func(items int) []byte {
+		// 9 items besides the zeros' commas; \\" and \\\\ must not end the string.
+		return []byte(`{"version":1,"info":{"status":"deployed"},"manifest":"\"` + strings.Repeat(",[{:", 100_000) +
+			`\\","config":[0` + strings.Repeat(",0", items-11) + `]}`)
+	}
+	if _, err := decodeRelease(context.Background(), rawSecret(t, "a", "web", 1, rel(k8syaml.MaxItems))); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	if _, err := decodeRelease(context.Background(), rawSecret(t, "a", "web", 1, rel(k8syaml.MaxItems+1))); !errors.Is(err, k8syaml.ErrTooManyItems) {
+		t.Errorf("over the limit: err %v", err)
 	}
 }
 
@@ -242,11 +237,11 @@ func TestResourceRefs_PlantedManifestsStaySmall(t *testing.T) {
 		manifest string
 		err      error
 	}{
-		"flow items":          {head + "spec: [0" + strings.Repeat(",0", 2<<20) + "]\n", errManifestTooDense},
-		"nested block items":  {head + "spec:\n" + strings.Repeat("- - - - 0\n", 400<<10), errManifestTooDense},
-		"block pairs":         {head + "spec:\n" + strings.Repeat("  a: b\n", 1<<20), errManifestTooDense},
-		"explicit keys":       {head + "spec:\n" + strings.Repeat("  ? a\n", 1<<20), errManifestTooDense},
-		"JSON label":          {`{"kind":"C","metadata":{"labels":{"a":[0` + strings.Repeat(",0", 2<<20) + `]}}}`, errManifestTooDense},
+		"flow items":          {head + "spec: [0" + strings.Repeat(",0", 2<<20) + "]\n", k8syaml.ErrTooManyItems},
+		"nested block items":  {head + "spec:\n" + strings.Repeat("- - - - 0\n", 400<<10), k8syaml.ErrTooManyItems},
+		"block pairs":         {head + "spec:\n" + strings.Repeat("  a: b\n", 1<<20), k8syaml.ErrTooManyItems},
+		"explicit keys":       {head + "spec:\n" + strings.Repeat("  ? a\n", 1<<20), k8syaml.ErrTooManyItems},
+		"JSON label":          {`{"kind":"C","metadata":{"labels":{"a":[0` + strings.Repeat(",0", 2<<20) + `]}}}`, k8syaml.ErrTooManyItems},
 		"aliases":             {head + "spec: {a: " + alias, nil},
 		"aliases in metadata": {head + "  labels: {a: " + alias, nil},
 	} {
@@ -269,17 +264,17 @@ func TestResourceRefs_ItemLimitIsPerDocument(t *testing.T) {
 	doc := func(n int) string {
 		return "kind: C\nmetadata:\n  name: c\nspec: [" + strings.Repeat("0,", n-5) + "0]\n"
 	}
-	if refs, err := resourceRefs(doc(maxManifestItems) + "---\n" + doc(maxManifestItems)); err != nil || len(refs) != 2 {
+	if refs, err := resourceRefs(doc(k8syaml.MaxItems) + "---\n" + doc(k8syaml.MaxItems)); err != nil || len(refs) != 2 {
 		t.Errorf("at the limit: %d refs, err %v; want 2", len(refs), err)
 	}
-	if _, err := resourceRefs(doc(maxManifestItems + 1)); !errors.Is(err, errManifestTooDense) {
+	if _, err := resourceRefs(doc(k8syaml.MaxItems + 1)); !errors.Is(err, k8syaml.ErrTooManyItems) {
 		t.Errorf("over the limit: err %v", err)
 	}
 }
 
 func TestGetRelease_TooDenseManifestIsUnreadable(t *testing.T) {
 	cs := fake.NewClientset()
-	m := managedManifest("  labels:\n    helm.toolkit.fluxcd.io/name: web\n") + "---\nspec: [" + strings.Repeat("0,", maxManifestItems) + "0]\n"
+	m := managedManifest("  labels:\n    helm.toolkit.fluxcd.io/name: web\n") + "---\nspec: [" + strings.Repeat("0,", k8syaml.MaxItems) + "0]\n"
 	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
 	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
 	if err != nil {

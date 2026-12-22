@@ -43,22 +43,19 @@ const (
 //     across all requests;
 //   - listPageSize caps how many Secrets one list response holds;
 //   - maxResources caps the documents read from one manifest;
-//   - maxManifestItems caps the YAML items in one manifest document, as the
-//     parser builds a node of a hundred or more bytes for each;
+//   - k8syaml.MaxItems caps the items in one release, outside its strings,
+//     and in one manifest document: Helm and the YAML parser build a value of
+//     up to a few hundred bytes for each;
 //   - maxField, maxURL, maxListField and maxDescription cap the strings kept
-//     after decoding, as a few KB of gzip can hold megabytes of one letter;
-//   - maxListItems caps the list items built while decoding, as each takes
-//     many times the memory of its two bytes of JSON.
+//     after decoding, as a few KB of gzip can hold megabytes of one letter.
 const (
 	maxDecodedRelease = 16 << 20
 	decodeSlotCount   = 2
 	listPageSize      = 25
 	maxResources      = 5000
-	maxManifestItems  = 200_000 // a 1 MiB ConfigMap of JSON has about 100,000
 	maxField          = 256
 	maxURL            = 2 << 10
 	maxListField      = 4 << 10
-	maxListItems      = maxListField / 16 // all that fit maxListField, at 16 bytes a string
 	maxDescription    = 4 << 10
 )
 
@@ -68,7 +65,6 @@ var (
 	gzipMagic           = []byte{0x1f, 0x8b, 0x08}
 	errReleaseTooLarge  = errors.New("release exceeds the decode limit")
 	errTooManyResources = errors.New("too many resources")
-	errManifestTooDense = errors.New("a manifest document has too many items")
 )
 
 // storedRelease holds only the fields this package reads from Helm's release
@@ -86,41 +82,17 @@ type storedRelease struct {
 	} `json:"info"`
 	Chart *struct {
 		Metadata *struct {
-			Name        string             `json:"name"`
-			Version     string             `json:"version"`
-			AppVersion  string             `json:"appVersion"`
-			Icon        string             `json:"icon"`
-			Home        string             `json:"home"`
-			Sources     cappedList[string] `json:"sources"`
-			Maintainers cappedList[struct {
+			Name        string   `json:"name"`
+			Version     string   `json:"version"`
+			AppVersion  string   `json:"appVersion"`
+			Icon        string   `json:"icon"`
+			Home        string   `json:"home"`
+			Sources     []string `json:"sources"`
+			Maintainers []struct {
 				Name string `json:"name"`
-			}] `json:"maintainers"`
+			} `json:"maintainers"`
 		} `json:"metadata"`
 	} `json:"chart"`
-}
-
-// cappedList reads the first maxListItems items of a JSON array and never
-// builds the rest.
-type cappedList[T any] []T
-
-func (l *cappedList[T]) UnmarshalJSON(b []byte) error {
-	*l = nil
-	dec := json.NewDecoder(bytes.NewReader(b))
-	t, err := dec.Token()
-	if err != nil || t == nil { // nil: JSON null
-		return err
-	}
-	if t != json.Delim('[') {
-		return errors.New("not a JSON array")
-	}
-	for len(*l) < maxListItems && dec.More() {
-		var v T
-		if err := dec.Decode(&v); err != nil {
-			return err
-		}
-		*l = append(*l, v)
-	}
-	return nil
 }
 
 // helmTime reads a timestamp as Helm does: "" and null are the zero time.
@@ -209,6 +181,10 @@ func decodeRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error
 	if len(b) > maxDecodedRelease {
 		return nil, errReleaseTooLarge
 	}
+	// Skipped here, but Helm builds them all when it reads this release.
+	if jsonItems(b) > k8syaml.MaxItems {
+		return nil, k8syaml.ErrTooManyItems
+	}
 	var rel storedRelease
 	if err := json.Unmarshal(b, &rel); err != nil {
 		return nil, err
@@ -217,6 +193,22 @@ func decodeRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error
 		return nil, errors.New("release has no info")
 	}
 	return &rel, nil
+}
+
+// jsonItems counts the separators outside strings in b, which must be JSON.
+func jsonItems(b []byte) int {
+	n, quoted := 0, false
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == ',' || c == '[' || c == '{' || c == ':'):
+			n++
+		}
+	}
+	return n
 }
 
 // readRelease decodes s, returning nil for a release too large or damaged to
@@ -393,7 +385,7 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 	switch {
 	case errors.Is(err, errTooManyResources):
 		d.ResourcesError = tooManyResources
-	case errors.Is(err, errManifestTooDense):
+	case errors.Is(err, k8syaml.ErrTooManyItems):
 		d.ResourcesError = releaseUnreadable
 	case err != nil:
 		d.ResourcesError = manifestParseError
@@ -435,28 +427,11 @@ func (l *looseString) UnmarshalYAML(unmarshal func(any) error) error {
 	return nil
 }
 
-// tooDense reports whether doc could hold more than maxManifestItems YAML
-// items, by counting the characters that can start or separate one.
-func tooDense(doc []byte) bool {
-	n := 0
-	for i, c := range doc {
-		switch c {
-		case ',', '[', '{', ':':
-			n++
-		case '-', '?': // indicators only before white space
-			if i+1 == len(doc) || doc[i+1] <= ' ' {
-				n++
-			}
-		}
-	}
-	return n > maxManifestItems
-}
-
 // resourceRefs lists the objects a release manifest declares. The manifest
 // comes from a Secret anyone with write access to the namespace could have
 // planted, so it gets YAML apply's unsafe-tag check. Its size is already
 // bounded by maxDecodedRelease, and real charts exceed apply's 2 MiB and
-// 100-document limits, so maxResources and maxManifestItems replace those.
+// 100-document limits, so maxResources and k8syaml.MaxItems replace those.
 // Documents without a kind (comments, empty documents) are skipped.
 func resourceRefs(manifest string) ([]ResourceRef, error) {
 	refs, _, err := scanManifest(manifest)
@@ -486,8 +461,8 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 		if docs >= maxResources {
 			return nil, managed, errTooManyResources
 		}
-		if tooDense(doc) {
-			return nil, managed, errManifestTooDense
+		if err := k8syaml.CheckItems(doc); err != nil {
+			return nil, managed, err
 		}
 		var o manifestObject
 		var wrongType *yaml.TypeError

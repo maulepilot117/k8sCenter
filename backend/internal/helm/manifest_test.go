@@ -2,6 +2,7 @@ package helm
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -143,5 +144,65 @@ func TestGetRelease_NonStringMetadataValueKeepsObject(t *testing.T) {
 	}
 	if len(d.Resources) != 1 || d.ManagedBy == nil || d.ManagedBy.Tool != "flux" {
 		t.Errorf("detail = %+v", d)
+	}
+}
+
+// The release holding these can be planted, and a preview masks its manifest.
+func TestMaskSecrets_BoundsBombs(t *testing.T) {
+	head, ok := "kind: ConfigMap\nmetadata:\n  name: x\n", "---\nkind: ConfigMap\nmetadata:\n  name: fine\n"
+	for name, bomb := range map[string]string{
+		"aliases": head + "data: {a: &a " + strings.Repeat("x", 100<<10) + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n",
+		"dense":   head + "data: [0" + strings.Repeat(",0", 2<<20) + "]\n",
+	} {
+		var out string
+		peak := peakHeap(func() { out = maskSecrets(bomb + ok) })
+		if !strings.Contains(out, "document 1 could not be parsed") || !strings.Contains(out, "name: fine") || len(out) > 1<<10 {
+			t.Errorf("%s: %d bytes out, want the bomb replaced and the next document kept", name, len(out))
+		}
+		if peak > 100 {
+			t.Errorf("%s: peak +%d MiB, want at most 100", name, peak)
+		}
+	}
+}
+
+func TestUnifiedDiff_TooManyLines(t *testing.T) {
+	if d, cut := unifiedDiff(strings.Repeat("a\n", maxDiffLines), "b\n", "a", "b"); !cut || d != "# too large to compare\n" {
+		t.Errorf("cut %v, %d bytes", cut, len(d))
+	}
+	if d, cut := unifiedDiff(strings.Repeat("a\n", 100), "b\n", "a", "b"); cut || !strings.Contains(d, "+b") {
+		t.Errorf("small diff: cut %v, %q", cut, d)
+	}
+}
+
+func secretOf(values int) string {
+	var b strings.Builder
+	b.WriteString("---\nkind: Secret\ndata: {z: b")
+	for i := range values - 1 {
+		fmt.Fprintf(&b, ", a%d: b", i)
+	}
+	return b.String() + "}\n"
+}
+
+func TestMaskSecrets_ValueLimit(t *testing.T) {
+	// The Secret itself counts as one.
+	if out := maskSecrets(secretOf(maxMaskedValues - 1)); strings.Count(out, "masked, sha256:") != maxMaskedValues-1 {
+		t.Errorf("at the limit: %.80q", out)
+	}
+	if out := maskSecrets(secretOf(maxMaskedValues)); out != "---\n# document 1 could not be parsed\n" {
+		t.Errorf("over the limit: %.80q", out)
+	}
+}
+
+// Placeholders outgrow tiny values. A manifest cut for that must not compare
+// as unchanged.
+func TestMaskSecrets_StopsAtTheLimit(t *testing.T) {
+	out := maskSecrets(strings.Repeat(secretOf(15_000), 40))
+	if len(out) <= maxMaskedBytes || len(out) > maxMaskedBytes+(1<<20) {
+		t.Errorf("masked to %d bytes, want just past %d", len(out), maxMaskedBytes)
+	}
+	// Few lines each, so that only the size can refuse it.
+	long := strings.Repeat("x", maxMaskedBytes+1)
+	if d, cut := unifiedDiff(long, long, "a", "b"); !cut || d != "# too large to compare\n" {
+		t.Errorf("cut %v, %.40q; want it reported as not compared", cut, d)
 	}
 }

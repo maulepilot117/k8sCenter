@@ -19,6 +19,10 @@ func FuzzParseMultiDoc(f *testing.F) {
 	// YAML anchor/alias
 	f.Add([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\ndata:\n  a: &anchor 1\n  b: *anchor\n"))
 
+	// JSON stream, then JSON followed by YAML
+	f.Add([]byte("{\"apiVersion\":\"v1\"}{}"))
+	f.Add([]byte("{}\na: &a [1]\nb: *a\n"))
+
 	// Deeply nested mapping (10 levels)
 	f.Add([]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: deep\ndata:\n  a:\n    b:\n      c:\n        d:\n          e:\n            f:\n              g:\n                h:\n                  i:\n                    j: leaf\n"))
 

@@ -19,6 +19,18 @@ import (
 // maxDiffBytes caps a unified diff so a huge manifest cannot fill a response.
 const maxDiffBytes = 1 << 20
 
+// maxDiffLines caps the lines compared: the diff indexes every one of them.
+const maxDiffLines = 400_000
+
+// maxMaskedBytes is where maskSecrets stops: a placeholder is longer than most
+// values it replaces. unifiedDiff refuses anything longer, so a cut manifest
+// is never compared as if it were whole.
+const maxMaskedBytes = 16 << 20
+
+// maxMaskedValues caps the Secret values masked in one document: writing the
+// document out again takes about a kilobyte for each.
+const maxMaskedValues = 20_000
+
 // maskSecrets returns manifest with every Secret's data and stringData value
 // replaced by a placeholder carrying a short digest of the original, so a
 // diff shows that a value changed without showing it. Other documents pass
@@ -38,21 +50,27 @@ func maskSecrets(manifest string) string {
 		}
 		out.WriteString("---\n")
 		out.WriteString(maskDocument(n, doc))
+		if out.Len() > maxMaskedBytes {
+			break
+		}
 	}
 	return out.String()
 }
 
 func maskDocument(n int, doc []byte) string {
 	bad := fmt.Sprintf("# document %d could not be parsed\n", n)
-	if k8syaml.CheckUnsafeTags(doc) != nil {
+	if k8syaml.CheckUnsafeTags(doc) != nil || k8syaml.CheckDocument(doc) != nil {
 		return bad
 	}
 	var obj map[string]any
 	if err := sigsyaml.Unmarshal(doc, &obj); err != nil {
 		return bad
 	}
-	if !maskTree(obj) {
+	switch n := maskTree(obj); {
+	case n == 0:
 		return string(doc)
+	case n > maxMaskedValues:
+		return bad
 	}
 	b, err := sigsyaml.Marshal(obj)
 	if err != nil {
@@ -62,19 +80,20 @@ func maskDocument(n int, doc []byte) string {
 }
 
 // maskTree masks the data and stringData of every Secret under v, at any
-// depth (a List or SecretList wraps them in items), and reports whether it
-// found one.
-func maskTree(v any) (found bool) {
+// depth (a List or SecretList wraps them in items), and returns how many
+// Secrets and values it found.
+func maskTree(v any) (found int) {
 	switch t := v.(type) {
 	case map[string]any:
 		if t["kind"] == "Secret" {
-			found = true
+			found++
 			for _, key := range []string{"data", "stringData"} {
 				switch d := t[key].(type) {
 				case nil:
 				case map[string]any:
 					for k, val := range d {
 						d[k] = maskValue(val)
+						found++
 					}
 				default:
 					t[key] = maskValue(d)
@@ -82,15 +101,11 @@ func maskTree(v any) (found bool) {
 			}
 		}
 		for _, c := range t {
-			if maskTree(c) {
-				found = true
-			}
+			found += maskTree(c)
 		}
 	case []any:
 		for _, c := range t {
-			if maskTree(c) {
-				found = true
-			}
+			found += maskTree(c)
 		}
 	}
 	return found
@@ -107,9 +122,12 @@ func maskValue(v any) string {
 }
 
 // unifiedDiff renders the difference between two manifests with 3 lines of
-// context. Output past maxDiffBytes is cut at a line boundary and reported
-// through truncated.
+// context. Input past maxMaskedBytes or maxDiffLines is not compared, and
+// output past maxDiffBytes is cut at a line boundary; truncated reports both.
 func unifiedDiff(from, to, fromName, toName string) (diff string, truncated bool) {
+	if max(len(from), len(to)) > maxMaskedBytes || strings.Count(from, "\n")+strings.Count(to, "\n") > maxDiffLines {
+		return "# too large to compare\n", true
+	}
 	d, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
 		A: difflib.SplitLines(from), B: difflib.SplitLines(to),
 		FromFile: fromName, ToFile: toName, Context: 3,

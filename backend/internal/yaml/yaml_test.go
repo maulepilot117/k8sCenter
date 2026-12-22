@@ -1,6 +1,8 @@
 package yaml
 
 import (
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -57,7 +59,7 @@ func TestCheckSecurity_UnsafeTags(t *testing.T) {
 
 func TestCheckSecurity_AnchorsAliasesAllowed(t *testing.T) {
 	// Anchors/aliases are allowed in pre-parse security checks.
-	// YAML bomb protection is handled post-parse by CheckExpansionRatio.
+	// YAML bomb protection is handled per document by CheckDocument.
 	yaml := `
 a: &anchor
   key: value
@@ -114,20 +116,62 @@ data:
 	}
 }
 
-func TestCheckExpansionRatio_Normal(t *testing.T) {
-	err := CheckExpansionRatio(100, 200)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+const cmHead = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"
+
+// Each body is small and would take hundreds of MiB to convert unchecked.
+func TestParseMultiDoc_RefusesBombs(t *testing.T) {
+	big := strings.Repeat("x", 100<<10)
+	laughs := "data:\n  a0: &a0 [x,x,x,x,x,x,x,x,x,x]\n"
+	for i := 1; i < 9; i++ {
+		laughs += fmt.Sprintf("  a%d: &a%d [%s*a%d]\n", i, i, strings.Repeat(fmt.Sprintf("*a%d,", i-1), 9), i-1)
+	}
+	doc := cmHead + "data: {a: &a " + big + ", b: [*a" + strings.Repeat(", *a", 30) + "]}\n---\n"
+	for name, tc := range map[string]struct {
+		body, want string
+	}{
+		"one long value":       {cmHead + "data: {a: &a " + big + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n", "possible YAML bomb"},
+		"long key":             {cmHead + "data: {a: &a " + big + ", b: [{*a : 1}" + strings.Repeat(", {*a : 1}", 2000) + "]}\n", "possible YAML bomb"},
+		"billion laughs":       {cmHead + laughs, ""},
+		"after a JSON object":  {"{}\n" + cmHead + "data: {a: &a " + big + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n", ""},
+		"split over documents": {strings.Repeat(doc, 20), "expands to more than"},
+		"dense YAML":           {cmHead + "data: [0" + strings.Repeat(",0", MaxItems) + "]\n", ErrTooManyItems.Error()},
+		"dense JSON":           {`{"data":[0` + strings.Repeat(",0", MaxItems) + `]}`, ErrTooManyItems.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			_, err := ParseMultiDoc([]byte(tc.body))
+			runtime.ReadMemStats(&after)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+			if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 250 {
+				t.Errorf("allocated %d MiB in all, want at most 250", got)
+			}
+		})
 	}
 }
 
-func TestCheckExpansionRatio_Bomb(t *testing.T) {
-	err := CheckExpansionRatio(100, 20000)
-	if err == nil {
-		t.Fatal("expected error for expansion bomb")
-	}
-	if !strings.Contains(err.Error(), "expansion ratio") {
-		t.Fatalf("unexpected error: %v", err)
+func TestParseMultiDoc_Accepts(t *testing.T) {
+	js := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"%s"},"data":{"a":"*&\ud83d\ude00"}}`
+	for name, tc := range map[string]struct {
+		body string
+		want int
+	}{
+		"aliases":              {cmHead + "data: {a: &a v, b: *a}\n", 1},
+		"JSON":                 {fmt.Sprintf(js, "a"), 1},
+		"JSON stream":          {fmt.Sprintf(js, "a") + "\n" + fmt.Sprintf(js, "b"), 2},
+		"JSON then YAML":       {fmt.Sprintf(js, "a") + "\n---\n" + cmHead, 2},
+		"flow-style YAML":      {"{apiVersion: v1, kind: ConfigMap, metadata: {name: x}}", 1},
+		"empty documents":      {"---\n# c\n---\n" + cmHead + "---\n", 1},
+		"at the item limit":    {cmHead + "data: [" + strings.Repeat("0,", MaxItems-6) + "0]\n", 1},
+		"long value, no alias": {cmHead + "data: {a: '*&" + strings.Repeat("x", 1<<20) + "'}\n", 1},
+	} {
+		docs, err := ParseMultiDoc([]byte(tc.body))
+		if err != nil || len(docs) != tc.want {
+			t.Errorf("%s: %d documents, err %v; want %d", name, len(docs), err, tc.want)
+		}
 	}
 }
 
