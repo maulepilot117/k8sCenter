@@ -3,7 +3,7 @@ import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { Input } from "@/components/ui/Input.tsx";
-import { ApiError, api, apiPost, setAccessToken } from "@/lib/api.ts";
+import { ApiError, api, apiPost } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
@@ -25,12 +25,6 @@ export interface PasskeySummary {
   synced: boolean;
   createdAt: string;
   lastUsedAt: string | null;
-}
-
-/** Tokens a passkey change returns when it moved the session epoch. */
-interface SessionTokens {
-  accessToken?: string;
-  expiresIn?: number;
 }
 
 /** The longest passkey name the server accepts. */
@@ -59,11 +53,6 @@ function formatDate(iso: string): string {
     month: "short",
     day: "numeric",
   });
-}
-
-/** Keeps the session going on the tokens a change returned, when it did. */
-function continueSession(tokens: SessionTokens | undefined): void {
-  if (tokens?.accessToken) setAccessToken(tokens.accessToken);
 }
 
 /**
@@ -129,11 +118,11 @@ export default function AccountPasskeys({
         "/v1/auth/me/passkeys/begin",
       );
       const credential = await createPasskey(begun.data.options);
-      const finished = await apiPost<SessionTokens>(
+      await apiPost(
         "/v1/auth/me/passkeys/finish",
         { ceremonyId: begun.data.ceremonyId, credential, name: newName },
+        { replacesSession: true },
       );
-      continueSession(finished.data);
       if (required) {
         // The server re-issued a full session: enrollment is done.
         await syncAcceptedPasskeys();
@@ -175,11 +164,10 @@ export default function AccountPasskeys({
     setError("");
     setBusy(true);
     try {
-      const res = await api<SessionTokens & { credentialId?: string }>(
+      const res = await api<{ credentialId?: string }>(
         `/v1/auth/me/passkeys/${encodeURIComponent(passkey.id)}`,
-        { method: "DELETE" },
+        { method: "DELETE", replacesSession: true },
       );
-      continueSession(res.data);
       setDialog({ kind: "idle" });
       await load();
       if (res.data?.credentialId) {

@@ -41,8 +41,14 @@ test("an admin saves the passkey hostname in Settings, then registers and signs 
   await page.goto("/login");
   await page.getByLabel("Username").fill(ADMIN);
   await page.getByLabel("Password").fill(PASSWORD);
+  // The dashboard refreshes its session as it loads, and a refresh cookie
+  // works once: leaving before the answer arrives would sign the page out.
+  const refreshed = page.waitForResponse(
+    (res) => res.url().endsWith("/api/v1/auth/refresh") && res.ok(),
+  );
   await page.getByRole("button", { name: /sign in/i }).click();
   await page.waitForURL("/");
+  await refreshed;
 
   // Until a hostname is saved, the account page says where to set it up.
   await page.goto("/account");
