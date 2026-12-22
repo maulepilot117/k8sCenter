@@ -15,7 +15,7 @@ func FuzzResourceRefs(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, manifest string) {
-		refs, err := resourceRefs(manifest)
+		refs, err := resourceRefs(context.Background(), manifest)
 		if err != nil {
 			return
 		}

@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"go.yaml.in/yaml/v2" // the parser sigs.k8s.io/yaml converts with
+	yamlv3 "go.yaml.in/yaml/v3"
 )
 
 const (
@@ -21,9 +22,9 @@ const (
 	// 100,000.
 	MaxItems = 200_000
 
-	// maxAliasGrowth is how much larger than its text a document may become
+	// MaxAliasGrowth is how much larger than its text a document may become
 	// once its aliases are expanded.
-	maxAliasGrowth = 4 << 20
+	MaxAliasGrowth = 4 << 20
 
 	// maxParsedSize caps the JSON all documents of one body expand to.
 	maxParsedSize = 16 << 20
@@ -39,7 +40,8 @@ const (
 
 var (
 	ErrTooManyItems   = fmt.Errorf("document has more than %d items", MaxItems)
-	errAliasExpansion = errors.New("aliases expand to too much data, possible YAML bomb")
+	ErrAliasExpansion = errors.New("aliases expand to too much data, possible YAML bomb")
+	errAliasLoop      = errors.New("an anchor contains itself")
 	errComplexKey     = errors.New("a list or mapping cannot be a map key")
 	errTooDeep        = fmt.Errorf("aliases nest deeper than %d levels", maxDepth)
 	errTrailing       = errors.New("unexpected content after the end of the document")
@@ -128,24 +130,30 @@ func yamlItems(doc []byte) int {
 // that is why a quoted bracket, comment, tag, escape or explicit key gives up.
 func flowEnd(b []byte) int {
 	depth := 0
-	start := true // where a quote starts a quoted string
+	start := true  // a quote here starts a quoted string
+	plain := false // a quote here is text, as in job="a"; if neither, unsure
 	for i := 0; i < len(b); i++ {
 		switch c := b[i]; c {
 		case '[', '{':
 			depth++
-			start = true
+			start, plain = true, false
 		case ']', '}':
 			if depth--; depth == 0 { // of the wrong kind, it fails to parse
 				return i + 1
 			}
-			start = false
+			start, plain = false, false
 		case ',':
-			start = true
+			start, plain = true, false
 		case ':':
-			afterQuote := b[i-1] == '"' || b[i-1] == '\''
-			start = afterQuote || i+1 < len(b) && (b[i+1] == ' ' || b[i+1] == '\n')
+			afterQuote := !plain && (b[i-1] == '"' || b[i-1] == '\'')
+			start = afterQuote || i+1 < len(b) && b[i+1] <= ' '
+			// A non-ASCII line break may follow.
+			plain = plain && !start && i+1 < len(b) && b[i+1] < 0x80
 		case ' ', '\t', '\r', '\n':
 		case '"', '\'':
+			if plain {
+				continue
+			}
 			size := bytes.IndexByte(b[i+1:], c)
 			if !start || size < 0 || bytes.ContainsAny(b[i+1:i+1+size], `[]{}\`) {
 				return 0
@@ -154,8 +162,13 @@ func flowEnd(b []byte) int {
 			start = false
 		case '#', '!', '?': // the parser takes the bracket in "[?]" for the key
 			return 0
+		case '&', '*':
+			if !plain { // an anchor or alias, which a quote may follow
+				return 0
+			}
 		default:
 			start = false
+			plain = plain || c < 0x80 // else maybe a line break
 		}
 	}
 	return 0
@@ -207,88 +220,89 @@ func (a *anyValue) UnmarshalYAML(func(any) error) error {
 	return nil
 }
 
-// CheckDocument bounds the memory one YAML document takes to convert to JSON:
-// CheckItems, then the size its aliases expand to. Call it before converting,
-// as the conversion writes every alias out in full, in errors too. It also
-// refuses a second value, which the conversion would silently drop.
-func CheckDocument(doc []byte) error {
+// CheckDocument bounds the memory and time one YAML document takes to convert
+// to JSON, with CheckSize. Call it before converting. It also refuses a second
+// value, which the conversion would silently drop.
+func CheckDocument(doc []byte, growth *int) error {
+	if err := CheckSize(doc, growth); err != nil {
+		return err
+	}
+	return DecodeDocument(doc, new(anyValue))
+}
+
+// CheckSize applies CheckItems, then bounds the size aliases expand to:
+// decoding handles an aliased value again at every alias, and the conversion
+// writes it out in full, in errors too. It takes what this document grows by
+// from growth, which the documents of one body can share.
+func CheckSize(doc []byte, growth *int) error {
 	if err := CheckItems(doc); err != nil {
 		return err
 	}
 	if bytes.IndexByte(doc, '&') < 0 || bytes.IndexByte(doc, '*') < 0 {
-		return DecodeDocument(doc, new(anyValue))
+		return nil
 	}
-	var size expandedSize
-	if err := DecodeDocument(doc, &size); err != nil {
+	// This parser gives access to the tree, where an alias is still one node.
+	var root yamlv3.Node
+	if err := yamlv3.Unmarshal(doc, &root); err != nil {
 		return err
 	}
-	if size.bytes > len(doc)+maxAliasGrowth {
-		return errAliasExpansion
+	e := expander{limit: len(doc) + min(*growth, MaxAliasGrowth), anchors: map[*yamlv3.Node]expandedSize{}}
+	size, err := e.measure(&root)
+	if err != nil {
+		return err
 	}
+	*growth -= max(0, size.bytes-len(doc))
 	return nil
 }
 
-// expandedSize is decoded from a YAML value as its size and depth with every
-// alias written out. An anchor is decoded before its aliases, so failing past
-// maxDepth keeps the recursion below about twice that. Decoding shares aliased text and the parser limits how many
-// aliased items it visits, so this is cheap where the expansion is not.
-type expandedSize struct{ bytes, depth int }
+// expandedSize describes a YAML value with every alias in it written out.
+type expandedSize struct{ bytes, items, depth int }
 
-func (s *expandedSize) UnmarshalYAML(unmarshal func(any) error) error {
-	*s = expandedSize{bytes: 1}
-	var wrongType *yaml.TypeError
-	var text string
-	err := unmarshal(&text)
-	if err == nil || !errors.As(err, &wrongType) {
-		s.bytes += len(text)
-		return err
-	}
-	// Pointers, so that equal keys and nulls are not lost from the sum.
-	var fields map[*scalarSize]*expandedSize
-	err = unmarshal(&fields)
-	if err == nil || !errors.As(err, &wrongType) {
-		for k, v := range fields {
-			if k != nil {
-				s.bytes += int(*k)
-			}
-			s.add(v)
+type expander struct {
+	limit   int // of bytes
+	anchors map[*yamlv3.Node]expandedSize
+}
+
+// measure visits every node once: an anchor comes before its aliases, so its
+// size is known by then.
+func (e *expander) measure(n *yamlv3.Node) (expandedSize, error) {
+	if n.Kind == yamlv3.AliasNode {
+		size, ok := e.anchors[n.Alias]
+		if !ok {
+			return size, errAliasLoop
 		}
-		return s.checkDepth(err)
+		return size, nil
 	}
-	var list []*expandedSize
-	err = unmarshal(&list)
-	for _, v := range list {
-		s.add(v)
+	size := expandedSize{bytes: 1 + len(n.Value), items: 1}
+	for i, c := range n.Content {
+		if n.Kind == yamlv3.MappingNode && i%2 == 0 {
+			key := c
+			if c.Kind == yamlv3.AliasNode {
+				key = c.Alias
+			}
+			// JSON has none, and the converter's error writes the key out.
+			if key.Kind != yamlv3.ScalarNode {
+				return size, errComplexKey
+			}
+		}
+		child, err := e.measure(c)
+		if err != nil {
+			return size, err
+		}
+		size.bytes += child.bytes
+		size.items += child.items
+		size.depth = max(size.depth, child.depth+1)
+		if size.bytes > e.limit || size.items > maxParsedItems {
+			return size, ErrAliasExpansion
+		}
 	}
-	return s.checkDepth(err)
-}
-
-// add counts child, nil for a null, as an entry of s.
-func (s *expandedSize) add(child *expandedSize) {
-	if child != nil {
-		s.bytes += child.bytes
-		s.depth = max(s.depth, child.depth+1)
+	if size.depth > maxDepth {
+		return size, errTooDeep
 	}
-}
-
-func (s *expandedSize) checkDepth(err error) error {
-	if s.depth >= maxDepth {
-		return errTooDeep
+	if n.Anchor != "" {
+		e.anchors[n] = size
 	}
-	return err
-}
-
-// scalarSize is the size of a map key. JSON has no list or map keys, and
-// the parser's error for one writes it out in full.
-type scalarSize int
-
-func (s *scalarSize) UnmarshalYAML(unmarshal func(any) error) error {
-	var text string
-	if unmarshal(&text) != nil {
-		return errComplexKey
-	}
-	*s = scalarSize(len(text))
-	return nil
+	return size, nil
 }
 
 // CheckUnsafeTags scans raw YAML bytes, of any size, for language-specific tags that could

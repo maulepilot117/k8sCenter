@@ -154,6 +154,9 @@ func TestParseMultiDoc_RefusesBombs(t *testing.T) {
 		"nested alias maps":    {strings.NewReplacer("[", "{a: ", "]", "}").Replace(deep), errTooDeep.Error()},
 		"dense UTF-16, LE":     {utf16Text(binary.LittleEndian, "k: [\u5d40,"+strings.Repeat("a,", MaxItems)+"]\n"), ErrTooManyItems.Error()},
 		"dense UTF-16, BE":     {utf16Text(binary.BigEndian, "k: [\u405d,"+strings.Repeat("a,", MaxItems)+"]\n"), ErrTooManyItems.Error()},
+		"itself":               {cmHead + "a: &a [*a]\n", errAliasLoop.Error()},
+		"numbers, nested":      {cmHead + "a: &a 0." + strings.Repeat("0", 1<<20) + "\nb: &b [*a" + strings.Repeat(",*a", 99) + "]\nc: [*b" + strings.Repeat(",*b", 99) + "]\n", "possible YAML bomb"},
+		"aliased empty items":  {cmHead + "a: &a [{}" + strings.Repeat(",{}", 399) + "]\nb: [*a" + strings.Repeat(",*a", 1099) + "]\n", "possible YAML bomb"},
 		"billion laughs":       {cmHead + laughs, ""},
 		"after a JSON object":  {"{}\n" + cmHead + "data: {a: &a " + big + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n", ""},
 		"split over documents": {strings.Repeat(doc, 20), "expands to more than"},
@@ -198,6 +201,8 @@ func TestParseMultiDoc_Accepts(t *testing.T) {
 		"commas after {}":      {cmHead + "spec: {}\ndata:\n  a: |\n" + strings.Repeat("    1,2,3,4,5,6,7,8\n", 30_000), 1},
 		"commas after flow":    {cmHead + "spec: {\"a\":[1, 'b c'], d: {e: \"f,g\"}}\ndata:\n  a: |\n" + strings.Repeat("    1,2,3,4,5,6,7,8\n", 30_000), 1},
 		"commas after JSON":    {cmHead + "data:\n  b: '{\"a\":\"b\",\"c\":[]}'\n  a: |\n" + strings.Repeat("    1,2,3,4,5,6,7,8\n", 30_000), 1},
+		"commas after PromQL":  {cmHead + "data:\n  p: 'sum(rate(x{job=\"a\"}[5m]))'\n  a: |\n" + strings.Repeat("    1,2,3,4,5,6,7,8\n", 30_000), 1},
+		"a list aliased often": {cmHead + "env: &e [" + strings.Repeat("{name: a, value: b},", 50) + "]\njobs:\n" + strings.Repeat("- env: *e\n", 1000), 1},
 		"UTF-16":               {utf16Text(binary.BigEndian, cmHead+"data: {a: 'b,c'}\n"), 1},
 		"nested below limit":   {cmHead + "a: &a " + strings.Repeat("[", 4000) + strings.Repeat("]", 4000) + "\nb: " + strings.Repeat("[", 4000) + "*a" + strings.Repeat("]", 4000) + "\n", 1},
 		"flow-style YAML":      {"{apiVersion: v1, kind: ConfigMap, metadata: {name: x}}", 1},
@@ -233,13 +238,27 @@ func TestParseMultiDoc_RefusesWhatItWouldDrop(t *testing.T) {
 
 // Typed Helm values reach the check without being split into documents.
 func TestCheckDocument_OneDocumentOnly(t *testing.T) {
-	if err := CheckDocument([]byte("a: 1\n---\nb: 2\n")); err != errTrailing {
+	if err := CheckDocument([]byte("a: 1\n---\nb: 2\n"), new(MaxAliasGrowth)); err != errTrailing {
 		t.Errorf("two documents: err = %v", err)
 	}
 	for _, doc := range []string{"", "a: 1\n---\n", "---\na: 1\n...\n# c\n"} {
-		if err := CheckDocument([]byte(doc)); err != nil {
+		if err := CheckDocument([]byte(doc), new(MaxAliasGrowth)); err != nil {
 			t.Errorf("%q: %v", doc, err)
 		}
+	}
+}
+
+// A budget shared by many documents does not raise what one may take.
+func TestCheckSize_Growth(t *testing.T) {
+	doc := func(n int) []byte {
+		return []byte("a: &a " + strings.Repeat("x", 1<<20) + "\nb: [" + strings.Repeat("*a,", n) + "]\n")
+	}
+	growth := 4 * MaxAliasGrowth
+	if err := CheckSize(doc(5), &growth); err != ErrAliasExpansion {
+		t.Errorf("5 MiB of growth: err = %v", err)
+	}
+	if err := CheckSize(doc(3), &growth); err != nil || growth > 4*MaxAliasGrowth-3<<20+100 || growth < 4*MaxAliasGrowth-3<<20-100 {
+		t.Errorf("3 MiB of growth: err = %v, %d left", err, growth)
 	}
 }
 
@@ -312,7 +331,7 @@ func nodes(v any) int {
 // The item count bounds memory only if no way of writing items escapes it:
 // repeat random snippets and compare it with what the parser builds.
 func TestYAMLItems_CoversWhatTheParserBuilds(t *testing.T) {
-	chars := []string{"a", "b", "'c'", `"d"`, ":", ":", ",", ",", "-", "?", "[", "]", "{", "}", " ", " ", "\n", "\n  ", "\t", "\u0085", "\u2028", "\u2029", "|", "#", "!"}
+	chars := []string{"a", "b", "'c'", `"d"`, ":", ":", ",", ",", "-", "?", "[", "]", "{", "}", " ", " ", "\n", "\n  ", "\t", "\u0085", "\u2028", "\u2029", "|", "#", "!", "'", `"`, "é", "\ufeff"}
 	rng := rand.New(rand.NewPCG(1, 2))
 	parsed, lists := 0, 0
 	for i := range 60_000 {

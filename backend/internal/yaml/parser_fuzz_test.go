@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"testing"
+
+	sigsyaml "sigs.k8s.io/yaml"
 )
 
 // FuzzParseMultiDoc verifies that ParseMultiDoc never panics on arbitrary
@@ -62,6 +64,8 @@ func FuzzYAMLItems(f *testing.F) {
 		"[\"\\\"]\",a,a,a,a,a,a,a,a]", "[a\", \"]\",a,a,a,a,a,a,a,a]", "[?]\n,a,a,a,a,a,a,a,a]", "{a: \"[\", b: [a,a,a,a,a,a,a,a]}", "\"[\": [a,a,a,a,a,a,a,a]",
 		utf16Text(binary.LittleEndian, "[\u5d40,a,a,a,a,a,a,a,a]"), utf16Text(binary.BigEndian, "[\u405d,a,a,a,a,a,a,a,a]\n"),
 		"[{a: [b,c,d,e,f,g,h]}]",
+		"[a\":\"b, \"c]\",a,a,a,a,a,a,a,a]", "[a\":b\", \"c]\",a,a,a,a,a,a,a,a]", "{\"k\" :\"]\",a,a,a,a,a,a,a,a}", "[a:\u0085\"]\",a,a,a,a,a,a,a,a]", "[\u0085\"]\",a,a,a,a,a,a,a,a]", "[\n\ufeff\"]\",a,a,a,a,a,a,a,a]",
+		"[é\", a, \"]\",a,a,a,a,a,a,a,a]", "[&a \"]\",a,a,a,a,a,a,a,a]", "p: 'x{job=\"a\"}[5m]'\nb: [a,a,a,a,a,a,a,a]",
 	} {
 		f.Add([]byte(s))
 	}
@@ -72,6 +76,32 @@ func FuzzYAMLItems(f *testing.F) {
 		built, ok := builtNodes(doc)
 		if got := yamlItems(doc); ok && built > 2*got+3 {
 			t.Fatalf("builds %d nodes but counts %d items", built, got)
+		}
+	})
+}
+
+// FuzzCheckDocument verifies that a document that passes never converts to much
+// more than its size allows: the check and the conversion use different parsers.
+func FuzzCheckDocument(f *testing.F) {
+	for _, s := range []string{
+		"a: &a [x,x,x,x]\nb: [*a,*a,*a,*a]\n", "a: &a {k: v}\nb: {<<: *a}\nc: {<<: [*a,*a]}\n", "a: &a [*a]\n", "&a a: *a\n",
+		"a: &a 1\na: &a [x,x]\nb: *a\n", "? *a\n: &a 1\n", "&a [b]: *a\n", "- &a !!binary aGk=\n- *a\n", "- &a !!str\n- *a\n",
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, doc []byte) {
+		const spare = 64
+		growth := spare
+		if bytes.IndexByte(doc, '&') < 0 || CheckDocument(doc, &growth) != nil {
+			return
+		}
+		if growth < 0 {
+			t.Fatalf("growth overdrawn: %d", growth)
+		}
+		js, err := sigsyaml.YAMLToJSON(doc)
+		// A byte can take 6 in JSON (\u0000), an item 6 more (quotes, separators, null).
+		if err == nil && len(js) > 12*(len(doc)+spare)+12 {
+			t.Fatalf("%d bytes became %d", len(doc), len(js))
 		}
 	})
 }

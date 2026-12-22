@@ -216,7 +216,7 @@ func manifestOf(n int, extra string) string {
 }
 
 func TestResourceRefs_LargeRealCharts(t *testing.T) {
-	refs, err := resourceRefs(manifestOf(150, "---\n# only a comment\n---\nnotAnObject: true\n"))
+	refs, err := resourceRefs(context.Background(), manifestOf(150, "---\n# only a comment\n---\nnotAnObject: true\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestResourceRefs_LargeRealCharts(t *testing.T) {
 		t.Errorf("got %d refs, want 150 (kind-less documents skipped)", len(refs))
 	}
 	big := "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: big\ndata:\n  k: " + strings.Repeat("x", 3<<20) + "\n"
-	if refs, err := resourceRefs(big); err != nil || len(refs) != 1 {
+	if refs, err := resourceRefs(context.Background(), big); err != nil || len(refs) != 1 {
 		t.Errorf("3 MiB manifest: refs %d, err %v", len(refs), err)
 	}
 }
@@ -243,13 +243,13 @@ func TestResourceRefs_PlantedManifestsStaySmall(t *testing.T) {
 		"explicit keys":       {head + "spec:\n" + strings.Repeat("  ? a\n", 1<<20), k8syaml.ErrTooManyItems},
 		"items before NEL":    {head + "spec:\n" + strings.Repeat("-\u0085", 2<<20) + "\n", k8syaml.ErrTooManyItems},
 		"JSON label":          {`{"kind":"C","metadata":{"labels":{"a":[0` + strings.Repeat(",0", 2<<20) + `]}}}`, k8syaml.ErrTooManyItems},
-		"aliases":             {head + "spec: {a: " + alias, nil},
-		"aliases in metadata": {head + "  labels: {a: " + alias, nil},
+		"aliases":             {head + "spec: {a: " + alias, k8syaml.ErrAliasExpansion},
+		"aliases in metadata": {head + "  labels: {a: " + alias, k8syaml.ErrAliasExpansion},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var refs []ResourceRef
 			var err error
-			peak := peakHeap(func() { refs, err = resourceRefs(tc.manifest) })
+			peak := peakHeap(func() { refs, err = resourceRefs(context.Background(), tc.manifest) })
 			if !errors.Is(err, tc.err) || (err == nil && len(refs) != 1) {
 				t.Errorf("%d refs, err %v; want err %v", len(refs), err, tc.err)
 			}
@@ -265,28 +265,55 @@ func TestResourceRefs_ItemLimitIsPerDocument(t *testing.T) {
 	doc := func(n int) string {
 		return "kind: C\nmetadata:\n  name: c\nspec: [" + strings.Repeat("0,", n-5) + "0]\n"
 	}
-	if refs, err := resourceRefs(doc(k8syaml.MaxItems) + "---\n" + doc(k8syaml.MaxItems)); err != nil || len(refs) != 2 {
+	if refs, err := resourceRefs(context.Background(), doc(k8syaml.MaxItems)+"---\n"+doc(k8syaml.MaxItems)); err != nil || len(refs) != 2 {
 		t.Errorf("at the limit: %d refs, err %v; want 2", len(refs), err)
 	}
-	if _, err := resourceRefs(doc(k8syaml.MaxItems + 1)); !errors.Is(err, k8syaml.ErrTooManyItems) {
+	if _, err := resourceRefs(context.Background(), doc(k8syaml.MaxItems+1)); !errors.Is(err, k8syaml.ErrTooManyItems) {
 		t.Errorf("over the limit: err %v", err)
 	}
 }
 
 func TestGetRelease_TooDenseManifestIsUnreadable(t *testing.T) {
-	cs := fake.NewClientset()
-	m := managedManifest("  labels:\n    helm.toolkit.fluxcd.io/name: web\n") + "---\nspec: [" + strings.Repeat("0,", k8syaml.MaxItems) + "0]\n"
-	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
-	d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.ResourcesError != releaseUnreadable || d.ManagedBy == nil {
-		t.Errorf("resourcesError %q, managedBy %v; want unreadable, and the owner already seen kept", d.ResourcesError, d.ManagedBy)
+	for name, spec := range map[string]string{
+		"items":   "spec: [" + strings.Repeat("0,", k8syaml.MaxItems) + "0]\n",
+		"aliases": "a: &a " + strings.Repeat("x", 100<<10) + "\nb: [" + strings.Repeat("*a,", 100) + "*a]\n",
+	} {
+		cs := fake.NewClientset()
+		m := managedManifest("  labels:\n    helm.toolkit.fluxcd.io/name: web\n") + "---\n" + spec
+		store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
+		d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.ResourcesError != releaseUnreadable || d.ManagedBy == nil {
+			t.Errorf("%s: resourcesError %q, managedBy %v; want unreadable, and the owner already seen kept", name, d.ResourcesError, d.ManagedBy)
+		}
 	}
 }
 
-func TestGetRelease_ScansUnderADecodeSlot(t *testing.T) {
+// A manifest anyone planted can scan for seconds: the list must not wait for it,
+// and the scan must not outlive its request.
+func TestScan_DoesNotBlockOtherReads(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", twoObjectManifest, nil))
+	if !scanSlots.TryAcquire(scanSlotCount) {
+		t.Fatal("scan slots busy")
+	}
+	defer scanSlots.Release(scanSlotCount)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if list, err := ListReleases(ctx, cs.CoreV1(), ""); err != nil || len(list) != 1 {
+		t.Errorf("list during a scan: %d releases, err %v", len(list), err)
+	}
+	if _, err := GetRelease(ctx, cs.CoreV1(), "a", "web"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("detail during a scan: err %v, want the deadline", err)
+	}
+	if _, _, err := scanManifest(ctx, twoObjectManifest); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("scan after its request ended: err %v", err)
+	}
+}
+
+func TestGetRelease_ScansUnderAScanSlot(t *testing.T) {
 	cs := fake.NewClientset()
 	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", manifestOf(4000, ""), nil))
 	stop, done := make(chan struct{}), make(chan struct{})
@@ -300,11 +327,11 @@ func TestGetRelease_ScansUnderADecodeSlot(t *testing.T) {
 				return
 			default:
 			}
-			if decodeSlots.TryAcquire(decodeSlotCount) {
+			if scanSlots.TryAcquire(scanSlotCount) {
 				if bytes.Contains(buf[:runtime.Stack(buf, true)], []byte("helm.scanManifest(")) {
 					free.Store(true)
 				}
-				decodeSlots.Release(decodeSlotCount)
+				scanSlots.Release(scanSlotCount)
 			}
 			time.Sleep(time.Millisecond)
 		}
@@ -317,16 +344,34 @@ func TestGetRelease_ScansUnderADecodeSlot(t *testing.T) {
 	}
 }
 
+// A scan holds the scan slot, so one that ran on would block every release page.
+// The parser reads a merged number again at every merge.
+func TestResourceRefs_MergedNumbersDoNotHoldTheScan(t *testing.T) {
+	merges := func(digits, n int) string {
+		return "m: &m {argocd.argoproj.io/instance: 0." + strings.Repeat("0", digits) + "}\nkind: C\nmetadata:\n  labels: {<<: [*m" + strings.Repeat(",*m", n) + "]}\n---\n"
+	}
+	for name, manifest := range map[string]string{
+		"in one document":    merges(1<<20, 2000),
+		"over all documents": strings.Repeat(merges(3000, 1000), 2000), // each within the limit
+	} {
+		start := time.Now()
+		_, err := resourceRefs(context.Background(), manifest)
+		if took := time.Since(start); !errors.Is(err, k8syaml.ErrAliasExpansion) || took > 10*time.Second {
+			t.Errorf("%s: err %v after %v", name, err, took)
+		}
+	}
+}
+
 func TestResourceRefs_SkipsWhatIsNotAnObject(t *testing.T) {
-	refs, err := resourceRefs("just text\n---\n- kind: List\n---\nkind: C\nmetadata: text\n---\n# comment\n---\n" +
-		`{"kind":"C","metadata":{"name":"json"}}` + "\n---\nkind: C\nmetadata: {name: &n yaml, labels: {app: *n, helm.toolkit.fluxcd.io/name: [1]}}\n")
+	refs, err := resourceRefs(context.Background(), "just text\n---\n- kind: List\n---\nkind: C\nmetadata: text\n---\n# comment\n---\n"+
+		`{"kind":"C","metadata":{"name":"json"}}`+"\n---\nkind: C\nmetadata: {name: &n yaml, labels: {app: *n, helm.toolkit.fluxcd.io/name: [1]}}\n")
 	if err != nil || fmt.Sprint(refs) != "[{ C  json} { C  yaml}]" {
 		t.Errorf("refs = %v, err %v", refs, err)
 	}
 }
 
 func TestResourceRefs_StillRejectsUnsafeTags(t *testing.T) {
-	if _, err := resourceRefs("---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  y: !!python/object:os.system x\n"); err == nil {
+	if _, err := resourceRefs(context.Background(), "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  y: !!python/object:os.system x\n"); err == nil {
 		t.Error("unsafe tag accepted")
 	}
 }

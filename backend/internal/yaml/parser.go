@@ -115,7 +115,7 @@ func documentJSON(doc []byte) ([]json.RawMessage, error) {
 		}
 		doc = doc[end:]
 	}
-	if err := CheckDocument(doc); err != nil {
+	if err := CheckDocument(doc, new(MaxAliasGrowth)); err != nil {
 		return nil, err
 	}
 	raw, err := sigsyaml.YAMLToJSON(doc)

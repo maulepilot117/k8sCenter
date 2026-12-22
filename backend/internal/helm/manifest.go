@@ -37,6 +37,7 @@ const maxMaskedValues = 20_000
 func maskSecrets(manifest string) string {
 	rd := k8syaml.NewDocumentReader([]byte(manifest))
 	var out strings.Builder
+	growth := maxMaskedBytes
 	for n := 1; ; n++ {
 		doc, err := rd.Read()
 		if err == io.EOF {
@@ -48,7 +49,7 @@ func maskSecrets(manifest string) string {
 			break
 		}
 		out.WriteString("---\n")
-		out.WriteString(maskDocument(n, doc))
+		out.WriteString(maskDocument(n, doc, &growth))
 		if out.Len() > maxMaskedBytes {
 			break
 		}
@@ -63,9 +64,9 @@ func refused(n int, content []byte) string {
 	return fmt.Sprintf("# document %d could not be shown (sha256:%s)\n", n, hex.EncodeToString(sum[:4]))
 }
 
-func maskDocument(n int, doc []byte) string {
+func maskDocument(n int, doc []byte, growth *int) string {
 	bad := refused(n, doc)
-	if k8syaml.CheckUnsafeTags(doc) != nil || k8syaml.CheckDocument(doc) != nil {
+	if k8syaml.CheckUnsafeTags(doc) != nil || k8syaml.CheckDocument(doc, growth) != nil {
 		return bad
 	}
 	var obj map[string]any

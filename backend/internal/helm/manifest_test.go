@@ -174,7 +174,7 @@ func TestManifest_KeepsTheLastLine(t *testing.T) {
 	if out := maskSecrets(m); !strings.Contains(out, "name: x") {
 		t.Errorf("masked manifest lost its last line: %.80q", out)
 	}
-	if refs, err := resourceRefs(m); err != nil || len(refs) != 1 || refs[0].Name == "" {
+	if refs, err := resourceRefs(context.Background(), m); err != nil || len(refs) != 1 || refs[0].Name == "" {
 		t.Errorf("refs %.80v, err %v; want the name kept", refs, err)
 	}
 }
@@ -196,7 +196,7 @@ func TestMaskSecrets_SecondValueInADocument(t *testing.T) {
 func TestScanManifest_SecondObjectInADocument(t *testing.T) {
 	owned := `{"kind":"ConfigMap","metadata":{"labels":{"argocd.argoproj.io/instance":"web"}}}`
 	for _, first := range []string{`{"kind":"ConfigMap"}`, "[]", "# Source: a.yaml\n{\"kind\":\"ConfigMap\"}"} {
-		if _, managed, err := scanManifest(first + "\n" + owned); managed == nil && err == nil {
+		if _, managed, err := scanManifest(context.Background(), first+"\n"+owned); managed == nil && err == nil {
 			t.Errorf("after %q: neither an owner nor an error", first)
 		}
 	}
@@ -277,7 +277,18 @@ func TestMaskSecrets_StopsAtTheLimit(t *testing.T) {
 	}
 	// Few lines each, so that only the size can refuse it.
 	long := strings.Repeat("x", maxMaskedBytes+1)
-	if d, cut := unifiedDiff(long, long, "a", "b"); !cut || d != "# too large to compare\n" {
+	if d, cut := unifiedDiff(long, "a\n", "a", "b"); !cut || d != "# too large to compare\n" { // one side is enough
 		t.Errorf("cut %v, %.40q; want it reported as not compared", cut, d)
+	}
+}
+
+// Each document may grow by aliases, but not all of them by the full amount.
+func TestMaskSecrets_BoundsAliasesOverAllDocuments(t *testing.T) {
+	doc := "a: &a " + strings.Repeat("x", 100<<10) + "\nb: [" + strings.Repeat("*a,", 35) + "*a]\n---\n"
+	if out := maskSecrets(doc); strings.Contains(out, "could not be shown") {
+		t.Error("one document refused")
+	}
+	if out := maskSecrets(strings.Repeat(doc, 8)); !strings.Contains(out, "could not be shown") {
+		t.Error("eight documents, 28 MiB of aliased text, all accepted")
 	}
 }

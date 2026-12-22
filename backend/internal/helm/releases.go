@@ -37,18 +37,21 @@ const (
 // Release Secrets are attacker-plantable by anyone who can write Secrets in a
 // namespace, so every step of reading them is bounded:
 //   - maxDecodedRelease caps one inflated release (Helm gzips them);
-//   - decodeSlotCount caps how many decode, or have their manifest scanned, at once
-//     across all requests;
+//   - decodeSlotCount caps how many decode at once across all requests, and
+//     scanSlotCount how many have their manifest scanned: a dense manifest scans
+//     for seconds, which must not keep the release list from decoding;
 //   - listPageSize caps how many Secrets one list response holds;
 //   - maxResources caps the documents read from one manifest;
 //   - k8syaml.MaxItems caps the items in one release, outside its strings,
 //     and in one manifest document: Helm and the YAML parser build a value of
 //     up to a few hundred bytes for each;
+//   - k8syaml.CheckSize also bounds what aliases in a manifest expand to;
 //   - maxField, maxURL, maxListField and maxDescription cap the strings kept
 //     after decoding, as a few KB of gzip can hold megabytes of one letter.
 const (
 	maxDecodedRelease = 16 << 20
 	decodeSlotCount   = 2
+	scanSlotCount     = 1
 	listPageSize      = 25
 	maxResources      = 5000
 	maxField          = 256
@@ -57,7 +60,10 @@ const (
 	maxDescription    = 4 << 10
 )
 
-var decodeSlots = semaphore.NewWeighted(decodeSlotCount)
+var (
+	decodeSlots = semaphore.NewWeighted(decodeSlotCount)
+	scanSlots   = semaphore.NewWeighted(scanSlotCount)
+)
 
 var (
 	gzipMagic           = []byte{0x1f, 0x8b, 0x08}
@@ -364,17 +370,19 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 		d.FirstDeployed = &fd
 	}
 	d.Description = truncate(best.Info.Description, maxDescription)
-	if err := decodeSlots.Acquire(ctx, 1); err != nil {
+	if err := scanSlots.Acquire(ctx, 1); err != nil {
 		return nil, err
 	}
 	refs, managed, err := func() ([]ResourceRef, *ManagedBy, error) {
-		defer decodeSlots.Release(1) // on a panic too: the server recovers it
-		return scanManifest(best.Manifest)
+		defer scanSlots.Release(1) // on a panic too: the server recovers it
+		return scanManifest(ctx, best.Manifest)
 	}()
 	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
 	case errors.Is(err, errTooManyResources):
 		d.ResourcesError = tooManyResources
-	case errors.Is(err, k8syaml.ErrTooManyItems):
+	case errors.Is(err, k8syaml.ErrTooManyItems), errors.Is(err, k8syaml.ErrAliasExpansion):
 		d.ResourcesError = releaseUnreadable
 	case err != nil:
 		d.ResourcesError = manifestParseError
@@ -422,14 +430,14 @@ func (l *looseString) UnmarshalYAML(unmarshal func(any) error) error {
 // bounded by maxDecodedRelease, and real charts exceed apply's 2 MiB and
 // 100-document limits, so maxResources and k8syaml.MaxItems replace those.
 // Documents without a kind (comments, empty documents) are skipped.
-func resourceRefs(manifest string) ([]ResourceRef, error) {
-	refs, _, err := scanManifest(manifest)
+func resourceRefs(ctx context.Context, manifest string) ([]ResourceRef, error) {
+	refs, _, err := scanManifest(ctx, manifest)
 	return refs, err
 }
 
 // scanManifest is resourceRefs plus the first Flux or Argo CD owner any
-// object's labels or annotations name (nil when none does).
-func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
+// object's labels or annotations name (nil when none does). It stops when ctx ends.
+func scanManifest(ctx context.Context, manifest string) ([]ResourceRef, *ManagedBy, error) {
 	var managed *ManagedBy
 	if strings.TrimSpace(manifest) == "" {
 		return []ResourceRef{}, nil, nil
@@ -440,7 +448,11 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 	}
 	rd := k8syaml.NewDocumentReader(data)
 	out := []ResourceRef{}
+	growth := maxDecodedRelease // of all documents together
 	for docs := 0; ; docs++ {
+		if err := ctx.Err(); err != nil {
+			return nil, managed, err
+		}
 		doc, err := rd.Read()
 		if err == io.EOF {
 			break
@@ -450,7 +462,7 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 		if docs >= maxResources {
 			return nil, managed, errTooManyResources
 		}
-		if err := k8syaml.CheckItems(doc); err != nil {
+		if err := k8syaml.CheckSize(doc, &growth); err != nil {
 			return nil, managed, err
 		}
 		var o manifestObject

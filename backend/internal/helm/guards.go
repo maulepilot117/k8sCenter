@@ -162,7 +162,7 @@ func parseValues(raw string) (map[string]any, error) {
 	if err := k8syaml.CheckSecurity([]byte(raw)); err != nil {
 		return nil, fmt.Errorf("%w: %w", errInvalidValues, err)
 	}
-	if err := k8syaml.CheckDocument([]byte(raw)); err != nil {
+	if err := k8syaml.CheckDocument([]byte(raw), new(k8syaml.MaxAliasGrowth)); err != nil {
 		return nil, fmt.Errorf("%w: %w", errInvalidValues, err)
 	}
 	j, err := sigsyaml.YAMLToJSON([]byte(raw))
