@@ -392,7 +392,9 @@ export default function MeshRoutingList() {
           <div style={{ textAlign: "center", padding: "48px 24px" }}>
             <p style={{ color: "var(--text-muted)", fontSize: "13px" }}>
               {routes.length === 0
-                ? "No routing resources in this cluster"
+                ? errorKeys.length > 0
+                  ? "No routing resources could be read"
+                  : "No routing resources that you can view"
                 : "No routes match these filters"}
             </p>
           </div>
