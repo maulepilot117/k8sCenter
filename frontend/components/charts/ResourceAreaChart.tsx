@@ -14,7 +14,7 @@ const DEFAULT_GRID = { windowMs: HOUR, stepMs: 2 * MINUTE };
 // preset's 200px would overflow and scroll it.
 const CHART_HEIGHT = 128;
 
-const EMPTY_MESSAGE = "Trend data unavailable (Prometheus not connected)";
+const EMPTY_MESSAGE = "No trend data for this period";
 
 /**
  * The window and sample spacing from the response's Go durations. Both must

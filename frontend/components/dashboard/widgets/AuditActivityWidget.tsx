@@ -49,21 +49,16 @@ const RESULT_TONE: Record<string, Tone> = {
  */
 function AuditActivity() {
   const view = auditActivityView(useSourceState("audit-log").data, ROW_LIMIT);
-  const attention = view.counts.failure + view.counts.denied;
-
   return (
     <WidgetShell
-      title="Audit Activity"
+      title="Audit activity"
       action={
         view.readable && view.total > 0 ? (
           <span
             data-testid="audit-activity-summary"
-            className="text-xs"
-            style={{
-              color: attention > 0 ? "var(--warning)" : "var(--text-muted)",
-            }}
+            className="text-xs tabular-nums text-text-muted"
           >
-            last {view.total}
+            last {view.total} {view.total === 1 ? "entry" : "entries"}
           </span>
         ) : undefined
       }
@@ -108,7 +103,7 @@ function AuditActivity() {
             <SeverityCount
               label="succeeded"
               count={view.counts.success}
-              color="var(--success)"
+              color="var(--text-muted)"
             />
           </div>
 
@@ -150,11 +145,13 @@ function AuditActivity() {
         href={AUDIT_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View the audit log →
+        View the audit log
       </a>
     </WidgetShell>
   );
 }
+
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /**
  * One audited action. Not a link to the object: the entry records what the
@@ -166,7 +163,10 @@ function AuditItem({ row }: { row: AuditRow }) {
   return (
     <li className="flex flex-col gap-1">
       <span className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-xs text-text-secondary">
+        <span
+          className="min-w-0 truncate text-xs text-text-secondary"
+          title={`${row.user || "unknown"} ${row.action} ${row.target}`.trim()}
+        >
           <span className="font-medium">
             {row.user === "" ? "unknown" : row.user}
           </span>{" "}
@@ -180,12 +180,15 @@ function AuditItem({ row }: { row: AuditRow }) {
         </span>
         <span className="shrink-0">
           <StatusBadge
-            label={row.result === "" ? "unknown" : row.result}
+            label={capitalize(row.result || "unknown")}
             tone={RESULT_TONE[row.result] ?? "neutral"}
           />
         </span>
       </span>
-      <span className="truncate text-[10px] text-text-muted">
+      <span
+        className="truncate text-[11px] text-text-muted"
+        title={[row.timestamp, row.detail].filter(Boolean).join(" · ")}
+      >
         {row.timestamp === "" ? "no timestamp" : `${age(row.timestamp)} ago`}
         {row.detail === "" ? "" : ` · ${row.detail}`}
       </span>
@@ -195,7 +198,7 @@ function AuditItem({ row }: { row: AuditRow }) {
 
 registerWidget({
   id: "audit-activity",
-  title: "Audit Activity",
+  title: "Audit activity",
   family: "platform",
   scopes: ["overview"],
   sources: ["audit-log"],

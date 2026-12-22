@@ -104,7 +104,7 @@ function ClusterHealth({ mode }: WidgetProps) {
   // (`aggregateCounts` / `handleDashboardSummary`), so that is the signal
   // that vouches for it -- not `workloads`, which reads Deployments et al.
   const nodesCheck = checkValue(s, "nodes", "nodes", {
-    value: `${nodesReady} / ${nodeCount}`,
+    value: `${nodesReady}/${nodeCount}`,
     status: nodesReady === nodeCount && nodeCount > 0 ? "success" : "warning",
   });
   const failedPodsCheck = checkValue(s, "pods", "pods", {
@@ -187,7 +187,7 @@ function ClusterHealth({ mode }: WidgetProps) {
         {/* Checklist. Dropped in compact: the gauge alone is the headline, and
             three label/value rows do not fit a small box legibly. */}
         {mode !== "compact" && (
-          <div style={{ flex: 1, minWidth: "160px" }}>
+          <div style={{ flex: 1, minWidth: "128px" }}>
             <div title={nodesCheck.reason}>
               <CheckItem
                 label="Nodes ready"

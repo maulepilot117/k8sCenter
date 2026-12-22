@@ -44,7 +44,7 @@ function MeshGoldenSignals({ params }: WidgetProps) {
 
   return (
     <WidgetShell
-      title="Golden Signals"
+      title="Golden signals"
       action={
         <span
           data-testid="golden-signals-target"
@@ -95,7 +95,7 @@ function MeshGoldenSignals({ params }: WidgetProps) {
               // guarantees that 0 means zero rather than "not many".
               color={
                 view.errorPercent === null || view.errorPercent === 0
-                  ? "var(--success)"
+                  ? undefined
                   : view.errorPercent >= 5
                     ? "var(--error)"
                     : "var(--warning)"
@@ -144,7 +144,7 @@ function MeshGoldenSignals({ params }: WidgetProps) {
         href={goldenSignalsServiceHref(namespace, service)}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View service →
+        View service
       </a>
     </WidgetShell>
   );
@@ -185,7 +185,7 @@ function Signal({
     <div className="flex flex-col">
       <span
         data-testid={testId}
-        className="text-lg font-semibold leading-tight"
+        className="text-lg font-medium leading-tight tabular-nums"
         style={color !== undefined && value !== null ? { color } : undefined}
       >
         {value === null ? "—" : format(value)}
@@ -203,7 +203,7 @@ function Quantile({ label, value }: { label: string; value: number | null }) {
       style={{ backgroundColor: "var(--bg-elevated)" }}
     >
       <span className="text-text-muted">{label}</span>
-      <span className="font-medium text-text-secondary">
+      <span className="font-medium tabular-nums text-text-secondary">
         {value === null ? "—" : `${Math.round(value)}ms`}
       </span>
     </span>
@@ -212,7 +212,7 @@ function Quantile({ label, value }: { label: string; value: number | null }) {
 
 registerWidget({
   id: "mesh-golden-signals",
-  title: "Golden Signals",
+  title: "Golden signals",
   family: "networking",
   scopes: ["overview"],
   sources: ["mesh-golden-signals"],

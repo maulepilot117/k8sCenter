@@ -423,11 +423,11 @@ test.describe("dashboard catalog", () => {
     for (const [id, query] of [
       ["cpu-tile", "CPU"],
       ["pending-pods", "Pending"],
-      ["diagnostics-summary", "Namespace Diagnostics"],
-      ["policy-violations", "Policy Violations"],
+      ["diagnostics-summary", "Namespace diagnostics"],
+      ["policy-violations", "Policy violations"],
       ["gitops-app-health", "GitOps"],
       ["velero-backups", "Backup"],
-      ["hubble-flows", "Network Flows"],
+      ["hubble-flows", "Network flows"],
       ["audit-activity", "Audit"],
     ]) {
       await palette(page).getByRole("combobox").fill(query);

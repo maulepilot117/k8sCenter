@@ -344,6 +344,7 @@ export default function ClusterSwitcher() {
         style={{
           display: "flex",
           alignItems: "center",
+          maxWidth: "100%",
           gap: "6px",
           padding: "4px 10px",
           borderRadius: "6px",
@@ -363,7 +364,9 @@ export default function ClusterSwitcher() {
             flexShrink: 0,
           }}
         />
-        <span style={{ fontWeight: 500 }}>{current.label}</span>
+        <span className="truncate font-medium" title={current.label}>
+          {current.label}
+        </span>
         <span aria-hidden="true" style={{ color: "var(--text-muted)" }}>
           ▾
         </span>

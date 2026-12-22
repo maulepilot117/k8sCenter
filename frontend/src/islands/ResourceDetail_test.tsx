@@ -195,9 +195,7 @@ test("hydration keeps the rail grid and the content card on their own elements",
   });
 
   const divs = [...host.querySelectorAll("div")];
-  const grid = divs.find((d) =>
-    (d.getAttribute("style") ?? "").includes("grid-template-columns"),
-  );
+  const grid = divs.find((d) => d.className.includes("xl:grid-cols-["));
   expect(grid).toBeDefined();
 
   // The content card sits in the grid's first column, not in the grid's own

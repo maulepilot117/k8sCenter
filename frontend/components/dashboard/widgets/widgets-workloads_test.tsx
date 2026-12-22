@@ -85,7 +85,7 @@ describe("nodes", () => {
   test("shows readiness, percentages and pod count from the payload", () => {
     seed("dashboard-summary", summary(3, 2, 57));
     show("nodes");
-    expect(text()).toContain("2 ready · 1 under pressure");
+    expect(text()).toContain("2 ready · 1 not ready");
     expect(text()).toContain("42%");
     expect(text()).toContain("63%");
     expect(text()).toContain("57");
@@ -107,7 +107,7 @@ describe("nodes", () => {
     });
     expect(text()).toContain("5/5");
     expect(text()).toContain("5 ready");
-    expect(text()).not.toContain("under pressure");
+    expect(text()).not.toContain("not ready");
   });
 });
 
@@ -130,16 +130,14 @@ describe("diagnostics-summary", () => {
     expect(byTestId("diagnostics-critical")).toBe("2");
     expect(byTestId("diagnostics-warning")).toBe("1");
     expect(byTestId("diagnostics-healthy")).toBe("7");
-    expect(text()).toContain("of 10 healthy");
+    expect(text()).toContain("of 10 not flagged");
     expect(byTestId("diagnostics-reasons")).toContain("CrashLoopBackOff");
   });
 
   test("an empty namespace is not reported as healthy", () => {
     seed(key, payload([], 0));
     show("diagnostics-summary", params);
-    expect(byTestId("diagnostics-empty")).toContain(
-      "No workloads found in prod",
-    );
+    expect(byTestId("diagnostics-empty")).toContain("No pods found in prod");
   });
 
   test("re-renders when the payload changes", () => {
@@ -381,7 +379,7 @@ describe("gitops-recent-syncs", () => {
     expect(list.indexOf("newest")).toBeLessThan(list.indexOf("older"));
     expect(list).toContain("abcdef1");
     expect(list).not.toContain("never");
-    expect(byTestId("gitops-recent-syncs-summary")).toBe("2 of 2");
+    expect(byTestId("gitops-recent-syncs-summary")).toBe("2 of 2 shown");
     expect(byTestId("gitops-recent-syncs-untimed")).toContain(
       "1 application reports no sync time",
     );
@@ -427,7 +425,7 @@ describe("pdb-risk", () => {
     expect(byTestId("pdb-risk-summary")).toBe("1 blocking");
     const list = byTestId("pdb-risk-list");
     expect(list).toContain("api-pdb");
-    expect(list).toContain("blocks drain");
+    expect(list).toContain("Blocks drain");
     expect(list).toContain("1/2");
     expect(list).not.toContain("ok-pdb");
   });

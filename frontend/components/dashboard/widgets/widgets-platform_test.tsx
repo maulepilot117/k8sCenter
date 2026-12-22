@@ -27,6 +27,9 @@ await Promise.all(
     "ClusterStatus",
     "GatewayRoutes",
     "GitOpsAppHealth",
+    "GitOpsRecentSyncs",
+    "CertsExpiring",
+    "NotificationsFeed",
   ].map((name) => import(`./${name}Widget.tsx`)),
 );
 
@@ -188,7 +191,7 @@ describe("cluster-health", () => {
     const t = text();
     expect(t).toContain("87");
     expect(t).toContain("Healthy");
-    expect(t).toContain("2 / 3");
+    expect(t).toContain("2/3");
     expect(t).toContain("Failed pods");
     expect(t).toContain("4");
     expect(t).toContain("Critical alerts");
@@ -209,7 +212,7 @@ describe("cluster-health", () => {
       summary({ total: 3, ready: 2 }, 4, 1, { score: 87, status: "healthy" }),
     );
     show("cluster-health");
-    expect(text()).toContain("2 / 3");
+    expect(text()).toContain("2/3");
     act(() => {
       seed(
         "dashboard-summary",
@@ -220,10 +223,10 @@ describe("cluster-health", () => {
       );
     });
     const t = text();
-    expect(t).toContain("1 / 5");
+    expect(t).toContain("1/5");
     expect(t).toContain("41");
     expect(t).toContain("Critical");
-    expect(t).not.toContain("2 / 3");
+    expect(t).not.toContain("2/3");
   });
 });
 
@@ -282,13 +285,13 @@ describe("hpa-status", () => {
   test("re-renders when the source changes", () => {
     seed("hpas-list", { items: [hpa("web", 10, 10, 90)], total: 1 });
     show("hpa-status");
-    expect(text()).toContain("out of room");
+    expect(text()).toContain("Out of room");
     act(() => {
       seed("hpas-list", { items: [hpa("worker", 3, 10, 20)], total: 1 });
     });
     expect(testId("hpa-status-list")).toContain("worker");
     expect(testId("hpa-status-list")).toContain("3/10");
-    expect(text()).not.toContain("out of room");
+    expect(text()).not.toContain("Out of room");
   });
 });
 
@@ -453,9 +456,18 @@ describe("gateway-routes", () => {
     expect(testId("gateway-routes-list")).toContain(
       "infra · istio · 2 listeners · 3 routes",
     );
-    expect(testId("gateway-routes-list")).toContain("programmed");
+    expect(testId("gateway-routes-list")).toContain("Programmed");
     expect(testId("gateway-routes-caption")).toContain(
       "1 HTTP route you can see, all attached",
+    );
+  });
+
+  test("routes with no gateway to reach are said even when none is declared", () => {
+    seed("gateway-gateways", []);
+    seed("gateway-httproutes", [route]);
+    show("gateway-routes");
+    expect(testId("gateway-routes-none")).toContain(
+      "1 HTTP route is attached to no gateway",
     );
   });
 
@@ -542,5 +554,69 @@ describe("gitops-app-health", () => {
     expect(testId("gitops-app-health-summary")).toBe("1 of 1 synced");
     expect(testId("gitops-app-health-clear")).toContain("synced and healthy");
     expect(text()).not.toContain("shop");
+  });
+});
+
+describe("claims the data does not support", () => {
+  test("certificates with no readable expiry are not reported as inside no threshold", () => {
+    seed("certificates-list", [{ name: "undated", namespace: "apps" }]);
+    show("certs-expiring");
+    expect(testId("certs-expiring-undated")).toContain("readable expiry");
+    expect(text()).not.toContain("renewal threshold");
+  });
+
+  test("a node count of zero is left out, not shown as no nodes", () => {
+    seed("clusters-list", [
+      {
+        id: "c3",
+        name: "tenant",
+        status: "connected",
+        k8sVersion: "v1.30.1",
+        nodeCount: 0,
+      },
+    ]);
+    show("cluster-status");
+    expect(testId("cluster-status-list")).toContain("v1.30.1");
+    expect(testId("cluster-status-list")).not.toContain("0 nodes");
+  });
+
+  const partial = {
+    applications: [
+      {
+        id: "argocd:argocd:blog",
+        name: "blog",
+        namespace: "argocd",
+        tool: "argocd",
+        syncStatus: "synced",
+        healthStatus: "healthy",
+        lastSyncTime: "2026-01-01T00:00:00Z",
+      },
+    ],
+    coverage: [{ source: "kustomizations", status: "forbidden" }],
+  };
+
+  test("a failed application list is named, not counted as healthy", () => {
+    seed("gitops-applications", partial);
+    show("gitops-app-health");
+    expect(testId("gitops-app-health-coverage")).toContain("kustomizations");
+    expect(text()).not.toContain("Every application you can see");
+  });
+
+  test("recent syncs names a failed application list too", () => {
+    seed("gitops-applications", partial);
+    show("gitops-recent-syncs");
+    expect(testId("gitops-recent-syncs-coverage")).toContain("kustomizations");
+  });
+
+  test("an info-only unread count is not coloured as a warning", () => {
+    seed("unread-notifications", {
+      items: [{ id: "1", title: "New chart version", severity: "info" }],
+      total: 1,
+    });
+    const def = getWidget("notifications-feed");
+    if (def === undefined)
+      throw new Error("notifications-feed is not registered");
+    render(def.render({ mode: "compact", params: {} }));
+    expect(body().getByText("1").style.color).toBe("var(--text-primary)");
   });
 });

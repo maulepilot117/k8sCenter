@@ -32,9 +32,7 @@ test("shows the placeholder when neither series has a sample", () => {
   const { container } = render(
     <ResourceAreaChart cpuData={null} memData={[]} end={END} />,
   );
-  expect(container.textContent).toContain(
-    "Trend data unavailable (Prometheus not connected)",
-  );
+  expect(container.textContent).toContain("No trend data for this period");
   expect(container.querySelector("svg")).toBeNull();
 });
 

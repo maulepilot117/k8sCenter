@@ -105,17 +105,7 @@ export default function StepRail({
 
   // vertical (WizardShell)
   return (
-    <div
-      style={{
-        width: "216px",
-        flexShrink: 0,
-        padding: "20px 16px",
-        borderRight: "1px solid var(--border-subtle)",
-        display: "flex",
-        flexDirection: "column",
-        gap: "4px",
-      }}
-    >
+    <div className="flex shrink-0 gap-1 border-border-subtle max-md:overflow-x-auto max-md:border-b max-md:px-2 max-md:py-1 md:w-[216px] md:flex-col md:border-r md:px-4 md:py-5">
       {steps.map((s, i) => {
         const status =
           i < current ? "done" : i === current ? "active" : "upcoming";
@@ -183,11 +173,9 @@ export default function StepRail({
               )}
             </span>
             <span
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: "2px",
-              }}
+              className={`flex flex-col gap-0.5 max-md:whitespace-nowrap ${
+                status === "active" ? "" : "max-md:sr-only"
+              }`}
             >
               <span
                 style={{
@@ -202,7 +190,7 @@ export default function StepRail({
                 {s.label}
               </span>
               {s.sub && (
-                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
+                <span className="text-[11px] text-text-muted max-md:hidden">
                   {s.sub}
                 </span>
               )}

@@ -95,6 +95,6 @@ test("policy and scan badges", () => {
   expect(classOf("Enforce")).toBe(
     "whitespace-nowrap text-xs text-text-secondary",
   );
-  expect(classOf("3")).toBe("font-medium tabular-nums");
+  expect(classOf("3 critical")).toContain("font-medium");
   expect(classOf("—")).toBe("text-text-muted");
 });

@@ -219,7 +219,7 @@ function RailIcon({
             : isHovered
               ? "var(--bg-hover)"
               : "transparent",
-          transition: "all 150ms ease",
+          transition: "background-color 150ms ease, color 150ms ease",
           position: "relative",
           textDecoration: "none",
         }}

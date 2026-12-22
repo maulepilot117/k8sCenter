@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 export interface Column {
   key: string;
@@ -56,137 +56,149 @@ export default function ResourceTable({
     columns.map((c) => c.width ?? "minmax(0, 1fr)").join(" ") +
     (chevron ? " 16px" : "");
 
+  // Fixed columns at their width, flexible ones at one that fits a namespace.
+  const minWidth = columns.reduce(
+    (sum, c) =>
+      sum + (c.width?.endsWith("px") ? Number.parseInt(c.width, 10) : 136),
+    // The gaps between columns, the row padding and the chevron.
+    columns.length * 20 + 48,
+  );
+
   return (
     <div
       role="table"
       aria-busy={busy ? "true" : undefined}
-      style={{
-        background: "var(--bg-surface)",
-        border: "1px solid var(--border-primary)",
-        borderRadius: "16px",
-        overflow: "hidden",
-      }}
+      className="overflow-x-auto overflow-y-hidden rounded-2xl border border-border-primary bg-surface"
     >
-      {/* header */}
+      {/* Columns keep a readable width on narrow screens and the table scrolls */}
       <div
-        role="row"
-        style={{
-          display: "grid",
-          gridTemplateColumns: grid,
-          gap: "20px",
-          padding: "12px 16px",
-          borderBottom: "1px solid var(--border-subtle)",
-          fontSize: "12px",
-          fontWeight: 500,
-          color: "var(--text-muted)",
-        }}
+        role="presentation"
+        className="max-xl:min-w-[var(--table-min)]"
+        style={{ "--table-min": `${minWidth}px` } as CSSProperties}
       >
-        {columns.map((c) => {
-          const canSort = !!onSort && c.sortable;
-          const active = canSort && sortKey === c.key;
-          return (
-            <span
-              key={c.key}
-              role="columnheader"
-              aria-sort={
-                active
-                  ? sortDir === "asc"
-                    ? "ascending"
-                    : "descending"
-                  : undefined
-              }
-              onClick={canSort ? () => onSort(c.key) : undefined}
-              style={{
-                textAlign: c.align ?? "left",
-                cursor: canSort ? "pointer" : "default",
-                userSelect: "none",
-                color: active ? "var(--text-secondary)" : undefined,
-                justifyContent: c.align === "right" ? "flex-end" : "flex-start",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-              }}
-            >
-              {c.label}
-              {active && (
-                <svg
-                  aria-hidden="true"
-                  width="12"
-                  height="12"
-                  viewBox="0 0 20 20"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path
-                    d={sortDir === "asc" ? "M5 12l5-5 5 5" : "M5 8l5 5 5-5"}
-                  />
-                </svg>
-              )}
-            </span>
-          );
-        })}
-        {chevron && <span role="columnheader" aria-hidden="true" />}
-      </div>
-
-      {/* rows */}
-      {rows.map((r) => (
+        {/* header */}
         <div
-          key={r.id}
           role="row"
-          onClick={r.onClick}
-          onMouseEnter={(e) =>
-            ((e.currentTarget as HTMLElement).style.background =
-              "var(--bg-hover)")
-          }
-          onMouseLeave={(e) =>
-            ((e.currentTarget as HTMLElement).style.background = "transparent")
-          }
           style={{
             display: "grid",
             gridTemplateColumns: grid,
             gap: "20px",
             padding: "12px 16px",
-            fontSize: "13px",
             borderBottom: "1px solid var(--border-subtle)",
-            alignItems: "center",
-            cursor: r.onClick ? "pointer" : "default",
-            transition: "background 120ms ease",
+            fontSize: "12px",
+            fontWeight: 500,
+            color: "var(--text-muted)",
           }}
         >
-          {columns.map((c) => (
-            <div
-              key={c.key}
-              role="cell"
-              style={{
-                textAlign: c.align ?? "left",
-                minWidth: 0,
-                overflowWrap: "anywhere",
-              }}
-            >
-              {r.cells[c.key]}
-            </div>
-          ))}
-          {chevron && (
-            <svg
-              role="cell"
-              aria-hidden="true"
-              width="16"
-              height="16"
-              viewBox="0 0 20 20"
-              fill="none"
-              stroke="var(--text-muted)"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M7 5l5 5-5 5" />
-            </svg>
-          )}
+          {columns.map((c) => {
+            const canSort = !!onSort && c.sortable;
+            const active = canSort && sortKey === c.key;
+            return (
+              <span
+                key={c.key}
+                role="columnheader"
+                aria-sort={
+                  active
+                    ? sortDir === "asc"
+                      ? "ascending"
+                      : "descending"
+                    : undefined
+                }
+                onClick={canSort ? () => onSort(c.key) : undefined}
+                style={{
+                  textAlign: c.align ?? "left",
+                  cursor: canSort ? "pointer" : "default",
+                  userSelect: "none",
+                  color: active ? "var(--text-secondary)" : undefined,
+                  justifyContent:
+                    c.align === "right" ? "flex-end" : "flex-start",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                }}
+              >
+                {c.label}
+                {active && (
+                  <svg
+                    aria-hidden="true"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path
+                      d={sortDir === "asc" ? "M5 12l5-5 5 5" : "M5 8l5 5 5-5"}
+                    />
+                  </svg>
+                )}
+              </span>
+            );
+          })}
+          {chevron && <span role="columnheader" aria-hidden="true" />}
         </div>
-      ))}
+
+        {/* rows */}
+        {rows.map((r) => (
+          <div
+            key={r.id}
+            role="row"
+            onClick={r.onClick}
+            onMouseEnter={(e) =>
+              ((e.currentTarget as HTMLElement).style.background =
+                "var(--bg-hover)")
+            }
+            onMouseLeave={(e) =>
+              ((e.currentTarget as HTMLElement).style.background =
+                "transparent")
+            }
+            style={{
+              display: "grid",
+              gridTemplateColumns: grid,
+              gap: "20px",
+              padding: "12px 16px",
+              fontSize: "13px",
+              borderBottom: "1px solid var(--border-subtle)",
+              alignItems: "center",
+              cursor: r.onClick ? "pointer" : "default",
+              transition: "background 120ms ease",
+            }}
+          >
+            {columns.map((c) => (
+              <div
+                key={c.key}
+                role="cell"
+                style={{
+                  textAlign: c.align ?? "left",
+                  minWidth: 0,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {r.cells[c.key]}
+              </div>
+            ))}
+            {chevron && (
+              <svg
+                role="cell"
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="var(--text-muted)"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M7 5l5 5-5 5" />
+              </svg>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

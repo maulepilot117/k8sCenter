@@ -50,16 +50,5 @@ export function SeverityCount({
   color: string;
 }) {
   if (count === 0) return null;
-  return (
-    <span
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium"
-      style={{
-        color,
-        backgroundColor: `color-mix(in srgb, ${color} 15%, transparent)`,
-      }}
-    >
-      <span className="font-medium tabular-nums">{count}</span>
-      {label}
-    </span>
-  );
+  return <ColorBadge label={`${count} ${label}`} color={color} />;
 }

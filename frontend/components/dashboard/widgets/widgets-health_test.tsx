@@ -90,8 +90,8 @@ describe("quota-pressure", () => {
     expect(t).toContain("team-a");
     expect(t).toContain("92%");
     expect(t).toContain("CPU 80%");
-    expect(t).toContain("1 near limit");
-    expect(t).toContain("1 namespace here has no quota");
+    expect(t).toContain("1 of 2 near limit");
+    expect(t).toContain("1 namespace with a LimitRange has no quota");
     expect(t.indexOf("team-a")).toBeLessThan(t.indexOf("team-b"));
   });
 
@@ -99,8 +99,15 @@ describe("quota-pressure", () => {
     seed("limits-namespaces", []);
     const { container } = show("quota-pressure");
     expect(text(container)).toContain(
-      "No namespace on this cluster has a ResourceQuota.",
+      "No namespace you can see has a ResourceQuota.",
     );
+  });
+
+  test("unreadable usage is not reported as room to spare", () => {
+    seed("limits-namespaces", [{ namespace: "a", hasQuota: true }]);
+    const { container } = show("quota-pressure");
+    expect(text(container)).toContain("No quota usage could be read.");
+    expect(text(container)).not.toContain("have room");
   });
 
   test("live update", () => {
@@ -153,6 +160,21 @@ describe("workload-health", () => {
     expect(text(container)).toContain(
       "No Deployments, StatefulSets or DaemonSets on this cluster.",
     );
+  });
+
+  test("a failed list read says so instead of still checking", () => {
+    seed("resource-counts", { deployments: 2 });
+    seed("deployments-list", null);
+    dashboardData.signalFor("deployments-list").value = {
+      data: null,
+      error: "boom",
+      errorKind: null,
+      loading: false,
+      range: "1h",
+    };
+    const { container } = show("workload-health");
+    expect(text(container)).toContain("readiness could not be loaded");
+    expect(text(container)).not.toContain("checking readiness");
   });
 
   test("live update", () => {
@@ -276,7 +298,8 @@ describe("policy-compliance", () => {
     const t = text(container);
     expect(t).toContain("11 policies");
     expect(t).toContain("passing");
-    expect(t).toContain("blocked");
+    expect(t).toContain("8of 11 passing");
+    expect(t).toContain("2blocking violations");
     expect(t).toContain("Up 10 points");
   });
 

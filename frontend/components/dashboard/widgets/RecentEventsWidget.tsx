@@ -30,7 +30,7 @@ function RecentEvents() {
               textDecoration: "none",
             }}
           >
-            View all →
+            View all
           </a>
         ) : undefined
       }

@@ -24,7 +24,7 @@ function press(target: EventTarget, key: string) {
 }
 
 const helpOpen = () =>
-  document.body.textContent?.includes("Keyboard Shortcuts") ?? false;
+  document.body.textContent?.includes("Keyboard shortcuts") ?? false;
 
 test("? opens the help from the page", () => {
   render(<KeyboardShortcuts />);

@@ -13,9 +13,7 @@ import { registerWidget } from "@/lib/dashboard/registry.ts";
 // lib/, under test (D-10, KTD8). This file only draws what they return.
 import type {
   TopologyCamera,
-  TopologyEdgeKind,
   TopologyHealth,
-  TopologyKind,
   TopologyNode,
   TopologySource,
   TopologyView,
@@ -37,24 +35,8 @@ import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { ResourceListPage } from "@/lib/dashboard/wire-types.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
-const KIND_COLOR: Readonly<Record<TopologyKind, string>> = {
-  node: "var(--accent)",
-  service: "var(--accent-secondary)",
-  workload: "var(--info)",
-  pod: "var(--success)",
-  pvc: "var(--warning)",
-};
-
-const EDGE_COLOR: Readonly<Record<TopologyEdgeKind, string>> = {
-  "node-service": "var(--accent)",
-  "service-workload": "var(--accent-secondary)",
-  "service-pod": "var(--accent-secondary)",
-  "workload-pod": "var(--info)",
-  "pod-pvc": "var(--warning)",
-};
-
 const HEALTH_COLOR: Readonly<Record<TopologyHealth, string>> = {
-  healthy: "var(--success)",
+  healthy: "var(--text-muted)",
   warning: "var(--warning)",
   error: "var(--error)",
 };
@@ -72,7 +54,7 @@ const SOURCE_KEY: Readonly<Record<TopologySource, DataSourceKey>> = {
 
 /** Pixels a press must travel before it is a pan rather than a click. */
 const DRAG_THRESHOLD = 4;
-const LABEL_CHARS = 15;
+const LABEL_CHARS = 11;
 
 interface Active {
   id: string;
@@ -130,14 +112,14 @@ function ClusterTopology() {
 
   return (
     <WidgetShell
-      title="Cluster Topology"
+      title="Cluster topology"
       action={
         <a
           href={TOPOLOGY_PAGE_HREF}
           className="text-xs text-accent no-underline"
           data-testid="cluster-topology-link"
         >
-          Open topology →
+          Open topology
         </a>
       }
     >
@@ -359,7 +341,7 @@ function TopologyCanvas({ view }: { view: TopologyView }) {
               y1={from.y}
               x2={to.x}
               y2={to.y}
-              stroke={EDGE_COLOR[edge.kind]}
+              stroke={lit ? "var(--accent)" : "var(--text-muted)"}
               strokeWidth={lit ? 2.5 : 1.5}
               strokeOpacity={activeId === null ? 0.35 : lit ? 0.9 : 0.12}
             />
@@ -404,7 +386,7 @@ function TopologyCanvas({ view }: { view: TopologyView }) {
       </div>
 
       {camera.zoom !== 1 && (
-        <span className="pointer-events-none absolute bottom-1 right-2 text-[10px] text-text-muted">
+        <span className="pointer-events-none absolute bottom-1 right-2 text-[11px] tabular-nums text-text-muted">
           {Math.round(camera.zoom * 100)}%
         </span>
       )}
@@ -455,12 +437,9 @@ function NodeGlyph({
   onLeave: () => void;
 }) {
   const r = node.size / 2;
-  const kindColor = KIND_COLOR[node.kind];
-  // A healthy object wears its kind's colour; anything else wears the health
-  // colour, so a failing pod is red in a row of green rather than a
-  // slightly different green.
-  const ring =
-    node.health === "healthy" ? kindColor : HEALTH_COLOR[node.health];
+  // Kinds are told apart by row, shape and abbreviation; hue is left to say
+  // that something is wrong.
+  const ring = HEALTH_COLOR[node.health];
   const fill = `color-mix(in srgb, ${ring} ${active ? 22 : 11}%, transparent)`;
   const label =
     node.name.length > LABEL_CHARS
@@ -508,9 +487,9 @@ function NodeGlyph({
         <text
           textAnchor="middle"
           dy="0.35em"
-          fill={kindColor}
-          fontSize={Math.max(9, node.size * 0.22)}
-          fontWeight="700"
+          fill="var(--text-primary)"
+          fontSize={Math.max(11, node.size * 0.22)}
+          fontWeight="500"
           className="pointer-events-none"
         >
           {node.abbr}
@@ -519,22 +498,27 @@ function NodeGlyph({
           textAnchor="middle"
           y={r + 14}
           fill="var(--text-muted)"
-          fontSize="9"
+          fontSize="11"
           className="pointer-events-none"
         >
           {label}
         </text>
         {node.containers.length > 1 && (
           <g className="pointer-events-none">
-            <circle cx={r - 4} cy={-r + 4} r="7" fill="var(--accent)" />
+            <circle
+              cx={r - 4}
+              cy={-r + 4}
+              r="8"
+              fill="var(--bg-elevated)"
+              stroke="var(--text-muted)"
+            />
             <text
               x={r - 4}
               y={-r + 4}
               textAnchor="middle"
               dy="0.35em"
-              fontSize="8"
-              fontWeight="700"
-              fill="var(--bg-base)"
+              fontSize="11"
+              fill="var(--text-primary)"
             >
               {node.containers.length}
             </text>
@@ -573,34 +557,30 @@ function DetailPanel({ node, at }: { node: TopologyNode; at: Active }) {
       className="pointer-events-none absolute z-10 w-60 max-w-[calc(100%-1rem)] overflow-hidden rounded-md border border-border-subtle bg-elevated text-[11px] shadow-lg"
     >
       <div className="flex items-center gap-2 border-b border-border-subtle px-2.5 py-2">
-        <span
-          className="shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-bold uppercase"
-          style={{
-            color: KIND_COLOR[node.kind],
-            background: `color-mix(in srgb, ${KIND_COLOR[node.kind]} 14%, transparent)`,
-          }}
-        >
+        <span className="shrink-0 text-[11px] text-text-muted">
           {kindLabel}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-xs font-semibold text-text-primary">
+          <span className="block truncate text-xs font-medium text-text-primary">
             {node.name}
           </span>
           {node.namespace !== "" && (
-            <span className="block truncate text-[10px] text-text-muted">
+            <span className="block truncate text-[11px] text-text-muted">
               {node.namespace}
             </span>
           )}
         </span>
-        <span
-          className="h-2 w-2 shrink-0 rounded-full"
-          style={{ background: HEALTH_COLOR[node.health] }}
-        />
       </div>
       <div className="flex flex-col gap-1.5 px-2.5 py-2 text-text-secondary">
         <span>
           <span className="text-text-muted">Status </span>
-          <span style={{ color: HEALTH_COLOR[node.health] }}>
+          <span
+            style={
+              node.health === "healthy"
+                ? undefined
+                : { color: HEALTH_COLOR[node.health] }
+            }
+          >
             {node.status}
           </span>
         </span>
@@ -629,10 +609,7 @@ function DetailPanel({ node, at }: { node: TopologyNode; at: Active }) {
             key={group.kind}
             className="border-t border-border-subtle pt-1.5"
           >
-            <span
-              className="block text-[9px] font-semibold uppercase tracking-wide"
-              style={{ color: KIND_COLOR[group.kind] }}
-            >
+            <span className="block font-medium text-text-primary">
               {TOPOLOGY_KIND_LABEL[group.kind]}{" "}
               <span className="font-normal text-text-muted">{group.total}</span>
             </span>
@@ -640,13 +617,13 @@ function DetailPanel({ node, at }: { node: TopologyNode; at: Active }) {
               {group.items.map((item) => (
                 <span
                   key={item}
-                  className="max-w-[9rem] truncate rounded bg-hover px-1.5 font-mono text-[10px]"
+                  className="max-w-[9rem] truncate rounded bg-hover px-1.5 font-mono text-[11px]"
                 >
                   {item}
                 </span>
               ))}
               {group.total > group.items.length && (
-                <span className="text-[10px] text-text-muted">
+                <span className="text-[11px] text-text-muted">
                   +{group.total - group.items.length} more
                 </span>
               )}
@@ -665,13 +642,9 @@ function Legend({ view }: { view: TopologyView }) {
       data-testid="cluster-topology-legend"
     >
       {TOPOLOGY_KINDS.map((kind) => (
-        <span key={kind} className="flex items-center gap-1">
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{ background: KIND_COLOR[kind] }}
-          />
+        <span key={kind}>
           {TOPOLOGY_KIND_LABEL[kind]}{" "}
-          <span className="text-text-secondary">
+          <span className="tabular-nums text-text-secondary">
             {view.rows[kind].available ? view.rows[kind].counted : "—"}
           </span>
         </span>
@@ -751,7 +724,7 @@ function CoverageNotes({ view }: { view: TopologyView }) {
 
 registerWidget({
   id: "cluster-topology",
-  title: "Cluster Topology",
+  title: "Cluster topology",
   family: "cluster",
   scopes: ["overview"],
   sources: [

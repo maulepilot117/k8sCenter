@@ -123,7 +123,7 @@ afterAll(() => {
 
 /** A ResourceTable's body rows: every row after the header. */
 const dataRows = (root: ParentNode) =>
-  [...root.querySelectorAll('[role="table"] > [role="row"]')].slice(
+  [...root.querySelectorAll('[role="table"] [role="row"]')].slice(
     1,
   ) as HTMLElement[];
 const cellsOf = (row: ParentNode) =>

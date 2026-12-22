@@ -44,20 +44,12 @@ function MtlsCoverage() {
 
   return (
     <WidgetShell
-      title="mTLS Coverage"
+      title="mTLS coverage"
       action={
         view.readable && view.percent !== null ? (
           <span
             data-testid="mtls-coverage-percent"
-            className="text-xs font-semibold"
-            style={{
-              color:
-                view.percent === 100
-                  ? "var(--success)"
-                  : view.percent === 0
-                    ? "var(--error)"
-                    : "var(--warning)",
-            }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.percent}%
           </span>
@@ -99,7 +91,7 @@ function MtlsCoverage() {
                 width: `${view.percent ?? 0}%`,
                 backgroundColor:
                   view.percent === 100
-                    ? "var(--success)"
+                    ? "var(--text-muted)"
                     : view.percent === 0
                       ? "var(--error)"
                       : "var(--warning)",
@@ -136,24 +128,24 @@ function MtlsCoverage() {
               count={view.counts.mixed}
               color="var(--warning)"
             />
-            <SeverityCount
-              label="strict"
-              count={view.counts.active}
-              color="var(--success)"
-            />
-            <SeverityCount
-              label="unmeshed"
-              count={view.counts.unmeshed}
-              color="var(--text-muted)"
-            />
+            {view.counts.active > 0 && (
+              <span className="self-center text-xs tabular-nums text-text-muted">
+                {view.counts.active} strict
+              </span>
+            )}
+            {view.counts.unmeshed > 0 && (
+              <span className="self-center text-xs tabular-nums text-text-muted">
+                {view.counts.unmeshed} unmeshed
+              </span>
+            )}
             {/* Counted apart from all four rather than rounded into one: a
                 posture this build does not recognise is neither enforced nor
                 broken. */}
-            <SeverityCount
-              label="unrecognised"
-              count={view.counts.unknown}
-              color="var(--accent-secondary)"
-            />
+            {view.counts.unknown > 0 && (
+              <span className="self-center text-xs tabular-nums text-text-muted">
+                {view.counts.unknown} unrecognised
+              </span>
+            )}
           </div>
 
           {view.rows.length === 0 ? (
@@ -221,7 +213,7 @@ function MtlsCoverage() {
         href={MESH_MTLS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View mTLS posture →
+        View mTLS posture
       </a>
     </WidgetShell>
   );
@@ -250,7 +242,10 @@ function WorkloadItem({ row }: { row: MtlsRow }) {
           <MTLSStateBadge state={row.state as MTLSState} />
         </span>
       </span>
-      <span className="flex items-center gap-1.5 truncate text-[10px] text-text-muted">
+      <span
+        title={`${row.namespace} ${row.workloadKind}`.trim()}
+        className="flex items-center gap-1.5 truncate text-[11px] text-text-muted"
+      >
         <MeshBadge mesh={row.mesh as MeshType} />
         {row.namespace}
         {row.workloadKind === ""
@@ -263,7 +258,7 @@ function WorkloadItem({ row }: { row: MtlsRow }) {
 
 registerWidget({
   id: "mtls-coverage",
-  title: "mTLS Coverage",
+  title: "mTLS coverage",
   family: "networking",
   scopes: ["overview"],
   // One read, and a cluster-scoped one: the route reads an absent namespace as

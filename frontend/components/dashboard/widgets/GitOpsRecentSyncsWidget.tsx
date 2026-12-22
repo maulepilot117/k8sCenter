@@ -1,3 +1,4 @@
+import { gitopsCoverageGap } from "@/components/dashboard/widgets/GitOpsAppHealthWidget.tsx";
 import { SyncStatusBadge, ToolBadge } from "@/components/ui/GitOpsBadges.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { registerWidget } from "@/lib/dashboard/registry.ts";
@@ -45,21 +46,20 @@ const ROW_LIMIT = 6;
  * is called (R1, KTD1).
  */
 function GitOpsRecentSyncs() {
-  const view = gitopsRecentSyncsView(
-    useSourceState("gitops-applications").data,
-    ROW_LIMIT,
-  );
+  const data = useSourceState("gitops-applications").data;
+  const view = gitopsRecentSyncsView(data, ROW_LIMIT);
+  const gap = gitopsCoverageGap(data);
 
   return (
     <WidgetShell
-      title="Recent Syncs"
+      title="Recent syncs"
       action={
         view.readable && view.rows.length > 0 ? (
           <span
             data-testid="gitops-recent-syncs-summary"
-            className="text-xs text-text-muted"
+            className="text-xs tabular-nums text-text-muted"
           >
-            {view.rows.length} of {view.total - view.untimed}
+            {view.rows.length} of {view.total - view.untimed} shown
           </span>
         ) : undefined
       }
@@ -76,7 +76,9 @@ function GitOpsRecentSyncs() {
           data-testid="gitops-recent-syncs-none"
           className="py-4 text-center text-xs text-text-muted"
         >
-          GitOps is installed but no application you can see is managed yet.
+          {gap === null
+            ? "GitOps is installed but no application you can see is managed yet."
+            : "No application appears in the lists that could be read."}
         </p>
       ) : view.rows.length === 0 ? (
         // Applications exist and none of them reports a sync time. Distinct
@@ -110,6 +112,15 @@ function GitOpsRecentSyncs() {
         </p>
       )}
 
+      {gap !== null && (
+        <p
+          data-testid="gitops-recent-syncs-coverage"
+          className="mt-2 text-[11px] leading-snug text-warning"
+        >
+          {gap}
+        </p>
+      )}
+
       {view.unreadableRows > 0 && (
         <p
           data-testid="gitops-recent-syncs-unreadable-rows"
@@ -126,7 +137,7 @@ function GitOpsRecentSyncs() {
         href={GITOPS_APPLICATIONS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all applications →
+        View all applications
       </a>
     </WidgetShell>
   );
@@ -155,11 +166,19 @@ function SyncItem({ row }: { row: RecentSyncRow }) {
           <SyncStatusBadge status={row.syncStatus as SyncStatus} />
         </span>
       </span>
-      <span className="flex items-center gap-1.5 truncate text-[10px] text-text-muted">
+      <span className="flex min-w-0 items-center gap-2 text-[11px] text-text-muted">
         <ToolBadge tool={row.tool} />
-        <time dateTime={row.syncedAt}>{timeAgo(row.syncedAt)}</time>
+        <time
+          dateTime={row.syncedAt}
+          title={row.syncedAt}
+          className="whitespace-nowrap"
+        >
+          {timeAgo(row.syncedAt)}
+        </time>
         {row.revision !== "" && (
-          <span className="truncate font-mono">{row.revision}</span>
+          <span className="min-w-0 truncate font-mono" title={row.revision}>
+            {row.revision}
+          </span>
         )}
       </span>
     </li>
@@ -168,7 +187,7 @@ function SyncItem({ row }: { row: RecentSyncRow }) {
 
 registerWidget({
   id: "gitops-recent-syncs",
-  title: "Recent Syncs",
+  title: "Recent syncs",
   family: "delivery",
   scopes: ["overview"],
   // The same single read as `gitops-app-health`. Two widgets declaring one key

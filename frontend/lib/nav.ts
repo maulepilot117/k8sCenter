@@ -26,7 +26,21 @@ function initial(): boolean {
 /** true = secondary nav panel hidden (rail-only). Persisted across reloads. */
 export const navCollapsed = signal<boolean>(initial());
 
+/** Below this width both nav columns are a drawer (ChromeLayout's `max-md`). */
+export const NARROW = "(max-width: 767px)";
+
+/** true = the narrow-screen nav drawer is open. Never persisted. */
+export const navDrawerOpen = signal<boolean>(false);
+
+export function closeNavDrawer(): void {
+  navDrawerOpen.value = false;
+}
+
 export function toggleNav(): void {
+  if (IS_BROWSER && globalThis.matchMedia?.(NARROW).matches) {
+    navDrawerOpen.value = !navDrawerOpen.value;
+    return;
+  }
   navCollapsed.value = !navCollapsed.value;
   if (IS_BROWSER) {
     localStorage.setItem(STORAGE_KEY, navCollapsed.value ? "1" : "0");

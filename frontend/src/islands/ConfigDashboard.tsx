@@ -1,10 +1,11 @@
 import { type ComponentType, useEffect, useState } from "react";
+import { Button } from "@/components/ui/Button.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ConfigMapWizard from "@/src/islands/ConfigMapWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import SecretWizard from "@/src/islands/SecretWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-import { countSubtitle, resourceCounts } from "@/src/lib/resource-counts.ts";
-import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+import { useCountSubtitle } from "@/src/lib/resource-counts.ts";
 
 type WizardComponent = ComponentType<{ onClose: () => void }> | null;
 
@@ -71,8 +72,7 @@ export default function ConfigDashboard({
   // Subtitle derived from live counts — no invented data. Secrets are never
   // counted (they stay out of the informer cache), so their count is unknown
   // and the subtitle is left out rather than reading "0 secrets".
-  useSignalValue(resourceCounts);
-  const subtitle = countSubtitle(kind, title.toLowerCase());
+  const subtitle = useCountSubtitle(kind, title.toLowerCase());
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
@@ -81,76 +81,13 @@ export default function ConfigDashboard({
         <WizardComponent onClose={() => setWizardOpen(false)} />
       )}
 
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "16px",
-          marginBottom: "20px",
-        }}
-      >
-        <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            {title}
-          </h1>
-          {subtitle && (
-            <p
-              style={{
-                margin: "4px 0 0",
-                fontSize: "13px",
-                color: "var(--text-muted)",
-              }}
-            >
-              {subtitle}
-            </p>
-          )}
-        </div>
+      <PageHeader title={title} description={subtitle}>
         {WizardComponent && (
-          <button
-            type="button"
-            onClick={() => setWizardOpen(true)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "8px 16px",
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--bg-base)",
-              background: "var(--accent)",
-              borderRadius: "9px",
-              border: "none",
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-              fontFamily: "inherit",
-            }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-            >
-              <path d="M4 8h8M8 4v8" />
-            </svg>
+          <Button onClick={() => setWizardOpen(true)}>
             New {title.replace(/s$/, "")}
-          </button>
+          </Button>
         )}
-      </div>
+      </PageHeader>
 
       {/* Content area */}
       <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>

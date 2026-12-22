@@ -62,16 +62,10 @@ export default function TopBarV2() {
 
   return (
     <header
-      className="glass-bar-host"
+      className="glass-bar-host flex min-w-0 items-center justify-between gap-3 px-4 max-md:flex-wrap max-md:content-center max-md:gap-2"
       style={{
         height: "var(--topbar-height, 56px)",
         borderBottom: "1px solid var(--glass-border)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        padding: "0 16px",
-        gap: "12px",
-        minWidth: 0,
         // Clip horizontally only. `overflow: hidden` made the bar a scroll
         // container: its dropdowns were cut to the bar's height, and focusing
         // an opened list scrolled every control out of view. `clip` on one
@@ -80,16 +74,22 @@ export default function TopBarV2() {
       }}
     >
       {/* Left section: NavToggle + Cluster + Namespace + Search */}
-      <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+      {/* On narrow screens both sections dissolve into one wrapping row:
+          controls first, then cluster, namespace and any step-up window. */}
+      <div className="flex min-w-0 items-center gap-3 max-md:contents">
         {/* Collapse/expand the secondary nav panel */}
         <NavToggle />
 
         {/* Cluster switcher */}
-        <ClusterSwitcher />
+        <div className="hidden basis-full max-md:order-1 max-md:block" />
+        <div className="min-w-0 max-md:order-1">
+          <ClusterSwitcher />
+        </div>
 
         {/* Namespace selector */}
         <select
           aria-label="Select namespace"
+          className="min-w-0 max-md:order-1 max-md:flex-1"
           // Restored from storage in the browser, so the server markup shows
           // the placeholder and the client then shows the restored selection.
           value={isClient ? namespace : "all"}
@@ -122,13 +122,12 @@ export default function TopBarV2() {
         {/* Search trigger */}
         <button
           type="button"
+          aria-label="Search"
+          className="flex items-center gap-2 md:min-w-[180px] max-md:mr-auto"
           onClick={() => {
             globalThis.dispatchEvent(new CustomEvent("open-command-palette"));
           }}
           style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
             padding: "4px 12px",
             borderRadius: "6px",
             background: "var(--bg-elevated)",
@@ -136,7 +135,6 @@ export default function TopBarV2() {
             color: "var(--text-muted)",
             fontSize: "13px",
             cursor: "pointer",
-            minWidth: "180px",
           }}
         >
           <svg
@@ -153,6 +151,7 @@ export default function TopBarV2() {
           </svg>
           <span>Search</span>
           <span
+            className="max-md:hidden"
             style={{
               marginLeft: "auto",
               fontSize: "11px",
@@ -168,9 +167,11 @@ export default function TopBarV2() {
       </div>
 
       {/* Right section: elevated window + theme + notifications + user */}
-      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      <div className="flex shrink-0 items-center gap-2 max-md:contents">
         {/* Open step-up window, when there is one */}
-        <ElevatedIndicator />
+        <div className="max-md:order-1">
+          <ElevatedIndicator />
+        </div>
 
         {/* Create and apply shortcuts */}
         <QuickActionsFab />
@@ -224,7 +225,7 @@ export default function TopBarV2() {
                 alignItems: "center",
                 justifyContent: "center",
                 fontSize: "12px",
-                fontWeight: 600,
+                fontWeight: 500,
                 flexShrink: 0,
               }}
             >
@@ -266,7 +267,7 @@ export default function TopBarV2() {
                 <div
                   style={{
                     fontSize: "13px",
-                    fontWeight: 600,
+                    fontWeight: 500,
                     color: "var(--text-primary)",
                   }}
                 >

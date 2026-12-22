@@ -53,7 +53,7 @@ function TopConsumers() {
 
   return (
     <WidgetShell
-      title="Top Consumers"
+      title="Top consumers"
       action={
         <div
           className="flex items-center gap-1"
@@ -67,7 +67,7 @@ function TopConsumers() {
               type="button"
               aria-pressed={m === metric}
               onClick={() => setMetric(m)}
-              className="rounded-md px-2 py-0.5 text-[11px] font-semibold no-underline"
+              className="rounded-md px-2 py-0.5 text-[11px] font-medium no-underline"
               style={{
                 background: m === metric ? "var(--bg-hover)" : "transparent",
                 color:
@@ -110,7 +110,7 @@ function TopConsumers() {
           data-testid="top-consumers-empty"
           className="py-4 text-center text-xs text-text-muted"
         >
-          Prometheus reported no pod {CONSUMER_LABEL[metric].toLowerCase()}{" "}
+          Prometheus reported no pod {metric === "cpu" ? "CPU" : "memory"}{" "}
           usage.
         </p>
       ) : (
@@ -126,7 +126,7 @@ function TopConsumers() {
                 className="min-w-0 flex-1 truncate text-text-secondary no-underline hover:text-accent"
               >
                 {row.pod}
-                <span className="ml-1.5 text-[10px] text-text-muted">
+                <span className="ml-2 text-[11px] text-text-muted">
                   {row.namespace}
                 </span>
               </a>
@@ -138,11 +138,11 @@ function TopConsumers() {
                   className="block h-full rounded-sm"
                   style={{
                     width: `${max > 0 ? Math.round((row.value / max) * 100) : 0}%`,
-                    background: "var(--accent)",
+                    background: "var(--text-muted)",
                   }}
                 />
               </span>
-              <span className="w-16 shrink-0 text-right font-mono font-semibold text-text-primary">
+              <span className="w-16 shrink-0 text-right font-mono tabular-nums text-text-primary">
                 {formatConsumerValue(metric, row.value)}
               </span>
             </li>
@@ -177,9 +177,9 @@ function TopConsumers() {
 
       <a
         href="/workloads/pods"
-        className="mt-2 block text-xs text-accent no-underline"
+        className="mt-3 block text-xs text-accent no-underline"
       >
-        View all pods →
+        View all pods
       </a>
     </WidgetShell>
   );
@@ -187,7 +187,7 @@ function TopConsumers() {
 
 registerWidget({
   id: "top-consumers",
-  title: "Top Consumers",
+  title: "Top consumers",
   family: "workloads",
   scopes: ["overview"],
   // Both slugs, because the toggle is a view choice rather than stored state

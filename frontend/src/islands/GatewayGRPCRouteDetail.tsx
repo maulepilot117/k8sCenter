@@ -104,7 +104,7 @@ export default function GatewayGRPCRouteDetailIsland({
                   <h4 className="text-xs font-medium text-text-muted mb-2">
                     Matches
                   </h4>
-                  <div className="rounded border border-border-primary overflow-hidden">
+                  <div className="rounded border border-border-primary overflow-x-auto">
                     <table className="min-w-full divide-y divide-border-subtle">
                       <thead className="bg-surface">
                         <tr>

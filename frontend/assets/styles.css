@@ -56,6 +56,15 @@ body {
   --grid-gap: clamp(12px, 1vw, 24px);
 }
 
+/* Narrow screens: the top bar has two rows, and pages sit closer to the
+   edge. Must follow the default above, or the default wins. */
+@media (max-width: 767px) {
+  :root {
+    --topbar-height: 104px;
+    --content-padding: 16px;
+  }
+}
+
 /* ── Theme color tokens — generated from shared/themes/*.json ──
    The generator (tools/theme-gen/main.ts) is the canonical source for both
    web (this CSS) and mobile (mobile/lib/theme/themes.g.dart). Do not edit

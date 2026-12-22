@@ -229,10 +229,10 @@ describe("network-tile", () => {
     expect(container.textContent).toContain("6h");
   });
 
-  test("shows zero throughput for empty series", () => {
+  test("shows no figure for empty series", () => {
     seed("dashboard-trends", trends([], []));
     const { container } = mount("network-tile");
-    expect(container.textContent).toContain("0");
+    expect(container.textContent).toContain("RX—Mbps");
   });
 
   test("re-renders when the trends change", () => {
@@ -252,7 +252,7 @@ describe("pods-tile", () => {
     seed("dashboard-summary", summary());
     const { container } = mount("pods-tile");
     expect(container.textContent).toContain("42");
-    expect(container.textContent).toContain("/37 running");
+    expect(container.textContent).toContain("total, 37 running");
   });
 
   test("shows no running line while the summary is absent", () => {
@@ -269,8 +269,8 @@ describe("pods-tile", () => {
         summary({ pods: { total: 7, running: 5, pending: 1, failed: 1 } }),
       );
     });
-    expect(container.textContent).toContain("/5 running");
-    expect(container.textContent).not.toContain("/37 running");
+    expect(container.textContent).toContain("total, 5 running");
+    expect(container.textContent).not.toContain("total, 37 running");
   });
 });
 
@@ -286,6 +286,8 @@ describe("resource-utilization", () => {
   test("still renders its card without any trends", () => {
     const { container } = mount("resource-utilization");
     expect(container.textContent).toContain("Resource utilization");
+    expect(container.textContent).toContain("Loading trends…");
+    expect(container.textContent).not.toContain("Prometheus");
   });
 
   test("hands the response's window to the chart", () => {
@@ -471,7 +473,7 @@ describe("pending-pods", () => {
     seed("pods-list", { items: [restartedPod("ok", 0)], total: 1 });
     const { container } = mount("pending-pods");
     expect(container.textContent).toContain(
-      "Every pod has been scheduled and started.",
+      "No unschedulable or starting pods.",
     );
   });
 
@@ -479,7 +481,7 @@ describe("pending-pods", () => {
     seed("pods-list", { items: null, total: 0 });
     const { container } = mount("pending-pods");
     expect(container.textContent).toContain("cannot read");
-    expect(container.textContent).not.toContain("Every pod has been");
+    expect(container.textContent).not.toContain("No unschedulable");
   });
 
   test("re-renders when the pod list changes", () => {
@@ -507,7 +509,7 @@ describe("pod-restarts", () => {
     const { container } = mount("pod-restarts");
     const text = container.textContent ?? "";
     expect(text).toContain("1 crash-looping");
-    expect(text).toContain("looping");
+    expect(text).toContain("Looping");
     expect(text).not.toContain("quiet");
     expect(text.indexOf("loopy")).toBeLessThan(text.indexOf("calm-many"));
   });

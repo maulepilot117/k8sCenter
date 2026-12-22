@@ -267,10 +267,10 @@ export type NodeConditionKind = (typeof NODE_CONDITION_KINDS)[number];
 
 export const NODE_CONDITION_LABEL: Readonly<Record<NodeConditionKind, string>> =
   {
-    "not-ready": "Not Ready",
-    "memory-pressure": "Memory Pressure",
-    "disk-pressure": "Disk Pressure",
-    "pid-pressure": "PID Pressure",
+    "not-ready": "Not ready",
+    "memory-pressure": "Memory pressure",
+    "disk-pressure": "Disk pressure",
+    "pid-pressure": "PID pressure",
   };
 
 /** Which `status.conditions[].type` maps to which pressure finding. A pressure

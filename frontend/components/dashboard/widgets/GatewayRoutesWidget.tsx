@@ -51,15 +51,7 @@ function GatewayRoutes() {
         view.readable ? (
           <span
             data-testid="gateway-routes-total"
-            className="text-xs font-semibold"
-            style={{
-              color:
-                view.notReady > 0
-                  ? "var(--error)"
-                  : view.unattached > 0
-                    ? "var(--warning)"
-                    : "var(--success)",
-            }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.gatewayCount} gateway{view.gatewayCount === 1 ? "" : "s"}
           </span>
@@ -85,6 +77,10 @@ function GatewayRoutes() {
           className="py-4 text-center text-xs text-text-muted"
         >
           Gateway API is installed but no Gateway you can see is declared yet.
+          {view.unattached > 0 &&
+            ` ${view.unattached} HTTP route${
+              view.unattached === 1 ? " is" : "s are"
+            } attached to no gateway you can see.`}
         </p>
       ) : (
         <>
@@ -95,7 +91,9 @@ function GatewayRoutes() {
             {view.routeCount} HTTP route{view.routeCount === 1 ? "" : "s"} you
             can see
             {view.unattached === 0
-              ? ", all attached to a gateway."
+              ? view.routeCount === 0
+                ? "."
+                : ", all attached to a gateway."
               : `, ${view.unattached} of them attached to no gateway you can see.`}
           </p>
 
@@ -113,11 +111,12 @@ function GatewayRoutes() {
               count={view.unattached}
               color="var(--warning)"
             />
-            <SeverityCount
-              label="programmed"
-              count={view.gatewayCount - view.unreadableRows - view.notReady}
-              color="var(--success)"
-            />
+            {view.gatewayCount - view.unreadableRows - view.notReady > 0 && (
+              <span className="self-center text-xs tabular-nums text-text-muted">
+                {view.gatewayCount - view.unreadableRows - view.notReady}{" "}
+                programmed
+              </span>
+            )}
           </div>
 
           {view.rows.length === 0 ? (
@@ -166,7 +165,7 @@ function GatewayRoutes() {
         href={GATEWAY_API_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View Gateway API →
+        View Gateway API
       </a>
     </WidgetShell>
   );
@@ -196,24 +195,20 @@ function GatewayItem({ row }: { row: GatewayRow }) {
           {row.name}
         </span>
         <span
-          className="shrink-0 text-[10px] font-medium"
-          style={{
-            color:
-              row.ready === true
-                ? "var(--success)"
-                : row.ready === false
-                  ? "var(--error)"
-                  : "var(--text-muted)",
-          }}
+          className="shrink-0 text-[11px] text-text-muted"
+          style={row.ready === false ? { color: "var(--error)" } : undefined}
         >
           {row.ready === true
-            ? "programmed"
+            ? "Programmed"
             : row.ready === false
-              ? "not programmed"
-              : "no status yet"}
+              ? "Not programmed"
+              : "No status yet"}
         </span>
       </span>
-      <span className="flex items-center gap-1.5 truncate text-[10px] text-text-muted">
+      <span
+        title={[row.namespace, row.className].filter(Boolean).join(" · ")}
+        className="truncate text-[11px] text-text-muted"
+      >
         {row.namespace}
         {row.className === "" ? "" : ` · ${row.className}`}
         {` · ${row.listeners} listener${row.listeners === 1 ? "" : "s"}`}

@@ -429,17 +429,6 @@ export default function VeleroDashboard({
               }
             }}
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              style={{ marginRight: "4px", verticalAlign: "middle" }}
-            >
-              <path d="M4 8h8M8 4v8" />
-            </svg>
             {createLabel}
           </Button>
         )}

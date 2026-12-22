@@ -218,49 +218,52 @@ export default function HelmRepositorySettings() {
           </p>
         )}
         {repos && repos.length > 0 && (
-          <table className="w-full text-left text-sm text-text-primary">
-            <thead className="text-xs text-text-muted [&_th]:font-medium">
-              <tr>
-                <th className="py-1 pr-3">Name</th>
-                <th className="py-1 pr-3">Kind</th>
-                <th className="py-1 pr-3">URL</th>
-                <th className="py-1 pr-3">Credentials</th>
-                <th className="py-1" />
-              </tr>
-            </thead>
-            <tbody>
-              {repos.map((r) => (
-                <tr key={r.id} className="border-t border-border-subtle">
-                  <td className="py-2 pr-3 font-mono">{r.name}</td>
-                  <td className="py-2 pr-3">{r.kind}</td>
-                  <td className="py-2 pr-3 font-mono">{r.url}</td>
-                  <td className="py-2 pr-3">
-                    {r.hasPassword ? "Set" : "None"}
-                  </td>
-                  <td className="flex gap-2 py-2">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      aria-label={`Edit ${r.name}`}
-                      onClick={() => setEditing(r)}
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      aria-label={`Delete ${r.name}`}
-                      onClick={() => setDeleting(r)}
-                    >
-                      Delete
-                    </Button>
-                  </td>
+          <div className="overflow-x-auto">
+            {" "}
+            <table className="w-full min-w-[480px] text-left text-sm text-text-primary">
+              <thead className="text-xs text-text-muted [&_th]:font-medium">
+                <tr>
+                  <th className="py-1 pr-3">Name</th>
+                  <th className="py-1 pr-3">Kind</th>
+                  <th className="py-1 pr-3">URL</th>
+                  <th className="py-1 pr-3">Credentials</th>
+                  <th className="py-1" />
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {repos.map((r) => (
+                  <tr key={r.id} className="border-t border-border-subtle">
+                    <td className="py-2 pr-3 font-mono">{r.name}</td>
+                    <td className="py-2 pr-3">{r.kind}</td>
+                    <td className="py-2 pr-3 font-mono">{r.url}</td>
+                    <td className="py-2 pr-3">
+                      {r.hasPassword ? "Set" : "None"}
+                    </td>
+                    <td className="flex gap-2 py-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        aria-label={`Edit ${r.name}`}
+                        onClick={() => setEditing(r)}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        aria-label={`Delete ${r.name}`}
+                        onClick={() => setDeleting(r)}
+                      >
+                        Delete
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
         {editing === undefined ? (
           <div>

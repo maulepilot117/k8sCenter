@@ -420,126 +420,131 @@ export default function RoleBindingWizard({
             <p className="text-sm text-danger">{errors.subjects}</p>
           )}
 
-          <table className="w-full table-fixed text-sm">
-            <thead>
-              <tr className="border-b border-border-primary text-left text-xs text-text-muted">
-                <th className="w-40 py-2 pr-2 font-medium">Kind</th>
-                <th className="py-2 pr-2 font-medium">Name</th>
-                <th className="w-40 py-2 pr-2 font-medium">Namespace</th>
-                <th className="w-8 py-2">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {form.subjects.map((subject, idx) => (
-                <tr key={subjectKeys.keyAt(idx)} className="align-top">
-                  <td className="py-2 pr-2">
-                    <Select
-                      aria-label={`Kind of subject ${idx + 1}`}
-                      value={subject.kind}
-                      onChange={(e) =>
-                        updateSubject(idx, {
-                          kind: e.currentTarget.value as SubjectRow["kind"],
-                        })
-                      }
-                      options={["User", "Group", "ServiceAccount"].map((k) => ({
-                        value: k,
-                        label: k,
-                      }))}
-                    />
-                  </td>
-                  <td className="py-2 pr-2">
-                    <Input
-                      id={`subject-${idx}-name`}
-                      aria-label={`Name of subject ${idx + 1}`}
-                      value={subject.name}
-                      title={subject.name}
-                      onChange={(e) =>
-                        updateSubject(idx, { name: e.currentTarget.value })
-                      }
-                      placeholder="Subject name"
-                      error={errors[`subjects[${idx}].name`]}
-                    />
-                    {subject.kind === "User" && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setShowUserPicker((prev) =>
-                            prev === idx ? null : idx,
-                          );
-                          await fetchLocalUsers();
-                        }}
-                        className="mt-1 text-xs text-brand hover:underline"
-                        aria-expanded={showUserPicker === idx}
-                        title="Select from local users"
-                      >
-                        Local users
-                      </button>
-                    )}
-                    {showUserPicker === idx && (
-                      <div className="mt-1 rounded-md border border-border-primary bg-surface">
-                        {localUsersNote && (
-                          <p className="px-3 py-1 text-xs text-text-muted">
-                            {localUsersNote}
-                          </p>
-                        )}
-                        {localUsers.map((u) => (
-                          <button
-                            key={u.id}
-                            type="button"
-                            onClick={() => {
-                              updateSubject(idx, { name: u.k8sUsername });
-                              setShowUserPicker(null);
-                            }}
-                            className="block w-full px-3 py-1 text-left text-sm hover:bg-hover"
-                          >
-                            {u.k8sUsername}{" "}
-                            <span className="text-xs text-text-muted">
-                              ({u.username})
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-2 pr-2">
-                    {subject.kind === "ServiceAccount" ? (
-                      <Input
-                        id={`subject-${idx}-namespace`}
-                        aria-label={`Namespace of subject ${idx + 1}`}
-                        value={subject.namespace}
-                        title={subject.namespace}
+          <div className="overflow-x-auto">
+            {" "}
+            <table className="w-full min-w-[480px] table-fixed text-sm">
+              <thead>
+                <tr className="border-b border-border-primary text-left text-xs text-text-muted">
+                  <th className="w-40 py-2 pr-2 font-medium">Kind</th>
+                  <th className="py-2 pr-2 font-medium">Name</th>
+                  <th className="w-40 py-2 pr-2 font-medium">Namespace</th>
+                  <th className="w-8 py-2">
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-subtle">
+                {form.subjects.map((subject, idx) => (
+                  <tr key={subjectKeys.keyAt(idx)} className="align-top">
+                    <td className="py-2 pr-2">
+                      <Select
+                        aria-label={`Kind of subject ${idx + 1}`}
+                        value={subject.kind}
                         onChange={(e) =>
                           updateSubject(idx, {
-                            namespace: e.currentTarget.value,
+                            kind: e.currentTarget.value as SubjectRow["kind"],
                           })
                         }
-                        placeholder="Namespace"
-                        error={errors[`subjects[${idx}].namespace`]}
+                        options={["User", "Group", "ServiceAccount"].map(
+                          (k) => ({
+                            value: k,
+                            label: k,
+                          }),
+                        )}
                       />
-                    ) : (
-                      <span className="inline-block py-2 text-text-muted">
-                        —
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 text-right">
-                    {form.subjects.length > 1 && (
-                      <RemoveButton
-                        onClick={() => {
-                          subjectKeys.removeAt(idx);
-                          removeSubject(idx);
-                        }}
-                        title={`Remove subject ${idx + 1}`}
-                        className="mt-1"
+                    </td>
+                    <td className="py-2 pr-2">
+                      <Input
+                        id={`subject-${idx}-name`}
+                        aria-label={`Name of subject ${idx + 1}`}
+                        value={subject.name}
+                        title={subject.name}
+                        onChange={(e) =>
+                          updateSubject(idx, { name: e.currentTarget.value })
+                        }
+                        placeholder="Subject name"
+                        error={errors[`subjects[${idx}].name`]}
                       />
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      {subject.kind === "User" && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setShowUserPicker((prev) =>
+                              prev === idx ? null : idx,
+                            );
+                            await fetchLocalUsers();
+                          }}
+                          className="mt-1 text-xs text-brand hover:underline"
+                          aria-expanded={showUserPicker === idx}
+                          title="Select from local users"
+                        >
+                          Local users
+                        </button>
+                      )}
+                      {showUserPicker === idx && (
+                        <div className="mt-1 rounded-md border border-border-primary bg-surface">
+                          {localUsersNote && (
+                            <p className="px-3 py-1 text-xs text-text-muted">
+                              {localUsersNote}
+                            </p>
+                          )}
+                          {localUsers.map((u) => (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => {
+                                updateSubject(idx, { name: u.k8sUsername });
+                                setShowUserPicker(null);
+                              }}
+                              className="block w-full px-3 py-1 text-left text-sm hover:bg-hover"
+                            >
+                              {u.k8sUsername}{" "}
+                              <span className="text-xs text-text-muted">
+                                ({u.username})
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 pr-2">
+                      {subject.kind === "ServiceAccount" ? (
+                        <Input
+                          id={`subject-${idx}-namespace`}
+                          aria-label={`Namespace of subject ${idx + 1}`}
+                          value={subject.namespace}
+                          title={subject.namespace}
+                          onChange={(e) =>
+                            updateSubject(idx, {
+                              namespace: e.currentTarget.value,
+                            })
+                          }
+                          placeholder="Namespace"
+                          error={errors[`subjects[${idx}].namespace`]}
+                        />
+                      ) : (
+                        <span className="inline-block py-2 text-text-muted">
+                          —
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 text-right">
+                      {form.subjects.length > 1 && (
+                        <RemoveButton
+                          onClick={() => {
+                            subjectKeys.removeAt(idx);
+                            removeSubject(idx);
+                          }}
+                          title={`Remove subject ${idx + 1}`}
+                          className="mt-1"
+                        />
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
 
           <AddButton
             disabled={form.subjects.length >= MAX_SUBJECTS}

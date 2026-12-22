@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import type { Tone } from "@/components/ui/glass/StatusBadge.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
@@ -19,7 +20,6 @@ import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 const PAGE_SIZE = 50;
-const PANEL_WIDTH = 400;
 
 /** Map ThresholdStatus → glass tone */
 function thresholdTone(status: ThresholdStatus): Tone {
@@ -178,63 +178,27 @@ export default function NamespaceLimitsDashboard() {
 
       {/* Main content */}
       <div
-        style={{
-          flex: 1,
-          overflowY: "auto",
-          padding: "0",
-          marginRight: selectedNamespace ? `${PANEL_WIDTH}px` : 0,
-        }}
+        className={`min-w-0 flex-1 overflow-y-auto ${
+          selectedNamespace ? "xl:mr-[400px]" : ""
+        }`}
       >
-        {/* Page header */}
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            marginBottom: "4px",
-          }}
+        <PageHeader
+          title="Namespace limits"
+          description="Resource quotas and limit ranges, by namespace"
         >
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            Namespace Limits
-          </h1>
           {!loading && (
-            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <>
               <Button
-                type="button"
-                variant="primary"
-                onClick={() => setWizardOpen(true)}
-              >
-                Create limits
-              </Button>
-              <Button
-                type="button"
                 variant="ghost"
                 onClick={handleRefresh}
                 disabled={refreshing}
               >
-                {refreshing ? "Refreshing..." : "Refresh"}
+                {refreshing ? "Refreshing…" : "Refresh"}
               </Button>
-            </div>
+              <Button onClick={() => setWizardOpen(true)}>Create limits</Button>
+            </>
           )}
-        </div>
-        <p
-          style={{
-            margin: "4px 0 20px",
-            fontSize: "13px",
-            color: "var(--text-muted)",
-          }}
-        >
-          Resource quotas and limit ranges, by namespace
-        </p>
+        </PageHeader>
 
         {loading && (
           <div
@@ -344,7 +308,7 @@ export default function NamespaceLimitsDashboard() {
                 background: "var(--bg-surface)",
                 border: "1px solid var(--border-primary)",
                 borderRadius: "16px",
-                overflow: "hidden",
+                overflow: "auto hidden",
               }}
             >
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -571,7 +535,7 @@ export default function NamespaceLimitsDashboard() {
             right: 0,
             top: "var(--topbar-height, 56px)",
             height: "calc(100% - var(--topbar-height, 56px))",
-            width: `${PANEL_WIDTH}px`,
+            width: "min(400px, 100%)",
             overflowY: "auto",
             borderLeft: "1px solid var(--border-primary)",
             zIndex: 40,

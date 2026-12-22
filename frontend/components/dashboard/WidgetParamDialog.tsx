@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import ModalDialogShell from "@/components/dashboard/ModalDialogShell.tsx";
+import { Button } from "@/components/ui/Button.tsx";
 // Every rule this dialog enforces lives in lib/, under test, because this repo
 // has no component test harness (D-10) and each of them mirrors a rule the
 // server enforces on save. Do not move them back into this file: a drift
@@ -258,7 +259,7 @@ export default function WidgetParamDialog({
                 {/* A placeholder row, so an unfilled field reads as unfilled
                     rather than as the first namespace in the list. It carries
                     an empty value, which `paramValueError` refuses. */}
-                <option value="">Choose a {key}...</option>
+                <option value="">Choose a {key}…</option>
                 {/* A value the widget already carries that is not in the list
                     -- the namespace was deleted, or the list came back short
                     -- is offered anyway, so re-opening this dialog on a broken
@@ -297,27 +298,17 @@ export default function WidgetParamDialog({
       </div>
 
       <div className="flex justify-end gap-2 border-t border-border-subtle px-4 py-3">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="sm"
           data-testid="cancel-widget-params"
           onClick={onCancel}
-          className="rounded-lg px-3 py-1.5 text-xs font-medium text-text-muted hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
         >
           Cancel
-        </button>
-        <button
-          type="button"
-          data-testid="confirm-widget-params"
-          onClick={confirm}
-          className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
-          // The same exception EditToolbar.tsx and ConfirmDialog.tsx already
-          // make for this one colour: the theme token is `--bg-base`, whose
-          // utility would be `text-base` -- which Tailwind already owns as a
-          // font size. There is no colour utility to spell it with.
-          style={{ color: "var(--bg-base)" }}
-        >
+        </Button>
+        <Button size="sm" data-testid="confirm-widget-params" onClick={confirm}>
           {editing ? "Update" : "Add widget"}
-        </button>
+        </Button>
       </div>
     </ModalDialogShell>
   );

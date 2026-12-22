@@ -75,7 +75,7 @@ function PinnedResources() {
             href={PREFERENCES_START_HREF}
             className="text-xs text-accent no-underline"
           >
-            Open a resource and pin it →
+            Open a resource and pin it
           </a>
         </div>
       ) : (
@@ -141,7 +141,12 @@ function PinnedItem({ row }: { row: PinnedRow }) {
       >
         {row.name}
       </span>
-      <span className="shrink-0 font-mono text-[10px] text-text-muted">
+      <span
+        className="max-w-1/2 shrink-0 truncate font-mono text-[11px] text-text-muted"
+        title={[row.kind || "unknown kind", row.namespace]
+          .filter(Boolean)
+          .join(" · ")}
+      >
         {row.kind === "" ? "unknown kind" : row.kind}
         {row.namespace === "" ? "" : ` · ${row.namespace}`}
       </span>

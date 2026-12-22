@@ -258,7 +258,7 @@ export default function EditToolbar({
         // spell this with.
         style={{ color: "var(--bg-base)" }}
       >
-        {saving ? "Saving..." : "Save"}
+        {saving ? "Saving…" : "Save"}
       </button>
     </div>
   );

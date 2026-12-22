@@ -16,12 +16,6 @@ import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
  * snapshot the endpoint returned, not just these. */
 const ROW_LIMIT = 5;
 
-const WORST_COLORS: Record<string, string> = {
-  error: "var(--error)",
-  pending: "var(--warning)",
-  ready: "var(--success)",
-};
-
 /**
  * Whether the cluster's VolumeSnapshots are actually usable.
  *
@@ -58,13 +52,12 @@ function SnapshotHealth() {
 
   return (
     <WidgetShell
-      title="Volume Snapshots"
+      title="Volume snapshots"
       action={
         view.readable && view.worst !== null ? (
           <span
             data-testid="snapshot-health-summary"
-            className="text-xs"
-            style={{ color: WORST_COLORS[view.worst] ?? "var(--text-muted)" }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.total} snapshot{view.total === 1 ? "" : "s"}
           </span>
@@ -108,7 +101,7 @@ function SnapshotHealth() {
             <SeverityCount
               label="ready"
               count={view.counts.ready}
-              color="var(--success)"
+              color="var(--text-muted)"
             />
           </div>
 
@@ -159,7 +152,7 @@ function SnapshotHealth() {
         href={SNAPSHOTS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all snapshots →
+        View all snapshots
       </a>
     </WidgetShell>
   );
@@ -192,8 +185,10 @@ function SnapshotItem({ row }: { row: SnapshotRow }) {
         </span>
       </span>
       <span
-        className="truncate text-[10px] text-text-muted"
-        title={row.errorMessage}
+        className="truncate text-[11px] text-text-muted"
+        title={[row.namespace, row.sourcePVC, row.errorMessage]
+          .filter(Boolean)
+          .join(" · ")}
       >
         {row.namespace}
         {row.sourcePVC === "" ? "" : ` · ${row.sourcePVC}`}
@@ -205,7 +200,7 @@ function SnapshotItem({ row }: { row: SnapshotRow }) {
 
 registerWidget({
   id: "snapshot-health",
-  title: "Volume Snapshots",
+  title: "Volume snapshots",
   family: "data-protection",
   scopes: ["overview"],
   sources: ["snapshots-list"],

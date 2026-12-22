@@ -83,7 +83,7 @@ describe("storage-capacity", () => {
       "2 classes",
     );
     expect(body().getByText("fast-ssd")).toBeTruthy();
-    expect(body().getByText("default")).toBeTruthy();
+    expect(body().getByText("Default")).toBeTruthy();
     expect(body().getByText("91%")).toBeTruthy();
     expect(body().getByText("data-0")).toBeTruthy();
     expect(body().queryByTestId("storage-capacity-no-default")).toBeNull();
@@ -231,7 +231,7 @@ describe("certs-expiring", () => {
     });
     expect(body().queryByText("api-tls")).toBeNull();
     expect(body().getByText("web-tls")).toBeTruthy();
-    expect(body().getByText("expired")).toBeTruthy();
+    expect(body().getByText("Expired")).toBeTruthy();
     expect(body().getByText("20d left")).toBeTruthy();
     expect(body().getByTestId("certs-expiring-summary").textContent).toBe(
       "2 of 2 expiring",
@@ -258,6 +258,16 @@ describe("mtls-coverage", () => {
       "1 of 2 meshed workloads enforce strict mTLS.",
     );
     expect(body().getByText("legacy-api")).toBeTruthy();
+  });
+
+  test("only the postures that need attention are filled", () => {
+    seed("mesh-mtls", {
+      workloads: [wl({}), wl({ workload: "legacy-api", state: "inactive" })],
+    });
+    renderWidget("mtls-coverage");
+    const counts = body().getByTestId("mtls-coverage-counts");
+    expect(counts.textContent).toBe("1 inactive1 strict");
+    expect(counts.querySelectorAll("[style]").length).toBe(1);
   });
 
   test("an installed mesh with no workloads says so", () => {

@@ -15,7 +15,7 @@ import { fuzzySearch } from "@/lib/fuzzy-search.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
-function buildSearchIndex(): SearchItem[] {
+export function buildSearchIndex(): SearchItem[] {
   const items: SearchItem[] = [];
 
   // Navigation items from DOMAIN_SECTIONS
@@ -88,33 +88,29 @@ function buildSearchIndex(): SearchItem[] {
     { label: "Create Secret", href: "/config/secrets?action=create" },
     { label: "Create Ingress", href: "/networking/ingresses?action=create" },
     {
-      label: "Create Network Policy",
+      label: "Create NetworkPolicy",
       href: "/networking/networkpolicies?action=create",
-    },
-    {
-      label: "Create Namespace Limits",
-      href: "/config/namespace-limits?action=create",
     },
     { label: "Create HPA", href: "/scaling/hpas?action=create" },
     { label: "Create PDB", href: "/scaling/pdbs?action=create" },
-    { label: "Create Namespace", href: "/cluster/namespaces?action=create" },
-    { label: "Investigate Resource", href: "/observability/investigate" },
+    { label: "Create Namespace", href: "/cluster/namespaces/new" },
+    { label: "Investigate resource", href: "/observability/investigate" },
     { label: "Create RoleBinding", href: "/rbac/rolebindings/new" },
     {
       label: "Create ClusterRoleBinding",
       href: "/rbac/clusterrolebindings/new",
     },
-    { label: "Create Policy", href: "/security/create-policy" },
-    { label: "Create User", href: "/settings/users?action=create" },
-    { label: "View Policies", href: "/security/policies" },
-    { label: "View Violations", href: "/security/violations" },
-    { label: "View GitOps Applications", href: "/gitops/applications" },
+    { label: "Create policy", href: "/security/create-policy" },
+    { label: "Create user", href: "/settings/users/new" },
+    { label: "View policies", href: "/security/policies" },
+    { label: "View violations", href: "/security/violations" },
+    { label: "View GitOps applications", href: "/gitops/applications" },
     { label: "View ApplicationSets", href: "/gitops/applicationsets" },
-    { label: "View GitOps Notifications", href: "/gitops/notifications" },
-    { label: "View Vulnerabilities", href: "/security/vulnerabilities" },
-    { label: "View Certificates", href: "/security/certificates" },
+    { label: "View GitOps notifications", href: "/gitops/notifications" },
+    { label: "View vulnerabilities", href: "/security/vulnerabilities" },
+    { label: "View certificates", href: "/security/certificates" },
     {
-      label: "View Expiring Certificates",
+      label: "View expiring certificates",
       href: "/security/certificates?status=expiring",
     },
     {
@@ -130,11 +126,11 @@ function buildSearchIndex(): SearchItem[] {
       href: "/security/certificates/cluster-issuers/new",
     },
     { label: "Create PVC", href: "/storage/pvcs?action=create" },
-    { label: "Create StorageClass", href: "/storage/overview?action=create" },
-    { label: "Create Volume Snapshot", href: "/storage/snapshots/new" },
-    { label: "Schedule Snapshot", href: "/storage/snapshots/schedule" },
+    { label: "Create StorageClass", href: "/tools/storageclass-wizard" },
+    { label: "Create VolumeSnapshot", href: "/storage/snapshots/new" },
+    { label: "Schedule snapshot", href: "/storage/snapshots/schedule" },
     {
-      label: "External Secrets Dashboard",
+      label: "External Secrets dashboard",
       href: "/external-secrets/dashboard",
     },
     {
@@ -162,19 +158,19 @@ function buildSearchIndex(): SearchItem[] {
       href: "/external-secrets/cluster-stores?action=create",
     },
     {
-      label: "View ExternalSecrets Chain",
+      label: "View ExternalSecrets chain",
       href: "/external-secrets/chain",
     },
     { label: "View Gateway API", href: "/networking/gateway-api" },
-    { label: "View Service Mesh", href: "/networking/mesh" },
-    { label: "View Mesh Routing", href: "/networking/mesh/routing" },
-    { label: "View mTLS Posture", href: "/networking/mesh/mtls" },
-    { label: "View Notifications", href: "/notifications" },
-    { label: "Notification Channels", href: "/admin/notifications/channels" },
-    { label: "Notification Rules", href: "/admin/notifications/rules" },
-    { label: "View Namespace Limits", href: "/config/namespace-limits" },
+    { label: "View service mesh", href: "/networking/mesh" },
+    { label: "View mesh routing", href: "/networking/mesh/routing" },
+    { label: "View mTLS posture", href: "/networking/mesh/mtls" },
+    { label: "View notifications", href: "/notifications" },
+    { label: "Notification channels", href: "/admin/notifications/channels" },
+    { label: "Notification rules", href: "/admin/notifications/rules" },
+    { label: "View namespace limits", href: "/config/namespace-limits" },
     {
-      label: "Create Namespace Limits",
+      label: "Create namespace limits",
       href: "/config/namespace-limits/new",
     },
     { label: "Create Backup", href: "/backup/backups?action=create" },
@@ -195,7 +191,7 @@ function buildSearchIndex(): SearchItem[] {
 }
 
 const TYPE_LABELS: Record<string, string> = {
-  action: "Quick Actions",
+  action: "Quick actions",
   resource: "Resources",
   navigation: "Navigation",
 };
@@ -276,15 +272,23 @@ export default function CommandPalette() {
 
   if (!open) return null;
 
+  // Keeps the arrow-key selection inside the scrolled list.
+  const moveTo = (index: number) => {
+    setSelectedIndex(index);
+    document
+      .getElementById(flatResults[index]?.id ?? "")
+      ?.scrollIntoView?.({ block: "nearest" });
+  };
+
   const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
-        setSelectedIndex((i) => Math.min(i + 1, flatResults.length - 1));
+        moveTo(Math.min(selectedIndex + 1, flatResults.length - 1));
         break;
       case "ArrowUp":
         e.preventDefault();
-        setSelectedIndex((i) => Math.max(i - 1, 0));
+        moveTo(Math.max(selectedIndex - 1, 0));
         break;
       case "Enter":
         e.preventDefault();
@@ -314,7 +318,7 @@ export default function CommandPalette() {
         display: "flex",
         alignItems: "flex-start",
         justifyContent: "center",
-        paddingTop: "min(20vh, 120px)",
+        padding: "min(20vh, 120px) 16px 0",
       }}
       className="glass-scrim"
       onClick={(e) => {
@@ -355,7 +359,7 @@ export default function CommandPalette() {
           <input
             ref={inputRef}
             type="text"
-            placeholder="Search commands, resources, pages..."
+            placeholder="Search commands, resources, pages…"
             value={query}
             role="combobox"
             aria-expanded="true"
@@ -369,6 +373,7 @@ export default function CommandPalette() {
             onKeyDown={handleInputKeyDown}
             style={{
               flex: 1,
+              minWidth: 0,
               background: "transparent",
               border: "none",
               outline: "none",
@@ -394,7 +399,7 @@ export default function CommandPalette() {
           id="cmd-results"
           role="listbox"
           style={{
-            maxHeight: "360px",
+            maxHeight: "min(360px, 50vh)",
             overflowY: "auto",
             padding: "8px 0",
           }}
@@ -423,8 +428,10 @@ export default function CommandPalette() {
                   role="option"
                   aria-selected={index === selectedIndex}
                   onClick={() => selectItem(item)}
-                  onMouseEnter={() => {
-                    setSelectedIndex(index);
+                  onMouseMove={(e) => {
+                    // The arrow keys scroll rows under a resting pointer,
+                    // which is not the user pointing at them.
+                    if (e.movementX || e.movementY) setSelectedIndex(index);
                   }}
                   style={{
                     display: "flex",
@@ -446,6 +453,7 @@ export default function CommandPalette() {
                   }}
                 >
                   <span
+                    title={item.label}
                     style={{
                       flex: 1,
                       overflow: "hidden",
@@ -457,10 +465,14 @@ export default function CommandPalette() {
                   </span>
                   {item.detail && (
                     <span
+                      title={item.detail}
                       style={{
                         fontSize: "11px",
                         color: "var(--text-muted)",
-                        flexShrink: 0,
+                        maxWidth: "45%",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
                       }}
                     >
                       {item.detail}
@@ -476,10 +488,8 @@ export default function CommandPalette() {
                   style={{
                     padding: "6px 16px 4px",
                     fontSize: "11px",
-                    fontWeight: 600,
+                    fontWeight: 500,
                     color: "var(--text-muted)",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.05em",
                   }}
                 >
                   {TYPE_LABELS[group.type] ?? group.type}
@@ -508,7 +518,7 @@ export default function CommandPalette() {
                 border: "1px solid var(--border-subtle)",
                 borderRadius: "3px",
                 padding: "1px 4px",
-                fontSize: "10px",
+                fontSize: "11px",
               }}
             >
               {"\u2191\u2193"}
@@ -521,7 +531,7 @@ export default function CommandPalette() {
                 border: "1px solid var(--border-subtle)",
                 borderRadius: "3px",
                 padding: "1px 4px",
-                fontSize: "10px",
+                fontSize: "11px",
               }}
             >
               {"\u21B5"}
@@ -534,7 +544,7 @@ export default function CommandPalette() {
                 border: "1px solid var(--border-subtle)",
                 borderRadius: "3px",
                 padding: "1px 4px",
-                fontSize: "10px",
+                fontSize: "11px",
               }}
             >
               esc

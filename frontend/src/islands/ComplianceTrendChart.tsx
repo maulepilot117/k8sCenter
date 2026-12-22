@@ -550,7 +550,7 @@ export default function ComplianceTrendChart() {
 
       {!loading && !error && (realPoints.length > 0 || gapDays.length > 0) && (
         <>
-          <div className="flex gap-6 mb-4 text-sm">
+          <div className="flex flex-wrap gap-6 mb-4 text-sm">
             {current !== null && (
               <div>
                 <span className="text-text-muted">Latest</span>
