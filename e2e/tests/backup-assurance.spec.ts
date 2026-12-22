@@ -484,7 +484,7 @@ test.describe("Backup assurance (stubbed states)", () => {
     const surface = page.getByTestId("assurance-surface-state");
     await expect(surface).toHaveAttribute("data-state", "unknown");
     await expect(surface).toContainText(
-      "Backup state is unknown — Velero could not be observed.",
+      "Backup state is unknown: Velero could not be observed.",
     );
     for (const c of ["overdue", "failed", "paused", "never_run"]) {
       const tile = page.getByTestId(`assurance-count-${c}`);
@@ -1255,7 +1255,7 @@ test.describe("Backup overview assurance cross-link (stubbed)", () => {
     await stubOverviewLists(page);
     await page.goto("/backup");
     await expect(page.getByTestId("velero-assurance-state")).toHaveText(
-      "State: unknown",
+      "Backup state is unknown: Velero could not be observed.",
     );
     await expect(page.getByTestId("velero-assurance-open-count")).toHaveCount(
       0,
@@ -1275,7 +1275,7 @@ test.describe("Backup overview assurance cross-link (stubbed)", () => {
     });
     await stubOverviewLists(page);
     await page.goto("/backup");
-    await expect(page.getByText("Backup & Restore").first()).toBeVisible({
+    await expect(page.getByText("Backup and restore").first()).toBeVisible({
       timeout: 15_000,
     });
     await expect(page.getByTestId("velero-assurance-strip")).toHaveCount(0);

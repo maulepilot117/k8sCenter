@@ -52,3 +52,28 @@ test("a schedule without a newest backup shows no outcome", () => {
   expect(el.querySelector('[title^="Newest backup"]')).toBeNull();
   expect(el.textContent).not.toContain("Newest backup:");
 });
+
+const nextRunCell = (el: Element) =>
+  el.querySelectorAll('[role="row"]')[1].querySelectorAll('[role="cell"]')[6];
+
+test("the next run reads as time from now, with the date on hover", () => {
+  const at = new Date(Date.now() + 4.5 * 3_600_000).toISOString();
+  const cell = nextRunCell(mount([schedule({ nextRunTime: at })]));
+  expect(cell.textContent).toBe("in 4h");
+  expect(cell.querySelector("[title]")).not.toBeNull();
+});
+
+test("a next run that has passed is due now, not a negative age", () => {
+  const cell = nextRunCell(
+    mount([schedule({ nextRunTime: "2020-01-01T00:00:00Z" })]),
+  );
+  expect(cell.textContent).toBe("due now");
+});
+
+test("a paused schedule has no next run and says why", () => {
+  const cell = nextRunCell(mount([schedule({ paused: true })]));
+  expect(cell.textContent).toBe("—");
+  expect(cell.querySelector("[title]")?.getAttribute("title")).toBe(
+    "Paused, no run is scheduled",
+  );
+});

@@ -21,16 +21,16 @@ import {
  * The Velero dashboard loads status, backups, restores, schedules and
  * locations together. It explains a missing Velero, lists the tab's items
  * with a search box, opens the matching wizard, refreshes on demand, and
- * deletes a backup or schedule after a browser confirm (reloading after).
+ * deletes a backup or schedule after a typed confirmation (reloading after).
  * The overview adds counts, a health donut and a read-only assurance strip.
  */
 const bunFetch = globalThis.fetch;
 const bunWebSocket = globalThis.WebSocket;
-const bunConfirm = globalThis.confirm;
 const bunAlert = globalThis.alert;
 setupDom({ browser: true });
 
 const { default: VeleroDashboard } = await import("./VeleroDashboard.tsx");
+const { clusterEpoch } = await import("@/src/lib/cluster.ts");
 const { resetRubrikStatusForTest } = await import("@/src/lib/rubrik-status.ts");
 
 class QuietWebSocket {
@@ -47,8 +47,6 @@ interface Call {
   url: string;
 }
 let calls: Call[] = [];
-let confirmAnswer = true;
-let confirmMessages: string[] = [];
 let alerts: string[] = [];
 
 const backup = (name: string, extra: Record<string, unknown> = {}) => ({
@@ -116,15 +114,9 @@ function fail(status: number, reason?: string) {
 beforeEach(() => {
   calls = [];
   alerts = [];
-  confirmMessages = [];
-  confirmAnswer = true;
   api = { detected: true };
   resetRubrikStatusForTest();
   globalThis.WebSocket = QuietWebSocket as unknown as typeof WebSocket;
-  globalThis.confirm = ((m: string) => {
-    confirmMessages.push(m);
-    return confirmAnswer;
-  }) as typeof confirm;
   globalThis.alert = ((m: string) => {
     alerts.push(m);
   }) as typeof alert;
@@ -138,7 +130,8 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     calls.push({ method, url });
     if (method === "DELETE") {
-      return api.deleteStatus ? fail(api.deleteStatus) : json({});
+      if (api.deleteStatus) return fail(api.deleteStatus);
+      return new Response(null, { status: 204 });
     }
     if (url.includes("/velero/assurance/status")) {
       const a = api.assurance ?? { status: 500 };
@@ -214,7 +207,6 @@ afterEach(() => {
   disconnectWS();
   globalThis.fetch = bunFetch;
   globalThis.WebSocket = bunWebSocket;
-  globalThis.confirm = bunConfirm;
   globalThis.alert = bunAlert;
   setAccessToken(null);
   window.history.replaceState(null, "", "/");
@@ -244,7 +236,7 @@ test("loads all five resources and lists backups with a count", async () => {
   expect(text).toContain("2 backups");
   expect(text).toContain("nightly-1");
   expect(text).toContain("nightly-2");
-  expect(text).toContain("0W/2E");
+  expect(text).toContain("2 errors");
 });
 
 test("a single item is not pluralised", async () => {
@@ -259,9 +251,9 @@ test("explains that Velero is not installed", async () => {
   api.detected = false;
   const view = render(<VeleroDashboard initialTab="backups" />);
   await settle();
-  expect(view.container.textContent).toContain("Velero Not Detected");
+  expect(view.container.textContent).toContain("Velero not detected");
   expect(view.container.querySelector("input")).toBeNull();
-  expect(body().queryByRole("button", { name: /New Backup/ })).not.toBeNull();
+  expect(body().queryByRole("button", { name: /New backup/ })).not.toBeNull();
 });
 
 test("shows an error when the data cannot be loaded", async () => {
@@ -269,6 +261,8 @@ test("shows an error when the data cannot be loaded", async () => {
   const view = render(<VeleroDashboard initialTab="backups" />);
   await settle();
   expect(view.container.textContent).toContain("Failed to load Velero data");
+  // A failed read is not a count of zero.
+  expect(view.container.textContent).not.toContain("0 backups");
   expect(view.container.querySelector("input")).toBeNull();
 });
 
@@ -325,9 +319,9 @@ test("restores and schedules tabs list their items and search them", async () =>
 test("each tab's create button opens its own wizard", async () => {
   api.backups = [backup("a")];
   for (const [tab, label, title] of [
-    ["backups", "New Backup", "Create Backup"],
-    ["restores", "New Restore", "Create Restore"],
-    ["schedules", "New Schedule", "Create Schedule"],
+    ["backups", "New backup", "Create Backup"],
+    ["restores", "New restore", "Create Restore"],
+    ["schedules", "New schedule", "Create Schedule"],
   ] as const) {
     const view = render(<VeleroDashboard initialTab={tab} />);
     await settle();
@@ -360,27 +354,49 @@ test("Refresh reloads the data", async () => {
   body().getByRole("button", { name: "Refresh" });
 });
 
+/** The row's Delete button, then the dialog's typed confirmation. */
+async function clickDelete() {
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Delete" }));
+  });
+}
+async function confirmDelete(name: string, kind: "backup" | "schedule") {
+  const dialog = body().getByRole("dialog");
+  const button = body().getByRole("button", {
+    name: `Delete ${kind}`,
+  }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  await act(async () => {
+    fireEvent.change(dialog.querySelector("input") as HTMLInputElement, {
+      target: { value: name },
+    });
+  });
+  await act(async () => {
+    fireEvent.click(button);
+  });
+  await settle();
+}
+
 test("deleting a backup asks first, then sends DELETE and reloads", async () => {
   api.backups = [backup("nightly-1")];
   render(<VeleroDashboard initialTab="backups" />);
   await settle();
   const before = listCalls().length;
 
-  confirmAnswer = false;
+  await clickDelete();
+  expect(body().getByRole("dialog").textContent).toContain(
+    'Velero deletes the backup "nightly-1", its files in the backup storage location',
+  );
   await act(async () => {
-    fireEvent.click(body().getByRole("button", { name: "Delete" }));
+    fireEvent.click(body().getByRole("button", { name: "Cancel" }));
   });
   await settle();
-  expect(confirmMessages[0]).toBe(
-    'Delete backup "nightly-1"? This will remove the backup data.',
-  );
+  expect(body().queryByRole("dialog")).toBeNull();
   expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(0);
 
-  confirmAnswer = true;
-  await act(async () => {
-    fireEvent.click(body().getByRole("button", { name: "Delete" }));
-  });
-  await settle();
+  await clickDelete();
+  expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(0);
+  await confirmDelete("nightly-1", "backup");
   const deletes = calls.filter((c) => c.method === "DELETE");
   expect(deletes).toHaveLength(1);
   expect(deletes[0]?.url).toContain("/v1/velero/backups/velero/nightly-1");
@@ -388,16 +404,17 @@ test("deleting a backup asks first, then sends DELETE and reloads", async () => 
   expect(alerts).toEqual([]);
 });
 
-test("a failed backup delete alerts and leaves the button usable", async () => {
+test("a failed backup delete says so on the page and leaves the button usable", async () => {
   api.backups = [backup("nightly-1")];
   api.deleteStatus = 500;
   render(<VeleroDashboard initialTab="backups" />);
   await settle();
-  await act(async () => {
-    fireEvent.click(body().getByRole("button", { name: "Delete" }));
-  });
-  await settle();
-  expect(alerts).toEqual(["Failed to delete backup"]);
+  await clickDelete();
+  await confirmDelete("nightly-1", "backup");
+  expect(alerts).toEqual([]);
+  expect(
+    body().getByText(/Could not delete the backup "nightly-1"/),
+  ).toBeTruthy();
   expect(body().getByRole("button", { name: "Delete" })).toBeTruthy();
 });
 
@@ -405,11 +422,17 @@ test("deleting a schedule asks first, then sends DELETE and reloads", async () =
   api.schedules = [schedule("daily")];
   render(<VeleroDashboard initialTab="schedules" />);
   await settle();
+  await clickDelete();
+  expect(body().getByRole("dialog").textContent).toContain(
+    "Backups it has already made stay in storage.",
+  );
   await act(async () => {
-    fireEvent.click(body().getByRole("button", { name: "Delete" }));
+    fireEvent.click(body().getByRole("button", { name: "Cancel" }));
   });
-  await settle();
-  expect(confirmMessages[0]).toBe('Delete schedule "daily"?');
+  expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(0);
+
+  await clickDelete();
+  await confirmDelete("daily", "schedule");
   const deletes = calls.filter((c) => c.method === "DELETE");
   expect(deletes).toHaveLength(1);
   expect(deletes[0]?.url).toContain("/v1/velero/schedules/velero/daily");
@@ -438,13 +461,13 @@ test("the overview shows counts, backup health, recent backups and locations", a
   await settle();
   const text = view.container.textContent ?? "";
   expect(view.container.querySelector("h1")?.textContent).toBe(
-    "Backup & Restore",
+    "Backup and restore",
   );
-  expect(text).toContain("Backup Health");
+  expect(text).toContain("Backup health");
   expect(text).toContain("Completed");
-  expect(text).toContain("Recent Backups");
+  expect(text).toContain("Recent backups");
   expect(text).toContain("ok-1");
-  expect(text).toContain("Backup Storage Locations");
+  expect(text).toContain("Backup storage locations");
   expect(text).toContain("default-bsl");
   expect(
     view.container.querySelector('input[placeholder="Search…"]'),
@@ -453,6 +476,29 @@ test("the overview shows counts, backup health, recent backups and locations", a
     view.container.querySelector('[data-testid="velero-assurance-open-count"]')
       ?.textContent,
   ).toBe("1 open exception");
+});
+
+test("a partially failed backup is counted apart from failed ones", async () => {
+  api.backups = [
+    backup("part", { phase: "PartiallyFailed" }),
+    backup("bad", { phase: "Failed" }),
+  ];
+  const view = render(<VeleroDashboard initialTab="overview" />);
+  await settle();
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("Failed1Partially failed1");
+});
+
+test("a cluster switch drops a delete waiting to be confirmed", async () => {
+  api.backups = [backup("nightly-1")];
+  render(<VeleroDashboard initialTab="backups" />);
+  await settle();
+  await clickDelete();
+  body().getByRole("dialog");
+  await act(async () => {
+    clusterEpoch.value = clusterEpoch.peek() + 1;
+  });
+  expect(body().queryByRole("dialog")).toBeNull();
 });
 
 test("the assurance strip hides on 501 and shows a state word on 403", async () => {
@@ -473,6 +519,9 @@ test("the assurance strip hides on 501 and shows a state word on 403", async () 
     '[data-testid="velero-assurance-state"]',
   );
   expect(state?.getAttribute("data-state")).toBe("forbidden");
+  expect(state?.textContent).toBe(
+    "You do not have permission to view backup exceptions.",
+  );
   expect(
     forbidden.container.querySelector(
       '[data-testid="velero-assurance-honesty"]',
@@ -500,7 +549,7 @@ test("the overview names every denied list, so a zero count is not read as none"
   expect(body().getByTestId("velero-denied-note").textContent).toBe(
     "You may not list Velero backups and schedules on this cluster, so the counts below leave them out.",
   );
-  // No tile, bar or donut claims a zero for a denied list.
+  // No tile or donut claims a zero for a denied list.
   const tiles = (href: string) =>
     view.container.querySelectorAll(`a[href="${href}"]`).length;
   expect(tiles("/backup/backups")).toBe(0);
@@ -510,9 +559,6 @@ test("the overview names every denied list, so a zero count is not read as none"
     "Not visible to you",
   );
   expect(view.container.querySelector('[aria-label="No backups"]')).toBeNull();
-  const resources = view.container.textContent ?? "";
-  expect(resources).toContain("Restores");
-  expect(resources).not.toContain("Schedules");
 });
 
 test("a list that becomes readable on Refresh drops its denial note", async () => {
@@ -620,7 +666,7 @@ test("Rubrik rows show on a cluster without Velero", async () => {
   api.rubrik = { status: rubrikStatusOf(), list: rubrikListOf() };
   const view = render(<VeleroDashboard initialTab="backups" />);
   await settle();
-  expect(view.container.textContent).toContain("Velero Not Detected");
+  expect(view.container.textContent).toContain("Velero not detected");
   expect(view.container.textContent).toContain("SLA Gold");
   expect(view.container.textContent).not.toContain("ghost");
   expect(view.container.querySelector("input")).not.toBeNull();
@@ -935,7 +981,7 @@ test("Rubrik SLA rows show on a cluster without Velero, and Details opens the pa
   };
   const view = render(<VeleroDashboard initialTab="schedules" />);
   await settle();
-  expect(view.container.textContent).toContain("Velero Not Detected");
+  expect(view.container.textContent).toContain("Velero not detected");
   expect(view.container.textContent).toContain("SLA Gold");
   expect(view.container.textContent).not.toContain("ghost");
   await act(async () => {
@@ -1017,7 +1063,7 @@ test("Rubrik restores show on a cluster without Velero", async () => {
   const view = render(<VeleroDashboard initialTab="restores" />);
   await settle();
   const text = view.container.textContent ?? "";
-  expect(text).toContain("Velero Not Detected");
+  expect(text).toContain("Velero not detected");
   expect(text).toContain("Running");
   expect(text).not.toContain("ghost");
   expect(text).toContain("Showing the most recent Rubrik restores");
@@ -1055,7 +1101,7 @@ function restorableList() {
 
 async function openNewRestore() {
   await act(async () => {
-    fireEvent.click(body().getByRole("button", { name: /New Restore/ }));
+    fireEvent.click(body().getByRole("button", { name: /New restore/ }));
   });
   await settle();
 }

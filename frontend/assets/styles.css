@@ -8,6 +8,7 @@
 html {
   background-color: var(--bg-base, #05080f) !important;
   color-scheme: dark;
+  accent-color: var(--accent);
   min-height: 100dvh;
 }
 

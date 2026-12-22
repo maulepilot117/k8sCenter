@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import { Timestamp } from "@/components/ui/Field.tsx";
+import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { notifApi } from "@/lib/api.ts";
 import type {
   NotifChannel,
@@ -14,22 +21,23 @@ const CHANNEL_TYPES: { value: NotifChannelType; label: string }[] = [
   { value: "webhook", label: "Webhook" },
 ];
 
-const TYPE_ICONS: Record<NotifChannelType, string> = {
-  slack: "#",
-  email: "\u2709",
-  webhook: "\u21C4",
-};
+const COLUMNS: Column[] = [
+  { key: "name", label: "Name" },
+  { key: "type", label: "Type", width: "80px" },
+  { key: "error", label: "Last error" },
+  { key: "config", label: "Config", width: "minmax(0, 1.6fr)" },
+  { key: "created", label: "Created" },
+  { key: "actions", label: "Actions", width: "200px", align: "right" },
+];
 
-function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleDateString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  } catch {
-    return iso;
-  }
+/** The API returns secrets as "****" plus their last four characters. */
+const MASK = "****";
+
+function configText(v: unknown): string {
+  if (Array.isArray(v)) return v.join(", ");
+  // Nested values are header maps: show which headers exist.
+  if (v && typeof v === "object") return Object.keys(v).join(", ");
+  return String(v);
 }
 
 export default function NotificationChannels() {
@@ -53,7 +61,6 @@ export default function NotificationChannels() {
 
   // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<NotifChannel | null>(null);
-  const [deleteConfirmText, setDeleteConfirmText] = useState("");
 
   // Test result: channelId -> { ok, timestamp }
   const [testResults, setTestResults] = useState<
@@ -153,6 +160,15 @@ export default function NotificationChannels() {
       showToast("Name is required", "error");
       return;
     }
+    // The server replaces the whole config, so a masked value sent back
+    // would be stored as the secret.
+    if (formType === "webhook" && formSecret.trim().startsWith(MASK)) {
+      showToast(
+        "Enter the signing secret again, or clear the field to remove signing",
+        "error",
+      );
+      return;
+    }
     // Client-side URL validation for Slack and Webhook channels
     if (formType === "slack") {
       const url = formWebhookUrl;
@@ -228,7 +244,6 @@ export default function NotificationChannels() {
       await notifApi.deleteChannel(target.id);
       showToast(`Deleted "${target.name}"`, "success");
       setDeleteTarget(null);
-      setDeleteConfirmText("");
       await fetchChannels();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Delete failed", "error");
@@ -315,212 +330,158 @@ export default function NotificationChannels() {
                 value={formSecret}
                 onChange={(e) => setFormSecret(e.currentTarget.value)}
               />
+              {editingId && formSecret.startsWith(MASK) && (
+                <p className="m-0 mt-1 text-xs text-text-muted">
+                  The saved secret is hidden. Enter it again to save this
+                  channel, or clear the field to remove signing.
+                </p>
+              )}
             </div>
           </div>
         );
     }
   }
 
+  const hasHeaders = !!channels.find((c) => c.id === editingId)?.config
+    ?.headers;
+
   function renderTestResult(ch: NotifChannel) {
     const result = testResults[ch.id];
     if (!result) return null;
     return result.ok ? (
-      <span className="ml-2 text-xs" style={{ color: "var(--success)" }}>
-        {"\u2713"}
+      <span role="status" className="text-xs text-text-secondary">
+        Sent
       </span>
     ) : (
-      <span className="ml-2 text-xs" style={{ color: "var(--error)" }}>
-        {"\u2717"}
+      <span role="status" className="text-xs text-error">
+        Failed
       </span>
     );
   }
 
-  // --- Main render ---
-
-  if (loading && channels.length === 0) {
+  function renderList() {
+    if (loading && channels.length === 0) {
+      return (
+        <p role="status" className="py-12 text-center text-sm text-text-muted">
+          Loading channels…
+        </p>
+      );
+    }
+    if (error) {
+      return (
+        <div className="flex flex-col items-start gap-2">
+          <div role="alert" className="w-full">
+            <Alert variant="error">Could not load channels: {error}</Alert>
+          </div>
+          <Button variant="secondary" size="sm" onClick={fetchChannels}>
+            Retry
+          </Button>
+        </div>
+      );
+    }
+    if (channels.length === 0) {
+      return (
+        <p className="py-8 text-center text-sm text-text-muted">
+          No channels configured yet. Add one to send notifications to Slack,
+          email or a webhook.
+        </p>
+      );
+    }
     return (
-      <div className="flex items-center justify-center py-12">
-        <div
-          className="h-6 w-6 animate-spin rounded-full border-2 border-current border-t-transparent"
-          style={{ color: "var(--accent)" }}
-        />
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div
-        className="rounded-md px-4 py-3 text-sm"
-        style={{
-          backgroundColor: "color-mix(in srgb, var(--error) 10%, transparent)",
-          color: "var(--error)",
-        }}
-      >
-        {error}
-      </div>
+      <ResourceTable
+        columns={COLUMNS}
+        chevron={false}
+        rows={channels.map((ch) => {
+          const config = Object.entries(ch.config ?? {})
+            .map(([k, v]) => `${k}: ${configText(v)}`)
+            .join("  ");
+          return {
+            id: ch.id,
+            cells: {
+              name: (
+                <span className="font-medium text-text-primary">{ch.name}</span>
+              ),
+              type: (
+                <span className="text-text-secondary">
+                  {CHANNEL_TYPES.find((t) => t.value === ch.type)?.label ??
+                    ch.type}
+                </span>
+              ),
+              error: ch.lastError ? (
+                <div className="flex flex-col items-start gap-1">
+                  <StatusBadge label="Send failed" tone="crit" />
+                  <span
+                    className="block max-w-full truncate text-xs text-text-secondary"
+                    title={ch.lastError}
+                  >
+                    {ch.lastError}
+                  </span>
+                  {ch.lastErrorAt && (
+                    <span className="text-xs text-text-muted">
+                      <Timestamp iso={ch.lastErrorAt} />
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <span className="text-text-muted">—</span>
+              ),
+              config: (
+                <span
+                  className="block truncate font-mono text-xs text-text-secondary"
+                  title={config}
+                >
+                  {config || "—"}
+                </span>
+              ),
+              created: (
+                <span className="text-xs text-text-secondary">
+                  <Timestamp iso={ch.createdAt} />
+                </span>
+              ),
+              actions: (
+                <div className="flex items-center justify-end gap-1">
+                  {renderTestResult(ch)}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => openEdit(ch)}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleTest(ch)}
+                  >
+                    Test
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    style={{ color: "var(--error)" }}
+                    onClick={() => setDeleteTarget(ch)}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ),
+            },
+          };
+        })}
+      />
     );
   }
 
   return (
     <div>
-      {/* Header */}
-      <div className="flex items-center justify-between mb-4">
-        <h2
-          className="text-lg font-semibold"
-          style={{ color: "var(--text-primary)" }}
-        >
-          Notification Channels
-        </h2>
-        <button
-          type="button"
-          className="rounded-md px-3 py-1.5 text-sm font-medium"
-          style={{ backgroundColor: "var(--accent)", color: "var(--bg-base)" }}
-          onClick={openCreate}
-        >
-          Create Channel
-        </button>
-      </div>
+      <PageHeader
+        title="Notification channels"
+        description="Where routing rules can send notifications"
+      >
+        <Button onClick={openCreate}>Create channel</Button>
+      </PageHeader>
 
-      {/* Table */}
-      {channels.length === 0 ? (
-        <p
-          className="py-8 text-center text-sm"
-          style={{ color: "var(--text-primary)", opacity: 0.6 }}
-        >
-          No channels configured yet.
-        </p>
-      ) : (
-        <div
-          className="overflow-x-auto rounded-lg border"
-          style={{
-            borderColor: "var(--border-primary)",
-            backgroundColor: "var(--bg-elevated)",
-          }}
-        >
-          <table
-            className="w-full text-sm"
-            style={{ color: "var(--text-primary)" }}
-          >
-            <thead>
-              <tr
-                className="text-left text-xs uppercase tracking-wider"
-                style={{
-                  borderBottom: "1px solid var(--border-primary)",
-                  color: "var(--text-primary)",
-                  opacity: 0.7,
-                }}
-              >
-                <th className="px-4 py-3 font-medium">Type</th>
-                <th className="px-4 py-3 font-medium">Name</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium">Config</th>
-                <th className="px-4 py-3 font-medium">Created</th>
-                <th className="px-4 py-3 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {channels.map((ch) => (
-                <tr
-                  key={ch.id}
-                  className="border-t"
-                  style={{ borderColor: "var(--border-primary)" }}
-                >
-                  <td className="px-4 py-3">
-                    <span
-                      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium"
-                      style={{
-                        backgroundColor:
-                          "color-mix(in srgb, var(--accent) 15%, transparent)",
-                        color: "var(--accent)",
-                      }}
-                    >
-                      <span>{TYPE_ICONS[ch.type]}</span>
-                      {CHANNEL_TYPES.find((t) => t.value === ch.type)?.label ??
-                        ch.type}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 font-medium">{ch.name}</td>
-                  <td className="px-4 py-3">
-                    {ch.lastError ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="inline-block h-2 w-2 rounded-full"
-                          style={{ backgroundColor: "var(--error)" }}
-                        />
-                        <span
-                          className="text-xs max-w-[200px] truncate"
-                          style={{ color: "var(--error)" }}
-                          title={ch.lastError}
-                        >
-                          {ch.lastError}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5">
-                        <span
-                          className="inline-block h-2 w-2 rounded-full"
-                          style={{ backgroundColor: "var(--success)" }}
-                        />
-                        <span className="text-xs" style={{ opacity: 0.7 }}>
-                          OK
-                        </span>
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className="text-xs font-mono"
-                      style={{ opacity: 0.6 }}
-                    >
-                      {Object.entries(ch.config ?? {}).map(([k, v]) => (
-                        <span key={k} className="mr-2">
-                          {k}: {String(v)}
-                        </span>
-                      ))}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3 text-xs" style={{ opacity: 0.7 }}>
-                    {formatDate(ch.createdAt)}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="inline-flex items-center gap-2">
-                      <button
-                        type="button"
-                        className="text-xs font-medium hover:underline"
-                        style={{ color: "var(--accent)" }}
-                        onClick={() => openEdit(ch)}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="text-xs font-medium hover:underline"
-                        style={{ color: "var(--accent)" }}
-                        onClick={() => handleTest(ch)}
-                      >
-                        Test
-                      </button>
-                      {renderTestResult(ch)}
-                      <button
-                        type="button"
-                        className="text-xs font-medium hover:underline"
-                        style={{ color: "var(--error)" }}
-                        onClick={() => {
-                          setDeleteTarget(ch);
-                          setDeleteConfirmText("");
-                        }}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {renderList()}
 
       {/* Create/Edit Modal */}
       {modalOpen && (
@@ -534,11 +495,8 @@ export default function NotificationChannels() {
           }}
         >
           <div className="w-full max-w-[480px] glass-elevated rounded-2xl p-6">
-            <h3
-              className="text-base font-semibold mb-4"
-              style={{ color: "var(--text-primary)" }}
-            >
-              {editingId ? "Edit Channel" : "Create Channel"}
+            <h3 className="mb-4 text-base font-medium text-text-primary">
+              {editingId ? "Edit channel" : "Create channel"}
             </h3>
 
             {/* Name */}
@@ -570,9 +528,10 @@ export default function NotificationChannels() {
                       name="channel-type"
                       value={t.value}
                       checked={formType === t.value}
+                      // The server keeps a channel's type on update.
+                      disabled={editingId !== null}
                       onChange={() => setFormType(t.value)}
                     />
-                    <span>{TYPE_ICONS[t.value]}</span>
                     {t.label}
                   </label>
                 ))}
@@ -581,104 +540,43 @@ export default function NotificationChannels() {
 
             {/* Type-specific config */}
             {renderConfigForm()}
+            {hasHeaders && (
+              <p className="m-0 mt-3 text-xs text-warning">
+                This channel has custom headers set through the API. Saving here
+                removes them.
+              </p>
+            )}
 
             {/* Actions */}
             <div className="mt-6 flex justify-end gap-2">
-              <button
-                type="button"
-                className="rounded-md px-3 py-1.5 text-sm font-medium"
-                style={{
-                  color: "var(--text-primary)",
-                  backgroundColor: "var(--bg-surface)",
-                  border: "1px solid var(--border-primary)",
-                }}
+              <Button
+                variant="secondary"
                 onClick={() => {
                   setModalOpen(false);
                   resetForm();
                 }}
               >
                 Cancel
-              </button>
-              <button
-                type="button"
-                className="rounded-md px-3 py-1.5 text-sm font-medium"
-                style={{
-                  backgroundColor: "var(--accent)",
-                  color: "var(--bg-base)",
-                }}
-                disabled={saving}
-                onClick={handleSave}
-              >
-                {saving ? "Saving\u2026" : "Save"}
-              </button>
+              </Button>
+              <Button disabled={saving} onClick={handleSave}>
+                {saving ? "Saving…" : "Save"}
+              </Button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
       {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center glass-scrim"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setDeleteTarget(null);
-              setDeleteConfirmText("");
-            }
-          }}
-        >
-          <div className="w-full max-w-[480px] glass-elevated rounded-2xl p-6">
-            <h3
-              className="text-base font-semibold mb-2"
-              style={{ color: "var(--error)" }}
-            >
-              Delete Channel
-            </h3>
-            <p
-              className="text-sm mb-4"
-              style={{ color: "var(--text-primary)" }}
-            >
-              This action cannot be undone. Type{" "}
-              <strong>{deleteTarget.name}</strong> to confirm.
-            </p>
-            <input
-              type="text"
-              className={inputClass}
-              placeholder={deleteTarget.name}
-              value={deleteConfirmText}
-              onChange={(e) => setDeleteConfirmText(e.currentTarget.value)}
-            />
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                className="rounded-md px-3 py-1.5 text-sm font-medium"
-                style={{
-                  color: "var(--text-primary)",
-                  backgroundColor: "var(--bg-surface)",
-                  border: "1px solid var(--border-primary)",
-                }}
-                onClick={() => {
-                  setDeleteTarget(null);
-                  setDeleteConfirmText("");
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="rounded-md px-3 py-1.5 text-sm font-medium"
-                style={{
-                  backgroundColor: "var(--error)",
-                  color: "var(--bg-base)",
-                }}
-                disabled={saving || deleteConfirmText !== deleteTarget.name}
-                onClick={handleDelete}
-              >
-                {saving ? "Deleting\u2026" : "Delete"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title="Delete channel"
+          message={`This permanently deletes the channel "${deleteTarget.name}" and the routing rules that send to it.`}
+          typeToConfirm={deleteTarget.name}
+          confirmLabel="Delete"
+          danger
+          loading={saving}
+          onConfirm={handleDelete}
+          onCancel={() => setDeleteTarget(null)}
+        />
       )}
     </div>
   );

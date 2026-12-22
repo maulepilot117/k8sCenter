@@ -2,7 +2,6 @@ import {
   type Completeness,
   completenessDescription,
   completenessLabel,
-  type IncidentStatus,
 } from "@/lib/incident-types.ts";
 
 /**
@@ -31,19 +30,9 @@ export const LINK = `rounded-sm text-accent ${FOCUS_RING}`;
 export const PANEL =
   "flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4";
 
-/** Page chrome (the incident header): glass is for chrome only. */
-export const CHROME = "glass flex flex-col gap-3 rounded-lg p-4";
-
-export const HEADING = "m-0 text-base font-semibold text-text-primary";
+export const HEADING = "m-0 text-base font-medium text-text-primary";
 
 const BADGE = "inline-flex rounded-full px-2 py-0.5 text-xs font-medium";
-
-export const BADGE_CLASS = {
-  base: BADGE,
-  accent: `${BADGE} bg-accent-dim text-accent`,
-  accentOutline: `${BADGE} border border-accent text-accent`,
-  muted: `${BADGE} border border-border-primary text-text-muted`,
-} as const;
 
 const COMPLETENESS_CLASS: Record<Completeness, string> = {
   complete: "bg-success-dim text-success",
@@ -52,28 +41,6 @@ const COMPLETENESS_CLASS: Record<Completeness, string> = {
   forbidden: "border border-danger text-danger",
   timed_out: "border border-warning text-warning",
 };
-
-/** An incident's status; an unknown value is shown as sent. */
-export function StatusBadge({ status }: { status: IncidentStatus }) {
-  switch (status) {
-    case "open":
-      return (
-        <span className={`${BADGE} bg-warning-dim text-warning`}>Open</span>
-      );
-    case "closed":
-      return (
-        <span className={`${BADGE} bg-success-dim text-success`}>Closed</span>
-      );
-    default:
-      return (
-        <span
-          className={`${BADGE} border border-border-subtle text-text-muted`}
-        >
-          {String(status)}
-        </span>
-      );
-  }
-}
 
 /** One of the five completeness states, each visually distinct. */
 export function CompletenessBadge({ value }: { value: Completeness }) {

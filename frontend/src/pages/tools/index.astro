@@ -1,16 +1,13 @@
 ---
+import PageHeader from "../../../components/ui/PageHeader.tsx";
 import ChromeLayout from "../../layouts/ChromeLayout.astro";
 ---
 <ChromeLayout>
   <div class="flex flex-col h-full">
-        <div class="px-5 pt-4 pb-3">
-          <h1 class="text-xl font-medium tracking-[-0.01em] text-text-primary">
-            Tools
-          </h1>
-          <p class="text-xs text-text-muted mt-0.5">
-            YAML tools, wizards, and cluster utilities
-          </p>
-        </div>
+        <PageHeader
+          title="Tools"
+          description="YAML tools, wizards, and cluster utilities"
+        />
         <div class="flex-1 flex items-center justify-center px-5 py-10">
           <div class="text-center">
             <p class="text-sm text-text-muted mb-4">
@@ -22,19 +19,19 @@ import ChromeLayout from "../../layouts/ChromeLayout.astro";
                 class="px-4 py-2 text-xs font-medium bg-accent rounded-md no-underline"
                 style={{ color: "var(--bg-base)" }}
               >
-                YAML Apply
+                Apply YAML
               </a>
               <a
                 href="/changes"
                 class="px-4 py-2 text-xs font-medium text-text-primary bg-elevated rounded-md no-underline border border-border-subtle"
               >
-                Recorded Changes
+                Recorded changes
               </a>
               <a
                 href="/tools/storageclass-wizard"
                 class="px-4 py-2 text-xs font-medium text-text-primary bg-elevated rounded-md no-underline border border-border-subtle"
               >
-                StorageClass Wizard
+                StorageClass wizard
               </a>
             </div>
           </div>

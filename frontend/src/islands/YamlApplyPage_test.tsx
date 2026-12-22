@@ -5,7 +5,7 @@ import { LOCAL_CLUSTER_ID, switchCluster } from "@/src/lib/cluster.ts";
 import { act, render, setupDom } from "@/src/test-utils/render.tsx";
 
 /**
- * Render-level coverage for the YAML Apply page: what the operator sees for
+ * Render-level coverage for the Apply YAML page: what the operator sees for
  * each capability state, and how the Apply button and pinned-target label
  * follow the preview. The page runs against the real hook, capability client
  * and api() with fetch routed by URL, so the assertions cover the wiring the
@@ -1141,7 +1141,7 @@ interface PickedFile {
   text: () => Promise<string>;
 }
 
-/** Presses Upload File and picks `file` in the dialog it opens. */
+/** Presses Upload file and picks `file` in the dialog it opens. */
 async function upload(root: HTMLElement, file: PickedFile) {
   const realClick = HTMLInputElement.prototype.click;
   let picker: HTMLInputElement | undefined;
@@ -1153,12 +1153,12 @@ async function upload(root: HTMLElement, file: PickedFile) {
     realClick.call(this);
   };
   try {
-    await click(button(root, "Upload File"));
+    await click(button(root, "Upload file"));
   } finally {
     HTMLInputElement.prototype.click = realClick;
   }
   const opened = picker;
-  if (!opened) throw new Error("Upload File opened no file picker");
+  if (!opened) throw new Error("Upload file opened no file picker");
   Object.defineProperty(opened, "files", { value: [file] });
   await act(async () => {
     await opened.onchange?.call(opened, new Event("change"));

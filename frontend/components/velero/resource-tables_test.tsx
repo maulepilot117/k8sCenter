@@ -104,7 +104,7 @@ test("backups: missing schedule and start time show a dash, issues show counts",
   );
   expect(cells[3].textContent).toBe("—");
   expect(cells[4].textContent).toBe("—");
-  expect(cells[6].textContent).toBe("2W/3E");
+  expect(cells[6].textContent).toBe("3 errors, 2 warnings");
 });
 
 test("backups: empty state", () => {
@@ -194,7 +194,8 @@ test("restores: headers and cells, backup falls back to schedule then dash", () 
   );
   const third = cellsOfRow(2);
   expect(third[3].textContent).toBe("—");
-  expect(third[6].textContent).toBe("1W/4E");
+  expect(third[2].textContent).toBe("Partially failed");
+  expect(third[6].textContent).toBe("4 errors, 1 warning");
 });
 
 test("restores: empty state", () => {
@@ -403,9 +404,9 @@ test("schedules: Rubrik rows show the SLA domain, how often it runs, and if it i
     "Provider",
     "Status",
     "Schedule",
-    "Newest Run",
-    "Last Backup",
-    "Next Run",
+    "Newest run",
+    "Last backup",
+    "Next run",
     "",
   ]);
   const shop = cellsOfRow(0);
@@ -415,7 +416,7 @@ test("schedules: Rubrik rows show the SLA domain, how often it runs, and if it i
   expect(shop[5].textContent).not.toBe("Never");
   const tier = cellsOfRow(1);
   expect(tier[3].textContent).toBe("SLA Goldevery 4 h");
-  expect(tier[5].textContent).toBe("Never");
+  expect(tier[5].textContent).toBe("—");
   // Only the object a visible namespace names can be opened.
   const open = body().getAllByRole("button", { name: /^Rubrik details of / });
   expect(open).toHaveLength(1);

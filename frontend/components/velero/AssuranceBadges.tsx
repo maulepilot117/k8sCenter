@@ -6,30 +6,18 @@
 
 import type {
   AssuranceCondition,
-  AssuranceSeverity,
   SurfaceState,
 } from "@/lib/backup-assurance-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 
-export function absolute(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
-}
-
-/** A relative time with the absolute one as a tooltip. */
+/** A relative time with the exact one as a tooltip. */
 export function When({ iso }: { iso: string }) {
   return (
-    <time dateTime={iso} title={absolute(iso)}>
+    <time dateTime={iso} title={iso}>
       {timeAgo(iso)}
     </time>
   );
 }
-
-export const SEVERITY_CLASS: Record<AssuranceSeverity, string> = {
-  critical: "bg-error-dim text-error",
-  warning: "bg-warning-dim text-warning",
-  info: "bg-accent-dim text-accent",
-};
 
 export const CONDITION_CLASS: Record<AssuranceCondition, string> = {
   overdue: "bg-warning-dim text-warning",
@@ -42,7 +30,7 @@ export const CONDITION_CLASS: Record<AssuranceCondition, string> = {
 };
 
 export const STATE_CLASS: Record<SurfaceState, string> = {
-  ok: "bg-success-dim text-success",
+  ok: "bg-elevated text-text-secondary",
   stale: "bg-warning-dim text-warning",
   empty: "bg-elevated text-text-secondary",
   unknown: "bg-elevated text-text-muted",

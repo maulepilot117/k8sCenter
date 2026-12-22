@@ -5,11 +5,14 @@ import {
   useRef,
   useState,
 } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
 import {
   NotifContext,
   SeverityDot,
-  SourceBadge,
 } from "@/components/ui/NotifCenterBadges.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { notifApi } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { notifActionUrl } from "@/lib/notif-action.ts";
@@ -28,6 +31,16 @@ import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 const PAGE_SIZE = 25;
 
+const COLUMNS: Column[] = [
+  { key: "severity", label: "", width: "8px" },
+  { key: "source", label: "Source", width: "128px" },
+  { key: "title", label: "Title", width: "minmax(0, 1fr)" },
+  { key: "time", label: "Time", width: "96px", align: "right" },
+];
+
+const SELECT_CLASS =
+  "rounded-md border border-border-primary bg-surface px-2 py-1.5 text-[13px] text-text-primary";
+
 interface FeedQuery {
   page: number;
   source: string;
@@ -40,6 +53,7 @@ export default function NotificationFeed() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [page, setPage] = useState(0);
   const [filterSource, setFilterSource] = useState<string>("all");
   const [filterSeverity, setFilterSeverity] = useState<string>("all");
@@ -82,10 +96,12 @@ export default function NotificationFeed() {
       if (seq !== fetchSeq.current || !mounted.current) return; // stale response
       setNotifications(res.data ?? []);
       setTotal(res.metadata?.total ?? 0);
+      setFailed(false);
     } catch {
       if (seq !== fetchSeq.current || !mounted.current) return;
       setNotifications([]);
       setTotal(0);
+      setFailed(true);
     } finally {
       if (seq === fetchSeq.current) setLoading(false);
     }
@@ -132,7 +148,7 @@ export default function NotificationFeed() {
   const user = useSignalValue(useAuth().user);
   const isAdmin = !!user?.roles?.includes("admin");
 
-  function handleRowClick(n: AppNotification) {
+  function markRead(n: AppNotification) {
     // Fire-and-forget markRead with keepalive so it survives page navigation
     if (!n.read) {
       notifApi.markReadQuiet(n.id).catch(() => {});
@@ -141,6 +157,10 @@ export default function NotificationFeed() {
         prev.map((item) => (item.id === n.id ? { ...item, read: true } : item)),
       );
     }
+  }
+
+  function handleRowClick(n: AppNotification) {
+    markRead(n);
     const href = notifActionUrl(n, { isAdmin });
     if (href) {
       globalThis.location.href = href;
@@ -154,37 +174,23 @@ export default function NotificationFeed() {
   const hasNext = end < total;
   const hasPrev = page > 0;
 
-  const selectStyle = {
-    padding: "6px 10px",
-    borderRadius: "6px",
-    border: "1px solid var(--border-primary)",
-    backgroundColor: "var(--bg-surface)",
-    color: "var(--text-primary)",
-    fontSize: "13px",
-    outline: "none",
-  };
+  const filtered =
+    filterSource !== "all" || filterSeverity !== "all" || filterRead !== "all";
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      {/* Filter bar */}
-      <div
-        className="flex flex-wrap items-center gap-3"
-        style={{
-          padding: "12px 16px",
-          backgroundColor: "var(--bg-elevated)",
-          borderRadius: "8px",
-          border: "1px solid var(--border-primary)",
-        }}
-      >
-        <label
-          className="flex items-center gap-1.5 text-xs"
-          style={{ color: "var(--text-muted)" }}
-        >
+    <div>
+      <PageHeader
+        title="Notifications"
+        description="Events from the cluster and k8sCenter that you have access to"
+      />
+
+      <div className="mb-4 flex flex-wrap items-center gap-4">
+        <label className="flex items-center gap-2 text-xs text-text-muted">
           Source
           <select
             value={filterSource}
             onChange={handleSourceChange}
-            style={selectStyle}
+            className={SELECT_CLASS}
           >
             <option value="all">All</option>
             {NOTIF_SOURCES.map((s) => (
@@ -195,15 +201,12 @@ export default function NotificationFeed() {
           </select>
         </label>
 
-        <label
-          className="flex items-center gap-1.5 text-xs"
-          style={{ color: "var(--text-muted)" }}
-        >
+        <label className="flex items-center gap-2 text-xs text-text-muted">
           Severity
           <select
             value={filterSeverity}
             onChange={handleSeverityChange}
-            style={selectStyle}
+            className={SELECT_CLASS}
           >
             <option value="all">All</option>
             {NOTIF_SEVERITIES.map((s) => (
@@ -214,15 +217,12 @@ export default function NotificationFeed() {
           </select>
         </label>
 
-        <label
-          className="flex items-center gap-1.5 text-xs"
-          style={{ color: "var(--text-muted)" }}
-        >
+        <label className="flex items-center gap-2 text-xs text-text-muted">
           Status
           <select
             value={filterRead}
             onChange={handleReadChange}
-            style={selectStyle}
+            className={SELECT_CLASS}
           >
             <option value="all">All</option>
             <option value="read">Read</option>
@@ -231,215 +231,116 @@ export default function NotificationFeed() {
         </label>
       </div>
 
-      {/* Content */}
       {loading ? (
-        <div
-          className="flex items-center justify-center"
-          style={{ padding: "48px 0", color: "var(--text-muted)" }}
-        >
-          Loading...
+        <p role="status" className="py-12 text-center text-sm text-text-muted">
+          Loading…
+        </p>
+      ) : failed ? (
+        <div className="flex flex-col items-start gap-2">
+          <div role="alert" className="w-full">
+            <Alert variant="error">Could not load notifications.</Alert>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setLoading(true);
+              fetchData(queryRef.current);
+            }}
+          >
+            Retry
+          </Button>
         </div>
       ) : notifications.length === 0 ? (
-        <div
-          className="flex items-center justify-center"
-          style={{ padding: "48px 0", color: "var(--text-muted)" }}
-        >
-          No notifications yet
-        </div>
+        <p className="py-12 text-center text-sm text-text-muted">
+          {filtered
+            ? "No notifications match these filters"
+            : "No notifications yet"}
+        </p>
       ) : (
-        <>
-          {/* Table */}
-          <div
-            style={{
-              borderRadius: "8px",
-              border: "1px solid var(--border-primary)",
-              overflow: "hidden",
-            }}
-          >
-            <table
-              style={{
-                width: "100%",
-                borderCollapse: "collapse",
-                fontSize: "13px",
-              }}
-            >
-              <thead>
-                <tr
-                  style={{
-                    backgroundColor: "var(--bg-elevated)",
-                    borderBottom: "1px solid var(--border-primary)",
-                  }}
-                >
-                  <th
-                    style={{
-                      padding: "10px 12px",
-                      textAlign: "left",
-                      color: "var(--text-muted)",
-                      fontWeight: 500,
-                      width: "32px",
-                    }}
-                  ></th>
-                  <th
-                    style={{
-                      padding: "10px 12px",
-                      textAlign: "left",
-                      color: "var(--text-muted)",
-                      fontWeight: 500,
-                      width: "80px",
-                    }}
+        <ResourceTable
+          columns={COLUMNS}
+          chevron={false}
+          rows={notifications.map((n) => {
+            const href = notifActionUrl(n, { isAdmin });
+            return {
+              id: n.id,
+              onClick: () => handleRowClick(n),
+              cells: {
+                severity: <SeverityDot severity={n.severity} read={n.read} />,
+                source: (
+                  <span className="text-text-secondary">
+                    {SOURCE_LABELS[n.source] ?? n.source}
+                  </span>
+                ),
+                title: (
+                  <div
+                    className={
+                      n.read
+                        ? "text-text-muted"
+                        : "font-medium text-text-primary"
+                    }
                   >
-                    Source
-                  </th>
-                  <th
-                    style={{
-                      padding: "10px 12px",
-                      textAlign: "left",
-                      color: "var(--text-muted)",
-                      fontWeight: 500,
-                    }}
-                  >
-                    Title
-                  </th>
-                  <th
-                    style={{
-                      padding: "10px 12px",
-                      textAlign: "right",
-                      color: "var(--text-muted)",
-                      fontWeight: 500,
-                      width: "120px",
-                    }}
-                  >
-                    Time
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {notifications.map((n) => {
-                  const isUnread = !n.read;
-                  const href = notifActionUrl(n, { isAdmin });
-                  return (
-                    <tr
-                      key={n.id}
-                      onClick={() => handleRowClick(n)}
-                      style={{
-                        backgroundColor: isUnread
-                          ? "color-mix(in srgb, var(--accent) 6%, transparent)"
-                          : "transparent",
-                        borderBottom: "1px solid var(--border-primary)",
-                        cursor: href ? "pointer" : "default",
-                        transition: "background-color 0.15s",
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.backgroundColor = isUnread
-                          ? "color-mix(in srgb, var(--accent) 12%, transparent)"
-                          : "color-mix(in srgb, var(--text-primary) 4%, transparent)";
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = isUnread
-                          ? "color-mix(in srgb, var(--accent) 6%, transparent)"
-                          : "transparent";
-                      }}
-                    >
-                      <td style={{ padding: "10px 12px", textAlign: "center" }}>
-                        <SeverityDot severity={n.severity} read={n.read} />
-                      </td>
-                      <td style={{ padding: "10px 12px" }}>
-                        <SourceBadge source={n.source} />
-                      </td>
-                      <td
-                        style={{
-                          padding: "10px 12px",
-                          color: isUnread
-                            ? "var(--text-primary)"
-                            : "var(--text-muted)",
-                          fontWeight: isUnread ? 500 : 400,
+                    {href ? (
+                      <a
+                        href={href}
+                        className="text-accent hover:underline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          markRead(n);
                         }}
                       >
-                        {href ? (
-                          <span
-                            style={{
-                              color: "var(--accent)",
-                              textDecoration: "none",
-                            }}
-                          >
-                            {n.title}
-                          </span>
-                        ) : (
-                          n.title
-                        )}
-                        <NotifContext n={n} />
-                      </td>
-                      <td
-                        style={{
-                          padding: "10px 12px",
-                          textAlign: "right",
-                          color: "var(--text-muted)",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {n.createdAt ? timeAgo(n.createdAt) : "-"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        {n.title}
+                      </a>
+                    ) : (
+                      n.title
+                    )}
+                    <NotifContext n={n} />
+                  </div>
+                ),
+                time: n.createdAt ? (
+                  <time
+                    dateTime={n.createdAt}
+                    title={n.createdAt}
+                    className="whitespace-nowrap tabular-nums text-text-muted"
+                  >
+                    {timeAgo(n.createdAt)}
+                  </time>
+                ) : (
+                  "—"
+                ),
+              },
+            };
+          })}
+        />
+      )}
 
-          {/* Pagination */}
-          <div
-            className="flex items-center justify-between"
-            style={{
-              padding: "0 4px",
-              color: "var(--text-muted)",
-              fontSize: "13px",
-            }}
-          >
-            <span>
-              Showing {start + 1}-{end} of {total}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
+      {!loading && !failed && (total > 0 || hasPrev) && (
+        <div className="mt-4 flex items-center justify-between text-[13px] text-text-muted">
+          <span className="tabular-nums">
+            Showing {Math.min(start + 1, total)}-{end} of {total}
+          </span>
+          {(hasPrev || hasNext) && (
+            <div className="flex gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
                 disabled={!hasPrev}
-                onClick={() => {
-                  setPage(page - 1);
-                }}
-                style={{
-                  padding: "6px 14px",
-                  borderRadius: "6px",
-                  border: "1px solid var(--border-primary)",
-                  backgroundColor: "var(--bg-surface)",
-                  color: hasPrev ? "var(--text-primary)" : "var(--text-muted)",
-                  cursor: hasPrev ? "pointer" : "not-allowed",
-                  opacity: hasPrev ? 1 : 0.5,
-                  fontSize: "13px",
-                }}
+                onClick={() => setPage(page - 1)}
               >
                 Previous
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
                 disabled={!hasNext}
-                onClick={() => {
-                  setPage(page + 1);
-                }}
-                style={{
-                  padding: "6px 14px",
-                  borderRadius: "6px",
-                  border: "1px solid var(--border-primary)",
-                  backgroundColor: "var(--bg-surface)",
-                  color: hasNext ? "var(--text-primary)" : "var(--text-muted)",
-                  cursor: hasNext ? "pointer" : "not-allowed",
-                  opacity: hasNext ? 1 : 0.5,
-                  fontSize: "13px",
-                }}
+                onClick={() => setPage(page + 1)}
               >
                 Next
-              </button>
+              </Button>
             </div>
-          </div>
-        </>
+          )}
+        </div>
       )}
     </div>
   );

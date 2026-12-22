@@ -1,5 +1,5 @@
 /**
- * Hooks behind the YAML Apply page's change-tracking surface (Release E U31):
+ * Hooks behind the Apply YAML page's change-tracking surface (Release E U31):
  * whether this server can keep a change record, the `?repairOf=` link a
  * receipt opens the page with, and the GitOps ownership of the previewed
  * objects. Each owns its request lifecycle (abort on change and unmount) so

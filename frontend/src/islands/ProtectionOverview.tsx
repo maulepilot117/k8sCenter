@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 import { RubrikJobStatus } from "@/components/rubrik/RubrikJobStatus.tsx";
+import { when } from "@/components/rubrik/RubrikNamespacePanel.tsx";
 import {
   type OperationIds,
   type RubrikNamespaceActions,
@@ -26,6 +27,7 @@ import {
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { ApiError, apiGet } from "@/lib/api.ts";
 import type { APIResponse } from "@/lib/k8s-types.ts";
 import {
@@ -227,7 +229,20 @@ export default function ProtectionOverview() {
       status.kind === "enabled" && status.status.writesEnabled;
     body = (
       <div className="flex flex-col gap-3">
-        <div className="flex justify-end">
+        <div className="flex items-center justify-between gap-3">
+          <p className="m-0 text-sm text-text-muted">
+            {rubrikList.kind === "not_set_up" && rubrikList.setupLink && (
+              <>
+                Rubrik is not set up for this cluster.{" "}
+                <a
+                  className="text-accent underline"
+                  href="/settings/general#rubrik"
+                >
+                  Set up Rubrik
+                </a>
+              </>
+            )}
+          </p>
           <Button
             type="button"
             variant="secondary"
@@ -261,7 +276,11 @@ export default function ProtectionOverview() {
           <div role="alert">
             <Alert variant="warning">
               {rubrikStaleReason(fresh.error)}. The Rubrik column shows what RSC
-              last returned, fetched {timeAgo(fresh.fetchedAt)}.
+              last returned, fetched{" "}
+              <span title={when(fresh.fetchedAt)}>
+                {timeAgo(fresh.fetchedAt)}
+              </span>
+              .
             </Alert>
           </div>
         )}
@@ -291,7 +310,7 @@ export default function ProtectionOverview() {
                       >
                         Rubrik
                       </a>{" "}
-                      <span className="rounded-md border border-border-subtle px-1 py-px text-[10.5px]">
+                      <span className="rounded-md border border-border-subtle px-1 py-px text-[11px]">
                         Preview
                       </span>
                     </th>
@@ -334,31 +353,28 @@ export default function ProtectionOverview() {
   }
 
   return (
-    <div data-testid="protection-overview" className="flex flex-col gap-4">
-      <div>
-        <h1 className="m-0 text-2xl font-medium text-text-primary">
-          Protection overview
-        </h1>
-        <p className="m-0 mt-1 text-[13px] text-text-muted">
-          Every namespace you can see, with each backup provider's last good
-          recovery point and the SLA domain Rubrik protects it with.
-        </p>
-      </div>
+    <div data-testid="protection-overview">
+      <PageHeader
+        title="Protection overview"
+        description="Every namespace you can see, with each backup provider's last good recovery point and the SLA domain Rubrik protects it with."
+      />
       {body}
     </div>
   );
 }
 
-const TH = "px-3 py-2 text-left text-[12px] font-semibold text-text-muted";
+const TH = "px-3 py-2 text-left text-[12px] font-medium text-text-muted";
 const TD = "px-3 py-2 align-top text-[13px] text-text-primary";
 
 function Muted({ children }: { children: ReactNode }) {
   return <span className="text-text-muted">{children}</span>;
 }
 
-function Detail({ children }: { children: ReactNode }) {
+function Detail({ children, title }: { children: ReactNode; title?: string }) {
   return (
-    <span className="mt-0.5 block text-xs text-text-muted">{children}</span>
+    <span className="mt-1 block text-xs text-text-muted" title={title}>
+      {children}
+    </span>
   );
 }
 
@@ -380,7 +396,7 @@ function VeleroCellView({ cell }: { cell: VeleroCell }) {
       return (
         <>
           <StatusBadge label="Protected" tone="ok" />
-          <Detail>
+          <Detail title={cell.last.at && when(cell.last.at)}>
             Last backup {cell.last.at ? timeAgo(cell.last.at) : "—"} (
             {cell.last.name})
           </Detail>
@@ -390,7 +406,9 @@ function VeleroCellView({ cell }: { cell: VeleroCell }) {
       return (
         <>
           <StatusBadge label="Last backup failed" tone="crit" />
-          <Detail>
+          <Detail
+            title={cell.lastGood?.at ? when(cell.lastGood.at) : undefined}
+          >
             {cell.lastGood
               ? `Last good backup ${cell.lastGood.at ? timeAgo(cell.lastGood.at) : "—"} (${cell.lastGood.name})`
               : "No completed backup"}
@@ -410,21 +428,7 @@ function RubrikCellView({ cell }: { cell: RubrikCell }) {
       // One rendering for "not covered" and "no access" alike (R22).
       return <Muted>Not applicable</Muted>;
     case "not_set_up":
-      return (
-        <>
-          <Muted>Not set up for this cluster</Muted>
-          {cell.setupLink && (
-            <Detail>
-              <a
-                className="text-accent underline"
-                href="/settings/general#rubrik"
-              >
-                Set up Rubrik
-              </a>
-            </Detail>
-          )}
-        </>
-      );
+      return <Muted>Not set up for this cluster</Muted>;
     case "rsc_failing":
       return (
         <>
@@ -436,7 +440,7 @@ function RubrikCellView({ cell }: { cell: RubrikCell }) {
             }
             tone="warn"
           />
-          <Detail>
+          <Detail title={cell.fetchedAt && when(cell.fetchedAt)}>
             {rubrikStaleReason(cell.reason)}
             {cell.fetchedAt
               ? `; last fetched ${timeAgo(cell.fetchedAt)}`
@@ -450,7 +454,7 @@ function RubrikCellView({ cell }: { cell: RubrikCell }) {
         <>
           <StatusBadge label={badge.label} tone={badge.tone} />
           {cell.slas.length > 0 && <Detail>SLA {cell.slas.join(", ")}</Detail>}
-          <Detail>
+          <Detail title={cell.lastSnapshot && when(cell.lastSnapshot)}>
             {cell.lastSnapshot
               ? `Last snapshot ${timeAgo(cell.lastSnapshot)}`
               : "Last snapshot not visible to you"}

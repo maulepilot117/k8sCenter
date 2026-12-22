@@ -249,7 +249,7 @@ test.describe.serial("Remote cluster capabilities", () => {
     // operator types anything: no "not supported" notice for Apply.
     await seedClusterTarget(page, REMOTE!);
     await page.goto("/tools/yaml-apply");
-    await expect(page.getByRole("heading", { name: "YAML Apply" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Apply YAML" })).toBeVisible();
     await expect(page.getByText(/does not support Apply YAML/i)).toHaveCount(0);
   });
 

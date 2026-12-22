@@ -41,6 +41,7 @@ const fieldsetHeaderStyle: Record<string, string | number> = {
 };
 
 const addBtnStyle: Record<string, string | number> = {
+  alignSelf: "flex-start",
   background: "none",
   border: "1px dashed var(--border-primary)",
   borderRadius: "6px",
@@ -229,7 +230,7 @@ export default function SchemaFormField(props: SchemaFormFieldProps) {
             onChange(path, v === "" ? undefined : v === "true");
           }}
         >
-          <option value="">-- select --</option>
+          <option value="">Select…</option>
           <option value="true">true</option>
           <option value="false">false</option>
         </select>
@@ -311,7 +312,7 @@ export default function SchemaFormField(props: SchemaFormFieldProps) {
           value={(value as string) ?? ""}
           onChange={(e) => onChange(path, e.currentTarget.value || undefined)}
         >
-          <option value="">-- select --</option>
+          <option value="">Select…</option>
           {schema.enum!.map((opt) => (
             <option key={opt} value={opt}>
               {opt}
@@ -367,7 +368,10 @@ function FieldWrapper({
   const id = fieldId(path);
   return (
     <div style={{ marginBottom: "12px" }}>
-      <label htmlFor={id} style={labelStyle}>
+      <label
+        htmlFor={id}
+        style={{ ...labelStyle, fontFamily: "var(--font-mono)" }}
+      >
         {name}
         {required && (
           <span style={{ color: "var(--error)", marginLeft: "3px" }}>*</span>
@@ -407,29 +411,30 @@ function ObjectFieldset({
     setExpanded((prev) => !prev);
   }, []);
 
-  const badge = required ? "required" : "optional";
-  const badgeColor = required ? "var(--warning)" : "var(--text-muted)";
-
   return (
     <div style={{ marginBottom: "12px" }}>
       <button type="button" onClick={toggle} style={fieldsetHeaderStyle}>
         <span style={{ fontSize: "10px", width: "14px", flexShrink: 0 }}>
           {expanded ? "\u25BC" : "\u25B6"}
         </span>
-        <span style={{ flex: 1, textAlign: "left" }}>{name}</span>
         <span
           style={{
-            fontSize: "10px",
-            padding: "2px 6px",
-            borderRadius: "4px",
-            background: "var(--bg-elevated)",
-            color: badgeColor,
-            fontWeight: 500,
+            flex: 1,
+            textAlign: "left",
+            fontFamily: "var(--font-mono)",
           }}
         >
-          {badge}
+          {name}
         </span>
-        <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
+        <span
+          style={{
+            fontSize: "11px",
+            color: "var(--text-muted)",
+          }}
+        >
+          {required ? "required" : "optional"}
+        </span>
+        <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
           object
         </span>
       </button>
@@ -548,7 +553,7 @@ function PrimitiveArrayField({
           </div>
         ))}
         <button type="button" onClick={addItem} style={addBtnStyle}>
-          + Add
+          Add
         </button>
       </div>
     </FieldWrapper>
@@ -635,7 +640,7 @@ function ObjectArrayField({
           />
         ))}
         <button type="button" onClick={addItem} style={addBtnStyle}>
-          + Add {name}
+          Add {name}
         </button>
       </div>
     </FieldWrapper>
@@ -826,7 +831,7 @@ function KeyValueEditor({
           </div>
         ))}
         <button type="button" onClick={addEntry} style={addBtnStyle}>
-          + Add
+          Add
         </button>
       </div>
     </FieldWrapper>
@@ -964,7 +969,7 @@ function YamlSubtreeField({
         }}
         value={yamlText}
         onChange={handleChange}
-        placeholder="# Enter YAML..."
+        placeholder="# Enter YAML…"
         spellCheck={false}
       />
     </FieldWrapper>

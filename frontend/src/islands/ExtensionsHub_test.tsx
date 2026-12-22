@@ -78,7 +78,7 @@ test("lists CRDs by group, sorted, with type and instance counts", async () => {
     "acme.io",
     "widgets.example.com",
   ]);
-  expect(body().getByText(/2 types/).textContent).toContain("4 instances");
+  expect(body().getByText(/2 types/).textContent).toBe("2 types");
   expect(body().getByText(/1 type /).textContent).toContain("1 instance");
   const card = body().getByText("Widget").closest("a") as HTMLAnchorElement;
   expect(card.getAttribute("href")).toBe(
@@ -88,7 +88,9 @@ test("lists CRDs by group, sorted, with type and instance counts", async () => {
   expect(card.textContent).toContain("widgets.widgets.example.com");
   expect(card.textContent).toContain("Namespaced");
   const gadget = body().getByText("Gadget").closest("a") as HTMLElement;
-  expect(gadget.textContent).toContain("0");
+  // No count for gadgets: unknown, not zero, and the group has no total.
+  expect(gadget.textContent).toContain("—");
+  expect(gadget.textContent).not.toContain("0");
   expect(gadget.textContent).toContain("Cluster");
 });
 
@@ -99,25 +101,33 @@ test("search narrows by kind or resource name and counts what is left", async ()
     "Search CRDs by kind or resource name…",
   );
   fireEvent.change(box, { target: { value: " GADGET " } });
-  expect(body().getByText("1 CRDs across 1 API group")).toBeTruthy();
+  expect(body().getByText("1 CRD across 1 API group")).toBeTruthy();
   expect(body().queryByText("Widget")).toBeNull();
   fireEvent.change(box, { target: { value: "boxes.acme" } });
-  expect(body().getByText("1 CRDs across 1 API group")).toBeTruthy();
+  expect(body().getByText("1 CRD across 1 API group")).toBeTruthy();
   expect(body().getByText("Box")).toBeTruthy();
   fireEvent.change(box, { target: { value: "nothing" } });
   expect(body().getByText("0 CRDs across 0 API groups")).toBeTruthy();
   expect(
-    body().getByText("No custom resource definitions found in this cluster."),
+    body().getByText("No custom resource types match this search."),
   ).toBeTruthy();
 });
 
-test("a failed load shows the empty state", async () => {
+test("a failed load says so instead of showing an empty cluster", async () => {
   respond = () => json({}, 500);
   render(<ExtensionsHub />);
   await settle();
-  expect(
-    body().getByText("No custom resource definitions found in this cluster."),
-  ).toBeTruthy();
+  expect(body().getByText(/Failed to load custom resource types/)).toBeTruthy();
+  expect(body().queryByText(/0 CRDs/)).toBeNull();
+});
+
+test("failed counts keep the list and show counts as unknown", async () => {
+  respond = (url) => (url.endsWith("/counts") ? json({}, 500) : json(crds));
+  render(<ExtensionsHub />);
+  await settle();
+  expect(body().getByText("Instance counts could not be loaded.")).toBeTruthy();
+  const card = body().getByText("Widget").closest("a") as HTMLElement;
+  expect(card.textContent).toContain("—");
 });
 
 test("the server render is a fixed-height placeholder and fetches nothing", async () => {

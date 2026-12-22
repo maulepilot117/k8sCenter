@@ -68,7 +68,7 @@ test("lists receipts with both badges and a link per receipt", async () => {
   });
   const root = await mount();
   expect(urls[0]).toBe("/api/v1/changes?page=1&pageSize=20");
-  const row = root.querySelector("tbody tr");
+  const row = root.querySelectorAll('[role="row"]')[1];
   expect(row?.textContent).toContain("Partially applied");
   expect(row?.textContent).toContain("Verification inconclusive");
   expect(row?.querySelector("a")?.getAttribute("href")).toBe(
@@ -137,7 +137,7 @@ test("the pager and rows stay mounted, and focus stays put, while a page loads",
   expect(document.activeElement).toBe(next);
   expect(next.getAttribute("aria-disabled")).toBe("true");
   expect(root.textContent).toContain("Loading page 2…");
-  expect(root.querySelector("tbody")?.textContent).toContain(
+  expect(root.querySelector('[role="table"]')?.textContent).toContain(
     view(1).operationId.slice(0, 8),
   );
   // Pressing it again while loading does nothing.
@@ -196,7 +196,7 @@ test("a failed page load hides the old rows and never relabels them", async () =
   expect(root.querySelector('[role="alert"]')?.textContent).toContain(
     "Could not load your recorded changes.",
   );
-  expect(root.querySelector("tbody")).toBeNull();
+  expect(root.querySelector('[role="table"]')).toBeNull();
   expect(root.textContent).toContain("Could not load page 2 of 3.");
   expect(root.textContent).not.toContain("Page 2 of 3");
 
@@ -209,7 +209,7 @@ test("a failed page load hides the old rows and never relabels them", async () =
   expect(urls.filter((u) => u.includes("page=2"))).toHaveLength(2);
   expect(root.querySelector('[role="alert"]')).toBeNull();
   expect(root.textContent).toContain("Page 2 of 3");
-  expect(root.querySelector("tbody")?.textContent).toContain(
+  expect(root.querySelector('[role="table"]')?.textContent).toContain(
     view(2).operationId.slice(0, 8),
   );
 });

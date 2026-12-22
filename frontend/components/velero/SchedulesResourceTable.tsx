@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { when } from "@/components/rubrik/RubrikNamespacePanel.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
 import ResourceTable, {
@@ -7,21 +7,27 @@ import ResourceTable, {
 } from "@/components/ui/ResourceTable.tsx";
 import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import {
+  Ago,
+  Empty,
+  Muted,
+  Name,
+  phaseLabel,
   RUBRIK_COMPLIANCE,
   type RubrikBackupRow,
+  Truncated,
 } from "@/components/velero/BackupsResourceTable.tsx";
 import { outcomeTone, phaseTone } from "@/components/velero/velero-utils.ts";
-import { age } from "@/lib/format.ts";
+import { durationShort } from "@/lib/format.ts";
 import type { Schedule } from "@/lib/velero-types.ts";
 
 const SCHEDULES_COLUMNS: Column[] = [
-  { key: "name", label: "Name", width: "2fr" },
-  { key: "provider", label: "Provider", width: "90px" },
-  { key: "status", label: "Status", width: "120px" },
-  { key: "schedule", label: "Schedule", width: "160px" },
-  { key: "newestRun", label: "Newest Run", width: "150px" },
-  { key: "lastBackup", label: "Last Backup", width: "100px", align: "right" },
-  { key: "nextRun", label: "Next Run", width: "100px", align: "right" },
+  { key: "name", label: "Name", width: "minmax(0, 2fr)" },
+  { key: "provider", label: "Provider", width: "64px" },
+  { key: "status", label: "Status", width: "130px" },
+  { key: "schedule", label: "Schedule", width: "minmax(0, 1.2fr)" },
+  { key: "newestRun", label: "Newest run", width: "130px" },
+  { key: "lastBackup", label: "Last backup", width: "88px", align: "right" },
+  { key: "nextRun", label: "Next run", width: "72px", align: "right" },
   { key: "actions", label: "", width: "80px" },
 ];
 
@@ -31,7 +37,29 @@ const SCHEDULES_COLUMNS: Column[] = [
  * which is Velero's status.lastBackup and only moves on cron runs.
  */
 function newestBackupLabel(s: Schedule): string | undefined {
-  return s.lastBackupPhase ? `Newest backup: ${s.lastBackupPhase}` : undefined;
+  return s.lastBackupPhase
+    ? `Newest backup: ${phaseLabel(s.lastBackupPhase)}`
+    : undefined;
+}
+
+/**
+ * When the next run is. The server computes it from now, so it is only in the
+ * past on a page left open; a paused or invalid schedule has none.
+ */
+function NextRun({ schedule }: { schedule: Schedule }) {
+  if (schedule.paused || !schedule.nextRunTime) {
+    return (
+      <span title={schedule.paused ? "Paused, no run is scheduled" : undefined}>
+        <Muted>—</Muted>
+      </span>
+    );
+  }
+  const ms = Date.parse(schedule.nextRunTime) - Date.now();
+  return (
+    <span title={when(schedule.nextRunTime)}>
+      <Muted>{ms > 0 ? `in ${durationShort(ms)}` : "due now"}</Muted>
+    </span>
+  );
 }
 
 /**
@@ -67,60 +95,26 @@ export function SchedulesResourceTable({
   onOpenRubrik?: (namespace: string) => void;
 }) {
   if (schedules.length === 0 && rubrik.length === 0) {
-    return (
-      <div
-        style={{
-          textAlign: "center",
-          padding: "48px 0",
-          color: "var(--text-muted)",
-          fontSize: "13px",
-        }}
-      >
-        No schedules found.
-      </div>
-    );
+    return <Empty>No schedules found.</Empty>;
   }
 
   const rows: Row[] = schedules.map((s) => ({
     id: `${s.namespace}/${s.name}`,
     cells: {
-      name: (
-        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-          <StatusDot status={phaseTone(s.paused ? "Paused" : s.phase)} />
-          <div>
-            <div
-              style={{
-                fontSize: "13px",
-                fontWeight: 500,
-                color: "var(--text-primary)",
-                fontFamily: "var(--font-mono, monospace)",
-              }}
-            >
-              {s.name}
-            </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-              {s.namespace}
-            </div>
-          </div>
-        </div>
-      ),
+      name: <Name name={s.name} sub={s.namespace} />,
       status: (
         <StatusBadge
-          label={s.paused ? "Paused" : s.phase}
+          label={s.paused ? "Paused" : phaseLabel(s.phase)}
           tone={phaseTone(s.paused ? "Paused" : s.phase)}
         />
       ),
       provider: <Muted>Velero</Muted>,
       schedule: (
-        <span
-          style={{
-            fontSize: "12px",
-            fontFamily: "var(--font-mono, monospace)",
-            color: "var(--text-muted)",
-          }}
-        >
-          {s.schedule}
-        </span>
+        <Truncated text={s.schedule}>
+          <span className="font-mono text-[12px] text-text-muted">
+            {s.schedule}
+          </span>
+        </Truncated>
       ),
       newestRun: (
         <span
@@ -137,37 +131,17 @@ export function SchedulesResourceTable({
             <>
               <StatusDot status={outcomeTone(s.lastBackupOutcome)} size={6} />
               <span className="sr-only">Newest backup:</span>
-              {s.lastBackupPhase}
+              {phaseLabel(s.lastBackupPhase)}
             </>
           ) : (
             "—"
           )}
         </span>
       ),
-      lastBackup: (
-        <span
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
-          {s.lastBackup ? age(s.lastBackup) : "Never"}
-        </span>
-      ),
-      nextRun: (
-        <span
-          style={{
-            fontSize: "13px",
-            color: "var(--text-muted)",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
-          {s.nextRunTime ? age(s.nextRunTime) : "—"}
-        </span>
-      ),
+      lastBackup: <Ago iso={s.lastBackup} missing="Never" />,
+      nextRun: <NextRun schedule={s} />,
       actions: (
-        <div onClick={(e) => e.stopPropagation()}>
+        <div className="whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
           <Button
             type="button"
             variant="ghost"
@@ -191,22 +165,10 @@ export function SchedulesResourceTable({
       id: `rubrik/${r.id}`,
       cells: {
         name: (
-          <div>
-            <div
-              style={{
-                fontSize: "13px",
-                fontWeight: 500,
-                color: "var(--text-primary)",
-                fontFamily: "var(--font-mono, monospace)",
-              }}
-            >
-              {r.name}
-            </div>
-            <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-              {r.kind}
-              {r.relic ? " · no longer seen by RSC" : ""}
-            </div>
-          </div>
+          <Name
+            name={r.name}
+            sub={`${r.kind}${r.relic ? " · no longer seen by RSC" : ""}`}
+          />
         ),
         provider: <Muted>Rubrik</Muted>,
         status: <StatusBadge label={badge.label} tone={badge.tone} />,
@@ -223,9 +185,8 @@ export function SchedulesResourceTable({
           </div>
         ),
         newestRun: <Muted>—</Muted>,
-        lastBackup: (
-          <Muted>{r.newestSnapshot ? age(r.newestSnapshot) : "Never"}</Muted>
-        ),
+        // No time also means none this user may see, so not "Never".
+        lastBackup: <Ago iso={r.newestSnapshot} />,
         nextRun: <Muted>—</Muted>,
         actions:
           panel && onOpenRubrik ? (
@@ -248,19 +209,5 @@ export function SchedulesResourceTable({
 
   return (
     <ResourceTable columns={SCHEDULES_COLUMNS} rows={rows} chevron={false} />
-  );
-}
-
-function Muted({ children }: { children: ReactNode }) {
-  return (
-    <span
-      style={{
-        fontSize: "13px",
-        color: "var(--text-muted)",
-        fontVariantNumeric: "tabular-nums",
-      }}
-    >
-      {children}
-    </span>
   );
 }

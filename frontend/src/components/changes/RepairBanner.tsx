@@ -3,7 +3,7 @@ import { receiptHref, sameCluster, shortId } from "@/lib/change-copy.ts";
 import type { RepairState } from "@/lib/change-tracking.ts";
 
 /**
- * Shown when YAML Apply was opened from a receipt's "Retry failed objects".
+ * Shown when Apply YAML was opened from a receipt's "Retry failed objects".
  * It says plainly that nothing is filled in: the receipt stores no content,
  * so the operator supplies current manifests and they are applied as a new
  * change that only links back to the original.

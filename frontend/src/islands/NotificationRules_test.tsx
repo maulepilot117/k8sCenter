@@ -29,6 +29,7 @@ let calls: Call[] = [];
 let rules: unknown[] = [];
 let channels: unknown[] = [];
 let rulesFail = false;
+let channelsFail = false;
 let handler: (call: Call) => Promise<Response> | null = () => null;
 
 const rule = (id: string, over: Record<string, unknown> = {}) => ({
@@ -75,7 +76,7 @@ function stubApi() {
       return rulesFail ? reply(null, 500) : reply(rules);
     }
     if (call.method === "GET" && call.url.includes("/notifications/channels")) {
-      return reply(channels);
+      return channelsFail ? reply(null, 500) : reply(channels);
     }
     return reply({ id: "new" });
   }) as unknown as typeof globalThis.fetch;
@@ -86,6 +87,7 @@ beforeEach(() => {
   rules = [];
   channels = [channel("c1", "ops-slack"), channel("c2", "pager")];
   rulesFail = false;
+  channelsFail = false;
   handler = () => null;
   setAccessToken("t");
   stubApi();
@@ -94,6 +96,12 @@ afterEach(() => {
   globalThis.fetch = bunFetch;
   setAccessToken(null);
 });
+
+/** A ResourceTable's body rows: every row after the header. */
+const dataRows = (root: ParentNode) =>
+  [...root.querySelectorAll('[role="table"] > [role="row"]')].slice(
+    1,
+  ) as HTMLElement[];
 
 async function mount() {
   const view = render(<NotificationRules />);
@@ -124,7 +132,7 @@ test("lists each rule with its filters, channel and state", async () => {
     rule("b", { sourceFilter: [], severityFilter: [], enabled: false }),
   ];
   const root = await mount();
-  const rows = [...root.querySelectorAll("tbody tr")];
+  const rows = dataRows(root);
   expect(rows).toHaveLength(2);
   expect(rows[0].textContent).toContain("rule-a");
   expect(rows[0].textContent).toContain("Critical");
@@ -140,16 +148,29 @@ test("an empty list says notifications stay in-app", async () => {
   expect(root.textContent).toContain("No rules configured");
 });
 
-test("a failed load shows the error banner and the empty state", async () => {
+test("a failed load shows the error, not the empty state", async () => {
   rulesFail = true;
   const root = await mount();
   expect(root.textContent).toContain("Failed to load rules");
-  expect(root.textContent).toContain("Routing Rules");
+  expect(root.textContent).toContain("Routing rules");
+  expect(root.textContent).not.toContain("No rules configured");
 });
 
-test("Create Rule opens the modal with the first channel selected and Create disabled until named", async () => {
+test("the form says channels could not be loaded instead of an empty dropdown", async () => {
+  channelsFail = true;
   await mount();
-  await click(body().getByRole("button", { name: "Create Rule" }));
+  await click(body().getByRole("button", { name: "Create rule" }));
+  expect(document.body.textContent).toContain("Channels could not be loaded.");
+  expect(document.querySelector("select")).toBeNull();
+  channelsFail = false;
+  await click(body().getByRole("button", { name: "Retry channels" }));
+  await settle();
+  expect(body().getByLabelText("Channel")).toBeTruthy();
+});
+
+test("Create rule opens the modal with the first channel selected and Create disabled until named", async () => {
+  await mount();
+  await click(body().getByRole("button", { name: "Create rule" }));
   const select = body().getByDisplayValue("ops-slack (slack)");
   expect((select as HTMLSelectElement).value).toBe("c1");
   const create = body().getByRole("button", {
@@ -165,7 +186,7 @@ test("Create Rule opens the modal with the first channel selected and Create dis
 
 test("creating a rule posts the name, ticked filters and channel, then reloads", async () => {
   await mount();
-  await click(body().getByRole("button", { name: "Create Rule" }));
+  await click(body().getByRole("button", { name: "Create rule" }));
   await type(
     body().getByPlaceholderText("e.g. Critical alerts to Slack"),
     "  paging  ",
@@ -187,14 +208,14 @@ test("creating a rule posts the name, ticked filters and channel, then reloads",
     enabled: false,
   });
   expect(gets("/notifications/rules")).toHaveLength(2);
-  expect(body().queryByText("Create Rule", { selector: "h3" })).toBeNull();
+  expect(body().queryByText("Create rule", { selector: "h3" })).toBeNull();
 });
 
 test("editing prefills the form and saves with a PUT", async () => {
   rules = [rule("a", { sourceFilter: ["alert"] })];
   await mount();
   await click(body().getByRole("button", { name: "Edit" }));
-  expect(body().getByText("Edit Rule")).toBeTruthy();
+  expect(body().getByText("Edit rule")).toBeTruthy();
   const name = body().getByPlaceholderText(
     "e.g. Critical alerts to Slack",
   ) as HTMLInputElement;
@@ -220,23 +241,23 @@ test("a failed save keeps the modal open and shows the error", async () => {
   await mount();
   handler = (c) =>
     c.method === "POST" ? Promise.resolve(reply(null, 500)) : null;
-  await click(body().getByRole("button", { name: "Create Rule" }));
+  await click(body().getByRole("button", { name: "Create rule" }));
   await type(body().getByPlaceholderText("e.g. Critical alerts to Slack"), "x");
   await click(body().getByRole("button", { name: "Create" }));
   await settle();
   expect(document.body.textContent).toContain("Failed to save rule");
-  expect(body().getByText("Create Rule", { selector: "h3" })).toBeTruthy();
+  expect(body().getByText("Create rule", { selector: "h3" })).toBeTruthy();
 });
 
 test("clicking the backdrop closes the modal, Cancel too", async () => {
   await mount();
-  await click(body().getByRole("button", { name: "Create Rule" }));
+  await click(body().getByRole("button", { name: "Create rule" }));
   await click(body().getByRole("button", { name: "Cancel" }));
-  expect(body().queryByText("Create Rule", { selector: "h3" })).toBeNull();
-  await click(body().getByRole("button", { name: "Create Rule" }));
+  expect(body().queryByText("Create rule", { selector: "h3" })).toBeNull();
+  await click(body().getByRole("button", { name: "Create rule" }));
   const backdrop = document.querySelector(".glass-scrim") as HTMLElement;
   await click(backdrop);
-  expect(body().queryByText("Create Rule", { selector: "h3" })).toBeNull();
+  expect(body().queryByText("Create rule", { selector: "h3" })).toBeNull();
 });
 
 test("the On/Off pill flips one rule, and a second press while it is in flight is ignored", async () => {
@@ -275,22 +296,23 @@ test("the On/Off pill flips one rule, and a second press while it is in flight i
   expect(writes().filter((w) => w.url.endsWith("/rules/a"))).toHaveLength(2);
 });
 
-test("Delete asks to confirm in the row, Cancel backs out, Confirm sends one DELETE and reloads", async () => {
+test("Delete asks in a dialog, Cancel backs out, confirming sends one DELETE and reloads", async () => {
   rules = [rule("a"), rule("b")];
   await mount();
-  const deletes = body().getAllByRole("button", { name: "Delete" });
-  await click(deletes[0]);
-  expect(body().getAllByRole("button", { name: "Confirm" })).toHaveLength(1);
+  await click(body().getAllByRole("button", { name: "Delete" })[0]);
+  expect(body().getByRole("dialog").textContent).toContain("rule-a");
   await click(body().getByRole("button", { name: "Cancel" }));
-  expect(body().queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(body().queryByRole("dialog")).toBeNull();
   expect(writes()).toHaveLength(0);
 
   await click(body().getAllByRole("button", { name: "Delete" })[1]);
-  await click(body().getByRole("button", { name: "Confirm" }));
+  await click(
+    body().getAllByRole("button", { name: "Delete" }).at(-1) as HTMLElement,
+  );
   await settle();
   expect(writes()).toHaveLength(1);
   expect(writes()[0].method).toBe("DELETE");
   expect(writes()[0].url).toContain("/notifications/rules/b");
   expect(gets("/notifications/rules")).toHaveLength(2);
-  expect(body().queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(body().queryByRole("dialog")).toBeNull();
 });

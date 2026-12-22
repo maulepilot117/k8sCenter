@@ -1,10 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
+import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
+import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
+import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Skeleton } from "@/components/ui/Skeleton.tsx";
-import { StatusDot } from "@/components/ui/StatusDot.tsx";
-import { apiDelete, apiGet } from "@/lib/api.ts";
+import { ApiError, apiDelete, apiGet } from "@/lib/api.ts";
 import type { CRDInfo, PrinterColumn } from "@/lib/crd-types.ts";
-import { age } from "@/lib/format.ts";
+import { age, durationShort } from "@/lib/format.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -43,34 +48,88 @@ const ROOT_PROPS = {
   style: { minHeight: "400px" },
 } as const;
 
-/** Extract a value from an object using a simple jsonPath-like string. */
+/** Extract a value from an object using a printer column's jsonPath: dotted
+ * keys, `\.` escapes, `[0]` indexes and `[?(@.key=="value")]` filters. */
 function extractJsonPath(obj: Record<string, unknown>, path: string): unknown {
-  const parts = path
-    .replace(/^\.*/, "")
-    .split(/\.|\[(\d+)\]/)
-    .filter(Boolean);
+  const tokens =
+    path.match(/\[\?\([^)]*\)\]|\[\d+\]|(?:\\.|[^.[\]\\])+/g) ?? [];
   let current: unknown = obj;
-  for (const part of parts) {
+  for (const token of tokens) {
     if (current == null || typeof current !== "object") return undefined;
-    current = (current as Record<string, unknown>)[part];
+    const filter = token.match(/^\[\?\(@\.(\w+)\s*==\s*["']([^"']*)["']\)\]$/);
+    if (filter) {
+      current = Array.isArray(current)
+        ? current.find((c) => c?.[filter[1]] === filter[2])
+        : undefined;
+    } else {
+      const key = token.replace(/^\[(\d+)\]$/, "$1").replace(/\\(.)/g, "$1");
+      current = (current as Record<string, unknown>)[key];
+    }
   }
   return current;
 }
 
 /** Derive Ready status from conditions array. */
 function getReadyStatus(item: CRDItem): "Ready" | "NotReady" | "Unknown" {
-  const conditions = item.status?.conditions;
-  if (!conditions || conditions.length === 0) return "Unknown";
-  const ready = conditions.find((c) => c.type === "Ready");
-  if (!ready) return "Unknown";
-  return ready.status === "True" ? "Ready" : "NotReady";
+  const ready = item.status?.conditions?.find((c) => c.type === "Ready");
+  if (ready?.status === "True") return "Ready";
+  if (ready?.status === "False") return "NotReady";
+  return "Unknown";
+}
+
+/** A printer column that repeats Name, Namespace, Age or the Status column. */
+function isRepeatedColumn(col: PrinterColumn, hasStatus: boolean): boolean {
+  const path = col.jsonPath.replace(/^\./, "");
+  if (
+    path === "metadata.name" ||
+    path === "metadata.namespace" ||
+    path === "metadata.creationTimestamp"
+  ) {
+    return true;
+  }
+  return (
+    hasStatus &&
+    col.name.toLowerCase() === "ready" &&
+    /^status\.conditions\[\?\(@\.type\s*==\s*["']Ready["']\)\]\.status$/.test(
+      path,
+    )
+  );
+}
+
+/** A printer value as the cell's text and its exact value for the title. */
+function formatValue(val: unknown, type: string): [string, string?] {
+  if (val == null || val === "" || val === "-") return ["—"];
+  if (typeof val === "boolean") return [val ? "Yes" : "No"];
+  if (typeof val === "object") {
+    const text = Array.isArray(val) ? val.join(", ") : JSON.stringify(val);
+    return [text || "—", text];
+  }
+  const text = String(val);
+  const at = type === "date" ? Date.parse(text) : Number.NaN;
+  if (Number.isNaN(at)) return [text, text];
+  const ahead = at - Date.now();
+  return [ahead > 0 ? `in ${durationShort(ahead)}` : age(text), text];
+}
+
+interface LoadError {
+  status: number;
+  detail?: string;
+}
+
+function loadError(err: unknown): LoadError {
+  return err instanceof ApiError
+    ? { status: err.status, detail: err.detail }
+    : { status: 0 };
 }
 
 export default function CRDResourceList({ group, resource }: Props) {
   const isClient = useIsClient();
   const namespace = useSignalValue(selectedNamespace);
   const [loading, setLoading] = useState(true);
+  const [metaLoading, setMetaLoading] = useState(true);
   const [meta, setMeta] = useState<CRDInfo | null>(null);
+  const [metaError, setMetaError] = useState<LoadError | null>(null);
+  const [listError, setListError] = useState<LoadError | null>(null);
   const [items, setItems] = useState<CRDItem[]>([]);
   const [continueToken, setContinueToken] = useState<string | undefined>(
     undefined,
@@ -80,7 +139,6 @@ export default function CRDResourceList({ group, resource }: Props) {
   const [statusFilter, setStatusFilter] = useState<
     "all" | "ready" | "notready"
   >("all");
-  const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<CRDItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   // Guards that must stop a second click before the next render.
@@ -89,6 +147,9 @@ export default function CRDResourceList({ group, resource }: Props) {
 
   const listNsPath = namespace && namespace !== "all" ? `/${namespace}` : "";
   const listUrl = `/v1/extensions/resources/${group}/${resource}${listNsPath}?limit=100`;
+  // A page that arrives after the namespace changed belongs to the old list.
+  const listUrlRef = useRef(listUrl);
+  listUrlRef.current = listUrl;
 
   // Fetch CRD metadata
   useEffect(() => {
@@ -100,8 +161,12 @@ export default function CRDResourceList({ group, resource }: Props) {
           `/v1/extensions/crds/${group}/${resource}`,
         );
         setMeta(res.data?.info ?? null);
-      } catch {
+        setMetaError(null);
+      } catch (err) {
         setMeta(null);
+        setMetaError(loadError(err));
+      } finally {
+        setMetaLoading(false);
       }
     };
     fetchMeta();
@@ -110,23 +175,31 @@ export default function CRDResourceList({ group, resource }: Props) {
   // Fetch instances (re-fetch when namespace changes)
   useEffect(() => {
     if (!isClient) return;
+    let stale = false;
 
     const fetchInstances = async () => {
       setLoading(true);
       try {
         const res = await apiGet<CRDItem[]>(listUrl);
+        if (stale) return;
         setItems(res.data ?? []);
         setContinueToken(
           (res as { metadata?: { continue?: string } }).metadata?.continue,
         );
-      } catch {
+        setListError(null);
+      } catch (err) {
+        if (stale) return;
         setItems([]);
         setContinueToken(undefined);
+        setListError(loadError(err));
       } finally {
-        setLoading(false);
+        if (!stale) setLoading(false);
       }
     };
     fetchInstances();
+    return () => {
+      stale = true;
+    };
   }, [isClient, listUrl]);
 
   // Load more handler
@@ -138,12 +211,13 @@ export default function CRDResourceList({ group, resource }: Props) {
       const res = await apiGet<CRDItem[]>(
         `${listUrl}&continue=${encodeURIComponent(continueToken)}`,
       );
+      if (listUrlRef.current !== listUrl) return;
       setItems((prev) => [...prev, ...(res.data ?? [])]);
       setContinueToken(
         (res as { metadata?: { continue?: string } }).metadata?.continue,
       );
     } catch {
-      // keep existing items
+      showToast("Failed to load more", "error");
     } finally {
       loadingMoreRef.current = false;
       setLoadingMore(false);
@@ -175,21 +249,11 @@ export default function CRDResourceList({ group, resource }: Props) {
     }
   };
 
-  // Close kebab menu on outside click
-  useEffect(() => {
-    if (!isClient) return;
-    const handler = () => {
-      setOpenMenu(null);
-    };
-    globalThis.document.addEventListener("click", handler);
-    return () => globalThis.document.removeEventListener("click", handler);
-  }, [isClient]);
-
   if (!isClient) {
     return <div {...ROOT_PROPS} />;
   }
 
-  if (loading) {
+  if (loading || metaLoading) {
     return (
       <div {...ROOT_PROPS}>
         <Skeleton className="h-5 w-48 mb-2" />
@@ -200,10 +264,47 @@ export default function CRDResourceList({ group, resource }: Props) {
     );
   }
 
-  const isNamespaced = meta?.scope === "Namespaced";
   const kind = meta?.kind ?? resource;
-  const version = meta?.version ?? "v1";
-  const printerColumns: PrinterColumn[] = meta?.additionalPrinterColumns ?? [];
+  const fullName = `${resource}.${group}`;
+
+  const breadcrumbs = (
+    <nav className="mb-3 flex items-center gap-2 text-xs text-text-muted">
+      <a href="/extensions" className="text-accent no-underline">
+        Extensions
+      </a>
+      <span>/</span>
+      <a href="/extensions" className="font-mono text-accent no-underline">
+        {group}
+      </a>
+      <span>/</span>
+      <span className="text-text-primary">{kind}</span>
+    </nav>
+  );
+
+  if (metaError?.status === 404) {
+    return (
+      <div {...ROOT_PROPS}>
+        {breadcrumbs}
+        <PageHeader title="Resource type not found" />
+        <p className="m-0 text-[13px] text-text-secondary">
+          <span className="font-mono">{fullName}</span> was not found in this
+          cluster.
+        </p>
+      </div>
+    );
+  }
+
+  const isNamespaced = meta
+    ? meta.scope === "Namespaced"
+    : items.some((i) => i.metadata.namespace);
+  const hasStatus = items.some((i) => getReadyStatus(i) !== "Unknown");
+  // With no Ready condition anywhere there is no filter to show or apply.
+  const activeFilter = hasStatus ? statusFilter : "all";
+  const printerColumns = (meta?.additionalPrinterColumns ?? []).filter(
+    (col) => !isRepeatedColumn(col, hasStatus),
+  );
+  const inNamespace =
+    isNamespaced && listNsPath ? ` in namespace ${namespace}` : "";
 
   // Filter items
   const query = search.toLowerCase().trim();
@@ -213,636 +314,254 @@ export default function CRDResourceList({ group, resource }: Props) {
       return false;
     }
     // Status filter
-    if (statusFilter !== "all") {
+    if (activeFilter !== "all") {
       const status = getReadyStatus(item);
-      if (statusFilter === "ready" && status !== "Ready") return false;
-      if (statusFilter === "notready" && status !== "NotReady") {
+      if (activeFilter === "ready" && status !== "Ready") return false;
+      if (activeFilter === "notready" && status !== "NotReady") {
         return false;
       }
     }
     return true;
   });
 
-  const instanceLabel = resource.toLowerCase();
+  // [column, minimum px]: the table scrolls sideways below the sum.
+  const layout: Array<[Column, number]> = [
+    [{ key: "name", label: "Name" }, 260],
+  ];
+  if (isNamespaced) {
+    layout.push([{ key: "namespace", label: "Namespace" }, 140]);
+  }
+  if (hasStatus) layout.push([{ key: "status", label: "Status" }, 96]);
+  printerColumns.forEach((col, i) => {
+    const numeric = col.type === "integer" || col.type === "number";
+    layout.push([
+      {
+        key: `p${i}`,
+        label: col.name,
+        align: numeric ? "right" : "left",
+      },
+      112,
+    ]);
+  });
+  layout.push(
+    [{ key: "age", label: "Age", align: "right" }, 56],
+    [{ key: "actions", label: "" }, 64],
+  );
+  const columns = layout.map(([col, min]) => ({
+    ...col,
+    width: `minmax(${min}px, ${col.key === "name" ? 2 : 1}fr)`,
+  }));
+  // Plus the 20px column gaps and row padding ResourceTable adds.
+  const minWidth =
+    layout.reduce((sum, [, min]) => sum + min, 0) +
+    (layout.length - 1) * 20 +
+    34;
+
+  const rows = filtered.map((item) => {
+    const status = getReadyStatus(item);
+    const ns = item.metadata.namespace;
+    const detailHref = `/extensions/${group}/${resource}/${ns ?? "_"}/${item.metadata.name}`;
+    const cells: Record<string, ReactNode> = {
+      name: (
+        <a
+          href={detailHref}
+          onClick={(e) => e.stopPropagation()}
+          className="block truncate font-mono font-medium text-text-primary no-underline hover:underline"
+          title={item.metadata.name}
+        >
+          {item.metadata.name}
+        </a>
+      ),
+      namespace: (
+        <span className="block truncate" title={ns}>
+          {ns ?? "—"}
+        </span>
+      ),
+      status:
+        status === "Unknown" ? (
+          <span className="text-text-muted">—</span>
+        ) : (
+          <StatusBadge
+            label={status === "Ready" ? "Ready" : "Not ready"}
+            tone={status === "Ready" ? "ok" : "crit"}
+          />
+        ),
+      age: (
+        <span
+          className="tabular-nums text-text-muted"
+          title={item.metadata.creationTimestamp}
+        >
+          {age(item.metadata.creationTimestamp)}
+        </span>
+      ),
+      actions: (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`Delete ${item.metadata.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setConfirmDelete(item);
+          }}
+        >
+          Delete
+        </Button>
+      ),
+    };
+    printerColumns.forEach((col, i) => {
+      const [text, exact] = formatValue(
+        extractJsonPath(item, col.jsonPath),
+        col.type,
+      );
+      cells[`p${i}`] = (
+        <span
+          className="block truncate font-mono text-xs tabular-nums text-text-secondary"
+          title={exact}
+        >
+          {text}
+        </span>
+      );
+    });
+    return {
+      id: item.metadata.uid,
+      onClick: () => {
+        globalThis.location.href = detailHref;
+      },
+      cells,
+    };
+  });
 
   return (
     <div {...ROOT_PROPS}>
-      {/* Breadcrumbs */}
-      <nav
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "6px",
-          fontSize: "12px",
-          color: "var(--text-muted)",
-          marginBottom: "12px",
-        }}
+      {breadcrumbs}
+
+      <PageHeader
+        title={kind}
+        description={
+          meta ? (
+            <>
+              <span className="font-mono">
+                {fullName}/{meta.version}
+              </span>{" "}
+              · {isNamespaced ? "Namespaced" : "Cluster-scoped"}
+            </>
+          ) : (
+            <span className="font-mono">{fullName}</span>
+          )
+        }
       >
-        <a
-          href="/extensions"
-          style={{ color: "var(--accent)", textDecoration: "none" }}
-        >
-          Extensions
-        </a>
-        <span>/</span>
-        <a
-          href="/extensions"
-          style={{ color: "var(--accent)", textDecoration: "none" }}
-        >
-          {group}
-        </a>
-        <span>/</span>
-        <span style={{ color: "var(--text-primary)" }}>{kind}s</span>
-      </nav>
-
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          marginBottom: "16px",
-        }}
-      >
-        <div>
-          <h1
-            style={{
-              fontSize: "24px",
-              fontWeight: 500,
-              color: "var(--text-primary)",
-              margin: 0,
-              letterSpacing: "-0.01em",
-            }}
+        {meta && (
+          <a
+            href={`/extensions/${group}/${resource}/new`}
+            className="whitespace-nowrap rounded-md bg-brand px-4 py-2 text-sm font-medium no-underline"
+            style={{ color: "var(--bg-base)" }}
           >
-            {kind}s
-          </h1>
-          <p
-            style={{
-              fontSize: "12px",
-              color: "var(--text-muted)",
-              margin: "2px 0 0",
-            }}
-          >
-            {group}/{version} &middot; {meta?.scope ?? "Unknown"} &middot;{" "}
-            {items.length} instance{items.length !== 1 ? "s" : ""}
-          </p>
-        </div>
-        <a
-          href={`/extensions/${group}/${resource}/new`}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "4px",
-            padding: "6px 14px",
-            fontSize: "12px",
-            fontWeight: 500,
-            borderRadius: "var(--radius)",
-            background: "var(--accent)",
-            color: "var(--bg-base)",
-            textDecoration: "none",
-            whiteSpace: "nowrap",
-          }}
-        >
-          + New {kind}
-        </a>
-      </div>
-
-      {/* CRD metadata bar */}
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "16px",
-          padding: "8px 14px",
-          marginBottom: "16px",
-          background: "var(--bg-surface)",
-          border: "1px solid var(--border-primary)",
-          borderRadius: "var(--radius)",
-          fontSize: "11px",
-          color: "var(--text-muted)",
-        }}
-      >
-        <span>
-          Group:{" "}
-          <span
-            style={{
-              fontFamily: "var(--font-mono)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            {group}
-          </span>
-        </span>
-        <span style={{ color: "var(--border-primary)" }}>|</span>
-        <span>
-          Version:{" "}
-          <span
-            style={{
-              fontFamily: "var(--font-mono)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            {version}
-          </span>
-        </span>
-        <span style={{ color: "var(--border-primary)" }}>|</span>
-        <span>
-          Kind:{" "}
-          <span
-            style={{
-              fontFamily: "var(--font-mono)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            {kind}
-          </span>
-        </span>
-        <span style={{ color: "var(--border-primary)" }}>|</span>
-        <span>
-          Scope:{" "}
-          <span
-            style={{
-              fontFamily: "var(--font-mono)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            {meta?.scope ?? "Unknown"}
-          </span>
-        </span>
-        <span style={{ color: "var(--border-primary)" }}>|</span>
-        <span>
-          Served:{" "}
-          <span
-            style={{
-              fontFamily: "var(--font-mono)",
-              color: "var(--text-secondary)",
-            }}
-          >
-            {meta?.served !== false ? "\u2713 Yes" : "\u2717 No"}
-          </span>
-        </span>
-      </div>
-
-      {/* Search + filter bar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "12px",
-          marginBottom: "16px",
-          flexWrap: "wrap",
-        }}
-      >
-        <input
-          type="text"
-          placeholder={`Search ${instanceLabel}...`}
-          value={search}
-          onChange={(e) => setSearch(e.currentTarget.value)}
-          style={{
-            flex: "1 1 200px",
-            maxWidth: "300px",
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-primary)",
-            borderRadius: "6px",
-            padding: "7px 12px",
-            fontSize: "12px",
-            color: "var(--text-primary)",
-            outline: "none",
-            fontFamily: "inherit",
-          }}
-        />
-
-        {/* Status filter tabs */}
-        <div
-          style={{
-            display: "flex",
-            gap: "2px",
-            background: "var(--bg-surface)",
-            borderRadius: "6px",
-            border: "1px solid var(--border-primary)",
-            padding: "2px",
-          }}
-        >
-          {(
-            [
-              ["all", "All"],
-              ["ready", "Ready"],
-              ["notready", "Not Ready"],
-            ] as const
-          ).map(([val, label]) => (
-            <button
-              type="button"
-              key={val}
-              onClick={() => setStatusFilter(val)}
-              style={{
-                padding: "4px 10px",
-                fontSize: "11px",
-                fontWeight: 500,
-                borderRadius: "4px",
-                border: "none",
-                cursor: "pointer",
-                background:
-                  statusFilter === val ? "var(--accent)" : "transparent",
-                color:
-                  statusFilter === val ? "var(--bg-base)" : "var(--text-muted)",
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <span
-          style={{
-            marginLeft: "auto",
-            fontSize: "11px",
-            color: "var(--text-muted)",
-            fontFamily: "var(--font-mono)",
-          }}
-        >
-          {filtered.length} {instanceLabel}
-        </span>
-      </div>
-
-      {/* Resource table — solid surface per archetype */}
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          overflow: "auto",
-          background: "var(--bg-surface)",
-          border: "1px solid var(--border-primary)",
-          borderRadius: "16px",
-        }}
-      >
-        {/* Header row */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: crdGridTemplate(isNamespaced, printerColumns),
-            gap: "12px",
-            padding: "11px 18px",
-            borderBottom: "1px solid var(--border-subtle)",
-            position: "sticky",
-            top: 0,
-            background: "var(--bg-surface)",
-            zIndex: 1,
-            fontSize: "11px",
-            fontWeight: 600,
-            textTransform: "uppercase",
-            letterSpacing: "0.05em",
-            color: "var(--text-muted)",
-          }}
-        >
-          <span>Name</span>
-          {isNamespaced && <span>Namespace</span>}
-          <span>Status</span>
-          {printerColumns.map((col) => (
-            <span key={col.name} title={col.description}>
-              {col.name}
-            </span>
-          ))}
-          <span>Age</span>
-          <span />
-        </div>
-
-        {/* Empty state */}
-        {filtered.length === 0 && (
-          <div
-            style={{
-              padding: "48px",
-              textAlign: "center",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            {items.length === 0
-              ? `No ${instanceLabel} found`
-              : "No matching results"}
-          </div>
+            New {kind}
+          </a>
         )}
+      </PageHeader>
 
-        {/* Data rows */}
-        {filtered.map((item) => {
-          const status = getReadyStatus(item);
-          // tone for the glass StatusBadge pill; dotStatus for the old StatusDot
-          const statusTone =
-            status === "Ready"
-              ? "ok"
-              : status === "NotReady"
-                ? "crit"
-                : ("neutral" as const);
-          const dotStatus =
-            status === "Ready"
-              ? "success"
-              : status === "NotReady"
-                ? "error"
-                : ("neutral" as const);
-          const ns = item.metadata.namespace;
-          const detailNs = ns ?? "_";
-          const detailHref = `/extensions/${group}/${resource}/${detailNs}/${item.metadata.name}`;
-          const menuId = item.metadata.uid;
+      {metaError && (
+        <Alert className="mb-4">
+          {metaError.status === 403
+            ? "You do not have permission to read this resource type's definition."
+            : `Failed to load this resource type's definition${metaError.detail ? `: ${metaError.detail}` : "."}`}
+        </Alert>
+      )}
 
-          return (
-            <div
-              key={item.metadata.uid}
-              style={{
-                display: "grid",
-                gridTemplateColumns: crdGridTemplate(
-                  isNamespaced,
-                  printerColumns,
-                ),
-                gap: "12px",
-                padding: "12px 18px",
-                borderBottom: "1px solid var(--border-subtle)",
-                alignItems: "center",
-                cursor: "pointer",
-                transition: "background 120ms ease",
-              }}
-              onMouseEnter={(e) => {
-                (e.currentTarget as HTMLElement).style.background =
-                  "var(--bg-hover)";
-              }}
-              onMouseLeave={(e) => {
-                (e.currentTarget as HTMLElement).style.background = "";
-              }}
-              onClick={() => {
-                globalThis.location.href = detailHref;
-              }}
-            >
-              {/* Name — StatusDot + monospace name */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "8px",
-                  minWidth: 0,
-                }}
-              >
-                <StatusDot status={dotStatus} size={7} />
-                <a
-                  href={detailHref}
-                  onClick={(e) => e.stopPropagation()}
-                  style={{
-                    color: "var(--text-primary)",
-                    fontFamily: "var(--font-mono)",
-                    fontSize: "13px",
-                    fontWeight: 500,
-                    textDecoration: "none",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {item.metadata.name}
-                </a>
+      {listError ? (
+        <Alert>
+          {listError.status === 403
+            ? `You do not have permission to list ${kind} resources${inNamespace}.`
+            : `Failed to load ${kind} resources${listError.detail ? `: ${listError.detail}` : "."}`}
+        </Alert>
+      ) : (
+        <>
+          {/* Search + filter bar */}
+          <div className="mb-4 flex flex-wrap items-center gap-3">
+            <div className="w-[300px] max-w-full">
+              <SearchBar
+                value={search}
+                onInput={setSearch}
+                placeholder="Search by name…"
+              />
+            </div>
+
+            {hasStatus && (
+              <div className="flex gap-1">
+                {(
+                  [
+                    ["all", "All"],
+                    ["ready", "Ready"],
+                    ["notready", "Not ready"],
+                  ] as const
+                ).map(([val, label]) => (
+                  <Button
+                    key={val}
+                    size="sm"
+                    variant={statusFilter === val ? "secondary" : "ghost"}
+                    aria-pressed={statusFilter === val}
+                    onClick={() => setStatusFilter(val)}
+                  >
+                    {label}
+                  </Button>
+                ))}
               </div>
+            )}
 
-              {/* Namespace */}
-              {isNamespaced && (
-                <span
-                  style={{
-                    fontSize: "13px",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  {ns ?? "—"}
-                </span>
-              )}
+            <span className="ml-auto text-[11px] tabular-nums text-text-muted">
+              {filtered.length} of {items.length}{" "}
+              {continueToken ? "loaded, more available" : "shown"}
+            </span>
+          </div>
 
-              {/* Status badge */}
-              <div>
-                {status === "Unknown" ? (
-                  <span
-                    style={{ fontSize: "13px", color: "var(--text-muted)" }}
-                  >
-                    —
-                  </span>
-                ) : (
-                  <StatusBadge
-                    label={status === "Ready" ? "Ready" : "Not Ready"}
-                    tone={statusTone}
-                  />
-                )}
-              </div>
-
-              {/* Printer columns */}
-              {printerColumns.map((col) => {
-                const val = extractJsonPath(item, col.jsonPath);
-                return (
-                  <span
-                    key={col.name}
-                    style={{
-                      fontSize: "13px",
-                      fontFamily: "var(--font-mono)",
-                      color: "var(--text-muted)",
-                    }}
-                  >
-                    {val != null ? String(val) : "—"}
-                  </span>
-                );
-              })}
-
-              {/* Age */}
-              <span
-                style={{
-                  fontSize: "13px",
-                  color: "var(--text-muted)",
-                  fontFamily: "var(--font-mono)",
-                  fontVariantNumeric: "tabular-nums",
-                }}
-              >
-                {age(item.metadata.creationTimestamp)}
-              </span>
-
-              {/* Kebab menu */}
-              <div style={{ position: "relative", textAlign: "right" }}>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setOpenMenu((prev) => (prev === menuId ? null : menuId));
-                  }}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    cursor: "pointer",
-                    padding: "4px 8px",
-                    fontSize: "16px",
-                    color: "var(--text-muted)",
-                    lineHeight: 1,
-                  }}
-                >
-                  &#8942;
-                </button>
-                {openMenu === menuId && (
-                  <div
-                    className="glass-elevated"
-                    style={{
-                      position: "absolute",
-                      right: 0,
-                      top: "100%",
-                      borderRadius: "12px",
-                      zIndex: 10,
-                      minWidth: "110px",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setOpenMenu(null);
-                        setConfirmDelete(item);
-                      }}
-                      style={{
-                        display: "block",
-                        width: "100%",
-                        padding: "9px 14px",
-                        fontSize: "13px",
-                        color: "var(--error)",
-                        background: "none",
-                        border: "none",
-                        cursor: "pointer",
-                        textAlign: "left",
-                        borderRadius: "12px",
-                      }}
-                      onMouseEnter={(e) => {
-                        (e.currentTarget as HTMLElement).style.background =
-                          "var(--bg-hover)";
-                      }}
-                      onMouseLeave={(e) => {
-                        (e.currentTarget as HTMLElement).style.background = "";
-                      }}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                )}
+          {filtered.length === 0 ? (
+            <p className="py-12 text-center text-[13px] text-text-muted">
+              {items.length === 0
+                ? `No ${kind} resources found${inNamespace}`
+                : "No matching results"}
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <div style={{ minWidth }}>
+                <ResourceTable columns={columns} rows={rows} chevron={false} />
               </div>
             </div>
-          );
-        })}
-      </div>
+          )}
+        </>
+      )}
 
       {/* Load more */}
       {continueToken && (
-        <div style={{ textAlign: "center", padding: "16px 0" }}>
-          <button
-            type="button"
+        <div className="py-4 text-center">
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={loadMore}
             disabled={loadingMore}
-            style={{
-              padding: "6px 20px",
-              fontSize: "12px",
-              fontWeight: 500,
-              borderRadius: "var(--radius)",
-              border: "1px solid var(--border-primary)",
-              background: "var(--bg-surface)",
-              color: "var(--text-primary)",
-              cursor: loadingMore ? "default" : "pointer",
-              opacity: loadingMore ? 0.6 : 1,
-            }}
           >
-            {loadingMore ? "Loading..." : "Load more"}
-          </button>
+            {loadingMore ? "Loading…" : "Load more"}
+          </Button>
         </div>
       )}
 
       {/* Delete confirmation dialog */}
       {confirmDelete && (
-        <div
-          className="glass-scrim"
-          style={{
-            position: "fixed",
-            inset: 0,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 100,
-          }}
-          onClick={() => setConfirmDelete(null)}
-        >
-          <div
-            className="glass-elevated"
-            style={{
-              borderRadius: "16px",
-              padding: "24px",
-              maxWidth: "400px",
-              width: "90%",
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p
-              style={{
-                margin: "0 0 16px",
-                fontSize: "13px",
-                color: "var(--text-primary)",
-              }}
-            >
+        <ConfirmDialog
+          title={`Delete ${kind}`}
+          message={
+            <>
               Are you sure you want to delete{" "}
               <strong>{confirmDelete.metadata.name}</strong>?
-            </p>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "flex-end",
-                gap: "8px",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(null)}
-                style={{
-                  padding: "6px 14px",
-                  fontSize: "12px",
-                  borderRadius: "var(--radius)",
-                  border: "1px solid var(--border-primary)",
-                  background: "var(--bg-surface)",
-                  color: "var(--text-primary)",
-                  cursor: "pointer",
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDelete(confirmDelete)}
-                disabled={deleting}
-                style={{
-                  padding: "6px 14px",
-                  fontSize: "12px",
-                  borderRadius: "var(--radius)",
-                  border: "none",
-                  background: "var(--error)",
-                  color: "var(--bg-base)",
-                  cursor: deleting ? "default" : "pointer",
-                  opacity: deleting ? 0.6 : 1,
-                }}
-              >
-                {deleting ? "Deleting..." : "Delete"}
-              </button>
-            </div>
-          </div>
-        </div>
+            </>
+          }
+          confirmLabel="Delete"
+          danger
+          loading={deleting}
+          onConfirm={() => handleDelete(confirmDelete)}
+          onCancel={() => setConfirmDelete(null)}
+        />
       )}
     </div>
   );
-}
-
-/**
- * Build a CSS grid-template-columns string for the CRD resource table.
- * Name is 1.8fr, namespace (if present) 120px, status 100px,
- * each printer column 1fr, age 80px, kebab 40px.
- */
-function crdGridTemplate(
-  isNamespaced: boolean,
-  printerColumns: PrinterColumn[],
-): string {
-  const cols: string[] = ["1.8fr"];
-  if (isNamespaced) cols.push("120px");
-  cols.push("100px");
-  for (let i = 0; i < printerColumns.length; i++) cols.push("1fr");
-  cols.push("80px", "40px");
-  return cols.join(" ");
 }

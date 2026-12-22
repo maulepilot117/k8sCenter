@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   NotifContext,
   SeverityDot,
-  SourceBadge,
 } from "@/components/ui/NotifCenterBadges.tsx";
 import { notifApi } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { notifActionUrl } from "@/lib/notif-action.ts";
-import type { AppNotification } from "@/lib/notif-center-types.ts";
+import {
+  type AppNotification,
+  SOURCE_LABELS,
+} from "@/lib/notif-center-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { subscribe, wsStatus } from "@/src/lib/ws.ts";
@@ -17,6 +19,7 @@ export default function NotificationBell() {
   const [showPanel, setShowPanel] = useState(false);
   const [recent, setRecent] = useState<AppNotification[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
   // Timestamp: the socket callback below is registered once, so it reads the
   // deadline through this ref rather than a value captured at registration.
   const suppressWsUntil = useRef(0);
@@ -93,8 +96,10 @@ export default function NotificationBell() {
       try {
         const res = await notifApi.list({ limit: 20 });
         setRecent(res.data ?? []);
+        setFailed(false);
       } catch {
-        // Silently fail — panel shows empty state
+        // A failed load must not read as "no notifications".
+        setFailed(true);
       }
       loadingRef.current = false;
       setLoading(false);
@@ -180,8 +185,8 @@ export default function NotificationBell() {
               borderRadius: "8px",
               background: "var(--error)",
               color: "var(--bg-base)",
-              fontSize: "10px",
-              fontWeight: 600,
+              fontSize: "11px",
+              fontWeight: 500,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -221,7 +226,7 @@ export default function NotificationBell() {
           >
             <span
               style={{
-                fontWeight: 600,
+                fontWeight: 500,
                 fontSize: "14px",
                 color: "var(--text-primary)",
               }}
@@ -253,7 +258,19 @@ export default function NotificationBell() {
                 color: "var(--text-muted)",
               }}
             >
-              Loading...
+              Loading…
+            </div>
+          ) : failed ? (
+            <div
+              role="alert"
+              style={{
+                padding: "24px",
+                textAlign: "center",
+                color: "var(--error)",
+                fontSize: "13px",
+              }}
+            >
+              Could not load notifications. Close and reopen to try again.
             </div>
           ) : recent.length === 0 ? (
             <div
@@ -300,8 +317,16 @@ export default function NotificationBell() {
                         marginBottom: "2px",
                       }}
                     >
-                      <SourceBadge source={n.source} />
                       <span
+                        style={{
+                          fontSize: "11px",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        {SOURCE_LABELS[n.source] ?? n.source}
+                      </span>
+                      <span
+                        title={n.createdAt}
                         style={{
                           fontSize: "11px",
                           color: "var(--text-muted)",
@@ -311,6 +336,7 @@ export default function NotificationBell() {
                       </span>
                     </div>
                     <div
+                      title={n.title}
                       style={{
                         fontSize: "13px",
                         color: "var(--text-primary)",

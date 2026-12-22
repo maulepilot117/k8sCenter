@@ -32,20 +32,15 @@ export function notifActionUrl(
       }
       return "/observability/investigate";
     case "scan":
-      return "/security/scanning";
+      return "/security/vulnerabilities";
     case "cluster":
-      return opts.isAdmin ? "/admin/clusters" : null;
+      return opts.isAdmin ? "/settings/clusters" : null;
     case "audit":
-      return opts.isAdmin ? "/admin/audit" : null;
+      return opts.isAdmin ? "/settings/audit" : null;
     case "limits":
-      if (n.resourceNamespace) {
-        return `/governance/limits/namespaces/${encodeURIComponent(
-          n.resourceNamespace,
-        )}`;
-      }
-      return "/governance/limits";
+      return "/config/namespace-limits";
     case "velero":
-      return "/governance/backups";
+      return "/backup/backups";
     case "certmanager":
       if (n.resourceNamespace && n.resourceName) {
         return `/security/certificates/${encodeURIComponent(

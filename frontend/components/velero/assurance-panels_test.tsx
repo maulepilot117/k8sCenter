@@ -110,7 +110,8 @@ test("ExceptionList renders a grouped card with chips and the partial note", () 
   expect(v.getByTestId("assurance-condition-chip").className).toContain(
     "bg-warning-dim",
   );
-  expect(v.getByText("critical").className).toContain("bg-error-dim");
+  // The condition chip is the row's one filled status.
+  expect(v.getByText("critical").className).toContain("text-error");
   expect(v.getByTestId("assurance-partial-success-chip")).toBeTruthy();
   expect(v.getByText("no successful backup observed")).toBeTruthy();
   expect(v.getByText("boom")).toBeTruthy();
@@ -162,6 +163,10 @@ test("ExceptionList toggle and paging fire callbacks", () => {
   );
   const v = body();
   expect(v.getByText("51–52 of 120")).toBeTruthy();
+  // A group tally over one page of a longer list must say so.
+  expect(v.getByRole("heading", { level: 3 }).textContent).toContain(
+    "(2 on this page)",
+  );
   expect(
     v.getByRole("button", { name: "Open" }).getAttribute("aria-pressed"),
   ).toBe("true");
@@ -395,7 +400,7 @@ test("RuntimePanel renders collector facts and last error", () => {
   const t = body().getByTestId("assurance-runtime").textContent ?? "";
   expect(t).toContain("pod-a");
   expect(t).toContain("never (failed)");
-  expect(t).toContain("pod-b (expired) — held by this replica");
+  expect(t).toContain("pod-b (expired), held by this replica");
   expect(t).toContain("4 pending, 1 failed");
   expect(t).toContain("no route");
 });

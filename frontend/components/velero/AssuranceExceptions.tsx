@@ -7,12 +7,11 @@
  */
 
 import { Button } from "@/components/ui/Button.tsx";
+import { Timestamp } from "@/components/ui/Field.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import {
-  absolute,
   Chip,
   CONDITION_CLASS,
-  SEVERITY_CLASS,
   STATE_CLASS,
   When,
 } from "@/components/velero/AssuranceBadges.tsx";
@@ -64,9 +63,11 @@ function ExceptionCard({ ex }: { ex: AssuranceException }) {
         >
           {conditionLabel(ex.condition)}
         </Chip>
-        <Chip className={SEVERITY_CLASS[ex.severity] ?? STATE_CLASS.unknown}>
+        <span
+          className={`text-xs ${ex.severity === "critical" ? "text-error" : "text-text-muted"}`}
+        >
           {ex.severity}
-        </Chip>
+        </span>
         {partialAccepted && (
           <Chip
             className="bg-warning-dim text-warning"
@@ -113,7 +114,9 @@ function ExceptionCard({ ex }: { ex: AssuranceException }) {
         {d.expectedRunKnown && d.expectedRunAt && (
           <div className="flex gap-2">
             <dt className="text-text-muted">Expected run</dt>
-            <dd className="text-text-secondary">{absolute(d.expectedRunAt)}</dd>
+            <dd className="text-text-secondary">
+              <Timestamp iso={d.expectedRunAt} />
+            </dd>
           </div>
         )}
         {ex.state === "resolved" && ex.resolvedAt && (
@@ -122,9 +125,9 @@ function ExceptionCard({ ex }: { ex: AssuranceException }) {
             <dd className="text-text-secondary">
               <When iso={ex.resolvedAt} />
               {d.resolutionReason === "subject_absent" &&
-                " — the subject no longer exists"}
+                ", the subject no longer exists"}
               {d.resolutionReason === "condition_cleared" &&
-                " — the condition cleared"}
+                ", the condition cleared"}
             </dd>
           </div>
         )}
@@ -222,7 +225,7 @@ export function ExceptionList({
   return (
     <section aria-label="Backup exceptions" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold text-text-primary">
+        <h2 className="text-sm font-medium text-text-primary">
           {exState === "open" ? "Open exceptions" : "Resolved exceptions"}
         </h2>
         <div
@@ -294,8 +297,9 @@ export function ExceptionList({
         <>
           {groupByCondition(exceptions).map(([c, rows]) => (
             <div key={c} data-testid={`assurance-group-${c}`}>
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-muted">
-                {conditionLabel(c)} ({rows.length})
+              <h3 className="mb-2 text-xs font-medium tabular-nums text-text-muted">
+                {conditionLabel(c)} ({rows.length}
+                {total > exceptions.length && " on this page"})
               </h3>
               <ul className="flex flex-col gap-2">
                 {rows.map((ex) => (

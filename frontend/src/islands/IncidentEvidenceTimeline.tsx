@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
+import { Timestamp } from "@/components/ui/Field.tsx";
 import { ApiError, apiGet } from "@/lib/api.ts";
 import { LOCAL_CLUSTER_ID } from "@/lib/cluster.ts";
 import {
+  completenessDescription,
+  completenessLabel,
   type Evidence,
   type EvidenceItem,
   type EvidenceMode,
@@ -15,9 +18,7 @@ import {
   type WithheldEvidence,
   withheldReasonText,
 } from "@/lib/incident-types.ts";
-import { timeAgo } from "@/lib/timeAgo.ts";
 import {
-  BADGE_CLASS,
   CompletenessBadge,
   FOCUS_RING,
   LINK,
@@ -42,11 +43,11 @@ import {
  *     there and why it is withheld, and nothing about what it is about.
  */
 
-function ModeBadge({ mode }: { mode: EvidenceMode }) {
-  return mode === "live_link" ? (
-    <span className={BADGE_CLASS.accentOutline}>Live link</span>
-  ) : (
-    <span className={BADGE_CLASS.accent}>Snapshot</span>
+function ModeLabel({ mode }: { mode: EvidenceMode }) {
+  return (
+    <span className="text-xs text-text-muted">
+      {mode === "live_link" ? "Live link" : "Snapshot"}
+    </span>
   );
 }
 
@@ -56,7 +57,7 @@ function Stamp({ label, at }: { label: string; at: string | null }) {
       <span className="font-medium text-text-secondary">{label}</span>{" "}
       {at ? (
         <time dateTime={at} title={at}>
-          {new Date(at).toLocaleString()} ({timeAgo(at)})
+          <Timestamp iso={at} />
         </time>
       ) : (
         <span>{OBSERVATION_TIME_UNKNOWN}</span>
@@ -228,11 +229,20 @@ function EvidenceRow({ item }: { item: Evidence }) {
   return (
     <li className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-semibold text-text-primary">
+        <span className="text-sm font-medium text-text-primary">
           {evidenceKindLabel(item.evidenceKind)}
         </span>
-        <ModeBadge mode={item.mode} />
-        <CompletenessBadge value={item.completeness} />
+        <ModeLabel mode={item.mode} />
+        {item.completeness === "complete" ? (
+          <span
+            className="text-xs text-text-muted"
+            title={completenessDescription(item.completeness)}
+          >
+            {completenessLabel(item.completeness)}
+          </span>
+        ) : (
+          <CompletenessBadge value={item.completeness} />
+        )}
         <span className="text-sm text-text-secondary">
           {sourceLabel(item.source)}
         </span>
@@ -292,7 +302,9 @@ function WithheldRow({ item }: { item: WithheldEvidence }) {
       className="flex flex-col gap-1 rounded-lg border border-dashed border-border-primary bg-surface p-3"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className={BADGE_CLASS.muted}>Withheld</span>
+        <span className="text-xs font-medium text-text-secondary">
+          Withheld
+        </span>
         <span className="text-sm text-text-secondary">
           {evidenceKindLabel(item.evidenceKind)}
         </span>

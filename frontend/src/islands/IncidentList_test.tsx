@@ -1003,7 +1003,7 @@ const listPage = (rows: number[], next?: string) =>
   json(200, { data: rows.map(listRow), metadata: { continue: next } });
 const listCalls = () => calls.filter((c) => c.method === "GET");
 const titles = (root: HTMLElement) =>
-  [...root.querySelectorAll("tbody a")].map((a) => a.textContent);
+  [...root.querySelectorAll('[role="table"] a')].map((a) => a.textContent);
 
 test("Load more appends the next page and sends the cursor of the page before", async () => {
   stub((c) =>

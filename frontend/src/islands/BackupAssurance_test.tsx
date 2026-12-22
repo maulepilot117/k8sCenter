@@ -275,6 +275,17 @@ test("with no policies the page says nothing is evaluated and shows no counts", 
     "No freshness policies configured",
   );
   expect(byId(root, "assurance-count-overdue")).toBeNull();
+  // Said once: no second collection sentence, empty list or policy section,
+  // and the one Add policy button opens the editor in place.
+  expect(root.textContent).not.toContain("Nothing is being evaluated");
+  expect(byId(root, "assurance-policies")).toBeNull();
+  expect(root.textContent).not.toContain("Open exceptions");
+  await click(button("Add policy"));
+  expect(
+    byId(root, "assurance-empty-policies")?.querySelector(
+      '[data-testid="assurance-policy-form"]',
+    ),
+  ).not.toBeNull();
 });
 
 test("a zero-total open list reads as none while collection is ok", async () => {
