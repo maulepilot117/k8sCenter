@@ -53,6 +53,8 @@ body {
 
   /* Fluid spacing — scales from base to generous on large viewports */
   --content-padding: clamp(16px, 1.5vw, 40px);
+  /* Room under scrolled content for the fixed "+" button (QuickActionsFab). */
+  --fab-clearance: 64px;
   --grid-gap: clamp(12px, 1vw, 24px);
 }
 

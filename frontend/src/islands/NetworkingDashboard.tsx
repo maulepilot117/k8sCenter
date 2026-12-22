@@ -128,7 +128,14 @@ export default function NetworkingDashboard({
       : counted;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "calc(100% + var(--fab-clearance))",
+        marginBottom: "calc(-1 * var(--fab-clearance))",
+      }}
+    >
       {/* Floating wizard modal — rendered above everything when open */}
       {wizardOpen && WizardComponent && (
         <WizardComponent onClose={() => setWizardOpen(false)} />
@@ -143,7 +150,14 @@ export default function NetworkingDashboard({
       </PageHeader>
 
       {/* Content area */}
-      <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflow: "auto",
+          paddingBottom: "var(--fab-clearance)",
+        }}
+      >
         {isFlows ? (
           <FlowViewer />
         ) : isCni ? (

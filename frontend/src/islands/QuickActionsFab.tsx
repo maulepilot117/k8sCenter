@@ -65,33 +65,49 @@ export default function QuickActionsFab() {
   }
 
   return (
-    <div ref={rootRef} style={{ position: "relative" }}>
+    <div
+      ref={rootRef}
+      style={{
+        position: "fixed",
+        bottom: "24px",
+        right: "24px",
+        zIndex: 50,
+        display: "flex",
+        flexDirection: "column-reverse",
+        alignItems: "flex-end",
+        gap: "8px",
+      }}
+    >
+      {/* Main FAB button */}
       <button
         ref={buttonRef}
         type="button"
         onClick={toggle}
         style={{
-          width: "36px",
-          height: "36px",
-          borderRadius: "9px",
-          background: "var(--bg-elevated)",
-          color: "var(--text-secondary)",
-          border: "1px solid var(--border-subtle)",
+          width: "48px",
+          height: "48px",
+          borderRadius: "14px",
+          background:
+            "linear-gradient(135deg, var(--accent), var(--accent-secondary))",
+          color: "var(--bg-base)",
+          border: "none",
           cursor: "pointer",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
+          boxShadow: "0 4px 12px rgba(0,0,0,0.2)",
+          transition: "transform 0.2s ease",
         }}
         aria-expanded={expanded}
         aria-label={expanded ? "Close quick actions" : "Open quick actions"}
       >
         <svg
-          width="16"
-          height="16"
+          width="20"
+          height="20"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="1.8"
+          strokeWidth="2.5"
           strokeLinecap="round"
           strokeLinejoin="round"
           style={{
@@ -109,16 +125,12 @@ export default function QuickActionsFab() {
         <div
           className="glass-elevated"
           style={{
-            position: "absolute",
-            right: 0,
-            top: "calc(100% + 8px)",
-            zIndex: 100,
             display: "flex",
             flexDirection: "column",
             gap: "2px",
             alignItems: "stretch",
-            padding: "4px",
-            borderRadius: "12px",
+            padding: "6px",
+            borderRadius: "var(--radius-glass, 16px)",
           }}
         >
           {ACTIONS.map((action) => (
@@ -129,9 +141,9 @@ export default function QuickActionsFab() {
               style={{
                 display: "flex",
                 alignItems: "center",
-                gap: "8px",
-                padding: "8px 12px",
-                borderRadius: "8px",
+                gap: "10px",
+                padding: "10px 14px",
+                borderRadius: "var(--radius)",
                 color: "var(--text-primary)",
                 fontSize: "13px",
                 fontWeight: 500,
@@ -153,8 +165,8 @@ export default function QuickActionsFab() {
                 height="16"
                 viewBox="0 0 24 24"
                 fill="none"
-                stroke="var(--text-muted)"
-                strokeWidth="1.8"
+                stroke="var(--accent)"
+                strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >

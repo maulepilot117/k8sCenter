@@ -38,7 +38,7 @@ export default function NavToggle() {
     };
     const scrim = document.getElementById("nav-scrim");
     // The drawer covers these, so Tab must not reach them.
-    const covered = document.querySelectorAll("main, #top-bar");
+    const covered = document.querySelectorAll("main, #top-bar, #quick-actions");
     for (const el of covered) el.setAttribute("inert", "");
     root.setAttribute("data-nav-open", "");
     document.querySelector<HTMLElement>("#nav-drawer a")?.focus();
