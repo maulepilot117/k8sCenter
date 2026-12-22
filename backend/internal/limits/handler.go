@@ -265,24 +265,23 @@ func (h *Handler) summarize(quotas []*corev1.ResourceQuota, limitRanges []*corev
 					highestUtil = util.Percentage
 				}
 
+				status := computeStatus(util.Percentage, warn, critical)
+				summary.Status = worseStatus(summary.Status, status)
+
 				// Track CPU and memory specifically for dashboard display
 				if resName == "cpu" || resName == "requests.cpu" || resName == "limits.cpu" {
+					summary.CPUStatus = worseStatus(summary.CPUStatus, status)
 					if util.Percentage > cpuPct {
 						cpuPct = util.Percentage
 						hasCPU = true
 					}
 				}
 				if resName == "memory" || resName == "requests.memory" || resName == "limits.memory" {
+					summary.MemoryStatus = worseStatus(summary.MemoryStatus, status)
 					if util.Percentage > memPct {
 						memPct = util.Percentage
 						hasMem = true
 					}
-				}
-
-				// Check threshold status
-				status := computeStatus(util.Percentage, warn, critical)
-				if statusPriority(status) > statusPriority(summary.Status) {
-					summary.Status = status
 				}
 			}
 		}
@@ -484,6 +483,13 @@ func computeStatus(percentage, warnThreshold, criticalThreshold float64) Thresho
 		return ThresholdWarning
 	}
 	return ThresholdOK
+}
+
+func worseStatus(a, b ThresholdStatus) ThresholdStatus {
+	if a == "" || statusPriority(b) > statusPriority(a) {
+		return b
+	}
+	return a
 }
 
 func statusPriority(s ThresholdStatus) int {

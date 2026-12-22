@@ -477,8 +477,12 @@ test("a failed socket falls back to the flows request with the current filters",
   const next = latestSocket();
   expect(next).not.toBe(first);
 
+  // Nothing has been read yet, so the empty table claims nothing.
+  expect(host?.textContent).toContain("Connecting...");
+  expect(host?.textContent).not.toContain("No traffic");
   act(() => next.onerror?.());
   await settle();
+  expect(host?.textContent).toContain("No flows with this verdict");
   const fallback = urls.find((u) => u.includes("/hubble/flows")) ?? "";
   expect(fallback).toContain("namespace=prod");
   expect(fallback).toContain("verdict=DROPPED");

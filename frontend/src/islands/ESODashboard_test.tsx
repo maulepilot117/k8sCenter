@@ -156,3 +156,14 @@ test("a count links to its status, and an empty cluster is not reported as synce
     "There are no ExternalSecrets to check.",
   );
 });
+
+test("drift that nothing compared is not reported as zero", async () => {
+  stubApi(() => [
+    { ...es("apps", "ok", "Synced"), lastObservedDriftStatus: "Unknown" },
+  ]);
+  const view = render(<ESODashboard />);
+  await settle();
+  expect(view.container.textContent).toContain("Drifted—");
+  expect(view.container.textContent).toContain("Drift could not be checked");
+  expect(view.container.textContent).not.toContain("or drifted");
+});

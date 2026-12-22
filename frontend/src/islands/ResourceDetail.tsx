@@ -188,7 +188,10 @@ function deriveStatus(
     if (["Active", "Bound", "Available"].includes(phase)) {
       return { label: phase, tone: "ok" };
     }
-    return { label: phase, tone: phase === "Lost" ? "crit" : "warn" };
+    return {
+      label: phase,
+      tone: ["Lost", "Failed"].includes(phase) ? "crit" : "warn",
+    };
   }
 
   // Every other kind has no single status to report, so claim none.
