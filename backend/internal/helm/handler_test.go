@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/kubecenter/kubecenter/internal/audit"
@@ -62,7 +63,22 @@ var testUser = &auth.User{Username: "alice@example.com", KubernetesUsername: "al
 
 func newTestHandler(t *testing.T, fc *fakeClients) *Handler {
 	t.Helper()
-	return NewHandler(fc, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil, nil)
+	h := NewHandler(fc, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil, nil)
+	h.listMeta = fakeListMeta
+	return h
+}
+
+// fakeListMeta stands in for listSecretMeta: the fake clientset has no REST client.
+func fakeListMeta(ctx context.Context, core corev1client.CoreV1Interface, namespace string, opts metav1.ListOptions) (*metav1.PartialObjectMetadataList, error) {
+	list, err := core.Secrets(namespace).List(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := &metav1.PartialObjectMetadataList{ListMeta: list.ListMeta}
+	for _, s := range list.Items {
+		out.Items = append(out.Items, metav1.PartialObjectMetadata{ObjectMeta: s.ObjectMeta})
+	}
+	return out, nil
 }
 
 func do(t *testing.T, user *auth.User, clusterID, target string, h http.HandlerFunc, params map[string]string) *httptest.ResponseRecorder {

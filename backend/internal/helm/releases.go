@@ -93,19 +93,29 @@ func (t *helmTime) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, &t.Time)
 }
 
-// pageSecrets lists Helm's release Secrets matching set in namespace
-// ("" = all namespaces) a page at a time, calling fn with each Secret, so no
-// more than one page of Secret data is held at once.
-func pageSecrets(ctx context.Context, secrets corev1client.SecretsGetter, namespace string, set labels.Set, notSuperseded bool, fn func(*corev1.Secret) error) error {
+// releaseSelector selects Secrets matching set, optionally without
+// superseded revisions.
+func releaseSelector(set labels.Set, notSuperseded bool) (string, error) {
 	sel := set.AsSelector()
 	if notSuperseded {
 		r, err := labels.NewRequirement("status", selection.NotEquals, []string{string(common.StatusSuperseded)})
 		if err != nil {
-			return err
+			return "", err
 		}
 		sel = sel.Add(*r)
 	}
-	opts := metav1.ListOptions{LabelSelector: sel.String(), Limit: listPageSize}
+	return sel.String(), nil
+}
+
+// pageSecrets lists Helm's release Secrets matching set in namespace
+// ("" = all namespaces) a page at a time, calling fn with each Secret, so no
+// more than one page of Secret data is held at once.
+func pageSecrets(ctx context.Context, secrets corev1client.SecretsGetter, namespace string, set labels.Set, notSuperseded bool, fn func(*corev1.Secret) error) error {
+	sel, err := releaseSelector(set, notSuperseded)
+	if err != nil {
+		return err
+	}
+	opts := metav1.ListOptions{LabelSelector: sel, Limit: listPageSize}
 	for {
 		list, err := secrets.Secrets(namespace).List(ctx, opts)
 		if err != nil {
@@ -123,9 +133,9 @@ func pageSecrets(ctx context.Context, secrets corev1client.SecretsGetter, namesp
 	}
 }
 
-// labelRevision is the revision Helm records in the Secret's labels.
-func labelRevision(s *corev1.Secret) int {
-	v, _ := strconv.Atoi(s.Labels["version"])
+// labelRevision is the revision Helm records in a release Secret's labels.
+func labelRevision(l map[string]string) int {
+	v, _ := strconv.Atoi(l["version"])
 	return v
 }
 
@@ -188,7 +198,7 @@ func summarize(s *corev1.Secret, rel *storedRelease) ReleaseSummary {
 	out := ReleaseSummary{
 		Name:      s.Labels["name"],
 		Namespace: s.Namespace,
-		Revision:  labelRevision(s),
+		Revision:  labelRevision(s.Labels),
 		Status:    s.Labels["status"],
 		Updated:   s.CreationTimestamp.Time,
 	}
@@ -217,6 +227,11 @@ func summarize(s *corev1.Secret, rel *storedRelease) ReleaseSummary {
 // whose latest revision is uninstalled (kept with --keep-history) are left
 // out, as `helm list` does.
 func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, namespace string) ([]ReleaseSummary, error) {
+	return listFull(ctx, secrets, namespace, func(*corev1.Secret, ReleaseSummary) {})
+}
+
+// listFull is ListReleases, calling decoded with each Secret it decodes.
+func listFull(ctx context.Context, secrets corev1client.SecretsGetter, namespace string, decoded func(*corev1.Secret, ReleaseSummary)) ([]ReleaseSummary, error) {
 	type entry struct {
 		rev         int
 		uninstalled bool
@@ -225,7 +240,7 @@ func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, names
 	latest := map[string]entry{}
 	err := pageSecrets(ctx, secrets, namespace, labels.Set{"owner": "helm"}, true, func(s *corev1.Secret) error {
 		key := s.Namespace + "/" + s.Labels["name"]
-		rev := labelRevision(s)
+		rev := labelRevision(s.Labels)
 		if cur, ok := latest[key]; ok && rev <= cur.rev {
 			return nil
 		}
@@ -233,7 +248,9 @@ func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, names
 		if err != nil {
 			return err
 		}
-		latest[key] = entry{rev: rev, uninstalled: s.Labels["status"] == string(common.StatusUninstalled), sum: summarize(s, rel)}
+		sum := summarize(s, rel)
+		decoded(s, sum)
+		latest[key] = entry{rev: rev, uninstalled: s.Labels["status"] == string(common.StatusUninstalled), sum: sum}
 		return nil
 	})
 	if err != nil {
@@ -245,13 +262,17 @@ func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, names
 			out = append(out, e.sum)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Namespace != out[j].Namespace {
-			return out[i].Namespace < out[j].Namespace
-		}
-		return out[i].Name < out[j].Name
-	})
+	sortReleases(out)
 	return out, nil
+}
+
+func sortReleases(rels []ReleaseSummary) {
+	sort.Slice(rels, func(i, j int) bool {
+		if rels[i].Namespace != rels[j].Namespace {
+			return rels[i].Namespace < rels[j].Namespace
+		}
+		return rels[i].Name < rels[j].Name
+	})
 }
 
 // GetRelease returns one release at its latest revision with its history
@@ -279,7 +300,7 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 			Revision: sum.Revision, Status: sum.Status, ChartVersion: sum.ChartVersion,
 			AppVersion: sum.AppVersion, Description: desc, Updated: sum.Updated,
 		})
-		if rev := labelRevision(s); rev > bestRev {
+		if rev := labelRevision(s.Labels); rev > bestRev {
 			bestRev, best, d.ReleaseSummary = rev, rel, sum
 		}
 		return nil
