@@ -178,18 +178,22 @@ func TestListForbiddenAllNamespaces_ThenNamespaced(t *testing.T) {
 func TestListCachedPerIdentity(t *testing.T) {
 	cs := seeded(t)
 	h := newTestHandler(t, &fakeClients{cs: cs})
-	for range 2 {
-		if rr := do(t, testUser, "local", "/helm/releases", h.HandleListReleases, nil); rr.Code != http.StatusOK {
+	lists := func(u *auth.User) int {
+		t.Helper()
+		before := allNamespaceLists(cs)
+		if rr := do(t, u, "local", "/helm/releases", h.HandleListReleases, nil); rr.Code != http.StatusOK {
 			t.Fatalf("status %d", rr.Code)
 		}
+		return allNamespaceLists(cs) - before
 	}
-	if n := allNamespaceLists(cs); n != 1 {
-		t.Errorf("cluster-wide secret lists = %d, want 1 (second served from cache)", n)
+	if n := lists(testUser); n == 0 {
+		t.Error("first list made no cluster-wide secret list")
 	}
-	bob := &auth.User{Username: "bob@example.com", KubernetesUsername: "bob"}
-	do(t, bob, "local", "/helm/releases", h.HandleListReleases, nil)
-	if n := allNamespaceLists(cs); n != 2 {
-		t.Errorf("after another identity: lists = %d, want 2", n)
+	if n := lists(testUser); n != 0 {
+		t.Errorf("second list made %d cluster-wide secret lists, want 0 (served from cache)", n)
+	}
+	if n := lists(&auth.User{Username: "bob@example.com", KubernetesUsername: "bob"}); n == 0 {
+		t.Error("another identity was served from the first one's cache")
 	}
 }
 

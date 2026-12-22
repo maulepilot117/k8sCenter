@@ -41,7 +41,9 @@ const (
 //   - listPageSize caps how many Secrets one list response holds;
 //   - maxResources caps the documents read from one manifest;
 //   - maxField, maxURL, maxListField and maxDescription cap the strings kept
-//     after decoding, as a few KB of gzip can hold megabytes of one letter.
+//     after decoding, as a few KB of gzip can hold megabytes of one letter;
+//   - maxListItems caps the list items built while decoding, as each takes
+//     many times the memory of its two bytes of JSON.
 const (
 	maxDecodedRelease = 16 << 20
 	decodeSlotCount   = 2
@@ -50,6 +52,7 @@ const (
 	maxField          = 256
 	maxURL            = 2 << 10
 	maxListField      = 4 << 10
+	maxListItems      = maxListField / 16 // all that fit maxListField, at 16 bytes a string
 	maxDescription    = 4 << 10
 )
 
@@ -76,17 +79,41 @@ type storedRelease struct {
 	} `json:"info"`
 	Chart *struct {
 		Metadata *struct {
-			Name        string   `json:"name"`
-			Version     string   `json:"version"`
-			AppVersion  string   `json:"appVersion"`
-			Icon        string   `json:"icon"`
-			Home        string   `json:"home"`
-			Sources     []string `json:"sources"`
-			Maintainers []struct {
+			Name        string             `json:"name"`
+			Version     string             `json:"version"`
+			AppVersion  string             `json:"appVersion"`
+			Icon        string             `json:"icon"`
+			Home        string             `json:"home"`
+			Sources     cappedList[string] `json:"sources"`
+			Maintainers cappedList[struct {
 				Name string `json:"name"`
-			} `json:"maintainers"`
+			}] `json:"maintainers"`
 		} `json:"metadata"`
 	} `json:"chart"`
+}
+
+// cappedList reads the first maxListItems items of a JSON array and never
+// builds the rest.
+type cappedList[T any] []T
+
+func (l *cappedList[T]) UnmarshalJSON(b []byte) error {
+	*l = nil
+	dec := json.NewDecoder(bytes.NewReader(b))
+	t, err := dec.Token()
+	if err != nil || t == nil { // nil: JSON null
+		return err
+	}
+	if t != json.Delim('[') {
+		return errors.New("not a JSON array")
+	}
+	for len(*l) < maxListItems && dec.More() {
+		var v T
+		if err := dec.Decode(&v); err != nil {
+			return err
+		}
+		*l = append(*l, v)
+	}
+	return nil
 }
 
 // helmTime reads a timestamp as Helm does: "" and null are the zero time.
@@ -369,8 +396,8 @@ type manifestObject struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Metadata   struct {
-		Name        string            `json:"name"`
-		Namespace   string            `json:"namespace"`
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
 		// Values are decoded loosely: one non-string value must not hide the object.
 		Labels      map[string]any `json:"labels"`
 		Annotations map[string]any `json:"annotations"`

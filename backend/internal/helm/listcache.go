@@ -22,9 +22,10 @@ const (
 	// maxCachedSummaries bounds the cache; summarize bounds each entry.
 	maxCachedSummaries = 2048
 	summaryTTL         = 24 * time.Hour
-	// maxSingleReads is how many releases are always read one by one. Above
-	// it, whole pages are read instead when most of the list is missing.
-	maxSingleReads = 4
+	// maxSingleReads is how many releases may be read one by one before whole
+	// pages are read instead, which take fewer requests but decode releases
+	// already in the cache again.
+	maxSingleReads = 8
 
 	metaListAccept = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 )
@@ -110,7 +111,9 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 	}
 	latest := map[string]secretRef{}
 	opts := metav1.ListOptions{LabelSelector: sel, Limit: listPageSize}
+	pages := 0
 	for {
+		pages++
 		list, err := h.listMeta(ctx, core, namespace, opts)
 		if err != nil {
 			return nil, fmt.Errorf("list helm release metadata: %w", err)
@@ -149,8 +152,13 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 			h.summaries.add(keyOf(&s.ObjectMeta), sum)
 		})
 	}
-	// A cold cache: whole pages beat one request per release.
-	if len(missing) > listPageSize || (len(missing) > maxSingleReads && len(missing) > len(out)) {
+	// A full read takes as many requests as the metadata did. When little is
+	// cached it also decodes little twice, so fewer requests decide alone.
+	singles := pages
+	if len(missing) <= len(out) {
+		singles = max(pages, maxSingleReads)
+	}
+	if len(missing) > singles {
 		return full()
 	}
 	for _, ref := range missing {

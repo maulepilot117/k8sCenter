@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -44,28 +45,57 @@ func rawSecret(t *testing.T, ns, name string, rev int, payload []byte) *corev1.S
 	}
 }
 
-// A small gzip payload can expand into a huge values tree. Decoding must
-// skip the values rather than build them, or one Secret OOMs the backend.
-func TestDecodeRelease_SkipsValuesWithoutBuildingThem(t *testing.T) {
-	var b bytes.Buffer
-	b.WriteString(`{"name":"web","namespace":"a","version":1,"info":{"status":"deployed"},"config":{"v":[0`)
-	b.Write(bytes.Repeat([]byte(",0"), 6<<20)) // 12 MiB, under the decode cap
-	b.WriteString(`]}}`)
-	s := rawSecret(t, "a", "web", 1, b.Bytes())
+// A small gzip payload can expand into millions of tiny items, each taking
+// many times its JSON's memory once built. Decoding must not build them, or
+// one Secret OOMs the backend.
+func TestDecodeRelease_DoesNotBuildPlantedItems(t *testing.T) {
+	const values, sources, maintainers = `"config":{"v":[`, `"chart":{"metadata":{"sources":[`, `"chart":{"metadata":{"maintainers":[`
+	for _, tc := range []struct {
+		what, open, item, end string
+		unreadable            bool
+	}{
+		{"values", values, `0`, `]}`, false},
+		{"sources", sources, `""`, `]}}`, false},
+		{"sources of the wrong type", sources, `0`, `]}}`, true},
+		{"maintainers", maintainers, `{}`, `]}}`, false},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			var b bytes.Buffer
+			b.WriteString(`{"version":1,"info":{"status":"deployed"},` + tc.open + tc.item)
+			b.Write(bytes.Repeat([]byte(","+tc.item), 12<<20/(len(tc.item)+1))) // 12 MiB, under the decode cap
+			b.WriteString(tc.end + `}`)
+			s := rawSecret(t, "a", "web", 1, b.Bytes())
 
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	rel, err := decodeRelease(context.Background(), s)
-	runtime.ReadMemStats(&after)
-	if err != nil {
-		t.Fatal(err)
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			rel, err := decodeRelease(context.Background(), s)
+			runtime.ReadMemStats(&after)
+			if (err != nil) != tc.unreadable {
+				t.Fatalf("err = %v, want unreadable %v", err, tc.unreadable)
+			}
+			if err == nil && rel.Info.Status != "deployed" {
+				t.Errorf("release = %+v", rel)
+			}
+			if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+				t.Errorf("decode allocated %d MiB, want under 64 MiB", got>>20)
+			}
+		})
 	}
-	if rel.Info == nil || rel.Info.Status != "deployed" {
-		t.Errorf("release = %+v", rel)
-	}
-	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
-		t.Errorf("decode allocated %d MiB, want under 64 MiB", got>>20)
+}
+
+func TestCappedList(t *testing.T) {
+	for in, want := range map[string]struct {
+		n  int
+		ok bool
+	}{
+		`null`: {0, true}, `[]`: {0, true}, `["a","b"]`: {2, true}, `"a"`: {0, false}, `{}`: {0, false}, `["a",1]`: {1, false},
+		`["a"` + strings.Repeat(`,"a"`, maxListItems) + `]`: {maxListItems, true},
+	} {
+		var l cappedList[string]
+		if err := json.Unmarshal([]byte(in), &l); (err == nil) != want.ok || len(l) != want.n {
+			t.Errorf("%.20s: %d items, err %v; want %d, ok %v", in, len(l), err, want.n, want.ok)
+		}
 	}
 }
 

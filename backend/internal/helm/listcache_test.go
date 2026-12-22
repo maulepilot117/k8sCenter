@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"helm.sh/helm/v4/pkg/release/common"
 	corev1 "k8s.io/api/core/v1"
@@ -212,27 +213,51 @@ func TestListCache_LeavesOutWhatIsNotALiveRelease(t *testing.T) {
 	}
 }
 
-// Mostly missing means a cold cache even when one page would hold them all.
-func TestListCache_MostlyMissingReadsWholePages(t *testing.T) {
-	api := &secretAPI{}
-	add := func(n int) {
-		for range n {
-			api.secrets = append(api.secrets, apiSecret(t, "a", fmt.Sprintf("r%02d", len(api.secrets)), 1, "1", "1"))
-		}
-	}
+// An API server lists v10 before v9.
+func TestListCache_NewestRevisionWinsInAnyOrder(t *testing.T) {
+	api := &secretAPI{secrets: []*corev1.Secret{
+		apiSecret(t, "a", "web", 10, "2", "10"),
+		apiSecret(t, "a", "web", 9, "1", "9"),
+	}}
 	h, cs := serveAPI(t, api)
-	for _, tc := range []struct{ add, requests int }{
-		{maxSingleReads + 1, 2},     // all missing: metadata, one page
-		{maxSingleReads + 1, 1 + 5}, // half missing: metadata, one by one
+	if got := list(t, h, cs, "local", ""); got != "a/web@10" {
+		t.Errorf("releases = %q, want revision 10", got)
+	}
+}
+
+func TestListCache_ReadsTheCheaperWay(t *testing.T) {
+	for _, tc := range []struct {
+		what                      string
+		cached, missing, requests int
+		wholePages                bool
+	}{
+		{"cold", 0, 2, 1 + 1, true},
+		{"few changed", 9, 1, 1 + 1, false},
+		{"at the single read limit", maxSingleReads, maxSingleReads, 1 + maxSingleReads, false},
+		{"over the single read limit", 10, maxSingleReads + 1, 1 + 1, true},
+		{"half cached", 25, 25, 2 + 2, true},
+		{"large, fewer changed than pages", 250, 10, 11 + 10, false},
+		{"large, more changed than pages", 250, 12, 11 + 11, true},
 	} {
-		add(tc.add)
-		api.verbs = nil
-		if n := len(strings.Fields(list(t, h, cs, "local", ""))); n != len(api.secrets) {
-			t.Errorf("listed %d of %d releases", n, len(api.secrets))
-		}
-		if len(api.verbs) != tc.requests {
-			t.Errorf("%d releases: %d requests, want %d", len(api.secrets), len(api.verbs), tc.requests)
-		}
+		t.Run(tc.what, func(t *testing.T) {
+			api := &secretAPI{}
+			h, cs := serveAPI(t, api)
+			add := func(n int) {
+				for range n {
+					api.secrets = append(api.secrets, apiSecret(t, "a", fmt.Sprintf("r%03d", len(api.secrets)), 1, "1", "1"))
+				}
+			}
+			add(tc.cached)
+			list(t, h, cs, "local", "")
+			add(tc.missing)
+			api.verbs, api.bulk = nil, 0
+			if n := len(strings.Fields(list(t, h, cs, "local", ""))); n != len(api.secrets) {
+				t.Errorf("listed %d of %d releases", n, len(api.secrets))
+			}
+			if len(api.verbs) != tc.requests || (api.bulk > 0) != tc.wholePages {
+				t.Errorf("%d requests, %d of them whole pages; want %d, whole pages %v", len(api.verbs), api.bulk, tc.requests, tc.wholePages)
+			}
+		})
 	}
 }
 
@@ -329,14 +354,21 @@ func TestHandleListReleases_UsesTheSummaryCache(t *testing.T) {
 	api := &secretAPI{secrets: []*corev1.Secret{apiSecret(t, "a", "web", 1, "1", "1")}}
 	h, cs := serveAPI(t, api)
 	h.clients = &realClients{cs: cs}
-	for range 2 {
+	get := func() {
+		t.Helper()
 		// One namespace: its lists skip the 30 s cache of whole answers.
-		if rr := do(t, testUser, "local", "/helm/releases?namespace=a", h.HandleListReleases, nil); rr.Code != http.StatusOK {
+		if rr := do(t, testUser, "remote-1", "/helm/releases?namespace=a", h.HandleListReleases, nil); rr.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rr.Code, rr.Body)
 		}
 	}
+	get()
+	get()
 	if api.bodies != 1 {
 		t.Errorf("two lists read %d release bodies, want 1", api.bodies)
+	}
+	h.EvictRemoteCache("remote-1")
+	if get(); api.bodies != 2 {
+		t.Errorf("read %d bodies, want 2: the summary was not cached under its own cluster", api.bodies)
 	}
 }
 
@@ -356,8 +388,8 @@ func TestSummaryCache_EvictsOneCluster(t *testing.T) {
 
 // A few KB of gzip can hold megabytes of one letter in any field.
 func TestReadsBoundPlantedStrings(t *testing.T) {
-	big := strings.Repeat("é", 512<<10) // 1 MiB; all of it fits maxDecodedRelease
-	many := strings.Repeat(`"",`, 512<<10) + `"https://example.com"`
+	big := strings.Repeat("€", 400<<10) // 3 bytes each, so a cut splits one; all of it fits maxDecodedRelease
+	many := strings.Repeat(`"`+strings.Repeat("x", 100)+`",`, maxListItems) + `"https://example.com"`
 	payload := fmt.Sprintf(`{"version":1,"apply_method":%q,"info":{"status":%q,"description":%q},"chart":{"metadata":{`+
 		`"name":%q,"version":%q,"appVersion":%q,"icon":%q,"home":%q,"sources":[%q,%s],"maintainers":[{"name":%q},{"name":"ann"}]}}}`,
 		big, big, big, big, big, big, big, big, big, many, big)
@@ -375,7 +407,7 @@ func TestReadsBoundPlantedStrings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b) > 32<<10 || len(d.Match.Sources) > maxListField/16 {
+	if len(b) > 32<<10 || len(d.Match.Sources) > maxListField/100 {
 		t.Errorf("detail is %d bytes with %d sources", len(b), len(d.Match.Sources))
 	}
 	if d.Chart == "" || !utf8.ValidString(d.Chart) {
@@ -383,5 +415,13 @@ func TestReadsBoundPlantedStrings(t *testing.T) {
 	}
 	if d.Icon != "" || len(d.Match.Maintainers) != 1 || d.Match.Maintainers[0] != "ann" {
 		t.Errorf("icon %d bytes, maintainers %d; want oversize values dropped", len(d.Icon), len(d.Match.Maintainers))
+	}
+}
+
+// A short cut that shares the original's memory would keep all of it.
+func TestTruncate_CopiesWhatItKeeps(t *testing.T) {
+	s := strings.Repeat("a", 1<<10)
+	if got := truncate(s, maxField); len(got) != maxField || unsafe.StringData(got) == unsafe.StringData(s) {
+		t.Errorf("kept %d bytes, want a copy of %d", len(got), maxField)
 	}
 }
