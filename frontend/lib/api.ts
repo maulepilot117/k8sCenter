@@ -346,10 +346,15 @@ async function send(
   // Check even when accessToken is null — after a full page reload the
   // in-memory token is gone but the httpOnly refresh cookie may still exist.
   const fetchWithRefresh = async (): Promise<Response> => {
+    const sent = accessToken;
     const first = await doFetch();
     if (first.status !== 401) return first;
+    // Adding a first passkey ends the older tokens and sets a new one while
+    // other requests are in flight: their 401 is about the old token.
+    const replaced = () => accessToken !== null && accessToken !== sent;
+    if (replaced()) return await doFetch();
     const refreshed = joined === false ? false : await refreshSession();
-    if (refreshed) return await doFetch();
+    if (refreshed || replaced()) return await doFetch();
     // Refresh failed — clear token and redirect to login
     accessToken = null;
     if (typeof globalThis.document !== "undefined") {
