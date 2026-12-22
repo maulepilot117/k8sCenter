@@ -2,9 +2,8 @@ package yaml
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
-
-	yamlv2 "go.yaml.in/yaml/v2"
 )
 
 // FuzzParseMultiDoc verifies that ParseMultiDoc never panics on arbitrary
@@ -61,17 +60,17 @@ func FuzzYAMLItems(f *testing.F) {
 		"[']',a,a,a,a,a,a,a,a]", "[\"]\",a,a,a,a,a,a,a,a]", "[a # ]\n,a,a,a,a,a,a,a,a]", "[!] a,a,a,a,a,a,a,a,a]", "['''],a,a,a,a,a,a,a']",
 		"a: '['\nb: ['],',a,a,a,a,a,a,a,a]",
 		"[\"\\\"]\",a,a,a,a,a,a,a,a]", "[a\", \"]\",a,a,a,a,a,a,a,a]", "[?]\n,a,a,a,a,a,a,a,a]", "{a: \"[\", b: [a,a,a,a,a,a,a,a]}", "\"[\": [a,a,a,a,a,a,a,a]",
+		utf16Text(binary.LittleEndian, "[\u5d40,a,a,a,a,a,a,a,a]"), utf16Text(binary.BigEndian, "[\u405d,a,a,a,a,a,a,a,a]\n"),
+		"[{a: [b,c,d,e,f,g,h]}]",
 	} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, doc []byte) {
-		var v yamlv2.MapSlice
-		var l []any
-		// Aliases repeat nodes the parser built once.
-		if bytes.IndexByte(doc, '*') >= 0 || yamlv2.Unmarshal(doc, &v) != nil && yamlv2.Unmarshal(doc, &l) != nil {
-			return
+		if bytes.IndexByte(doc, '*') >= 0 {
+			return // aliases repeat nodes the parser built once
 		}
-		if built, got := nodes(v)+nodes(l), yamlItems(doc); built > 2*got+4 {
+		built, ok := builtNodes(doc)
+		if got := yamlItems(doc); ok && built > 2*got+3 {
 			t.Fatalf("builds %d nodes but counts %d items", built, got)
 		}
 	})

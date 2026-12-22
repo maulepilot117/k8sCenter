@@ -31,12 +31,17 @@ const (
 	// maxParsedItems caps the items in them, as an empty map takes 3 bytes of
 	// JSON and about 70 of memory.
 	maxParsedItems = 2 * MaxItems
+
+	// maxDepth is the nesting encoding/json and the YAML parser accept. The
+	// parser does not apply it across aliases.
+	maxDepth = 10_000
 )
 
 var (
 	ErrTooManyItems   = fmt.Errorf("document has more than %d items", MaxItems)
 	errAliasExpansion = errors.New("aliases expand to too much data, possible YAML bomb")
 	errComplexKey     = errors.New("a list or mapping cannot be a map key")
+	errTooDeep        = fmt.Errorf("aliases nest deeper than %d levels", maxDepth)
 	errTrailing       = errors.New("unexpected content after the end of the document")
 )
 
@@ -87,10 +92,11 @@ func CheckItems(doc []byte) error {
 // yamlItems counts the characters in doc that can start or separate an item.
 // The parser builds at most about two nodes for each one counted. Commas count
 // only where a bracket may be open: flowEnd finds where most of them close, and
-// after one it is unsure of, every comma counts.
+// after one it is unsure of, or in UTF-16, which it cannot read, every comma counts.
 func yamlItems(doc []byte) int {
 	n, seps, bare := 0, 0, 0
-	open, end := false, 0 // a bracket is open for good, or until end
+	// A bracket is open for good, or until end.
+	open, end := bytes.HasPrefix(doc, []byte("\xff\xfe")) || bytes.HasPrefix(doc, []byte("\xfe\xff")), 0
 	for i, c := range doc {
 		switch c {
 		case '[', '{':
@@ -216,24 +222,25 @@ func CheckDocument(doc []byte) error {
 	if err := DecodeDocument(doc, &size); err != nil {
 		return err
 	}
-	if int(size) > len(doc)+maxAliasGrowth {
+	if size.bytes > len(doc)+maxAliasGrowth {
 		return errAliasExpansion
 	}
 	return nil
 }
 
-// expandedSize is decoded from a YAML value as its size with every alias
-// written out. Decoding shares aliased text and the parser limits how many
+// expandedSize is decoded from a YAML value as its size and depth with every
+// alias written out. An anchor is decoded before its aliases, so failing past
+// maxDepth keeps the recursion below about twice that. Decoding shares aliased text and the parser limits how many
 // aliased items it visits, so this is cheap where the expansion is not.
-type expandedSize int
+type expandedSize struct{ bytes, depth int }
 
 func (s *expandedSize) UnmarshalYAML(unmarshal func(any) error) error {
-	*s = 1
+	*s = expandedSize{bytes: 1}
 	var wrongType *yaml.TypeError
 	var text string
 	err := unmarshal(&text)
 	if err == nil || !errors.As(err, &wrongType) {
-		*s += expandedSize(len(text))
+		s.bytes += len(text)
 		return err
 	}
 	// Pointers, so that equal keys and nulls are not lost from the sum.
@@ -242,25 +249,36 @@ func (s *expandedSize) UnmarshalYAML(unmarshal func(any) error) error {
 	if err == nil || !errors.As(err, &wrongType) {
 		for k, v := range fields {
 			if k != nil {
-				*s += expandedSize(*k)
+				s.bytes += int(*k)
 			}
-			if v != nil {
-				*s += *v
-			}
+			s.add(v)
 		}
-		return err
+		return s.checkDepth(err)
 	}
 	var list []*expandedSize
 	err = unmarshal(&list)
 	for _, v := range list {
-		if v != nil {
-			*s += *v
-		}
+		s.add(v)
+	}
+	return s.checkDepth(err)
+}
+
+// add counts child, nil for a null, as an entry of s.
+func (s *expandedSize) add(child *expandedSize) {
+	if child != nil {
+		s.bytes += child.bytes
+		s.depth = max(s.depth, child.depth+1)
+	}
+}
+
+func (s *expandedSize) checkDepth(err error) error {
+	if s.depth >= maxDepth {
+		return errTooDeep
 	}
 	return err
 }
 
-// scalarSize is expandedSize for a map key. JSON has no list or map keys, and
+// scalarSize is the size of a map key. JSON has no list or map keys, and
 // the parser's error for one writes it out in full.
 type scalarSize int
 

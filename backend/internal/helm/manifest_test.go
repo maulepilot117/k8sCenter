@@ -107,6 +107,8 @@ func TestMaskSecrets_WrapperKinds(t *testing.T) {
 	for _, m := range []string{
 		"kind: List\nitems:\n- kind: Secret\n  data:\n    p: hunter2\n  stringData:\n    q: hunter3\n",
 		"kind: SecretList\nitems:\n- kind: Secret\n  data:\n    p: hunter2\n  stringData:\n    q: hunter3\n",
+		"kind: SecretList\nitems:\n- data:\n    p: hunter2\n- kind: \"\"\n  stringData:\n    q: hunter3\n",
+		"kind: List\nitems:\n- kind: SecretList\n  items:\n  - data: {p: hunter2}\n    stringData: {q: hunter3}\n",
 	} {
 		out := maskSecrets(m)
 		if strings.Contains(out, "hunter") || strings.Count(out, "(masked, sha256:") != 2 {

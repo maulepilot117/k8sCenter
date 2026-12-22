@@ -106,6 +106,14 @@ func maskTree(v any) (found int) {
 				}
 			}
 		}
+		if items, ok := t["items"].([]any); ok && t["kind"] == "SecretList" {
+			for _, item := range items {
+				// Kubernetes takes the kind of an item without one from the list.
+				if m, ok := item.(map[string]any); ok && (m["kind"] == nil || m["kind"] == "") {
+					m["kind"] = "Secret"
+				}
+			}
+		}
 		for _, c := range t {
 			found += maskTree(c)
 		}
