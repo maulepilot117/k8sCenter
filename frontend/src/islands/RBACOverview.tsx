@@ -166,8 +166,8 @@ export default function RBACOverview() {
       />
 
       {/* Filters */}
-      <div className="mb-4 flex items-center gap-4">
-        <div className="flex-1 max-w-xs">
+      <div className="mb-4 flex flex-wrap items-center gap-4">
+        <div className="min-w-[200px] max-w-xs flex-1">
           <SearchBar
             value={search}
             onInput={setSearch}
@@ -201,7 +201,7 @@ export default function RBACOverview() {
       {error && <p className="text-sm text-danger py-4">{error}</p>}
 
       {!loading && !error && (
-        <div className="overflow-x-auto rounded-lg border border-border-primary">
+        <div className="overflow-x-auto rounded-lg border border-border-primary bg-surface">
           <table className="w-full min-w-[840px] table-fixed text-sm">
             <colgroup>
               <col className="w-[22%]" />

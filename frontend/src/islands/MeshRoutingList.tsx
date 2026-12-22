@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { KIND_LABELS, MeshBadge } from "@/components/ui/MeshBadges.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
@@ -106,45 +107,16 @@ export default function MeshRoutingList() {
 
   return (
     <div>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginBottom: "4px",
-        }}
+      <PageHeader
+        title="Mesh routing"
+        description="Istio and Linkerd resources that route traffic"
       >
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            color: "var(--text-primary)",
-            margin: 0,
-          }}
-        >
-          Mesh routing
-        </h1>
         {!loading && (
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={handleRefresh}
-            disabled={refreshing}
-          >
-            {refreshing ? "Refreshing..." : "Refresh"}
+          <Button variant="ghost" onClick={handleRefresh} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh"}
           </Button>
         )}
-      </div>
-      <p
-        style={{
-          fontSize: "13px",
-          color: "var(--text-muted)",
-          marginTop: "4px",
-          marginBottom: "24px",
-        }}
-      >
-        Istio and Linkerd resources that route traffic
-      </p>
+      </PageHeader>
 
       {/* Partial-failure banners — non-dismissible. Severity-classified to
           match the plan and `MTLSPosture.tsx`: prometheus-cross-check /

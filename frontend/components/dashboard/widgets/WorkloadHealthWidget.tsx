@@ -50,25 +50,27 @@ import {
  */
 function WorkloadHealth() {
   const counts = useSourceState<ResourceCounts>("resource-counts").data;
+  const lists = {
+    deployments: useSourceState<ResourceListPage>("deployments-list"),
+    statefulsets: useSourceState<ResourceListPage>("statefulsets-list"),
+    daemonsets: useSourceState<ResourceListPage>("daemonsets-list"),
+  };
   const roll = rollUpWorkloadHealth(counts, {
-    deployments:
-      useSourceState<ResourceListPage>("deployments-list").data?.items ?? null,
-    statefulsets:
-      useSourceState<ResourceListPage>("statefulsets-list").data?.items ?? null,
-    daemonsets:
-      useSourceState<ResourceListPage>("daemonsets-list").data?.items ?? null,
+    deployments: lists.deployments.data?.items ?? null,
+    statefulsets: lists.statefulsets.data?.items ?? null,
+    daemonsets: lists.daemonsets.data?.items ?? null,
   });
 
   return (
     <WidgetShell
-      title="Workload Health"
+      title="Workload health"
       action={
         roll.ready + roll.degraded > 0 ? (
           <span
             data-testid="workload-health-summary"
             className="text-xs"
             style={{
-              color: roll.degraded > 0 ? "var(--warning)" : "var(--success)",
+              color: roll.degraded > 0 ? "var(--warning)" : "var(--text-muted)",
             }}
           >
             {roll.ready} ready
@@ -87,7 +89,11 @@ function WorkloadHealth() {
       ) : (
         <div className="flex flex-col gap-2" data-testid="workload-health-rows">
           {roll.kinds.map((k) => (
-            <KindRow key={k.kind} kind={k} />
+            <KindRow
+              key={k.kind}
+              kind={k}
+              failed={lists[k.kind].error !== null}
+            />
           ))}
         </div>
       )}
@@ -119,7 +125,13 @@ function WorkloadHealth() {
 /** One kind's row. Three renderings, one per visibility, because the three
  * say genuinely different things and a shared bar with a blank number would
  * read as zero in two of them. */
-function KindRow({ kind }: { kind: WorkloadKindHealth }) {
+function KindRow({
+  kind,
+  failed,
+}: {
+  kind: WorkloadKindHealth;
+  failed: boolean;
+}) {
   const label = WORKLOAD_KIND_LABELS[kind.kind];
   const pct =
     kind.counted > 0 ? Math.round((kind.ready / kind.counted) * 100) : 0;
@@ -128,18 +140,19 @@ function KindRow({ kind }: { kind: WorkloadKindHealth }) {
     <div className="flex items-center gap-3 text-xs">
       <a
         href={WORKLOAD_KIND_HREFS[kind.kind]}
-        className="w-24 shrink-0 truncate font-semibold text-text-primary no-underline hover:text-accent"
+        className="w-24 shrink-0 truncate font-medium text-text-primary no-underline hover:text-accent"
       >
         {label}
       </a>
 
       {kind.visibility === "unknown" ? (
-        <span className="flex-1 text-[11px] italic text-text-muted">
+        <span className="flex-1 text-[11px] text-text-muted">
           Not visible to this account
         </span>
       ) : kind.visibility === "pending" ? (
         <span className="flex-1 text-[11px] text-text-muted">
-          {kind.total} total · checking readiness…
+          {kind.total} total ·{" "}
+          {failed ? "readiness could not be loaded" : "checking readiness…"}
         </span>
       ) : (
         <>
@@ -152,11 +165,11 @@ function KindRow({ kind }: { kind: WorkloadKindHealth }) {
               style={{
                 width: `${kind.counted > 0 ? pct : 0}%`,
                 background:
-                  kind.degraded > 0 ? "var(--warning)" : "var(--success)",
+                  kind.degraded > 0 ? "var(--warning)" : "var(--text-muted)",
               }}
             />
           </span>
-          <span className="w-20 shrink-0 text-right font-mono text-text-secondary">
+          <span className="w-20 shrink-0 text-right font-mono tabular-nums text-text-secondary">
             {kind.ready}/{kind.counted}
             {kind.truncated ? ` of ${kind.total}` : ""}
           </span>
@@ -168,7 +181,7 @@ function KindRow({ kind }: { kind: WorkloadKindHealth }) {
 
 registerWidget({
   id: "workload-health",
-  title: "Workload Health",
+  title: "Workload health",
   family: "workloads",
   scopes: ["overview"],
   sources: [

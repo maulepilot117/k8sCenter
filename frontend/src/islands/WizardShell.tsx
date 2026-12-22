@@ -109,6 +109,7 @@ export default function WizardShell({
   return (
     <div
       onClick={guardedCancel}
+      className="p-6 max-md:p-2"
       style={{
         position: "fixed",
         inset: 0,
@@ -116,7 +117,6 @@ export default function WizardShell({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "24px",
         background: "var(--glass-scrim)",
         backdropFilter: "blur(10px)",
         WebkitBackdropFilter: "blur(10px)",
@@ -199,7 +199,7 @@ export default function WizardShell({
         </div>
 
         {/* body */}
-        <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
+        <div className="flex min-h-0 flex-1 max-md:flex-col">
           {/* step rail */}
           <StepRail
             steps={steps}
@@ -209,17 +209,8 @@ export default function WizardShell({
           />
 
           {/* form + live yaml */}
-          <div style={{ flex: 1, display: "flex", minWidth: 0 }}>
-            <div
-              style={{
-                flex: 1,
-                minWidth: 0,
-                padding: "24px",
-                overflowY: "auto",
-                display: "flex",
-                flexDirection: "column",
-              }}
-            >
+          <div className="flex min-h-0 min-w-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col overflow-y-auto p-6 max-md:p-4">
               <WizardPrimaryActionContext.Provider value={setAction}>
                 {children}
               </WizardPrimaryActionContext.Provider>
@@ -228,11 +219,8 @@ export default function WizardShell({
             {/* The review step registers an action and has the full manifest */}
             {yaml !== undefined && !action && (
               <div
+                className="flex w-[368px] shrink-0 flex-col max-lg:hidden"
                 style={{
-                  width: "368px",
-                  flexShrink: 0,
-                  display: "flex",
-                  flexDirection: "column",
                   borderLeft: "1px solid var(--border-subtle)",
                   background: "var(--bg-surface)",
                 }}

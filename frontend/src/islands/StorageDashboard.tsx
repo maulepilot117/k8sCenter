@@ -1,15 +1,12 @@
 import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/Button.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import PVCWizard from "@/src/islands/PVCWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import SnapshotList from "@/src/islands/SnapshotList.tsx";
 import StorageClassWizard from "@/src/islands/StorageClassWizard.tsx";
-import {
-  countSubtitle,
-  formatCount,
-  resourceCounts,
-} from "@/src/lib/resource-counts.ts";
-import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+import { formatCount, useCountSubtitle } from "@/src/lib/resource-counts.ts";
 
 function resolveTab(currentPath: string): {
   kind: string;
@@ -139,121 +136,26 @@ export default function StorageDashboard({
   const { kind, title, createHref, clusterScoped, isOverview, isSnapshots } =
     resolveTab(currentPath);
 
-  // Re-render when the counts the subtitle and tiles read arrive.
-  useSignalValue(resourceCounts);
-
   const pageTitle = isOverview ? "Storage" : title;
+  const counted = useCountSubtitle(kind, title.toLowerCase());
   const subtitle = isOverview
     ? "Persistent volumes, claims and storage classes"
     : isSnapshots
       ? "Point-in-time copies of persistent volumes"
-      : countSubtitle(kind, title.toLowerCase());
+      : counted;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "16px",
-          marginBottom: "20px",
-        }}
-      >
-        <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            {pageTitle}
-          </h1>
-          <p
-            style={{
-              margin: "4px 0 0",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            {subtitle}
-          </p>
-        </div>
-        <div style={{ display: "flex", gap: "8px", flexShrink: 0 }}>
-          <button
-            type="button"
-            onClick={() => setPvcWizardOpen(true)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "8px 16px",
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--bg-base)",
-              background: "var(--accent)",
-              borderRadius: "9px",
-              border: "none",
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-              fontFamily: "inherit",
-            }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-            >
-              <path d="M4 8h8M8 4v8" />
-            </svg>
-            New PVC
-          </button>
-          <button
-            type="button"
-            onClick={() => setScWizardOpen(true)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "8px 16px",
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--text-primary)",
-              background: "transparent",
-              borderRadius: "9px",
-              border: "1px solid var(--border-primary)",
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-              fontFamily: "inherit",
-            }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-            >
-              <path d="M4 8h8M8 4v8" />
-            </svg>
-            New StorageClass
-          </button>
-        </div>
-
-        {pvcWizardOpen && <PVCWizard onClose={() => setPvcWizardOpen(false)} />}
-        {scWizardOpen && (
-          <StorageClassWizard onClose={() => setScWizardOpen(false)} />
-        )}
-      </div>
+      <PageHeader title={pageTitle} description={subtitle}>
+        <Button onClick={() => setPvcWizardOpen(true)}>New PVC</Button>
+        <Button variant="secondary" onClick={() => setScWizardOpen(true)}>
+          New StorageClass
+        </Button>
+      </PageHeader>
+      {pvcWizardOpen && <PVCWizard onClose={() => setPvcWizardOpen(false)} />}
+      {scWizardOpen && (
+        <StorageClassWizard onClose={() => setScWizardOpen(false)} />
+      )}
 
       {/* Content area */}
       <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>

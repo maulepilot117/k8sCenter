@@ -50,7 +50,7 @@ function HubbleFlows({ params }: WidgetProps) {
 
   return (
     <WidgetShell
-      title="Network Flows"
+      title="Network flows"
       action={
         <span
           data-testid="hubble-flows-namespace"
@@ -110,24 +110,24 @@ function HubbleFlows({ params }: WidgetProps) {
                 verdict is a policy reporting what it WOULD have dropped while
                 the flow went through, and folding it in would send an
                 operator looking for an outage that is a dry run. */}
-            <SeverityCount
-              label="audited"
-              count={view.counts.audit}
-              color="var(--accent-secondary)"
-            />
-            <SeverityCount
-              label="forwarded"
-              count={view.counts.forwarded}
-              color="var(--success)"
-            />
+            {view.counts.audit > 0 && (
+              <span className="self-center text-xs tabular-nums text-text-muted">
+                {view.counts.audit} audited
+              </span>
+            )}
+            {view.counts.forwarded > 0 && (
+              <span className="self-center text-xs tabular-nums text-text-muted">
+                {view.counts.forwarded} forwarded
+              </span>
+            )}
             {/* A verdict this build does not recognise is neither forwarded
                 nor blocked, and is counted where it cannot be mistaken for
                 either. */}
-            <SeverityCount
-              label="unrecognised"
-              count={view.counts.unknown}
-              color="var(--text-muted)"
-            />
+            {view.counts.unknown > 0 && (
+              <span className="self-center text-xs tabular-nums text-text-muted">
+                {view.counts.unknown} unrecognised
+              </span>
+            )}
           </div>
 
           {view.rows.length === 0 ? (
@@ -187,7 +187,7 @@ function HubbleFlows({ params }: WidgetProps) {
         href={HUBBLE_FLOWS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View flows →
+        View flows
       </a>
     </WidgetShell>
   );
@@ -213,7 +213,7 @@ function FlowItem({ row }: { row: FlowRow }) {
           {row.source} → {row.destination}
         </span>
         <span
-          className="shrink-0 text-[10px] font-medium uppercase"
+          className="shrink-0 text-[11px]"
           style={{
             color: blocked
               ? row.verdict === "dropped"
@@ -225,7 +225,10 @@ function FlowItem({ row }: { row: FlowRow }) {
           {row.verdict}
         </span>
       </span>
-      <span className="flex items-center gap-1.5 truncate text-[10px] text-text-muted">
+      <span
+        title={row.dropReason || undefined}
+        className="truncate text-[11px] text-text-muted"
+      >
         {row.protocol === "" ? "traffic" : row.protocol}
         {row.port === null ? "" : `:${row.port}`}
         {row.dropReason === "" ? "" : ` · ${row.dropReason}`}
@@ -236,7 +239,7 @@ function FlowItem({ row }: { row: FlowRow }) {
 
 registerWidget({
   id: "hubble-flows",
-  title: "Network Flows",
+  title: "Network flows",
   family: "networking",
   scopes: ["overview"],
   // The REST route. `/ws/flows` exists and is deliberately not read here --

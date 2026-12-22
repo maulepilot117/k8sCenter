@@ -16,15 +16,6 @@ import { age } from "@/lib/format.ts";
  * the endpoint returned, not just these. */
 const ROW_LIMIT = 5;
 
-/** What the card leads with, per worst outcome present. `completed` and the
- * no-backups case are handled as copy rather than as a colour. */
-const WORST_COLORS: Record<string, string> = {
-  failed: "var(--error)",
-  inProgress: "var(--accent)",
-  other: "var(--text-muted)",
-  completed: "var(--success)",
-};
-
 /**
  * Whether the cluster's Velero backups are actually completing.
  *
@@ -72,8 +63,7 @@ function VeleroBackups() {
         view.readable && view.worst !== null ? (
           <span
             data-testid="velero-backups-summary"
-            className="text-xs"
-            style={{ color: WORST_COLORS[view.worst] ?? "var(--text-muted)" }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.total} backup{view.total === 1 ? "" : "s"}
           </span>
@@ -114,7 +104,7 @@ function VeleroBackups() {
             <SeverityCount
               label="running"
               count={view.counts.inProgress}
-              color="var(--accent)"
+              color="var(--text-muted)"
             />
             <SeverityCount
               label="unknown"
@@ -124,7 +114,7 @@ function VeleroBackups() {
             <SeverityCount
               label="completed"
               count={view.counts.completed}
-              color="var(--success)"
+              color="var(--text-muted)"
             />
           </div>
 
@@ -134,9 +124,13 @@ function VeleroBackups() {
               className="py-2 text-center text-xs text-text-muted"
             >
               Every backup you can see completed
-              {view.lastCompleted === ""
-                ? "."
-                : `; the most recent started ${age(view.lastCompleted)} ago.`}
+              {view.lastCompleted === "" ? (
+                "."
+              ) : (
+                <span title={view.lastCompleted}>
+                  {`; the most recent started ${age(view.lastCompleted)} ago.`}
+                </span>
+              )}
             </p>
           ) : (
             <ul
@@ -177,7 +171,7 @@ function VeleroBackups() {
         href={BACKUPS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all backups →
+        View all backups
       </a>
     </WidgetShell>
   );
@@ -203,12 +197,15 @@ function BackupItem({ row }: { row: BackupRow }) {
         </span>
         <span className="shrink-0">
           <StatusBadge
-            label={row.phase === "" ? "unknown" : row.phase}
+            label={row.phase === "" ? "Unknown" : row.phase}
             tone={phaseTone(row.phase)}
           />
         </span>
       </span>
-      <span className="truncate text-[10px] text-text-muted">
+      <span
+        className="truncate text-[11px] text-text-muted"
+        title={row.startTime || undefined}
+      >
         {row.startTime === "" ? "not started" : `${age(row.startTime)} ago`}
         {row.errors > 0
           ? ` · ${row.errors} error${row.errors === 1 ? "" : "s"}`

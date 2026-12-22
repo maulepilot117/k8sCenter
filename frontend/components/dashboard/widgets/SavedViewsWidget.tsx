@@ -41,7 +41,7 @@ function SavedViews() {
 
   return (
     <WidgetShell
-      title="Saved Views"
+      title="Saved views"
       action={
         view.readable && view.total > 0 ? (
           <span
@@ -75,7 +75,7 @@ function SavedViews() {
             href={PREFERENCES_START_HREF}
             className="text-xs text-accent no-underline"
           >
-            Open a resource list and save one →
+            Open a resource list and save one
           </a>
         </div>
       ) : (
@@ -131,7 +131,12 @@ function SavedViewItem({ row }: { row: SavedViewRow }) {
       >
         {row.name}
       </span>
-      <span className="shrink-0 font-mono text-[10px] text-text-muted">
+      <span
+        className="max-w-1/2 shrink-0 truncate font-mono text-[11px] text-text-muted"
+        title={[row.kind || "unknown kind", row.namespace]
+          .filter(Boolean)
+          .join(" · ")}
+      >
         {row.kind === "" ? "unknown kind" : row.kind}
         {row.namespace === "" ? "" : ` · ${row.namespace}`}
       </span>
@@ -156,7 +161,7 @@ function SavedViewItem({ row }: { row: SavedViewRow }) {
 
 registerWidget({
   id: "saved-views",
-  title: "Saved Views",
+  title: "Saved views",
   family: "platform",
   scopes: ["overview"],
   sources: ["preference-views"],

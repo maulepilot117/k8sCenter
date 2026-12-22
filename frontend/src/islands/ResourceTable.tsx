@@ -8,6 +8,7 @@ import {
 } from "react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable, {
   type Column as UIColumn,
   type Row as UIRow,
@@ -180,6 +181,23 @@ export function toolbarCountText(opts: {
 }
 
 /**
+ * Opens a row menu in the top layer, under its button or above it when there
+ * is no room below. Inside the table it would be clipped: the table scrolls.
+ */
+function placeMenu(menu: HTMLDivElement | null) {
+  const anchor = menu?.parentElement?.getBoundingClientRect();
+  if (!menu || !anchor) return;
+  menu.showPopover?.();
+  const below = anchor.bottom + 4;
+  const top =
+    below + menu.offsetHeight > window.innerHeight
+      ? anchor.top - 4 - menu.offsetHeight
+      : below;
+  menu.style.top = `${Math.max(8, top)}px`;
+  menu.style.left = `${Math.max(8, anchor.right - menu.offsetWidth)}px`;
+}
+
+/**
  * Per-row kebab action menu. Defined at module scope so its markup stays out
  * of the island's own render.
  */
@@ -199,9 +217,10 @@ function KebabCell({
   if (actions.length === 0) return null;
   const isOpen = openUid === resource.metadata.uid;
   return (
-    <div className="relative">
+    <div>
       <button
         type="button"
+        aria-expanded={isOpen}
         onClick={(e) => {
           e.stopPropagation();
           setOpenUid(isOpen ? null : resource.metadata.uid);
@@ -217,7 +236,9 @@ function KebabCell({
       </button>
       {isOpen && (
         <div
-          className="absolute right-0 z-20 mt-1 w-40 rounded-md border border-border-primary bg-surface py-1 shadow-lg"
+          ref={placeMenu}
+          popover="manual"
+          className="fixed inset-auto m-0 w-40 rounded-md border border-border-primary bg-surface py-1 shadow-lg"
           onClick={(e) => e.stopPropagation()}
         >
           {actions.map((actionId: ActionId) => {
@@ -697,15 +718,27 @@ export default function ResourceTableIsland({
     [kind],
   );
 
-  // Close action menu when clicking outside
+  // Close the action menu on an outside click, Escape, scroll or resize
   const menuIsOpen = actionMenuUid !== null;
   useEffect(() => {
     if (!IS_BROWSER || !menuIsOpen) return;
     const handler = () => {
       setActionMenuUid(null);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") handler();
+    };
     globalThis.addEventListener("click", handler);
-    return () => globalThis.removeEventListener("click", handler);
+    globalThis.addEventListener("keydown", onKey);
+    // The menu is fixed to the window, so it would not follow its row.
+    globalThis.addEventListener("scroll", handler, true);
+    globalThis.addEventListener("resize", handler);
+    return () => {
+      globalThis.removeEventListener("click", handler);
+      globalThis.removeEventListener("keydown", onKey);
+      globalThis.removeEventListener("scroll", handler, true);
+      globalThis.removeEventListener("resize", handler);
+    };
   }, [menuIsOpen]);
 
   // Action execution — guarded against concurrent invocation
@@ -919,104 +952,63 @@ export default function ResourceTableIsland({
     <div className="space-y-4">
       {/* Page header — shown when not nested in a parent dashboard */}
       {!hideHeader && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: "16px",
-            marginBottom: "24px",
-          }}
-        >
-          <div>
-            <h1
+        <PageHeader title={title} description={itemCountText}>
+          <button
+            type="button"
+            onClick={() => fetchResources()}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: "32px",
+              height: "32px",
+              border: "1px solid var(--border-primary)",
+              borderRadius: "8px",
+              background: "transparent",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+            }}
+            title="Refresh"
+            aria-label="Refresh"
+          >
+            <svg
               style={{
-                margin: 0,
-                fontSize: "24px",
-                fontWeight: 500,
-                color: "var(--text-primary)",
-                lineHeight: 1.2,
+                width: "15px",
+                height: "15px",
+                animation: loading ? "spin 1s linear infinite" : "none",
               }}
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
             >
-              {title}
-            </h1>
-            <p
+              <path d="M14 8A6 6 0 1 1 8 2" />
+              <path d="M14 2v4h-4" />
+            </svg>
+          </button>
+          {createHref && canPerformCheck(rbacValue, kind, "create", ns) && (
+            <a
+              href={createHref}
               style={{
-                margin: "4px 0 0",
-                fontSize: "13px",
-                color: "var(--text-muted)",
-              }}
-            >
-              {itemCountText}
-            </p>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <button
-              type="button"
-              onClick={() => fetchResources()}
-              style={{
-                display: "flex",
+                display: "inline-flex",
                 alignItems: "center",
-                justifyContent: "center",
-                width: "32px",
-                height: "32px",
-                border: "1px solid var(--border-primary)",
-                borderRadius: "8px",
-                background: "transparent",
-                color: "var(--text-muted)",
+                gap: "6px",
+                padding: "8px 16px",
+                fontSize: "13px",
+                fontWeight: 500,
+                color: "var(--bg-base)",
+                background: "var(--accent)",
+                borderRadius: "9px",
+                textDecoration: "none",
+                border: "none",
                 cursor: "pointer",
+                whiteSpace: "nowrap",
               }}
-              title="Refresh"
             >
-              <svg
-                style={{
-                  width: "15px",
-                  height: "15px",
-                  animation: loading ? "spin 1s linear infinite" : "none",
-                }}
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              >
-                <path d="M14 8A6 6 0 1 1 8 2" />
-                <path d="M14 2v4h-4" />
-              </svg>
-            </button>
-            {createHref && canPerformCheck(rbacValue, kind, "create", ns) && (
-              <a
-                href={createHref}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  padding: "8px 16px",
-                  fontSize: "13px",
-                  fontWeight: 500,
-                  color: "var(--bg-base)",
-                  background: "var(--accent)",
-                  borderRadius: "9px",
-                  textDecoration: "none",
-                  border: "none",
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                >
-                  <path d="M4 8h8M8 4v8" />
-                </svg>
-                New {title.replace(/s$/, "")}
-              </a>
-            )}
-          </div>
-        </div>
+              New {title.replace(/s$/, "")}
+            </a>
+          )}
+        </PageHeader>
       )}
 
       {/* Error state */}
@@ -1080,15 +1072,8 @@ export default function ResourceTableIsland({
       )}
 
       {/* Toolbar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "8px",
-          marginBottom: "16px",
-        }}
-      >
-        <div style={{ maxWidth: "280px", flex: "1 1 auto" }}>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="min-w-[180px] max-w-[280px] flex-auto">
           <SearchBar
             value={search}
             onInput={(v) => {
@@ -1103,7 +1088,7 @@ export default function ResourceTableIsland({
           onApply={applyView}
         />
         {showFilterChips && (
-          <div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+          <div className="flex flex-wrap items-center gap-1">
             {filterChips.map((chip) => {
               const val = chip.toLowerCase();
               const isActive = statusFilter === val;

@@ -4,6 +4,7 @@ import {
   MTLSSourceBadge,
   MTLSStateBadge,
 } from "@/components/ui/MeshBadges.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { meshApi } from "@/lib/mesh-api.ts";
@@ -590,45 +591,16 @@ export default function MTLSPosture() {
 
   return (
     <div>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginBottom: "4px",
-        }}
+      <PageHeader
+        title="mTLS posture"
+        description="Which workloads encrypt traffic to each other, by namespace"
       >
-        <h1
-          style={{
-            fontSize: "24px",
-            fontWeight: 500,
-            color: "var(--text-primary)",
-            margin: 0,
-          }}
-        >
-          mTLS posture
-        </h1>
         {!loading && (
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={handleRefresh}
-            disabled={refreshing}
-          >
-            {refreshing ? "Refreshing..." : "Refresh"}
+          <Button variant="ghost" onClick={handleRefresh} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh"}
           </Button>
         )}
-      </div>
-      <p
-        style={{
-          fontSize: "13px",
-          color: "var(--text-muted)",
-          marginTop: "4px",
-          marginBottom: "24px",
-        }}
-      >
-        Which workloads encrypt traffic to each other, by namespace
-      </p>
+      </PageHeader>
 
       {/* Namespace filter */}
       <div

@@ -51,20 +51,12 @@ function EsoHealth() {
 
   return (
     <WidgetShell
-      title="Secret Sync"
+      title="Secret sync"
       action={
         view.readable && view.total > 0 ? (
           <span
             data-testid="eso-health-summary"
-            className="text-xs"
-            style={{
-              color:
-                view.failing > 0
-                  ? "var(--error)"
-                  : view.unhealthy > 0
-                    ? "var(--warning)"
-                    : "var(--success)",
-            }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.synced} of {view.total} synced
           </span>
@@ -109,12 +101,12 @@ function EsoHealth() {
             <SeverityCount
               label="drifted"
               count={view.drift.Drifted}
-              color="var(--accent-secondary)"
+              color="var(--warning)"
             />
             <SeverityCount
               label="synced"
               count={view.synced}
-              color="var(--success)"
+              color="var(--text-muted)"
             />
           </div>
 
@@ -155,7 +147,7 @@ function EsoHealth() {
               className="mt-2 text-[11px] leading-snug text-text-muted"
             >
               Drift is undetermined for {view.drift.Unknown} and unchecked for{" "}
-              {view.drift.unobserved} of them.
+              {view.drift.unobserved} of {view.total}.
             </p>
           )}
         </>
@@ -177,7 +169,7 @@ function EsoHealth() {
         href={EXTERNAL_SECRETS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all external secrets →
+        View all external secrets
       </a>
     </WidgetShell>
   );
@@ -206,7 +198,10 @@ function ExternalSecretItem({ row }: { row: EsoRow }) {
           <StatusBadge status={row.status as Status} />
         </span>
       </span>
-      <span className="truncate text-[10px] text-text-muted">
+      <span
+        className="truncate text-[11px] text-text-muted"
+        title={[row.namespace, row.store].filter(Boolean).join(" · ")}
+      >
         {row.namespace}
         {row.store === "" ? "" : ` · ${row.store}`}
         {row.drift === "Unknown" ? " · drift undetermined" : ""}
@@ -218,7 +213,7 @@ function ExternalSecretItem({ row }: { row: EsoRow }) {
 
 registerWidget({
   id: "eso-health",
-  title: "Secret Sync",
+  title: "Secret sync",
   family: "security",
   scopes: ["overview"],
   // One read. Drift and sync state ride inline on each item, so the card needs

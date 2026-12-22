@@ -6,8 +6,8 @@ import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 
 /**
- * Node capacity: CPU, memory, pod and readiness bars, with a readiness
- * summary in the shell's action slot.
+ * Node capacity: CPU, memory and readiness bars and the pod count, with a
+ * readiness summary in the shell's action slot.
  *
  * Lifted from the pre-registry DashboardV2 card. As with cluster-health, the
  * island's `?? info?.nodeCount` fallback is dropped: WidgetHost guarantees the
@@ -75,11 +75,12 @@ function Nodes() {
                 nodesReady === nodeCount
                   ? "var(--text-muted)"
                   : "var(--warning)",
+              fontVariantNumeric: "tabular-nums",
             }}
           >
             {nodesReady} ready
             {nodeCount > nodesReady
-              ? ` · ${nodeCount - nodesReady} under pressure`
+              ? ` · ${nodeCount - nodesReady} not ready`
               : ""}
           </span>
         ) : undefined
@@ -114,14 +115,16 @@ function Nodes() {
             suffix={`${memPct}%`}
             color="var(--text-secondary)"
           />
-          <SectionBar
-            label="Pods"
-            withheld={podsWithheld}
-            value={podCount}
-            max={Math.max(podCount, 440)}
-            suffix={String(podCount)}
-            color="var(--text-secondary)"
-          />
+          {/* A count, not a bar: the summary reports no pod capacity. */}
+          <div
+            title={podsWithheld}
+            className="mb-3 flex justify-between gap-3 text-[13px]"
+          >
+            <span className="font-medium text-text-primary">Pods</span>
+            <span className="font-mono text-xs tabular-nums text-text-secondary">
+              {podsWithheld ? "—" : podCount}
+            </span>
+          </div>
           {/* Node readiness bar */}
           <BarRow
             label="Ready"
@@ -129,22 +132,18 @@ function Nodes() {
             max={nodeCount || 1}
             suffix={`${nodesReady}/${nodeCount}`}
             color={
-              nodesReady === nodeCount ? "var(--success)" : "var(--warning)"
+              nodesReady === nodeCount
+                ? "var(--text-secondary)"
+                : "var(--warning)"
             }
           />
         </div>
       )}
       <a
         href="/cluster/nodes"
-        style={{
-          display: "block",
-          marginTop: "12px",
-          fontSize: "12px",
-          color: "var(--accent)",
-          textDecoration: "none",
-        }}
+        className="mt-3 block text-xs text-accent no-underline"
       >
-        View all nodes →
+        View all nodes
       </a>
     </WidgetShell>
   );

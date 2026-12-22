@@ -5,6 +5,7 @@ import ModalDialogShell from "@/components/dashboard/ModalDialogShell.tsx";
 // test harness (D-10). `copyableLayouts` is unit tested; this renders its
 // answer. Do not move those rules back into this file.
 import type { CopyableLayout } from "@/lib/dashboard/layout-store.ts";
+import { timeAgo } from "@/lib/timeAgo.ts";
 
 /**
  * The layouts this user has arranged on their other clusters, offered for the
@@ -36,20 +37,6 @@ export interface LayoutCopyDialogProps {
   /** Takes one. The caller merges it into the session and closes this. */
   onCopy: (layout: CopyableLayout) => void;
   onClose: () => void;
-}
-
-/**
- * When a layout was last saved, as a date the reader can place.
- *
- * Two clusters' layouts are otherwise told apart only by a cluster id, and a
- * user who arranged one of them this morning knows which that was. Locale
- * formatting, because this is the user's own timestamp rather than a value
- * anything compares. An unparseable date renders as nothing rather than
- * "Invalid Date": the row is still usable without it.
- */
-function savedOn(iso: string): string | null {
-  const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? null : at.toLocaleDateString();
 }
 
 export default function LayoutCopyDialog({
@@ -92,7 +79,9 @@ export default function LayoutCopyDialog({
             the palette's option rows are not. */}
       <div className="flex-1 overflow-y-auto py-1">
         {layouts.map((entry, index) => {
-          const saved = savedOn(entry.updatedAt);
+          // An unparseable date renders as nothing; the row is usable without.
+          const at = new Date(entry.updatedAt);
+          const saved = !Number.isNaN(at.getTime());
           const count = entry.config.items.length;
           return (
             <button
@@ -107,13 +96,13 @@ export default function LayoutCopyDialog({
               <span className="text-sm font-medium text-text-primary">
                 {entry.clusterLabel}
               </span>
-              <span className="text-xs text-text-muted">
-                {[
-                  `${count} widget${count === 1 ? "" : "s"}`,
-                  saved === null ? null : `saved ${saved}`,
-                ]
-                  .filter((part) => part !== null)
-                  .join(" · ")}
+              <span className="text-xs tabular-nums text-text-muted">
+                {`${count} widget${count === 1 ? "" : "s"}`}
+                {saved && (
+                  <span title={at.toLocaleString()}>
+                    {` · saved ${timeAgo(entry.updatedAt)}`}
+                  </span>
+                )}
               </span>
               {/* Said before the copy, not after. A warning shown once the
                     layout is already on screen reads as an error the user

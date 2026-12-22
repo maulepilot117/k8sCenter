@@ -125,7 +125,7 @@ function ClusterStatus() {
             <SeverityCount
               label="connected"
               count={view.counts.connected}
-              color="var(--success)"
+              color="var(--text-muted)"
             />
           </div>
 
@@ -171,7 +171,7 @@ function ClusterStatus() {
         href={CLUSTERS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        Manage clusters →
+        Manage clusters
       </a>
     </WidgetShell>
   );
@@ -188,25 +188,31 @@ function ClusterItem({ row }: { row: ClusterRow }) {
       <span className="flex items-center justify-between gap-2">
         <span
           className="min-w-0 truncate text-xs text-text-secondary"
-          title={row.id}
+          title={row.name}
         >
           {row.name}
           {row.isLocal && (
-            <span className="ml-1.5 text-[10px] text-text-muted">local</span>
+            <span className="ml-1.5 text-[11px] text-text-muted">local</span>
           )}
         </span>
         <span className="shrink-0">
-          <StatusBadge label={row.state} tone={STATE_TONE[row.state]} />
+          <StatusBadge
+            label={row.state.charAt(0).toUpperCase() + row.state.slice(1)}
+            tone={STATE_TONE[row.state]}
+          />
         </span>
       </span>
-      <span className="truncate text-[10px] text-text-muted">
+      <span
+        className="truncate text-[11px] text-text-muted"
+        title={row.statusMessage || undefined}
+      >
         {row.statusMessage !== ""
           ? row.statusMessage
           : [
               row.version === "" ? null : row.version,
-              // Null, not zero: a count the record did not carry is not a
-              // cluster with no nodes.
-              row.nodeCount === null
+              // Zero is what the prober stores when it could not list nodes,
+              // so it is left out like a missing count.
+              row.nodeCount === null || row.nodeCount === 0
                 ? null
                 : `${row.nodeCount} node${row.nodeCount === 1 ? "" : "s"}`,
             ]

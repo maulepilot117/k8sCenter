@@ -16,6 +16,8 @@ import { selectedCluster } from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { computed, effect, signal } from "@/src/lib/signals.ts";
+import { useIsClient } from "@/src/lib/use-is-client.ts";
+import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 /** Raw count map from the backend batch endpoint. null = not yet loaded. */
 export const resourceCounts = signal<Record<string, number> | null>(null);
@@ -78,6 +80,16 @@ export function countSubtitle(kind: string, noun: string): string | null {
   if (resourceCounts.value === null) return `Loading ${noun}…`;
   const count = formatCount(kind);
   return count === null ? null : `${count} ${noun}`;
+}
+
+/**
+ * countSubtitle for a component. An island can hydrate after another one has
+ * loaded the counts, so the first render repeats the server's "Loading" text.
+ */
+export function useCountSubtitle(kind: string, noun: string): string | null {
+  const isClient = useIsClient();
+  useSignalValue(resourceCounts);
+  return isClient ? countSubtitle(kind, noun) : `Loading ${noun}…`;
 }
 
 /** Counts from another cluster are wrong data for this one: drop them now. */

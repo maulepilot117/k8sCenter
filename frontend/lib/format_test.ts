@@ -10,22 +10,22 @@ import {
 
 // --- percentile ---
 
-test("percentile: empty series returns 0", () => {
-  expect(percentile([], 95)).toBe(0);
+test("percentile: empty series has no percentile", () => {
+  expect(percentile([], 95)).toBeNaN();
 });
 
-test("percentile: null/undefined series returns 0", () => {
-  expect(percentile(null, 95)).toBe(0);
-  expect(percentile(undefined, 95)).toBe(0);
+test("percentile: null/undefined series has no percentile", () => {
+  expect(percentile(null, 95)).toBeNaN();
+  expect(percentile(undefined, 95)).toBeNaN();
 });
 
-test("percentile: all-non-finite series returns 0", () => {
-  expect(percentile([NaN, Infinity, -Infinity], 95)).toBe(0);
+test("percentile: all-non-finite series has no percentile", () => {
+  expect(percentile([NaN, Infinity, -Infinity], 95)).toBeNaN();
 });
 
 test("percentile: null gaps in a trend series are left out", () => {
   expect(percentile([null, 10, null, 20], 50)).toBe(15);
-  expect(percentile([null, null], 95)).toBe(0);
+  expect(percentile([null, null], 95)).toBeNaN();
 });
 
 test("percentile: single-element series returns that element", () => {

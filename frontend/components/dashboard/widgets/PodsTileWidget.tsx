@@ -10,7 +10,7 @@ import { deltaBaseline, lastDelta } from "@/lib/format.ts";
 /**
  * Pod count, with the running count as its unit line.
  *
- * The unit is empty rather than "/0 running" when summary is absent, matching
+ * The unit is empty rather than "0 running" when summary is absent, matching
  * the pre-registry tile: a hard zero would read as a real count.
  */
 function PodsTile() {
@@ -22,7 +22,7 @@ function PodsTile() {
     <MetricTile
       label="Pods"
       value={String(podCount)}
-      unit={s ? `/${s.pods.running} running` : ""}
+      unit={s ? `total, ${s.pods.running} running` : ""}
       delta={lastDelta(t?.pods)}
       sparkData={t?.pods}
       deltaBaseline={deltaBaseline(t?.step)}

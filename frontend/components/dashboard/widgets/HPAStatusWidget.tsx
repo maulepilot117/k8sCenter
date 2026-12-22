@@ -16,24 +16,14 @@ import type { ResourceListPage } from "@/lib/dashboard/wire-types.ts";
 /** How many rows the card lists. The header counts cover the whole page. */
 const ROW_LIMIT = 6;
 
-/** One colour per state, from the theme's custom properties. `steady` is the
- * only green, and it is earned: both the replica count and the metric were
- * read. `unknown` is muted rather than coloured, because a colour would be a
- * claim. */
-const STATE_COLOR: Readonly<Record<HPAState, string>> = {
-  saturated: "var(--error)",
-  "at-ceiling": "var(--warning)",
-  scaling: "var(--accent)",
-  steady: "var(--success)",
-  unknown: "var(--text-muted)",
-};
-
-const STATE_BADGE: Readonly<Record<HPAState, string>> = {
-  saturated: "out of room",
-  "at-ceiling": "at max",
-  scaling: "scaling",
+/** The label beside a name. Only `saturated` is a problem; the rest are
+ * plain muted text. */
+const STATE_LABEL: Readonly<Record<HPAState, string>> = {
+  saturated: "Out of room",
+  "at-ceiling": "At max",
+  scaling: "Scaling",
   steady: "",
-  unknown: "unreadable",
+  unknown: "Unreadable",
 };
 
 /**
@@ -129,7 +119,7 @@ function Autoscalers() {
         href={HPA_LIST_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all autoscalers →
+        View all autoscalers
       </a>
     </WidgetShell>
   );
@@ -144,7 +134,7 @@ function Autoscalers() {
  * means.
  */
 function HPARow({ hpa }: { hpa: HPAStatus }) {
-  const badge = STATE_BADGE[hpa.state];
+  const badge = STATE_LABEL[hpa.state];
   const replicas =
     hpa.current === null || hpa.max === null
       ? "—"
@@ -155,16 +145,11 @@ function HPARow({ hpa }: { hpa: HPAStatus }) {
   return (
     <li className="flex items-center justify-between gap-2 text-xs">
       <span className="flex min-w-0 items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="size-2 shrink-0 rounded-full"
-          style={{ background: STATE_COLOR[hpa.state] }}
-        />
         <a
           href={hpaHref(hpa.namespace, hpa.name)}
           title={[
             `${hpa.namespace}/${hpa.name}`,
-            hpa.target === "" ? "" : ` → ${hpa.target}`,
+            hpa.target === "" ? "" : `, scales ${hpa.target}`,
             hpa.min === null || hpa.max === null
               ? ""
               : ` (${hpa.min}–${hpa.max} replicas)`,
@@ -175,20 +160,19 @@ function HPARow({ hpa }: { hpa: HPAStatus }) {
         </a>
         {badge !== "" && (
           <span
-            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+            className="shrink-0 text-[11px]"
             style={{
-              background:
+              color:
                 hpa.state === "saturated"
-                  ? "var(--error-dim)"
-                  : "var(--bg-hover)",
-              color: STATE_COLOR[hpa.state],
+                  ? "var(--error)"
+                  : "var(--text-muted)",
             }}
           >
             {badge}
           </span>
         )}
       </span>
-      <span className="flex shrink-0 items-baseline gap-2 font-mono">
+      <span className="flex shrink-0 items-baseline gap-2 font-mono tabular-nums">
         <span
           className="text-[11px]"
           style={{
@@ -207,10 +191,7 @@ function HPARow({ hpa }: { hpa: HPAStatus }) {
             ? "—"
             : `${Math.round(hpa.utilization)}%/${hpa.targetUtilization}%`}
         </span>
-        <span
-          className="font-semibold"
-          style={{ color: STATE_COLOR[hpa.state] }}
-        >
+        <span className="text-text-primary" title="current replicas / maximum">
           {replicas}
         </span>
       </span>

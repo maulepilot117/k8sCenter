@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/Button.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import PDBWizard from "@/src/islands/PDBWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-import { countSubtitle, resourceCounts } from "@/src/lib/resource-counts.ts";
-import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+import { useCountSubtitle } from "@/src/lib/resource-counts.ts";
 
 export default function PDBsDashboard() {
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -21,8 +22,7 @@ export default function PDBsDashboard() {
     }
   }, []);
 
-  useSignalValue(resourceCounts);
-  const subtitle = countSubtitle(
+  const subtitle = useCountSubtitle(
     "poddisruptionbudgets",
     "pod disruption budgets",
   );
@@ -32,72 +32,9 @@ export default function PDBsDashboard() {
       {/* Floating wizard modal */}
       {wizardOpen && <PDBWizard onClose={() => setWizardOpen(false)} />}
 
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "16px",
-          marginBottom: "20px",
-        }}
-      >
-        <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            Pod Disruption Budgets
-          </h1>
-          <p
-            style={{
-              margin: "4px 0 0",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            {subtitle}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setWizardOpen(true)}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "6px",
-            padding: "8px 16px",
-            fontSize: "13px",
-            fontWeight: 500,
-            color: "var(--bg-base)",
-            background: "var(--accent)",
-            borderRadius: "9px",
-            border: "none",
-            cursor: "pointer",
-            whiteSpace: "nowrap",
-            flexShrink: 0,
-            fontFamily: "inherit",
-          }}
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-          >
-            <path d="M4 8h8M8 4v8" />
-          </svg>
-          New PDB
-        </button>
-      </div>
+      <PageHeader title="Pod Disruption Budgets" description={subtitle}>
+        <Button onClick={() => setWizardOpen(true)}>New PDB</Button>
+      </PageHeader>
 
       <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
         <ResourceTable

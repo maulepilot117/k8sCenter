@@ -59,7 +59,7 @@ export default function KeyboardShortcuts() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center glass-scrim"
+      className="fixed inset-0 z-50 flex items-center justify-center px-4 glass-scrim"
       onClick={() => {
         setShowHelp(false);
       }}
@@ -68,14 +68,14 @@ export default function KeyboardShortcuts() {
         className="w-full max-w-sm glass-elevated rounded-2xl p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="mb-4 text-lg font-semibold text-text-primary">
-          Keyboard Shortcuts
+        <h2 className="mb-4 text-lg font-medium text-text-primary">
+          Keyboard shortcuts
         </h2>
         <div className="space-y-2">
           {shortcuts.map((s) => (
             <div
               key={s.key}
-              className="flex items-center justify-between text-sm"
+              className="flex items-center justify-between gap-3 text-sm"
             >
               <span className="text-text-secondary">{s.description}</span>
               <kbd className="rounded bg-elevated px-2 py-0.5 font-mono text-xs text-text-secondary">

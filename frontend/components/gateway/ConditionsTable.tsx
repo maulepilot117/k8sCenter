@@ -23,7 +23,7 @@ export default function ConditionsTable({
       <h3 className="text-sm font-medium text-text-secondary mb-2">
         Conditions
       </h3>
-      <div className="rounded-lg border border-border-primary overflow-hidden">
+      <div className="rounded-lg border border-border-primary overflow-x-auto">
         <table className="min-w-full divide-y divide-border-subtle">
           <thead className="bg-surface">
             <tr>

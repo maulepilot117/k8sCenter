@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { meshApi } from "@/lib/mesh-api.ts";
@@ -44,45 +45,16 @@ export default function MeshDashboard() {
 
   return (
     <div>
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginBottom: "4px",
-        }}
+      <PageHeader
+        title="Service mesh"
+        description="Istio and Linkerd control planes"
       >
-        <h1
-          style={{
-            margin: 0,
-            fontSize: "24px",
-            fontWeight: 500,
-            color: "var(--text-primary)",
-          }}
-        >
-          Service mesh
-        </h1>
         {!loading && (
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={handleRefresh}
-            disabled={refreshing}
-          >
-            {refreshing ? "Refreshing..." : "Refresh"}
+          <Button variant="ghost" onClick={handleRefresh} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh"}
           </Button>
         )}
-      </div>
-      <p
-        style={{
-          margin: "0 0 24px",
-          fontSize: "13px",
-          color: "var(--text-muted)",
-        }}
-      >
-        Istio and Linkerd control planes
-      </p>
+      </PageHeader>
 
       {/* Loading state */}
       {loading && (
@@ -179,7 +151,7 @@ export default function MeshDashboard() {
                 textDecoration: "none",
               }}
             >
-              Install Istio &rarr;
+              Install Istio
             </a>
             <a
               href="https://linkerd.io/2/getting-started/"
@@ -191,7 +163,7 @@ export default function MeshDashboard() {
                 textDecoration: "none",
               }}
             >
-              Install Linkerd &rarr;
+              Install Linkerd
             </a>
           </div>
         </WidgetShell>

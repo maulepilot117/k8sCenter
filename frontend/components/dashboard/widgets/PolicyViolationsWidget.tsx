@@ -41,18 +41,17 @@ function PolicyViolations() {
 
   return (
     <WidgetShell
-      title="Policy Violations"
+      title="Policy violations"
       action={
         view.readable && view.total > 0 ? (
           <span
             data-testid="policy-violations-summary"
-            className="text-xs"
-            style={{
-              color: view.blocking > 0 ? "var(--error)" : "var(--warning)",
-            }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.total} total
-            {view.blocking > 0 ? ` · ${view.blocking} blocking` : ""}
+            {view.blocking > 0 && (
+              <span className="text-error">{` · ${view.blocking} blocking`}</span>
+            )}
           </span>
         ) : undefined
       }
@@ -131,7 +130,7 @@ function PolicyViolations() {
         href={VIOLATIONS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all violations →
+        View all violations
       </a>
     </WidgetShell>
   );
@@ -152,7 +151,7 @@ function ViolationItem({ row }: { row: ViolationRow }) {
       <span className="flex items-center justify-between gap-2">
         <span
           className="min-w-0 truncate text-xs text-text-secondary"
-          title={row.policy}
+          title={row.policy || "unnamed policy"}
         >
           {row.policy === "" ? "unnamed policy" : row.policy}
         </span>
@@ -162,7 +161,7 @@ function ViolationItem({ row }: { row: ViolationRow }) {
         </span>
       </span>
       <span
-        className="truncate text-[10px] text-text-muted"
+        className="truncate text-[11px] text-text-muted"
         title={`${row.kind} ${scope}/${row.name}`}
       >
         {row.kind === "" ? "resource" : row.kind} · {scope}/{row.name}
@@ -173,7 +172,7 @@ function ViolationItem({ row }: { row: ViolationRow }) {
 
 registerWidget({
   id: "policy-violations",
-  title: "Policy Violations",
+  title: "Policy violations",
   family: "security",
   scopes: ["overview"],
   sources: ["policy-violations-list"],

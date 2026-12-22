@@ -21,7 +21,7 @@ const ROW_LIMIT = 6;
 const LEVEL_COLOR: Readonly<Record<PressureLevel, string>> = {
   critical: "var(--error)",
   warning: "var(--warning)",
-  ok: "var(--success)",
+  ok: "var(--text-muted)",
 };
 
 /**
@@ -50,7 +50,7 @@ function QuotaPressure() {
 
   return (
     <WidgetShell
-      title="Quota Pressure"
+      title="Quota pressure"
       action={
         view.atRisk > 0 ? (
           <span
@@ -58,7 +58,7 @@ function QuotaPressure() {
             className="text-xs"
             style={{ color: "var(--warning)" }}
           >
-            {view.atRisk} near limit
+            {view.atRisk} of {view.quotaed} near limit
           </span>
         ) : view.quotaed > 0 ? (
           <span
@@ -86,8 +86,8 @@ function QuotaPressure() {
           className="py-4 text-center text-xs text-text-muted"
         >
           {view.quotaed === 0
-            ? "No namespace on this cluster has a ResourceQuota."
-            : `All ${view.quotaed} quota${view.quotaed === 1 ? "" : "s"} have room.`}
+            ? "No namespace you can see has a ResourceQuota."
+            : "No quota usage could be read."}
         </p>
       ) : (
         <ul className="flex flex-col gap-2" data-testid="quota-pressure-list">
@@ -102,8 +102,8 @@ function QuotaPressure() {
           data-testid="quota-pressure-unquotaed"
           className="mt-2 text-[11px] leading-snug text-text-muted"
         >
-          {view.unquotaed} namespace{view.unquotaed === 1 ? "" : "s"} here{" "}
-          {view.unquotaed === 1 ? "has" : "have"} no quota, so{" "}
+          {view.unquotaed} namespace{view.unquotaed === 1 ? "" : "s"} with a
+          LimitRange {view.unquotaed === 1 ? "has" : "have"} no quota, so{" "}
           {view.unquotaed === 1 ? "it is" : "they are"} not ranked.
         </p>
       )}
@@ -123,7 +123,7 @@ function QuotaPressure() {
         href={QUOTA_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View namespace limits →
+        View namespace limits
       </a>
     </WidgetShell>
   );
@@ -155,7 +155,13 @@ function QuotaRow({ row }: { row: QuotaPressureRow }) {
         >
           {row.namespace}
         </a>
-        <span className="shrink-0 font-mono font-semibold" style={{ color }}>
+        <span
+          className="shrink-0 font-mono tabular-nums"
+          style={{
+            color: row.level === "ok" ? "var(--text-primary)" : color,
+          }}
+          title="Highest share of any quota limit in use"
+        >
           {Math.round(row.percent)}%
         </span>
       </span>
@@ -171,7 +177,7 @@ function QuotaRow({ row }: { row: QuotaPressureRow }) {
           }}
         />
       </span>
-      <span className="text-[10px] text-text-muted">
+      <span className="text-[11px] text-text-muted">
         {dims.length > 0
           ? dims.join(" · ")
           : `${row.quotaCount} quota${row.quotaCount === 1 ? "" : "s"}, no CPU or memory limit`}
@@ -182,7 +188,7 @@ function QuotaRow({ row }: { row: QuotaPressureRow }) {
 
 registerWidget({
   id: "quota-pressure",
-  title: "Quota Pressure",
+  title: "Quota pressure",
   family: "reliability",
   scopes: ["overview"],
   sources: ["limits-namespaces"],

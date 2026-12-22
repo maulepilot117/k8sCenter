@@ -127,7 +127,7 @@ function ActiveAlerts() {
                 textDecoration: "none",
               }}
             >
-              View all alerts →
+              View all alerts
             </a>
           )}
         </div>

@@ -828,7 +828,7 @@ describe("widget bodies", () => {
     expect(html).toContain('data-testid="health-unscored"');
     expect(html).not.toContain(">88<");
     // The other two rows were observed and still read as numbers.
-    expect(html).toContain(">3 / 3<");
+    expect(html).toContain(">3/3<");
     expect(html).toContain(">1<");
   });
 
@@ -875,7 +875,7 @@ describe("widget bodies", () => {
     seedSummary(localHealth({}));
     const html = body("cluster-health");
     expect(html).toContain(">88<");
-    expect(html).toContain(">3 / 3<");
+    expect(html).toContain(">3/3<");
     expect(html).toContain(">1<");
     expect(html).toContain(">0<");
     expect(html).not.toContain(">—<");

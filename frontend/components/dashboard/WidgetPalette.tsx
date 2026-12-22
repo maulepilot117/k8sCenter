@@ -316,7 +316,7 @@ export default function WidgetPalette({
           ref={inputRef}
           type="text"
           data-testid="widget-search"
-          placeholder="Search widgets..."
+          placeholder="Search widgets…"
           value={query}
           role="combobox"
           aria-expanded="true"
@@ -356,7 +356,7 @@ export default function WidgetPalette({
               // it as a listbox child would announce a row that cannot be
               // selected.
               aria-hidden="true"
-              className="px-4 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-text-muted"
+              className="px-4 pb-1 pt-2 text-[11px] font-medium text-text-muted"
             >
               {FAMILY_LABELS[group.family]}
             </div>
@@ -421,7 +421,12 @@ export default function WidgetPalette({
                         : "cursor-pointer border-transparent text-text-secondary"
                   }`}
                 >
-                  <span className="flex-1 truncate">{entry.def.title}</span>
+                  <span
+                    className="min-w-0 flex-1 truncate"
+                    title={entry.def.title}
+                  >
+                    {entry.def.title}
+                  </span>
                   {/* Not a disabled reason: this row CAN be added, it just
                       asks a question first. So it is rendered on its own
                       rather than through `disabledReason`, which is read by

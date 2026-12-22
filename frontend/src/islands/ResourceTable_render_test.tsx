@@ -292,3 +292,23 @@ test("confirming a row delete twice before the request resolves sends one DELETE
   });
   expect(deletes.length).toBe(1);
 });
+
+test("the row menu closes on Escape and on scroll", async () => {
+  const { view } = await mountWithSocket([pod("alpha", "uid-a")]);
+  const open = () =>
+    act(async () => {
+      fireEvent.click(view.getByTitle("Actions"));
+    });
+  await open();
+  view.getByText("Delete");
+  await act(async () => {
+    fireEvent.keyDown(document, { key: "Escape" });
+  });
+  expect(view.queryByText("Delete")).toBeNull();
+  await open();
+  view.getByText("Delete");
+  await act(async () => {
+    fireEvent.scroll(document);
+  });
+  expect(view.queryByText("Delete")).toBeNull();
+});

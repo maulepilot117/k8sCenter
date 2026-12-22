@@ -76,7 +76,7 @@ export default function ModalDialogShell({
         onKeyDown={onKeyDown}
       >
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
-          <h2 id={titleId} className="text-sm font-semibold text-text-primary">
+          <h2 id={titleId} className="text-sm font-medium text-text-primary">
             {title}
           </h2>
           <button

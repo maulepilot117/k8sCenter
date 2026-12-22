@@ -58,20 +58,12 @@ function CertsExpiring() {
 
   return (
     <WidgetShell
-      title="Certificate Expiry"
+      title="Certificate expiry"
       action={
         view.readable && view.total > 0 ? (
           <span
             data-testid="certs-expiring-summary"
-            className="text-xs"
-            style={{
-              color:
-                view.critical > 0
-                  ? "var(--error)"
-                  : view.expiring > 0
-                    ? "var(--warning)"
-                    : "var(--text-muted)",
-            }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.expiring} of {view.total} expiring
           </span>
@@ -97,13 +89,21 @@ function CertsExpiring() {
         >
           cert-manager is installed but manages no certificates you can see.
         </p>
+      ) : view.expiring === 0 && view.healthy === 0 ? (
+        <p
+          data-testid="certs-expiring-undated"
+          className="py-4 text-center text-xs text-text-muted"
+        >
+          No certificate you can see has a readable expiry.
+        </p>
       ) : view.expiring === 0 ? (
         <p
           data-testid="certs-expiring-clear"
           className="py-4 text-center text-xs text-text-muted"
         >
-          None of the {view.total} certificate{view.total === 1 ? "" : "s"} you
-          can see is inside its renewal threshold.
+          None of the {view.healthy} certificate
+          {view.healthy === 1 ? "" : "s"} with a readable expiry is inside its
+          renewal threshold.
         </p>
       ) : (
         <>
@@ -124,7 +124,7 @@ function CertsExpiring() {
             <SeverityCount
               label="healthy"
               count={view.healthy}
-              color={CLASS_COLORS.healthy}
+              color="var(--text-muted)"
             />
           </div>
 
@@ -191,7 +191,7 @@ function CertsExpiring() {
         href={CERTIFICATES_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all certificates →
+        View all certificates
       </a>
     </WidgetShell>
   );
@@ -221,18 +221,18 @@ function CertificateItem({ row }: { row: CertExpiryRow }) {
         <span className="shrink-0">
           <ColorBadge
             label={
-              row.daysRemaining < 0 ? "expired" : `${row.daysRemaining}d left`
+              row.daysRemaining < 0 ? "Expired" : `${row.daysRemaining}d left`
             }
             color={CLASS_COLORS[row.class]}
           />
         </span>
       </span>
       <span
-        className="truncate text-[10px] text-text-muted"
+        className="truncate text-[11px] text-text-muted"
         title={`critical at ${row.criticalDays}d, warning at ${row.warnDays}d`}
       >
-        {scope} · {row.class} below{" "}
-        {row.class === "critical" ? row.criticalDays : row.warnDays}d
+        {scope} · {row.class} at{" "}
+        {row.class === "critical" ? row.criticalDays : row.warnDays}d or less
         {row.thresholdConflict ? " (defaults)" : ""}
       </span>
     </li>
@@ -241,7 +241,7 @@ function CertificateItem({ row }: { row: CertExpiryRow }) {
 
 registerWidget({
   id: "certs-expiring",
-  title: "Certificate Expiry",
+  title: "Certificate expiry",
   family: "security",
   scopes: ["overview"],
   // The full inventory rather than `/v1/certificates/expiring`: the expiring

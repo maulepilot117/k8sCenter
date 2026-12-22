@@ -209,7 +209,7 @@ export default function DiagnosticWorkspace() {
             claims, missing replicas and Services with no pods, and lists the
             resources connected to it.
           </p>
-          <div className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-3">
+          <div className="grid items-end sm:grid-cols-[1fr_1fr_1fr_auto] gap-3">
             <div>
               <label htmlFor={`${fieldId}-namespace`} className={LABEL_CLASS}>
                 Namespace
@@ -330,7 +330,7 @@ export default function DiagnosticWorkspace() {
           </div>
 
           {/* Two-column layout */}
-          <div className="grid grid-cols-[3fr_2fr] items-start gap-4">
+          <div className="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
             <DiagnosticChecklist
               results={results}
               namespace={shown.namespace}

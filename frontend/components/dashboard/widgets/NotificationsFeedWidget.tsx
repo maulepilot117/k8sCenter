@@ -1,7 +1,4 @@
-import {
-  SeverityDot,
-  SourceBadge,
-} from "@/components/ui/NotifCenterBadges.tsx";
+import { SeverityDot } from "@/components/ui/NotifCenterBadges.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 // The severity roll-up, the page-coverage arithmetic and the unreadable-row
 // accounting live in lib/, under test (D-10, KTD8). Do not inline them.
@@ -13,7 +10,11 @@ import {
 import { registerWidget } from "@/lib/dashboard/registry.ts";
 import type { WidgetProps } from "@/lib/dashboard/types.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
-import type { NotifSeverity, NotifSource } from "@/lib/notif-center-types.ts";
+import {
+  type NotifSeverity,
+  type NotifSource,
+  SOURCE_LABELS,
+} from "@/lib/notif-center-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 
 /** How many notifications the card lists. The count beside them is the
@@ -52,14 +53,14 @@ function NotificationsFeed({ mode }: WidgetProps) {
           className="flex h-full flex-col items-center justify-center gap-1"
         >
           <span
-            className="text-3xl font-semibold leading-none"
+            className="text-3xl font-medium tabular-nums leading-none"
             style={{
               color:
                 view.counts.critical > 0
                   ? "var(--error)"
-                  : view.unread > 0
+                  : view.counts.warning > 0
                     ? "var(--warning)"
-                    : "var(--text-muted)",
+                    : "var(--text-primary)",
             }}
           >
             {view.readable ? view.unread : "—"}
@@ -79,11 +80,7 @@ function NotificationsFeed({ mode }: WidgetProps) {
         view.readable && view.unread > 0 ? (
           <span
             data-testid="notifications-feed-summary"
-            className="text-xs"
-            style={{
-              color:
-                view.counts.critical > 0 ? "var(--error)" : "var(--text-muted)",
-            }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.unread} unread
           </span>
@@ -144,7 +141,7 @@ function NotificationsFeed({ mode }: WidgetProps) {
         href={NOTIFICATIONS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all notifications →
+        View all notifications
       </a>
     </WidgetShell>
   );
@@ -156,7 +153,7 @@ function NotificationsFeed({ mode }: WidgetProps) {
  * whether the reader is an admin, which this card deliberately does not ask.
  * The feed page does both.
  *
- * `SeverityDot` and `SourceBadge` are the notification centre's own, reused
+ * `SeverityDot` and the source names are the notification centre's own, reused
  * rather than restyled, so the dashboard and the feed page never colour the
  * same severity differently.
  */
@@ -176,11 +173,15 @@ function NotificationItem({ row }: { row: NotificationRow }) {
         >
           {row.title}
         </span>
-        <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-text-muted">
+        <span className="mt-1 flex items-center gap-2 text-[11px] text-text-muted">
           {row.source !== "" && (
-            <SourceBadge source={row.source as NotifSource} />
+            <span>
+              {SOURCE_LABELS[row.source as NotifSource] ?? row.source}
+            </span>
           )}
-          {row.createdAt !== "" && <span>{timeAgo(row.createdAt)}</span>}
+          {row.createdAt !== "" && (
+            <span title={row.createdAt}>{timeAgo(row.createdAt)}</span>
+          )}
         </span>
       </span>
     </li>

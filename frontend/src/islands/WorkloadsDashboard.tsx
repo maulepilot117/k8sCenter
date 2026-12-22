@@ -1,4 +1,6 @@
 import { type ComponentType, useEffect, useState } from "react";
+import { Button } from "@/components/ui/Button.tsx";
+import PageHeader from "@/components/ui/PageHeader.tsx";
 import { DOMAIN_SECTIONS, flattenGroups } from "@/lib/constants.ts";
 import CronJobWizard from "@/src/islands/CronJobWizard.tsx";
 import DaemonSetWizard from "@/src/islands/DaemonSetWizard.tsx";
@@ -7,8 +9,7 @@ import JobWizard from "@/src/islands/JobWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import StatefulSetWizard from "@/src/islands/StatefulSetWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
-import { countSubtitle, resourceCounts } from "@/src/lib/resource-counts.ts";
-import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+import { useCountSubtitle } from "@/src/lib/resource-counts.ts";
 
 const workloadsSection = DOMAIN_SECTIONS.find((s) => s.id === "workloads")!;
 
@@ -27,8 +28,6 @@ const WIZARD_MAP: Record<
 function resolveKind(currentPath: string): {
   kind: string;
   title: string;
-  /** Deep-link fallback kept for direct URL access */
-  createHref?: string;
 } {
   const tabs = flattenGroups(workloadsSection);
   for (const tab of tabs) {
@@ -39,7 +38,6 @@ function resolveKind(currentPath: string): {
       return {
         kind: tab.kind!,
         title: tab.label,
-        createHref: `${tab.href}/new`,
       };
     }
   }
@@ -47,7 +45,6 @@ function resolveKind(currentPath: string): {
   return {
     kind: "deployments",
     title: "Deployments",
-    createHref: "/workloads/deployments/new",
   };
 }
 
@@ -56,7 +53,7 @@ export default function WorkloadsDashboard({
 }: {
   currentPath: string;
 }) {
-  const { kind, title, createHref } = resolveKind(currentPath);
+  const { kind, title } = resolveKind(currentPath);
   const WizardComponent = WIZARD_MAP[kind] ?? null;
 
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -78,11 +75,10 @@ export default function WorkloadsDashboard({
   }, [WizardComponent]);
 
   // Derive subtitle from live counts in the shared store.
-  useSignalValue(resourceCounts);
 
   // Build subtitle: "N deployments" — omit degraded clause until we have
   // real degraded data (not invented). The resource table itself shows status.
-  const subtitle = countSubtitle(kind, title.toLowerCase());
+  const subtitle = useCountSubtitle(kind, title.toLowerCase());
 
   return (
     <div className="flex flex-col h-full">
@@ -91,117 +87,17 @@ export default function WorkloadsDashboard({
         <WizardComponent onClose={() => setWizardOpen(false)} />
       )}
 
-      {/* Page header */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "flex-start",
-          justifyContent: "space-between",
-          gap: "16px",
-          marginBottom: "20px",
-        }}
-      >
-        <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: "24px",
-              fontWeight: 500,
-              letterSpacing: "-0.01em",
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            {title}
-          </h1>
-          <p
-            style={{
-              margin: "4px 0 0",
-              fontSize: "13px",
-              color: "var(--text-muted)",
-            }}
-          >
-            {subtitle}
-          </p>
-        </div>
-        {/* If the kind has a wizard, open the modal. Otherwise fall back to href. */}
-        {WizardComponent ? (
-          <button
-            type="button"
-            onClick={() => setWizardOpen(true)}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "8px 16px",
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--bg-base)",
-              background: "var(--accent)",
-              borderRadius: "9px",
-              textDecoration: "none",
-              border: "none",
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-              fontFamily: "inherit",
-            }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-            >
-              <path d="M4 8h8M8 4v8" />
-            </svg>
+      <PageHeader title={title} description={subtitle}>
+        {WizardComponent && (
+          <Button onClick={() => setWizardOpen(true)}>
             New {title.replace(/s$/, "")}
-          </button>
-        ) : createHref ? (
-          <a
-            href={createHref}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: "8px 16px",
-              fontSize: "13px",
-              fontWeight: 500,
-              color: "var(--bg-base)",
-              background: "var(--accent)",
-              borderRadius: "9px",
-              textDecoration: "none",
-              border: "none",
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-              flexShrink: 0,
-            }}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-            >
-              <path d="M4 8h8M8 4v8" />
-            </svg>
-            New {title.replace(/s$/, "")}
-          </a>
-        ) : null}
-      </div>
+          </Button>
+        )}
+      </PageHeader>
 
       {/* Resource table — solid surface, no backdrop-filter */}
       <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-        <ResourceTable
-          kind={kind}
-          title={title}
-          createHref={createHref}
-          hideHeader
-        />
+        <ResourceTable kind={kind} title={title} hideHeader />
       </div>
     </div>
   );

@@ -94,18 +94,15 @@ function StorageCapacity() {
                   {c.name}
                 </a>
                 {c.isDefault && (
-                  <span
-                    className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
-                    style={{
-                      background: "var(--bg-hover)",
-                      color: "var(--accent)",
-                    }}
-                  >
-                    default
+                  <span className="shrink-0 text-[11px] text-text-muted">
+                    Default
                   </span>
                 )}
               </span>
-              <span className="shrink-0 truncate text-[10px] text-text-muted">
+              <span
+                className="max-w-[50%] truncate text-[11px] text-text-muted"
+                title={c.provisioner}
+              >
                 {c.provisioner}
               </span>
             </li>
@@ -113,7 +110,16 @@ function StorageCapacity() {
         </ul>
       )}
 
-      {view.classesReadable && view.defaultClass === null && (
+      {view.classTotal > view.classes.length && (
+        <p
+          data-testid="storage-capacity-classes-capped"
+          className="mt-2 text-[11px] leading-snug text-text-muted"
+        >
+          Showing {view.classes.length} of {view.classTotal} classes.
+        </p>
+      )}
+
+      {view.classTotal > 0 && view.defaultClass === null && (
         <p
           data-testid="storage-capacity-no-default"
           className="mt-2 text-[11px] leading-snug"
@@ -123,7 +129,7 @@ function StorageCapacity() {
         </p>
       )}
 
-      <p className="mt-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+      <p className="mt-3 mb-2 text-[11px] font-medium text-text-muted">
         Fullest volumes
       </p>
 
@@ -189,7 +195,7 @@ function StorageCapacity() {
         href={STORAGE_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View storage →
+        View storage
       </a>
     </WidgetShell>
   );
@@ -198,7 +204,7 @@ function StorageCapacity() {
 const LEVEL_COLOR = {
   critical: "var(--error)",
   warning: "var(--warning)",
-  ok: "var(--success)",
+  ok: "var(--text-muted)",
 } as const;
 
 /** One claim's row. The percentage can exceed 100 -- a filesystem's reserved
@@ -215,7 +221,7 @@ function VolumeRow({ row }: { row: VolumePressureRow }) {
         className="min-w-0 flex-1 truncate text-text-secondary no-underline hover:text-accent"
       >
         {row.claim}
-        <span className="ml-1.5 text-[10px] text-text-muted">
+        <span className="ml-2 text-[11px] text-text-muted">
           {row.namespace}
         </span>
       </a>
@@ -232,8 +238,11 @@ function VolumeRow({ row }: { row: VolumePressureRow }) {
         />
       </span>
       <span
-        className="w-12 shrink-0 text-right font-mono font-semibold"
-        style={{ color }}
+        className="w-12 shrink-0 text-right font-mono tabular-nums"
+        style={{
+          color: row.level === "ok" ? "var(--text-primary)" : color,
+        }}
+        title="Used share of the volume's capacity"
       >
         {Math.round(row.percent)}%
       </span>

@@ -155,6 +155,11 @@ describe("LayoutCopyDialog", () => {
     expect(body().getByText("Alpha")).toBeTruthy();
     expect(body().getByText(/3 widgets/)).toBeTruthy();
     expect(body().getByText(/1 widget(?!s)/)).toBeTruthy();
+    // Relative age on screen, the exact date on hover, never the raw ISO.
+    const saved = body().getAllByText(/saved \d+d ago|saved just now/)[0];
+    expect(saved.getAttribute("title")).toBe(
+      new Date("2026-01-15T10:00:00Z").toLocaleString(),
+    );
 
     fireEvent.click(rows[1]);
     expect(onCopy).toHaveBeenCalledTimes(1);

@@ -21,9 +21,9 @@ export default function PageHeader({
 }: PageHeaderProps) {
   return (
     <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-      <div className="min-w-0">
+      <div className="min-w-0 max-w-full">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="m-0 text-2xl font-medium tracking-[-0.01em] text-text-primary">
+          <h1 className="m-0 wrap-anywhere text-2xl font-medium tracking-[-0.01em] text-text-primary">
             {title}
           </h1>
           {badge}
@@ -32,7 +32,9 @@ export default function PageHeader({
           <p className="m-0 mt-1 text-[13px] text-text-muted">{description}</p>
         )}
       </div>
-      {children && <div className="flex items-center gap-2">{children}</div>}
+      {children && (
+        <div className="flex flex-wrap items-center gap-2">{children}</div>
+      )}
     </div>
   );
 }

@@ -46,7 +46,7 @@ function NodeConditions() {
 
   return (
     <WidgetShell
-      title="Node Conditions"
+      title="Node conditions"
       action={
         view.affected > 0 ? (
           <span
@@ -60,7 +60,7 @@ function NodeConditions() {
           <span
             data-testid="node-conditions-summary"
             className="text-xs"
-            style={{ color: "var(--success)" }}
+            style={{ color: "var(--text-muted)" }}
           >
             {view.clear} clear
           </span>
@@ -86,7 +86,9 @@ function NodeConditions() {
         >
           {view.clear === 0
             ? "No node data available."
-            : `All ${view.clear} node${view.clear === 1 ? "" : "s"} are ready and reporting no pressure.`}
+            : view.truncated || view.unreadable > 0
+              ? `The ${view.clear} nodes checked are ready and reporting no pressure.`
+              : `All ${view.clear} node${view.clear === 1 ? "" : "s"} are ready and reporting no pressure.`}
         </p>
       ) : (
         <ul
@@ -122,7 +124,7 @@ function NodeConditions() {
         href={NODE_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all nodes →
+        View all nodes
       </a>
     </WidgetShell>
   );
@@ -137,16 +139,9 @@ function NodeConditions() {
  * answering, and the control plane is showing the last thing it heard.
  */
 function NodeRow({ node }: { node: NodeIssue }) {
-  const lead = node.conditions[0];
-
   return (
     <li className="flex items-center justify-between gap-2 text-xs">
       <span className="flex min-w-0 items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="size-2 shrink-0 rounded-full"
-          style={{ background: CONDITION_COLOR[lead] }}
-        />
         <a
           href={nodeHref(node.name)}
           title={node.name}
@@ -154,29 +149,24 @@ function NodeRow({ node }: { node: NodeIssue }) {
         >
           {node.name}
         </a>
-        {node.silent && (
-          <span
-            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
-            style={{ background: "var(--error-dim)", color: "var(--error)" }}
-            title="the kubelet has stopped reporting; this is the last status the control plane heard"
-          >
-            not reporting
-          </span>
-        )}
       </span>
-      <span className="flex shrink-0 items-center gap-1">
-        {node.conditions.map((kind) => (
-          <span
-            key={kind}
-            className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
-            style={{
-              background: "var(--bg-hover)",
-              color: CONDITION_COLOR[kind],
-            }}
-          >
-            {NODE_CONDITION_LABEL[kind]}
-          </span>
-        ))}
+      <span className="flex shrink-0 items-center gap-2 text-[11px]">
+        {node.conditions.map((kind) =>
+          // A silent node is not reporting; "Not ready" would say it twice.
+          node.silent && kind === "not-ready" ? (
+            <span
+              key={kind}
+              style={{ color: CONDITION_COLOR[kind] }}
+              title="The kubelet has stopped reporting; this is the last status the control plane heard"
+            >
+              Not reporting
+            </span>
+          ) : (
+            <span key={kind} style={{ color: CONDITION_COLOR[kind] }}>
+              {NODE_CONDITION_LABEL[kind]}
+            </span>
+          ),
+        )}
       </span>
     </li>
   );
@@ -184,7 +174,7 @@ function NodeRow({ node }: { node: NodeIssue }) {
 
 registerWidget({
   id: "node-conditions",
-  title: "Node Conditions",
+  title: "Node conditions",
   family: "reliability",
   scopes: ["overview"],
   sources: ["nodes-list"],

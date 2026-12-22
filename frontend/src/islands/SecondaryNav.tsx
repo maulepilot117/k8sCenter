@@ -8,6 +8,7 @@ import {
 import { navCollapsed, toggleNav } from "@/lib/nav.ts";
 import PinnedResources from "@/src/islands/PinnedResources.tsx";
 import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
+import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 function dotColor(h?: Health): string {
@@ -27,14 +28,16 @@ function dotColor(h?: Health): string {
 function CountBadge({ kind }: { kind: string }) {
   // This is the only place the counts are read, so only THIS component (not
   // SecondaryNav) re-renders on count updates.
-  const countsLoaded = useSignalValue(resourceCounts) !== null;
-  const liveCount = formatCount(kind);
+  // The counts can load before this island hydrates; the server had none.
+  const isClient = useIsClient();
+  const countsLoaded = useSignalValue(resourceCounts) !== null && isClient;
+  const liveCount = countsLoaded ? formatCount(kind) : null;
 
   return (
     <span
       style={{
         fontSize: "11px",
-        fontWeight: 600,
+        fontWeight: 500,
         color: "var(--text-muted)",
         fontVariantNumeric: "tabular-nums",
         opacity: countsLoaded ? 1 : 0.4,

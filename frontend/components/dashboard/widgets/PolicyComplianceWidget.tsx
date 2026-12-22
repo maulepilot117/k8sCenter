@@ -42,12 +42,12 @@ function PolicyCompliance() {
 
   return (
     <WidgetShell
-      title="Policy Compliance"
+      title="Policy compliance"
       action={
         view.readable && view.governed ? (
           <span
             data-testid="policy-compliance-total"
-            className="text-xs text-text-muted"
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.total} polic{view.total === 1 ? "y" : "ies"}
           </span>
@@ -85,16 +85,18 @@ function PolicyCompliance() {
           </div>
 
           <div className="flex min-w-[9rem] flex-1 flex-col gap-2">
-            <div className="flex items-baseline gap-3 text-xs">
+            <div className="flex flex-wrap items-baseline gap-3 text-xs tabular-nums">
               <span data-testid="policy-compliance-pass">
-                <span className="font-mono font-semibold text-text-primary">
+                <span className="font-mono font-medium text-text-primary">
                   {view.pass}
                 </span>
-                <span className="ml-1 text-text-muted">passing</span>
+                <span className="ml-1 text-text-muted">
+                  of {view.total} passing
+                </span>
               </span>
               <span data-testid="policy-compliance-fail">
                 <span
-                  className="font-mono font-semibold"
+                  className="font-mono font-medium"
                   style={{
                     color:
                       view.fail > 0 ? "var(--error)" : "var(--text-primary)",
@@ -102,11 +104,13 @@ function PolicyCompliance() {
                 >
                   {view.fail}
                 </span>
-                <span className="ml-1 text-text-muted">blocked</span>
+                <span className="ml-1 text-text-muted">
+                  blocking violation{view.fail === 1 ? "" : "s"}
+                </span>
               </span>
               <span data-testid="policy-compliance-warn">
                 <span
-                  className="font-mono font-semibold"
+                  className="font-mono font-medium"
                   style={{
                     color:
                       view.warn > 0 ? "var(--warning)" : "var(--text-primary)",
@@ -114,7 +118,9 @@ function PolicyCompliance() {
                 >
                   {view.warn}
                 </span>
-                <span className="ml-1 text-text-muted">audited</span>
+                <span className="ml-1 text-text-muted">
+                  audit violation{view.warn === 1 ? "" : "s"}
+                </span>
               </span>
             </div>
 
@@ -158,7 +164,7 @@ function PolicyCompliance() {
                 : `${view.history.delta > 0 ? "Up" : "Down"} ${Math.abs(
                     Math.round(view.history.delta),
                   )} points`}{" "}
-              over {view.history.days} days.
+              in the last {view.history.days} days.
             </>
           ) : history.errorKind === "permission" ? (
             // The endpoint is admin-gated, and the refusal is a standing fact
@@ -185,7 +191,7 @@ function PolicyCompliance() {
         href={COMPLIANCE_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View compliance report →
+        View compliance report
       </a>
     </WidgetShell>
   );
@@ -193,7 +199,7 @@ function PolicyCompliance() {
 
 registerWidget({
   id: "policy-compliance",
-  title: "Policy Compliance",
+  title: "Policy compliance",
   family: "security",
   scopes: ["overview"],
   sources: ["policy-compliance-score", "policy-compliance-history"],

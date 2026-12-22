@@ -54,7 +54,8 @@ function trendsEnd(t: DashboardTrends | null | undefined): number {
  * is gone -- placement belongs to the grid, not the widget.
  */
 function ResourceUtilization() {
-  const t = useSourceState<DashboardTrends>("dashboard-trends").data;
+  const state = useSourceState<DashboardTrends>("dashboard-trends");
+  const t = state.data;
   // The series end when the backend ran the query, which it reports as `end`.
   // A backend that does not report it ran the query just before the payload
   // arrived, so the axis falls back to the arrival time; either way it moves
@@ -72,13 +73,22 @@ function ResourceUtilization() {
         </div>
       }
     >
-      <ResourceAreaChart
-        cpuData={t?.cpu ?? null}
-        memData={t?.memory ?? null}
-        window={t?.window}
-        step={t?.step}
-        end={end}
-      />
+      {t ? (
+        <ResourceAreaChart
+          cpuData={t.cpu ?? null}
+          memData={t.memory ?? null}
+          window={t.window}
+          step={t.step}
+          end={end}
+        />
+      ) : (
+        // No payload is not an empty period.
+        <p className="py-4 text-center text-xs text-text-muted">
+          {state.error === null
+            ? "Loading trends…"
+            : "Trends could not be loaded."}
+        </p>
+      )}
     </WidgetShell>
   );
 }

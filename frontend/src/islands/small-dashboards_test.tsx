@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { renderToString } from "react-dom/server";
 import { setAccessToken } from "@/lib/api.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import {
@@ -51,7 +52,9 @@ let urls: string[] = [];
 /** The paragraph under the page heading; the table repeats the same words. */
 function subtitleOf(heading: string): string | null {
   const h1 = body().getByRole("heading", { name: heading, level: 1 });
-  return h1.parentElement?.querySelector("p")?.textContent ?? null;
+  return (
+    h1.parentElement?.parentElement?.querySelector("p")?.textContent ?? null
+  );
 }
 
 beforeEach(() => {
@@ -97,7 +100,16 @@ test("workloads: heading and subtitle follow the path and the counts store", asy
   await act(async () => {
     resourceCounts.value = {};
   });
-  expect(subtitleOf("StatefulSets")).toBe("");
+  expect(subtitleOf("StatefulSets")).toBeNull();
+});
+
+test("the first render says Loading even when another island has the counts", () => {
+  // renderToString reads the server snapshots, as a hydrating render does.
+  resourceCounts.value = { statefulsets: 3 };
+  const html = renderToString(
+    <WorkloadsDashboard currentPath="/workloads/statefulsets" />,
+  );
+  expect(html).toContain("Loading statefulsets…");
 });
 
 test("workloads: an unknown path falls back to deployments, a nested path matches its tab", async () => {
@@ -132,12 +144,12 @@ test("workloads: New opens the wizard and closing it hides it", async () => {
   expect(body().queryByText(/^Create Deployment/)).toBeNull();
 });
 
-test("workloads: a kind without a wizard links to its create page", async () => {
+test("workloads: a kind without a wizard offers no create button", async () => {
   render(<WorkloadsDashboard currentPath="/workloads/pods" />);
   await settle();
   expect(body().queryByRole("button", { name: /New Pod/ })).toBeNull();
-  const link = body().getByRole("link", { name: /New Pod/ });
-  expect(link.getAttribute("href")).toBe("/workloads/pods/new");
+  // src/pages has no /workloads/pods/new.
+  expect(body().queryByRole("link", { name: /New Pod/ })).toBeNull();
 });
 
 test("workloads: ?action=create opens the wizard once and removes the parameter", async () => {

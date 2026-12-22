@@ -15,17 +15,11 @@ import type { ResourceListPage } from "@/lib/dashboard/wire-types.ts";
 /** How many rows the card lists. The header counts cover the whole page. */
 const ROW_LIMIT = 6;
 
-const STATE_COLOR: Readonly<Record<PDBState, string>> = {
-  blocked: "var(--error)",
-  unknown: "var(--text-muted)",
-  "no-pods": "var(--text-muted)",
-  healthy: "var(--success)",
-};
-
-const STATE_BADGE: Readonly<Record<PDBState, string>> = {
-  blocked: "blocks drain",
-  unknown: "unreadable",
-  "no-pods": "no pods",
+/** The label beside a name. Only `blocked` is a problem. */
+const STATE_LABEL: Readonly<Record<PDBState, string>> = {
+  blocked: "Blocks drain",
+  unknown: "Unreadable",
+  "no-pods": "No pods",
   healthy: "",
 };
 
@@ -52,7 +46,7 @@ function PDBRisk() {
 
   return (
     <WidgetShell
-      title="Disruption Budgets"
+      title="Disruption budgets"
       action={
         view.blocked > 0 ? (
           <span
@@ -90,7 +84,9 @@ function PDBRisk() {
         >
           {view.total === 0
             ? "No PodDisruptionBudgets on this cluster."
-            : `All ${view.healthy} budget${view.healthy === 1 ? "" : "s"} allow at least one disruption.`}
+            : view.truncated
+              ? `The first ${view.counted} budgets each allow at least one disruption.`
+              : `All ${view.healthy} budget${view.healthy === 1 ? "" : "s"} allow at least one disruption.`}
         </p>
       ) : (
         <ul className="flex flex-col gap-1.5" data-testid="pdb-risk-list">
@@ -113,7 +109,7 @@ function PDBRisk() {
         href={PDB_LIST_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all budgets →
+        View all budgets
       </a>
     </WidgetShell>
   );
@@ -128,7 +124,7 @@ function PDBRisk() {
  * would say the budget is blocking without saying by how much.
  */
 function PDBRow({ pdb }: { pdb: PDBStatus }) {
-  const badge = STATE_BADGE[pdb.state];
+  const badge = STATE_LABEL[pdb.state];
   const healthy =
     pdb.currentHealthy === null || pdb.desiredHealthy === null
       ? "—"
@@ -137,11 +133,6 @@ function PDBRow({ pdb }: { pdb: PDBStatus }) {
   return (
     <li className="flex items-center justify-between gap-2 text-xs">
       <span className="flex min-w-0 items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="size-2 shrink-0 rounded-full"
-          style={{ background: STATE_COLOR[pdb.state] }}
-        />
         <a
           href={pdbHref(pdb.namespace, pdb.name)}
           title={`${pdb.namespace}/${pdb.name}`}
@@ -151,13 +142,10 @@ function PDBRow({ pdb }: { pdb: PDBStatus }) {
         </a>
         {badge !== "" && (
           <span
-            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+            className="shrink-0 text-[11px]"
             style={{
-              background:
-                pdb.state === "blocked"
-                  ? "var(--error-dim)"
-                  : "var(--bg-hover)",
-              color: STATE_COLOR[pdb.state],
+              color:
+                pdb.state === "blocked" ? "var(--error)" : "var(--text-muted)",
             }}
           >
             {badge}
@@ -165,8 +153,7 @@ function PDBRow({ pdb }: { pdb: PDBStatus }) {
         )}
       </span>
       <span
-        className="shrink-0 font-mono font-semibold"
-        style={{ color: STATE_COLOR[pdb.state] }}
+        className="shrink-0 font-mono tabular-nums text-text-primary"
         title="healthy pods / minimum the budget insists on"
       >
         {healthy}
@@ -177,7 +164,7 @@ function PDBRow({ pdb }: { pdb: PDBStatus }) {
 
 registerWidget({
   id: "pdb-risk",
-  title: "Disruption Budgets",
+  title: "Disruption budgets",
   family: "workloads",
   scopes: ["overview"],
   sources: ["pdbs-list"],

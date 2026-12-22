@@ -34,7 +34,7 @@ function PodRestarts() {
 
   return (
     <WidgetShell
-      title="Pod Restarts"
+      title="Pod restarts"
       action={
         view.crashLooping > 0 ? (
           <span
@@ -71,7 +71,9 @@ function PodRestarts() {
           data-testid="pod-restarts-empty"
           className="py-4 text-center text-xs text-text-muted"
         >
-          No pod has restarted.
+          {view.truncated
+            ? `No restarts among the first ${view.counted} pods.`
+            : "No pod has restarted."}
         </p>
       ) : (
         <ul className="flex flex-col gap-1.5" data-testid="pod-restarts-list">
@@ -81,16 +83,6 @@ function PodRestarts() {
               className="flex items-center justify-between gap-2 text-xs"
             >
               <span className="flex min-w-0 items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="size-2 shrink-0 rounded-full"
-                  style={{
-                    background:
-                      p.state === "crash-looping"
-                        ? "var(--error)"
-                        : "var(--warning)",
-                  }}
-                />
                 <a
                   href={`/workloads/pods/${encodeURIComponent(p.namespace)}/${encodeURIComponent(p.name)}`}
                   title={`${p.namespace}/${p.name}`}
@@ -100,24 +92,16 @@ function PodRestarts() {
                 </a>
                 {p.state === "crash-looping" && (
                   <span
-                    className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
-                    style={{
-                      background: "var(--error-dim)",
-                      color: "var(--error)",
-                    }}
+                    className="shrink-0 text-[11px]"
+                    style={{ color: "var(--error)" }}
                   >
-                    looping
+                    Looping
                   </span>
                 )}
               </span>
               <span
-                className="shrink-0 font-mono font-semibold"
-                style={{
-                  color:
-                    p.state === "crash-looping"
-                      ? "var(--error)"
-                      : "var(--text-primary)",
-                }}
+                className="shrink-0 font-mono tabular-nums text-text-primary"
+                title={`${p.restarts} restart${p.restarts === 1 ? "" : "s"} since the pod was created`}
               >
                 {p.restarts}
               </span>
@@ -139,7 +123,7 @@ function PodRestarts() {
         href="/workloads/pods"
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all pods →
+        View all pods
       </a>
     </WidgetShell>
   );
@@ -147,7 +131,7 @@ function PodRestarts() {
 
 registerWidget({
   id: "pod-restarts",
-  title: "Pod Restarts",
+  title: "Pod restarts",
   family: "workloads",
   scopes: ["overview"],
   // The same source pending-pods reads, which is the point of sharing the

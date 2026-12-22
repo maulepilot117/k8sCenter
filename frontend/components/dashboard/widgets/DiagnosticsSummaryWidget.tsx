@@ -45,7 +45,7 @@ function DiagnosticsSummaryCard({ params }: WidgetProps) {
 
   return (
     <WidgetShell
-      title="Namespace Diagnostics"
+      title="Namespace diagnostics"
       action={
         <span
           data-testid="diagnostics-namespace"
@@ -64,8 +64,8 @@ function DiagnosticsSummaryCard({ params }: WidgetProps) {
           data-testid="diagnostics-empty"
           className="py-4 text-center text-xs text-text-muted"
         >
-          No workloads found in {namespace}. The namespace may be empty, or it
-          may no longer exist.
+          No pods found in {namespace}. The namespace may be empty, or it may no
+          longer exist.
         </p>
       ) : (
         <div className="flex flex-col gap-3">
@@ -73,7 +73,7 @@ function DiagnosticsSummaryCard({ params }: WidgetProps) {
             <div>
               <div
                 data-testid="diagnostics-critical"
-                className="font-mono text-2xl font-bold leading-none"
+                className="font-mono text-2xl font-medium tabular-nums leading-none"
                 style={{
                   color:
                     roll.critical > 0 ? "var(--error)" : "var(--text-muted)",
@@ -86,7 +86,7 @@ function DiagnosticsSummaryCard({ params }: WidgetProps) {
             <div>
               <div
                 data-testid="diagnostics-warning"
-                className="font-mono text-2xl font-bold leading-none"
+                className="font-mono text-2xl font-medium tabular-nums leading-none"
                 style={{
                   color:
                     roll.warning > 0 ? "var(--warning)" : "var(--text-muted)",
@@ -99,19 +99,19 @@ function DiagnosticsSummaryCard({ params }: WidgetProps) {
             <div className="ml-auto text-right">
               <div
                 data-testid="diagnostics-healthy"
-                className="font-mono text-2xl font-bold leading-none text-text-primary"
+                className="font-mono text-2xl font-medium tabular-nums leading-none text-text-primary"
               >
                 {roll.healthy}
               </div>
               <div className="mt-1 text-[11px] text-text-muted">
-                of {roll.total} healthy
+                of {roll.total} not flagged
               </div>
             </div>
           </div>
 
           {roll.reasons.length === 0 ? (
             <p className="text-xs text-text-secondary">
-              Nothing failing in this namespace.
+              No pod is pending, crash-looping or failing to pull its image.
             </p>
           ) : (
             <ul
@@ -123,22 +123,19 @@ function DiagnosticsSummaryCard({ params }: WidgetProps) {
                   key={r.reason}
                   className="flex items-center justify-between gap-2 text-xs"
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className="size-2 shrink-0 rounded-full"
-                      style={{
-                        background:
-                          r.severity === "critical"
-                            ? "var(--error)"
-                            : "var(--warning)",
-                      }}
-                    />
-                    <span className="truncate text-text-secondary">
-                      {r.reason}
-                    </span>
+                  <span
+                    className="min-w-0 truncate"
+                    title={r.reason}
+                    style={{
+                      color:
+                        r.severity === "critical"
+                          ? "var(--error)"
+                          : "var(--warning)",
+                    }}
+                  >
+                    {r.reason}
                   </span>
-                  <span className="shrink-0 font-mono font-semibold text-text-primary">
+                  <span className="shrink-0 font-mono tabular-nums text-text-primary">
                     {r.count}
                   </span>
                 </li>
@@ -153,7 +150,7 @@ function DiagnosticsSummaryCard({ params }: WidgetProps) {
 
 registerWidget({
   id: "diagnostics-summary",
-  title: "Namespace Diagnostics",
+  title: "Namespace diagnostics",
   family: "reliability",
   scopes: ["overview"],
   sources: ["diagnostics-summary"],

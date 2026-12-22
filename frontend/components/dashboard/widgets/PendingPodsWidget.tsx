@@ -36,14 +36,15 @@ function PendingPods() {
 
   return (
     <WidgetShell
-      title="Pending Pods"
+      title="Pending pods"
       action={
         waiting > 0 ? (
           <span
             data-testid="pending-pods-summary"
             className="text-xs"
             style={{
-              color: view.unschedulable > 0 ? "var(--error)" : "var(--warning)",
+              color:
+                view.unschedulable > 0 ? "var(--error)" : "var(--text-muted)",
             }}
           >
             {view.unschedulable > 0
@@ -69,7 +70,9 @@ function PendingPods() {
           data-testid="pending-pods-empty"
           className="py-4 text-center text-xs text-text-muted"
         >
-          Every pod has been scheduled and started.
+          {view.truncated
+            ? `No unschedulable or starting pods among the first ${view.counted}.`
+            : "No unschedulable or starting pods."}
         </p>
       ) : (
         <ul className="flex flex-col gap-1.5" data-testid="pending-pods-list">
@@ -79,16 +82,6 @@ function PendingPods() {
               className="flex items-center justify-between gap-2 text-xs"
             >
               <span className="flex min-w-0 items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="size-2 shrink-0 rounded-full"
-                  style={{
-                    background:
-                      p.state === "unschedulable"
-                        ? "var(--error)"
-                        : "var(--warning)",
-                  }}
-                />
                 <a
                   href={`/workloads/pods/${encodeURIComponent(p.namespace)}/${encodeURIComponent(p.name)}`}
                   title={`${p.namespace}/${p.name}`}
@@ -98,12 +91,24 @@ function PendingPods() {
                 </a>
               </span>
               <span className="flex shrink-0 items-center gap-2">
-                {p.reason !== "" && (
-                  <span className="max-w-[9rem] truncate text-[11px] text-text-muted">
-                    {p.reason}
+                {(p.reason !== "" || p.state === "unschedulable") && (
+                  <span
+                    className="max-w-[9rem] truncate text-[11px]"
+                    style={{
+                      color:
+                        p.state === "unschedulable"
+                          ? "var(--error)"
+                          : "var(--text-muted)",
+                    }}
+                    title={p.reason || "Unschedulable"}
+                  >
+                    {p.reason || "Unschedulable"}
                   </span>
                 )}
-                <span className="font-mono text-text-muted">
+                <span
+                  className="font-mono tabular-nums text-text-muted"
+                  title="Time since the pod was created"
+                >
                   {durationShort(p.ageMs)}
                 </span>
               </span>
@@ -125,7 +130,7 @@ function PendingPods() {
         href="/workloads/pods"
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all pods →
+        View all pods
       </a>
     </WidgetShell>
   );
@@ -133,7 +138,7 @@ function PendingPods() {
 
 registerWidget({
   id: "pending-pods",
-  title: "Pending Pods",
+  title: "Pending pods",
   family: "workloads",
   scopes: ["overview"],
   sources: ["pods-list"],

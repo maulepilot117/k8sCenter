@@ -41,7 +41,7 @@ export function durationShort(ms: number | null | undefined): string {
 
 /**
  * Linear-interpolated percentile (`p` in 0..100) over a numeric series.
- * Non-finite samples and null gaps are dropped first; returns 0 for an empty
+ * Non-finite samples and null gaps are dropped first; returns NaN for an empty
  * or all-non-finite series, and the sole value for a single-element series.
  */
 export function percentile(
@@ -49,7 +49,7 @@ export function percentile(
   p: number,
 ): number {
   const clean = (series ?? []).filter(isFiniteNumber);
-  if (clean.length === 0) return 0;
+  if (clean.length === 0) return Number.NaN;
   if (clean.length === 1) return clean[0];
   const sorted = [...clean].sort((a, b) => a - b);
   const rank = (p / 100) * (sorted.length - 1);

@@ -386,7 +386,7 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
         ],
       },
       {
-        header: "Pods & Jobs",
+        header: "Pods and jobs",
         items: [
           { label: "Pods", href: "/workloads/pods", kind: "pods", count: true },
           { label: "Jobs", href: "/workloads/jobs", kind: "jobs", count: true },
@@ -399,7 +399,7 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
         ],
       },
       {
-        header: "Dynamic Resources",
+        header: "Dynamic resources",
         items: [
           versionedNav("resourceclaims"),
           versionedNav("resourceclaimtemplates"),
@@ -458,13 +458,13 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
         ],
       },
       {
-        header: "Service Mesh",
+        header: "Service mesh",
         items: [
           { label: "Overview", href: "/networking/mesh" },
-          { label: "Traffic Routing", href: "/networking/mesh/routing" },
+          { label: "Traffic routing", href: "/networking/mesh/routing" },
           { label: "mTLS Posture", href: "/networking/mesh/mtls" },
           { label: "Gateway API", href: "/networking/gateway-api" },
-          { label: "Live Flows", href: "/networking/flows" },
+          { label: "Live flows", href: "/networking/flows" },
         ],
       },
     ],
@@ -548,7 +548,7 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
             kind: "limitranges",
             count: true,
           },
-          { label: "Namespace Limits", href: "/config/namespace-limits" },
+          { label: "Namespace limits", href: "/config/namespace-limits" },
         ],
       },
     ],
@@ -561,7 +561,7 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
     href: "/rbac/overview",
     groups: [
       {
-        header: "Access Control",
+        header: "Access control",
         items: [
           { label: "Roles", href: "/rbac/roles", kind: "roles", count: true },
           {
@@ -586,7 +586,7 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
         ],
       },
       {
-        header: "Admission Policies",
+        header: "Admission policies",
         items: [
           versionedNav("validatingadmissionpolicies"),
           versionedNav("validatingadmissionpolicybindings"),
@@ -623,8 +623,8 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
       {
         header: "Explore",
         items: [
-          { label: "Service Topology", href: "/observability/topology" },
-          { label: "Log Explorer", href: "/observability/logs" },
+          { label: "Service topology", href: "/observability/topology" },
+          { label: "Log explorer", href: "/observability/logs" },
           { label: "Investigate", href: "/observability/investigate" },
           { label: "Incidents", href: "/observability/incidents" },
         ],
@@ -640,8 +640,8 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
       {
         header: "Alerts",
         items: [
-          { label: "Active Alerts", href: "/alerting" },
-          { label: "Alert Rules", href: "/alerting/rules" },
+          { label: "Active alerts", href: "/alerting" },
+          { label: "Alert rules", href: "/alerting/rules" },
         ],
       },
     ],
@@ -699,9 +699,9 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
             href: "/external-secrets/cluster-external-secrets",
           },
           { label: "Secret Stores", href: "/external-secrets/stores" },
-          { label: "Cluster Stores", href: "/external-secrets/cluster-stores" },
+          { label: "Cluster stores", href: "/external-secrets/cluster-stores" },
           { label: "PushSecrets", href: "/external-secrets/push-secrets" },
-          { label: "Provider Chain", href: "/external-secrets/chain" },
+          { label: "Provider chain", href: "/external-secrets/chain" },
         ],
       },
     ],
@@ -736,8 +736,8 @@ export const DOMAIN_SECTIONS: DomainSection[] = [
         header: "Tools",
         items: [
           { label: "Apply YAML", href: "/tools/yaml-apply" },
-          { label: "Recorded Changes", href: "/changes" },
-          { label: "StorageClass Wizard", href: "/tools/storageclass-wizard" },
+          { label: "Recorded changes", href: "/changes" },
+          { label: "StorageClass wizard", href: "/tools/storageclass-wizard" },
           versionedNav("storageversionmigrations"),
         ],
       },
@@ -758,7 +758,7 @@ export const SETTINGS_SECTION: DomainSection = {
         { label: "Clusters", href: "/settings/clusters" },
         { label: "Users", href: "/settings/users" },
         { label: "Authentication", href: "/settings/auth" },
-        { label: "Audit Log", href: "/settings/audit" },
+        { label: "Audit log", href: "/settings/audit" },
       ],
     },
   ],

@@ -102,17 +102,14 @@ export default function DetailShell({
               )}
             </div>
           </div>
-          {actions && (
-            <div style={{ display: "flex", gap: "8px" }}>{actions}</div>
-          )}
+          {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
         </div>
 
         {/* tabs */}
         <div
           role="tablist"
+          className="flex gap-1 overflow-x-auto"
           style={{
-            display: "flex",
-            gap: "4px",
             marginTop: "16px",
             marginBottom: "-20px",
             borderBottom: "1px solid var(--border-subtle)",
@@ -149,14 +146,7 @@ export default function DetailShell({
       </GlassCard>
 
       {rail ? (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "minmax(0, 1fr) 300px",
-            gap: "var(--grid-gap, 20px)",
-            alignItems: "start",
-          }}
-        >
+        <div className="grid items-start gap-[var(--grid-gap,20px)] xl:grid-cols-[minmax(0,1fr)_300px]">
           <div style={{ minWidth: 0 }}>{children}</div>
           {rail}
         </div>

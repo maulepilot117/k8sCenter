@@ -21,6 +21,15 @@ import type { HealthStatus, SyncStatus } from "@/lib/gitops-types.ts";
  * the endpoint returned, not just these. */
 const ROW_LIMIT = 5;
 
+/** The route answers 200 with `coverage` when some application lists failed
+ * (remote clusters), so what was read is not the whole fleet. */
+export function gitopsCoverageGap(data: unknown): string | null {
+  const rows = (data as { coverage?: { source?: string }[] } | null)?.coverage;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const sources = rows.map((c) => c.source).filter(Boolean);
+  return `Some application lists could not be read (${sources.join(", ")}), so these figures leave them out.`;
+}
+
 /**
  * Whether what git says is running is what is actually running.
  *
@@ -47,27 +56,18 @@ const ROW_LIMIT = 5;
  * shell before `render` is called (R1, KTD1).
  */
 function GitOpsAppHealth() {
-  const view = gitopsAppHealthView(
-    useSourceState("gitops-applications").data,
-    ROW_LIMIT,
-  );
+  const data = useSourceState("gitops-applications").data;
+  const view = gitopsAppHealthView(data, ROW_LIMIT);
+  const gap = gitopsCoverageGap(data);
 
   return (
     <WidgetShell
-      title="GitOps Applications"
+      title="GitOps applications"
       action={
         view.readable && view.total > 0 ? (
           <span
             data-testid="gitops-app-health-summary"
-            className="text-xs"
-            style={{
-              color:
-                view.counts.degraded > 0
-                  ? "var(--error)"
-                  : view.attention > 0
-                    ? "var(--warning)"
-                    : "var(--success)",
-            }}
+            className="text-xs tabular-nums text-text-muted"
           >
             {view.counts.synced} of {view.total} synced
           </span>
@@ -90,7 +90,9 @@ function GitOpsAppHealth() {
           data-testid="gitops-app-health-none"
           className="py-4 text-center text-xs text-text-muted"
         >
-          GitOps is installed but no application you can see is managed yet.
+          {gap === null
+            ? "GitOps is installed but no application you can see is managed yet."
+            : "No application appears in the lists that could be read."}
         </p>
       ) : (
         <>
@@ -111,7 +113,7 @@ function GitOpsAppHealth() {
             <SeverityCount
               label="progressing"
               count={view.counts.progressing}
-              color="var(--accent)"
+              color="var(--text-muted)"
             />
             <SeverityCount
               label="suspended"
@@ -121,12 +123,12 @@ function GitOpsAppHealth() {
             <SeverityCount
               label="unknown"
               count={view.counts.unknown}
-              color="var(--accent-secondary)"
+              color="var(--text-muted)"
             />
             <SeverityCount
               label="synced"
               count={view.counts.synced}
-              color="var(--success)"
+              color="var(--text-muted)"
             />
           </div>
 
@@ -141,7 +143,9 @@ function GitOpsAppHealth() {
             {view.tools.map((t) => (
               <span key={t.tool} className="flex items-center gap-1">
                 <ToolBadge tool={t.tool} />
-                <span className="text-[11px] text-text-muted">{t.total}</span>
+                <span className="text-[11px] tabular-nums text-text-muted">
+                  {t.total}
+                </span>
               </span>
             ))}
           </div>
@@ -151,7 +155,9 @@ function GitOpsAppHealth() {
               data-testid="gitops-app-health-clear"
               className="py-2 text-center text-xs text-text-muted"
             >
-              Every application you can see is synced and healthy.
+              {gap === null
+                ? "Every application you can see is synced and healthy."
+                : "Nothing needs attention in the applications that were read."}
             </p>
           ) : (
             <ul
@@ -176,6 +182,15 @@ function GitOpsAppHealth() {
         </>
       )}
 
+      {gap !== null && (
+        <p
+          data-testid="gitops-app-health-coverage"
+          className="mt-2 text-[11px] leading-snug text-warning"
+        >
+          {gap}
+        </p>
+      )}
+
       {view.unreadableRows > 0 && (
         <p
           data-testid="gitops-app-health-unreadable-rows"
@@ -192,7 +207,7 @@ function GitOpsAppHealth() {
         href={GITOPS_APPLICATIONS_PAGE_HREF}
         className="mt-3 block text-xs text-accent no-underline"
       >
-        View all applications →
+        View all applications
       </a>
     </WidgetShell>
   );
@@ -222,13 +237,20 @@ function ApplicationItem({ row }: { row: AppHealthRow }) {
           {row.bucket === "degraded" && (
             <HealthStatusBadge status={row.healthStatus as HealthStatus} />
           )}
-          <SyncStatusBadge status={row.syncStatus as SyncStatus} />
+          {(row.bucket !== "degraded" || row.syncStatus !== "synced") && (
+            <SyncStatusBadge status={row.syncStatus as SyncStatus} />
+          )}
         </span>
       </span>
-      <span className="flex items-center gap-1.5 truncate text-[10px] text-text-muted">
+      <span className="flex min-w-0 items-center gap-2 text-[11px] text-text-muted">
         <ToolBadge tool={row.tool} />
-        {row.namespace}
-        {row.message === "" ? "" : ` · ${row.message}`}
+        <span
+          className="min-w-0 truncate"
+          title={[row.namespace, row.message].filter(Boolean).join(" · ")}
+        >
+          {row.namespace}
+          {row.message === "" ? "" : ` · ${row.message}`}
+        </span>
       </span>
     </li>
   );
@@ -236,7 +258,7 @@ function ApplicationItem({ row }: { row: AppHealthRow }) {
 
 registerWidget({
   id: "gitops-app-health",
-  title: "GitOps Applications",
+  title: "GitOps applications",
   family: "delivery",
   scopes: ["overview"],
   // One read, shared with `gitops-recent-syncs`: the cache issues it once per

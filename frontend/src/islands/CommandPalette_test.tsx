@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import {
   act,
   body,
@@ -9,7 +11,42 @@ import {
 
 setupDom({ browser: true });
 
-const { default: CommandPalette } = await import("./CommandPalette.tsx");
+const { default: CommandPalette, buildSearchIndex } = await import(
+  "./CommandPalette.tsx"
+);
+
+/** Whether a path is served by a file in src/pages, `[param]` routes included. */
+function hasPage(path: string): boolean {
+  const glob = new Bun.Glob("**/*.astro");
+  const pages = join(import.meta.dir, "../pages");
+  if (existsSync(join(pages, `${path}.astro`))) return true;
+  return Array.from(glob.scanSync(pages)).some((file) => {
+    const route = file
+      .replaceAll("\\", "/")
+      .replace(/\.astro$/, "")
+      .replace(/(^|\/)index$/, "");
+    const pattern = route.replace(/\[[^\]]+\]/g, "[^/]+");
+    return new RegExp(`^/${pattern}$`).test(path);
+  });
+}
+
+test("every entry has its own id and leads to a page that exists", () => {
+  const items = buildSearchIndex();
+  expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
+  const missing = items
+    .map((i) => i.href?.split("?")[0] ?? "")
+    .filter((path) => !hasPage(path));
+  expect(missing).toEqual([]);
+});
+
+test("create entries go to the pages that open the right form", () => {
+  const href = (label: string) =>
+    buildSearchIndex().find((i) => i.label === label)?.href;
+  // None of these three lists reads ?action=create, or opens another form.
+  expect(href("Create Namespace")).toBe("/cluster/namespaces/new");
+  expect(href("Create user")).toBe("/settings/users/new");
+  expect(href("Create StorageClass")).toBe("/tools/storageclass-wizard");
+});
 
 const realLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
 let assigned: string[] = [];

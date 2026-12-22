@@ -8,6 +8,7 @@ import {
 } from "react";
 import { CellFillContext } from "@/components/ui/cell-fill.ts";
 import { Skeleton } from "@/components/ui/Skeleton.tsx";
+import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import type { CoveredSummary } from "@/lib/dashboard/coverage.ts";
 import {
   coverageMessage,
@@ -35,37 +36,41 @@ import { IS_BROWSER } from "@/src/lib/is-browser.ts";
  * around them lives here so the two cannot drift in size or stroke.
  */
 function StateCard({
+  title,
   testId,
   heading,
   detail,
   icon,
 }: {
+  title: string;
   testId: string;
   heading: string;
   detail: string;
   icon: ReactElement;
 }) {
   return (
-    <div
-      data-testid={testId}
-      className="flex h-full flex-col items-center justify-center gap-1.5 p-4 text-center text-text-muted"
-    >
-      <svg
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
+    <WidgetShell title={title}>
+      <div
+        data-testid={testId}
+        className="flex min-h-full flex-col items-center justify-center gap-1.5 text-center text-text-muted"
       >
-        {icon}
-      </svg>
-      <span className="text-xs font-medium">{heading}</span>
-      <span className="text-[11px] leading-[1.4] opacity-80">{detail}</span>
-    </div>
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          {icon}
+        </svg>
+        <span className="text-xs font-medium">{heading}</span>
+        <span className="text-[11px] leading-[1.4]">{detail}</span>
+      </div>
+    </WidgetShell>
   );
 }
 
@@ -221,6 +226,7 @@ function WidgetHost({ def, params = NO_PARAMS }: WidgetHostProps) {
         // card's glyph so it reads the same wherever access is the problem.
         tone === "forbidden" ? (
           <StateCard
+            title={def.title}
             testId="widget-coverage-forbidden"
             heading="You do not have access on this cluster"
             detail={coverageMessage(coverage)}
@@ -228,6 +234,7 @@ function WidgetHost({ def, params = NO_PARAMS }: WidgetHostProps) {
           />
         ) : (
           <StateCard
+            title={def.title}
             testId="widget-coverage-unavailable"
             heading="Not available on this cluster"
             detail={coverageMessage(coverage)}
@@ -269,7 +276,7 @@ function WidgetHost({ def, params = NO_PARAMS }: WidgetHostProps) {
                 color: "var(--warning)",
               }}
             >
-              Showing last known data — refresh failed.
+              Showing last known data. Refresh failed.
             </div>
           )}
           {fill ? (
@@ -287,9 +294,10 @@ function WidgetHost({ def, params = NO_PARAMS }: WidgetHostProps) {
         // heading and glyph, so the three non-rendering states are told apart
         // by something other than colour.
         <StateCard
+          title={def.title}
           testId="widget-unavailable"
           heading="Not installed on this cluster"
-          detail={`${def.title} reads a feature this cluster does not run.`}
+          detail="The feature this widget shows is not running here."
           icon={
             // A crossed-out box: the thing is not here.
             <>
@@ -306,6 +314,7 @@ function WidgetHost({ def, params = NO_PARAMS }: WidgetHostProps) {
         // a missing operator on a cluster that may well run it. No retry
         // button -- the refresh loop re-asks the family status by itself.
         <StateCard
+          title={def.title}
           testId="widget-unreachable"
           heading="Could not reach this cluster"
           detail={`Whether the selected cluster runs what ${def.title} reads could not be checked.`}
@@ -330,6 +339,7 @@ function WidgetHost({ def, params = NO_PARAMS }: WidgetHostProps) {
         // thing the reader can actually change (on a dual-mesh cluster, which
         // mesh the card should read).
         <StateCard
+          title={def.title}
           testId="widget-unsupported"
           heading="This cluster needs more to answer"
           detail={
@@ -352,26 +362,24 @@ function WidgetHost({ def, params = NO_PARAMS }: WidgetHostProps) {
         // not shown either -- "Forbidden" tells the reader nothing the heading
         // has not already said.
         <StateCard
+          title={def.title}
           testId="widget-permission"
           heading="You do not have access"
           detail={`Your account is not permitted to read ${def.title}.`}
           icon={LOCK_ICON}
         />
       ) : resolved.state === "error" ? (
-        <div
-          data-testid="widget-error"
-          style={{
-            padding: "16px",
-            fontSize: "12px",
-            lineHeight: 1.5,
-            color: "var(--warning)",
-          }}
-        >
-          {def.title} could not be loaded.
-          <div style={{ opacity: 0.75, marginTop: "4px" }}>
-            {resolved.blocking?.error}
+        <WidgetShell title={def.title}>
+          <div
+            data-testid="widget-error"
+            className="text-xs leading-relaxed text-warning"
+          >
+            {def.title} could not be loaded.
+            <div className="mt-1 text-text-muted">
+              {resolved.blocking?.error}
+            </div>
           </div>
-        </div>
+        </WidgetShell>
       ) : (
         // Sized to the widget box, which the grid cell gives a height: a bare
         // <Skeleton /> carries no height class and would render zero-height.
