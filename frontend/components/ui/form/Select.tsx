@@ -1,3 +1,6 @@
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
+import { useFieldControl } from "./Field.tsx";
+
 type SelectOption = string | { value: string; label: string };
 
 export default function Select({
@@ -11,20 +14,10 @@ export default function Select({
 }) {
   return (
     <select
+      {...useFieldControl()}
       value={value}
       onChange={(e) => onChange(e.currentTarget.value)}
-      style={{
-        width: "100%",
-        padding: "10px 12px",
-        borderRadius: "9px",
-        background: "var(--bg-elevated)",
-        border: "1px solid var(--border-subtle)",
-        color: "var(--text-primary)",
-        fontSize: "13.5px",
-        fontFamily: "inherit",
-        outline: "none",
-        cursor: "pointer",
-      }}
+      className={FORM_CONTROL_CLASS}
     >
       {options.map((o) =>
         typeof o === "string" ? (

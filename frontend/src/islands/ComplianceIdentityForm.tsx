@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ApiError, apiDelete, apiGet, apiPut } from "@/lib/api.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
@@ -23,10 +25,8 @@ interface Props {
   onIdentity: (clusterId: string, state: ComplianceIdentityState) => void;
 }
 
-const INPUT_CLASS =
-  "w-full rounded-[9px] border border-border-subtle bg-elevated px-3 py-2.5 font-mono text-[13.5px] text-text-primary outline-none focus:border-accent";
-const LABEL_CLASS =
-  "mb-1.5 block text-[12.5px] font-semibold text-text-secondary";
+const INPUT_CLASS = `${FORM_CONTROL_CLASS} font-mono`;
+const LABEL_CLASS = "block text-sm font-medium text-text-secondary";
 
 /** One group per line or comma-separated; trimmed, blanks dropped. */
 export function parseGroups(raw: string): string[] {
@@ -87,6 +87,9 @@ export default function ComplianceIdentityForm({
   const [configured, setConfigured] = useState(false);
   const [username, setUsername] = useState("");
   const [groups, setGroups] = useState("");
+  // Saving after a failed read would replace groups the form never saw.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const baseId = useId();
   const onIdentityRef = useLatest(onIdentity);
 
@@ -123,6 +126,7 @@ export default function ComplianceIdentityForm({
             onIdentityRef.current(clusterId, "not-configured");
           }
         } else {
+          setLoadFailed(true);
           showToast(
             identityErrorMessage(err, "Could not load the identity"),
             "error",
@@ -169,13 +173,7 @@ export default function ComplianceIdentityForm({
   }
 
   async function clear() {
-    if (
-      !confirm(
-        "Clear this compliance identity? Daily compliance snapshots on this cluster stop until one is set again.",
-      )
-    ) {
-      return;
-    }
+    setConfirming(false);
     const g = ++gen.current;
     const ticket = beginChange(clusterId);
     setBusy(true);
@@ -240,12 +238,21 @@ export default function ComplianceIdentityForm({
           }}
         />
       </div>
+      {loadFailed && (
+        <p role="alert" className="text-xs text-error">
+          The stored identity could not be loaded, so it cannot be saved here.
+          Close and reopen the form to try again.
+        </p>
+      )}
+      {!loadFailed && username.trim() === "" && (
+        <p className="text-xs text-text-muted">Enter a username to save.</p>
+      )}
       <div className="flex gap-1.5">
         <Button
           type="button"
           variant="primary"
           size="sm"
-          disabled={busy || username.trim() === ""}
+          disabled={busy || loadFailed || username.trim() === ""}
           onClick={save}
         >
           Save
@@ -256,12 +263,22 @@ export default function ComplianceIdentityForm({
             variant="danger"
             size="sm"
             disabled={busy}
-            onClick={clear}
+            onClick={() => setConfirming(true)}
           >
             Clear identity
           </Button>
         )}
       </div>
+      {confirming && (
+        <ConfirmDialog
+          title="Clear this compliance identity?"
+          message="The username and groups are removed. Daily compliance snapshots on this cluster stop until an identity is set again."
+          confirmLabel="Clear"
+          danger
+          onConfirm={() => void clear()}
+          onCancel={() => setConfirming(false)}
+        />
+      )}
     </div>
   );
 }

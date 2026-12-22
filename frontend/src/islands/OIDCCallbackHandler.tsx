@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { handleOIDCCallback } from "@/lib/auth.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
@@ -26,9 +27,7 @@ export default function OIDCCallbackHandler() {
   if (error) {
     return (
       <div>
-        <div className="rounded-md bg-danger-dim px-4 py-3 text-sm text-danger">
-          {error}
-        </div>
+        <Alert variant="error">{error}</Alert>
         <a
           href="/login"
           className="mt-4 inline-block text-sm text-accent hover:text-accent"
@@ -42,7 +41,7 @@ export default function OIDCCallbackHandler() {
   return (
     <div className="space-y-4">
       <Spinner className="mx-auto text-accent" />
-      <p className="text-sm text-text-muted">Completing sign in...</p>
+      <p className="text-sm text-text-muted">Completing sign-in…</p>
     </div>
   );
 }

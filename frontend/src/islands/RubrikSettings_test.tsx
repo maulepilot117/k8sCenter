@@ -41,12 +41,10 @@ const { reloadRubrikStatus, resetRubrikStatusForTest } = await import(
 );
 
 const bunFetch = globalThis.fetch;
-const realConfirm = globalThis.confirm;
 
 afterAll(() => {
   mock.module("@/src/lib/toast-store.ts", () => realToastStore);
   globalThis.fetch = bunFetch;
-  globalThis.confirm = realConfirm;
 });
 
 const SECRET = "s3cr3t-never-shown";
@@ -164,7 +162,6 @@ beforeEach(() => {
   resetRubrikStatusForTest();
   setAccessToken("t");
   useAuth().user.value = user(["admin"]);
-  globalThis.confirm = () => true;
   defaults();
   install();
 });
@@ -369,18 +366,21 @@ test("a failed RSC cluster list shows RSC's fixed message and no picker", async 
 
 test("removing a mapping asks first and sends the delete", async () => {
   routes["DELETE /api/v1/rubrik/mappings/local"] = () => reply(204);
-  let asked = "";
-  globalThis.confirm = (msg?: string) => {
-    asked = String(msg);
-    return true;
-  };
   const { unmount } = render(<RubrikSettings />);
   await settle();
   await act(async () => {
     fireEvent.click(body().getByRole("button", { name: "Remove" }));
   });
   await settle();
-  expect(asked).toBe("Remove the Rubrik mapping for Home (local)?");
+  // Nothing is sent until the dialog is confirmed.
+  expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+  body().getByRole("dialog", {
+    name: "Remove the Rubrik mapping for Home (local)?",
+  });
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Remove mapping" }));
+  });
+  await settle();
   expect(
     calls.some(
       (c) => c.method === "DELETE" && c.url === "/api/v1/rubrik/mappings/local",

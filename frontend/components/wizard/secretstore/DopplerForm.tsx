@@ -61,15 +61,13 @@ const AUTH_METHODS: {
 }[] = [
   {
     id: "secretRef",
-    label: "Service Token",
-    description:
-      "A Doppler service token stored in a Kubernetes Secret. Recommended for most clusters.",
+    label: "Service token",
+    description: "A Doppler service token stored in a Kubernetes Secret.",
   },
   {
     id: "oidcConfig",
-    label: "OIDC (Workload Identity)",
-    description:
-      "Authenticate via Kubernetes ServiceAccount tokens — no long-lived secrets required.",
+    label: "OIDC (workload identity)",
+    description: "A Kubernetes ServiceAccount token. No long-lived secret.",
   },
 ];
 
@@ -145,12 +143,11 @@ export function DopplerForm({ spec, errors, onUpdateSpec }: DopplerFormProps) {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-        Configure the Doppler provider connection. Doppler credentials must
-        already exist as Kubernetes Secrets in this namespace (for service
-        token) or be available via Workload Identity (for OIDC) — this wizard
-        only references them and never stores credentials directly.
-      </div>
+      <p className="text-sm text-text-muted">
+        The Doppler project, config and how ESO signs in. Credentials stay in
+        Kubernetes Secrets that must already exist. Enter their names and keys
+        here, never the credential itself.
+      </p>
 
       {/* Top-level Doppler fields */}
       <div className="grid grid-cols-2 gap-4">
@@ -178,12 +175,14 @@ export function DopplerForm({ spec, errors, onUpdateSpec }: DopplerFormProps) {
 
       {/* Auth method picker */}
       <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Authentication method
-          <span aria-hidden="true" className="text-danger ml-0.5">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">
+            Authentication method
+          </h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
+        </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {AUTH_METHODS.map((m) => {
             const active = method === m.id;
@@ -255,14 +254,13 @@ function ServiceTokenFields({
 }: ServiceTokenFieldsProps) {
   const ref = (block.dopplerToken as SecretRef) ?? {};
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
         Service token Secret reference
       </h4>
       <p className="text-xs text-text-muted">
-        The key defaults to <code className="font-mono">dopplerToken</code> in
-        ESO when omitted, but an explicit value is required here to produce
-        unambiguous YAML.
+        Name the key that holds the token. ESO&apos;s usual name is{" "}
+        <span className="font-mono">dopplerToken</span>.
       </p>
       <div className="grid grid-cols-2 gap-3">
         <Input
@@ -304,10 +302,8 @@ function OIDCAuthFields({ block, errors, onPatch }: OIDCAuthFieldsProps) {
   }
 
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
-        OIDC / Workload Identity auth
-      </h4>
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">OIDC</h4>
       <Input
         id="doppler-oidc-identity"
         label="Doppler Identity ID"

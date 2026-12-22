@@ -1,6 +1,7 @@
+import { Input } from "@/components/ui/Input.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import type { PresetKey } from "@/lib/namespace-presets.ts";
 import { PRESETS } from "@/lib/namespace-presets.ts";
-import { WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
 import type { FormState } from "@/src/islands/NamespaceLimitsWizard.tsx";
 
 interface NamespacePresetStepProps {
@@ -22,71 +23,22 @@ export function NamespacePresetStep({
   onApplyPreset,
 }: NamespacePresetStepProps) {
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "20px",
-        maxWidth: "480px",
-      }}
-    >
-      <div>
-        <label
-          htmlFor="ns-limits-namespace"
-          style={{
-            display: "block",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            color: "var(--text-secondary)",
-            marginBottom: "5px",
-          }}
-        >
-          Namespace <span style={{ color: "var(--error)" }}>*</span>
-        </label>
-        <select
-          id="ns-limits-namespace"
-          value={form.namespace}
-          onChange={(e) => onUpdateField("namespace", e.currentTarget.value)}
-          className={WIZARD_INPUT_CLASS}
-        >
-          {namespaces.map((ns) => (
-            <option key={ns} value={ns}>
-              {ns}
-            </option>
-          ))}
-        </select>
-        {errors.namespace && (
-          <p
-            style={{
-              marginTop: "4px",
-              fontSize: "11px",
-              color: "var(--error)",
-            }}
-          >
-            {errors.namespace}
-          </p>
-        )}
-      </div>
+    <div className="flex flex-col gap-4">
+      <Select
+        id="ns-limits-namespace"
+        label="Namespace"
+        required
+        value={form.namespace}
+        onChange={(e) => onUpdateField("namespace", e.currentTarget.value)}
+        options={namespaces.map((ns) => ({ value: ns, label: ns }))}
+        error={errors.namespace}
+      />
 
-      <div>
-        <label
-          style={{
-            display: "block",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            color: "var(--text-secondary)",
-            marginBottom: "8px",
-          }}
-        >
+      <fieldset>
+        <legend className="mb-2 text-sm font-medium text-text-secondary">
           Preset
-        </label>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "1fr 1fr",
-            gap: "8px",
-          }}
-        >
+        </legend>
+        <div className="grid grid-cols-2 gap-2">
           {(Object.keys(PRESETS) as PresetKey[]).map((key) => {
             const p = PRESETS[key];
             const isSelected = form.preset === key;
@@ -94,114 +46,44 @@ export function NamespacePresetStep({
               <button
                 key={key}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => onApplyPreset(key)}
-                style={{
-                  borderRadius: "10px",
-                  border: `1.5px solid ${
-                    isSelected ? "var(--accent)" : "var(--border-subtle)"
-                  }`,
-                  padding: "10px 12px",
-                  textAlign: "left",
-                  cursor: "pointer",
-                  background: isSelected
-                    ? "var(--accent-dim)"
-                    : "var(--bg-elevated)",
-                  transition: "background 0.12s, border-color 0.12s",
-                }}
+                className={`cursor-pointer rounded-md border px-3 py-2 text-left ${
+                  isSelected
+                    ? "border-brand bg-accent-dim ring-1 ring-brand"
+                    : "border-border-subtle hover:border-border-primary"
+                }`}
               >
-                <div
-                  style={{
-                    fontSize: "13px",
-                    fontWeight: 600,
-                    color: "var(--text-primary)",
-                  }}
-                >
+                <span className="block text-sm font-medium text-text-primary">
                   {p.label}
-                </div>
-                <div
-                  style={{
-                    fontSize: "11px",
-                    color: "var(--text-muted)",
-                    marginTop: "2px",
-                  }}
-                >
+                </span>
+                <span className="mt-1 block text-xs text-text-muted">
                   {p.description}
-                </div>
+                </span>
               </button>
             );
           })}
         </div>
-      </div>
+      </fieldset>
 
-      <div>
-        <label
-          htmlFor="ns-limits-quota-name"
-          style={{
-            display: "block",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            color: "var(--text-secondary)",
-            marginBottom: "5px",
-          }}
-        >
-          ResourceQuota Name <span style={{ color: "var(--error)" }}>*</span>
-        </label>
-        <input
-          id="ns-limits-quota-name"
-          type="text"
-          value={form.quotaName}
-          onChange={(e) => onUpdateField("quotaName", e.currentTarget.value)}
-          className={WIZARD_INPUT_CLASS}
-          placeholder="e.g. default-quota"
-        />
-        {errors.quotaName && (
-          <p
-            style={{
-              marginTop: "4px",
-              fontSize: "11px",
-              color: "var(--error)",
-            }}
-          >
-            {errors.quotaName}
-          </p>
-        )}
-      </div>
-
-      <div>
-        <label
-          htmlFor="ns-limits-limitrange-name"
-          style={{
-            display: "block",
-            fontSize: "12.5px",
-            fontWeight: 600,
-            color: "var(--text-secondary)",
-            marginBottom: "5px",
-          }}
-        >
-          LimitRange Name <span style={{ color: "var(--error)" }}>*</span>
-        </label>
-        <input
-          id="ns-limits-limitrange-name"
-          type="text"
-          value={form.limitRangeName}
-          onChange={(e) =>
-            onUpdateField("limitRangeName", e.currentTarget.value)
-          }
-          className={WIZARD_INPUT_CLASS}
-          placeholder="e.g. default-limits"
-        />
-        {errors.limitRangeName && (
-          <p
-            style={{
-              marginTop: "4px",
-              fontSize: "11px",
-              color: "var(--error)",
-            }}
-          >
-            {errors.limitRangeName}
-          </p>
-        )}
-      </div>
+      <Input
+        id="ns-limits-quota-name"
+        label="ResourceQuota name"
+        required
+        value={form.quotaName}
+        onChange={(e) => onUpdateField("quotaName", e.currentTarget.value)}
+        placeholder="e.g. default-quota"
+        error={errors.quotaName}
+      />
+      <Input
+        id="ns-limits-limitrange-name"
+        label="LimitRange name"
+        required
+        value={form.limitRangeName}
+        onChange={(e) => onUpdateField("limitRangeName", e.currentTarget.value)}
+        placeholder="e.g. default-limits"
+        error={errors.limitRangeName}
+      />
     </div>
   );
 }

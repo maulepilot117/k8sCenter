@@ -312,7 +312,7 @@ export default function AccountPasskeys({
                   </Button>
                   <Button
                     size="sm"
-                    variant="danger"
+                    variant="ghost"
                     aria-label={`Remove ${p.name}`}
                     disabled={last}
                     title={

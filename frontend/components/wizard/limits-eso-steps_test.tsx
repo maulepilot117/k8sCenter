@@ -54,7 +54,7 @@ test("LimitRangeValuesStep shows values, reports edits and shows errors passed a
   );
   const view = render(step({}));
 
-  expect(view.getByText("Container Limits")).toBeTruthy();
+  expect(view.getByText("Container limits")).toBeTruthy();
   const cpu = view.getAllByPlaceholderText("e.g. 250m")[0] as HTMLInputElement;
   expect(cpu.value).toBe("250m");
   expect(view.queryByText("cpu is required")).toBeNull();
@@ -78,9 +78,9 @@ test("LimitRangeValuesStep shows values, reports edits and shows errors passed a
   expect(view.getByText("memory is required")).toBeTruthy();
 
   // Advanced options are hidden until toggled, and the toggle works both ways.
-  expect(view.queryByText("Pod Limits (Optional)")).toBeNull();
+  expect(view.queryByText("Pod limits (optional)")).toBeNull();
   fireEvent.click(view.getByText(/Show advanced options/));
-  expect(view.getByText("Pod Limits (Optional)")).toBeTruthy();
+  expect(view.getByText("Pod limits (optional)")).toBeTruthy();
   fireEvent.input(view.getAllByPlaceholderText("No limit")[0], {
     target: { value: "4" },
   });
@@ -93,7 +93,7 @@ test("LimitRangeValuesStep shows values, reports edits and shows errors passed a
   });
   expect(onUpdateLimits).toHaveBeenCalledWith("pvcMinStorage", "2Gi");
   fireEvent.click(view.getByText(/Hide advanced options/));
-  expect(view.queryByText("Pod Limits (Optional)")).toBeNull();
+  expect(view.queryByText("Pod limits (optional)")).toBeNull();
 });
 
 test("QuotaValuesStep shows values, reports edits and shows errors passed after mount", async () => {
@@ -163,11 +163,11 @@ test("NamespacePresetStep lists namespaces, selects presets and shows errors pas
   fireEvent.change(select, { target: { value: "default" } });
   expect(onUpdateField).toHaveBeenCalledWith("namespace", "default");
 
-  fireEvent.input(view.getByLabelText(/ResourceQuota Name/), {
+  fireEvent.input(view.getByLabelText(/ResourceQuota name/), {
     target: { value: "q2" },
   });
   expect(onUpdateField).toHaveBeenCalledWith("quotaName", "q2");
-  fireEvent.input(view.getByLabelText(/LimitRange Name/), {
+  fireEvent.input(view.getByLabelText(/LimitRange name/), {
     target: { value: "l2" },
   });
   expect(onUpdateField).toHaveBeenCalledWith("limitRangeName", "l2");
@@ -271,9 +271,9 @@ test("ExternalSecretForm reports edits, add and remove, and shows errors", () =>
   expect(h.onUpdateData).toHaveBeenCalledWith(0, "key", "p/new");
   expect(h.onPathFieldTouched).toHaveBeenCalledWith(0);
 
-  fireEvent.click(view.getByText("+ Add data item"));
+  fireEvent.click(view.getByRole("button", { name: "Add data item" }));
   expect(h.onAddDataItem).toHaveBeenCalledTimes(1);
-  fireEvent.click(view.getAllByText("Remove")[1]);
+  fireEvent.click(view.getByTitle("Remove data item 2"));
   expect(h.onRemoveDataItem).toHaveBeenCalledWith(1);
 });
 
@@ -330,12 +330,36 @@ test("ExternalSecretForm lists discovered paths for a SecretStore", async () => 
       />,
     );
     await waitFor(() =>
-      expect(view.getByText("2 paths available")).toBeTruthy(),
+      expect(view.getByText("2 Secret names suggested")).toBeTruthy(),
     );
     expect(view.getByPlaceholderText("Start typing to search…")).toBeTruthy();
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("ExternalSecretForm offers only stores it can reference and says why none", () => {
+  const view = render(
+    <ExternalSecretForm
+      form={esForm()}
+      errors={{}}
+      namespaces={["default"]}
+      stores={[
+        {
+          name: "elsewhere",
+          namespace: "other",
+          kind: "SecretStore",
+          provider: "vault",
+        },
+      ]}
+      storesLoading={false}
+      {...esHandlers()}
+    />,
+  );
+  expect(view.queryByText(/elsewhere/)).toBeNull();
+  view.getByText("No SecretStore listed in this namespace.");
+  // No store chosen yet, so nothing is claimed about path discovery.
+  expect(view.queryByText(/does not list paths/)).toBeNull();
 });
 
 test("StepRail vertical shows labels, marks the current step and reports clicks", () => {

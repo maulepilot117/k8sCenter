@@ -154,10 +154,10 @@ function fillSecret(name = "api-creds", key = "API_KEY", value = "abc123") {
 
 test("Secret: required fields then Next advances to the review step", async () => {
   render(<SecretWizard onClose={() => {}} />);
-  body().getByText("Step 1 of 2", { exact: false });
+  body().getByText("Namespace default");
   fillSecret();
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
+  await waitFor(() => expect(previewCall("secret")).toBeDefined());
   expect(body().queryByPlaceholderText("e.g. my-secret")).toBeNull();
 });
 
@@ -167,7 +167,7 @@ test("Secret: an empty name shows its error and does not advance", async () => {
   body().getByText(
     "Must be lowercase alphanumeric with hyphens, 1-63 characters",
   );
-  body().getByText("Step 1 of 2", { exact: false });
+  body().getByPlaceholderText("e.g. my-secret");
   expect(previewCall("secret")).toBeUndefined();
 });
 
@@ -254,14 +254,14 @@ test("Secret: a value with no key blocks Next with a field error", async () => {
   type(body().getByPlaceholderText("Value"), "orphan");
   await next();
   body().getByText("At least one key-value pair is required");
-  body().getByText("Step 1 of 2", { exact: false });
+  body().getByPlaceholderText("e.g. my-secret");
   expect(previewCall("secret")).toBeUndefined();
 });
 
 test("Secret: removing a row keeps the other rows' values", () => {
   render(<SecretWizard onClose={() => {}} />);
-  click(body().getByRole("button", { name: "+ Add Entry" }));
-  click(body().getByRole("button", { name: "+ Add Entry" }));
+  click(body().getByRole("button", { name: "Add entry" }));
+  click(body().getByRole("button", { name: "Add entry" }));
   const keys = () =>
     body().getAllByPlaceholderText("Key") as HTMLInputElement[];
   const values = () =>
@@ -280,14 +280,35 @@ test("Secret: removing a row keeps the other rows' values", () => {
 test("Secret: switching to TLS asks for the certificate and key", async () => {
   render(<SecretWizard onClose={() => {}} />);
   type(body().getByPlaceholderText("e.g. my-secret"), "tls-cert");
-  click(body().getByRole("radio", { name: /TLS Certificate/ }));
+  click(body().getByRole("radio", { name: /TLS certificate/ }));
   await next();
   body().getByText("Certificate is required");
   body().getByText("Private key is required");
   expect(previewCall("secret")).toBeUndefined();
 });
 
+test("Secret: a second row with a value and no key, or a repeated key, blocks Next", async () => {
+  render(<SecretWizard onClose={() => {}} />);
+  fillSecret();
+  click(body().getByRole("button", { name: "Add entry" }));
+  type(body().getAllByPlaceholderText("Value")[1], "orphan");
+  await next();
+  body().getByText("A row has a value but no key");
+  type(body().getAllByPlaceholderText("Key")[1], "API_KEY");
+  await next();
+  body().getByText('Duplicate key "API_KEY"');
+  expect(previewCall("secret")).toBeUndefined();
+});
+
 // ---------------------------------------------------------- ExternalSecret
+
+/** Fails unless the step rail marks step `n` as current. */
+function atStep(n: number) {
+  const current = document.querySelector('[aria-current="step"]');
+  if (!current?.textContent?.startsWith(String(n))) {
+    throw new Error(`not at step ${n}: ${current?.textContent}`);
+  }
+}
 
 async function fillExternalSecret(name = "app-config") {
   type(byId("es-name"), name);
@@ -303,10 +324,10 @@ async function fillExternalSecret(name = "app-config") {
 
 test("ExternalSecret: required fields then Next advances to the review step", async () => {
   render(<ExternalSecretWizard onClose={() => {}} />);
-  body().getByText("Step 1 of 2", { exact: false });
+  atStep(1);
   await fillExternalSecret();
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
+  await waitFor(() => atStep(2));
   expect(document.getElementById("es-name")).toBeNull();
 });
 
@@ -316,7 +337,7 @@ test("ExternalSecret: an unselected store shows its error and does not advance",
   await next();
   // The placeholder <option> carries the same words, so read the error itself.
   expect(byId("es-store-name-error").textContent).toBe("Select a store");
-  body().getByText("Step 1 of 2", { exact: false });
+  atStep(1);
   expect(previewCall("external-secret")).toBeUndefined();
 });
 
@@ -370,23 +391,23 @@ test("ExternalSecret: switching the store kind swaps the options and clears the 
 test("ExternalSecret: a data row without a secret key or remote key blocks Next", async () => {
   render(<ExternalSecretWizard onClose={() => {}} />);
   await fillExternalSecret();
-  click(body().getByRole("button", { name: "+ Add data item" }));
+  click(body().getByRole("button", { name: "Add data item" }));
   await next();
   expect(body().getAllByText("Required").length).toBeGreaterThanOrEqual(2);
-  body().getByText("Step 1 of 2", { exact: false });
+  atStep(1);
   expect(previewCall("external-secret")).toBeUndefined();
 });
 
 test("ExternalSecret: removing a data row keeps the other rows' values", async () => {
   render(<ExternalSecretWizard onClose={() => {}} />);
-  click(body().getByRole("button", { name: "+ Add data item" }));
-  click(body().getByRole("button", { name: "+ Add data item" }));
+  click(body().getByRole("button", { name: "Add data item" }));
+  click(body().getByRole("button", { name: "Add data item" }));
   const keys = () =>
     body().getAllByPlaceholderText("DB_PASSWORD") as HTMLInputElement[];
   type(keys()[0], "A");
   type(keys()[1], "B");
   type(keys()[2], "C");
-  click(body().getAllByRole("button", { name: "Remove" })[1]);
+  click(body().getByRole("button", { name: "Remove data item 2" }));
   expect(keys().map((k) => k.value)).toEqual(["A", "C"]);
 });
 
@@ -404,22 +425,22 @@ async function pickVault() {
 
 test("SecretStore: identity then provider then the provider's Configure step", async () => {
   render(<SecretStoreWizard scope="namespaced" onClose={() => {}} />);
-  body().getByText("Step 1 of 3", { exact: false });
+  atStep(1);
   await pickVault();
   // A provider with a guided form adds a Configure step.
-  body().getByText("Step 2 of 4", { exact: false });
+  atStep(2);
   await next();
   await waitFor(() =>
     body().getByPlaceholderText("https://vault.example.com:8200"),
   );
-  body().getByText("Step 3 of 4", { exact: false });
+  atStep(3);
 });
 
 test("SecretStore: an empty name shows its error and does not advance", async () => {
   render(<SecretStoreWizard scope="namespaced" onClose={() => {}} />);
   await next();
   body().getByText("Must be a valid DNS label");
-  body().getByText("Step 1 of 3", { exact: false });
+  atStep(1);
 });
 
 test("SecretStore: no provider chosen blocks the provider step", async () => {
@@ -508,8 +529,32 @@ test("SecretStore: switching provider clears the previous provider's spec", asyn
   click(body().getByRole("button", { name: "Back" }));
   click(await waitFor(() => body().getByText("Doppler")));
   await next();
-  await waitFor(() => body().getByText("Step 3 of 4", { exact: false }));
+  await waitFor(() => atStep(3));
   expect(
     body().queryByPlaceholderText("https://vault.example.com:8200"),
   ).toBeNull();
+});
+
+test("ExternalSecret: a failed store list is reported, not shown as empty", async () => {
+  const ok = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+    String(input).endsWith("/v1/externalsecrets/stores")
+      ? new Response(JSON.stringify({ error: { message: "nope" } }), {
+          status: 500,
+        })
+      : ok(input as string, init)) as typeof fetch;
+  render(<ExternalSecretWizard onClose={() => {}} />);
+  await waitFor(() => body().getByText("Could not load SecretStores."));
+});
+
+test("SecretStore: a vault row the spec cannot carry blocks Next", async () => {
+  render(<SecretStoreWizard scope="namespaced" onClose={() => {}} />);
+  fillStoreIdentity();
+  await next();
+  click(await waitFor(() => body().getByText("1Password Connect")));
+  await next();
+  type(await waitFor(() => body().getByLabelText("Priority, row 1")), "5");
+  await next();
+  body().getByText("Every vault with a priority needs a name");
+  expect(previewCall("secret-store")).toBeUndefined();
 });

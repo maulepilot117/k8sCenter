@@ -29,7 +29,7 @@ const WIZARDS: WizardConfig[] = [
     namespace: "default",
     fields: [
       { label: "Name", value: "", generated: true, usePlaceholder: "my-deployment" },
-      { label: "Container Image", value: "nginx:alpine" },
+      { label: "Container image", value: "nginx:alpine" },
     ],
   },
   {
@@ -41,7 +41,7 @@ const WIZARDS: WizardConfig[] = [
       { label: "Name", value: "", generated: true, usePlaceholder: "e.g. my-config" },
     ],
   },
-  // Job wizard omitted — Container Image is on step 2 (after Next),
+  // Job wizard omitted — Container image is on step 2 (after Next),
   // which requires step-aware field filling. Deferred to a job-specific test.
   {
     kind: "namespace",

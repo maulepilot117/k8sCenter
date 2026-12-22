@@ -1,9 +1,13 @@
 import { useCallback, useRef, useState } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
+import { Input } from "@/components/ui/Input.tsx";
 import type { KeyValueEntry } from "@/components/ui/KeyValueListEditor.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
-import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX, FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import {
@@ -19,8 +23,8 @@ interface ConfigMapFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Name & data entries" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Name and data entries" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(): ConfigMapFormState {
@@ -191,7 +195,7 @@ export default function ConfigMapWizard({ onClose }: { onClose?: () => void }) {
   return (
     <WizardShell
       title="Create ConfigMap"
-      subtitle={`Step ${currentStep + 1} of 2 · namespace ${f.namespace}`}
+      subtitle={`Namespace ${f.namespace}`}
       icon={
         <svg
           width="21"
@@ -219,189 +223,69 @@ export default function ConfigMapWizard({ onClose }: { onClose?: () => void }) {
       yaml={currentStep === 0 ? buildManifest(f) : undefined}
     >
       {currentStep === 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-            maxWidth: "480px",
-          }}
-        >
-          {/* Name */}
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "5px",
-              }}
-            >
-              Name <span style={{ color: "var(--error)" }}>*</span>
-            </label>
-            <input
-              type="text"
-              value={f.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-              placeholder="e.g. my-config"
-            />
-            {errors.name && (
-              <p
-                style={{
-                  marginTop: "4px",
-                  fontSize: "11px",
-                  color: "var(--error)",
-                }}
-              >
-                {errors.name}
-              </p>
-            )}
-          </div>
+        <div className="max-w-2xl space-y-4">
+          <Input
+            label="Name"
+            value={f.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="e.g. my-config"
+            error={errors.name}
+            required
+          />
 
-          {/* Namespace */}
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "5px",
-              }}
-            >
-              Namespace <span style={{ color: "var(--error)" }}>*</span>
-            </label>
-            <select
-              value={f.namespace}
-              onChange={(e) => updateField("namespace", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {namespaceList.map((ns) => (
-                <option key={ns} value={ns}>
-                  {ns}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            label="Namespace"
+            value={f.namespace}
+            onChange={(e) => updateField("namespace", e.currentTarget.value)}
+            options={namespaceList.map((ns) => ({ value: ns, label: ns }))}
+            error={errors.namespace}
+            required
+          />
 
-          {/* Data entries */}
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "8px",
-              }}
-            >
-              Data
-            </label>
-            <div
-              style={{ display: "flex", flexDirection: "column", gap: "8px" }}
-            >
-              {f.entries.map((entry, i) => (
-                <div
-                  key={rowKeys.keyAt(i)}
-                  style={{
-                    display: "flex",
-                    gap: "8px",
-                    alignItems: "flex-start",
-                  }}
-                >
-                  <div style={{ flex: 1 }}>
-                    <input
-                      type="text"
-                      value={entry.key}
-                      onChange={(e) =>
-                        updateEntry(i, "key", e.currentTarget.value)
-                      }
-                      className={WIZARD_INPUT_CLASS}
-                      placeholder="Key"
-                    />
-                    {errors[`entry_${i}_key`] && (
-                      <p
-                        style={{
-                          marginTop: "3px",
-                          fontSize: "10px",
-                          color: "var(--error)",
-                        }}
-                      >
-                        {errors[`entry_${i}_key`]}
-                      </p>
-                    )}
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <textarea
-                      value={entry.value}
-                      onChange={(e) =>
-                        updateEntry(i, "value", e.currentTarget.value)
-                      }
-                      className={WIZARD_INPUT_CLASS}
-                      placeholder="Value"
-                      rows={1}
-                      style={{ minHeight: "36px", resize: "vertical" }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeEntry(i)}
-                    style={{
-                      marginTop: "2px",
-                      padding: "6px",
-                      borderRadius: "6px",
-                      border: "none",
-                      cursor: "pointer",
-                      background: "transparent",
-                      color: "var(--text-muted)",
-                      flexShrink: 0,
-                    }}
-                    title="Remove entry"
-                  >
-                    <svg
-                      width="14"
-                      height="14"
-                      fill="none"
-                      viewBox="0 0 20 20"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                    >
-                      <path d="M5 5l10 10M15 5L5 15" />
-                    </svg>
-                  </button>
+          <div className="space-y-2">
+            <h3 className="text-sm font-medium text-text-secondary">Data</h3>
+            {f.entries.map((entry, i) => (
+              <div key={rowKeys.keyAt(i)} className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <input
+                    type="text"
+                    value={entry.key}
+                    onChange={(e) =>
+                      updateEntry(i, "key", e.currentTarget.value)
+                    }
+                    aria-label={`Key ${i + 1}`}
+                    className={FORM_CONTROL_CLASS}
+                    placeholder="Key"
+                  />
+                  {errors[`entry_${i}_key`] && (
+                    <p className="mt-1 text-sm text-danger">
+                      {errors[`entry_${i}_key`]}
+                    </p>
+                  )}
                 </div>
-              ))}
-            </div>
+                <div className="min-w-0 flex-1">
+                  <textarea
+                    value={entry.value}
+                    onChange={(e) =>
+                      updateEntry(i, "value", e.currentTarget.value)
+                    }
+                    aria-label={`Value ${i + 1}`}
+                    className={`${FORM_CONTROL_CLASS} min-h-9 resize-y`}
+                    placeholder="Value"
+                    rows={1}
+                  />
+                </div>
+                <RemoveButton
+                  onClick={() => removeEntry(i)}
+                  title="Remove entry"
+                  className="p-2"
+                />
+              </div>
+            ))}
             {errors.data && (
-              <p
-                style={{
-                  marginTop: "6px",
-                  fontSize: "11px",
-                  color: "var(--error)",
-                }}
-              >
-                {errors.data}
-              </p>
+              <p className="text-sm text-danger">{errors.data}</p>
             )}
-            <button
-              type="button"
-              onClick={addEntry}
-              style={{
-                marginTop: "10px",
-                fontSize: "12.5px",
-                color: "var(--accent)",
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: 0,
-                fontWeight: 600,
-              }}
-            >
-              + Add entry
-            </button>
+            <AddButton onClick={addEntry}>Add entry</AddButton>
           </div>
         </div>
       )}

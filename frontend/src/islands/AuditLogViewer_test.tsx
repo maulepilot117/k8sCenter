@@ -113,10 +113,23 @@ test("an empty result says there are no entries", async () => {
   expect(root.textContent).toContain("0 entries · Page 1 of 1");
 });
 
-test("a failed load falls back to the empty message", async () => {
+test("a failed load shows an error, not an empty log", async () => {
   stubApi([], 0, 500);
   const root = await mount();
-  expect(root.textContent).toContain("No audit entries found.");
+  expect(root.textContent).toContain("Could not load the audit log");
+  expect(root.textContent).not.toContain("No audit entries found.");
+  expect(root.textContent).not.toContain("0 entries");
+});
+
+test("paging keeps the applied filters, not the ones still being typed", async () => {
+  stubApi([entry(1)], 120);
+  await mount();
+  await type("User", "alice");
+  await act(async () => {
+    fireEvent.click(button("Next"));
+  });
+  await settle();
+  expect(urls[1]).toBe("/api/v1/audit/logs?page=2&pageSize=50");
 });
 
 test("Filter sends the three filters and returns to page 1", async () => {
@@ -131,7 +144,7 @@ test("Filter sends the three filters and returns to page 1", async () => {
 
   await type("User", "alice");
   await type("Action", "login");
-  await type("Resource Kind", "secret");
+  await type("Resource kind", "secret");
   // Typing alone does not fetch.
   expect(urls).toHaveLength(2);
 

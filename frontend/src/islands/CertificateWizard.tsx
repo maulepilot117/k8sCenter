@@ -29,8 +29,8 @@ export interface CertificateWizardForm {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Name, issuer & SANs" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Name, issuer and SANs" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialForm(): CertificateWizardForm {
@@ -117,6 +117,7 @@ export default function CertificateWizard({
 
   const [issuers, setIssuers] = useState<Issuer[]>([]);
   const [issuersLoading, setIssuersLoading] = useState(true);
+  const [issuersFailed, setIssuersFailed] = useState(false);
   const [namespaces] = useNamespaces();
 
   const [previewYaml, setPreviewYaml] = useState("");
@@ -134,7 +135,7 @@ export default function CertificateWizard({
         const clList = Array.isArray(cl.data) ? cl.data : [];
         setIssuers([...nsList, ...clList]);
       })
-      .catch(() => {})
+      .catch(() => setIssuersFailed(true))
       .finally(() => {
         setIssuersLoading(false);
       });
@@ -143,6 +144,10 @@ export default function CertificateWizard({
   const updateField = (field: string, value: unknown) => {
     setForm((prev) => {
       const f = { ...prev, [field]: value };
+      // An Issuer chosen in the old namespace does not exist in the new one.
+      if (field === "namespace" && f.issuerRefValue.startsWith("Issuer:")) {
+        f.issuerRefValue = "";
+      }
       // Auto-derive secretName from name until the user has diverged it
       if (
         field === "name" &&
@@ -254,7 +259,7 @@ export default function CertificateWizard({
   return (
     <WizardShell
       title="Create Certificate"
-      subtitle={`Step ${step + 1} of 2 · namespace ${form.namespace}`}
+      subtitle={`Namespace ${form.namespace}`}
       icon={
         <svg
           width="21"
@@ -287,6 +292,7 @@ export default function CertificateWizard({
           errors={errors}
           issuers={issuers}
           issuersLoading={issuersLoading}
+          issuersFailed={issuersFailed}
           namespaces={namespaces}
           onUpdate={updateField}
           onUpdatePrivateKey={updatePrivateKey}

@@ -78,7 +78,7 @@ export function StatefulSetOverview({ resource }: { resource: K8sResource }) {
         </div>
       )}
 
-      {/* Resource Requests & Limits */}
+      {/* Resource requests and limits */}
       <ContainerResourcesTable containers={containers} />
 
       {/* Selector */}

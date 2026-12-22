@@ -73,3 +73,20 @@ test("confirm calls onConfirm once when enabled", () => {
   fireEvent.click(confirmButton());
   expect(onConfirm).toHaveBeenCalledTimes(1);
 });
+
+test("a dangerous dialog opens on Cancel and a re-render keeps focus", () => {
+  const dialog = () => (
+    <ConfirmDialog
+      title="Delete thing"
+      confirmLabel="Delete"
+      danger
+      onConfirm={() => {}}
+      onCancel={() => {}}
+    />
+  );
+  const { rerender } = render(dialog());
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  confirmButton().focus();
+  rerender(dialog());
+  expect(document.activeElement).toBe(confirmButton());
+});

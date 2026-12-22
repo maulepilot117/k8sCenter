@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { Input } from "@/components/ui/Input.tsx";
 import type {
   LimitConfig,
   ResourcePair,
@@ -26,346 +26,132 @@ export function LimitRangeValuesStep({
   onUpdateResourcePair,
 }: LimitRangeValuesStepProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const podMax = (field: "cpu" | "memory", value: string) => {
+    const next = { ...(limits.podMax ?? { cpu: "", memory: "" }) };
+    next[field] = value;
+    onUpdateLimits("podMax", next.cpu || next.memory ? next : undefined);
+  };
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        gap: "16px",
-        maxWidth: "480px",
-      }}
-    >
-      <h3
-        style={{
-          margin: 0,
-          fontSize: "13.5px",
-          fontWeight: 600,
-          color: "var(--text-primary)",
-        }}
-      >
-        Container Limits
-      </h3>
+    <div className="flex flex-col gap-4">
+      <h2 className="m-0 text-sm font-medium text-text-primary">
+        Container limits
+      </h2>
 
-      <div
-        style={{
-          borderRadius: "10px",
-          border: "1px solid var(--border-subtle)",
-          padding: "14px",
-          display: "flex",
-          flexDirection: "column",
-          gap: "14px",
-        }}
-      >
-        {(
+      {(
+        [
           [
-            [
-              "containerDefault",
-              "Default Limits",
-              "Applied to containers without explicit limits",
-              true,
-            ],
-            ["containerDefaultRequest", "Default Requests", null, false],
-            ["containerMax", "Maximum Limits", null, false],
-            ["containerMin", "Minimum Limits", null, false],
-          ] as const
-        ).map(([key, title, hint, required]) => (
-          <div key={key}>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: hint ? "2px" : "6px",
-              }}
-            >
-              {title}
-              {required && <span style={{ color: "var(--error)" }}>*</span>}
-            </label>
-            {hint && (
-              <p
-                style={{
-                  margin: "0 0 6px",
-                  fontSize: "11px",
-                  color: "var(--text-muted)",
-                }}
-              >
-                {hint}
-              </p>
-            )}
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: "10px",
-              }}
-            >
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: "11px",
-                    color: "var(--text-muted)",
-                    marginBottom: "3px",
-                  }}
-                >
-                  CPU
-                </label>
-                <input
-                  type="text"
-                  value={(limits[key] as ResourcePair | undefined)?.cpu ?? ""}
-                  onChange={(e) =>
-                    onUpdateResourcePair(key, "cpu", e.currentTarget.value)
-                  }
-                  className={WIZARD_INPUT_CLASS}
-                  placeholder="e.g. 250m"
-                />
-                {key === "containerDefault" && errors.containerDefaultCpu && (
-                  <p
-                    style={{
-                      marginTop: "3px",
-                      fontSize: "10px",
-                      color: "var(--error)",
-                    }}
-                  >
-                    {errors.containerDefaultCpu}
-                  </p>
-                )}
-              </div>
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: "11px",
-                    color: "var(--text-muted)",
-                    marginBottom: "3px",
-                  }}
-                >
-                  Memory
-                </label>
-                <input
-                  type="text"
-                  value={
-                    (limits[key] as ResourcePair | undefined)?.memory ?? ""
-                  }
-                  onChange={(e) =>
-                    onUpdateResourcePair(key, "memory", e.currentTarget.value)
-                  }
-                  className={WIZARD_INPUT_CLASS}
-                  placeholder="e.g. 256Mi"
-                />
-                {key === "containerDefault" &&
-                  errors.containerDefaultMemory && (
-                    <p
-                      style={{
-                        marginTop: "3px",
-                        fontSize: "10px",
-                        color: "var(--error)",
-                      }}
-                    >
-                      {errors.containerDefaultMemory}
-                    </p>
-                  )}
-              </div>
-            </div>
+            "containerDefault",
+            "Default limits",
+            "Applied to containers that set no limits.",
+          ],
+          [
+            "containerDefaultRequest",
+            "Default requests",
+            "Applied to containers that set no requests.",
+          ],
+          ["containerMax", "Maximum", "The most one container may set."],
+          ["containerMin", "Minimum", "The least one container may set."],
+        ] as const
+      ).map(([key, title, hint]) => (
+        <fieldset key={key}>
+          <legend className="text-sm font-medium text-text-secondary">
+            {title}
+            <span aria-hidden="true" className="text-danger">
+              {" "}
+              *
+            </span>
+          </legend>
+          <p className="mb-2 text-xs text-text-muted">{hint}</p>
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              id={`limit-${key}-cpu`}
+              label="CPU"
+              value={(limits[key] as ResourcePair | undefined)?.cpu ?? ""}
+              onChange={(e) =>
+                onUpdateResourcePair(key, "cpu", e.currentTarget.value)
+              }
+              placeholder="e.g. 250m"
+              error={errors[`${key}Cpu`]}
+            />
+            <Input
+              id={`limit-${key}-memory`}
+              label="Memory"
+              value={(limits[key] as ResourcePair | undefined)?.memory ?? ""}
+              onChange={(e) =>
+                onUpdateResourcePair(key, "memory", e.currentTarget.value)
+              }
+              placeholder="e.g. 256Mi"
+              error={errors[`${key}Memory`]}
+            />
           </div>
-        ))}
-      </div>
+        </fieldset>
+      ))}
 
-      {/* Advanced toggle */}
       <button
         type="button"
-        onClick={() => {
-          setShowAdvanced((prev) => !prev);
-        }}
-        style={{
-          alignSelf: "flex-start",
-          display: "flex",
-          alignItems: "center",
-          gap: "5px",
-          fontSize: "12.5px",
-          color: "var(--accent)",
-          background: "transparent",
-          border: "none",
-          cursor: "pointer",
-          padding: 0,
-          fontWeight: 600,
-        }}
+        aria-expanded={showAdvanced}
+        onClick={() => setShowAdvanced((prev) => !prev)}
+        className="self-start text-sm font-medium text-brand hover:underline"
       >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 20 20"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={{
-            transform: showAdvanced ? "rotate(90deg)" : "rotate(0deg)",
-            transition: "transform 0.15s",
-          }}
-        >
-          <path d="M7 5l5 5-5 5" />
-        </svg>
         {showAdvanced ? "Hide" : "Show"} advanced options
       </button>
 
       {showAdvanced && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "14px",
-            borderRadius: "10px",
-            border: "1px solid var(--border-subtle)",
-            padding: "14px",
-          }}
-        >
-          <div>
-            <p
-              style={{
-                margin: "0 0 8px",
-                fontSize: "11.5px",
-                fontWeight: 600,
-                color: "var(--text-muted)",
-              }}
-            >
-              Pod Limits (Optional)
-            </p>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: "10px",
-              }}
-            >
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: "11px",
-                    color: "var(--text-muted)",
-                    marginBottom: "3px",
-                  }}
-                >
-                  Max CPU per Pod
-                </label>
-                <input
-                  type="text"
-                  value={limits.podMax?.cpu ?? ""}
-                  onChange={(e) => {
-                    const cpu = e.currentTarget.value;
-                    const current = limits.podMax ?? { cpu: "", memory: "" };
-                    onUpdateLimits(
-                      "podMax",
-                      cpu || current.memory ? { ...current, cpu } : undefined,
-                    );
-                  }}
-                  className={WIZARD_INPUT_CLASS}
-                  placeholder="No limit"
-                />
-              </div>
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: "11px",
-                    color: "var(--text-muted)",
-                    marginBottom: "3px",
-                  }}
-                >
-                  Max Memory per Pod
-                </label>
-                <input
-                  type="text"
-                  value={limits.podMax?.memory ?? ""}
-                  onChange={(e) => {
-                    const memory = e.currentTarget.value;
-                    const current = limits.podMax ?? { cpu: "", memory: "" };
-                    onUpdateLimits(
-                      "podMax",
-                      memory || current.cpu
-                        ? { ...current, memory }
-                        : undefined,
-                    );
-                  }}
-                  className={WIZARD_INPUT_CLASS}
-                  placeholder="No limit"
-                />
-              </div>
+        <div className="flex flex-col gap-4 border-t border-border-subtle pt-4">
+          <fieldset>
+            <legend className="mb-2 text-sm font-medium text-text-secondary">
+              Pod limits (optional)
+            </legend>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                id="limit-pod-cpu"
+                label="Max CPU per pod"
+                value={limits.podMax?.cpu ?? ""}
+                onChange={(e) => podMax("cpu", e.currentTarget.value)}
+                placeholder="No limit"
+              />
+              <Input
+                id="limit-pod-memory"
+                label="Max memory per pod"
+                value={limits.podMax?.memory ?? ""}
+                onChange={(e) => podMax("memory", e.currentTarget.value)}
+                placeholder="No limit"
+              />
             </div>
-          </div>
+          </fieldset>
 
-          <div>
-            <p
-              style={{
-                margin: "0 0 8px",
-                fontSize: "11.5px",
-                fontWeight: 600,
-                color: "var(--text-muted)",
-              }}
-            >
-              PVC Storage Limits (Optional)
-            </p>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr",
-                gap: "10px",
-              }}
-            >
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: "11px",
-                    color: "var(--text-muted)",
-                    marginBottom: "3px",
-                  }}
-                >
-                  Min Storage
-                </label>
-                <input
-                  type="text"
-                  value={limits.pvcMinStorage ?? ""}
-                  onChange={(e) =>
-                    onUpdateLimits(
-                      "pvcMinStorage",
-                      e.currentTarget.value || undefined,
-                    )
-                  }
-                  className={WIZARD_INPUT_CLASS}
-                  placeholder="e.g. 1Gi"
-                />
-              </div>
-              <div>
-                <label
-                  style={{
-                    display: "block",
-                    fontSize: "11px",
-                    color: "var(--text-muted)",
-                    marginBottom: "3px",
-                  }}
-                >
-                  Max Storage
-                </label>
-                <input
-                  type="text"
-                  value={limits.pvcMaxStorage ?? ""}
-                  onChange={(e) =>
-                    onUpdateLimits(
-                      "pvcMaxStorage",
-                      e.currentTarget.value || undefined,
-                    )
-                  }
-                  className={WIZARD_INPUT_CLASS}
-                  placeholder="e.g. 100Gi"
-                />
-              </div>
+          <fieldset>
+            <legend className="mb-2 text-sm font-medium text-text-secondary">
+              PersistentVolumeClaim storage (optional)
+            </legend>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                id="limit-pvc-min"
+                label="Min storage"
+                value={limits.pvcMinStorage ?? ""}
+                onChange={(e) =>
+                  onUpdateLimits(
+                    "pvcMinStorage",
+                    e.currentTarget.value || undefined,
+                  )
+                }
+                placeholder="e.g. 1Gi"
+              />
+              <Input
+                id="limit-pvc-max"
+                label="Max storage"
+                value={limits.pvcMaxStorage ?? ""}
+                onChange={(e) =>
+                  onUpdateLimits(
+                    "pvcMaxStorage",
+                    e.currentTarget.value || undefined,
+                  )
+                }
+                placeholder="e.g. 100Gi"
+              />
             </div>
-          </div>
+          </fieldset>
         </div>
       )}
     </div>

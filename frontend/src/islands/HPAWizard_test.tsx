@@ -124,3 +124,12 @@ test("on a cluster without the feature gates, the options are disabled with a no
   await next();
   expect(previewed).toBeNull();
 });
+
+test("the live manifest carries the metrics and tolerance", async () => {
+  await fillBasics();
+  type(body().getAllByPlaceholderText("10")[0] as HTMLElement, "5");
+  const manifest = body().getByText("Manifest outline").closest("div")
+    ?.parentElement?.textContent;
+  expect(manifest).toContain("averageUtilization");
+  expect(manifest).toContain("50m");
+});

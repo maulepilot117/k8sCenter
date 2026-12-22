@@ -1,7 +1,18 @@
 ---
 import RestoreSnapshotWizard from "../../../islands/RestoreSnapshotWizard.tsx";
 import ChromeLayout from "../../../layouts/ChromeLayout.astro";
+
+const query = Astro.url.searchParams;
+const name = query.get("name");
+const snapshotParams = name
+  ? {
+      ns: query.get("ns") || "default",
+      name,
+      restoreSize: query.get("restoreSize") || "",
+      snapshotClass: query.get("snapshotClass") || "",
+    }
+  : null;
 ---
 <ChromeLayout>
-  <RestoreSnapshotWizard client:load snapshotParams={null} />
+  <RestoreSnapshotWizard client:load snapshotParams={snapshotParams} />
 </ChromeLayout>

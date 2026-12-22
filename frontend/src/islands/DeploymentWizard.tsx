@@ -1,16 +1,15 @@
 import { useCallback, useRef, useState } from "react";
+import {
+  containerRowErrors,
+  keyValueError,
+} from "@/components/wizard/ContainerForm.tsx";
 import { DeploymentBasicsStep } from "@/components/wizard/DeploymentBasicsStep.tsx";
 import { DeploymentNetworkStep } from "@/components/wizard/DeploymentNetworkStep.tsx";
 import { DeploymentResourcesStep } from "@/components/wizard/DeploymentResourcesStep.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
-import {
-  DNS_LABEL_REGEX,
-  ENV_VAR_NAME_REGEX,
-  MAX_PORT,
-  MAX_REPLICAS,
-} from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX, MAX_REPLICAS } from "@/lib/wizard-constants.ts";
 import type { ProbeState } from "@/lib/wizard-types.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
@@ -43,10 +42,10 @@ interface DeploymentFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Basics", sub: "Name, image & replicas" },
-  { label: "Networking", sub: "Ports & env vars" },
-  { label: "Resources", sub: "CPU, memory & probes" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Basics", sub: "Name, image and replicas" },
+  { label: "Networking", sub: "Ports and environment" },
+  { label: "Resources", sub: "CPU, memory and probes" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(): DeploymentFormState {
@@ -122,22 +121,12 @@ export default function DeploymentWizard({
       if (f.replicas < 0 || f.replicas > MAX_REPLICAS) {
         errs.replicas = `Must be between 0 and ${MAX_REPLICAS}`;
       }
+      const labels = keyValueError(f.labels);
+      if (labels) errs.labels = labels;
     }
 
     if (step === 1) {
-      f.ports.forEach((p, i) => {
-        if (
-          p.containerPort &&
-          (p.containerPort < 1 || p.containerPort > MAX_PORT)
-        ) {
-          errs[`ports[${i}].containerPort`] = `Must be 1-${MAX_PORT}`;
-        }
-      });
-      f.envVars.forEach((e, i) => {
-        if (e.name && !ENV_VAR_NAME_REGEX.test(e.name)) {
-          errs[`envVars[${i}].name`] = "Invalid env var name";
-        }
-      });
+      Object.assign(errs, containerRowErrors(f.ports, f.envVars));
     }
 
     setErrors(errs);
@@ -246,7 +235,7 @@ export default function DeploymentWizard({
   return (
     <WizardShell
       title="Create Deployment"
-      subtitle={`${form.namespace || "default"}`}
+      subtitle={`Namespace ${form.namespace || "default"}`}
       icon={
         <svg
           width="21"

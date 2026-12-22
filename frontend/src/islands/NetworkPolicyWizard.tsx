@@ -1,12 +1,13 @@
 import { useCallback, useRef, useState } from "react";
+import { stringify } from "yaml";
+import { AddButton } from "@/components/ui/AddButton.tsx";
+import { Input } from "@/components/ui/Input.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
-import {
-  DNS_LABEL_REGEX,
-  MAX_PORT,
-  WIZARD_INPUT_CLASS,
-} from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX, MAX_PORT } from "@/lib/wizard-constants.ts";
 import type { LabelEntry } from "@/lib/wizard-types.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
@@ -44,16 +45,16 @@ interface NetworkPolicyFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Basics", sub: "Name & policy types" },
-  { label: "Rules", sub: "Ingress & egress peers" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Basics", sub: "Name and policy types" },
+  { label: "Rules", sub: "Ingress and egress peers" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const PROTOCOL_OPTIONS = ["TCP", "UDP", "SCTP"] as const;
 const PEER_TYPE_OPTIONS = [
-  { value: "podSelector", label: "Pod Selector" },
-  { value: "namespaceSelector", label: "Namespace Selector" },
-  { value: "ipBlock", label: "IP Block (CIDR)" },
+  { value: "podSelector", label: "Pod selector" },
+  { value: "namespaceSelector", label: "Namespace selector" },
+  { value: "ipBlock", label: "IP block (CIDR)" },
 ];
 
 function newLabelEntry(): LabelEntry {
@@ -105,27 +106,91 @@ function buildPeer(peer: NPPeerState): Record<string, unknown> {
     : { namespaceSelector: labels };
 }
 
+/** Why a set of label rows cannot be sent as typed, or null. */
+function labelRowsError(rows: LabelEntry[]): string | null {
+  if (rows.some((l) => !l.key.trim() && l.value.trim())) {
+    return "Every value needs a key. Enter the key or remove the row.";
+  }
+  const keys = rows.map((l) => l.key.trim()).filter(Boolean);
+  return new Set(keys).size === keys.length
+    ? null
+    : "Each label key can appear only once.";
+}
+
+function labelMap(rows: LabelEntry[]): Record<string, string> {
+  return Object.fromEntries(
+    rows.filter((l) => l.key.trim() !== "").map((l) => [l.key, l.value]),
+  );
+}
+
+function buildPorts(rule: NPRuleState) {
+  return rule.ports
+    .filter((p) => p.port > 0)
+    .map((p) => ({ port: p.port, protocol: p.protocol }));
+}
+
+// A direction that is switched off sends no rules: its rows are hidden and
+// unchecked, so they must not reach the manifest.
+function buildPayload(f: NetworkPolicyFormState) {
+  return {
+    name: f.name,
+    namespace: f.namespace,
+    podSelector: labelMap(f.podSelectorLabels),
+    policyTypes: f.policyTypes,
+    ingress: (f.policyTypes.includes("Ingress") ? f.ingressRules : []).map(
+      (rule) => ({
+        from: rule.peers.map(buildPeer),
+        ports: buildPorts(rule),
+      }),
+    ),
+    egress: (f.policyTypes.includes("Egress") ? f.egressRules : []).map(
+      (rule) => ({ to: rule.peers.map(buildPeer), ports: buildPorts(rule) }),
+    ),
+  };
+}
+
+/** Mirrors the backend's ToNetworkPolicy for the live pane. */
 function buildManifest(f: NetworkPolicyFormState): string {
-  const selectorLabels = f.podSelectorLabels
-    .filter((l) => l.key.trim())
-    .map((l) => `      ${l.key}: "${l.value}"`)
-    .join("\n");
-
-  let y = `apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: ${
-    f.name || "<name>"
-  }\n  namespace: ${f.namespace}\nspec:\n  podSelector:`;
-  y += selectorLabels
-    ? `\n    matchLabels:\n${selectorLabels}`
-    : `\n    matchLabels: {}`;
-  y += `\n  policyTypes:\n${f.policyTypes.map((t) => `    - ${t}`).join("\n")}`;
-
-  if (f.policyTypes.includes("Ingress") && f.ingressRules.length > 0) {
-    y += `\n  ingress:\n    - {}`;
-  }
-  if (f.policyTypes.includes("Egress") && f.egressRules.length > 0) {
-    y += `\n  egress:\n    - {}`;
-  }
-  return y;
+  const p = buildPayload(f);
+  const selector = (labels: object) =>
+    Object.keys(labels).length > 0 ? { matchLabels: labels } : {};
+  const peer = (input: Record<string, unknown>) => {
+    if (input.podSelector) {
+      return { podSelector: selector(input.podSelector as object) };
+    }
+    if (input.namespaceSelector) {
+      return { namespaceSelector: selector(input.namespaceSelector as object) };
+    }
+    const ip = input.ipBlock as { cidr: string; except: string[] };
+    return {
+      ipBlock: {
+        cidr: ip.cidr,
+        except: ip.except.length > 0 ? ip.except : undefined,
+      },
+    };
+  };
+  const list = <T,>(items: T[]) => (items.length > 0 ? items : undefined);
+  return stringify({
+    apiVersion: "networking.k8s.io/v1",
+    kind: "NetworkPolicy",
+    metadata: { name: p.name || "<name>", namespace: p.namespace },
+    spec: {
+      podSelector: selector(p.podSelector),
+      policyTypes: p.policyTypes,
+      ingress: list(
+        p.ingress.map((r) => ({
+          from: list(r.from.map(peer)),
+          ports: list(r.ports),
+        })),
+      ),
+      egress: list(
+        p.egress.map((r) => ({
+          to: list(r.to.map(peer)),
+          ports: list(r.ports),
+        })),
+      ),
+    },
+  });
 }
 
 export default function NetworkPolicyWizard({
@@ -323,6 +388,8 @@ export default function NetworkPolicyWizard({
       if (f.policyTypes.length === 0) {
         errs.policyTypes = "At least one policy type is required";
       }
+      const selectorError = labelRowsError(f.podSelectorLabels);
+      if (selectorError) errs.podSelector = selectorError;
     }
 
     if (step === 1) {
@@ -334,9 +401,13 @@ export default function NetworkPolicyWizard({
       ) => {
         rules.forEach((rule, ruleIdx) => {
           rule.ports.forEach((p, portIdx) => {
-            if (p.port !== 0 && (p.port < 1 || p.port > MAX_PORT)) {
-              errs[`${direction}[${ruleIdx}].ports[${portIdx}].port`] =
-                `Must be 1-${MAX_PORT}`;
+            const key = `${direction}[${ruleIdx}].ports[${portIdx}].port`;
+            // A blank port row is filtered from the payload, which would
+            // leave the rule open on every port.
+            if (p.port === 0) {
+              errs[key] = "Enter a port or remove the row";
+            } else if (p.port < 1 || p.port > MAX_PORT) {
+              errs[key] = `Must be 1-${MAX_PORT}`;
             }
           });
           // CRITICAL: reject half-filled peer rows per NetworkPolicy peer invariant
@@ -349,10 +420,12 @@ export default function NetworkPolicyWizard({
                 "Must be a valid CIDR (e.g. 10.0.0.0/8)";
             }
             peer.except.forEach((exc, excIdx) => {
-              if (exc && !CIDR_REGEX.test(exc)) {
+              if (!CIDR_REGEX.test(exc)) {
                 errs[
-                  `${direction}Rules[${ruleIdx}].peers[${peerIdx}].except[${excIdx}]`
-                ] = "Must be a valid CIDR";
+                  `${direction}[${ruleIdx}].peers[${peerIdx}].except[${excIdx}]`
+                ] = exc
+                  ? "Must be a valid CIDR"
+                  : "Enter a CIDR or remove the row";
               }
             });
             // FINDING #20: a podSelector/namespaceSelector with no non-empty
@@ -366,10 +439,16 @@ export default function NetworkPolicyWizard({
               if (!hasKey) {
                 const selectorKind =
                   peer.type === "podSelector"
-                    ? "Pod Selector"
-                    : "Namespace Selector";
+                    ? "Pod selector"
+                    : "Namespace selector";
                 errs[`${direction}[${ruleIdx}].peers[${peerIdx}].labels`] =
-                  `${selectorKind} peer must have at least one label key — an empty selector matches ALL pods/namespaces. Add a label or use IP Block instead.`;
+                  `${selectorKind} peer must have at least one label key, because an empty selector matches everything. Add a label or use an IP block.`;
+              } else {
+                const rowsError = labelRowsError(peer.labels);
+                if (rowsError) {
+                  errs[`${direction}[${ruleIdx}].peers[${peerIdx}].labels`] =
+                    rowsError;
+                }
               }
             }
           });
@@ -396,28 +475,7 @@ export default function NetworkPolicyWizard({
 
     const f = formRef.current;
 
-    const payload = {
-      name: f.name,
-      namespace: f.namespace,
-      podSelector: Object.fromEntries(
-        f.podSelectorLabels
-          .filter((l) => l.key.trim() !== "")
-          .map((l) => [l.key, l.value]),
-      ),
-      policyTypes: f.policyTypes,
-      ingress: f.ingressRules.map((rule) => ({
-        from: rule.peers.map(buildPeer),
-        ports: rule.ports
-          .filter((p) => p.port > 0)
-          .map((p) => ({ port: p.port, protocol: p.protocol })),
-      })),
-      egress: f.egressRules.map((rule) => ({
-        to: rule.peers.map(buildPeer),
-        ports: rule.ports
-          .filter((p) => p.port > 0)
-          .map((p) => ({ port: p.port, protocol: p.protocol })),
-      })),
-    };
+    const payload = buildPayload(f);
 
     try {
       const resp = await apiPost<{ yaml: string }>(
@@ -456,8 +514,8 @@ export default function NetworkPolicyWizard({
 
   return (
     <WizardShell
-      title="Create Network Policy"
-      subtitle={`Step ${currentStep + 1} of 3 · namespace ${f.namespace}`}
+      title="Create NetworkPolicy"
+      subtitle={`Namespace ${f.namespace}`}
       icon={
         <svg
           width="21"
@@ -489,162 +547,57 @@ export default function NetworkPolicyWizard({
     >
       {/* Step 0: Basics */}
       {currentStep === 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-            maxWidth: "460px",
-          }}
-        >
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "5px",
-              }}
-            >
-              Name <span style={{ color: "var(--error)" }}>*</span>
-            </label>
-            <input
-              type="text"
-              value={f.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              placeholder="my-network-policy"
-              className={WIZARD_INPUT_CLASS}
-            />
-            {errors.name && (
-              <p
-                style={{
-                  marginTop: "4px",
-                  fontSize: "11px",
-                  color: "var(--error)",
-                }}
-              >
-                {errors.name}
-              </p>
-            )}
-          </div>
+        <div className="flex flex-col gap-4">
+          <Input
+            id="netpol-name"
+            label="Name"
+            required
+            value={f.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="my-network-policy"
+            error={errors.name}
+          />
+          <Select
+            id="netpol-namespace"
+            label="Namespace"
+            required
+            value={f.namespace}
+            onChange={(e) => updateField("namespace", e.currentTarget.value)}
+            options={namespaces.map((ns) => ({ value: ns, label: ns }))}
+            error={errors.namespace}
+          />
 
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "5px",
-              }}
-            >
-              Namespace <span style={{ color: "var(--error)" }}>*</span>
-            </label>
-            <select
-              value={f.namespace}
-              onChange={(e) => updateField("namespace", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {namespaces.map((ns) => (
-                <option key={ns} value={ns}>
-                  {ns}
-                </option>
-              ))}
-            </select>
-            {errors.namespace && (
-              <p
-                style={{
-                  marginTop: "4px",
-                  fontSize: "11px",
-                  color: "var(--error)",
-                }}
-              >
-                {errors.namespace}
+          <fieldset className="flex flex-col gap-2">
+            <legend className="mb-1 text-sm font-medium text-text-secondary">
+              Pod selector
+            </legend>
+            {!f.podSelectorLabels.some((l) => l.key.trim()) && (
+              <p className="text-xs text-text-muted">
+                No labels, so the policy applies to every pod in {f.namespace}.
               </p>
             )}
-          </div>
-
-          {/* Pod Selector Labels */}
-          <div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: "6px",
-              }}
-            >
-              <label
-                style={{
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  color: "var(--text-secondary)",
-                }}
+            {f.podSelectorLabels.map((label, idx) => (
+              <div
+                key={podLabelKeys.keyAt(idx)}
+                className="flex items-center gap-2"
               >
-                Pod Selector Labels{" "}
-                <span
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: 400,
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  (empty = all pods)
-                </span>
-              </label>
-              <button
-                type="button"
-                onClick={addPodSelectorLabel}
-                style={{
-                  fontSize: "12px",
-                  color: "var(--accent)",
-                  background: "transparent",
-                  border: "none",
-                  cursor: "pointer",
-                  padding: 0,
-                }}
-              >
-                + Add Label
-              </button>
-            </div>
-            {f.podSelectorLabels.length === 0 && (
-              <p
-                style={{
-                  fontSize: "11px",
-                  color: "var(--text-muted)",
-                  fontStyle: "italic",
-                }}
-              >
-                No labels — policy applies to all pods in the namespace.
-              </p>
-            )}
-            <div
-              style={{ display: "flex", flexDirection: "column", gap: "6px" }}
-            >
-              {f.podSelectorLabels.map((label, idx) => (
-                <div
-                  key={podLabelKeys.keyAt(idx)}
-                  style={{ display: "flex", gap: "8px", alignItems: "center" }}
-                >
-                  <input
-                    type="text"
+                <div className="min-w-0 flex-1">
+                  <Input
+                    aria-label={`Pod selector key ${idx + 1}`}
                     value={label.key}
+                    title={label.key}
                     onChange={(e) =>
                       updatePodSelectorLabel(idx, "key", e.currentTarget.value)
                     }
                     placeholder="key"
-                    className={WIZARD_INPUT_CLASS}
-                    style={{ flex: 1 }}
                   />
-                  <span
-                    style={{ color: "var(--text-muted)", fontSize: "12px" }}
-                  >
-                    =
-                  </span>
-                  <input
-                    type="text"
+                </div>
+                <span className="text-xs text-text-muted">=</span>
+                <div className="min-w-0 flex-1">
+                  <Input
+                    aria-label={`Pod selector value ${idx + 1}`}
                     value={label.value}
+                    title={label.value}
                     onChange={(e) =>
                       updatePodSelectorLabel(
                         idx,
@@ -653,51 +606,31 @@ export default function NetworkPolicyWizard({
                       )
                     }
                     placeholder="value"
-                    className={WIZARD_INPUT_CLASS}
-                    style={{ flex: 1 }}
                   />
-                  <button
-                    type="button"
-                    onClick={() => removePodSelectorLabel(idx)}
-                    style={{
-                      fontSize: "13px",
-                      color: "var(--error)",
-                      background: "transparent",
-                      border: "none",
-                      cursor: "pointer",
-                      flexShrink: 0,
-                    }}
-                  >
-                    ×
-                  </button>
                 </div>
-              ))}
+                <RemoveButton
+                  onClick={() => removePodSelectorLabel(idx)}
+                  title={`Remove pod selector label ${idx + 1}`}
+                />
+              </div>
+            ))}
+            {errors.podSelector && (
+              <p className="text-sm text-danger">{errors.podSelector}</p>
+            )}
+            <div>
+              <AddButton onClick={addPodSelectorLabel}>Add label</AddButton>
             </div>
-          </div>
+          </fieldset>
 
-          {/* Policy Types */}
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "8px",
-              }}
-            >
-              Policy Types <span style={{ color: "var(--error)" }}>*</span>
-            </label>
-            <div style={{ display: "flex", gap: "20px" }}>
+          <fieldset>
+            <legend className="mb-2 text-sm font-medium text-text-secondary">
+              Policy types
+            </legend>
+            <div className="flex gap-6">
               {["Ingress", "Egress"].map((type) => (
                 <label
                   key={type}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    cursor: "pointer",
-                  }}
+                  className="flex items-center gap-2 text-sm text-text-secondary"
                 >
                   <input
                     type="checkbox"
@@ -705,199 +638,105 @@ export default function NetworkPolicyWizard({
                     onChange={(e) =>
                       togglePolicyType(type, e.currentTarget.checked)
                     }
-                    style={{ width: "15px", height: "15px" }}
+                    className="h-4 w-4 accent-brand"
                   />
-                  <span
-                    style={{
-                      fontSize: "13px",
-                      color: "var(--text-secondary)",
-                    }}
-                  >
-                    {type}
-                  </span>
+                  {type}
                 </label>
               ))}
             </div>
             {errors.policyTypes && (
-              <p
-                style={{
-                  marginTop: "6px",
-                  fontSize: "11px",
-                  color: "var(--error)",
-                }}
-              >
-                {errors.policyTypes}
-              </p>
+              <p className="mt-2 text-sm text-danger">{errors.policyTypes}</p>
             )}
-          </div>
+          </fieldset>
         </div>
       )}
 
       {/* Step 1: Rules */}
       {currentStep === 1 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
-          {/* Ingress Rules */}
+        <div className="flex flex-col gap-6">
           {f.policyTypes.includes("Ingress") && (
-            <div>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  marginBottom: "10px",
-                }}
-              >
-                <h3
-                  style={{
-                    margin: 0,
-                    fontSize: "14px",
-                    fontWeight: 600,
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  Ingress Rules
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => addRule("ingressRules")}
-                  style={{
-                    fontSize: "12px",
-                    color: "var(--accent)",
-                    background: "transparent",
-                    border: "none",
-                    cursor: "pointer",
-                    padding: 0,
-                  }}
-                >
-                  + Add Ingress Rule
-                </button>
-              </div>
+            <div className="flex flex-col gap-3">
+              <h2 className="m-0 text-sm font-medium text-text-primary">
+                Ingress rules
+              </h2>
               {f.ingressRules.length === 0 && (
-                <p
-                  style={{
-                    fontSize: "12px",
-                    color: "var(--text-muted)",
-                    fontStyle: "italic",
-                  }}
-                >
-                  No rules — all ingress traffic is denied by default.
+                <p className="text-xs text-text-muted">
+                  No rules, so this policy allows no incoming traffic to the
+                  selected pods. Other policies can still allow it.
                 </p>
               )}
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px",
-                }}
-              >
-                {f.ingressRules.map((rule, ruleIdx) => (
-                  <RuleEditor
-                    key={ingressKeys.keyAt(ruleIdx)}
-                    ruleIdx={ruleIdx}
-                    rule={rule}
-                    direction="Ingress"
-                    errors={errors}
-                    errorPrefix={`ingress[${ruleIdx}]`}
-                    onRemove={() => removeRule("ingressRules", ruleIdx)}
-                    onAddPeer={() => addPeer("ingressRules", ruleIdx)}
-                    onRemovePeer={(peerIdx) =>
-                      removePeer("ingressRules", ruleIdx, peerIdx)
-                    }
-                    onUpdatePeer={(peerIdx, updater) =>
-                      updatePeer("ingressRules", ruleIdx, peerIdx, updater)
-                    }
-                    onAddPort={() => addPort("ingressRules", ruleIdx)}
-                    onRemovePort={(portIdx) =>
-                      removePort("ingressRules", ruleIdx, portIdx)
-                    }
-                    onUpdatePort={(portIdx, field, value) =>
-                      updatePort("ingressRules", ruleIdx, portIdx, field, value)
-                    }
-                  />
-                ))}
+              {f.ingressRules.map((rule, ruleIdx) => (
+                <RuleEditor
+                  key={ingressKeys.keyAt(ruleIdx)}
+                  ruleIdx={ruleIdx}
+                  rule={rule}
+                  direction="Ingress"
+                  errors={errors}
+                  errorPrefix={`ingress[${ruleIdx}]`}
+                  onRemove={() => removeRule("ingressRules", ruleIdx)}
+                  onAddPeer={() => addPeer("ingressRules", ruleIdx)}
+                  onRemovePeer={(peerIdx) =>
+                    removePeer("ingressRules", ruleIdx, peerIdx)
+                  }
+                  onUpdatePeer={(peerIdx, updater) =>
+                    updatePeer("ingressRules", ruleIdx, peerIdx, updater)
+                  }
+                  onAddPort={() => addPort("ingressRules", ruleIdx)}
+                  onRemovePort={(portIdx) =>
+                    removePort("ingressRules", ruleIdx, portIdx)
+                  }
+                  onUpdatePort={(portIdx, field, value) =>
+                    updatePort("ingressRules", ruleIdx, portIdx, field, value)
+                  }
+                />
+              ))}
+              <div>
+                <AddButton onClick={() => addRule("ingressRules")}>
+                  Add ingress rule
+                </AddButton>
               </div>
             </div>
           )}
-
-          {/* Egress Rules */}
           {f.policyTypes.includes("Egress") && (
-            <div>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  marginBottom: "10px",
-                }}
-              >
-                <h3
-                  style={{
-                    margin: 0,
-                    fontSize: "14px",
-                    fontWeight: 600,
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  Egress Rules
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => addRule("egressRules")}
-                  style={{
-                    fontSize: "12px",
-                    color: "var(--accent)",
-                    background: "transparent",
-                    border: "none",
-                    cursor: "pointer",
-                    padding: 0,
-                  }}
-                >
-                  + Add Egress Rule
-                </button>
-              </div>
+            <div className="flex flex-col gap-3">
+              <h2 className="m-0 text-sm font-medium text-text-primary">
+                Egress rules
+              </h2>
               {f.egressRules.length === 0 && (
-                <p
-                  style={{
-                    fontSize: "12px",
-                    color: "var(--text-muted)",
-                    fontStyle: "italic",
-                  }}
-                >
-                  No rules — all egress traffic is denied by default.
+                <p className="text-xs text-text-muted">
+                  No rules, so this policy allows no outgoing traffic from the
+                  selected pods. Other policies can still allow it.
                 </p>
               )}
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px",
-                }}
-              >
-                {f.egressRules.map((rule, ruleIdx) => (
-                  <RuleEditor
-                    key={egressKeys.keyAt(ruleIdx)}
-                    ruleIdx={ruleIdx}
-                    rule={rule}
-                    direction="Egress"
-                    errors={errors}
-                    errorPrefix={`egress[${ruleIdx}]`}
-                    onRemove={() => removeRule("egressRules", ruleIdx)}
-                    onAddPeer={() => addPeer("egressRules", ruleIdx)}
-                    onRemovePeer={(peerIdx) =>
-                      removePeer("egressRules", ruleIdx, peerIdx)
-                    }
-                    onUpdatePeer={(peerIdx, updater) =>
-                      updatePeer("egressRules", ruleIdx, peerIdx, updater)
-                    }
-                    onAddPort={() => addPort("egressRules", ruleIdx)}
-                    onRemovePort={(portIdx) =>
-                      removePort("egressRules", ruleIdx, portIdx)
-                    }
-                    onUpdatePort={(portIdx, field, value) =>
-                      updatePort("egressRules", ruleIdx, portIdx, field, value)
-                    }
-                  />
-                ))}
+              {f.egressRules.map((rule, ruleIdx) => (
+                <RuleEditor
+                  key={egressKeys.keyAt(ruleIdx)}
+                  ruleIdx={ruleIdx}
+                  rule={rule}
+                  direction="Egress"
+                  errors={errors}
+                  errorPrefix={`egress[${ruleIdx}]`}
+                  onRemove={() => removeRule("egressRules", ruleIdx)}
+                  onAddPeer={() => addPeer("egressRules", ruleIdx)}
+                  onRemovePeer={(peerIdx) =>
+                    removePeer("egressRules", ruleIdx, peerIdx)
+                  }
+                  onUpdatePeer={(peerIdx, updater) =>
+                    updatePeer("egressRules", ruleIdx, peerIdx, updater)
+                  }
+                  onAddPort={() => addPort("egressRules", ruleIdx)}
+                  onRemovePort={(portIdx) =>
+                    removePort("egressRules", ruleIdx, portIdx)
+                  }
+                  onUpdatePort={(portIdx, field, value) =>
+                    updatePort("egressRules", ruleIdx, portIdx, field, value)
+                  }
+                />
+              ))}
+              <div>
+                <AddButton onClick={() => addRule("egressRules")}>
+                  Add egress rule
+                </AddButton>
               </div>
             </div>
           )}
@@ -957,168 +796,68 @@ function RuleEditor({
   onRemovePort,
   onUpdatePort,
 }: RuleEditorProps) {
-  const peerLabel = direction === "Ingress" ? "From" : "To";
   const peerKeys = useRowKeys(rule.peers.length);
   const portKeys = useRowKeys(rule.ports.length);
+  const name = `${direction.toLowerCase()} rule ${ruleIdx + 1}`;
 
   return (
-    <div
-      style={{
-        border: "1px solid var(--border-subtle)",
-        borderRadius: "10px",
-        padding: "14px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "14px",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-        }}
-      >
-        <span
-          style={{
-            fontSize: "12.5px",
-            fontWeight: 600,
-            color: "var(--text-secondary)",
-          }}
-        >
-          {direction} Rule {ruleIdx + 1}
+    <div className="flex flex-col gap-4 rounded-md border border-border-subtle p-3">
+      <div className="flex items-center justify-between">
+        <h3 className="m-0 text-sm font-medium text-text-secondary">
+          {direction} rule {ruleIdx + 1}
+        </h3>
+        <RemoveButton onClick={onRemove} title={`Remove ${name}`} />
+      </div>
+
+      {rule.peers.length === 0 && rule.ports.length === 0 && (
+        <p className="text-xs text-warning">
+          With no peers and no ports, this rule allows all{" "}
+          {direction.toLowerCase()} traffic.
+        </p>
+      )}
+
+      <div className="flex flex-col gap-2">
+        <span className="text-sm text-text-secondary">
+          {direction === "Ingress" ? "From" : "To"}
         </span>
-        <button
-          type="button"
-          onClick={onRemove}
-          style={{
-            fontSize: "11px",
-            color: "var(--error)",
-            background: "transparent",
-            border: "none",
-            cursor: "pointer",
-            padding: 0,
-          }}
-        >
-          Remove Rule
-        </button>
-      </div>
-
-      {/* Peers */}
-      <div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: "6px",
-          }}
-        >
-          <label
-            style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              color: "var(--text-muted)",
-            }}
-          >
-            {peerLabel} (Peers)
-          </label>
-          <button
-            type="button"
-            onClick={onAddPeer}
-            style={{
-              fontSize: "11px",
-              color: "var(--accent)",
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: 0,
-            }}
-          >
-            + Add Peer
-          </button>
-        </div>
         {rule.peers.length === 0 && (
-          <p
-            style={{
-              fontSize: "11px",
-              color: "var(--text-muted)",
-              fontStyle: "italic",
-            }}
-          >
-            No peers — matches all{" "}
-            {direction === "Ingress" ? "sources" : "destinations"}.
+          <p className="text-xs text-text-muted">
+            No peers, so this rule matches every{" "}
+            {direction === "Ingress" ? "source" : "destination"}.
           </p>
         )}
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          {rule.peers.map((peer, peerIdx) => (
-            <PeerEditor
-              key={peerKeys.keyAt(peerIdx)}
-              peer={peer}
-              errors={errors}
-              errorPrefix={`${errorPrefix}.peers[${peerIdx}]`}
-              onRemove={() => {
-                peerKeys.removeAt(peerIdx);
-                onRemovePeer(peerIdx);
-              }}
-              onUpdate={(updater) => onUpdatePeer(peerIdx, updater)}
-            />
-          ))}
+        {rule.peers.map((peer, peerIdx) => (
+          <PeerEditor
+            key={peerKeys.keyAt(peerIdx)}
+            peer={peer}
+            name={`${name} peer ${peerIdx + 1}`}
+            errors={errors}
+            errorPrefix={`${errorPrefix}.peers[${peerIdx}]`}
+            onRemove={() => {
+              peerKeys.removeAt(peerIdx);
+              onRemovePeer(peerIdx);
+            }}
+            onUpdate={(updater) => onUpdatePeer(peerIdx, updater)}
+          />
+        ))}
+        <div>
+          <AddButton onClick={onAddPeer}>Add peer</AddButton>
         </div>
       </div>
 
-      {/* Ports */}
-      <div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: "6px",
-          }}
-        >
-          <label
-            style={{
-              fontSize: "11px",
-              fontWeight: 600,
-              color: "var(--text-muted)",
-            }}
-          >
-            Ports
-          </label>
-          <button
-            type="button"
-            onClick={onAddPort}
-            style={{
-              fontSize: "11px",
-              color: "var(--accent)",
-              background: "transparent",
-              border: "none",
-              cursor: "pointer",
-              padding: 0,
-            }}
-          >
-            + Add Port
-          </button>
-        </div>
+      <div className="flex flex-col gap-2">
+        <span className="text-sm text-text-secondary">Ports</span>
         {rule.ports.length === 0 && (
-          <p
-            style={{
-              fontSize: "11px",
-              color: "var(--text-muted)",
-              fontStyle: "italic",
-            }}
-          >
-            No ports — all ports allowed.
+          <p className="text-xs text-text-muted">
+            No ports, so every port is allowed.
           </p>
         )}
-        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-          {rule.ports.map((p, portIdx) => (
-            <div
-              key={portKeys.keyAt(portIdx)}
-              style={{ display: "flex", gap: "8px", alignItems: "center" }}
-            >
-              <input
+        {rule.ports.map((p, portIdx) => (
+          <div key={portKeys.keyAt(portIdx)} className="flex items-start gap-2">
+            <div className="w-40">
+              <Input
+                id={`${errorPrefix}-port-${portIdx}`}
+                aria-label={`Port ${portIdx + 1} of ${name}`}
                 type="number"
                 value={p.port === 0 ? "" : p.port}
                 onChange={(e) =>
@@ -1131,47 +870,32 @@ function RuleEditor({
                 placeholder="Port (e.g. 80)"
                 min={1}
                 max={65535}
-                className={WIZARD_INPUT_CLASS}
-                style={{ width: "130px" }}
+                error={errors[`${errorPrefix}.ports[${portIdx}].port`]}
               />
-              <select
+            </div>
+            <div className="w-28">
+              <Select
+                aria-label={`Protocol ${portIdx + 1} of ${name}`}
                 value={p.protocol}
                 onChange={(e) =>
                   onUpdatePort(portIdx, "protocol", e.currentTarget.value)
                 }
-                className={WIZARD_INPUT_CLASS}
-                style={{ width: "90px" }}
-              >
-                {PROTOCOL_OPTIONS.map((proto) => (
-                  <option key={proto} value={proto}>
-                    {proto}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
+                options={PROTOCOL_OPTIONS.map((o) => ({ value: o, label: o }))}
+              />
+            </div>
+            <div className="pt-1">
+              <RemoveButton
+                title={`Remove port ${portIdx + 1} of ${name}`}
                 onClick={() => {
                   portKeys.removeAt(portIdx);
                   onRemovePort(portIdx);
                 }}
-                style={{
-                  fontSize: "13px",
-                  color: "var(--error)",
-                  background: "transparent",
-                  border: "none",
-                  cursor: "pointer",
-                  flexShrink: 0,
-                }}
-              >
-                ×
-              </button>
-              {errors[`${errorPrefix}.ports[${portIdx}].port`] && (
-                <p style={{ fontSize: "10px", color: "var(--error)" }}>
-                  {errors[`${errorPrefix}.ports[${portIdx}].port`]}
-                </p>
-              )}
+              />
             </div>
-          ))}
+          </div>
+        ))}
+        <div>
+          <AddButton onClick={onAddPort}>Add port</AddButton>
         </div>
       </div>
     </div>
@@ -1182,6 +906,8 @@ function RuleEditor({
 
 interface PeerEditorProps {
   peer: NPPeerState;
+  /** e.g. "ingress rule 1 peer 2", for control labels. */
+  name: string;
   errors: Record<string, string>;
   errorPrefix: string;
   onRemove: () => void;
@@ -1190,6 +916,7 @@ interface PeerEditorProps {
 
 function PeerEditor({
   peer,
+  name,
   errors,
   errorPrefix,
   onRemove,
@@ -1233,258 +960,113 @@ function PeerEditor({
   };
 
   return (
-    <div
-      style={{
-        background: "var(--bg-elevated)",
-        borderRadius: "8px",
-        padding: "10px",
-        display: "flex",
-        flexDirection: "column",
-        gap: "8px",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-        }}
-      >
-        <select
-          value={peer.type}
-          onChange={(e) => {
-            // Read before the updater runs: React clears currentTarget once
-            // the handler returns, and updaters run later.
-            const type = e.currentTarget.value as NPPeerState["type"];
-            onUpdate((p) => ({
-              ...p,
-              type,
-              labels: [newLabelEntry()],
-              cidr: "",
-              except: [],
-            }));
-          }}
-          className={WIZARD_INPUT_CLASS}
-          style={{ width: "180px" }}
-        >
-          {PEER_TYPE_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          onClick={onRemove}
-          style={{
-            fontSize: "11px",
-            color: "var(--error)",
-            background: "transparent",
-            border: "none",
-            cursor: "pointer",
-            padding: 0,
-          }}
-        >
-          Remove
-        </button>
+    <div className="flex flex-col gap-2 border-t border-border-subtle pt-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="w-56">
+          <Select
+            aria-label={`Type of ${name}`}
+            value={peer.type}
+            onChange={(e) => {
+              // Read before the updater runs: React clears currentTarget once
+              // the handler returns, and updaters run later.
+              const type = e.currentTarget.value as NPPeerState["type"];
+              onUpdate((p) => ({
+                ...p,
+                type,
+                labels: [newLabelEntry()],
+                cidr: "",
+                except: [],
+              }));
+            }}
+            options={PEER_TYPE_OPTIONS}
+          />
+        </div>
+        <RemoveButton onClick={onRemove} title={`Remove ${name}`} />
       </div>
 
-      {/* Label selectors */}
       {(peer.type === "podSelector" || peer.type === "namespaceSelector") && (
-        <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginBottom: "5px",
-            }}
-          >
-            <span style={{ fontSize: "10px", color: "var(--text-muted)" }}>
-              {peer.type === "podSelector" ? "Pod" : "Namespace"} Labels
-            </span>
-            <button
-              type="button"
-              onClick={addLabel}
-              style={{
-                fontSize: "10px",
-                color: "var(--accent)",
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                padding: 0,
-              }}
-            >
-              + Add Label
-            </button>
-          </div>
-          {peer.labels.length === 0 && (
-            <p
-              style={{
-                fontSize: "10px",
-                color: "var(--text-muted)",
-                fontStyle: "italic",
-              }}
-            >
-              No labels — matches all.
-            </p>
-          )}
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            {peer.labels.map((label, idx) => (
-              <div
-                key={labelKeys.keyAt(idx)}
-                style={{ display: "flex", gap: "6px", alignItems: "center" }}
-              >
-                <input
-                  type="text"
+        <div className="flex flex-col gap-2">
+          <span className="text-xs text-text-muted">
+            {peer.type === "podSelector" ? "Pod" : "Namespace"} labels
+          </span>
+          {peer.labels.map((label, idx) => (
+            <div key={labelKeys.keyAt(idx)} className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <Input
+                  aria-label={`Label key ${idx + 1} of ${name}`}
                   value={label.key}
+                  title={label.key}
                   onChange={(e) =>
                     updateLabel(idx, "key", e.currentTarget.value)
                   }
                   placeholder="key"
-                  className={WIZARD_INPUT_CLASS}
-                  style={{ flex: 1 }}
                 />
-                <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>
-                  =
-                </span>
-                <input
-                  type="text"
+              </div>
+              <span className="text-xs text-text-muted">=</span>
+              <div className="min-w-0 flex-1">
+                <Input
+                  aria-label={`Label value ${idx + 1} of ${name}`}
                   value={label.value}
+                  title={label.value}
                   onChange={(e) =>
                     updateLabel(idx, "value", e.currentTarget.value)
                   }
                   placeholder="value"
-                  className={WIZARD_INPUT_CLASS}
-                  style={{ flex: 1 }}
                 />
-                <button
-                  type="button"
-                  onClick={() => removeLabel(idx)}
-                  style={{
-                    fontSize: "13px",
-                    color: "var(--error)",
-                    background: "transparent",
-                    border: "none",
-                    cursor: "pointer",
-                    flexShrink: 0,
-                  }}
-                >
-                  ×
-                </button>
               </div>
-            ))}
-          </div>
+              <RemoveButton
+                onClick={() => removeLabel(idx)}
+                title={`Remove label ${idx + 1} of ${name}`}
+              />
+            </div>
+          ))}
           {errors[`${errorPrefix}.labels`] && (
-            <p
-              style={{
-                marginTop: "4px",
-                fontSize: "10px",
-                color: "var(--error)",
-              }}
-            >
+            <p className="text-sm text-danger">
               {errors[`${errorPrefix}.labels`]}
             </p>
           )}
+          <div>
+            <AddButton onClick={addLabel}>Add label</AddButton>
+          </div>
         </div>
       )}
 
-      {/* IP Block */}
       {peer.type === "ipBlock" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "10px",
-                color: "var(--text-muted)",
-                marginBottom: "3px",
-              }}
-            >
-              CIDR
-            </label>
-            <input
-              type="text"
-              value={peer.cidr}
-              onChange={(e) => {
-                const cidr = e.currentTarget.value;
-                onUpdate((p) => ({ ...p, cidr }));
-              }}
-              placeholder="10.0.0.0/8"
-              className={WIZARD_INPUT_CLASS}
-            />
-            {errors[`${errorPrefix}.cidr`] && (
-              <p
-                style={{
-                  marginTop: "3px",
-                  fontSize: "10px",
-                  color: "var(--error)",
-                }}
-              >
-                {errors[`${errorPrefix}.cidr`]}
-              </p>
-            )}
-          </div>
-          <div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: "4px",
-              }}
-            >
-              <label style={{ fontSize: "10px", color: "var(--text-muted)" }}>
-                Except CIDRs
-              </label>
-              <button
-                type="button"
-                onClick={addExcept}
-                style={{
-                  fontSize: "10px",
-                  color: "var(--accent)",
-                  background: "transparent",
-                  border: "none",
-                  cursor: "pointer",
-                  padding: 0,
-                }}
-              >
-                + Add Except
-              </button>
+        <div className="flex flex-col gap-2">
+          <Input
+            id={`${errorPrefix}-cidr`}
+            label="CIDR"
+            value={peer.cidr}
+            onChange={(e) => {
+              const cidr = e.currentTarget.value;
+              onUpdate((p) => ({ ...p, cidr }));
+            }}
+            placeholder="10.0.0.0/8"
+            error={errors[`${errorPrefix}.cidr`]}
+          />
+          <span className="text-xs text-text-muted">Except CIDRs</span>
+          {peer.except.map((ex, idx) => (
+            <div key={exceptKeys.keyAt(idx)} className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <Input
+                  id={`${errorPrefix}-except-${idx}`}
+                  aria-label={`Except CIDR ${idx + 1} of ${name}`}
+                  value={ex}
+                  onChange={(e) => updateExcept(idx, e.currentTarget.value)}
+                  placeholder="192.168.0.0/24"
+                  error={errors[`${errorPrefix}.except[${idx}]`]}
+                />
+              </div>
+              <div className="pt-1">
+                <RemoveButton
+                  onClick={() => removeExcept(idx)}
+                  title={`Remove except CIDR ${idx + 1} of ${name}`}
+                />
+              </div>
             </div>
-            <div
-              style={{ display: "flex", flexDirection: "column", gap: "4px" }}
-            >
-              {peer.except.map((ex, idx) => (
-                <div
-                  key={exceptKeys.keyAt(idx)}
-                  style={{ display: "flex", gap: "6px", alignItems: "center" }}
-                >
-                  <input
-                    type="text"
-                    value={ex}
-                    onChange={(e) => updateExcept(idx, e.currentTarget.value)}
-                    placeholder="192.168.0.0/24"
-                    className={WIZARD_INPUT_CLASS}
-                    style={{ flex: 1 }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => removeExcept(idx)}
-                    style={{
-                      fontSize: "13px",
-                      color: "var(--error)",
-                      background: "transparent",
-                      border: "none",
-                      cursor: "pointer",
-                      flexShrink: 0,
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
+          ))}
+          <div>
+            <AddButton onClick={addExcept}>Add except CIDR</AddButton>
           </div>
         </div>
       )}

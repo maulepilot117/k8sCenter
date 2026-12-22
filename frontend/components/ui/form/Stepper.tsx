@@ -13,7 +13,7 @@ export default function Stepper({
   onChange,
 }: StepperProps) {
   const btn = {
-    width: "42px",
+    width: "40px",
     height: "40px",
     border: "none",
     cursor: "pointer",
@@ -27,7 +27,7 @@ export default function Stepper({
         display: "flex",
         alignItems: "center",
         width: "140px",
-        borderRadius: "9px",
+        borderRadius: "8px",
         overflow: "hidden",
         border: "1px solid var(--border-subtle)",
       }}
@@ -35,6 +35,7 @@ export default function Stepper({
       <button
         type="button"
         style={btn}
+        aria-label="Decrease"
         onClick={() => onChange(Math.max(min, value - 1))}
       >
         −
@@ -44,7 +45,8 @@ export default function Stepper({
           flex: 1,
           textAlign: "center",
           fontSize: "15px",
-          fontWeight: 650,
+          fontWeight: 500,
+          fontVariantNumeric: "tabular-nums",
           background: "var(--bg-surface)",
           height: "40px",
           display: "flex",
@@ -58,6 +60,7 @@ export default function Stepper({
       <button
         type="button"
         style={btn}
+        aria-label="Increase"
         onClick={() => onChange(Math.min(max, value + 1))}
       >
         +

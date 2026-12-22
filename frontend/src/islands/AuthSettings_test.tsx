@@ -82,15 +82,14 @@ async function click(el: Element) {
   await settle();
 }
 
-test("the providers tab lists each provider with its type badge", async () => {
+test("the providers tab names each provider once", async () => {
   await renderLoaded();
   expect(calls[0].url).toContain("/v1/auth/providers");
   body().getByText("Local");
   body().getByText("Corp SSO");
-  body().getByText("oidc · corp");
-  body().getByText("LOCAL");
-  body().getByText("OIDC", { selector: "span" });
-  body().getByText("LDAP", { selector: "span" });
+  body().getByText("OIDC · corp");
+  body().getByText("LDAP · dir");
+  expect(body().queryByText(/local ·|^local$|^LOCAL$/)).toBeNull();
 });
 
 test("no providers shows the empty message", async () => {
@@ -99,22 +98,28 @@ test("no providers shows the empty message", async () => {
   body().getByText("No providers configured.");
 });
 
-test("a failed provider load fails silently and shows the empty list", async () => {
+test("a failed provider load says so, not that none are configured", async () => {
   failProviders = true;
   await renderLoaded();
-  body().getByText("Configured Providers");
-  body().getByText("No providers configured.");
+  body().getByText("The sign-in providers could not be loaded.");
+  expect(body().queryByText("No providers configured.")).toBeNull();
+  failProviders = false;
+  // Still failed until the retry answers: an empty list would be a claim.
+  fireEvent.click(button("Retry"));
+  expect(body().queryByText("No providers configured.")).toBeNull();
+  await settle();
+  body().getByText("Corp SSO");
 });
 
 test("the OIDC test needs an issuer, sends it and reports success", async () => {
   await renderLoaded();
   fireEvent.click(button("OIDC"));
-  body().getByText("OIDC Provider Configuration");
-  await click(button("Test Discovery"));
+  body().getByText("OIDC provider configuration");
+  await click(button("Test discovery"));
   expect(calls.some((c) => c.url.includes("test-oidc"))).toBe(false);
 
-  type(input("Test Issuer URL"), "https://issuer.example");
-  await click(button("Test Discovery"));
+  type(input("Test issuer URL"), "https://issuer.example");
+  await click(button("Test discovery"));
   const call = calls.find((c) => c.url.endsWith("/settings/auth/test-oidc"));
   expect(call?.method).toBe("POST");
   expect(call?.body).toEqual({ issuerURL: "https://issuer.example" });
@@ -125,24 +130,29 @@ test("the OIDC test reports a failure", async () => {
   testFails = "unreachable";
   await renderLoaded();
   fireEvent.click(button("OIDC"));
-  type(input("Test Issuer URL"), "https://issuer.example");
-  await click(button("Test Discovery"));
+  type(input("Test issuer URL"), "https://issuer.example");
+  await click(button("Test discovery"));
   body().getByText("OIDC test failed: API error 502: unreachable");
 });
 
-test("the LDAP test needs both fields and sends them", async () => {
+test("the LDAP test needs all three fields and sends them", async () => {
   await renderLoaded();
   fireEvent.click(button("LDAP"));
   type(input("Test LDAP URL"), "ldaps://ldap.example:636");
-  await click(button("Test Connection"));
+  await click(button("Test connection"));
   expect(calls.some((c) => c.url.includes("test-ldap"))).toBe(false);
 
-  type(input("Test Bind DN"), "cn=ro,dc=example");
-  await click(button("Test Connection"));
+  type(input("Test bind DN"), "cn=ro,dc=example");
+  await click(button("Test connection"));
+  expect(calls.some((c) => c.url.includes("test-ldap"))).toBe(false);
+
+  type(input("Test bind password"), "s3cret");
+  await click(button("Test connection"));
   const call = calls.find((c) => c.url.endsWith("/settings/auth/test-ldap"));
   expect(call?.body).toEqual({
     url: "ldaps://ldap.example:636",
     bindDN: "cn=ro,dc=example",
+    bindPassword: "s3cret",
   });
   body().getByText("LDAP connection successful");
 });
@@ -150,14 +160,14 @@ test("the LDAP test needs both fields and sends them", async () => {
 test("switching tabs clears the result and keeps the typed test values", async () => {
   await renderLoaded();
   fireEvent.click(button("OIDC"));
-  type(input("Test Issuer URL"), "https://issuer.example");
-  await click(button("Test Discovery"));
+  type(input("Test issuer URL"), "https://issuer.example");
+  await click(button("Test discovery"));
   body().getByText("OIDC discovery successful");
   fireEvent.click(button("LDAP"));
   expect(body().queryByText("OIDC discovery successful")).toBeNull();
   fireEvent.click(button("OIDC"));
   expect(body().queryByText("OIDC discovery successful")).toBeNull();
-  expect(input("Test Issuer URL").value).toBe("https://issuer.example");
+  expect(input("Test issuer URL").value).toBe("https://issuer.example");
 });
 
 // ------------------------------------- require-passkeys policy (passkey plan U16)

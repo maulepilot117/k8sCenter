@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/Button.tsx";
+import { AddButton } from "@/components/ui/AddButton.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { NamespaceSelect } from "@/components/ui/NamespaceSelect.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import type {
   ExternalSecretWizardForm,
   ExternalSecretWizardStoreOption,
@@ -16,6 +18,8 @@ interface ExternalSecretFormProps {
   namespaces: string[];
   stores: ExternalSecretWizardStoreOption[];
   storesLoading: boolean;
+  /** Set when a store list request failed, so an empty list is not read as none. */
+  storesError?: string;
   onUpdate: (field: keyof ExternalSecretWizardForm, value: unknown) => void;
   onUpdateData: (
     index: number,
@@ -41,11 +45,37 @@ interface PathDiscoveryState {
   paths: string[];
   loading: boolean;
   error: string | null;
+  truncated: boolean;
+  /** True once the server has answered for the selected store. */
+  probed: boolean;
 }
 
-/** Helper text shown below the path field when path-discovery is unsupported. */
-const FREE_TEXT_HELPER =
-  "This provider doesn't expose path discovery. Enter the remote key path manually (e.g. `secret/data/myapp/db`).";
+const NOT_PROBED = {
+  supported: false,
+  paths: [],
+  loading: false,
+  error: null,
+  truncated: false,
+  probed: false,
+};
+
+function pathHint(d: PathDiscoveryState, storeKind: string | undefined) {
+  if (d.loading) return "Loading paths…";
+  if (d.error) return d.error;
+  if (d.supported) {
+    const n = d.paths.length;
+    // Also empty when the user may not list Secrets, so claim nothing more.
+    if (n === 0) return "No Secret names to suggest. Enter the name by hand.";
+    if (d.truncated) return `First ${n} Secret names. Type more to narrow.`;
+    return `${n} Secret name${n === 1 ? "" : "s"} suggested`;
+  }
+  if (storeKind === "ClusterSecretStore") {
+    return "Paths are not listed for a ClusterSecretStore. Enter the key by hand.";
+  }
+  if (d.probed)
+    return "This provider does not list paths. Enter the key by hand.";
+  return "The name or path of the secret in the store.";
+}
 
 export function ExternalSecretForm({
   form,
@@ -53,6 +83,7 @@ export function ExternalSecretForm({
   namespaces,
   stores,
   storesLoading,
+  storesError,
   onUpdate,
   onUpdateData,
   onAddDataItem,
@@ -63,18 +94,20 @@ export function ExternalSecretForm({
   // other providers leave `supported` false so the row renders a free-text
   // input with helper text.
   const [discovery, setDiscovery] = useState<PathDiscoveryState>({
-    supported: false,
+    ...NOT_PROBED,
     provider: "",
-    paths: [],
-    loading: false,
-    error: null,
   });
+
+  // A SecretStore is only usable from its own namespace.
+  const storeOptions = stores.filter(
+    (s) =>
+      s.kind === form.storeRefKind &&
+      (s.kind === "ClusterSecretStore" || s.namespace === form.namespace),
+  );
 
   // Resolve the selected store (by name + kind) to surface its provider so the
   // form can decide whether to enable typeahead.
-  const selectedStore = stores.find(
-    (s) => s.name === form.storeRefName && s.kind === form.storeRefKind,
-  );
+  const selectedStore = storeOptions.find((s) => s.name === form.storeRefName);
   // The debounced fetch fires after the render that scheduled it, so it reads
   // the store and discovery state current when it runs.
   const storeKind = selectedStore?.kind;
@@ -116,6 +149,8 @@ export function ExternalSecretForm({
           paths: resp.data.paths ?? [],
           loading: false,
           error: null,
+          truncated: !!resp.data.truncated,
+          probed: true,
         });
       })
       .catch((err) => {
@@ -123,11 +158,9 @@ export function ExternalSecretForm({
         // Ignore abort errors — they're caused by our own cancellation.
         if (err instanceof DOMException && err.name === "AbortError") return;
         setDiscovery({
-          supported: false,
+          ...NOT_PROBED,
           provider: target.provider,
-          paths: [],
-          loading: false,
-          error: "Couldn't load paths — enter manually",
+          error: "Could not load paths. Enter the key by hand.",
         });
       });
   }, []);
@@ -140,13 +173,7 @@ export function ExternalSecretForm({
       // ClusterSecretStore + missing store: typeahead off until the user picks
       // a namespaced store. ClusterSecretStores can't be probed by this
       // endpoint (it requires a namespace).
-      setDiscovery({
-        supported: false,
-        provider: storeProvider ?? "",
-        paths: [],
-        loading: false,
-        error: null,
-      });
+      setDiscovery({ ...NOT_PROBED, provider: storeProvider ?? "" });
       return;
     }
     fetchPaths({
@@ -209,7 +236,7 @@ export function ExternalSecretForm({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="max-w-2xl space-y-5">
       <div className="grid grid-cols-2 gap-4">
         <Input
           id="es-name"
@@ -238,7 +265,7 @@ export function ExternalSecretForm({
           </label>
           <select
             id="es-store-kind"
-            className="block w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary"
+            className={FORM_CONTROL_CLASS}
             value={form.storeRefKind}
             onChange={(e) =>
               onUpdate(
@@ -253,18 +280,20 @@ export function ExternalSecretForm({
         </div>
 
         <div className="space-y-1">
-          <label
-            htmlFor="es-store-name"
-            className="block text-sm font-medium text-text-secondary"
-          >
-            Store
-            <span aria-hidden="true" className="text-danger ml-0.5">
+          <div className="flex items-baseline gap-0.5">
+            <label
+              htmlFor="es-store-name"
+              className="block text-sm font-medium text-text-secondary"
+            >
+              Store
+            </label>
+            <span aria-hidden="true" className="text-sm text-danger">
               *
             </span>
-          </label>
+          </div>
           <select
             id="es-store-name"
-            className="block w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary"
+            className={FORM_CONTROL_CLASS}
             value={form.storeRefName}
             onChange={(e) => onUpdate("storeRefName", e.currentTarget.value)}
             aria-invalid={errors["storeRef.name"] ? "true" : undefined}
@@ -276,19 +305,25 @@ export function ExternalSecretForm({
             <option value="">
               {storesLoading ? "Loading…" : "Select a store"}
             </option>
-            {stores
-              .filter((s) => s.kind === form.storeRefKind)
-              .map((s) => (
-                <option
-                  key={`${s.kind}:${s.namespace ?? ""}:${s.name}`}
-                  value={s.name}
-                >
-                  {s.name}
-                  {s.namespace ? ` (${s.namespace})` : ""}
-                  {s.provider ? ` — ${s.provider}` : ""}
-                </option>
-              ))}
+            {storeOptions.map((s) => (
+              <option key={s.name} value={s.name}>
+                {s.name}
+                {s.provider ? ` (${s.provider})` : ""}
+              </option>
+            ))}
           </select>
+          {storesError ? (
+            <p className="text-sm text-danger">{storesError}</p>
+          ) : (
+            !storesLoading &&
+            storeOptions.length === 0 && (
+              <p className="text-xs text-text-muted">
+                {form.storeRefKind === "SecretStore"
+                  ? "No SecretStore listed in this namespace."
+                  : "No ClusterSecretStore listed."}
+              </p>
+            )
+          )}
           {errors["storeRef.name"] && (
             <p id="es-store-name-error" className="text-sm text-danger">
               {errors["storeRef.name"]}
@@ -317,19 +352,15 @@ export function ExternalSecretForm({
           value={form.refreshInterval}
           onChange={(e) => onUpdate("refreshInterval", e.currentTarget.value)}
           placeholder="1h"
-          description="Go duration. Leave blank to use ESO's default. Use `0` to disable polling."
+          description="A Go duration such as 30m. Blank uses ESO's default; 0 reads once without polling."
           error={errors.refreshInterval}
         />
       </div>
 
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-text-primary">
-            Data items
-          </h3>
-          <Button variant="ghost" onClick={onAddDataItem}>
-            + Add data item
-          </Button>
+          <h3 className="text-sm font-medium text-text-primary">Data items</h3>
+          <AddButton onClick={onAddDataItem}>Add data item</AddButton>
         </div>
         {errors.data && <p className="text-sm text-danger">{errors.data}</p>}
 
@@ -339,17 +370,14 @@ export function ExternalSecretForm({
             className="rounded-md border border-border-primary p-4 space-y-3"
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs uppercase tracking-wide text-text-muted">
+              <span className="text-sm font-medium text-text-secondary">
                 Data item {idx + 1}
               </span>
               {form.data.length > 1 && (
-                <button
-                  type="button"
-                  className="text-xs text-text-muted hover:text-danger"
+                <RemoveButton
                   onClick={() => removeRow(idx)}
-                >
-                  Remove
-                </button>
+                  title={`Remove data item ${idx + 1}`}
+                />
               )}
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -376,15 +404,17 @@ export function ExternalSecretForm({
               />
             </div>
             <div className="space-y-1">
-              <label
-                htmlFor={`es-data-${idx}-key`}
-                className="block text-sm font-medium text-text-secondary"
-              >
-                Remote key
-                <span aria-hidden="true" className="text-danger ml-0.5">
+              <div className="flex items-baseline gap-0.5">
+                <label
+                  htmlFor={`es-data-${idx}-key`}
+                  className="block text-sm font-medium text-text-secondary"
+                >
+                  Remote key
+                </label>
+                <span aria-hidden="true" className="text-sm text-danger">
                   *
                 </span>
-              </label>
+              </div>
               <input
                 id={`es-data-${idx}-key`}
                 type="text"
@@ -396,7 +426,7 @@ export function ExternalSecretForm({
                     ? "Start typing to search…"
                     : "secret/data/myapp"
                 }
-                className="block w-full rounded-md border border-border-primary bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-brand/50"
+                className={FORM_CONTROL_CLASS}
                 aria-invalid={
                   errors[`data[${idx}].remoteRef.key`] ? "true" : undefined
                 }
@@ -410,17 +440,7 @@ export function ExternalSecretForm({
                 </datalist>
               )}
               <p id={`es-data-${idx}-hint`} className="text-xs text-text-muted">
-                {discovery.loading
-                  ? "Loading paths…"
-                  : discovery.error
-                    ? discovery.error
-                    : discovery.supported
-                      ? discovery.paths.length === 0
-                        ? "No paths found in this namespace"
-                        : `${discovery.paths.length} path${
-                            discovery.paths.length === 1 ? "" : "s"
-                          } available`
-                      : FREE_TEXT_HELPER}
+                {pathHint(discovery, selectedStore?.kind)}
               </p>
               {errors[`data[${idx}].remoteRef.key`] && (
                 <p className="text-sm text-danger">

@@ -24,7 +24,10 @@ interface WizardShellProps {
   onBack: () => void;
   onNext: () => void;
   nextLabel: string;
-  /** live manifest text — pass undefined to hide the right pane */
+  /**
+   * Outline of the object, updated as the form changes; the review step has
+   * the full manifest. Undefined hides the right pane.
+   */
   yaml?: string;
   /** the active step's form */
   children: ReactNode;
@@ -68,8 +71,8 @@ export default function WizardShell({
     display: "flex",
     alignItems: "center",
     gap: "8px",
-    padding: "8px 20px",
-    borderRadius: "9px",
+    padding: "8px 16px",
+    borderRadius: "8px",
     border: "none",
     cursor: primaryDisabled ? "not-allowed" : "pointer",
     opacity: primaryDisabled ? 0.5 : 1,
@@ -123,7 +126,7 @@ export default function WizardShell({
         className="glass-elevated"
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: "980px",
+          width: "1120px",
           maxWidth: "96vw",
           // A fixed height, not a max: the sheet keeps its size from step to
           // step so the footer stays put, and the review step's editor can
@@ -131,7 +134,7 @@ export default function WizardShell({
           height: "min(860px, 90vh)",
           display: "flex",
           flexDirection: "column",
-          borderRadius: "20px",
+          borderRadius: "16px",
           overflow: "hidden",
         }}
       >
@@ -142,41 +145,21 @@ export default function WizardShell({
             alignItems: "center",
             justifyContent: "space-between",
             gap: "16px",
-            padding: "18px 22px",
+            padding: "16px 24px",
             borderBottom: "1px solid var(--border-subtle)",
             flexShrink: 0,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: "13px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
             {icon && (
-              <span
-                style={{
-                  width: "40px",
-                  height: "40px",
-                  borderRadius: "11px",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  background: "var(--accent-dim)",
-                  color: "var(--accent)",
-                  flexShrink: 0,
-                }}
-              >
-                {icon}
-              </span>
+              <span className="flex shrink-0 text-text-muted">{icon}</span>
             )}
             <div>
-              <div
-                style={{
-                  fontSize: "17px",
-                  fontWeight: 700,
-                  letterSpacing: "-0.01em",
-                }}
-              >
+              <h1 className="m-0 text-base font-medium text-text-primary">
                 {title}
-              </div>
+              </h1>
               {subtitle && (
-                <div style={{ fontSize: "12.5px", color: "var(--text-muted)" }}>
+                <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
                   {subtitle}
                 </div>
               )}
@@ -190,7 +173,7 @@ export default function WizardShell({
             style={{
               width: "32px",
               height: "32px",
-              borderRadius: "9px",
+              borderRadius: "8px",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -231,7 +214,7 @@ export default function WizardShell({
               style={{
                 flex: 1,
                 minWidth: 0,
-                padding: "24px 26px",
+                padding: "24px",
                 overflowY: "auto",
                 display: "flex",
                 flexDirection: "column",
@@ -242,7 +225,8 @@ export default function WizardShell({
               </WizardPrimaryActionContext.Provider>
             </div>
 
-            {yaml !== undefined && (
+            {/* The review step registers an action and has the full manifest */}
+            {yaml !== undefined && !action && (
               <div
                 style={{
                   width: "368px",
@@ -265,20 +249,12 @@ export default function WizardShell({
                 >
                   <span
                     style={{
-                      width: "7px",
-                      height: "7px",
-                      borderRadius: "50%",
-                      background: "var(--success)",
-                    }}
-                  />
-                  <span
-                    style={{
                       fontSize: "12px",
-                      fontWeight: 600,
+                      fontWeight: 500,
                       color: "var(--text-secondary)",
                     }}
                   >
-                    Live manifest
+                    Manifest outline
                   </span>
                 </div>
                 <div style={{ flex: 1, overflow: "auto" }}>
@@ -296,7 +272,7 @@ export default function WizardShell({
             alignItems: "center",
             justifyContent: "space-between",
             gap: "16px",
-            padding: "15px 22px",
+            padding: "16px 24px",
             borderTop: "1px solid var(--border-subtle)",
             flexShrink: 0,
           }}
@@ -306,34 +282,34 @@ export default function WizardShell({
             onClick={guardedCancel}
             disabled={busy}
             style={{
-              padding: "9px 16px",
-              borderRadius: "9px",
+              padding: "8px 16px",
+              borderRadius: "8px",
               border: "none",
               cursor: busy ? "not-allowed" : "pointer",
               background: "transparent",
               color: "var(--text-muted)",
               fontSize: "13px",
-              fontWeight: 600,
+              fontWeight: 500,
               fontFamily: "inherit",
               opacity: busy ? 0.4 : 1,
             }}
           >
             Cancel
           </button>
-          <div style={{ display: "flex", gap: "10px" }}>
+          <div style={{ display: "flex", gap: "8px" }}>
             {current > 0 && (
               <button
                 type="button"
                 onClick={onBack}
                 style={{
-                  padding: "9px 18px",
-                  borderRadius: "9px",
+                  padding: "8px 16px",
+                  borderRadius: "8px",
                   cursor: "pointer",
                   background: "var(--bg-elevated)",
                   border: "1px solid var(--border-subtle)",
                   color: "var(--text-secondary)",
                   fontSize: "13px",
-                  fontWeight: 600,
+                  fontWeight: 500,
                   fontFamily: "inherit",
                 }}
               >

@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/Input.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { ApiError, api, apiGet, errorExtraFlag } from "@/lib/api.ts";
 import { STEP_UP_CANCELLED } from "@/lib/step-up.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 
 /** GET/PUT /v1/settings/passkeys. */
 export interface PasskeyHostname {
@@ -312,7 +313,7 @@ export function PasskeyHostnameCard({
                 rows={2}
                 value={origins}
                 onChange={(e) => setOrigins(e.currentTarget.value)}
-                className="block w-full rounded-md border border-border-primary bg-surface px-3 py-2 font-mono text-sm text-text-primary shadow-sm transition-colors focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/50"
+                className={`${FORM_CONTROL_CLASS} font-mono`}
               />
               <p className="text-xs text-text-muted">
                 The exact addresses people sign in from, one per line, such as
@@ -320,6 +321,11 @@ export function PasskeyHostnameCard({
               </p>
             </div>
             {error && <Alert>{error}</Alert>}
+            {(!rpId.trim() || !origins.trim()) && (
+              <p className="text-xs text-text-muted">
+                Enter a hostname and at least one address to save.
+              </p>
+            )}
             <div className="flex gap-2">
               <Button
                 type="button"

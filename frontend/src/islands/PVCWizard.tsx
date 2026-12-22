@@ -26,12 +26,15 @@ interface PVCFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Name, size & access" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Name, size and access" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const SIZE_UNITS = ["Mi", "Gi", "Ti"];
-const ACCESS_MODE_VALUES = ACCESS_MODES.map((m) => m.value);
+const ACCESS_MODE_OPTIONS = ACCESS_MODES.map((m) => ({
+  value: m.value,
+  label: `${m.label} (${m.desc.toLowerCase()})`,
+}));
 
 function initialState(): PVCFormState {
   return {
@@ -151,8 +154,8 @@ export default function PVCWizard({ onClose }: { onClose?: () => void }) {
 
   return (
     <WizardShell
-      title="Create PVC"
-      subtitle={`Step ${step + 1} of 2 · namespace ${form.namespace}`}
+      title="Create PersistentVolumeClaim"
+      subtitle={`Namespace ${form.namespace}`}
       icon={
         <svg
           width="21"
@@ -180,14 +183,7 @@ export default function PVCWizard({ onClose }: { onClose?: () => void }) {
       yaml={step === 0 ? buildManifest(form) : undefined}
     >
       {step === 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-            maxWidth: "440px",
-          }}
-        >
+        <div className="flex max-w-2xl flex-col gap-4">
           <Field label="Name">
             <TextField
               value={form.name}
@@ -195,15 +191,7 @@ export default function PVCWizard({ onClose }: { onClose?: () => void }) {
               placeholder="e.g. my-data"
             />
             {errors.name && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.name}
-              </p>
+              <p className="text-xs text-danger">{errors.name}</p>
             )}
           </Field>
 
@@ -214,34 +202,21 @@ export default function PVCWizard({ onClose }: { onClose?: () => void }) {
               onChange={(v) => updateField("namespace", v)}
             />
             {errors.namespace && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.namespace}
-              </p>
+              <p className="text-xs text-danger">{errors.namespace}</p>
             )}
           </Field>
 
-          <Field label="Storage Class">
+          <Field label="StorageClass">
             <Select
               value={form.storageClassName}
-              options={["", ...scNames]}
+              options={[
+                { value: "", label: "Select a StorageClass" },
+                ...scNames,
+              ]}
               onChange={(v) => updateField("storageClassName", v)}
             />
             {errors.storageClassName && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.storageClassName}
-              </p>
+              <p className="text-xs text-danger">{errors.storageClassName}</p>
             )}
           </Field>
 
@@ -261,22 +236,14 @@ export default function PVCWizard({ onClose }: { onClose?: () => void }) {
               />
             </div>
             {errors.sizeValue && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.sizeValue}
-              </p>
+              <p className="text-xs text-danger">{errors.sizeValue}</p>
             )}
           </Field>
 
-          <Field label="Access Mode">
-            <Segmented
+          <Field label="Access mode">
+            <Select
               value={form.accessMode}
-              options={ACCESS_MODE_VALUES}
+              options={ACCESS_MODE_OPTIONS}
               onChange={(v) => updateField("accessMode", v)}
             />
           </Field>

@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Input } from "@/components/ui/Input.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import type { BackupStorageLocation } from "@/lib/velero-types.ts";
-import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX } from "@/lib/wizard-constants.ts";
+import {
+  CoverageNote,
+  NamespaceScopeField,
+} from "@/src/components/velero/NamespaceScopeField.tsx";
 import {
   useVolumeDataDefault,
   VolumeDataField,
@@ -28,19 +34,19 @@ interface ScheduleFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Name, schedule & storage" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Name, schedule and storage" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const CRON_PRESETS = [
-  { value: "0 * * * *", label: "Hourly (at minute 0)" },
-  { value: "0 0 * * *", label: "Daily (at midnight UTC)" },
-  { value: "0 0 * * 0", label: "Weekly (Sunday at midnight)" },
-  { value: "0 0 1 * *", label: "Monthly (1st at midnight)" },
+  { value: "0 * * * *", label: "Hourly" },
+  { value: "0 0 * * *", label: "Daily at midnight" },
+  { value: "0 0 * * 0", label: "Weekly on Sunday" },
+  { value: "0 0 1 * *", label: "Monthly on the 1st" },
 ];
 
 const TTL_OPTIONS = [
-  { value: "", label: "Default" },
+  { value: "", label: "Velero default" },
   { value: "24h", label: "1 day" },
   { value: "168h", label: "7 days" },
   { value: "720h", label: "30 days" },
@@ -62,6 +68,8 @@ function initialState(): ScheduleFormState {
   };
 }
 
+const SUBTITLE = "Recurring Velero backup";
+
 interface Props {
   onClose?: () => void;
 }
@@ -76,6 +84,7 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
 
   const [namespaceList] = useNamespaces();
   const [bsls, setBsls] = useState<BackupStorageLocation[]>([]);
+  const [bslsFailed, setBslsFailed] = useState(false);
   const volume = useVolumeDataDefault((m) =>
     setForm((prev) => ({ ...prev, volumeData: m })),
   );
@@ -84,6 +93,8 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewGen = useRef(0);
+  // Tells a hand-edited manifest apart from the one the form produced.
+  const [generatedYaml, setGeneratedYaml] = useState("");
 
   // Fetch BSLs
   useEffect(() => {
@@ -106,7 +117,7 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => setBslsFailed(true));
   }, []);
 
   useDirtyGuard(dirty);
@@ -161,6 +172,7 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
       );
       if (gen !== previewGen.current) return;
       setPreviewYaml(resp.data.yaml);
+      setGeneratedYaml(resp.data.yaml);
     } catch (e: unknown) {
       if (gen !== previewGen.current) return;
       setPreviewError(e instanceof Error ? e.message : "Preview failed");
@@ -205,7 +217,7 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
           <path d="M12 14v2l1 1" />
         </svg>
       }
-      subtitle={`Step ${currentStep + 1} of 2`}
+      subtitle={SUBTITLE}
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -215,157 +227,85 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
       onBack={goBack}
       onNext={currentStep === 0 ? goNext : close}
       nextLabel={currentStep === 0 ? "Continue" : "Close"}
-      yaml={previewYaml || undefined}
     >
       {currentStep === 0 && (
-        <div className="space-y-6">
-          {/* Name */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-schedule-name"
-            >
-              Schedule Name *
-            </label>
-            <input
-              id="velero-schedule-name"
-              type="text"
-              value={form.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-              placeholder="daily-backup"
-            />
-            {errors.name && (
-              <p className="text-xs text-error mt-1">{errors.name}</p>
-            )}
-          </div>
+        <div className="flex max-w-2xl flex-col gap-4">
+          <Input
+            id="velero-schedule-name"
+            label="Schedule name"
+            required
+            value={form.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="daily-backup"
+            error={errors.name}
+          />
 
-          {/* Cron Schedule */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-schedule-cron"
-            >
-              Schedule (Cron) *
-            </label>
-            <div className="flex gap-2 mb-2">
+          <div className="space-y-2">
+            <div className="flex flex-wrap gap-2">
               {CRON_PRESETS.map((preset) => (
                 <button
                   key={preset.value}
                   type="button"
+                  aria-pressed={form.schedule === preset.value}
                   onClick={() => updateField("schedule", preset.value)}
-                  className={`px-2 py-1 text-xs rounded border ${
+                  className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
                     form.schedule === preset.value
-                      ? "border-accent bg-accent/10 text-accent"
-                      : "border-border-primary text-text-muted hover:border-text-muted"
+                      ? "border-brand bg-brand/10 text-text-primary"
+                      : "border-border-primary text-text-secondary hover:border-text-muted"
                   }`}
                 >
                   {preset.label}
                 </button>
               ))}
             </div>
-            <input
+            <Input
               id="velero-schedule-cron"
-              type="text"
+              label="Schedule (cron)"
+              required
               value={form.schedule}
               onChange={(e) => updateField("schedule", e.currentTarget.value)}
-              className={`${WIZARD_INPUT_CLASS} font-mono`}
+              className="font-mono"
               placeholder="0 0 * * *"
+              description="Minute, hour, day of month, month, day of week. Times are in UTC unless the Velero server uses another time zone."
+              error={errors.schedule}
             />
-            {errors.schedule && (
-              <p className="text-xs text-error mt-1">{errors.schedule}</p>
-            )}
-            <p className="text-xs text-text-muted mt-1">
-              Format: minute hour day-of-month month day-of-week
-            </p>
           </div>
 
-          {/* Included Namespaces */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-schedule-namespaces"
-            >
-              Include Namespaces
-            </label>
-            <p className="text-xs text-text-muted mb-2">
-              Leave empty to back up all namespaces.
-            </p>
-            <select
-              id="velero-schedule-namespaces"
-              multiple
-              onChange={(e) =>
-                updateField(
-                  "includedNamespaces",
-                  Array.from(e.currentTarget.selectedOptions).map(
-                    (o) => o.value,
-                  ),
-                )
-              }
-              className={`${WIZARD_INPUT_CLASS} h-32`}
-            >
-              {namespaceList.map((ns) => (
-                <option
-                  key={ns}
-                  value={ns}
-                  // The selection of a multi-select is not a single value the
-                  // JSX types accept, so each option carries its own state.
-                  ref={(el) => {
-                    if (el) el.selected = form.includedNamespaces.includes(ns);
-                  }}
-                >
-                  {ns}
-                </option>
-              ))}
-            </select>
-          </div>
+          <NamespaceScopeField
+            id="velero-schedule-namespaces"
+            namespaces={namespaceList}
+            selected={form.includedNamespaces}
+            verb="backed up"
+            onChange={(v) => updateField("includedNamespaces", v)}
+          />
 
-          {/* Storage Location */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-schedule-storage-location"
-            >
-              Storage Location
-            </label>
-            <select
-              id="velero-schedule-storage-location"
-              value={form.storageLocation}
-              onChange={(e) =>
-                updateField("storageLocation", e.currentTarget.value)
-              }
-              className={WIZARD_INPUT_CLASS}
-            >
-              <option value="">Default</option>
-              {bsls.map((bsl) => (
-                <option key={bsl.name} value={bsl.name}>
-                  {bsl.name} ({bsl.provider}){bsl.default ? " - default" : ""}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            id="velero-schedule-storage-location"
+            label="Storage location"
+            description={
+              bslsFailed ? "Could not list storage locations." : undefined
+            }
+            value={form.storageLocation}
+            onChange={(e) =>
+              updateField("storageLocation", e.currentTarget.value)
+            }
+          >
+            <option value="">Default</option>
+            {bsls.map((bsl) => (
+              <option key={bsl.name} value={bsl.name}>
+                {bsl.name} ({bsl.provider}){bsl.default ? " - default" : ""}
+              </option>
+            ))}
+          </Select>
 
-          {/* TTL */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-schedule-ttl"
-            >
-              Retention (TTL)
-            </label>
-            <select
-              id="velero-schedule-ttl"
-              value={form.ttl}
-              onChange={(e) => updateField("ttl", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {TTL_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            id="velero-schedule-ttl"
+            label="Retention (TTL)"
+            description="How long Velero keeps each backup. Its own default is 30 days unless the server is configured otherwise."
+            value={form.ttl}
+            onChange={(e) => updateField("ttl", e.currentTarget.value)}
+            options={TTL_OPTIONS}
+          />
 
           <VolumeDataField
             id="velero-schedule-volume-data"
@@ -378,24 +318,30 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
             }}
           />
 
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                id="paused"
-                checked={form.paused}
-                onChange={(e) => updateField("paused", e.currentTarget.checked)}
-                className="rounded border-border-primary"
-              />
-              <label
-                htmlFor="paused"
-                className="text-sm font-medium text-text-primary"
-              >
-                Create paused (won't run until unpaused)
-              </label>
-            </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="paused"
+              checked={form.paused}
+              onChange={(e) => updateField("paused", e.currentTarget.checked)}
+              className="rounded border-border-primary"
+            />
+            <label
+              htmlFor="paused"
+              className="text-sm font-medium text-text-primary"
+            >
+              Create paused (will not run until unpaused)
+            </label>
           </div>
         </div>
+      )}
+
+      {currentStep === 1 && !previewLoading && !previewError && (
+        <CoverageNote
+          selected={form.includedNamespaces}
+          verb="backed up"
+          edited={previewYaml !== generatedYaml}
+        />
       )}
 
       {currentStep === 1 && (
@@ -404,7 +350,7 @@ export default function VeleroScheduleWizard({ onClose }: Props) {
           onYamlChange={setPreviewYaml}
           loading={previewLoading}
           error={previewError}
-          detailBasePath="/backup/schedules"
+          listPath="/backup/schedules"
           onDirtyChange={setDirty}
         />
       )}

@@ -61,13 +61,13 @@ const AUTH_METHODS: {
     id: "jwt",
     label: "IAM (IRSA)",
     description:
-      "Workload identity via a Kubernetes service account JWT. Recommended for EKS.",
+      "A Kubernetes service account assumes an IAM role through IRSA.",
   },
   {
     id: "secretRef",
     label: "Static credentials",
     description:
-      "Access Key ID + Secret Access Key stored in Kubernetes Secrets.",
+      "An access key ID and secret access key stored in Kubernetes Secrets.",
   },
 ];
 
@@ -152,13 +152,12 @@ export function AWSPSForm({ spec, errors, onUpdateSpec }: AWSPSFormProps) {
 
   return (
     <div className="space-y-5">
-      <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-        Configure the AWS Parameter Store connection and authentication method.
-        The Parameter Store path is set in the ExternalSecret{" "}
-        <code className="font-mono">remoteRef.key</code>, not here. Credentials
-        must already exist as Kubernetes Secrets in this namespace; this wizard
-        only references them — it never holds AWS credentials directly.
-      </div>
+      <p className="text-sm text-text-muted">
+        The AWS region and how ESO signs in. The parameter path is set on each
+        ExternalSecret, not here. Credentials stay in Kubernetes Secrets that
+        must already exist. Enter their names and keys here, never the
+        credential itself.
+      </p>
 
       {/* Top-level fields */}
       <div className="grid grid-cols-2 gap-4">
@@ -183,7 +182,7 @@ export function AWSPSForm({ spec, errors, onUpdateSpec }: AWSPSFormProps) {
           placeholder="arn:aws:iam::123456789012:role/my-role"
           description={
             method === "jwt"
-              ? "Role ARN bound to the service account via IRSA annotation."
+              ? "ESO assumes this role after signing in with the service account."
               : "IAM role to assume before reading parameters. Leave blank to use the pod's identity directly."
           }
           error={errors.role}
@@ -192,12 +191,14 @@ export function AWSPSForm({ spec, errors, onUpdateSpec }: AWSPSFormProps) {
 
       {/* Auth method picker */}
       <div className="space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Authentication method
-          <span aria-hidden="true" className="text-danger ml-0.5">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">
+            Authentication method
+          </h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
+        </div>
         <div className="grid gap-2 sm:grid-cols-2">
           {AUTH_METHODS.map((m) => {
             const active = method === m.id;
@@ -281,9 +282,9 @@ function JWTAuthFields({ block, errors, onPatch }: JWTAuthFieldsProps) {
   }
 
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-3">
-      <h4 className="text-sm font-medium text-text-primary">
-        IAM workload identity (IRSA)
+    <div className="space-y-3">
+      <h4 className="text-sm font-medium text-text-secondary">
+        Service account
       </h4>
       <Input
         id="awsps-jwt-sa-name"
@@ -292,7 +293,7 @@ function JWTAuthFields({ block, errors, onPatch }: JWTAuthFieldsProps) {
         value={saName}
         onChange={(e) => patchSARef(e.currentTarget.value)}
         placeholder="my-app"
-        description="Kubernetes ServiceAccount annotated with the IAM role ARN (set above)."
+        description="Kubernetes ServiceAccount annotated with its IAM role ARN for IRSA."
         error={errors["auth.jwt.serviceAccountRef.name"]}
       />
     </div>
@@ -321,9 +322,9 @@ function StaticCredsAuthFields({
   const sakRef = srBlock.secretAccessKeySecretRef ?? {};
 
   return (
-    <div className="rounded-md border border-border-primary p-4 space-y-4">
+    <div className="space-y-4">
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Access Key ID Secret reference
         </h4>
         <div className="grid grid-cols-2 gap-3">
@@ -352,7 +353,7 @@ function StaticCredsAuthFields({
         </div>
       </div>
       <div>
-        <h4 className="text-sm font-medium text-text-primary mb-2">
+        <h4 className="text-sm font-medium text-text-secondary mb-2">
           Secret Access Key Secret reference
         </h4>
         <div className="grid grid-cols-2 gap-3">

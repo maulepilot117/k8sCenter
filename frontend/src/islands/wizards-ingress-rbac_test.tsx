@@ -110,11 +110,11 @@ function fillIngressBasics(name = "web") {
 
 test("Ingress: required fields then Next advances to the review step", async () => {
   render(<IngressWizard onClose={() => {}} />);
-  body().getByText("Step 1 of 2", { exact: false });
   fillIngressBasics();
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
-  expect(body().queryByPlaceholderText("my-ingress")).toBeNull();
+  await waitFor(() =>
+    expect(body().queryByPlaceholderText("my-ingress")).toBeNull(),
+  );
 });
 
 test("Ingress: an empty name and service show errors and do not advance", async () => {
@@ -124,7 +124,7 @@ test("Ingress: an empty name and service show errors and do not advance", async 
     "Must be lowercase alphanumeric with hyphens, 1-63 characters",
   );
   body().getByText("Required");
-  body().getByText("Step 1 of 2", { exact: false });
+  body().getByPlaceholderText("my-ingress");
   expect(previewCall("ingress")).toBeUndefined();
 });
 
@@ -167,12 +167,12 @@ test("Ingress: a path row without a service blocks Next and none is dropped", as
   render(<IngressWizard onClose={() => {}} />);
   type(body().getByPlaceholderText("my-ingress"), "web");
   type(body().getByPlaceholderText("my-service"), "frontend");
-  click(body().getByRole("button", { name: "+ Add Path" }));
+  click(body().getByRole("button", { name: "Add path" }));
   // The second path row is half filled: a path, no backend service.
   type(body().getAllByPlaceholderText("/")[1], "/half");
   await next();
   body().getByText("Required");
-  body().getByText("Step 1 of 2", { exact: false });
+  body().getByPlaceholderText("my-ingress");
   expect(previewCall("ingress")).toBeUndefined();
 });
 
@@ -187,8 +187,8 @@ test("Ingress: a path that does not start with a slash blocks Next", async () =>
 
 test("Ingress: removing a rule keeps the other rules' values", () => {
   render(<IngressWizard onClose={() => {}} />);
-  click(body().getByRole("button", { name: "+ Add Rule" }));
-  click(body().getByRole("button", { name: "+ Add Rule" }));
+  click(body().getByRole("button", { name: "Add rule" }));
+  click(body().getByRole("button", { name: "Add rule" }));
   const hosts = () =>
     body().getAllByPlaceholderText("example.com") as HTMLInputElement[];
   const services = () =>
@@ -199,7 +199,7 @@ test("Ingress: removing a rule keeps the other rules' values", () => {
   type(services()[1], "svc-b");
   type(hosts()[2], "c.example.com");
   type(services()[2], "svc-c");
-  click(body().getAllByRole("button", { name: "Remove Rule" })[1]);
+  click(body().getByTitle("Remove rule 2"));
   expect(hosts().map((h) => h.value)).toEqual([
     "a.example.com",
     "c.example.com",
@@ -209,13 +209,13 @@ test("Ingress: removing a rule keeps the other rules' values", () => {
 
 test("Ingress: removing a path keeps the other paths' values", () => {
   render(<IngressWizard onClose={() => {}} />);
-  click(body().getByRole("button", { name: "+ Add Path" }));
-  click(body().getByRole("button", { name: "+ Add Path" }));
+  click(body().getByRole("button", { name: "Add path" }));
+  click(body().getByRole("button", { name: "Add path" }));
   const paths = () => body().getAllByPlaceholderText("/") as HTMLInputElement[];
   type(paths()[0], "/one");
   type(paths()[1], "/two");
   type(paths()[2], "/three");
-  click(body().getAllByText("×")[1]);
+  click(body().getByTitle("Remove path 2 of rule 1"));
   expect(paths().map((p) => p.value)).toEqual(["/one", "/three"]);
 });
 
@@ -285,7 +285,7 @@ test("RoleBinding: required fields then Next advances through the steps", async 
   render(<RoleBindingWizard clusterScoped={false} onClose={() => {}} />);
   type(body().getByPlaceholderText("e.g. my-binding"), "ops-binding");
   await next();
-  await waitFor(() => body().getByText("Role Type"));
+  await waitFor(() => body().getByText("Role type"));
   expect(body().queryByPlaceholderText("e.g. my-binding")).toBeNull();
   await pickClusterRole();
   await next();
@@ -305,10 +305,10 @@ test("RoleBinding: no role selected blocks the Role step", async () => {
   render(<RoleBindingWizard clusterScoped={false} onClose={() => {}} />);
   type(body().getByPlaceholderText("e.g. my-binding"), "ops-binding");
   await next();
-  await waitFor(() => body().getByText("Role Type"));
+  await waitFor(() => body().getByText("Role type"));
   await next();
   body().getByText("A role must be selected");
-  body().getByText("Role Type");
+  body().getByText("Role type");
 });
 
 test("RoleBinding: typing marks the wizard dirty", () => {
@@ -338,8 +338,8 @@ test("RoleBinding: the review step posts a ClusterRole reference and every subje
   render(<RoleBindingWizard clusterScoped={false} onClose={() => {}} />);
   await reachSubjects();
   type(body().getByPlaceholderText("Subject name"), "alice");
-  click(body().getByRole("button", { name: /Add Subject/ }));
-  click(body().getByRole("button", { name: /Add Subject/ }));
+  click(body().getByRole("button", { name: "Add subject" }));
+  click(body().getByRole("button", { name: "Add subject" }));
   const kinds = () => all<HTMLSelectElement>("select");
   choose(kinds()[1], "Group");
   choose(kinds()[2], "ServiceAccount");
@@ -364,7 +364,7 @@ test("RoleBinding: choosing Role lists the namespace roles and posts kind Role",
   render(<RoleBindingWizard clusterScoped={false} onClose={() => {}} />);
   type(body().getByPlaceholderText("e.g. my-binding"), "reader");
   await next();
-  await waitFor(() => body().getByText("Role Type"));
+  await waitFor(() => body().getByText("Role type"));
   choose(all("select")[0], "Role");
   await waitFor(() => body().getByText("pod-reader"));
   expect(body().queryByText("cluster-admin")).toBeNull();
@@ -381,7 +381,7 @@ test("RoleBinding: switching the role type clears the chosen role", async () => 
   render(<RoleBindingWizard clusterScoped={false} onClose={() => {}} />);
   type(body().getByPlaceholderText("e.g. my-binding"), "reader");
   await next();
-  await waitFor(() => body().getByText("Role Type"));
+  await waitFor(() => body().getByText("Role type"));
   await pickClusterRole();
   choose(all("select")[0], "Role");
   await waitFor(() => body().getByText("pod-reader"));
@@ -409,13 +409,80 @@ test("RoleBinding: a cluster-scoped binding posts clusterScope without a namespa
 test("RoleBinding: removing a subject keeps the other rows' values", async () => {
   render(<RoleBindingWizard clusterScoped={false} onClose={() => {}} />);
   await reachSubjects();
-  click(body().getByRole("button", { name: /Add Subject/ }));
-  click(body().getByRole("button", { name: /Add Subject/ }));
+  click(body().getByRole("button", { name: "Add subject" }));
+  click(body().getByRole("button", { name: "Add subject" }));
   const names = () =>
     body().getAllByPlaceholderText("Subject name") as HTMLInputElement[];
   type(names()[0], "first");
   type(names()[1], "second");
   type(names()[2], "third");
-  click(body().getAllByTitle("Remove subject")[1]);
+  click(body().getByTitle("Remove subject 2"));
   expect(names().map((n) => n.value)).toEqual(["first", "third"]);
+});
+
+test("Ingress: the live manifest shows every rule, path and the class field", () => {
+  render(<IngressWizard onClose={() => {}} />);
+  type(body().getByPlaceholderText("nginx (optional)"), "traefik");
+  click(body().getByRole("button", { name: "Add path" }));
+  type(body().getAllByPlaceholderText("/")[1], "/second");
+  const manifest = body().getByText("Manifest outline").closest("div")
+    ?.parentElement?.textContent;
+  expect(manifest).toContain("ingressClassName");
+  expect(manifest).toContain("/second");
+  expect(manifest).not.toContain("kubernetes.io/ingress.class");
+});
+
+test("RoleBinding: a failed role list says so instead of looking empty", async () => {
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    if (String(input).includes("/v1/resources/clusterroles")) {
+      return new Response(
+        JSON.stringify({ error: { message: "forbidden here" } }),
+        { status: 403, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return answer(input as string, init);
+  }) as typeof fetch;
+  render(<RoleBindingWizard clusterScoped={true} onClose={() => {}} />);
+  type(body().getByPlaceholderText("e.g. my-binding"), "ops-binding");
+  await next();
+  await waitFor(() => body().getByRole("alert"));
+  expect(body().getByRole("alert").textContent).toStartWith(
+    "Could not load roles: ",
+  );
+});
+
+test("RoleBinding: changing the namespace drops the Role picked in the old one", async () => {
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    const names = url.includes("/v1/resources/roles/")
+      ? ["reader"]
+      : url.endsWith("/v1/resources/namespaces")
+        ? ["default", "team-a"]
+        : null;
+    return names
+      ? new Response(
+          JSON.stringify({
+            data: names.map((name) => ({ metadata: { name } })),
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        )
+      : answer(input as string, init);
+  }) as typeof fetch;
+  render(<RoleBindingWizard clusterScoped={false} onClose={() => {}} />);
+  const select = (name: RegExp) =>
+    body().getByLabelText(name) as HTMLSelectElement;
+  type(body().getByPlaceholderText("e.g. my-binding"), "b");
+  await next();
+  fireEvent.change(select(/Role type/), { target: { value: "Role" } });
+  await waitFor(() => body().getByRole("option", { name: "reader" }));
+  fireEvent.change(select(/^Role\b(?! type)/), { target: { value: "reader" } });
+  click(body().getByRole("button", { name: /^Back/ }));
+  await waitFor(() => body().getByRole("option", { name: "team-a" }));
+  fireEvent.change(select(/Namespace/), { target: { value: "team-a" } });
+  await next();
+  await next();
+  body().getByText("A role must be selected");
+  globalThis.fetch = answer;
 });

@@ -1,4 +1,14 @@
-import type { ReactNode } from "react";
+import { createContext, type ReactNode, useContext, useId } from "react";
+
+const FieldContext = createContext<{ id: string; hintId?: string } | null>(
+  null,
+);
+
+/** Ids that tie a text or select control to the Field around it. */
+export function useFieldControl() {
+  const field = useContext(FieldContext);
+  return { id: field?.id, "aria-describedby": field?.hintId };
+}
 
 /** Label + optional hint wrapper used by every wizard/form field. */
 export default function Field({
@@ -10,30 +20,23 @@ export default function Field({
   hint?: string;
   children: ReactNode;
 }) {
+  const id = useId();
+  const hintId = hint ? `${id}-hint` : undefined;
   return (
-    <div>
+    <div className="space-y-1">
       <label
-        style={{
-          display: "block",
-          fontSize: "12.5px",
-          fontWeight: 600,
-          color: "var(--text-secondary)",
-          marginBottom: "7px",
-        }}
+        htmlFor={id}
+        className="block text-sm font-medium text-text-secondary"
       >
         {label}
       </label>
-      {children}
+      <FieldContext.Provider value={{ id, hintId }}>
+        {children}
+      </FieldContext.Provider>
       {hint && (
-        <div
-          style={{
-            fontSize: "11.5px",
-            color: "var(--text-muted)",
-            marginTop: "6px",
-          }}
-        >
+        <p id={hintId} className="text-xs text-text-muted">
           {hint}
-        </div>
+        </p>
       )}
     </div>
   );

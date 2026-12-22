@@ -82,7 +82,7 @@ test("Input puts className on the input beside its own classes", () => {
   const { container } = render(<Input label="Name" className={PROBE} />);
   const classes = classesOf(container.querySelector("input"));
   expect(classes).toContain(PROBE);
-  expect(classes).toContain("shadow-sm");
+  expect(classes).toContain("rounded-md");
 });
 
 test("Select puts className on the select beside its own classes", () => {
@@ -95,5 +95,5 @@ test("Select puts className on the select beside its own classes", () => {
   );
   const classes = classesOf(container.querySelector("select"));
   expect(classes).toContain(PROBE);
-  expect(classes).toContain("shadow-sm");
+  expect(classes).toContain("rounded-md");
 });

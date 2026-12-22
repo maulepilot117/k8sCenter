@@ -20,106 +20,105 @@ const PROVIDERS: ProviderEntry[] = [
     id: "vault",
     title: "HashiCorp Vault",
     description:
-      "On-prem or cloud Vault. KV v2 + Transit. Token / Kubernetes / AppRole / JWT / Cert auth.",
+      "On-prem or cloud Vault, KV v1 or v2. Token, Kubernetes, AppRole, JWT or certificate auth.",
   },
   {
     id: "aws",
     title: "AWS Secrets Manager",
-    description: "Region-scoped. IAM workload identity or static keys.",
+    description:
+      "Region-scoped. An IAM role through a service account (IRSA), or static keys.",
   },
   {
     id: "awsps",
     title: "AWS Parameter Store",
     description:
-      "Region-scoped. IAM workload identity. Standard or advanced parameter tier.",
+      "Region-scoped parameters. An IAM role through a service account (IRSA), or static keys.",
   },
   {
     id: "azurekv",
     title: "Azure Key Vault",
     description:
-      "Vault URL + tenant. Managed identity, service principal, or workload identity.",
+      "Vault URL. Managed identity, service principal or workload identity.",
   },
   {
     id: "gcpsm",
     title: "GCP Secret Manager",
-    description: "Project ID. Workload identity or service account key.",
+    description:
+      "Project ID. Workload identity, a service account key or default credentials.",
   },
   {
     id: "kubernetes",
     title: "Kubernetes (cross-namespace)",
     description:
-      "Read Secrets from another namespace via service account impersonation.",
+      "Secrets from another namespace or cluster. ServiceAccount, bearer token or client certificate.",
   },
   {
     id: "akeyless",
     title: "Akeyless",
-    description: "JWT / Kubernetes / plain auth. Free-text item path.",
+    description:
+      "Kubernetes auth, or an access ID with a key, password or token.",
   },
   {
     id: "doppler",
     title: "Doppler",
-    description: "Service token. Project + config selectors.",
+    description: "Project and config. Service token or OIDC.",
   },
   {
     id: "onepassword",
     title: "1Password Connect",
-    description: "Connect token + host URL. Vault name → priority mapping.",
+    description:
+      "Connect server URL and token. Vaults are searched in priority order.",
   },
   {
     id: "bitwardensecretsmanager",
     title: "Bitwarden Secrets Manager",
-    description: "Access token. Project picker.",
+    description:
+      "Machine account access token. Needs ESO's Bitwarden SDK server.",
   },
   {
     id: "conjur",
     title: "CyberArk Conjur",
-    description: "API key or JWT. Free-text path.",
+    description: "API key or JWT.",
   },
   {
     id: "infisical",
     title: "Infisical",
-    description: "Universal-auth (machine identity). Project + environment.",
+    description: "Universal Auth machine identity. Project and environment.",
   },
   {
     id: "pulumi",
     title: "Pulumi ESC",
-    description:
-      "Pulumi Environments, Secrets & Configuration. Org + project + environment.",
+    description: "Access token. Organization, project and environment.",
   },
   {
     id: "passbolt",
     title: "Passbolt",
-    description:
-      "Passbolt CE / Pro. GPG private key + passphrase. Resource UUID references.",
+    description: "GPG private key and passphrase.",
   },
   {
     id: "keepersecurity",
     title: "Keeper Secrets Manager",
-    description:
-      "KSM config blob (base64). Records by record UID; folder-scoped.",
+    description: "Secrets Manager config (base64). One shared folder.",
   },
   {
     id: "onboardbase",
     title: "Onboardbase",
-    description: "API key + passcode. Project + environment binding.",
+    description: "API key and passcode. Project and environment.",
   },
   {
     id: "oracle",
     title: "Oracle Cloud Vault",
-    description:
-      "OCI Vault. Workload / instance principal (preferred) or API-key creds.",
+    description: "Workload or instance principal, or an API key.",
   },
   {
     id: "alibaba",
     title: "Alibaba Cloud KMS",
-    description:
-      "Region-scoped KMS Secret. AccessKey ID + secret in a Kubernetes Secret.",
+    description: "AccessKey ID and secret. Region-scoped.",
   },
   {
     id: "webhook",
     title: "Generic webhook",
-    description:
-      "Any HTTP/JSON backend. URL templating + jsonPath response selector.",
+    description: "Any HTTP endpoint that returns JSON.",
   },
 ];
 
@@ -130,10 +129,10 @@ export function SecretStoreProviderPickerStep({
   return (
     <div className="space-y-4">
       <p className="text-sm text-text-muted">
-        Select the source-store backend. Providers without a guided form open a
-        pre-filled YAML template instead — fill the placeholders and apply.
+        Select where the secrets are stored. Providers marked Template open a
+        YAML template for a namespaced SecretStore, which you edit and apply.
       </p>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2">
         {PROVIDERS.map((p) => {
           const active = selected === p.id;
           const ready = READY_SECRET_STORE_PROVIDERS.has(p.id);
@@ -178,11 +177,11 @@ export function SecretStoreProviderPickerStep({
                   </span>
                 ) : templateOnly ? (
                   <span className="text-xs font-medium text-text-muted whitespace-nowrap">
-                    template
+                    Template
                   </span>
                 ) : !ready ? (
                   <span className="text-xs font-medium text-text-muted whitespace-nowrap">
-                    coming soon
+                    Coming soon
                   </span>
                 ) : null}
               </div>

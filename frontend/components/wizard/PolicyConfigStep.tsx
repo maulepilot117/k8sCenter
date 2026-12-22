@@ -1,28 +1,14 @@
 import { useCallback } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
+import { Input } from "@/components/ui/Input.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import type { ParamField } from "@/lib/policy-templates.ts";
 import { getTemplate } from "@/lib/policy-templates.ts";
 import type { EngineStatus } from "@/lib/policy-types.ts";
-import { WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import type { PolicyWizardForm } from "@/src/islands/PolicyWizard.tsx";
 import { useRowKeys } from "@/src/lib/use-row-keys.ts";
-
-function CloseIcon() {
-  return (
-    <svg
-      className="w-4 h-4"
-      fill="none"
-      viewBox="0 0 24 24"
-      stroke="currentColor"
-    >
-      <path
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth="2"
-        d="M6 18L18 6M6 6l12 12"
-      />
-    </svg>
-  );
-}
 
 interface PolicyConfigStepProps {
   form: PolicyWizardForm;
@@ -41,7 +27,7 @@ const KYVERNO_ACTIONS = [
 
 const GATEKEEPER_ACTIONS = [
   { value: "deny", label: "Deny" },
-  { value: "dryrun", label: "Dry Run" },
+  { value: "dryrun", label: "Dry run" },
   { value: "warn", label: "Warn" },
 ];
 
@@ -108,21 +94,21 @@ export function PolicyConfigStep({
   );
 
   return (
-    <div className="space-y-6 max-w-lg">
+    <div className="space-y-4">
       {/* Engine Selector */}
-      <div>
-        <label className="block text-sm font-medium text-text-primary mb-2">
-          Policy Engine
-        </label>
+      <fieldset>
+        <legend className="mb-2 text-sm font-medium text-text-secondary">
+          Policy engine
+        </legend>
         {singleEngine ? (
           <p className="text-sm text-text-secondary">
-            Auto-selected:{" "}
+            Selected automatically:{" "}
             <span className="font-medium text-text-primary capitalize">
               {engineStatus?.detected}
             </span>
           </p>
         ) : (
-          <div className="flex gap-4">
+          <div className="flex gap-6">
             {kyvernoAvailable && (
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
@@ -154,56 +140,33 @@ export function PolicyConfigStep({
         {errors.engine && (
           <p className="text-sm text-danger mt-1">{errors.engine}</p>
         )}
-      </div>
+      </fieldset>
 
-      {/* Name */}
-      <div>
-        <label className="block text-sm font-medium text-text-primary mb-1">
-          Policy Name
-        </label>
-        <input
-          type="text"
-          className={WIZARD_INPUT_CLASS}
-          value={form.name}
-          onChange={(e) =>
-            onUpdate("name", (e.currentTarget as HTMLInputElement).value)
-          }
-          placeholder="disallow-privileged"
-        />
-        {errors.name && (
-          <p className="text-sm text-danger mt-1">{errors.name}</p>
-        )}
-      </div>
+      <Input
+        id="policy-name"
+        label="Policy name"
+        required
+        value={form.name}
+        onChange={(e) => onUpdate("name", e.currentTarget.value)}
+        placeholder="disallow-privileged"
+        error={errors.name}
+      />
 
-      {/* Action */}
-      <div>
-        <label className="block text-sm font-medium text-text-primary mb-1">
-          Action
-        </label>
-        <select
-          className={WIZARD_INPUT_CLASS}
-          value={form.action}
-          onChange={(e) =>
-            onUpdate("action", (e.currentTarget as HTMLSelectElement).value)
-          }
-        >
-          <option value="">Select action...</option>
-          {actionOptions.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
-        {errors.action && (
-          <p className="text-sm text-danger mt-1">{errors.action}</p>
-        )}
-      </div>
+      <Select
+        id="policy-action"
+        label="Action"
+        required
+        value={form.action}
+        onChange={(e) => onUpdate("action", e.currentTarget.value)}
+        options={[{ value: "", label: "Select action…" }, ...actionOptions]}
+        error={errors.action}
+      />
 
       {/* Target Kinds */}
-      <div>
-        <label className="block text-sm font-medium text-text-primary mb-2">
-          Target Kinds
-        </label>
+      <fieldset>
+        <legend className="mb-2 text-sm font-medium text-text-secondary">
+          Target kinds
+        </legend>
         <div className="flex flex-wrap gap-2">
           {TARGET_KIND_OPTIONS.map((kind) => {
             const selected = form.targetKinds.includes(kind);
@@ -211,10 +174,11 @@ export function PolicyConfigStep({
               <button
                 key={kind}
                 type="button"
+                aria-pressed={selected}
                 className={`px-3 py-1.5 rounded-md text-sm border transition-colors ${
                   selected
-                    ? "border-brand bg-brand/10 text-brand"
-                    : "border-border-primary bg-surface text-text-secondary hover:border-brand/50"
+                    ? "border-brand bg-accent-dim text-text-primary ring-1 ring-brand"
+                    : "border-border-primary bg-surface text-text-muted hover:border-brand/50"
                 }`}
                 onClick={() => toggleTargetKind(kind)}
               >
@@ -226,72 +190,63 @@ export function PolicyConfigStep({
         {errors.targetKinds && (
           <p className="text-sm text-danger mt-1">{errors.targetKinds}</p>
         )}
-      </div>
+      </fieldset>
 
       {/* Excluded Namespaces */}
-      <div>
-        <label className="block text-sm font-medium text-text-primary mb-2">
-          Excluded Namespaces
-        </label>
-        <div className="space-y-2">
-          {form.excludedNamespaces.map((ns, i) => (
-            <div key={nsRows.keyAt(i)} className="flex items-center gap-2">
-              <input
-                type="text"
-                className={WIZARD_INPUT_CLASS}
+      <fieldset className="space-y-2">
+        <legend className="mb-2 text-sm font-medium text-text-secondary">
+          Excluded namespaces
+        </legend>
+        {form.excludedNamespaces.map((ns, i) => (
+          <div key={nsRows.keyAt(i)} className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <Input
+                aria-label={`Excluded namespace ${i + 1}`}
                 value={ns}
+                title={ns}
                 onChange={(e) =>
-                  updateExcludedNamespace(
-                    i,
-                    (e.currentTarget as HTMLInputElement).value,
-                  )
+                  updateExcludedNamespace(i, e.currentTarget.value)
                 }
                 placeholder="namespace"
               />
-              <button
-                type="button"
-                className="text-text-muted hover:text-danger shrink-0"
-                onClick={() => removeExcludedNamespace(i)}
-              >
-                <CloseIcon />
-              </button>
             </div>
-          ))}
+            <RemoveButton
+              onClick={() => removeExcludedNamespace(i)}
+              title={`Remove excluded namespace ${ns || i + 1}`}
+            />
+          </div>
+        ))}
+        {errors.excludedNamespaces && (
+          <p className="text-sm text-danger">{errors.excludedNamespaces}</p>
+        )}
+        <div>
+          <AddButton onClick={addExcludedNamespace}>Add namespace</AddButton>
         </div>
-        <button
-          type="button"
-          className="mt-2 text-sm text-brand hover:text-brand/80"
-          onClick={addExcludedNamespace}
-        >
-          + Add namespace
-        </button>
-      </div>
+      </fieldset>
 
-      {/* Description */}
-      <div>
-        <label className="block text-sm font-medium text-text-primary mb-1">
+      <div className="space-y-1">
+        <label
+          htmlFor="policy-description"
+          className="block text-sm font-medium text-text-secondary"
+        >
           Description
         </label>
         <textarea
-          className={WIZARD_INPUT_CLASS}
+          id="policy-description"
+          className={FORM_CONTROL_CLASS}
           rows={3}
           value={form.description}
-          onChange={(e) =>
-            onUpdate(
-              "description",
-              (e.currentTarget as HTMLTextAreaElement).value,
-            )
-          }
-          placeholder="Policy description..."
+          onChange={(e) => onUpdate("description", e.currentTarget.value)}
+          placeholder="Policy description…"
         />
       </div>
 
       {/* Template-specific Parameters */}
       {template && template.paramFields.length > 0 && (
-        <div className="border-t border-border-primary pt-6">
-          <h3 className="text-sm font-semibold text-text-primary mb-4">
-            Template Parameters
-          </h3>
+        <div className="border-t border-border-primary pt-4">
+          <h2 className="mt-0 mb-3 text-sm font-medium text-text-primary">
+            Template parameters
+          </h2>
           <div className="space-y-4">
             {template.paramFields.map((field: ParamField) => (
               <TemplateParamField
@@ -327,9 +282,7 @@ function TemplateParamField({
           <input
             type="checkbox"
             checked={!!value}
-            onChange={(e) =>
-              onChange((e.currentTarget as HTMLInputElement).checked)
-            }
+            onChange={(e) => onChange(e.currentTarget.checked)}
             className="accent-brand"
           />
           <span className="text-sm text-text-primary">{field.label}</span>
@@ -352,20 +305,15 @@ function TemplateParamField({
 
   // string type
   return (
-    <div>
-      <label className="block text-sm font-medium text-text-primary mb-1">
-        {field.label}
-        {field.required && <span className="text-danger ml-0.5">*</span>}
-      </label>
-      <p className="text-xs text-text-muted mb-1">{field.description}</p>
-      <input
-        type="text"
-        className={WIZARD_INPUT_CLASS}
-        value={(value as string) ?? ""}
-        onChange={(e) => onChange((e.currentTarget as HTMLInputElement).value)}
-      />
-      {error && <p className="text-sm text-danger mt-1">{error}</p>}
-    </div>
+    <Input
+      id={`policy-param-${field.key}`}
+      label={field.label}
+      required={field.required}
+      description={field.description}
+      value={(value as string) ?? ""}
+      onChange={(e) => onChange(e.currentTarget.value)}
+      error={error}
+    />
   );
 }
 
@@ -383,47 +331,47 @@ function StringListParamField({
   const items = Array.isArray(value) ? (value as string[]) : [];
   const rows = useRowKeys(items.length);
   return (
-    <div>
-      <label className="block text-sm font-medium text-text-primary mb-1">
+    <fieldset className="space-y-2">
+      <legend className="text-sm font-medium text-text-secondary">
         {field.label}
-        {field.required && <span className="text-danger ml-0.5">*</span>}
-      </label>
-      <p className="text-xs text-text-muted mb-2">{field.description}</p>
-      <div className="space-y-2">
-        {items.map((item, i) => (
-          <div key={rows.keyAt(i)} className="flex items-center gap-2">
-            <input
-              type="text"
-              className={WIZARD_INPUT_CLASS}
+        {field.required && (
+          <span aria-hidden="true" className="text-danger">
+            {" "}
+            *
+          </span>
+        )}
+      </legend>
+      <p className="text-xs text-text-muted">{field.description}</p>
+      {items.map((item, i) => (
+        <div key={rows.keyAt(i)} className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <Input
+              aria-label={`${field.label} ${i + 1}`}
               value={item}
+              title={item}
               onChange={(e) => {
                 const updated = [...items];
-                updated[i] = (e.currentTarget as HTMLInputElement).value;
+                updated[i] = e.currentTarget.value;
                 onChange(updated);
               }}
               placeholder={`Value ${i + 1}`}
             />
-            <button
-              type="button"
-              className="text-text-muted hover:text-danger shrink-0"
-              onClick={() => {
-                rows.removeAt(i);
-                onChange(items.filter((_, idx) => idx !== i));
-              }}
-            >
-              <CloseIcon />
-            </button>
           </div>
-        ))}
+          <RemoveButton
+            title={`Remove value ${i + 1} from ${field.label}`}
+            onClick={() => {
+              rows.removeAt(i);
+              onChange(items.filter((_, idx) => idx !== i));
+            }}
+          />
+        </div>
+      ))}
+      <div>
+        <AddButton onClick={() => onChange([...items, ""])}>
+          Add value
+        </AddButton>
       </div>
-      <button
-        type="button"
-        className="mt-2 text-sm text-brand hover:text-brand/80"
-        onClick={() => onChange([...items, ""])}
-      >
-        + Add value
-      </button>
-      {error && <p className="text-sm text-danger mt-1">{error}</p>}
-    </div>
+      {error && <p className="text-sm text-danger">{error}</p>}
+    </fieldset>
   );
 }

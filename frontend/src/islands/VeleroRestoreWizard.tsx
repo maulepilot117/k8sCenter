@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Input } from "@/components/ui/Input.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import type { Backup } from "@/lib/velero-types.ts";
-import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX } from "@/lib/wizard-constants.ts";
+import {
+  CoverageNote,
+  NamespaceScopeField,
+} from "@/src/components/velero/NamespaceScopeField.tsx";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
@@ -18,8 +24,8 @@ interface RestoreFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Source backup & options" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Source backup and options" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function generateRestoreName(backupName: string): string {
@@ -45,6 +51,8 @@ function initialState(preselectedBackup?: string): RestoreFormState {
   };
 }
 
+const SUBTITLE = "From a Velero backup";
+
 interface Props {
   onClose?: () => void;
   /** The page's `?backup=` parameter, read by the server. */
@@ -62,12 +70,16 @@ export default function VeleroRestoreWizard({ onClose, backup }: Props) {
   const formRef = useLatest(form);
 
   const [namespaceList] = useNamespaces();
-  const [backups, setBackups] = useState<Backup[]>([]);
+  // null while loading; "failed" must not read as "there are none".
+  const [backupList, setBackups] = useState<Backup[] | "failed" | null>(null);
+  const backups = Array.isArray(backupList) ? backupList : [];
 
   const [previewYaml, setPreviewYaml] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewGen = useRef(0);
+  // Tells a hand-edited manifest apart from the one the form produced.
+  const [generatedYaml, setGeneratedYaml] = useState("");
 
   // Fetch backups
   useEffect(() => {
@@ -82,7 +94,7 @@ export default function VeleroRestoreWizard({ onClose, backup }: Props) {
           );
         }
       })
-      .catch(() => {});
+      .catch(() => setBackups("failed"));
   }, []);
 
   // Update name when backup changes
@@ -95,6 +107,17 @@ export default function VeleroRestoreWizard({ onClose, backup }: Props) {
   }, [selectedBackup]);
 
   useDirtyGuard(dirty);
+
+  // A namespace deleted from the cluster is the usual thing to restore, so the
+  // ones the backup names are offered too.
+  const source = backups.find((b) => b.name === form.backupName);
+  const restorable = [
+    ...new Set([
+      ...namespaceList,
+      ...(source?.includedNamespaces ?? []).filter((ns) => ns !== "*"),
+      ...form.includedNamespaces,
+    ]),
+  ].sort();
 
   const updateField = useCallback((field: string, value: unknown) => {
     setDirty(true);
@@ -134,6 +157,7 @@ export default function VeleroRestoreWizard({ onClose, backup }: Props) {
       );
       if (gen !== previewGen.current) return;
       setPreviewYaml(resp.data.yaml);
+      setGeneratedYaml(resp.data.yaml);
     } catch (e: unknown) {
       if (gen !== previewGen.current) return;
       setPreviewError(e instanceof Error ? e.message : "Preview failed");
@@ -171,7 +195,7 @@ export default function VeleroRestoreWizard({ onClose, backup }: Props) {
           <path d="M12 14v6M15 17l-3 3-3-3" />
         </svg>
       }
-      subtitle={`Step ${currentStep + 1} of 2`}
+      subtitle={SUBTITLE}
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -181,96 +205,54 @@ export default function VeleroRestoreWizard({ onClose, backup }: Props) {
       onBack={goBack}
       onNext={currentStep === 0 ? goNext : close}
       nextLabel={currentStep === 0 ? "Continue" : "Close"}
-      yaml={previewYaml || undefined}
     >
       {currentStep === 0 && (
-        <div className="space-y-6">
-          {/* Backup Selection */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-restore-backup"
-            >
-              Source Backup *
-            </label>
-            <select
-              id="velero-restore-backup"
-              value={form.backupName}
-              onChange={(e) => updateField("backupName", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              <option value="">Select a backup...</option>
-              {backups.map((b) => (
-                <option key={b.name} value={b.name}>
-                  {b.name} ({b.phase})
-                </option>
-              ))}
-            </select>
-            {errors.backupName && (
-              <p className="text-xs text-error mt-1">{errors.backupName}</p>
+        <div className="flex max-w-2xl flex-col gap-4">
+          <Select
+            id="velero-restore-backup"
+            label="Source backup"
+            required
+            value={form.backupName}
+            onChange={(e) => updateField("backupName", e.currentTarget.value)}
+            error={errors.backupName}
+            description={
+              backupList === null
+                ? "Loading backups…"
+                : backupList === "failed"
+                  ? "Could not list backups."
+                  : backups.length === 0
+                    ? "No completed or partially failed backups to restore from."
+                    : undefined
+            }
+          >
+            <option value="">Select a backup</option>
+            {form.backupName && !source && (
+              <option value={form.backupName}>{form.backupName}</option>
             )}
-          </div>
+            {backups.map((b) => (
+              <option key={b.name} value={b.name}>
+                {b.name} ({b.phase})
+              </option>
+            ))}
+          </Select>
 
-          {/* Restore Name */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-restore-name"
-            >
-              Restore Name
-            </label>
-            <input
-              id="velero-restore-name"
-              type="text"
-              value={form.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-              placeholder="my-restore"
-            />
-            {errors.name && (
-              <p className="text-xs text-error mt-1">{errors.name}</p>
-            )}
-          </div>
+          <Input
+            id="velero-restore-name"
+            label="Restore name"
+            required
+            value={form.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="my-restore"
+            error={errors.name}
+          />
 
-          {/* Included Namespaces */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-restore-namespaces"
-            >
-              Include Namespaces (optional)
-            </label>
-            <p className="text-xs text-text-muted mb-2">
-              Leave empty to restore all namespaces from the backup.
-            </p>
-            <select
-              id="velero-restore-namespaces"
-              multiple
-              onChange={(e) =>
-                updateField(
-                  "includedNamespaces",
-                  Array.from(e.currentTarget.selectedOptions).map(
-                    (o) => o.value,
-                  ),
-                )
-              }
-              className={`${WIZARD_INPUT_CLASS} h-32`}
-            >
-              {namespaceList.map((ns) => (
-                <option
-                  key={ns}
-                  value={ns}
-                  // The selection of a multi-select is not a single value the
-                  // JSX types accept, so each option carries its own state.
-                  ref={(el) => {
-                    if (el) el.selected = form.includedNamespaces.includes(ns);
-                  }}
-                >
-                  {ns}
-                </option>
-              ))}
-            </select>
-          </div>
+          <NamespaceScopeField
+            id="velero-restore-namespaces"
+            namespaces={restorable}
+            selected={form.includedNamespaces}
+            verb="restored"
+            onChange={(v) => updateField("includedNamespaces", v)}
+          />
 
           {/* Restore PVs */}
           <div className="flex items-center gap-2">
@@ -293,13 +275,21 @@ export default function VeleroRestoreWizard({ onClose, backup }: Props) {
         </div>
       )}
 
+      {currentStep === 1 && !previewLoading && !previewError && (
+        <CoverageNote
+          selected={form.includedNamespaces}
+          verb="restored"
+          edited={previewYaml !== generatedYaml}
+        />
+      )}
+
       {currentStep === 1 && (
         <WizardReviewStep
           yaml={previewYaml}
           onYamlChange={setPreviewYaml}
           loading={previewLoading}
           error={previewError}
-          detailBasePath="/backup/restores"
+          listPath="/backup/restores"
           onDirtyChange={setDirty}
         />
       )}

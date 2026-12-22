@@ -37,7 +37,11 @@ interface WizardReviewStepProps {
   loading: boolean;
   error: string | null;
   /** Base path for building the detail link (e.g."/workloads/deployments") */
-  detailBasePath: string;
+  detailBasePath?: string;
+  /** The kind to link to when the manifest holds several objects. */
+  detailKind?: string;
+  /** Where the new object is listed, for kinds without a detail page. */
+  listPath?: string;
   /**
    * Sets the wizard's unsaved-changes flag (the one its `useDirtyGuard`
    * watches). Called with false once an apply finishes with nothing failed,
@@ -64,6 +68,8 @@ export function WizardReviewStep({
   loading,
   error,
   detailBasePath,
+  detailKind,
+  listPath,
   onDirtyChange,
   maskValues,
 }: WizardReviewStepProps) {
@@ -117,17 +123,26 @@ export function WizardReviewStep({
   const applyRef = useLatest(handleApply);
 
   const result = applyResult;
-  const firstResult = result?.results[0];
+  const linked = detailKind
+    ? result?.results.find((r) => r.kind === detailKind)
+    : result?.results[0];
   // A cluster-scoped object has no namespace segment in its detail URL.
   const detailPath =
-    firstResult && !firstResult.error
-      ? [detailBasePath, firstResult.namespace, firstResult.name]
+    detailBasePath && linked && !linked.error
+      ? [detailBasePath, linked.namespace, linked.name]
           .filter(Boolean)
           .map((seg, i) => (i === 0 ? seg : encodeURIComponent(seg as string)))
           .join("/")
       : null;
-  const label = result ? (detailPath ? "View resource" : "Done") : "Apply";
-  const href = result ? (detailPath ?? undefined) : undefined;
+  const listed = linked && !linked.error ? listPath : undefined;
+  const label = !result
+    ? "Apply"
+    : detailPath
+      ? "View resource"
+      : listed
+        ? "View list"
+        : "Done";
+  const href = result ? (detailPath ?? listed) : undefined;
   const disabled = !result && (loading || !!error || !yaml.trim() || applying);
   const hasResult = result !== null;
 
@@ -156,7 +171,7 @@ export function WizardReviewStep({
       <div className="flex items-center justify-center py-16">
         <div className="flex items-center gap-3 text-text-muted">
           <Spinner size="md" />
-          Generating YAML preview...
+          Generating YAML preview…
         </div>
       </div>
     );
@@ -234,7 +249,7 @@ export function WizardReviewStep({
                   </svg>
                 )}
                 <span>
-                  {r.kind} <strong>{r.name}</strong>
+                  {r.kind} <span className="font-mono">{r.name}</span>
                   {r.namespace ? ` in ${r.namespace}` : ""}: {r.action}
                 </span>
                 {r.error && (

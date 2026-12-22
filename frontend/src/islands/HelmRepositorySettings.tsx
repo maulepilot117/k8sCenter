@@ -5,15 +5,14 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { type HelmRepository, helmErrorMessage } from "@/lib/helm-types.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 const BASE = "/v1/settings/helm-repositories";
-const INPUT_CLASS =
-  "w-full rounded-[9px] border border-border-subtle bg-elevated px-3 py-2.5 font-mono text-[13.5px] text-text-primary outline-none focus:border-accent";
-const LABEL_CLASS =
-  "mb-1.5 block text-[12.5px] font-semibold text-text-secondary";
+const INPUT_CLASS = `${FORM_CONTROL_CLASS} font-mono`;
+const LABEL_CLASS = "block text-sm font-medium text-text-secondary";
 
 const kindOf = (url: string) =>
   url.trim().toLowerCase().startsWith("oci://") ? "oci" : "http";
@@ -126,6 +125,11 @@ function RepositoryForm({ repo, onDone }: FormProps) {
         )}
       </div>
       {error && <Alert variant="error">{error}</Alert>}
+      {!valid && (
+        <p className="m-0 text-xs text-text-muted">
+          Enter a name and URL to save.
+        </p>
+      )}
       <div className="flex gap-2">
         <Button
           type="button"
@@ -215,7 +219,7 @@ export default function HelmRepositorySettings() {
         )}
         {repos && repos.length > 0 && (
           <table className="w-full text-left text-sm text-text-primary">
-            <thead className="text-xs text-text-muted">
+            <thead className="text-xs text-text-muted [&_th]:font-medium">
               <tr>
                 <th className="py-1 pr-3">Name</th>
                 <th className="py-1 pr-3">Kind</th>
@@ -231,7 +235,7 @@ export default function HelmRepositorySettings() {
                   <td className="py-2 pr-3">{r.kind}</td>
                   <td className="py-2 pr-3 font-mono">{r.url}</td>
                   <td className="py-2 pr-3">
-                    Credentials: {r.hasPassword ? "set" : "none"}
+                    {r.hasPassword ? "Set" : "None"}
                   </td>
                   <td className="flex gap-2 py-2">
                     <Button
@@ -282,7 +286,7 @@ export default function HelmRepositorySettings() {
         {deleting && (
           <ConfirmDialog
             title={`Delete ${deleting.name}?`}
-            message="Releases linked to this repository will be matched again."
+            message={`Removes the repository ${deleting.name} (${deleting.url}) and its stored credentials from k8sCenter. Releases linked to it will be matched again.`}
             confirmLabel="Delete"
             danger
             loading={deleteBusy}
@@ -299,7 +303,7 @@ export default function HelmRepositorySettings() {
       id="helm-repositories"
       className="rounded-xl border border-border-subtle bg-surface p-5 flex flex-col gap-3"
     >
-      <h2 className="m-0 text-[15px] font-semibold text-text-primary">
+      <h2 className="m-0 text-sm font-medium text-text-primary">
         Helm chart repositories
       </h2>
       {content}

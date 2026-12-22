@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { stringify } from "yaml";
 import { LimitRangeValuesStep } from "@/components/wizard/LimitRangeValuesStep.tsx";
 import { NamespacePresetStep } from "@/components/wizard/NamespacePresetStep.tsx";
 import { QuotaValuesStep } from "@/components/wizard/QuotaValuesStep.tsx";
@@ -64,10 +65,10 @@ export interface FormState {
 // ---------------------------------------------------------------------------
 
 const STEPS: WizardStep[] = [
-  { label: "Namespace & Preset", sub: "Scope & baseline" },
-  { label: "Quota Values", sub: "CPU, memory & pods" },
-  { label: "LimitRange Values", sub: "Container limits" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Namespace and preset", sub: "Scope and baseline" },
+  { label: "Quota values", sub: "CPU, memory and pods" },
+  { label: "LimitRange values", sub: "Container limits" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(): FormState {
@@ -87,8 +88,73 @@ function initialState(): FormState {
   };
 }
 
+/** Mirrors the backend's ResourceQuota and LimitRange for the live pane. */
 function buildManifest(f: FormState): string {
-  return `apiVersion: v1\nkind: ResourceQuota\nmetadata:\n  name: ${f.quotaName}\n  namespace: ${f.namespace}\nspec:\n  hard:\n    cpu: "${f.quota.cpuHard}"\n    memory: "${f.quota.memoryHard}"\n    pods: "${f.quota.podsHard}"\n---\napiVersion: v1\nkind: LimitRange\nmetadata:\n  name: ${f.limitRangeName}\n  namespace: ${f.namespace}\nspec:\n  limits:\n    - type: Container\n      default:\n        cpu: "${f.limits.containerDefault.cpu}"\n        memory: "${f.limits.containerDefault.memory}"\n      defaultRequest:\n        cpu: "${f.limits.containerDefaultRequest.cpu}"\n        memory: "${f.limits.containerDefaultRequest.memory}"`;
+  const q = f.quota;
+  const l = f.limits;
+  const annotations = {
+    ...(q.warnThreshold && {
+      "k8scenter.io/warn-threshold": String(q.warnThreshold),
+    }),
+    ...(q.criticalThreshold && {
+      "k8scenter.io/critical-threshold": String(q.criticalThreshold),
+    }),
+  };
+  const podMax = {
+    ...(l.podMax?.cpu && { cpu: l.podMax.cpu }),
+    ...(l.podMax?.memory && { memory: l.podMax.memory }),
+  };
+  const quota = stringify({
+    apiVersion: "v1",
+    kind: "ResourceQuota",
+    metadata: {
+      name: f.quotaName,
+      namespace: f.namespace,
+      annotations:
+        Object.keys(annotations).length > 0 ? annotations : undefined,
+    },
+    spec: {
+      hard: {
+        cpu: q.cpuHard,
+        memory: q.memoryHard,
+        pods: String(q.podsHard),
+        secrets: q.secretsHard ? String(q.secretsHard) : undefined,
+        configmaps: q.configMapsHard ? String(q.configMapsHard) : undefined,
+        services: q.servicesHard ? String(q.servicesHard) : undefined,
+        persistentvolumeclaims: q.pvcsHard ? String(q.pvcsHard) : undefined,
+        "nvidia.com/gpu": q.gpuHard || undefined,
+      },
+    },
+  });
+  const limitRange = stringify({
+    apiVersion: "v1",
+    kind: "LimitRange",
+    metadata: { name: f.limitRangeName, namespace: f.namespace },
+    spec: {
+      limits: [
+        {
+          type: "Container",
+          default: l.containerDefault,
+          defaultRequest: l.containerDefaultRequest,
+          max: l.containerMax,
+          min: l.containerMin,
+        },
+        ...(Object.keys(podMax).length > 0
+          ? [{ type: "Pod", max: podMax }]
+          : []),
+        ...(l.pvcMinStorage || l.pvcMaxStorage
+          ? [
+              {
+                type: "PersistentVolumeClaim",
+                min: l.pvcMinStorage ? { storage: l.pvcMinStorage } : undefined,
+                max: l.pvcMaxStorage ? { storage: l.pvcMaxStorage } : undefined,
+              },
+            ]
+          : []),
+      ],
+    },
+  });
+  return `${quota}---\n${limitRange}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,14 +270,42 @@ export default function NamespaceLimitsWizard({
       if (!f.quota.cpuHard) errs.cpuHard = "CPU limit is required";
       if (!f.quota.memoryHard) errs.memoryHard = "Memory limit is required";
       if (f.quota.podsHard < 1) errs.podsHard = "Must be at least 1";
+      // A zero is left out of the manifest, which would mean no limit at all.
+      for (const key of [
+        "secretsHard",
+        "configMapsHard",
+        "servicesHard",
+        "pvcsHard",
+      ] as const) {
+        const v = f.quota[key];
+        if (v !== undefined && v < 1) {
+          errs[key] = "Must be at least 1, or empty for no limit";
+        }
+      }
+      const { warnThreshold: warn, criticalThreshold: critical } = f.quota;
+      for (const [key, v] of [
+        ["warnThreshold", warn],
+        ["criticalThreshold", critical],
+      ] as const) {
+        if (v !== undefined && (v < 1 || v > 100)) {
+          errs[key] = "Must be between 1 and 100, or empty for the default";
+        }
+      }
+      if (!errs.warnThreshold && warn && critical && warn >= critical) {
+        errs.warnThreshold = "Must be less than the critical threshold";
+      }
     }
 
     if (step === 2) {
-      if (!f.limits.containerDefault.cpu) {
-        errs.containerDefaultCpu = "Required";
-      }
-      if (!f.limits.containerDefault.memory) {
-        errs.containerDefaultMemory = "Required";
+      // The backend requires all four pairs.
+      for (const key of [
+        "containerDefault",
+        "containerDefaultRequest",
+        "containerMax",
+        "containerMin",
+      ] as const) {
+        if (!f.limits[key].cpu) errs[`${key}Cpu`] = "Required";
+        if (!f.limits[key].memory) errs[`${key}Memory`] = "Required";
       }
     }
 
@@ -297,8 +391,8 @@ export default function NamespaceLimitsWizard({
 
   return (
     <WizardShell
-      title="Create Namespace Limits"
-      subtitle={`Step ${currentStep + 1} of 4 · namespace ${f.namespace}`}
+      title="Create namespace limits"
+      subtitle={`Namespace ${f.namespace}`}
       icon={
         <svg
           width="21"
@@ -357,7 +451,7 @@ export default function NamespaceLimitsWizard({
           onYamlChange={setPreviewYaml}
           loading={previewLoading}
           error={previewError}
-          detailBasePath="/config/namespace-limits"
+          listPath="/config/namespace-limits"
           onDirtyChange={setDirty}
         />
       )}

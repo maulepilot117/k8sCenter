@@ -1,9 +1,14 @@
 import { useCallback, useRef, useState } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
+import { Input } from "@/components/ui/Input.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
+import { Select } from "@/components/ui/Select.tsx";
+import { keyValueError } from "@/components/wizard/ContainerForm.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import { maskSecretYaml } from "@/lib/secret-yaml-mask.ts";
-import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX, FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import {
@@ -46,24 +51,24 @@ const SECRET_TYPES: { value: SecretType; label: string; desc: string }[] = [
   { value: "Opaque", label: "Opaque", desc: "Arbitrary key-value data" },
   {
     value: "kubernetes.io/tls",
-    label: "TLS Certificate",
+    label: "TLS certificate",
     desc: "TLS certificate and private key",
   },
   {
     value: "kubernetes.io/dockerconfigjson",
-    label: "Docker Registry",
+    label: "Docker registry",
     desc: "Docker registry credentials",
   },
   {
     value: "kubernetes.io/basic-auth",
-    label: "Basic Auth",
+    label: "Basic auth",
     desc: "Username and password",
   },
 ];
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Type & secret data" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Type and data" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function initialState(): SecretFormState {
@@ -235,8 +240,11 @@ export default function SecretWizard({ onClose }: { onClose?: () => void }) {
     switch (f.type) {
       case "Opaque": {
         const hasData = f.opaqueEntries.some((e) => e.key.trim() !== "");
+        const rowError = keyValueError(f.opaqueEntries);
         if (!hasData) {
           errs.opaqueEntries = "At least one key-value pair is required";
+        } else if (rowError) {
+          errs.opaqueEntries = rowError;
         }
         break;
       }
@@ -308,7 +316,7 @@ export default function SecretWizard({ onClose }: { onClose?: () => void }) {
   return (
     <WizardShell
       title="Create Secret"
-      subtitle={`Step ${currentStep + 1} of 2 · namespace ${f.namespace}`}
+      subtitle={`Namespace ${f.namespace}`}
       icon={
         <svg
           width="21"
@@ -337,108 +345,38 @@ export default function SecretWizard({ onClose }: { onClose?: () => void }) {
       yaml={currentStep === 0 ? buildManifest(f) : undefined}
     >
       {currentStep === 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-            maxWidth: "480px",
-          }}
-        >
-          {/* Name */}
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "5px",
-              }}
-            >
-              Name <span style={{ color: "var(--error)" }}>*</span>
-            </label>
-            <input
-              type="text"
-              value={f.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-              placeholder="e.g. my-secret"
-            />
-            {errors.name && (
-              <p
-                style={{
-                  marginTop: "4px",
-                  fontSize: "11px",
-                  color: "var(--error)",
-                }}
-              >
-                {errors.name}
-              </p>
-            )}
-          </div>
+        <div className="max-w-2xl space-y-4">
+          <Input
+            label="Name"
+            value={f.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="e.g. my-secret"
+            error={errors.name}
+            required
+          />
 
-          {/* Namespace */}
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "5px",
-              }}
-            >
-              Namespace <span style={{ color: "var(--error)" }}>*</span>
-            </label>
-            <select
-              value={f.namespace}
-              onChange={(e) => updateField("namespace", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {namespaceList.map((ns) => (
-                <option key={ns} value={ns}>
-                  {ns}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            label="Namespace"
+            value={f.namespace}
+            onChange={(e) => updateField("namespace", e.currentTarget.value)}
+            options={namespaceList.map((ns) => ({ value: ns, label: ns }))}
+            error={errors.namespace}
+            required
+          />
 
-          {/* Type selector */}
-          <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-                marginBottom: "8px",
-              }}
-            >
+          <fieldset>
+            <legend className="text-sm font-medium text-text-secondary">
               Type
-            </label>
-            <div
-              style={{ display: "flex", flexDirection: "column", gap: "6px" }}
-            >
+            </legend>
+            <div className="mt-2 space-y-2">
               {SECRET_TYPES.map((st) => (
                 <label
                   key={st.value}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "10px",
-                    borderRadius: "8px",
-                    border: `1px solid ${
-                      f.type === st.value
-                        ? "var(--accent)"
-                        : "var(--border-subtle)"
-                    }`,
-                    padding: "9px 12px",
-                    cursor: "pointer",
-                    background:
-                      f.type === st.value ? "var(--accent-dim)" : "transparent",
-                    transition: "background 0.12s, border-color 0.12s",
-                  }}
+                  className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 ${
+                    f.type === st.value
+                      ? "border-brand"
+                      : "border-border-primary"
+                  }`}
                 >
                   <input
                     type="radio"
@@ -446,64 +384,30 @@ export default function SecretWizard({ onClose }: { onClose?: () => void }) {
                     value={st.value}
                     checked={f.type === st.value}
                     onChange={() => updateField("type", st.value)}
-                    style={{ accentColor: "var(--accent)" }}
+                    className="text-brand focus:ring-brand"
                   />
                   <span>
-                    <span
-                      style={{
-                        fontSize: "13px",
-                        fontWeight: 600,
-                        color: "var(--text-primary)",
-                      }}
-                    >
+                    <span className="text-sm font-medium text-text-primary">
                       {st.label}
                     </span>
-                    <span
-                      style={{
-                        marginLeft: "8px",
-                        fontSize: "11.5px",
-                        color: "var(--text-muted)",
-                      }}
-                    >
+                    <span className="ml-2 text-xs text-text-muted">
                       {st.desc}
                     </span>
                   </span>
                 </label>
               ))}
             </div>
-          </div>
+          </fieldset>
 
-          {/* Type-specific data inputs */}
-          <div
-            style={{
-              borderTop: "1px solid var(--border-subtle)",
-              paddingTop: "16px",
-            }}
-          >
-            <h3
-              style={{
-                margin: "0 0 12px",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "var(--text-secondary)",
-              }}
-            >
-              Data
-            </h3>
+          <div className="space-y-3 border-t border-border-primary pt-4">
+            <h3 className="text-sm font-medium text-text-secondary">Data</h3>
 
-            {/* Opaque: key-value editor */}
             {f.type === "Opaque" && (
-              <div
-                style={{ display: "flex", flexDirection: "column", gap: "6px" }}
-              >
+              <div className="space-y-2">
                 {f.opaqueEntries.map((entry, i) => (
                   <div
                     key={rowKeys.keyAt(i)}
-                    style={{
-                      display: "flex",
-                      alignItems: "flex-start",
-                      gap: "8px",
-                    }}
+                    className="flex items-center gap-2"
                   >
                     <input
                       type="text"
@@ -511,9 +415,9 @@ export default function SecretWizard({ onClose }: { onClose?: () => void }) {
                       onChange={(e) =>
                         updateOpaqueEntry(i, "key", e.currentTarget.value)
                       }
-                      className={WIZARD_INPUT_CLASS}
+                      aria-label={`Key ${i + 1}`}
+                      className={FORM_CONTROL_CLASS}
                       placeholder="Key"
-                      style={{ flex: 1 }}
                     />
                     <input
                       type="password"
@@ -521,337 +425,150 @@ export default function SecretWizard({ onClose }: { onClose?: () => void }) {
                       onChange={(e) =>
                         updateOpaqueEntry(i, "value", e.currentTarget.value)
                       }
-                      className={WIZARD_INPUT_CLASS}
+                      aria-label={`Value ${i + 1}`}
+                      className={FORM_CONTROL_CLASS}
                       placeholder="Value"
-                      style={{ flex: 1 }}
                     />
-                    <button
-                      type="button"
+                    <RemoveButton
                       onClick={() => removeOpaqueEntry(i)}
-                      style={{
-                        marginTop: "2px",
-                        padding: "6px",
-                        borderRadius: "6px",
-                        border: "none",
-                        cursor: "pointer",
-                        background: "transparent",
-                        color: "var(--text-muted)",
-                        flexShrink: 0,
-                      }}
                       title="Remove entry"
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        fill="none"
-                        viewBox="0 0 20 20"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                      >
-                        <path d="M5 5l10 10M15 5L5 15" />
-                      </svg>
-                    </button>
+                      className="p-2"
+                    />
                   </div>
                 ))}
-                <button
-                  type="button"
-                  onClick={addOpaqueEntry}
-                  style={{
-                    alignSelf: "flex-start",
-                    marginTop: "4px",
-                    fontSize: "12.5px",
-                    fontWeight: 600,
-                    color: "var(--accent)",
-                    background: "transparent",
-                    border: "none",
-                    cursor: "pointer",
-                    padding: 0,
-                  }}
-                >
-                  + Add Entry
-                </button>
+                <AddButton onClick={addOpaqueEntry}>Add entry</AddButton>
                 {errors.opaqueEntries && (
-                  <p
-                    style={{
-                      fontSize: "11px",
-                      color: "var(--error)",
-                    }}
-                  >
-                    {errors.opaqueEntries}
-                  </p>
+                  <p className="text-sm text-danger">{errors.opaqueEntries}</p>
                 )}
               </div>
             )}
 
-            {/* TLS: certificate + key textareas */}
             {f.type === "kubernetes.io/tls" && (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px",
-                }}
-              >
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                      marginBottom: "5px",
-                    }}
-                  >
-                    Certificate (tls.crt){" "}
-                    <span style={{ color: "var(--error)" }}>*</span>
-                  </label>
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <div className="flex items-baseline gap-0.5">
+                    <label
+                      htmlFor="secret-tlsCrt"
+                      className="block text-sm font-medium text-text-secondary"
+                    >
+                      Certificate <span className="font-mono">tls.crt</span>
+                    </label>
+                    <span aria-hidden="true" className="text-sm text-danger">
+                      *
+                    </span>
+                  </div>
                   <textarea
+                    id="secret-tlsCrt"
                     value={f.tlsCrt}
                     onChange={(e) =>
                       updateField("tlsCrt", e.currentTarget.value)
                     }
-                    className={WIZARD_INPUT_CLASS}
+                    aria-required="true"
+                    className={`${FORM_CONTROL_CLASS} font-mono`}
                     rows={6}
                     placeholder="-----BEGIN CERTIFICATE-----&#10;..."
-                    style={{ fontFamily: "var(--font-mono)", fontSize: "11px" }}
                   />
                   {errors.tlsCrt && (
-                    <p
-                      style={{
-                        marginTop: "4px",
-                        fontSize: "11px",
-                        color: "var(--error)",
-                      }}
-                    >
-                      {errors.tlsCrt}
-                    </p>
+                    <p className="text-sm text-danger">{errors.tlsCrt}</p>
                   )}
                 </div>
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                      marginBottom: "5px",
-                    }}
-                  >
-                    Private Key (tls.key){" "}
-                    <span style={{ color: "var(--error)" }}>*</span>
-                  </label>
+                <div className="space-y-1">
+                  <div className="flex items-baseline gap-0.5">
+                    <label
+                      htmlFor="secret-tlsKey"
+                      className="block text-sm font-medium text-text-secondary"
+                    >
+                      Private key <span className="font-mono">tls.key</span>
+                    </label>
+                    <span aria-hidden="true" className="text-sm text-danger">
+                      *
+                    </span>
+                  </div>
                   <textarea
+                    id="secret-tlsKey"
                     value={f.tlsKey}
                     onChange={(e) =>
                       updateField("tlsKey", e.currentTarget.value)
                     }
-                    className={WIZARD_INPUT_CLASS}
+                    aria-required="true"
+                    className={`${FORM_CONTROL_CLASS} font-mono`}
                     rows={6}
                     placeholder="-----BEGIN PRIVATE KEY-----&#10;..."
-                    style={{ fontFamily: "var(--font-mono)", fontSize: "11px" }}
                   />
                   {errors.tlsKey && (
-                    <p
-                      style={{
-                        marginTop: "4px",
-                        fontSize: "11px",
-                        color: "var(--error)",
-                      }}
-                    >
-                      {errors.tlsKey}
-                    </p>
+                    <p className="text-sm text-danger">{errors.tlsKey}</p>
                   )}
                 </div>
               </div>
             )}
 
-            {/* BasicAuth: username + password */}
             {f.type === "kubernetes.io/basic-auth" && (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px",
-                }}
-              >
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                      marginBottom: "5px",
-                    }}
-                  >
-                    Username <span style={{ color: "var(--error)" }}>*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={f.basicUsername}
-                    onChange={(e) =>
-                      updateField("basicUsername", e.currentTarget.value)
-                    }
-                    className={WIZARD_INPUT_CLASS}
-                    placeholder="Username"
-                  />
-                  {errors.basicUsername && (
-                    <p
-                      style={{
-                        marginTop: "4px",
-                        fontSize: "11px",
-                        color: "var(--error)",
-                      }}
-                    >
-                      {errors.basicUsername}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                      marginBottom: "5px",
-                    }}
-                  >
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    value={f.basicPassword}
-                    onChange={(e) =>
-                      updateField("basicPassword", e.currentTarget.value)
-                    }
-                    className={WIZARD_INPUT_CLASS}
-                    placeholder="Password"
-                  />
-                </div>
+              <div className="space-y-4">
+                <Input
+                  label="Username"
+                  type="text"
+                  value={f.basicUsername}
+                  onChange={(e) =>
+                    updateField("basicUsername", e.currentTarget.value)
+                  }
+                  placeholder="Username"
+                  error={errors.basicUsername}
+                  required
+                />
+                <Input
+                  label="Password"
+                  type="password"
+                  value={f.basicPassword}
+                  onChange={(e) =>
+                    updateField("basicPassword", e.currentTarget.value)
+                  }
+                  placeholder="Password"
+                />
               </div>
             )}
 
-            {/* DockerConfigJSON: registry, username, password, email */}
             {f.type === "kubernetes.io/dockerconfigjson" && (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px",
-                }}
-              >
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                      marginBottom: "5px",
-                    }}
-                  >
-                    Registry URL
-                  </label>
-                  <input
-                    type="text"
-                    value={f.dockerRegistry}
-                    onChange={(e) =>
-                      updateField("dockerRegistry", e.currentTarget.value)
-                    }
-                    className={WIZARD_INPUT_CLASS}
-                    placeholder="https://index.docker.io/v1/"
-                  />
-                </div>
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                      marginBottom: "5px",
-                    }}
-                  >
-                    Username <span style={{ color: "var(--error)" }}>*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={f.dockerUsername}
-                    onChange={(e) =>
-                      updateField("dockerUsername", e.currentTarget.value)
-                    }
-                    className={WIZARD_INPUT_CLASS}
-                    placeholder="Username"
-                  />
-                  {errors.dockerUsername && (
-                    <p
-                      style={{
-                        marginTop: "4px",
-                        fontSize: "11px",
-                        color: "var(--error)",
-                      }}
-                    >
-                      {errors.dockerUsername}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                      marginBottom: "5px",
-                    }}
-                  >
-                    Password <span style={{ color: "var(--error)" }}>*</span>
-                  </label>
-                  <input
-                    type="password"
-                    value={f.dockerPassword}
-                    onChange={(e) =>
-                      updateField("dockerPassword", e.currentTarget.value)
-                    }
-                    className={WIZARD_INPUT_CLASS}
-                    placeholder="Password"
-                  />
-                  {errors.dockerPassword && (
-                    <p
-                      style={{
-                        marginTop: "4px",
-                        fontSize: "11px",
-                        color: "var(--error)",
-                      }}
-                    >
-                      {errors.dockerPassword}
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "12.5px",
-                      fontWeight: 600,
-                      color: "var(--text-secondary)",
-                      marginBottom: "5px",
-                    }}
-                  >
-                    Email
-                  </label>
-                  <input
-                    type="email"
-                    value={f.dockerEmail}
-                    onChange={(e) =>
-                      updateField("dockerEmail", e.currentTarget.value)
-                    }
-                    className={WIZARD_INPUT_CLASS}
-                    placeholder="user@example.com"
-                  />
-                </div>
+              <div className="space-y-4">
+                <Input
+                  label="Registry URL"
+                  type="text"
+                  value={f.dockerRegistry}
+                  onChange={(e) =>
+                    updateField("dockerRegistry", e.currentTarget.value)
+                  }
+                  placeholder="https://index.docker.io/v1/"
+                />
+                <Input
+                  label="Username"
+                  type="text"
+                  value={f.dockerUsername}
+                  onChange={(e) =>
+                    updateField("dockerUsername", e.currentTarget.value)
+                  }
+                  placeholder="Username"
+                  error={errors.dockerUsername}
+                  required
+                />
+                <Input
+                  label="Password"
+                  type="password"
+                  value={f.dockerPassword}
+                  onChange={(e) =>
+                    updateField("dockerPassword", e.currentTarget.value)
+                  }
+                  placeholder="Password"
+                  error={errors.dockerPassword}
+                  required
+                />
+                <Input
+                  label="Email"
+                  type="email"
+                  value={f.dockerEmail}
+                  onChange={(e) =>
+                    updateField("dockerEmail", e.currentTarget.value)
+                  }
+                  placeholder="user@example.com"
+                />
               </div>
             )}
           </div>

@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Input } from "@/components/ui/Input.tsx";
+import { Select } from "@/components/ui/Select.tsx";
 import { apiGet, apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import type { BackupStorageLocation } from "@/lib/velero-types.ts";
-import { DNS_LABEL_REGEX, WIZARD_INPUT_CLASS } from "@/lib/wizard-constants.ts";
+import { DNS_LABEL_REGEX } from "@/lib/wizard-constants.ts";
+import {
+  CoverageNote,
+  NamespaceScopeField,
+} from "@/src/components/velero/NamespaceScopeField.tsx";
 import {
   useVolumeDataDefault,
   VolumeDataField,
@@ -26,12 +32,12 @@ interface BackupFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Name, namespaces & storage" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Name, namespaces and storage" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const TTL_OPTIONS = [
-  { value: "", label: "Default" },
+  { value: "", label: "Velero default" },
   { value: "24h", label: "1 day" },
   { value: "168h", label: "7 days" },
   { value: "720h", label: "30 days" },
@@ -64,6 +70,8 @@ function initialState(): BackupFormState {
   };
 }
 
+const SUBTITLE = "One-time Velero backup";
+
 interface Props {
   onClose?: () => void;
 }
@@ -78,6 +86,7 @@ export default function VeleroBackupWizard({ onClose }: Props) {
 
   const [namespaceList] = useNamespaces();
   const [bsls, setBsls] = useState<BackupStorageLocation[]>([]);
+  const [bslsFailed, setBslsFailed] = useState(false);
   const volume = useVolumeDataDefault((m) =>
     setForm((prev) => ({ ...prev, volumeData: m })),
   );
@@ -86,6 +95,8 @@ export default function VeleroBackupWizard({ onClose }: Props) {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewGen = useRef(0);
+  // Tells a hand-edited manifest apart from the one the form produced.
+  const [generatedYaml, setGeneratedYaml] = useState("");
 
   // Fetch BSLs
   useEffect(() => {
@@ -108,7 +119,7 @@ export default function VeleroBackupWizard({ onClose }: Props) {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => setBslsFailed(true));
   }, []);
 
   useDirtyGuard(dirty);
@@ -150,6 +161,7 @@ export default function VeleroBackupWizard({ onClose }: Props) {
       );
       if (gen !== previewGen.current) return;
       setPreviewYaml(resp.data.yaml);
+      setGeneratedYaml(resp.data.yaml);
     } catch (e: unknown) {
       if (gen !== previewGen.current) return;
       setPreviewError(e instanceof Error ? e.message : "Preview failed");
@@ -190,7 +202,7 @@ export default function VeleroBackupWizard({ onClose }: Props) {
           <path d="M12 14v6M9 17l3 3 3-3" />
         </svg>
       }
-      subtitle={`Step ${currentStep + 1} of 2`}
+      subtitle={SUBTITLE}
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -200,118 +212,54 @@ export default function VeleroBackupWizard({ onClose }: Props) {
       onBack={goBack}
       onNext={currentStep === 0 ? goNext : close}
       nextLabel={currentStep === 0 ? "Continue" : "Close"}
-      yaml={previewYaml || undefined}
     >
       {currentStep === 0 && (
-        <div className="space-y-6">
-          {/* Name */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-backup-name"
-            >
-              Backup Name
-            </label>
-            <input
-              id="velero-backup-name"
-              type="text"
-              value={form.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-              placeholder="my-backup"
-            />
-            {errors.name && (
-              <p className="text-xs text-error mt-1">{errors.name}</p>
-            )}
-          </div>
+        <div className="flex max-w-2xl flex-col gap-4">
+          <Input
+            id="velero-backup-name"
+            label="Backup name"
+            required
+            value={form.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="my-backup"
+            error={errors.name}
+          />
 
-          {/* Included Namespaces */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-backup-namespaces"
-            >
-              Include Namespaces
-            </label>
-            <p className="text-xs text-text-muted mb-2">
-              Leave empty to back up all namespaces. Use Ctrl/Cmd+click to
-              select multiple.
-            </p>
-            <select
-              id="velero-backup-namespaces"
-              multiple
-              onChange={(e) =>
-                updateField(
-                  "includedNamespaces",
-                  Array.from(e.currentTarget.selectedOptions).map(
-                    (o) => o.value,
-                  ),
-                )
-              }
-              className={`${WIZARD_INPUT_CLASS} h-32`}
-            >
-              {namespaceList.map((ns) => (
-                <option
-                  key={ns}
-                  value={ns}
-                  // The selection of a multi-select is not a single value the
-                  // JSX types accept, so each option carries its own state.
-                  ref={(el) => {
-                    if (el) el.selected = form.includedNamespaces.includes(ns);
-                  }}
-                >
-                  {ns}
-                </option>
-              ))}
-            </select>
-          </div>
+          <NamespaceScopeField
+            id="velero-backup-namespaces"
+            namespaces={namespaceList}
+            selected={form.includedNamespaces}
+            verb="backed up"
+            onChange={(v) => updateField("includedNamespaces", v)}
+          />
 
-          {/* Storage Location */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-backup-storage-location"
-            >
-              Storage Location
-            </label>
-            <select
-              id="velero-backup-storage-location"
-              value={form.storageLocation}
-              onChange={(e) =>
-                updateField("storageLocation", e.currentTarget.value)
-              }
-              className={WIZARD_INPUT_CLASS}
-            >
-              <option value="">Default</option>
-              {bsls.map((bsl) => (
-                <option key={bsl.name} value={bsl.name}>
-                  {bsl.name} ({bsl.provider}){bsl.default ? " - default" : ""}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            id="velero-backup-storage-location"
+            label="Storage location"
+            description={
+              bslsFailed ? "Could not list storage locations." : undefined
+            }
+            value={form.storageLocation}
+            onChange={(e) =>
+              updateField("storageLocation", e.currentTarget.value)
+            }
+          >
+            <option value="">Default</option>
+            {bsls.map((bsl) => (
+              <option key={bsl.name} value={bsl.name}>
+                {bsl.name} ({bsl.provider}){bsl.default ? " - default" : ""}
+              </option>
+            ))}
+          </Select>
 
-          {/* TTL */}
-          <div>
-            <label
-              className="block text-sm font-medium text-text-primary mb-1"
-              htmlFor="velero-backup-ttl"
-            >
-              Retention (TTL)
-            </label>
-            <select
-              id="velero-backup-ttl"
-              value={form.ttl}
-              onChange={(e) => updateField("ttl", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {TTL_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            id="velero-backup-ttl"
+            label="Retention (TTL)"
+            description="How long Velero keeps each backup. Its own default is 30 days unless the server is configured otherwise."
+            value={form.ttl}
+            onChange={(e) => updateField("ttl", e.currentTarget.value)}
+            options={TTL_OPTIONS}
+          />
 
           <VolumeDataField
             id="velero-backup-volume-data"
@@ -326,13 +274,21 @@ export default function VeleroBackupWizard({ onClose }: Props) {
         </div>
       )}
 
+      {currentStep === 1 && !previewLoading && !previewError && (
+        <CoverageNote
+          selected={form.includedNamespaces}
+          verb="backed up"
+          edited={previewYaml !== generatedYaml}
+        />
+      )}
+
       {currentStep === 1 && (
         <WizardReviewStep
           yaml={previewYaml}
           onYamlChange={setPreviewYaml}
           loading={previewLoading}
           error={previewError}
-          detailBasePath="/backup/backups"
+          listPath="/backup/backups"
           onDirtyChange={setDirty}
         />
       )}

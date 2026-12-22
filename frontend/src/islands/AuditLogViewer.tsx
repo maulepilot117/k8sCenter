@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
-import StatusBadge from "@/components/ui/glass/StatusBadge.tsx";
+import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
+import { Timestamp } from "@/components/ui/Field.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import type { Column, Row } from "@/components/ui/ResourceTable.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
+import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { api } from "@/lib/api.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
@@ -27,11 +29,14 @@ export default function AuditLogViewer() {
   const [total, setTotal] = useState(0);
   const [page, setPage, pageRef] = useStateRef(1);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   // Filters
   const [filterUser, setFilterUser] = useState("");
   const [filterAction, setFilterAction] = useState("");
   const [filterKind, setFilterKind] = useState("");
+  // Paging keeps the filters last applied, not what is being typed.
+  const applied = useRef({ user: "", action: "", kind: "" });
 
   const pageSize = 50;
 
@@ -47,9 +52,9 @@ export default function AuditLogViewer() {
       const params = new URLSearchParams();
       params.set("page", String(forPage));
       params.set("pageSize", String(pageSize));
-      if (filterUser) params.set("user", filterUser);
-      if (filterAction) params.set("action", filterAction);
-      if (filterKind) params.set("kind", filterKind);
+      for (const [key, value] of Object.entries(applied.current)) {
+        if (value) params.set(key, value);
+      }
 
       const res = await api<AuditEntry[]>(
         `/v1/audit/logs?${params.toString()}`,
@@ -57,14 +62,21 @@ export default function AuditLogViewer() {
       );
       setEntries(res.data ?? []);
       setTotal(res.metadata?.total ?? 0);
-    } catch {
+      setError(null);
+    } catch (err) {
       setEntries([]);
+      setError(err instanceof Error ? err.message : "Request failed");
     } finally {
       setLoading(false);
     }
   }
 
   function applyFilters() {
+    applied.current = {
+      user: filterUser,
+      action: filterAction,
+      kind: filterKind,
+    };
     setPage(1);
     fetchLogs(1);
   }
@@ -86,34 +98,15 @@ export default function AuditLogViewer() {
   const totalPages = Math.ceil(total / pageSize) || 1;
 
   const columns: Column[] = [
-    { key: "time", label: "Time", width: "160px" },
+    { key: "time", label: "Time", width: "210px" },
     { key: "user", label: "User", width: "140px" },
-    { key: "action", label: "Action", width: "140px" },
+    { key: "action", label: "Action", width: "180px" },
     { key: "resource", label: "Resource", width: "2fr" },
     { key: "result", label: "Result", width: "110px" },
     { key: "detail", label: "Detail", width: "2fr" },
   ];
 
   const buildRows = (): Row[] => {
-    if (loading && entries.length === 0) {
-      return [
-        {
-          id: "__loading__",
-          cells: {
-            time: (
-              <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-                Loading…
-              </span>
-            ),
-            user: null,
-            action: null,
-            resource: null,
-            result: null,
-            detail: null,
-          },
-        },
-      ];
-    }
     if (entries.length === 0) {
       return [
         {
@@ -137,15 +130,8 @@ export default function AuditLogViewer() {
       id: `${e.timestamp}-${i}`,
       cells: {
         time: (
-          <span
-            style={{
-              fontSize: "12px",
-              color: "var(--text-muted)",
-              fontVariantNumeric: "tabular-nums",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {new Date(e.timestamp).toLocaleString()}
+          <span className="text-xs tabular-nums text-text-muted">
+            <Timestamp iso={e.timestamp} />
           </span>
         ),
         user: (
@@ -156,11 +142,11 @@ export default function AuditLogViewer() {
               color: "var(--text-primary)",
             }}
           >
-            {e.user}
+            {e.user || "—"}
           </span>
         ),
         action: (
-          <span style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
+          <span className="font-mono text-xs text-text-secondary">
             {e.action}
           </span>
         ),
@@ -180,16 +166,19 @@ export default function AuditLogViewer() {
           </span>
         ),
         result: (
-          <StatusBadge
-            label={e.result}
-            tone={
-              e.result === "success"
-                ? "ok"
-                : e.result === "denied"
-                  ? "warn"
-                  : "crit"
-            }
-          />
+          <span className="inline-flex items-center gap-2 whitespace-nowrap text-xs text-text-secondary">
+            <StatusDot
+              status={
+                e.result === "success"
+                  ? "success"
+                  : e.result === "denied"
+                    ? "warning"
+                    : "error"
+              }
+              size={6}
+            />
+            {e.result}
+          </span>
         ),
         detail: (
           <span
@@ -241,9 +230,9 @@ export default function AuditLogViewer() {
           }}
         />
         <Input
-          label="Resource Kind"
+          label="Resource kind"
           type="text"
-          placeholder="deployment, secret…"
+          placeholder="Deployment, Secret…"
           value={filterKind}
           onChange={(e) => {
             setFilterKind(e.currentTarget.value);
@@ -257,7 +246,14 @@ export default function AuditLogViewer() {
         >
           Filter
         </Button>
+        <p className="m-0 w-full text-xs text-text-muted">
+          Each filter matches the whole value exactly, including case.
+        </p>
       </div>
+
+      {error && (
+        <ErrorBanner message={`Could not load the audit log: ${error}`} />
+      )}
 
       {/* Results */}
       {loading && entries.length === 0 ? (
@@ -270,40 +266,43 @@ export default function AuditLogViewer() {
         >
           <Spinner className="text-accent" />
         </div>
-      ) : (
+      ) : error ? null : (
         <ResourceTable columns={columns} rows={buildRows()} chevron={false} />
       )}
 
       {/* Pagination */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-        }}
-      >
-        <span style={{ fontSize: "13px", color: "var(--text-muted)" }}>
-          {total} entries · Page {page} of {totalPages}
-        </span>
-        <div style={{ display: "flex", gap: "8px" }}>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={prevPage}
-            disabled={page <= 1}
-          >
-            Previous
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={nextPage}
-            disabled={page >= totalPages}
-          >
-            Next
-          </Button>
+      {!error && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <span className="text-[13px] tabular-nums text-text-muted">
+            {total} {total === 1 ? "entry" : "entries"} · Page {page} of{" "}
+            {totalPages}
+          </span>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={prevPage}
+              disabled={page <= 1}
+            >
+              Previous
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={nextPage}
+              disabled={page >= totalPages}
+            >
+              Next
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

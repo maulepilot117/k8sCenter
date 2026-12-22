@@ -185,7 +185,7 @@ test.describe("Velero restore wizard", () => {
     const select = page.getByLabel("Source Backup");
     await expect(select).toBeVisible();
     await expect(
-      select.locator("option", { hasText: "Select a backup..." }),
+      select.locator("option", { hasText: "Select a backup" }),
     ).toHaveCount(1);
   });
 

@@ -116,10 +116,11 @@ test("lists the users from the API and marks the signed-in one", async () => {
   body().getByText("alice");
   body().getByText("k-bob");
   body().getByText("you");
-  expect(
-    (body().getAllByRole("button", { name: "Delete" })[0] as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
+  const own = body().getAllByRole("button", {
+    name: "Delete",
+  })[0] as HTMLButtonElement;
+  expect(own.disabled).toBe(true);
+  expect(own.title).toBe("You cannot delete your own account");
 });
 
 test("deleting a user removes the row and sends one DELETE", async () => {
@@ -205,25 +206,25 @@ test("a password under eight characters cannot be saved; a valid one is PUT", as
   render(<UserManager />);
   await settle();
   fireEvent.click(
-    body().getAllByRole("button", { name: "Change Password" })[1],
+    body().getAllByRole("button", { name: "Change password" })[1],
   );
   const input = body().getByPlaceholderText("Minimum 8 characters");
   fireEvent.input(input, { target: { value: "short" } });
   body().getByText("Password must be at least 8 characters");
   const save = body().getByRole("button", {
-    name: "Update Password",
+    name: "Update password",
   }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);
   fireEvent.input(input, { target: { value: "longenough1" } });
   expect(
     (
       body().getByRole("button", {
-        name: "Update Password",
+        name: "Update password",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(false);
   await act(async () => {
-    fireEvent.click(body().getByRole("button", { name: "Update Password" }));
+    fireEvent.click(body().getByRole("button", { name: "Update password" }));
   });
   await settle();
   expect(writes()).toHaveLength(1);
@@ -239,7 +240,7 @@ test("Escape closes the password dialog", async () => {
   render(<UserManager />);
   await settle();
   fireEvent.click(
-    body().getAllByRole("button", { name: "Change Password" })[0],
+    body().getAllByRole("button", { name: "Change password" })[0],
   );
   body().getByRole("dialog");
   fireEvent.keyDown(globalThis as unknown as Window, { key: "Escape" });
@@ -258,14 +259,15 @@ test("a failed load shows the error", async () => {
   render(<UserManager />);
   await settle();
   body().getByText(/no users|Failed to load users/);
+  expect(body().queryByText("No local users found")).toBeNull();
 });
 
-test("Create User opens the wizard", async () => {
+test("Create user opens the wizard", async () => {
   render(<UserManager />);
   await settle();
-  fireEvent.click(body().getByRole("button", { name: "Create User" }));
+  fireEvent.click(body().getByRole("button", { name: "Create user" }));
   await settle();
-  expect(body().getAllByText("Create User").length).toBeGreaterThan(1);
+  expect(body().getAllByText("Create user").length).toBeGreaterThan(1);
 });
 
 // ------------------------------------------------- passkeys (passkey plan U16)
@@ -403,7 +405,7 @@ test("with passkeys available each user shows how they sign in, and a passkey us
   expect(buttons("Send enrollment link")).toHaveLength(2);
   expect(buttons("Passkeys")).toHaveLength(1);
   // alice and carol; bob signs in with a passkey (R14).
-  expect(buttons("Change Password")).toHaveLength(2);
+  expect(buttons("Change password")).toHaveLength(2);
 });
 
 test("AE4: with passkeys unavailable there is no sign-in column, link control or passkeys action", async () => {
@@ -415,7 +417,7 @@ test("AE4: with passkeys unavailable there is no sign-in column, link control or
   expect(body().queryByText("Awaiting enrollment")).toBeNull();
   expect(buttons("Send enrollment link")).toHaveLength(0);
   expect(buttons("Passkeys")).toHaveLength(0);
-  expect(buttons("Change Password")).toHaveLength(3);
+  expect(buttons("Change password")).toHaveLength(3);
 });
 
 test("Send enrollment link issues one and shows it to copy", async () => {

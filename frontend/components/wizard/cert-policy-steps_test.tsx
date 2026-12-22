@@ -13,7 +13,7 @@ const { PolicyTemplateStep } = await import("./PolicyTemplateStep.tsx");
 
 const certForm = {
   name: "web",
-  namespace: "default",
+  namespace: "shop",
   secretName: "web-tls",
   issuerRefValue: "",
   dnsNamesInput: "",
@@ -39,12 +39,12 @@ const issuers = [
   },
 ] as unknown as Issuer[];
 
-function renderCert() {
+function renderCert(namespace = certForm.namespace) {
   const onUpdate = mock((_f: string, _v: unknown) => {});
   const onUpdatePrivateKey = mock((_f: string, _v: unknown) => {});
   render(
     <CertificateForm
-      form={certForm}
+      form={{ ...certForm, namespace }}
       errors={{ name: "name is bad", dnsNames: "need a name" }}
       issuers={issuers}
       issuersLoading={false}
@@ -58,16 +58,22 @@ function renderCert() {
 
 test("CertificateForm shows fields, errors and issuer groups", () => {
   renderCert();
-  body().getByLabelText("Secret Name");
+  body().getByLabelText("Secret name");
   body().getByText("name is bad");
   body().getByText("need a name");
   body().getByText("le (ACME)");
-  body().getByText("own / shop (CA)");
+  body().getByText("own (CA)");
+});
+
+test("CertificateForm offers only the Issuers of the chosen namespace", () => {
+  renderCert("default");
+  expect(body().queryByText("own (CA)")).toBeNull();
+  body().getByText("le (ACME)");
 });
 
 test("CertificateForm reports typing, select and checkbox changes", () => {
   const { onUpdate, onUpdatePrivateKey } = renderCert();
-  fireEvent.input(body().getByLabelText("Secret Name"), {
+  fireEvent.input(body().getByLabelText("Secret name"), {
     target: { value: "new-tls" },
   });
   expect(onUpdate).toHaveBeenCalledWith("secretName", "new-tls");
@@ -79,7 +85,7 @@ test("CertificateForm reports typing, select and checkbox changes", () => {
     target: { value: "ECDSA" },
   });
   expect(onUpdatePrivateKey).toHaveBeenCalledWith("algorithm", "ECDSA");
-  fireEvent.change(body().getByLabelText("Key Size"), {
+  fireEvent.change(body().getByLabelText("Key size"), {
     target: { value: "4096" },
   });
   expect(onUpdatePrivateKey).toHaveBeenCalledWith("size", 4096);
@@ -112,7 +118,7 @@ test("IssuerFormStep self-signed shows the note", () => {
     />,
   );
   body().getByText(/no additional configuration/);
-  expect(body().queryByLabelText("ACME Server")).toBeNull();
+  expect(body().queryByLabelText("ACME server")).toBeNull();
 });
 
 test("IssuerFormStep acme reports edits and presets and shows errors", () => {
@@ -131,7 +137,7 @@ test("IssuerFormStep acme reports edits and presets and shows errors", () => {
   body().getByText("bad email");
   fireEvent.input(body().getByLabelText("Name"), { target: { value: "n2" } });
   expect(onUpdate).toHaveBeenCalledWith("name", "n2");
-  fireEvent.input(body().getByLabelText("Contact Email"), {
+  fireEvent.input(body().getByLabelText("Contact email"), {
     target: { value: "z@y.x" },
   });
   expect(onUpdateAcme).toHaveBeenCalledWith("email", "z@y.x");
@@ -146,7 +152,7 @@ test("IssuerTypePickerStep marks the selection and reports a pick", () => {
   const onSelect = mock((_t: string) => {});
   render(<IssuerTypePickerStep selected="acme" onSelect={onSelect} />);
   body().getByText("Selected");
-  fireEvent.click(body().getByRole("button", { name: /Self-Signed/ }));
+  fireEvent.click(body().getByRole("button", { name: /Self-signed/ }));
   expect(onSelect).toHaveBeenCalledWith("selfSigned");
 });
 
@@ -178,7 +184,7 @@ test("PolicyConfigStep shows fields and errors", () => {
   renderPolicy();
   body().getByText("name required");
   body().getByText("bad cap");
-  body().getByText("Template Parameters");
+  body().getByText("Template parameters");
   body().getByDisplayValue("kube-system");
   body().getByText("Kyverno");
   body().getByText("Gatekeeper");
@@ -198,7 +204,7 @@ test("PolicyConfigStep reports edits", () => {
   expect(onUpdate).toHaveBeenCalledWith("targetKinds", ["Pod", "Deployment"]);
   fireEvent.click(body().getByRole("button", { name: "Pod" }));
   expect(onUpdate).toHaveBeenCalledWith("targetKinds", []);
-  fireEvent.click(body().getByRole("button", { name: "+ Add namespace" }));
+  fireEvent.click(body().getByRole("button", { name: "Add namespace" }));
   expect(onUpdate).toHaveBeenCalledWith("excludedNamespaces", [
     "kube-system",
     "",
@@ -215,13 +221,13 @@ test("PolicyConfigStep reports edits", () => {
     target: { value: "NET_ADMIN" },
   });
   expect(onUpdateParam).toHaveBeenCalledWith("allowedAdd", ["NET_ADMIN"]);
-  fireEvent.click(body().getByRole("button", { name: "+ Add value" }));
+  fireEvent.click(body().getByRole("button", { name: "Add value" }));
   expect(onUpdateParam).toHaveBeenCalledWith("allowedAdd", ["NET_RAW", ""]);
 });
 
 test("PolicyConfigStep with a single engine shows it auto-selected", () => {
   renderPolicy("gatekeeper");
-  body().getByText(/Auto-selected/);
+  body().getByText(/Selected automatically/);
   expect(body().queryByRole("radio")).toBeNull();
 });
 

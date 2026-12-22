@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { ApiError, apiDelete, apiGet, apiPut } from "@/lib/api.ts";
 import { sameOrigin } from "@/lib/origin.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
@@ -31,10 +33,8 @@ interface Props {
   onBinding: (clusterId: string, state: LokiState) => void;
 }
 
-const INPUT_CLASS =
-  "w-full rounded-[9px] border border-border-subtle bg-elevated px-3 py-2.5 font-mono text-[13.5px] text-text-primary outline-none focus:border-accent";
-const LABEL_CLASS =
-  "mb-1.5 block text-[12.5px] font-semibold text-text-secondary";
+const INPUT_CLASS = `${FORM_CONTROL_CLASS} font-mono`;
+const LABEL_CLASS = "block text-sm font-medium text-text-secondary";
 const CHECK_CLASS = "inline-flex items-center gap-2 text-xs text-text-primary";
 
 /**
@@ -68,6 +68,7 @@ export default function LokiBindingForm({ clusterId, onBinding }: Props) {
   // The stored binding could not be read. Saving then would replace a
   // tenant (and judge a token) the form never saw, so Save stays off.
   const [loadFailed, setLoadFailed] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [baseId] = useState(
     () => `lb-${Math.random().toString(36).slice(2, 8)}`,
   );
@@ -153,13 +154,7 @@ export default function LokiBindingForm({ clusterId, onBinding }: Props) {
   }
 
   async function remove() {
-    if (
-      !confirm(
-        "Remove this Loki binding? The token and tenant are removed too, and log search goes back to finding the cluster's own Loki.",
-      )
-    ) {
-      return;
-    }
+    setConfirming(false);
     const g = ++gen.current;
     setBusy(true);
     const removed = () => {
@@ -287,7 +282,7 @@ export default function LokiBindingForm({ clusterId, onBinding }: Props) {
           placeholder="team-a"
           onChange={(e) => setTenant(e.currentTarget.value)}
         />
-        <p className="mt-1.5 text-[11.5px] text-text-muted">
+        <p className="mt-1.5 text-xs text-text-muted">
           Sent as X-Scope-OrgID. Separate several tenants with |.
         </p>
       </div>
@@ -296,6 +291,9 @@ export default function LokiBindingForm({ clusterId, onBinding }: Props) {
           The stored binding could not be loaded, so it cannot be saved here.
           Close and reopen the form to try again.
         </p>
+      )}
+      {!loadFailed && url.trim() === "" && (
+        <p className="text-xs text-text-muted">Enter a Loki URL to save.</p>
       )}
       <div className="flex gap-1.5">
         <Button
@@ -313,12 +311,22 @@ export default function LokiBindingForm({ clusterId, onBinding }: Props) {
             variant="danger"
             size="sm"
             disabled={busy}
-            onClick={remove}
+            onClick={() => setConfirming(true)}
           >
             Remove binding
           </Button>
         )}
       </div>
+      {confirming && (
+        <ConfirmDialog
+          title="Remove this Loki binding?"
+          message="The Loki URL, token and tenant are removed, and log search goes back to finding the cluster's own Loki."
+          confirmLabel="Remove Loki binding"
+          danger
+          onConfirm={() => void remove()}
+          onCancel={() => setConfirming(false)}
+        />
+      )}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import Field from "@/components/ui/form/Field.tsx";
 import Select from "@/components/ui/form/Select.tsx";
 import TextField from "@/components/ui/form/TextField.tsx";
@@ -39,8 +40,8 @@ interface SnapshotClassItem {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Configure", sub: "Source PVC & snapshot class" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Configure", sub: "Source PVC and snapshot class" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 function generateSnapshotName(pvcName: string): string {
@@ -94,10 +95,13 @@ export default function SnapshotWizard({
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const [namespaceList] = useNamespaces();
-  const [pvcs, setPvcs] = useState<PVCItem[]>([]);
-  const [snapshotClasses, setSnapshotClasses] = useState<SnapshotClassItem[]>(
-    [],
-  );
+  // null while loading; "failed" must not read as "there are none".
+  const [pvcList, setPvcs] = useState<PVCItem[] | "failed" | null>(null);
+  const [classList, setSnapshotClasses] = useState<
+    SnapshotClassItem[] | "failed" | null
+  >(null);
+  const pvcs = Array.isArray(pvcList) ? pvcList : [];
+  const snapshotClasses = Array.isArray(classList) ? classList : [];
   const storageClasses = useStorageClasses();
   const [snapshotsAvailable, setSnapshotsAvailable] = useState(true);
 
@@ -109,18 +113,13 @@ export default function SnapshotWizard({
 
   // Fetch snapshot classes
   useEffect(() => {
-    apiGet<{ data: SnapshotClassItem[]; metadata: { available: boolean } }>(
-      "/v1/storage/snapshot-classes",
-    )
+    apiGet<SnapshotClassItem[]>("/v1/storage/snapshot-classes")
       .then((resp) => {
-        if (resp.data && Array.isArray(resp.data.data)) {
-          setSnapshotClasses(resp.data.data);
-        }
-        if (resp.data?.metadata?.available === false) {
-          setSnapshotsAvailable(false);
-        }
+        setSnapshotClasses(Array.isArray(resp.data) ? resp.data : []);
+        const meta = resp.metadata as { available?: boolean } | undefined;
+        if (meta?.available === false) setSnapshotsAvailable(false);
       })
-      .catch(() => {});
+      .catch(() => setSnapshotClasses("failed"));
   }, []);
 
   // Fetch PVCs when namespace changes. The form moves off DEFAULT_NAMESPACE
@@ -130,12 +129,13 @@ export default function SnapshotWizard({
     const ns = form.namespace;
     if (!ns) return;
     let current = true;
+    setPvcs(null);
     apiGet<PVCItem[]>(`/v1/resources/pvcs/${ns}?limit=500`)
       .then((resp) => {
         if (current && Array.isArray(resp.data)) setPvcs(resp.data);
       })
       .catch(() => {
-        if (current) setPvcs([]);
+        if (current) setPvcs("failed");
       });
     return () => {
       current = false;
@@ -217,7 +217,7 @@ export default function SnapshotWizard({
   if (!snapshotsAvailable) {
     return (
       <WizardShell
-        title="Create Volume Snapshot"
+        title="Create VolumeSnapshot"
         steps={STEPS}
         current={0}
         onStep={() => {}}
@@ -226,39 +226,23 @@ export default function SnapshotWizard({
         onNext={close}
         nextLabel="Close"
       >
-        <div
-          style={{
-            padding: "24px",
-            borderRadius: "12px",
-            border: "1px solid var(--warning)",
-            background: "color-mix(in srgb, var(--warning) 8%, transparent)",
-            maxWidth: "480px",
-          }}
-        >
-          <p
-            style={{
-              fontSize: "15px",
-              fontWeight: 500,
-              color: "var(--warning)",
-              margin: "0 0 8px",
-            }}
-          >
-            VolumeSnapshot CRDs not installed
-          </p>
-          <p style={{ fontSize: "13px", color: "var(--warning)", margin: 0 }}>
-            This cluster does not have the snapshot.storage.k8s.io CRDs
-            installed. Install the{" "}
+        <Alert variant="warning" className="max-w-2xl">
+          <p className="font-medium">VolumeSnapshot CRDs not installed</p>
+          <p className="mt-1">
+            This cluster does not have the{" "}
+            <span className="font-mono">snapshot.storage.k8s.io</span> CRDs.
+            Install the{" "}
             <a
               href="https://github.com/kubernetes-csi/external-snapshotter"
               target="_blank"
               rel="noopener noreferrer"
-              style={{ textDecoration: "underline" }}
+              className="underline"
             >
               CSI snapshot controller
             </a>{" "}
             to enable VolumeSnapshot support.
           </p>
-        </div>
+        </Alert>
       </WizardShell>
     );
   }
@@ -266,7 +250,12 @@ export default function SnapshotWizard({
   const f = form;
   // Snapshot class select: use raw names as option values; "(default)" shown as hint
   const snapshotClassSelectOptions = [
-    "",
+    {
+      value: "",
+      label: filteredSnapshotClasses.some((sc) => sc.isDefault)
+        ? "Cluster default"
+        : "Select a class",
+    },
     ...filteredSnapshotClasses.map((sc) => sc.name),
   ];
   const defaultSnapshotClass =
@@ -274,8 +263,8 @@ export default function SnapshotWizard({
 
   return (
     <WizardShell
-      title="Create Volume Snapshot"
-      subtitle={`Step ${step + 1} of 2 · namespace ${f.namespace}`}
+      title="Create VolumeSnapshot"
+      subtitle={`Namespace ${f.namespace}`}
       icon={
         <svg
           width="21"
@@ -303,14 +292,7 @@ export default function SnapshotWizard({
       yaml={step === 0 ? buildManifest(f) : undefined}
     >
       {step === 0 && (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "18px",
-            maxWidth: "440px",
-          }}
-        >
+        <div className="flex max-w-2xl flex-col gap-4">
           <Field label="Namespace">
             <Select
               value={f.namespace}
@@ -325,22 +307,17 @@ export default function SnapshotWizard({
               }}
             />
             {errors.namespace && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.namespace}
-              </p>
+              <p className="text-xs text-danger">{errors.namespace}</p>
             )}
           </Field>
 
           <Field label="Source PVC">
             <Select
               value={f.sourcePVC}
-              options={["", ...boundPVCs.map((p) => p.metadata.name)]}
+              options={[
+                { value: "", label: "Select a PVC" },
+                ...boundPVCs.map((p) => p.metadata.name),
+              ]}
               onChange={(v) => {
                 setForm((prev) => ({
                   ...prev,
@@ -351,35 +328,33 @@ export default function SnapshotWizard({
               }}
             />
             {errors.sourcePVC && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.sourcePVC}
-              </p>
+              <p className="text-xs text-danger">{errors.sourcePVC}</p>
             )}
-            {boundPVCs.length === 0 && pvcs.length > 0 && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--text-muted)",
-                  marginTop: "5px",
-                }}
-              >
-                No bound PVCs in this namespace
+            {boundPVCs.length === 0 && (
+              <p className="text-xs text-text-muted">
+                {pvcList === null
+                  ? "Loading PVCs…"
+                  : pvcList === "failed"
+                    ? "Could not list PVCs in this namespace."
+                    : pvcs.length === 0
+                      ? "No PVCs in this namespace."
+                      : "No bound PVCs in this namespace."}
               </p>
             )}
           </Field>
 
           <Field
-            label="VolumeSnapshot Class"
+            label="VolumeSnapshotClass"
             hint={
               defaultSnapshotClass
                 ? `Cluster default: ${defaultSnapshotClass}`
-                : "Leave blank to use cluster default"
+                : classList === null
+                  ? "Loading VolumeSnapshotClasses…"
+                  : classList === "failed"
+                    ? "Could not list VolumeSnapshotClasses."
+                    : snapshotClasses.length === 0
+                      ? "No VolumeSnapshotClasses in this cluster."
+                      : "No class is marked as default. Choose one, or the snapshot may never be taken."
             }
           >
             <Select
@@ -390,14 +365,9 @@ export default function SnapshotWizard({
             {pvcProvisioner &&
               filteredSnapshotClasses.length === 0 &&
               snapshotClasses.length > 0 && (
-                <p
-                  style={{
-                    fontSize: "11.5px",
-                    color: "var(--warning)",
-                    marginTop: "5px",
-                  }}
-                >
-                  No snapshot classes match provisioner "{pvcProvisioner}"
+                <p className="text-xs text-warning">
+                  No VolumeSnapshotClass matches the provisioner{" "}
+                  <span className="font-mono">{pvcProvisioner}</span>.
                 </p>
               )}
           </Field>
@@ -409,15 +379,7 @@ export default function SnapshotWizard({
               placeholder="e.g. my-pvc-snap-20260323-120000"
             />
             {errors.name && (
-              <p
-                style={{
-                  fontSize: "11.5px",
-                  color: "var(--error)",
-                  marginTop: "5px",
-                }}
-              >
-                {errors.name}
-              </p>
+              <p className="text-xs text-danger">{errors.name}</p>
             )}
           </Field>
         </div>
@@ -429,7 +391,7 @@ export default function SnapshotWizard({
           onYamlChange={setPreviewYaml}
           loading={previewLoading}
           error={previewError}
-          detailBasePath="/storage/snapshots"
+          listPath="/storage/snapshots"
         />
       )}
     </WizardShell>

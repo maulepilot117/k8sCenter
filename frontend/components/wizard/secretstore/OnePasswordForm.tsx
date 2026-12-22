@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
 import { Input } from "@/components/ui/Input.tsx";
+import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
 
 /**
  * 1Password Connect provider form for SecretStoreWizard.
@@ -28,6 +30,8 @@ export interface OnePasswordFormProps {
   spec: Record<string, unknown>;
   errors: Record<string, string>;
   onUpdateSpec: (spec: Record<string, unknown>) => void;
+  /** Reports rows the vaults map cannot carry, so the wizard can refuse them. */
+  onProblem?: (message: string | null) => void;
 }
 
 /** A single entry in the vaults editor. */
@@ -81,6 +85,24 @@ function rowsToVaultsMap(rows: VaultEntry[]): Record<string, number> {
   return out;
 }
 
+function rowsProblem(rows: VaultEntry[]): string | null {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const name = row.name.trim();
+    const priority = row.priority.trim();
+    if (name === "") {
+      if (priority === "" || priority === "1") continue;
+      return "Every vault with a priority needs a name";
+    }
+    if (seen.has(name)) return `Vault ${name} is listed twice`;
+    seen.add(name);
+    if (priority !== "" && !/^-?\d+$/.test(priority)) {
+      return `Priority for ${name} must be a whole number`;
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -89,6 +111,7 @@ export function OnePasswordForm({
   spec,
   errors,
   onUpdateSpec,
+  onProblem,
 }: OnePasswordFormProps) {
   // Vault rows managed locally as strings to preserve the in-progress input
   // before it's converted to a number. Initialised once from spec; subsequent
@@ -132,6 +155,7 @@ export function OnePasswordForm({
   function commitRows(updated: VaultEntry[]) {
     rowsRef.current = updated;
     setRows(updated);
+    onProblem?.(rowsProblem(updated));
     const vaultsMap = rowsToVaultsMap(updated);
     onUpdateSpec({ ...spec, vaults: vaultsMap });
   }
@@ -160,11 +184,11 @@ export function OnePasswordForm({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-        Configure the 1Password Connect server connection and credentials. The
-        Connect token must already exist as a Kubernetes Secret — this wizard
-        only references it and never holds credentials directly.
-      </div>
+      <p className="text-sm text-text-muted">
+        The 1Password Connect server and the vaults to search. Credentials stay
+        in Kubernetes Secrets that must already exist. Enter their names and
+        keys here, never the credential itself.
+      </p>
 
       {/* Connect server URL */}
       <Input
@@ -179,20 +203,17 @@ export function OnePasswordForm({
       />
 
       {/* Connect token secret reference */}
-      <div className="rounded-md border border-border-primary p-4 space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Connect token Secret reference
-          <span aria-hidden="true" className="text-danger ml-0.5">
+      <div className="space-y-3">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">
+            Connect token Secret reference
+          </h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
+        </div>
         <p className="text-xs text-text-muted">
-          Reference to the Kubernetes Secret that holds the 1Password Connect
-          API token (
-          <code className="font-mono">
-            auth.secretRef.connectTokenSecretRef
-          </code>
-          ).
+          The Kubernetes Secret that holds the Connect API token.
         </p>
         {errors.auth && <p className="text-sm text-danger">{errors.auth}</p>}
         {errors["auth.secretRef"] && (
@@ -227,42 +248,35 @@ export function OnePasswordForm({
       </div>
 
       {/* Vaults map */}
-      <div className="rounded-md border border-border-primary p-4 space-y-3">
-        <h3 className="text-sm font-semibold text-text-primary">
-          Vaults
-          <span aria-hidden="true" className="text-danger ml-0.5">
+      <div className="space-y-3">
+        <div className="flex items-baseline gap-0.5">
+          <h3 className="text-sm font-medium text-text-primary">Vaults</h3>
+          <span aria-hidden="true" className="text-sm text-danger">
             *
           </span>
-        </h3>
+        </div>
         <p className="text-xs text-text-muted">
-          Map each 1Password vault name to a search priority. ESO searches
-          vaults in ascending priority order (lower number = searched first). At
-          least one entry is required.
+          ESO searches vaults in priority order, lowest number first. At least
+          one vault is required.
         </p>
         {errors.vaults && (
           <p className="text-sm text-danger">{errors.vaults}</p>
         )}
 
         <div className="space-y-2">
-          {/* Header row */}
-          <div className="grid grid-cols-[1fr_7rem_2.5rem] gap-2 px-1">
-            <span className="text-xs font-medium text-text-muted uppercase tracking-wide">
-              Vault name
-            </span>
-            <span className="text-xs font-medium text-text-muted uppercase tracking-wide">
-              Priority
-            </span>
-            <span />
+          <div className="grid grid-cols-[1fr_7rem_1.5rem] gap-2 text-sm font-medium text-text-secondary">
+            <span>Vault name</span>
+            <span>Priority</span>
           </div>
 
           {rows.map((row, idx) => (
             <div
               key={row.id}
-              className="grid grid-cols-[1fr_7rem_2.5rem] gap-2 items-start"
+              className="grid grid-cols-[1fr_7rem_1.5rem] items-center gap-2"
             >
               <Input
                 id={`op-vault-name-${idx}`}
-                label=""
+                aria-label={`Vault name, row ${idx + 1}`}
                 value={row.name}
                 onChange={(e) =>
                   updateRow(idx, {
@@ -273,7 +287,7 @@ export function OnePasswordForm({
               />
               <Input
                 id={`op-vault-priority-${idx}`}
-                label=""
+                aria-label={`Priority, row ${idx + 1}`}
                 value={row.priority}
                 onChange={(e) =>
                   updateRow(idx, {
@@ -282,26 +296,17 @@ export function OnePasswordForm({
                 }
                 placeholder="1"
               />
-              <button
-                type="button"
-                aria-label={`Remove vault row ${idx + 1}`}
-                onClick={() => removeRow(idx)}
-                disabled={rows.length === 1}
-                className="mt-1 flex h-8 w-8 items-center justify-center rounded-md border border-border-primary text-text-muted hover:border-danger hover:text-danger disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                ×
-              </button>
+              {rows.length > 1 && (
+                <RemoveButton
+                  onClick={() => removeRow(idx)}
+                  title={`Remove vault row ${idx + 1}`}
+                />
+              )}
             </div>
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={addRow}
-          className="text-sm text-brand hover:text-brand/80 transition-colors"
-        >
-          + Add vault
-        </button>
+        <AddButton onClick={addRow}>Add vault</AddButton>
       </div>
     </div>
   );

@@ -213,7 +213,7 @@ test("WizardShell: a registered disabled action disables the footer button", () 
 
 test("NamespaceCreator: submitting a valid name posts it with its labels", async () => {
   render(<NamespaceCreator />);
-  type(body().getByLabelText(/Namespace Name/), "team-a");
+  type(body().getByLabelText("Name"), "team-a");
 
   // The label editor starts with one empty row.
   const keys = body().getAllByPlaceholderText("key");
@@ -222,11 +222,7 @@ test("NamespaceCreator: submitting a valid name posts it with its labels", async
   type(values[0], "prod");
 
   await act(async () => {
-    fireEvent.submit(
-      body()
-        .getByLabelText(/Namespace Name/)
-        .closest("form") as Element,
-    );
+    fireEvent.submit(body().getByLabelText("Name").closest("form") as Element);
   });
 
   await waitFor(() => expect(posts()).toHaveLength(1));
@@ -238,13 +234,9 @@ test("NamespaceCreator: submitting a valid name posts it with its labels", async
 
 test("NamespaceCreator: an invalid name shows an error and sends nothing", async () => {
   render(<NamespaceCreator />);
-  type(body().getByLabelText(/Namespace Name/), "Bad_Name");
+  type(body().getByLabelText("Name"), "Bad_Name");
   await act(async () => {
-    fireEvent.submit(
-      body()
-        .getByLabelText(/Namespace Name/)
-        .closest("form") as Element,
-    );
+    fireEvent.submit(body().getByLabelText("Name").closest("form") as Element);
   });
   expect(body().getByText(/lowercase alphanumeric/)).toBeTruthy();
   expect(posts()).toHaveLength(0);
@@ -252,13 +244,9 @@ test("NamespaceCreator: an invalid name shows an error and sends nothing", async
 
 test("NamespaceCreator: a reserved kube- name is refused", async () => {
   render(<NamespaceCreator />);
-  type(body().getByLabelText(/Namespace Name/), "kube-thing");
+  type(body().getByLabelText("Name"), "kube-thing");
   await act(async () => {
-    fireEvent.submit(
-      body()
-        .getByLabelText(/Namespace Name/)
-        .closest("form") as Element,
-    );
+    fireEvent.submit(body().getByLabelText("Name").closest("form") as Element);
   });
   expect(body().getByText(/reserved for Kubernetes/)).toBeTruthy();
   expect(posts()).toHaveLength(0);
@@ -267,13 +255,20 @@ test("NamespaceCreator: a reserved kube- name is refused", async () => {
 test("NamespaceCreator: an empty name is refused", async () => {
   render(<NamespaceCreator />);
   await act(async () => {
-    fireEvent.submit(
-      body()
-        .getByLabelText(/Namespace Name/)
-        .closest("form") as Element,
-    );
+    fireEvent.submit(body().getByLabelText("Name").closest("form") as Element);
   });
   expect(body().getByText("Name is required")).toBeTruthy();
+  expect(posts()).toHaveLength(0);
+});
+
+test("NamespaceCreator: a label value without a key is refused", async () => {
+  render(<NamespaceCreator />);
+  type(body().getByLabelText("Name"), "team-a");
+  type(body().getAllByPlaceholderText("value")[0], "prod");
+  await act(async () => {
+    fireEvent.submit(body().getByLabelText("Name").closest("form") as Element);
+  });
+  expect(body().getByText("A row has a value but no key")).toBeTruthy();
   expect(posts()).toHaveLength(0);
 });
 

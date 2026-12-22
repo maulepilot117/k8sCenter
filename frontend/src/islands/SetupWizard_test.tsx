@@ -78,7 +78,7 @@ async function settleClick(el: Element) {
 
 test("creating the account goes straight to the review and writes no settings", async () => {
   render(<SetupWizard />);
-  click(body().getByRole("button", { name: "Get Started" }));
+  click(body().getByRole("button", { name: "Get started" }));
 
   const text = document.body.querySelector<HTMLInputElement>(
     "input[type=text]",
@@ -90,9 +90,9 @@ test("creating the account goes straight to the review and writes no settings", 
   type(pw[0], "password-1");
   type(pw[1], "password-1");
   type(pw[2], "tok-1");
-  await settleClick(body().getByRole("button", { name: /Create Account/ }));
+  await settleClick(body().getByRole("button", { name: /Create account/ }));
 
-  body().getByText("Setup Complete");
+  body().getByText("Setup complete");
   body().getByText("Created (root-admin)");
   expect(
     body()
@@ -102,8 +102,8 @@ test("creating the account goes straight to the review and writes no settings", 
   expect(calls.some((c) => c.url.endsWith("/v1/settings"))).toBe(false);
 
   // Back to the admin account: what was typed is still there.
-  click(stepButton(2, "Admin Account"));
-  body().getByText("Create Admin Account");
+  click(stepButton(2, "Admin account"));
+  body().getByText("Create admin account");
   const text2 = document.body.querySelector<HTMLInputElement>(
     "input[type=text]",
   ) as HTMLInputElement;
@@ -188,11 +188,11 @@ function setupServer(available: boolean, finish?: () => Response) {
 async function openAdminStep() {
   render(<SetupWizard />);
   await settle();
-  await settleClick(body().getByRole("button", { name: "Get Started" }));
+  await settleClick(body().getByRole("button", { name: "Get started" }));
 }
 
 const passkeyButton = () =>
-  body().queryByRole("button", { name: "Create Account with Passkey" });
+  body().queryByRole("button", { name: "Create account with passkey" });
 
 test("setup offers the passkey path only when the install has passkeys", async () => {
   installWebAuthn();
@@ -219,8 +219,8 @@ test("with passkeys, the first admin registers one instead of a password and is 
   body().getByText(/instead of a password/);
 
   type(inputFor("Username"), "root");
-  type(inputFor("Passkey Name"), "Laptop");
-  type(inputFor("Setup Token"), "tok-1");
+  type(inputFor("Passkey name"), "Laptop");
+  type(inputFor("Setup token"), "tok-1");
   await settleClick(passkeyButton() as HTMLElement);
 
   const begin = calls.find((c) => c.url.endsWith("/passkey/setup/begin"));
@@ -235,7 +235,7 @@ test("with passkeys, the first admin registers one instead of a password and is 
   });
   expect(calls.some((c) => c.url.endsWith("/setup/init"))).toBe(false);
   expect((await import("@/lib/api.ts")).getAccessToken()).toBe("admin");
-  body().getByText("Setup Complete");
+  body().getByText("Setup complete");
 });
 
 test("a refused passkey setup shows the server's message and stays on the step", async () => {

@@ -18,9 +18,7 @@ export function PolicyTemplateStep({
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-text-muted">
-        Choose a policy template to get started.
-      </p>
+      <p className="text-sm text-text-muted">Choose a policy template.</p>
 
       {POLICY_CATEGORIES.map((cat) => {
         const templates = grouped.get(cat) ?? [];
@@ -35,30 +33,37 @@ export function PolicyTemplateStep({
               {templates.map((tmpl: PolicyTemplateInfo) => {
                 const isSelected = tmpl.id === selectedId;
                 return (
-                  <div
+                  <button
                     key={tmpl.id}
-                    className={`p-4 rounded-lg border cursor-pointer transition-colors ${
+                    type="button"
+                    aria-pressed={isSelected}
+                    className={`cursor-pointer rounded-md border p-3 text-left ${
                       isSelected
-                        ? "border-brand bg-brand/5"
-                        : "border-border-primary hover:border-brand/50 bg-surface"
+                        ? "border-brand bg-accent-dim ring-1 ring-brand"
+                        : "border-border-subtle hover:border-border-primary"
                     }`}
                     onClick={() => onSelect(tmpl.id)}
                   >
-                    <div className="flex items-start justify-between gap-2 mb-2">
+                    <span className="mb-2 flex items-start justify-between gap-2">
                       <span className="text-sm font-medium text-text-primary">
                         {tmpl.name}
                       </span>
                       <SeverityBadge severity={tmpl.severity} />
-                    </div>
-                    <p className="text-xs text-text-muted mb-3">
+                    </span>
+                    <span className="mb-3 block text-xs text-text-muted">
                       {tmpl.description}
-                    </p>
-                    <div className="flex items-center gap-3">
+                    </span>
+                    <span className="flex items-center gap-3">
                       {tmpl.engines.map((eng) => (
                         <EngineBadge key={eng} engine={eng} />
                       ))}
-                    </div>
-                  </div>
+                      {isSelected && (
+                        <span className="ml-auto text-xs font-medium text-brand">
+                          Selected
+                        </span>
+                      )}
+                    </span>
+                  </button>
                 );
               })}
             </div>

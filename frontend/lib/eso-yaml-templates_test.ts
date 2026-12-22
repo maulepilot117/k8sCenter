@@ -84,3 +84,16 @@ test("each template carries a non-empty https docsURL", () => {
     expect(tpl.docsURL.startsWith("https://")).toBe(true);
   }
 });
+
+// The webhook engine exposes each declared secret by its name, so a header that
+// reads an undeclared one renders nothing and every request fails to sign in.
+test("webhook headers only read declared secrets", () => {
+  const parsed = yamlParse(ESO_YAML_TEMPLATES.webhook.yaml);
+  const webhook = parsed.spec.provider.webhook;
+  const declared = webhook.secrets.map((s: { name: string }) => s.name);
+  const used = [
+    ...JSON.stringify(webhook.headers).matchAll(/\{\{ \.(\w+)\./g),
+  ].map((m) => m[1]);
+  expect(used.length).toBeGreaterThan(0);
+  for (const name of used) expect(declared).toContain(name);
+});

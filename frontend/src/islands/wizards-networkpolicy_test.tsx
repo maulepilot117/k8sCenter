@@ -105,13 +105,13 @@ async function toRules(opts: { egress?: boolean; ingress?: boolean } = {}) {
     click(body().getByRole("checkbox", { name: "Ingress" }));
   }
   await next();
-  body().getByText("Step 2 of 3", { exact: false });
+  body().getAllByText(/^(Ingress|Egress) rules$/);
 }
 
 /** The peer-type selects of every peer on the rules step, in document order. */
 function peerTypeSelects(): HTMLSelectElement[] {
   return [...document.querySelectorAll("select")].filter((s) =>
-    [...s.options].some((o) => o.textContent === "IP Block (CIDR)"),
+    [...s.options].some((o) => o.textContent === "IP block (CIDR)"),
   ) as HTMLSelectElement[];
 }
 
@@ -129,11 +129,9 @@ function valueInputs(): HTMLInputElement[] {
 
 test("Basics: a valid name then Next advances to the rules step", async () => {
   render(<NetworkPolicyWizard onClose={() => {}} />);
-  body().getByText("Step 1 of 3", { exact: false });
   type(nameInput(), "allow-web");
   await next();
-  body().getByText("Step 2 of 3", { exact: false });
-  body().getByText("Ingress Rules");
+  body().getByText("Ingress rules");
   expect(body().queryByPlaceholderText("my-network-policy")).toBeNull();
 });
 
@@ -143,7 +141,7 @@ test("Basics: an empty name shows its error and does not advance", async () => {
   body().getByText(
     "Must be lowercase alphanumeric with hyphens, 1-63 characters",
   );
-  body().getByText("Step 1 of 3", { exact: false });
+  nameInput();
 });
 
 test("Basics: clearing every policy type blocks Next", async () => {
@@ -152,7 +150,7 @@ test("Basics: clearing every policy type blocks Next", async () => {
   click(body().getByRole("checkbox", { name: "Ingress" }));
   await next();
   body().getByText("At least one policy type is required");
-  body().getByText("Step 1 of 3", { exact: false });
+  nameInput();
 });
 
 test("Basics: typing marks the wizard dirty", () => {
@@ -164,26 +162,26 @@ test("Basics: typing marks the wizard dirty", () => {
 
 test("Rules: the sections follow the chosen policy types", async () => {
   await toRules({ egress: true, ingress: false });
-  expect(body().queryByText("Ingress Rules")).toBeNull();
-  body().getByText("Egress Rules");
-  body().getByText("No rules — all egress traffic is denied by default.");
+  expect(body().queryByText("Ingress rules")).toBeNull();
+  body().getByText("Egress rules");
+  body().getByText(/allows no outgoing traffic/);
 });
 
 test("Rules: the review posts the typed pod selector, rules, peers and ports", async () => {
   render(<NetworkPolicyWizard onClose={() => {}} />);
   type(nameInput(), "typed-policy");
-  click(body().getByRole("button", { name: "+ Add Label" }));
+  click(body().getByRole("button", { name: "Add label" }));
   type(body().getByPlaceholderText("key"), "app");
   type(body().getByPlaceholderText("value"), "web");
   click(body().getByRole("checkbox", { name: "Egress" }));
   await next();
 
-  click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
-  click(body().getByRole("button", { name: "+ Add Peer" }));
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add peer" }));
   // The new peer is a pod selector with one blank label row.
   type(keyInputs()[0], "tier");
   type(valueInputs()[0], "frontend");
-  click(body().getByRole("button", { name: "+ Add Port" }));
+  click(body().getByRole("button", { name: "Add port" }));
   type(body().getByPlaceholderText("Port (e.g. 80)"), "8443");
   fireEvent.change(
     [...document.querySelectorAll("select")].find((s) =>
@@ -192,12 +190,12 @@ test("Rules: the review posts the typed pod selector, rules, peers and ports", a
     { target: { value: "UDP" } },
   );
 
-  click(body().getByRole("button", { name: "+ Add Egress Rule" }));
-  // Second "+ Add Peer" belongs to the egress rule.
-  click(body().getAllByRole("button", { name: "+ Add Peer" })[1]);
+  click(body().getByRole("button", { name: "Add egress rule" }));
+  // Second "Add peer" belongs to the egress rule.
+  click(body().getAllByRole("button", { name: "Add peer" })[1]);
   fireEvent.change(peerTypeSelects()[1], { target: { value: "ipBlock" } });
   type(cidrInputs()[0], "10.1.0.0/16");
-  click(body().getByRole("button", { name: "+ Add Except" }));
+  click(body().getByRole("button", { name: "Add except CIDR" }));
   type(body().getByPlaceholderText("192.168.0.0/24"), "10.1.5.0/24");
 
   await next();
@@ -222,8 +220,8 @@ test("Rules: the review posts the typed pod selector, rules, peers and ports", a
 
 test("Rules: a namespace selector peer is posted under namespaceSelector", async () => {
   await toRules();
-  click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
-  click(body().getByRole("button", { name: "+ Add Peer" }));
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add peer" }));
   fireEvent.change(peerTypeSelects()[0], {
     target: { value: "namespaceSelector" },
   });
@@ -238,26 +236,26 @@ test("Rules: a namespace selector peer is posted under namespaceSelector", async
 
 test("Rules: a peer left blank after Add blocks Next with a field error", async () => {
   await toRules();
-  click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
-  click(body().getByRole("button", { name: "+ Add Peer" }));
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add peer" }));
   await next();
-  body().getByText("Pod Selector peer must have at least one label key", {
+  body().getByText("Pod selector peer must have at least one label key", {
     exact: false,
   });
-  body().getByText("Step 2 of 3", { exact: false });
+  body().getByText("Ingress rules");
   expect(previewCall()).toBeUndefined();
 });
 
 test("Rules: a namespace selector with a value but no key blocks Next", async () => {
   await toRules();
-  click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
-  click(body().getByRole("button", { name: "+ Add Peer" }));
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add peer" }));
   fireEvent.change(peerTypeSelects()[0], {
     target: { value: "namespaceSelector" },
   });
   type(valueInputs()[0], "orphan");
   await next();
-  body().getByText("Namespace Selector peer must have at least one label key", {
+  body().getByText("Namespace selector peer must have at least one label key", {
     exact: false,
   });
   expect(previewCall()).toBeUndefined();
@@ -265,25 +263,24 @@ test("Rules: a namespace selector with a value but no key blocks Next", async ()
 
 test("Rules: an IP block with a blank CIDR blocks Next", async () => {
   await toRules({ egress: true, ingress: false });
-  click(body().getByRole("button", { name: "+ Add Egress Rule" }));
-  click(body().getByRole("button", { name: "+ Add Peer" }));
+  click(body().getByRole("button", { name: "Add egress rule" }));
+  click(body().getByRole("button", { name: "Add peer" }));
   fireEvent.change(peerTypeSelects()[0], { target: { value: "ipBlock" } });
   await next();
   body().getByText("Must be a valid CIDR (e.g. 10.0.0.0/8)");
-  body().getByText("Step 2 of 3", { exact: false });
+  body().getByText("Egress rules");
   expect(previewCall()).toBeUndefined();
 
   // Filling the CIDR clears the block.
   type(cidrInputs()[0], "10.0.0.0/8");
   await next();
-  await waitFor(() => body().getByText("Step 3 of 3", { exact: false }));
-  expect(previewCall()).toBeDefined();
+  await waitFor(() => expect(previewCall()).toBeDefined());
 });
 
 test("Rules: a port outside 1-65535 blocks Next", async () => {
   await toRules();
-  click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
-  click(body().getByRole("button", { name: "+ Add Port" }));
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add port" }));
   type(body().getByPlaceholderText("Port (e.g. 80)"), "70000");
   await next();
   body().getByText("Must be 1-65535");
@@ -292,58 +289,115 @@ test("Rules: a port outside 1-65535 blocks Next", async () => {
 
 test("Rules: removing a peer keeps the other peers' values", async () => {
   await toRules();
-  click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
+  click(body().getByRole("button", { name: "Add ingress rule" }));
   for (let i = 0; i < 3; i++) {
-    click(body().getAllByRole("button", { name: "+ Add Peer" })[0]);
+    click(body().getAllByRole("button", { name: "Add peer" })[0]);
   }
   type(keyInputs()[0], "first");
   type(keyInputs()[1], "second");
   type(keyInputs()[2], "third");
-  click(body().getAllByRole("button", { name: "Remove" })[1]);
+  click(body().getByTitle("Remove ingress rule 1 peer 2"));
   expect(keyInputs().map((k) => k.value)).toEqual(["first", "third"]);
 });
 
 test("Rules: removing a rule keeps the other rules' values", async () => {
   await toRules();
   for (let i = 0; i < 3; i++) {
-    click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
+    click(body().getByRole("button", { name: "Add ingress rule" }));
   }
-  const addPorts = () => body().getAllByRole("button", { name: "+ Add Port" });
+  const addPorts = () => body().getAllByRole("button", { name: "Add port" });
   for (const btn of addPorts()) click(btn);
   const ports = () =>
     body().getAllByPlaceholderText("Port (e.g. 80)") as HTMLInputElement[];
   type(ports()[0], "81");
   type(ports()[1], "82");
   type(ports()[2], "83");
-  click(body().getAllByRole("button", { name: "Remove Rule" })[1]);
+  click(body().getByTitle("Remove ingress rule 2"));
   expect(ports().map((p) => p.value)).toEqual(["81", "83"]);
 });
 
 test("Rules: removing a port keeps the other ports' values", async () => {
   await toRules();
-  click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
+  click(body().getByRole("button", { name: "Add ingress rule" }));
   for (let i = 0; i < 3; i++) {
-    click(body().getByRole("button", { name: "+ Add Port" }));
+    click(body().getByRole("button", { name: "Add port" }));
   }
   const ports = () =>
     body().getAllByPlaceholderText("Port (e.g. 80)") as HTMLInputElement[];
   type(ports()[0], "81");
   type(ports()[1], "82");
   type(ports()[2], "83");
-  // Each port row's remove control is a multiplication sign.
-  click(body().getAllByRole("button", { name: "×" })[1]);
+  click(body().getByTitle("Remove port 2 of ingress rule 1"));
   expect(ports().map((p) => p.value)).toEqual(["81", "83"]);
 });
 
 test("Rules: removing a label keeps the other labels' values", async () => {
   await toRules();
-  click(body().getByRole("button", { name: "+ Add Ingress Rule" }));
-  click(body().getByRole("button", { name: "+ Add Peer" }));
-  click(body().getByRole("button", { name: "+ Add Label" }));
-  click(body().getByRole("button", { name: "+ Add Label" }));
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add peer" }));
+  click(body().getByRole("button", { name: "Add label" }));
+  click(body().getByRole("button", { name: "Add label" }));
   type(keyInputs()[0], "a");
   type(keyInputs()[1], "b");
   type(keyInputs()[2], "c");
-  click(body().getAllByRole("button", { name: "×" })[1]);
+  click(body().getByTitle("Remove label 2 of ingress rule 1 peer 1"));
   expect(keyInputs().map((k) => k.value)).toEqual(["a", "c"]);
+});
+
+test("Rules: a blank port row blocks Next instead of opening every port", async () => {
+  await toRules();
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add port" }));
+  await next();
+  body().getByText("Enter a port or remove the row");
+  expect(previewCall()).toBeUndefined();
+});
+
+test("Rules: a blank except row and a label value without a key block Next", async () => {
+  await toRules();
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add peer" }));
+  click(body().getByRole("button", { name: "Add peer" }));
+  fireEvent.change(peerTypeSelects()[0], { target: { value: "ipBlock" } });
+  type(cidrInputs()[0], "10.0.0.0/8");
+  click(body().getByRole("button", { name: "Add except CIDR" }));
+  type(keyInputs()[0], "tier");
+  click(body().getByRole("button", { name: "Add label" }));
+  type(valueInputs()[1], "orphan");
+  await next();
+  body().getByText("Enter a CIDR or remove the row");
+  body().getByText(/Every value needs a key/);
+  expect(previewCall()).toBeUndefined();
+});
+
+test("Basics: a pod selector value without a key blocks Next", async () => {
+  render(<NetworkPolicyWizard onClose={() => {}} />);
+  type(nameInput(), "allow-web");
+  click(body().getByRole("button", { name: "Add label" }));
+  type(body().getByPlaceholderText("value"), "web");
+  await next();
+  body().getByText(/Every value needs a key/);
+  nameInput();
+});
+
+test("Rules: the live manifest shows the peers, not an allow-all rule", async () => {
+  await toRules();
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: "Add peer" }));
+  type(keyInputs()[0], "tier");
+  const manifest = body().getByText("Manifest outline").closest("div")
+    ?.parentElement?.textContent;
+  expect(manifest).toContain("tier");
+  expect(manifest).not.toContain("- {}");
+});
+
+test("Rules: rules of a switched-off direction are not sent", async () => {
+  await toRules();
+  click(body().getByRole("button", { name: "Add ingress rule" }));
+  click(body().getByRole("button", { name: /^Back/ }));
+  click(body().getByRole("checkbox", { name: "Ingress" }));
+  click(body().getByRole("checkbox", { name: "Egress" }));
+  await next();
+  await next();
+  expect((await previewBody()).ingress).toEqual([]);
 });

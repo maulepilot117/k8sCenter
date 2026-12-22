@@ -15,6 +15,10 @@ test("bypasses chrome for the exact /enroll path", () => {
   expect(shouldBypassChrome("/enroll/x")).toBe(false);
 });
 
+test("the privacy policy is readable signed out", () => {
+  expect(shouldBypassChrome("/privacy")).toBe(true);
+});
+
 test("bypasses chrome for any /auth/* path", () => {
   expect(shouldBypassChrome("/auth/callback")).toBe(true);
   expect(shouldBypassChrome("/auth/oidc/provider1/mobile-config")).toBe(true);

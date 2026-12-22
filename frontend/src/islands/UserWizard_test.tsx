@@ -103,14 +103,14 @@ test("with passkeys available the form asks for no password and shows the enroll
   await waitFor(() => body().getByText(/sign in with a passkey/));
   expect(body().queryByPlaceholderText("Minimum 8 characters")).toBeNull();
   expect(body().queryByPlaceholderText("Re-enter password")).toBeNull();
-  body().getByText("Username & role");
+  body().getByText("Username and role");
 
   type(body().getByPlaceholderText("e.g. john.doe"), "jane.doe");
   await next();
   await waitFor(() => body().getByText("Summary"));
-  await next(/^Create User/);
+  await next(/^Create user/);
 
-  await waitFor(() => body().getByText("User Created"));
+  await waitFor(() => body().getByText("User created"));
   expect(posted).not.toBeNull();
   expect(posted && "password" in posted).toBe(false);
   expect(posted?.username).toBe("jane.doe");
@@ -139,7 +139,7 @@ for (const state of ["unavailable", "failing"] as const) {
       await new Promise((r) => setTimeout(r, 10));
     });
     expect(body().queryByText(/sign in with a passkey/)).toBeNull();
-    body().getByText("Username & password");
+    body().getByText("Username and password");
 
     type(body().getByPlaceholderText("e.g. john.doe"), "jane.doe");
     await next();
@@ -149,8 +149,8 @@ for (const state of ["unavailable", "failing"] as const) {
     type(body().getByPlaceholderText("Re-enter password"), "Sup3r-secret");
     await next();
     await waitFor(() => body().getByText("Summary"));
-    await next(/^Create User/);
-    await waitFor(() => body().getByText("User Created"));
+    await next(/^Create user/);
+    await waitFor(() => body().getByText("User created"));
     expect(posted?.password).toBe("Sup3r-secret");
     expect(body().queryByLabelText("Enrollment link for jane.doe")).toBeNull();
   });

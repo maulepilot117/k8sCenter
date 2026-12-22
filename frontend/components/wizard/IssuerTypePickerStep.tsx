@@ -12,7 +12,7 @@ const TYPES: Array<{
 }> = [
   {
     id: "selfSigned",
-    title: "Self-Signed",
+    title: "Self-signed",
     description:
       "No external authority. Useful for test issuers or bootstrapping an internal CA.",
   },
@@ -20,7 +20,7 @@ const TYPES: Array<{
     id: "acme",
     title: "ACME (Let's Encrypt)",
     description:
-      "Automated public certificates. HTTP01 ingress solver supported in this release.",
+      "Automated public certificates, validated with an HTTP01 ingress solver.",
   },
 ];
 
@@ -36,10 +36,11 @@ export function IssuerTypePickerStep({
           <button
             key={t.id}
             type="button"
+            aria-pressed={active}
             onClick={() => onSelect(t.id)}
             className={`text-left rounded-lg border p-4 transition-colors ${
               active
-                ? "border-brand bg-brand/5"
+                ? "border-brand bg-brand/10 ring-1 ring-brand"
                 : "border-border-primary bg-surface hover:border-brand/50"
             }`}
           >

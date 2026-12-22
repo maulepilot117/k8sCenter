@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
 import { Select } from "@/components/ui/Select.tsx";
@@ -37,6 +39,7 @@ export function DeploymentNetworkStep({
   errors,
   onChange,
 }: DeploymentNetworkProps) {
+  const uid = useId();
   const portKeys = useRowKeys(ports.length);
   const envKeys = useRowKeys(envVars.length);
 
@@ -94,113 +97,123 @@ export function DeploymentNetworkStep({
 
   return (
     <div className="space-y-8 max-w-2xl">
-      {/* Container Ports */}
       <div className="space-y-3">
-        <label className="block text-sm font-medium text-text-secondary">
-          Container Ports
-        </label>
-        {ports.map((port, i) => (
-          <div key={portKeys.keyAt(i)} className="flex items-end gap-2">
-            <div className="flex-1">
-              <Input
-                label={i === 0 ? "Name" : undefined}
-                value={port.name}
-                onChange={(e) => updatePort(i, "name", e.currentTarget.value)}
-                placeholder="http"
+        <h3 className="text-sm font-medium text-text-secondary">
+          Container ports
+        </h3>
+        {ports.map((port, i) => {
+          const id = `${uid}-port-${portKeys.keyAt(i)}`;
+          return (
+            <div key={portKeys.keyAt(i)} className="flex items-end gap-2">
+              <div className="min-w-0 flex-1">
+                <Input
+                  id={`${id}-name`}
+                  label={i === 0 ? "Name" : undefined}
+                  aria-label={i === 0 ? undefined : `Port name ${i + 1}`}
+                  value={port.name}
+                  onChange={(e) => updatePort(i, "name", e.currentTarget.value)}
+                  placeholder="http"
+                />
+              </div>
+              <div className="w-28">
+                <Input
+                  id={`${id}-number`}
+                  label={i === 0 ? "Port" : undefined}
+                  aria-label={i === 0 ? undefined : `Port ${i + 1}`}
+                  type="number"
+                  value={port.containerPort ? String(port.containerPort) : ""}
+                  onChange={(e) =>
+                    updatePort(
+                      i,
+                      "containerPort",
+                      parseInt(e.currentTarget.value, 10) || 0,
+                    )
+                  }
+                  placeholder="80"
+                  min={1}
+                  max={65535}
+                  error={errors[`ports[${i}].containerPort`]}
+                />
+              </div>
+              <div className="w-24">
+                <Select
+                  id={`${id}-protocol`}
+                  label={i === 0 ? "Protocol" : undefined}
+                  aria-label={i === 0 ? undefined : `Protocol ${i + 1}`}
+                  value={port.protocol}
+                  onChange={(e) =>
+                    updatePort(i, "protocol", e.currentTarget.value)
+                  }
+                  options={PROTOCOL_OPTIONS}
+                />
+              </div>
+              <RemoveButton
+                onClick={() => removePort(i)}
+                title="Remove port"
+                className="p-2 mb-1"
               />
             </div>
-            <div className="w-28">
-              <Input
-                label={i === 0 ? "Port" : undefined}
-                type="number"
-                value={port.containerPort ? String(port.containerPort) : ""}
-                onChange={(e) =>
-                  updatePort(
-                    i,
-                    "containerPort",
-                    parseInt(e.currentTarget.value, 10) || 0,
-                  )
-                }
-                placeholder="80"
-                min={1}
-                max={65535}
-                error={errors[`ports[${i}].containerPort`]}
-              />
-            </div>
-            <div className="w-24">
-              <Select
-                label={i === 0 ? "Proto" : undefined}
-                value={port.protocol}
-                onChange={(e) =>
-                  updatePort(i, "protocol", e.currentTarget.value)
-                }
-                options={PROTOCOL_OPTIONS}
-              />
-            </div>
-            <RemoveButton
-              onClick={() => removePort(i)}
-              title="Remove port"
-              className="p-2 mb-1"
-            />
-          </div>
-        ))}
-        {ports.length < 20 && (
-          <button
-            type="button"
-            onClick={addPort}
-            className="text-sm text-brand hover:text-brand/80"
-          >
-            + Add Port
-          </button>
-        )}
+          );
+        })}
+        {ports.length < 20 && <AddButton onClick={addPort}>Add port</AddButton>}
       </div>
 
-      {/* Environment Variables */}
       <div className="space-y-3">
-        <label className="block text-sm font-medium text-text-secondary">
-          Environment Variables
-        </label>
-        {envVars.map((env, i) => (
-          <div key={envKeys.keyAt(i)} className="flex items-end gap-2">
-            <div className="w-36">
-              <Input
-                label={i === 0 ? "Name" : undefined}
-                value={env.name}
-                onChange={(e) => updateEnvVar(i, "name", e.currentTarget.value)}
-                placeholder="MY_VAR"
-                error={errors[`envVars[${i}].name`]}
-              />
-            </div>
-            <div className="w-28">
-              <Select
-                label={i === 0 ? "Source" : undefined}
-                value={env.type}
-                onChange={(e) => updateEnvVar(i, "type", e.currentTarget.value)}
-                options={ENV_TYPE_OPTIONS}
-              />
-            </div>
-            {env.type === "literal" ? (
-              <div className="flex-1">
+        <h3 className="text-sm font-medium text-text-secondary">
+          Environment variables
+        </h3>
+        {envVars.map((env, i) => {
+          const id = `${uid}-env-${envKeys.keyAt(i)}`;
+          return (
+            <div
+              key={envKeys.keyAt(i)}
+              className="space-y-2 border-l border-border-primary pl-3"
+            >
+              <div className="flex items-end gap-2">
+                <div className="min-w-0 flex-1">
+                  <Input
+                    id={`${id}-name`}
+                    label="Name"
+                    value={env.name}
+                    onChange={(e) =>
+                      updateEnvVar(i, "name", e.currentTarget.value)
+                    }
+                    placeholder="MY_VAR"
+                    error={errors[`envVars[${i}].name`]}
+                  />
+                </div>
+                <div className="w-36">
+                  <Select
+                    id={`${id}-source`}
+                    label="Source"
+                    value={env.type}
+                    onChange={(e) =>
+                      updateEnvVar(i, "type", e.currentTarget.value)
+                    }
+                    options={ENV_TYPE_OPTIONS}
+                  />
+                </div>
+                <RemoveButton
+                  onClick={() => removeEnvVar(i)}
+                  title="Remove env var"
+                  className="p-2 mb-1"
+                />
+              </div>
+              {env.type === "literal" ? (
                 <Input
-                  label={i === 0 ? "Value" : undefined}
+                  id={`${id}-value`}
+                  label="Value"
                   value={env.value}
                   onChange={(e) =>
                     updateEnvVar(i, "value", e.currentTarget.value)
                   }
                   placeholder="value"
                 />
-              </div>
-            ) : (
-              <>
-                <div className="flex-1">
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
                   <Input
-                    label={
-                      i === 0
-                        ? env.type === "configmap"
-                          ? "ConfigMap"
-                          : "Secret"
-                        : undefined
-                    }
+                    id={`${id}-ref`}
+                    label={env.type === "configmap" ? "ConfigMap" : "Secret"}
                     value={env.ref}
                     onChange={(e) =>
                       updateEnvVar(i, "ref", e.currentTarget.value)
@@ -211,10 +224,9 @@ export function DeploymentNetworkStep({
                         : "secret-name"
                     }
                   />
-                </div>
-                <div className="w-28">
                   <Input
-                    label={i === 0 ? "Key" : undefined}
+                    id={`${id}-key`}
+                    label="Key"
                     value={env.key}
                     onChange={(e) =>
                       updateEnvVar(i, "key", e.currentTarget.value)
@@ -222,23 +234,12 @@ export function DeploymentNetworkStep({
                     placeholder="data-key"
                   />
                 </div>
-              </>
-            )}
-            <RemoveButton
-              onClick={() => removeEnvVar(i)}
-              title="Remove env var"
-              className="p-2 mb-1"
-            />
-          </div>
-        ))}
+              )}
+            </div>
+          );
+        })}
         {envVars.length < 50 && (
-          <button
-            type="button"
-            onClick={addEnvVar}
-            className="text-sm text-brand hover:text-brand/80"
-          >
-            + Add Environment Variable
-          </button>
+          <AddButton onClick={addEnvVar}>Add environment variable</AddButton>
         )}
       </div>
     </div>

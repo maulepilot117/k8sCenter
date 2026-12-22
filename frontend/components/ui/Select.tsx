@@ -53,10 +53,10 @@ export function Select({
         aria-invalid={error ? "true" : undefined}
         aria-describedby={describedBy}
         aria-required={required ? "true" : undefined}
-        className={`block w-full rounded-md border px-3 py-2 text-sm shadow-sm transition-colors focus:outline-none focus:ring-2 ${
+        className={`block w-full rounded-md border bg-surface text-text-primary px-3 py-2 text-sm transition-colors focus:outline-none focus:ring-2 ${
           error
             ? "border-danger focus:ring-danger/50"
-            : "border-border-primary focus:border-brand focus:ring-brand/50 bg-surface text-text-primary"
+            : "border-border-primary focus:border-brand focus:ring-brand/50"
         } ${className ?? ""}`}
         {...props}
       >

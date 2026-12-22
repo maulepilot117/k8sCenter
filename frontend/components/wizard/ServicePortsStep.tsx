@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { AddButton } from "@/components/ui/AddButton.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { KeyValueListEditor } from "@/components/ui/KeyValueListEditor.tsx";
 import { RemoveButton } from "@/components/ui/RemoveButton.tsx";
@@ -29,6 +31,7 @@ export function ServicePortsStep({
   errors,
   onChange,
 }: ServicePortsProps) {
+  const uid = useId();
   const portKeys = useRowKeys(ports.length);
   const showNodePort =
     serviceType === "NodePort" || serviceType === "LoadBalancer";
@@ -82,125 +85,129 @@ export function ServicePortsStep({
 
   return (
     <div className="space-y-8 max-w-2xl">
-      {/* Selector */}
-      <div className="space-y-3">
-        <p className="text-xs text-text-muted">
-          Labels used to match target pods. Must match at least one pod's
-          labels.
-        </p>
-        {errors.selector && (
-          <p className="text-sm text-danger">{errors.selector}</p>
-        )}
+      <div className="space-y-1">
         <KeyValueListEditor
-          label="Pod Selector"
+          label="Pod selector"
           entries={selector}
           onUpdate={updateSelector}
           onAdd={addSelector}
           onRemove={removeSelector}
-          addLabel="+ Add Selector"
+          addLabel="Add selector"
         />
+        <p className="text-xs text-text-muted">
+          The Service sends traffic to pods that carry all of these labels.
+        </p>
+        {errors.selector && (
+          <p className="text-sm text-danger">{errors.selector}</p>
+        )}
       </div>
 
-      {/* Ports */}
       <div className="space-y-3">
-        <label className="block text-sm font-medium text-text-secondary">
-          Service Ports
-        </label>
+        <h3 className="text-sm font-medium text-text-secondary">
+          Service ports
+        </h3>
         {errors.ports && <p className="text-sm text-danger">{errors.ports}</p>}
-        {ports.map((port, i) => (
-          <div key={portKeys.keyAt(i)} className="flex items-end gap-2">
-            <div className="w-24">
-              <Input
-                label={i === 0 ? "Name" : undefined}
-                value={port.name}
-                onChange={(e) => updatePort(i, "name", e.currentTarget.value)}
-                placeholder="http"
-              />
-            </div>
-            <div className="w-20">
-              <Input
-                label={i === 0 ? "Port" : undefined}
-                type="number"
-                value={port.port ? String(port.port) : ""}
-                onChange={(e) =>
-                  updatePort(
-                    i,
-                    "port",
-                    parseInt(e.currentTarget.value, 10) || 0,
-                  )
-                }
-                placeholder="80"
-                min={1}
-                max={65535}
-                error={errors[`ports[${i}].port`]}
-              />
-            </div>
-            <div className="w-24">
-              <Input
-                label={i === 0 ? "Target" : undefined}
-                type="number"
-                value={port.targetPort ? String(port.targetPort) : ""}
-                onChange={(e) =>
-                  updatePort(
-                    i,
-                    "targetPort",
-                    parseInt(e.currentTarget.value, 10) || 0,
-                  )
-                }
-                placeholder="8080"
-                min={1}
-                max={65535}
-                error={errors[`ports[${i}].targetPort`]}
-              />
-            </div>
-            {/* Wide enough for "SCTP" next to the select's own arrow; at
-                w-20 it clipped to "TC". */}
-            <div className="w-28 shrink-0">
-              <Select
-                label={i === 0 ? "Protocol" : undefined}
-                value={port.protocol}
-                onChange={(e) =>
-                  updatePort(i, "protocol", e.currentTarget.value)
-                }
-                options={PROTOCOL_OPTIONS}
-              />
-            </div>
-            {showNodePort && (
-              <div className="w-24">
+        {ports.map((port, i) => {
+          const id = `${uid}-${portKeys.keyAt(i)}`;
+          return (
+            <div key={portKeys.keyAt(i)} className="flex items-end gap-2">
+              <div className="min-w-0 flex-1">
                 <Input
-                  label={i === 0 ? "NodePort" : undefined}
+                  id={`${id}-name`}
+                  label={i === 0 ? "Name" : undefined}
+                  aria-label={i === 0 ? undefined : `Port name ${i + 1}`}
+                  value={port.name}
+                  onChange={(e) => updatePort(i, "name", e.currentTarget.value)}
+                  placeholder="http"
+                  error={errors[`ports[${i}].name`]}
+                />
+              </div>
+              <div className="w-20">
+                <Input
+                  id={`${id}-port`}
+                  label={i === 0 ? "Port" : undefined}
+                  aria-label={i === 0 ? undefined : `Port ${i + 1}`}
                   type="number"
-                  value={port.nodePort ? String(port.nodePort) : ""}
+                  value={port.port ? String(port.port) : ""}
                   onChange={(e) =>
                     updatePort(
                       i,
-                      "nodePort",
+                      "port",
                       parseInt(e.currentTarget.value, 10) || 0,
                     )
                   }
-                  placeholder="30080"
-                  min={30000}
-                  max={32767}
-                  error={errors[`ports[${i}].nodePort`]}
+                  placeholder="80"
+                  min={1}
+                  max={65535}
+                  error={errors[`ports[${i}].port`]}
                 />
               </div>
-            )}
-            <RemoveButton
-              onClick={() => removePort(i)}
-              title="Remove port"
-              className="p-2 mb-1"
-            />
-          </div>
-        ))}
-        {ports.length < 20 && (
-          <button
-            type="button"
-            onClick={addPort}
-            className="text-sm text-brand hover:text-brand/80"
-          >
-            + Add Port
-          </button>
-        )}
+              <div className="w-20">
+                <Input
+                  id={`${id}-targetPort`}
+                  label={i === 0 ? "Target" : undefined}
+                  aria-label={i === 0 ? undefined : `Target port ${i + 1}`}
+                  type="number"
+                  value={port.targetPort ? String(port.targetPort) : ""}
+                  onChange={(e) =>
+                    updatePort(
+                      i,
+                      "targetPort",
+                      parseInt(e.currentTarget.value, 10) || 0,
+                    )
+                  }
+                  placeholder="8080"
+                  min={1}
+                  max={65535}
+                  error={errors[`ports[${i}].targetPort`]}
+                />
+              </div>
+              <div className="w-24 shrink-0">
+                <Select
+                  id={`${id}-protocol`}
+                  label={i === 0 ? "Protocol" : undefined}
+                  aria-label={i === 0 ? undefined : `Protocol ${i + 1}`}
+                  value={port.protocol}
+                  onChange={(e) =>
+                    updatePort(i, "protocol", e.currentTarget.value)
+                  }
+                  options={PROTOCOL_OPTIONS}
+                />
+              </div>
+              {showNodePort && (
+                <div className="w-24">
+                  <Input
+                    id={`${id}-nodePort`}
+                    label={i === 0 ? "NodePort" : undefined}
+                    aria-label={i === 0 ? undefined : `NodePort ${i + 1}`}
+                    type="number"
+                    value={port.nodePort ? String(port.nodePort) : ""}
+                    onChange={(e) =>
+                      updatePort(
+                        i,
+                        "nodePort",
+                        parseInt(e.currentTarget.value, 10) || 0,
+                      )
+                    }
+                    placeholder="30080"
+                    min={30000}
+                    max={32767}
+                    error={errors[`ports[${i}].nodePort`]}
+                  />
+                </div>
+              )}
+              <RemoveButton
+                onClick={() => removePort(i)}
+                title="Remove port"
+                className="p-2 mb-1"
+              />
+            </div>
+          );
+        })}
+        <p className="text-xs text-text-muted">
+          An empty target port uses the port number.
+        </p>
+        {ports.length < 20 && <AddButton onClick={addPort}>Add port</AddButton>}
       </div>
     </div>
   );

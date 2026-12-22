@@ -73,6 +73,7 @@ function stubApply(failed: number, hold = false) {
 function mount(
   opts: {
     yaml?: string;
+    link?: { detailBasePath?: string; detailKind?: string; listPath?: string };
     loading?: boolean;
     onDirtyChange?: (dirty: boolean) => void;
     maskValues?: (yaml: string) => string;
@@ -91,7 +92,7 @@ function mount(
         onYamlChange={opts.onYamlChange ?? (() => {})}
         loading={opts.loading ?? false}
         error={null}
-        detailBasePath="/config/configmaps"
+        {...(opts.link ?? { detailBasePath: "/config/configmaps" })}
         onDirtyChange={opts.onDirtyChange}
         maskValues={opts.maskValues}
       />
@@ -259,4 +260,52 @@ test("after revealing, the editor shows the real values and is editable", async 
   });
   expect(onYamlChange).toHaveBeenCalledTimes(1);
   expect(onYamlChange).toHaveBeenCalledWith(edited);
+});
+
+test("a kind without a detail page links to its list", async () => {
+  stubApply(0);
+  const { primary } = mount({ link: { listPath: "/backup/backups" } });
+  await act(async () => {
+    primary.value?.onClick?.();
+  });
+  await waitFor(() => expect(primary.value?.label).toBe("View list"));
+  expect(primary.value?.href).toBe("/backup/backups");
+});
+
+test("detailKind never links to another object's page", async () => {
+  stubApply(0);
+  const { primary } = mount({
+    link: { detailBasePath: "/workloads/cronjobs", detailKind: "CronJob" },
+  });
+  await act(async () => {
+    primary.value?.onClick?.();
+  });
+  await waitFor(() => expect(primary.value?.label).toBe("Done"));
+  expect(primary.value?.href).toBeUndefined();
+});
+
+test("every wizard's review link leads to a page this build serves", async () => {
+  const root = `${import.meta.dir}/../..`;
+  const exists = (page: string) => Bun.file(`${root}/pages${page}`).exists();
+  const dead: string[] = [];
+  let checked = 0;
+  for await (const file of new Bun.Glob("*Wizard.tsx").scan(
+    `${root}/islands`,
+  )) {
+    const source = await Bun.file(`${root}/islands/${file}`).text();
+    for (const [, prop, path] of source.matchAll(
+      /(detailBasePath|listPath)="([^"]+)"/g,
+    )) {
+      checked++;
+      const pages =
+        prop === "listPath"
+          ? [`${path}.astro`, `${path}/index.astro`]
+          : [`${path}/[namespace]/[name].astro`, `${path}/[name].astro`];
+      if (!(await Promise.all(pages.map(exists))).some(Boolean)) {
+        dead.push(`${file}: ${path}`);
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(20);
+  expect(dead).toEqual([]);
 });

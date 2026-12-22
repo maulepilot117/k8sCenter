@@ -46,22 +46,23 @@ export function IssuerFormStep({
       </div>
 
       {form.type === "selfSigned" && (
-        <div className="rounded-md border border-border-primary bg-surface/50 p-4 text-sm text-text-muted">
-          Self-signed issuers have no additional configuration. They sign
-          certificates using their own temporary key material.
+        <div className="rounded-md border border-border-primary bg-surface p-4 text-sm text-text-muted">
+          Self-signed issuers have no additional configuration. Each certificate
+          is signed with its own private key.
         </div>
       )}
 
       {form.type === "acme" && (
         <div className="space-y-4">
           <div>
-            <div className="flex gap-2 mb-1">
+            <div className="mb-2 flex flex-wrap gap-2">
               <button
                 type="button"
-                className={`text-xs rounded border px-2 py-1 ${
+                aria-pressed={form.acme.server === LE_STAGING_ACME}
+                className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
                   form.acme.server === LE_STAGING_ACME
-                    ? "border-brand text-brand"
-                    : "border-border-primary text-text-muted"
+                    ? "border-brand bg-brand/10 text-text-primary"
+                    : "border-border-primary text-text-secondary hover:border-text-muted"
                 }`}
                 onClick={() => onUpdateAcme("server", LE_STAGING_ACME)}
               >
@@ -69,10 +70,11 @@ export function IssuerFormStep({
               </button>
               <button
                 type="button"
-                className={`text-xs rounded border px-2 py-1 ${
+                aria-pressed={form.acme.server === LE_PROD_ACME}
+                className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
                   form.acme.server === LE_PROD_ACME
-                    ? "border-brand text-brand"
-                    : "border-border-primary text-text-muted"
+                    ? "border-brand bg-brand/10 text-text-primary"
+                    : "border-border-primary text-text-secondary hover:border-text-muted"
                 }`}
                 onClick={() => onUpdateAcme("server", LE_PROD_ACME)}
               >
@@ -81,7 +83,7 @@ export function IssuerFormStep({
             </div>
             <Input
               id="acme-server"
-              label="ACME Server"
+              label="ACME server"
               required
               value={form.acme.server}
               onChange={(e) =>
@@ -99,7 +101,7 @@ export function IssuerFormStep({
           <div className="grid grid-cols-2 gap-4">
             <Input
               id="acme-email"
-              label="Contact Email"
+              label="Contact email"
               required
               type="email"
               value={form.acme.email}
@@ -114,7 +116,7 @@ export function IssuerFormStep({
             />
             <Input
               id="acme-key-secret"
-              label="Account Private Key Secret"
+              label="Account private key secret"
               required
               value={form.acme.privateKeySecretRefName}
               onChange={(e) =>
@@ -131,7 +133,7 @@ export function IssuerFormStep({
 
           <Input
             id="acme-ingress-class"
-            label="HTTP01 Ingress Class"
+            label="HTTP01 ingress class"
             value={form.acme.ingressClassName}
             onChange={(e) =>
               onUpdateAcme(

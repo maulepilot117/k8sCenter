@@ -1,3 +1,6 @@
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
+import { useFieldControl } from "./Field.tsx";
+
 interface TextFieldProps {
   value: string;
   onInput: (v: string) => void;
@@ -19,25 +22,13 @@ export default function TextField({
 }: TextFieldProps) {
   return (
     <input
+      {...useFieldControl()}
       type={type}
       value={value}
       placeholder={placeholder}
       onChange={(e) => onInput(e.currentTarget.value)}
-      onFocus={(e) => (e.currentTarget.style.borderColor = "var(--accent)")}
-      onBlur={(e) =>
-        (e.currentTarget.style.borderColor = "var(--border-subtle)")
-      }
-      style={{
-        width,
-        padding: "10px 12px",
-        borderRadius: "9px",
-        background: "var(--bg-elevated)",
-        border: "1px solid var(--border-subtle)",
-        color: "var(--text-primary)",
-        fontSize: "13.5px",
-        fontFamily: mono ? "var(--font-mono)" : "inherit",
-        outline: "none",
-      }}
+      className={`${FORM_CONTROL_CLASS} ${mono ? "font-mono" : ""}`}
+      style={{ width }}
     />
   );
 }

@@ -81,6 +81,12 @@ async function previewBody(kind: string) {
   return previewCall(kind)?.body as Record<string, unknown>;
 }
 
+/** The step rail's current step. */
+function stepIs(label: string) {
+  const current = document.querySelector('[aria-current="step"]');
+  expect(current?.textContent).toContain(label);
+}
+
 /** True when leaving the page would prompt: the wizard's dirty flag is set. */
 function leaveIsBlocked(): boolean {
   const event = new Event("beforeunload", { cancelable: true });
@@ -102,10 +108,10 @@ function fillConfigMap(
 
 test("ConfigMap: required fields then Next advances to the review step", async () => {
   render(<ConfigMapWizard onClose={() => {}} />);
-  body().getByText("Step 1 of 2", { exact: false });
+  body().getByText("Namespace default");
   fillConfigMap();
   await next();
-  await waitFor(() => body().getByText("Step 2 of 2", { exact: false }));
+  await waitFor(() => stepIs("Review"));
   expect(body().queryByPlaceholderText("e.g. my-config")).toBeNull();
 });
 
@@ -115,7 +121,7 @@ test("ConfigMap: an empty name shows its error and does not advance", async () =
   body().getByText(
     "Must be lowercase alphanumeric with hyphens, 1-63 characters",
   );
-  body().getByText("Step 1 of 2", { exact: false });
+  stepIs("Configure");
   expect(previewCall("configmap")).toBeUndefined();
 });
 
@@ -141,14 +147,14 @@ test("ConfigMap: a value without a key blocks Next with a field error", async ()
   type(body().getByPlaceholderText("Value"), "orphan");
   await next();
   body().getByText("Key is required");
-  body().getByText("Step 1 of 2", { exact: false });
+  stepIs("Configure");
   expect(previewCall("configmap")).toBeUndefined();
 });
 
 test("ConfigMap: removing a row keeps the other rows' values", () => {
   render(<ConfigMapWizard onClose={() => {}} />);
-  click(body().getByRole("button", { name: "+ Add entry" }));
-  click(body().getByRole("button", { name: "+ Add entry" }));
+  click(body().getByRole("button", { name: "Add entry" }));
+  click(body().getByRole("button", { name: "Add entry" }));
   const keys = () =>
     body().getAllByPlaceholderText("Key") as HTMLInputElement[];
   const values = () =>
@@ -193,7 +199,7 @@ test("DaemonSet: an empty image shows its error and does not advance", async () 
 test("DaemonSet: the review step posts the typed values", async () => {
   render(<DaemonSetWizard onClose={() => {}} />);
   fillDaemonSet();
-  click(body().getByRole("button", { name: "+ Add Node Selector" }));
+  click(body().getByRole("button", { name: "Add node selector" }));
   type(body().getByPlaceholderText("kubernetes.io/os"), "disk");
   type(body().getByPlaceholderText("linux"), "ssd");
   type(body().getByPlaceholderText("1 or 25%"), "2");
@@ -215,7 +221,7 @@ test("DaemonSet: typing marks the wizard dirty", () => {
 test("DaemonSet: removing a node selector row keeps the others", () => {
   render(<DaemonSetWizard onClose={() => {}} />);
   for (let i = 0; i < 3; i++) {
-    click(body().getByRole("button", { name: "+ Add Node Selector" }));
+    click(body().getByRole("button", { name: "Add node selector" }));
   }
   const keys = () =>
     body().getAllByPlaceholderText("kubernetes.io/os") as HTMLInputElement[];
@@ -240,7 +246,7 @@ test("Deployment: required fields then Next advances through the steps", async (
   await waitFor(() =>
     expect(body().queryByPlaceholderText("my-deployment")).toBeNull(),
   );
-  body().getByRole("button", { name: "+ Add Port" });
+  body().getByRole("button", { name: "Add port" });
   await next();
   await waitFor(() => body().getByPlaceholderText("100m"));
 });
@@ -257,9 +263,7 @@ test("Deployment: the review step posts the typed values", async () => {
   render(<DeploymentWizard onClose={() => {}} />);
   fillDeploymentBasics();
   await next();
-  click(
-    await waitFor(() => body().getByRole("button", { name: "+ Add Port" })),
-  );
+  click(await waitFor(() => body().getByRole("button", { name: "Add port" })));
   type(body().getByPlaceholderText("80"), "8080");
   await next();
   await waitFor(() => body().getByPlaceholderText("100m"));
@@ -287,13 +291,11 @@ test("Deployment: an out-of-range port blocks the Networking step", async () => 
   render(<DeploymentWizard onClose={() => {}} />);
   fillDeploymentBasics();
   await next();
-  click(
-    await waitFor(() => body().getByRole("button", { name: "+ Add Port" })),
-  );
+  click(await waitFor(() => body().getByRole("button", { name: "Add port" })));
   type(body().getByPlaceholderText("80"), "70000");
   await next();
   body().getByText("Must be 1-65535");
-  body().getByRole("button", { name: "+ Add Port" });
+  body().getByRole("button", { name: "Add port" });
   expect(previewCall("deployment")).toBeUndefined();
 });
 
@@ -302,16 +304,16 @@ test("Deployment: an out-of-range port blocks the Networking step", async () => 
 async function fillServiceBasics(name = "api") {
   type(body().getByPlaceholderText("my-service"), name);
   await next();
-  await waitFor(() => body().getByRole("button", { name: "+ Add Port" }));
+  await waitFor(() => body().getByRole("button", { name: "Add port" }));
 }
 
 test("Service: required fields then Next advances through the steps", async () => {
   render(<ServiceWizard onClose={() => {}} />);
-  body().getByText("Step 1 of 3", { exact: false });
+  stepIs("Basics");
   await fillServiceBasics();
-  body().getByText("Step 2 of 3", { exact: false });
+  stepIs("Ports and selector");
   await next();
-  await waitFor(() => body().getByText("Step 3 of 3", { exact: false }));
+  await waitFor(() => stepIs("Review"));
 });
 
 test("Service: an empty name shows its error and does not advance", async () => {
@@ -320,13 +322,13 @@ test("Service: an empty name shows its error and does not advance", async () => 
   body().getByText(
     "Must be lowercase alphanumeric with hyphens, 1-63 characters",
   );
-  body().getByText("Step 1 of 3", { exact: false });
+  stepIs("Basics");
 });
 
 test("Service: the review step posts the typed ports and the synced selector", async () => {
   render(<ServiceWizard onClose={() => {}} />);
   await fillServiceBasics("api");
-  click(body().getByRole("button", { name: "+ Add Port" }));
+  click(body().getByRole("button", { name: "Add port" }));
   const names = body().getAllByPlaceholderText("http");
   const ports = body().getAllByPlaceholderText("80");
   type(names[1], "admin");
@@ -355,7 +357,7 @@ test("Service: an out-of-range port blocks Next and no port is dropped", async (
   type(body().getByPlaceholderText("80"), "70000");
   await next();
   body().getByText("Must be 1-65535");
-  body().getByText("Step 2 of 3", { exact: false });
+  stepIs("Ports and selector");
   expect(previewCall("service")).toBeUndefined();
 });
 
@@ -366,4 +368,95 @@ test("Service: removing every port blocks Next", async () => {
   await next();
   body().getByText("At least one port is required");
   expect(previewCall("service")).toBeUndefined();
+});
+
+// ----------------------------------------------- rows the payload would drop
+
+test("DaemonSet: a half-filled port, env var or node selector blocks Next", async () => {
+  render(<DaemonSetWizard onClose={() => {}} />);
+  fillDaemonSet();
+  click(body().getByRole("button", { name: "Add port" }));
+  fireEvent.change(body().getByLabelText("Protocol"), {
+    target: { value: "UDP" },
+  });
+  click(body().getByRole("button", { name: "Add environment variable" }));
+  type(body().getByPlaceholderText("value"), "orphan");
+  click(body().getByRole("button", { name: "Add node selector" }));
+  type(body().getByPlaceholderText("linux"), "ssd");
+  await next();
+  body().getByText("Port is required");
+  body().getByText("Name is required");
+  body().getByText("A row has a value but no key");
+  expect(previewCall("daemonset")).toBeUndefined();
+});
+
+test("Deployment: a label without a key blocks Next", async () => {
+  render(<DeploymentWizard onClose={() => {}} />);
+  fillDeploymentBasics();
+  click(body().getByRole("button", { name: "Add label" }));
+  type(body().getByLabelText("Labels: value 2"), "orphan");
+  await next();
+  body().getByText("A row has a value but no key");
+  expect(body().getByPlaceholderText("my-deployment")).toBeDefined();
+});
+
+test("Deployment: a named port without a number blocks the Networking step", async () => {
+  render(<DeploymentWizard onClose={() => {}} />);
+  fillDeploymentBasics();
+  await next();
+  click(await waitFor(() => body().getByRole("button", { name: "Add port" })));
+  type(body().getByPlaceholderText("http"), "web");
+  await next();
+  body().getByText("Port is required");
+  expect(previewCall("deployment")).toBeUndefined();
+});
+
+test("Service: a row with a target but no port blocks Next, and a bad name says why", async () => {
+  render(<ServiceWizard onClose={() => {}} />);
+  await fillServiceBasics();
+  click(body().getByRole("button", { name: "Add port" }));
+  type(body().getAllByPlaceholderText("8080")[1], "9000");
+  type(body().getAllByPlaceholderText("http")[0], "Bad_Name");
+  await next();
+  body().getByText("Port is required");
+  body().getByText(/valid IANA service name/);
+  expect(previewCall("service")).toBeUndefined();
+});
+
+test("Service: a NodePort typed before switching to ClusterIP is not sent", async () => {
+  render(<ServiceWizard onClose={() => {}} />);
+  type(body().getByPlaceholderText("my-service"), "api");
+  const serviceType = () => body().getByLabelText("Service type");
+  fireEvent.change(serviceType(), { target: { value: "NodePort" } });
+  await next();
+  type(body().getByPlaceholderText("30080"), "30100");
+  click(body().getByRole("button", { name: "Back" }));
+  fireEvent.change(serviceType(), { target: { value: "ClusterIP" } });
+  await next();
+  await next();
+  const sent = await previewBody("service");
+  expect((sent.ports as object[])[0]).not.toHaveProperty("nodePort", 30100);
+});
+
+test("Service: Done after a failed apply closes the wizard", async () => {
+  const fetchOk = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+    String(input).endsWith("/v1/yaml/apply")
+      ? json({
+          results: [{ kind: "Service", name: "api", error: "denied" }],
+          summary: { created: 0, configured: 0, unchanged: 0, failed: 1 },
+        })
+      : fetchOk(input as string, init)) as typeof fetch;
+  let closed = 0;
+  render(<ServiceWizard onClose={() => closed++} />);
+  await fillServiceBasics();
+  await next();
+  const apply = await waitFor(() => {
+    const button = body().getByRole("button", { name: "Apply" });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    return button;
+  });
+  await act(async () => click(apply));
+  click(await waitFor(() => body().getByRole("button", { name: "Done" })));
+  expect(closed).toBe(1);
 });

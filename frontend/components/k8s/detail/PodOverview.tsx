@@ -253,7 +253,7 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
         </div>
       )}
 
-      {/* Resource Requests & Limits */}
+      {/* Resource requests and limits */}
       <ContainerResourcesTable containers={spec.containers ?? []} />
 
       {/* Conditions */}

@@ -1,5 +1,10 @@
 import { useCallback, useRef, useState } from "react";
-import { ContainerForm } from "@/components/wizard/ContainerForm.tsx";
+import { Input } from "@/components/ui/Input.tsx";
+import { Select } from "@/components/ui/Select.tsx";
+import {
+  ContainerForm,
+  containerRowErrors,
+} from "@/components/wizard/ContainerForm.tsx";
 import { apiPost } from "@/lib/api.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
@@ -48,15 +53,15 @@ interface CronJobFormState {
 }
 
 const STEPS: WizardStep[] = [
-  { label: "Schedule", sub: "Name & cron expression" },
-  { label: "Container", sub: "Image & resources" },
-  { label: "Review", sub: "Preview & apply" },
+  { label: "Schedule", sub: "Name and cron expression" },
+  { label: "Container", sub: "Image and resources" },
+  { label: "Review", sub: "Preview and apply" },
 ];
 
 const SCHEDULE_PRESETS: { label: string; value: string }[] = [
   { label: "Every hour", value: "0 * * * *" },
-  { label: "Daily midnight", value: "0 0 * * *" },
-  { label: "Weekly Sunday", value: "0 0 * * 0" },
+  { label: "Daily at midnight", value: "0 0 * * *" },
+  { label: "Weekly on Sunday", value: "0 0 * * 0" },
   { label: "Custom", value: "" },
 ];
 
@@ -65,6 +70,12 @@ const CONCURRENCY_OPTIONS = [
   { value: "Forbid", label: "Forbid" },
   { value: "Replace", label: "Replace" },
 ];
+
+const CONCURRENCY_HINTS: Record<string, string> = {
+  Allow: "Runs may overlap.",
+  Forbid: "A new run is skipped while the previous one is still running.",
+  Replace: "A new run cancels the one still running.",
+};
 
 function cronToHuman(cron: string): string {
   const trimmed = cron.trim();
@@ -167,7 +178,7 @@ export default function CronJobWizard({ onClose }: { onClose?: () => void }) {
 
   const validateStep1 = (): boolean => {
     const f = formRef.current;
-    const errs: Record<string, string> = {};
+    const errs = containerRowErrors(f.container.ports, f.container.envVars);
 
     if (!f.container.image) errs.image = "Required";
 
@@ -198,15 +209,12 @@ export default function CronJobWizard({ onClose }: { onClose?: () => void }) {
       image: f.container.image,
     };
 
-    // Command: split comma-separated string into array
+    // Command and args split on spaces, as the form's hints say
     if (f.container.command.trim()) {
       container.command = f.container.command.split(/\s+/).filter(Boolean);
     }
     if (f.container.args.trim()) {
-      container.args = f.container.args
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      container.args = f.container.args.trim().split(/\s+/);
     }
 
     // Ports
@@ -304,7 +312,7 @@ export default function CronJobWizard({ onClose }: { onClose?: () => void }) {
     <WizardShell
       title="Create CronJob"
       icon={CRONJOB_ICON}
-      subtitle="Schedule recurring jobs"
+      subtitle={`Namespace ${form.namespace || "default"}`}
       steps={STEPS}
       current={currentStep}
       onStep={(i) => {
@@ -318,45 +326,33 @@ export default function CronJobWizard({ onClose }: { onClose?: () => void }) {
     >
       {/* Step 0: Basics & Schedule */}
       {currentStep === 0 && (
-        <div className="mx-auto max-w-lg space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Name <span className="text-error">*</span>
-            </label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => updateField("name", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-              placeholder="e.g. data-cleanup"
-            />
-            {errors.name && (
-              <p className="mt-1 text-xs text-error">{errors.name}</p>
-            )}
-          </div>
+        <div className="max-w-2xl space-y-4">
+          <Input
+            label="Name"
+            value={form.name}
+            onChange={(e) => updateField("name", e.currentTarget.value)}
+            placeholder="e.g. data-cleanup"
+            error={errors.name}
+            required
+          />
 
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Namespace <span className="text-error">*</span>
-            </label>
-            <select
-              value={form.namespace}
-              onChange={(e) => updateField("namespace", e.currentTarget.value)}
-              className={WIZARD_INPUT_CLASS}
-            >
-              {namespaceList.map((ns) => (
-                <option key={ns} value={ns}>
-                  {ns}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            label="Namespace"
+            value={form.namespace}
+            onChange={(e) => updateField("namespace", e.currentTarget.value)}
+            options={namespaceList.map((ns) => ({ value: ns, label: ns }))}
+            error={errors.namespace}
+            required
+          />
 
           {/* Schedule with presets */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Schedule <span className="text-error">*</span>
-            </label>
+          <fieldset>
+            <legend className="text-sm font-medium text-text-secondary">
+              Schedule{" "}
+              <span aria-hidden="true" className="text-danger">
+                *
+              </span>
+            </legend>
             <div className="mt-2 flex flex-wrap gap-2">
               {SCHEDULE_PRESETS.map((preset) => (
                 <button
@@ -370,11 +366,12 @@ export default function CronJobWizard({ onClose }: { onClose?: () => void }) {
                       updateField("schedulePreset", "");
                     }
                   }}
+                  aria-pressed={form.schedulePreset === preset.value}
                   className={`rounded-md border px-3 py-1.5 text-sm transition-colors ${
                     (preset.value && form.schedulePreset === preset.value) ||
                     (!preset.value && form.schedulePreset === "")
-                      ? "border-brand bg-brand/10 text-brand font-medium"
-                      : "border-border-primary text-text-muted hover:border-border-primary"
+                      ? "border-brand text-text-primary font-medium"
+                      : "border-border-primary text-text-muted hover:text-text-secondary"
                   }`}
                 >
                   {preset.label}
@@ -384,9 +381,10 @@ export default function CronJobWizard({ onClose }: { onClose?: () => void }) {
             {form.schedulePreset === "" && (
               <input
                 type="text"
+                aria-label="Cron expression"
                 value={form.schedule}
                 onChange={(e) => updateField("schedule", e.currentTarget.value)}
-                className={`${WIZARD_INPUT_CLASS} mt-2`}
+                className={`${WIZARD_INPUT_CLASS} font-mono`}
                 placeholder="e.g. */5 * * * *"
               />
             )}
@@ -396,97 +394,55 @@ export default function CronJobWizard({ onClose }: { onClose?: () => void }) {
               </p>
             )}
             {errors.schedule && (
-              <p className="mt-1 text-xs text-error">{errors.schedule}</p>
+              <p className="mt-1 text-sm text-danger">{errors.schedule}</p>
             )}
-          </div>
+          </fieldset>
 
-          {/* Concurrency Policy */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Concurrency Policy
-            </label>
-            <select
-              value={form.concurrencyPolicy}
-              onChange={(e) =>
-                updateField("concurrencyPolicy", e.currentTarget.value)
-              }
-              className={WIZARD_INPUT_CLASS}
-            >
-              {CONCURRENCY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <p className="mt-1 text-xs text-text-muted">
-              {form.concurrencyPolicy === "Allow" &&
-                "Multiple jobs can run concurrently."}
-              {form.concurrencyPolicy === "Forbid" &&
-                "Skip new run if previous job is still running."}
-              {form.concurrencyPolicy === "Replace" &&
-                "Cancel the running job and start a new one."}
-            </p>
-          </div>
+          <Select
+            label="Concurrency policy"
+            value={form.concurrencyPolicy}
+            onChange={(e) =>
+              updateField("concurrencyPolicy", e.currentTarget.value)
+            }
+            options={CONCURRENCY_OPTIONS}
+            description={CONCURRENCY_HINTS[form.concurrencyPolicy]}
+          />
 
-          {/* Restart Policy */}
-          <div>
-            <label className="block text-sm font-medium text-text-secondary">
-              Restart Policy
-            </label>
-            <select
-              value={form.restartPolicy}
-              onChange={(e) =>
-                updateField("restartPolicy", e.currentTarget.value)
-              }
-              className={WIZARD_INPUT_CLASS}
-            >
-              {RESTART_POLICY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <Select
+            label="Restart policy"
+            value={form.restartPolicy}
+            onChange={(e) =>
+              updateField("restartPolicy", e.currentTarget.value)
+            }
+            options={RESTART_POLICY_OPTIONS}
+          />
 
           {/* History limits */}
           <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-text-secondary">
-                Successful History
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={form.successfulJobsHistoryLimit}
-                onChange={(e) =>
-                  updateField(
-                    "successfulJobsHistoryLimit",
-                    e.currentTarget.value,
-                  )
-                }
-                className={WIZARD_INPUT_CLASS}
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-text-secondary">
-                Failed History
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={form.failedJobsHistoryLimit}
-                onChange={(e) =>
-                  updateField("failedJobsHistoryLimit", e.currentTarget.value)
-                }
-                className={WIZARD_INPUT_CLASS}
-              />
-            </div>
+            <Input
+              label="Successful Jobs kept"
+              type="number"
+              min={0}
+              max={100}
+              value={form.successfulJobsHistoryLimit}
+              onChange={(e) =>
+                updateField("successfulJobsHistoryLimit", e.currentTarget.value)
+              }
+            />
+            <Input
+              label="Failed Jobs kept"
+              type="number"
+              min={0}
+              max={100}
+              value={form.failedJobsHistoryLimit}
+              onChange={(e) =>
+                updateField("failedJobsHistoryLimit", e.currentTarget.value)
+              }
+            />
           </div>
 
           {/* Suspend toggle */}
-          <div className="flex items-center gap-2">
+          <label className="flex items-center gap-2">
             <input
               type="checkbox"
               checked={form.suspend}
@@ -496,7 +452,7 @@ export default function CronJobWizard({ onClose }: { onClose?: () => void }) {
             <span className="text-sm text-text-secondary">
               Create suspended (will not run until resumed)
             </span>
-          </div>
+          </label>
         </div>
       )}
 

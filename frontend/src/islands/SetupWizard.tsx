@@ -1,5 +1,4 @@
 import { useRef, useState } from "react";
-import { settingsInputClass } from "@/components/settings/shared.ts";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import StepRail from "@/components/wizard/StepRail.tsx";
@@ -13,12 +12,13 @@ import {
   type SessionTokens,
   syncAcceptedPasskeys,
 } from "@/lib/passkey.ts";
+import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { Logo } from "@/src/components/ui/Logo.tsx";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 const STEPS = [
   { label: "Welcome" },
-  { label: "Admin Account" },
+  { label: "Admin account" },
   { label: "Review" },
 ];
 
@@ -155,7 +155,7 @@ export default function SetupWizard() {
   if (!isClient) return null;
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-12">
+    <div className="mx-auto flex min-h-screen w-full max-w-2xl flex-col justify-center px-4 py-12">
       <StepRail
         steps={STEPS}
         current={step}
@@ -174,19 +174,16 @@ export default function SetupWizard() {
       {/* Step 0: Welcome */}
       {step === 0 && (
         <div className="text-center">
-          <div className="mx-auto mb-6 w-16 h-16">
-            <Logo />
-          </div>
+          <Logo size={48} className="mx-auto mb-4 text-brand" />
           <h1 className="text-2xl font-medium text-text-primary">
             Welcome to k8sCenter
           </h1>
           <p className="mt-3 text-text-secondary">
-            Let's set up your Kubernetes management platform. This wizard will
-            create your admin account.
+            Create the first administrator account for this install.
           </p>
           <div className="mt-8">
             <Button variant="primary" onClick={() => setStep(1)}>
-              Get Started
+              Get started
             </Button>
           </div>
         </div>
@@ -194,32 +191,40 @@ export default function SetupWizard() {
 
       {/* Step 1: Admin Account */}
       {step === 1 && (
-        <div className="space-y-4">
-          <h2 className="text-lg font-semibold text-text-primary">
-            Create Admin Account
+        <div className="mx-auto w-full max-w-md space-y-4">
+          <h2 className="text-lg font-medium text-text-primary">
+            Create admin account
           </h2>
           <div>
-            <label className="mb-1 block text-sm font-medium text-text-secondary">
+            <label
+              htmlFor="setup-username"
+              className="mb-1 block text-sm font-medium text-text-secondary"
+            >
               Username
             </label>
             <input
               type="text"
+              id="setup-username"
               value={username}
               onChange={(e) => setUsername(e.currentTarget.value)}
-              className={settingsInputClass}
+              className={FORM_CONTROL_CLASS}
             />
           </div>
           {passkeyPath ? (
             <div>
-              <label className="mb-1 block text-sm font-medium text-text-secondary">
-                Passkey Name
+              <label
+                htmlFor="setup-passkey-name"
+                className="mb-1 block text-sm font-medium text-text-secondary"
+              >
+                Passkey name
               </label>
               <input
                 type="text"
+                id="setup-passkey-name"
                 value={passkeyName}
                 maxLength={64}
                 onChange={(e) => setPasskeyName(e.currentTarget.value)}
-                className={settingsInputClass}
+                className={FORM_CONTROL_CLASS}
               />
               <p className="mt-1 text-xs text-text-muted">
                 You will sign in with this passkey instead of a password. The
@@ -229,42 +234,54 @@ export default function SetupWizard() {
           ) : (
             <>
               <div>
-                <label className="mb-1 block text-sm font-medium text-text-secondary">
+                <label
+                  htmlFor="setup-password"
+                  className="mb-1 block text-sm font-medium text-text-secondary"
+                >
                   Password
                 </label>
                 <input
                   type="password"
+                  id="setup-password"
                   value={password}
                   onChange={(e) => setPassword(e.currentTarget.value)}
-                  className={settingsInputClass}
+                  className={FORM_CONTROL_CLASS}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-sm font-medium text-text-secondary">
-                  Confirm Password
+                <label
+                  htmlFor="setup-confirm-password"
+                  className="mb-1 block text-sm font-medium text-text-secondary"
+                >
+                  Confirm password
                 </label>
                 <input
                   type="password"
+                  id="setup-confirm-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.currentTarget.value)}
-                  className={settingsInputClass}
+                  className={FORM_CONTROL_CLASS}
                 />
               </div>
             </>
           )}
           <div>
-            <label className="mb-1 block text-sm font-medium text-text-secondary">
-              Setup Token
+            <label
+              htmlFor="setup-token"
+              className="mb-1 block text-sm font-medium text-text-secondary"
+            >
+              Setup token
               <span className="ml-1 text-xs text-text-muted">
                 (if configured)
               </span>
             </label>
             <input
               type="password"
+              id="setup-token"
               value={setupToken}
               onChange={(e) => setSetupToken(e.currentTarget.value)}
               placeholder="Leave empty if not required"
-              className={settingsInputClass}
+              className={FORM_CONTROL_CLASS}
             />
           </div>
           <div className="flex justify-end pt-2">
@@ -275,7 +292,7 @@ export default function SetupWizard() {
                 loading={loading}
                 disabled={!username || !passkeyName.trim()}
               >
-                Create Account with Passkey
+                Create account with passkey
               </Button>
             ) : (
               <Button
@@ -284,7 +301,7 @@ export default function SetupWizard() {
                 loading={loading}
                 disabled={!username || !password}
               >
-                Create Account
+                Create account
               </Button>
             )}
           </div>
@@ -293,15 +310,15 @@ export default function SetupWizard() {
 
       {/* Step 2: Review */}
       {step === 2 && (
-        <div className="space-y-4">
-          <h2 className="text-lg font-semibold text-text-primary">
-            Setup Complete
+        <div className="mx-auto w-full max-w-md space-y-4">
+          <h2 className="text-lg font-medium text-text-primary">
+            Setup complete
           </h2>
-          <div className="rounded-lg border border-border-primary bg-surface p-4 bg-surface">
+          <div className="rounded-lg border border-border-primary bg-surface p-4">
             <dl className="space-y-3 text-sm">
               <div className="flex justify-between">
-                <dt className="text-text-muted">Admin Account</dt>
-                <dd className="font-medium text-success">
+                <dt className="text-text-muted">Admin account</dt>
+                <dd className="break-all font-medium text-text-primary">
                   {adminCreated ? `Created (${username})` : "—"}
                 </dd>
               </div>
@@ -325,7 +342,7 @@ export default function SetupWizard() {
                 globalThis.location.href = "/";
               }}
             >
-              Go to Dashboard
+              Go to dashboard
             </Button>
           </div>
         </div>

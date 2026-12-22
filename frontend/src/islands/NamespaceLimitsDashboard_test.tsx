@@ -281,17 +281,17 @@ test("shows an error banner when the list fails to load", async () => {
 test("Create limits opens the wizard", async () => {
   summaries = [ns("alpha")];
   const root = await mount();
-  expect(root.textContent).not.toContain("Create Namespace Limits");
+  expect(root.textContent).not.toContain("Create namespace limits");
   await act(async () => {
     fireEvent.click(body().getByRole("button", { name: "Create limits" }));
   });
-  expect(document.body.textContent).toContain("Create Namespace Limits");
+  expect(document.body.textContent).toContain("Create namespace limits");
 });
 
 test("?action=create opens the wizard and removes the parameter", async () => {
   summaries = [ns("alpha")];
   globalThis.history.replaceState({}, "", "/?action=create&keep=1");
   await mount();
-  expect(document.body.textContent).toContain("Create Namespace Limits");
+  expect(document.body.textContent).toContain("Create namespace limits");
   expect(globalThis.location.search).toBe("?keep=1");
 });

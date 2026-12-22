@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
@@ -21,6 +22,7 @@ export default function AuthSettings() {
   const [activeTab, setActiveTab] = useState<TabType>("providers");
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [passkeysAvailable, setPasskeysAvailable] = useState(false);
   const [testResult, setTestResult] = useState("");
   const [testLoading, setTestLoading] = useState(false);
@@ -28,6 +30,7 @@ export default function AuthSettings() {
   const [oidcIssuerURL, setOidcIssuerURL] = useState("");
   const [ldapURL, setLdapURL] = useState("");
   const [ldapBindDN, setLdapBindDN] = useState("");
+  const [ldapBindPassword, setLdapBindPassword] = useState("");
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: loads once on mount; `loadProviders` is recreated every render
   useEffect(() => {
@@ -41,10 +44,11 @@ export default function AuthSettings() {
         method: "GET",
       });
       setProviders(res.data);
+      setLoadFailed(false);
       // The provider list carries the passkey flag, so one request serves both.
       setPasskeysAvailable(passkeysAvailableFrom(res.metadata));
     } catch {
-      // fail silently
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -72,13 +76,17 @@ export default function AuthSettings() {
   }
 
   async function testLDAPConnection() {
-    if (!ldapURL || !ldapBindDN) return;
+    if (!ldapURL || !ldapBindDN || !ldapBindPassword) return;
     setTestLoading(true);
     setTestResult("");
     try {
       await api("/v1/settings/auth/test-ldap", {
         method: "POST",
-        body: JSON.stringify({ url: ldapURL, bindDN: ldapBindDN }),
+        body: JSON.stringify({
+          url: ldapURL,
+          bindDN: ldapBindDN,
+          bindPassword: ldapBindPassword,
+        }),
       });
       setTestResult("LDAP connection successful");
     } catch (err) {
@@ -130,7 +138,7 @@ export default function AuthSettings() {
             style={{
               padding: "0 0 12px",
               fontSize: "14px",
-              fontWeight: activeTab === key ? 650 : 400,
+              fontWeight: activeTab === key ? 500 : 400,
               color: activeTab === key ? "var(--accent)" : "var(--text-muted)",
               border: "none",
               borderBottom:
@@ -151,7 +159,7 @@ export default function AuthSettings() {
       {/* Providers tab */}
       {activeTab === "providers" && (
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          <WidgetShell title="Configured Providers">
+          <WidgetShell title="Configured providers">
             <div
               style={{
                 display: "flex",
@@ -163,9 +171,6 @@ export default function AuthSettings() {
                 <div
                   key={p.id}
                   style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
                     padding: "12px 0",
                     borderBottom:
                       i < providers.length - 1
@@ -173,50 +178,32 @@ export default function AuthSettings() {
                         : "none",
                   }}
                 >
-                  <div>
-                    <p
-                      style={{
-                        margin: 0,
-                        fontSize: "13px",
-                        fontWeight: 500,
-                        color: "var(--text-primary)",
-                      }}
-                    >
-                      {p.displayName}
+                  <p className="m-0 text-[13px] font-medium text-text-primary">
+                    {p.displayName}
+                  </p>
+                  {p.type !== "local" && (
+                    <p className="m-0 mt-0.5 text-xs text-text-muted">
+                      {p.type.toUpperCase()} · {p.id}
                     </p>
-                    <p
-                      style={{
-                        margin: "2px 0 0",
-                        fontSize: "12px",
-                        color: "var(--text-muted)",
-                      }}
-                    >
-                      {p.type} · {p.id}
-                    </p>
-                  </div>
-                  <span
-                    style={{
-                      borderRadius: "6px",
-                      padding: "2px 8px",
-                      fontSize: "11px",
-                      fontWeight: 500,
-                      background:
-                        p.type === "local"
-                          ? "var(--success-dim)"
-                          : "var(--accent-dim)",
-                      color:
-                        p.type === "local"
-                          ? "var(--success)"
-                          : p.type === "oidc"
-                            ? "var(--accent)"
-                            : "var(--accent-2)",
-                    }}
-                  >
-                    {p.type.toUpperCase()}
-                  </span>
+                  )}
                 </div>
               ))}
-              {providers.length === 0 && (
+              {loadFailed && (
+                <div className="flex flex-col items-start gap-2">
+                  <Alert variant="error">
+                    The sign-in providers could not be loaded.
+                  </Alert>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void loadProviders()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              )}
+              {!loadFailed && providers.length === 0 && (
                 <p
                   style={{
                     margin: 0,
@@ -238,7 +225,7 @@ export default function AuthSettings() {
 
       {/* OIDC tab */}
       {activeTab === "oidc" && (
-        <WidgetShell title="OIDC Provider Configuration">
+        <WidgetShell title="OIDC provider configuration">
           <p
             style={{
               margin: "0 0 16px",
@@ -266,7 +253,7 @@ export default function AuthSettings() {
             style={{ display: "flex", flexDirection: "column", gap: "12px" }}
           >
             <Input
-              label="Test Issuer URL"
+              label="Test issuer URL"
               type="url"
               placeholder="https://accounts.google.com"
               value={oidcIssuerURL}
@@ -281,14 +268,14 @@ export default function AuthSettings() {
                 loading={testLoading}
                 onClick={testOIDCConnection}
               >
-                Test Discovery
+                Test discovery
               </Button>
               {testResult && (
                 <span
                   style={{
                     fontSize: "13px",
                     color: testResult.includes("successful")
-                      ? "var(--success)"
+                      ? "var(--text-secondary)"
                       : "var(--error)",
                   }}
                 >
@@ -302,7 +289,7 @@ export default function AuthSettings() {
 
       {/* LDAP tab */}
       {activeTab === "ldap" && (
-        <WidgetShell title="LDAP Provider Configuration">
+        <WidgetShell title="LDAP provider configuration">
           <p
             style={{
               margin: "0 0 16px",
@@ -339,12 +326,22 @@ export default function AuthSettings() {
               }}
             />
             <Input
-              label="Test Bind DN"
+              label="Test bind DN"
               type="text"
               placeholder="cn=readonly,dc=example,dc=com"
               value={ldapBindDN}
               onChange={(e) => {
                 setLdapBindDN(e.currentTarget.value);
+              }}
+            />
+            <Input
+              label="Test bind password"
+              type="password"
+              autoComplete="new-password"
+              description="The test needs all three fields. The password is used for this test only and is not saved."
+              value={ldapBindPassword}
+              onChange={(e) => {
+                setLdapBindPassword(e.currentTarget.value);
               }}
             />
             <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
@@ -354,14 +351,14 @@ export default function AuthSettings() {
                 loading={testLoading}
                 onClick={testLDAPConnection}
               >
-                Test Connection
+                Test connection
               </Button>
               {testResult && (
                 <span
                   style={{
                     fontSize: "13px",
                     color: testResult.includes("successful")
-                      ? "var(--success)"
+                      ? "var(--text-secondary)"
                       : "var(--error)",
                   }}
                 >
