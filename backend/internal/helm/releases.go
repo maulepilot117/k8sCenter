@@ -39,12 +39,18 @@ const (
 //   - maxDecodedRelease caps one inflated release (Helm gzips them);
 //   - decodeSlotCount caps how many decode at once, across all requests;
 //   - listPageSize caps how many Secrets one list response holds;
-//   - maxResources caps the documents read from one manifest.
+//   - maxResources caps the documents read from one manifest;
+//   - maxField, maxURL, maxListField and maxDescription cap the strings kept
+//     after decoding, as a few KB of gzip can hold megabytes of one letter.
 const (
 	maxDecodedRelease = 16 << 20
 	decodeSlotCount   = 2
 	listPageSize      = 25
 	maxResources      = 5000
+	maxField          = 256
+	maxURL            = 2 << 10
+	maxListField      = 4 << 10
+	maxDescription    = 4 << 10
 )
 
 var decodeSlots = semaphore.NewWeighted(decodeSlotCount)
@@ -190,10 +196,29 @@ func readRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error) 
 	return rel, nil
 }
 
-// summarize builds a release summary. Name and namespace always come from
-// the Secret: the API server placed it, while the JSON inside says whatever
-// its writer chose. A nil rel leaves every fact the labels do not carry
-// unknown.
+// boundedURL drops a URL too long to be real: cut short it would be wrong.
+func boundedURL(s string) string {
+	if len(s) > maxURL {
+		return ""
+	}
+	return s
+}
+
+// appendBounded appends v to list if it fits what is left of *budget, which
+// counts each string's own header so many empty ones still use it up.
+func appendBounded(list []string, v string, budget *int) []string {
+	const header = 16
+	if header+len(v) > *budget {
+		return list
+	}
+	*budget -= header + len(v)
+	return append(list, v)
+}
+
+// summarize builds a release summary of bounded size. Name and namespace
+// always come from the Secret: the API server placed it, while the JSON
+// inside says whatever its writer chose. A nil rel leaves every fact the
+// labels do not carry unknown.
 func summarize(s *corev1.Secret, rel *storedRelease) ReleaseSummary {
 	out := ReleaseSummary{
 		Name:      s.Labels["name"],
@@ -205,17 +230,22 @@ func summarize(s *corev1.Secret, rel *storedRelease) ReleaseSummary {
 	if rel == nil {
 		return out
 	}
-	out.Revision, out.Status, out.Updated = rel.Version, rel.Info.Status, rel.Info.LastDeployed.Time
-	out.ApplyMethod = rel.ApplyMethod
+	out.Revision, out.Status, out.Updated = rel.Version, truncate(rel.Info.Status, maxField), rel.Info.LastDeployed.Time
+	out.ApplyMethod = truncate(rel.ApplyMethod, maxField)
 	if out.ApplyMethod == "" {
 		out.ApplyMethod = "csa" // unset in storage means a client-side-apply release (Helm 3)
 	}
 	if rel.Chart != nil && rel.Chart.Metadata != nil {
 		m := rel.Chart.Metadata
-		out.Chart, out.ChartVersion, out.AppVersion, out.Icon = m.Name, m.Version, m.AppVersion, m.Icon
-		out.Match = MatchMeta{Home: m.Home, Sources: m.Sources}
+		out.Chart, out.ChartVersion, out.AppVersion = truncate(m.Name, maxField), truncate(m.Version, maxField), truncate(m.AppVersion, maxField)
+		out.Icon, out.Match.Home = boundedURL(m.Icon), boundedURL(m.Home)
+		budget := maxListField
+		for _, src := range m.Sources {
+			out.Match.Sources = appendBounded(out.Match.Sources, src, &budget)
+		}
+		budget = maxListField
 		for _, mt := range m.Maintainers {
-			out.Match.Maintainers = append(out.Match.Maintainers, mt.Name)
+			out.Match.Maintainers = appendBounded(out.Match.Maintainers, mt.Name, &budget)
 		}
 	}
 	return out
@@ -294,7 +324,7 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 		sum := summarize(s, rel)
 		desc := ""
 		if rel != nil {
-			desc = rel.Info.Description
+			desc = truncate(rel.Info.Description, maxDescription)
 		}
 		d.History = append(d.History, Revision{
 			Revision: sum.Revision, Status: sum.Status, ChartVersion: sum.ChartVersion,
@@ -320,7 +350,7 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 	if fd := best.Info.FirstDeployed.Time; !fd.IsZero() {
 		d.FirstDeployed = &fd
 	}
-	d.Description = best.Info.Description
+	d.Description = truncate(best.Info.Description, maxDescription)
 	refs, managed, err := scanManifest(best.Manifest)
 	switch {
 	case errors.Is(err, errTooManyResources):

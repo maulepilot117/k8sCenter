@@ -19,13 +19,12 @@ import (
 )
 
 const (
-	// metaPageSize caps the Secrets in one metadata-only page.
-	metaPageSize = 100
-	// A summary's strings come from the release, which its writer chose, so
-	// the cache bounds both its entries and the size of each.
+	// maxCachedSummaries bounds the cache; summarize bounds each entry.
 	maxCachedSummaries = 2048
-	maxCachedSummary   = 16 << 10
 	summaryTTL         = 24 * time.Hour
+	// maxSingleReads is how many releases are always read one by one. Above
+	// it, whole pages are read instead when most of the list is missing.
+	maxSingleReads = 4
 
 	metaListAccept = "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"
 )
@@ -47,19 +46,19 @@ func newSummaryCache() *summaryCache {
 	return &summaryCache{lru: cache.NewLRUExpireCache(maxCachedSummaries)}
 }
 
-func (c *summaryCache) get(clusterID string, m *metav1.ObjectMeta) (ReleaseSummary, bool) {
-	v, ok := c.lru.Get(summaryKey{normCluster(clusterID), m.UID, m.ResourceVersion})
+func (c *summaryCache) get(k summaryKey) (ReleaseSummary, bool) {
+	v, ok := c.lru.Get(k)
 	if !ok {
 		return ReleaseSummary{}, false
 	}
 	return v.(ReleaseSummary), true
 }
 
-func (c *summaryCache) add(clusterID string, m *metav1.ObjectMeta, sum ReleaseSummary) {
-	if m.UID == "" || m.ResourceVersion == "" || summarySize(sum) > maxCachedSummary {
+func (c *summaryCache) add(k summaryKey, sum ReleaseSummary) {
+	if k.uid == "" || k.resourceVersion == "" {
 		return
 	}
-	c.lru.Add(summaryKey{normCluster(clusterID), m.UID, m.ResourceVersion}, sum, summaryTTL)
+	c.lru.Add(k, sum, summaryTTL)
 }
 
 func (c *summaryCache) evictCluster(clusterID string) {
@@ -67,16 +66,14 @@ func (c *summaryCache) evictCluster(clusterID string) {
 	c.lru.RemoveAll(func(k any) bool { return k.(summaryKey).clusterID == cid })
 }
 
-// summarySize is the bytes held by the strings a release's writer chose.
-func summarySize(s ReleaseSummary) int {
-	n := len(s.Status) + len(s.Chart) + len(s.ChartVersion) + len(s.AppVersion) + len(s.Icon) + len(s.ApplyMethod) + len(s.Match.Home)
-	const header = 16 // a string's own size, so many empty ones still count
-	for _, list := range [][]string{s.Match.Sources, s.Match.Maintainers} {
-		for _, v := range list {
-			n += header + len(v)
-		}
-	}
-	return n
+// secretRef is what a list keeps of one release Secret's metadata. The rest,
+// annotations and other labels included, is as large as its writer likes, so
+// it must not outlive the page it came in.
+type secretRef struct {
+	namespace, name string
+	key             summaryKey
+	rev             int
+	uninstalled     bool
 }
 
 // listSecretMeta lists Secrets without their data.
@@ -108,18 +105,25 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 	if err != nil {
 		return nil, err
 	}
-	latest := map[string]metav1.ObjectMeta{}
-	opts := metav1.ListOptions{LabelSelector: sel, Limit: metaPageSize}
+	keyOf := func(m *metav1.ObjectMeta) summaryKey {
+		return summaryKey{normCluster(clusterID), m.UID, m.ResourceVersion}
+	}
+	latest := map[string]secretRef{}
+	opts := metav1.ListOptions{LabelSelector: sel, Limit: listPageSize}
 	for {
 		list, err := h.listMeta(ctx, core, namespace, opts)
 		if err != nil {
 			return nil, fmt.Errorf("list helm release metadata: %w", err)
 		}
 		for i := range list.Items {
-			m := list.Items[i].ObjectMeta
-			key := m.Namespace + "/" + m.Labels["name"]
-			if cur, ok := latest[key]; !ok || labelRevision(m.Labels) > labelRevision(cur.Labels) {
-				latest[key] = m
+			m := &list.Items[i].ObjectMeta
+			release, rev := m.Namespace+"/"+m.Labels["name"], labelRevision(m.Labels)
+			if cur, ok := latest[release]; ok && rev <= cur.rev {
+				continue
+			}
+			latest[release] = secretRef{
+				namespace: m.Namespace, name: m.Name, key: keyOf(m), rev: rev,
+				uninstalled: m.Labels["status"] == string(common.StatusUninstalled),
 			}
 		}
 		if list.Continue == "" {
@@ -129,36 +133,43 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 	}
 
 	out := make([]ReleaseSummary, 0, len(latest))
-	var missing []metav1.ObjectMeta
-	for _, m := range latest {
-		if m.Labels["status"] == string(common.StatusUninstalled) {
+	var missing []secretRef
+	for _, ref := range latest {
+		if ref.uninstalled {
 			continue
 		}
-		if sum, ok := h.summaries.get(clusterID, &m); ok {
+		if sum, ok := h.summaries.get(ref.key); ok {
 			out = append(out, sum)
 		} else {
-			missing = append(missing, m)
+			missing = append(missing, ref)
 		}
 	}
-	remember := func(s *corev1.Secret, sum ReleaseSummary) { h.summaries.add(clusterID, &s.ObjectMeta, sum) }
-	// A cold cache: whole pages beat one request per release.
-	if len(missing) > listPageSize {
-		return listFull(ctx, core, namespace, remember)
+	full := func() ([]ReleaseSummary, error) {
+		return listFull(ctx, core, namespace, func(s *corev1.Secret, sum ReleaseSummary) {
+			h.summaries.add(keyOf(&s.ObjectMeta), sum)
+		})
 	}
-	for i := range missing {
-		s, err := secretByList(ctx, core, missing[i].Namespace, missing[i].Name)
+	// A cold cache: whole pages beat one request per release.
+	if len(missing) > listPageSize || (len(missing) > maxSingleReads && len(missing) > len(out)) {
+		return full()
+	}
+	for _, ref := range missing {
+		s, err := secretByList(ctx, core, ref.namespace, ref.name)
 		if err != nil {
 			return nil, err
 		}
-		if s == nil {
-			continue // uninstalled since the metadata list
+		// Changed since the metadata list. The release may live on under a
+		// revision that list did not see, and leaving it out would prune its
+		// tracking and links, so take selection and data from one read.
+		if s == nil || keyOf(&s.ObjectMeta) != ref.key {
+			return full()
 		}
 		rel, err := readRelease(ctx, s)
 		if err != nil {
 			return nil, err
 		}
 		sum := summarize(s, rel)
-		remember(s, sum)
+		h.summaries.add(ref.key, sum)
 		out = append(out, sum)
 	}
 	sortReleases(out)
