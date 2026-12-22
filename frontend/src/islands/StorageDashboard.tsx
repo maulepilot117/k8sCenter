@@ -148,7 +148,14 @@ export default function StorageDashboard({
       : counted;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        height: "calc(100% + var(--fab-clearance))",
+        marginBottom: "calc(-1 * var(--fab-clearance))",
+      }}
+    >
       <PageHeader title={pageTitle} description={subtitle}>
         <Button onClick={() => setPvcWizardOpen(true)}>New PVC</Button>
         <Button variant="secondary" onClick={() => setScWizardOpen(true)}>
@@ -161,7 +168,14 @@ export default function StorageDashboard({
       )}
 
       {/* Content area */}
-      <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflow: "auto",
+          paddingBottom: "var(--fab-clearance)",
+        }}
+      >
         {isOverview ? (
           <div
             style={{

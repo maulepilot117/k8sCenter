@@ -7,7 +7,6 @@ import ClusterSwitcher from "@/src/islands/ClusterSwitcher.tsx";
 import ElevatedIndicator from "@/src/islands/ElevatedIndicator.tsx";
 import NavToggle from "@/src/islands/NavToggle.tsx";
 import NotificationBell from "@/src/islands/NotificationBell.tsx";
-import QuickActionsFab from "@/src/islands/QuickActionsFab.tsx";
 import ThemeToggle from "@/src/islands/ThemeToggle.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
@@ -172,9 +171,6 @@ export default function TopBarV2() {
         <div className="max-md:order-1">
           <ElevatedIndicator />
         </div>
-
-        {/* Create and apply shortcuts */}
-        <QuickActionsFab />
 
         {/* Light / dark */}
         <ThemeToggle />
