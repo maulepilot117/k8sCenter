@@ -17,6 +17,9 @@ import (
 var credentialTerm = []string{
 	"password", "passwd", "passphrase", "credential", "secret", "token",
 	"passcode", "onetimecode", "recoverycode", "backupcode", "verificationcode",
+	// A compact compound has no boundary around the short label.
+	"otpcode", "mfacode", "2facode", "authcode", "securitycode",
+	"otpvalue", "mfavalue", "2favalue", "onetimepin", "otppin", "mfapin", "2fapin",
 	"bearer", "authorization", "cookie", "sessionid", "apikey", "accesskey",
 	"privatekey", "clientkey", "signingkey", "tlskey", "sshkey", "encryptionkey",
 	"clientcertificate", "kubeconfig", "dockerconfig", "dockercfg", "stringdata",

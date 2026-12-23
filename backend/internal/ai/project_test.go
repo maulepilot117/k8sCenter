@@ -214,6 +214,8 @@ func TestAIProjectionConfigMap(t *testing.T) {
 		allow               bool
 	}{
 		{"extended", "public", "blue", true},
+		{"extended", "otpCode", "123456", false},
+		{"extended", "mfaCode", "123456", false},
 		{"balanced", "public", "blue", false},
 		{"restricted", "public", "blue", false},
 		{"extended", "redis.conf", "requirepass demo-only", false},
@@ -230,6 +232,13 @@ func TestAIProjectionConfigMap(t *testing.T) {
 		if (err == nil) != tc.allow || (tc.allow && string(e.Sanitized) != `{"data":{"public":"blue"}}`) || (!tc.allow && len(e.Sanitized) > 0) {
 			t.Errorf("unexpected %s projection for %s", tc.profile, tc.key)
 		}
+	}
+}
+
+func TestAIProjectionCompoundCode(t *testing.T) {
+	d, s := projectionFixture("restricted", "paste", []byte(`{"mfaCode":"123456"}`))
+	if e, err := Project(d, s); err == nil || e.Available || len(e.Sanitized) != 0 {
+		t.Fatal("released labeled authentication code")
 	}
 }
 

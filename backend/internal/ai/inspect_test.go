@@ -8,6 +8,9 @@ import (
 func TestSafeText(t *testing.T) {
 	for name, input := range map[string]string{
 		"one-time code":           "otp: 123456",
+		"compound MFA":            `{"mfaCode":"123456"}`,
+		"compound OTP":            "userOtpCode=123456",
+		"compound second factor":  "login2FACode: 123456",
 		"passcode":                "passcode=123456",
 		"time-based code":         `{"totp":"123456"}`,
 		"recovery code":           "recovery_code: 543210",
@@ -100,7 +103,7 @@ func TestSafeText(t *testing.T) {
 
 func TestSafeFieldName(t *testing.T) {
 	for _, key := range []string{
-		"otp", "TOTP", "code.hotp", "user_otp", "oneTimeCode",
+		"otp", "TOTP", "code.hotp", "user_otp", "oneTimeCode", "otpCode", "userMfaCode",
 		"", "foo\xff", "PASSWORD", "db.pass", "userPwd", "app.pAss_Wor-d",
 		"api-key", "AUTHORIZATION", "auth", "x-Auth.Token", "session_id",
 		"clientSecret", "oauth.credentials", "refreshToken", "tls.key",
