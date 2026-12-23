@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
 )
 
 // rawSecret is a release Secret, labelled as Helm labels them, holding
@@ -44,28 +47,51 @@ func rawSecret(t *testing.T, ns, name string, rev int, payload []byte) *corev1.S
 	}
 }
 
-// A small gzip payload can expand into a huge values tree. Decoding must
-// skip the values rather than build them, or one Secret OOMs the backend.
-func TestDecodeRelease_SkipsValuesWithoutBuildingThem(t *testing.T) {
-	var b bytes.Buffer
-	b.WriteString(`{"name":"web","namespace":"a","version":1,"info":{"status":"deployed"},"config":{"v":[0`)
-	b.Write(bytes.Repeat([]byte(",0"), 6<<20)) // 12 MiB, under the decode cap
-	b.WriteString(`]}}`)
-	s := rawSecret(t, "a", "web", 1, b.Bytes())
+// A small gzip payload can expand into millions of tiny items, each taking
+// many times its JSON's memory once built. Decoding must not build them, or
+// one Secret OOMs the backend.
+func TestDecodeRelease_DoesNotBuildPlantedItems(t *testing.T) {
+	const values, sources, maintainers = `"config":{"v":[`, `"chart":{"metadata":{"sources":[`, `"chart":{"metadata":{"maintainers":[`
+	for _, tc := range []struct{ what, open, item, end string }{
+		{"values", values, `0`, `]}`},
+		{"sources", sources, `""`, `]}}`},
+		{"sources of the wrong type", sources, `0`, `]}}`},
+		{"maintainers", maintainers, `{}`, `]}}`},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			var b bytes.Buffer
+			b.WriteString(`{"version":1,"info":{"status":"deployed"},` + tc.open + tc.item)
+			b.Write(bytes.Repeat([]byte(","+tc.item), 12<<20/(len(tc.item)+1))) // 12 MiB, under the decode cap
+			b.WriteString(tc.end + `}`)
+			s := rawSecret(t, "a", "web", 1, b.Bytes())
 
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	rel, err := decodeRelease(context.Background(), s)
-	runtime.ReadMemStats(&after)
-	if err != nil {
-		t.Fatal(err)
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			_, err := decodeRelease(context.Background(), s)
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, k8syaml.ErrTooManyItems) {
+				t.Fatalf("err = %v, want too many items", err)
+			}
+			if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+				t.Errorf("decode allocated %d MiB, want under 64 MiB", got>>20)
+			}
+		})
 	}
-	if rel.Info == nil || rel.Info.Status != "deployed" {
-		t.Errorf("release = %+v", rel)
+}
+
+// Only items outside strings count: a manifest is one string however long.
+func TestDecodeRelease_ItemLimit(t *testing.T) {
+	rel := func(items int) []byte {
+		// 9 items besides the zeros' commas; \\" and \\\\ must not end the string.
+		return []byte(`{"version":1,"info":{"status":"deployed"},"manifest":"\"` + strings.Repeat(",[{:", 100_000) +
+			`\\","config":[0` + strings.Repeat(",0", items-11) + `]}`)
 	}
-	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
-		t.Errorf("decode allocated %d MiB, want under 64 MiB", got>>20)
+	if _, err := decodeRelease(context.Background(), rawSecret(t, "a", "web", 1, rel(k8syaml.MaxItems))); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	if _, err := decodeRelease(context.Background(), rawSecret(t, "a", "web", 1, rel(k8syaml.MaxItems+1))); !errors.Is(err, k8syaml.ErrTooManyItems) {
+		t.Errorf("over the limit: err %v", err)
 	}
 }
 
@@ -190,7 +216,7 @@ func manifestOf(n int, extra string) string {
 }
 
 func TestResourceRefs_LargeRealCharts(t *testing.T) {
-	refs, err := resourceRefs(manifestOf(150, "---\n# only a comment\n---\nnotAnObject: true\n"))
+	refs, err := resourceRefs(context.Background(), manifestOf(150, "---\n# only a comment\n---\nnotAnObject: true\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,13 +224,154 @@ func TestResourceRefs_LargeRealCharts(t *testing.T) {
 		t.Errorf("got %d refs, want 150 (kind-less documents skipped)", len(refs))
 	}
 	big := "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: big\ndata:\n  k: " + strings.Repeat("x", 3<<20) + "\n"
-	if refs, err := resourceRefs(big); err != nil || len(refs) != 1 {
+	if refs, err := resourceRefs(context.Background(), big); err != nil || len(refs) != 1 {
 		t.Errorf("3 MiB manifest: refs %d, err %v", len(refs), err)
 	}
 }
 
+// A few KB of gzip can hold a manifest that parses into gigabytes.
+func TestResourceRefs_PlantedManifestsStaySmall(t *testing.T) {
+	const head = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n"
+	alias := "&a " + strings.Repeat("x", 100<<10) + ", b: [*a" + strings.Repeat(", *a", 2000) + "]}\n"
+	for name, tc := range map[string]struct {
+		manifest string
+		err      error
+	}{
+		"flow items":          {head + "spec: [0" + strings.Repeat(",0", 2<<20) + "]\n", k8syaml.ErrTooManyItems},
+		"nested block items":  {head + "spec:\n" + strings.Repeat("- - - - 0\n", 400<<10), k8syaml.ErrTooManyItems},
+		"block pairs":         {head + "spec:\n" + strings.Repeat("  a: b\n", 1<<20), k8syaml.ErrTooManyItems},
+		"explicit keys":       {head + "spec:\n" + strings.Repeat("  ? a\n", 1<<20), k8syaml.ErrTooManyItems},
+		"items before NEL":    {head + "spec:\n" + strings.Repeat("-\u0085", 2<<20) + "\n", k8syaml.ErrTooManyItems},
+		"JSON label":          {`{"kind":"C","metadata":{"labels":{"a":[0` + strings.Repeat(",0", 2<<20) + `]}}}`, k8syaml.ErrTooManyItems},
+		"aliases":             {head + "spec: {a: " + alias, k8syaml.ErrAliasExpansion},
+		"aliases in metadata": {head + "  labels: {a: " + alias, k8syaml.ErrAliasExpansion},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var refs []ResourceRef
+			var err error
+			peak := peakHeap(func() { refs, err = resourceRefs(context.Background(), tc.manifest) })
+			if !errors.Is(err, tc.err) || (err == nil && len(refs) != 1) {
+				t.Errorf("%d refs, err %v; want err %v", len(refs), err, tc.err)
+			}
+			if peak > 100 {
+				t.Errorf("peak +%d MiB, want at most 100", peak)
+			}
+		})
+	}
+}
+
+func TestResourceRefs_ItemLimitIsPerDocument(t *testing.T) {
+	// Each document has 4 more items than its spec: three "key: value" lines and "spec:".
+	doc := func(n int) string {
+		return "kind: C\nmetadata:\n  name: c\nspec: [" + strings.Repeat("0,", n-5) + "0]\n"
+	}
+	if refs, err := resourceRefs(context.Background(), doc(k8syaml.MaxItems)+"---\n"+doc(k8syaml.MaxItems)); err != nil || len(refs) != 2 {
+		t.Errorf("at the limit: %d refs, err %v; want 2", len(refs), err)
+	}
+	if _, err := resourceRefs(context.Background(), doc(k8syaml.MaxItems+1)); !errors.Is(err, k8syaml.ErrTooManyItems) {
+		t.Errorf("over the limit: err %v", err)
+	}
+}
+
+func TestGetRelease_TooDenseManifestIsUnreadable(t *testing.T) {
+	for name, spec := range map[string]string{
+		"items":   "spec: [" + strings.Repeat("0,", k8syaml.MaxItems) + "0]\n",
+		"aliases": "a: &a " + strings.Repeat("x", 100<<10) + "\nb: [" + strings.Repeat("*a,", 100) + "*a]\n",
+	} {
+		cs := fake.NewClientset()
+		m := managedManifest("  labels:\n    helm.toolkit.fluxcd.io/name: web\n") + "---\n" + spec
+		store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", m, nil))
+		d, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.ResourcesError != releaseUnreadable || d.ManagedBy == nil {
+			t.Errorf("%s: resourcesError %q, managedBy %v; want unreadable, and the owner already seen kept", name, d.ResourcesError, d.ManagedBy)
+		}
+	}
+}
+
+// A manifest anyone planted can scan for seconds: the list must not wait for it,
+// and the scan must not outlive its request.
+func TestScan_DoesNotBlockOtherReads(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", twoObjectManifest, nil))
+	if !scanSlots.TryAcquire(scanSlotCount) {
+		t.Fatal("scan slots busy")
+	}
+	defer scanSlots.Release(scanSlotCount)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if list, err := ListReleases(ctx, cs.CoreV1(), ""); err != nil || len(list) != 1 {
+		t.Errorf("list during a scan: %d releases, err %v", len(list), err)
+	}
+	if _, err := GetRelease(ctx, cs.CoreV1(), "a", "web"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("detail during a scan: err %v, want the deadline", err)
+	}
+	if _, _, err := scanManifest(ctx, twoObjectManifest); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("scan after its request ended: err %v", err)
+	}
+}
+
+func TestGetRelease_ScansUnderAScanSlot(t *testing.T) {
+	cs := fake.NewClientset()
+	store(t, cs, mkRelease("a", "web", 1, common.StatusDeployed, "1", manifestOf(4000, ""), nil))
+	stop, done := make(chan struct{}), make(chan struct{})
+	var free atomic.Bool // a slot was free while a scan ran
+	go func() {
+		defer close(done)
+		buf := make([]byte, 1<<20)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if scanSlots.TryAcquire(scanSlotCount) {
+				if bytes.Contains(buf[:runtime.Stack(buf, true)], []byte("helm.scanManifest(")) {
+					free.Store(true)
+				}
+				scanSlots.Release(scanSlotCount)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	_, err := GetRelease(context.Background(), cs.CoreV1(), "a", "web")
+	close(stop)
+	<-done
+	if err != nil || free.Load() {
+		t.Errorf("err %v, scanned without a slot %v", err, free.Load())
+	}
+}
+
+// A scan holds the scan slot, so one that ran on would block every release page.
+// The parser reads a merged number again at every merge.
+func TestResourceRefs_MergedNumbersDoNotHoldTheScan(t *testing.T) {
+	merges := func(digits, n int) string {
+		return "m: &m {argocd.argoproj.io/instance: 0." + strings.Repeat("0", digits) + "}\nkind: C\nmetadata:\n  labels: {<<: [*m" + strings.Repeat(",*m", n) + "]}\n---\n"
+	}
+	for name, manifest := range map[string]string{
+		"in one document":    merges(1<<20, 2000),
+		"over all documents": strings.Repeat(merges(3000, 1000), 2000), // each within the limit
+	} {
+		start := time.Now()
+		_, err := resourceRefs(context.Background(), manifest)
+		if took := time.Since(start); !errors.Is(err, k8syaml.ErrAliasExpansion) || took > 10*time.Second {
+			t.Errorf("%s: err %v after %v", name, err, took)
+		}
+	}
+}
+
+func TestResourceRefs_SkipsWhatIsNotAnObject(t *testing.T) {
+	refs, err := resourceRefs(context.Background(), "just text\n---\n- kind: List\n---\nkind: C\nmetadata: text\n---\n# comment\n---\n"+
+		`{"kind":"C","metadata":{"name":"json"}}`+"\n---\nkind: C\nmetadata: {name: &n yaml, labels: {app: *n, helm.toolkit.fluxcd.io/name: [1]}}\n")
+	if err != nil || fmt.Sprint(refs) != "[{ C  json} { C  yaml}]" {
+		t.Errorf("refs = %v, err %v", refs, err)
+	}
+}
+
 func TestResourceRefs_StillRejectsUnsafeTags(t *testing.T) {
-	if _, err := resourceRefs("---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  y: !!python/object:os.system x\n"); err == nil {
+	if _, err := resourceRefs(context.Background(), "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  y: !!python/object:os.system x\n"); err == nil {
 		t.Error("unsafe tag accepted")
 	}
 }

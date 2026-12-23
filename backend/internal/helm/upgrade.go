@@ -319,11 +319,13 @@ func (h *Handler) HandleUpgradePreview(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteData(w, p)
 }
 
+// truncate cuts s to at most n bytes. It copies what it keeps, so the
+// original is not held in memory by the part.
 func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+	if len(s) <= n {
+		return s
 	}
-	return s
+	return strings.ToValidUTF8(strings.Clone(s[:n]), "")
 }
 
 // HandleUpgrade serves POST /helm/releases/{namespace}/{name}/upgrade. It

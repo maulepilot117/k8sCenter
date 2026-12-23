@@ -267,11 +267,13 @@ metadata:
 func TestUpgrade_ValuesRejected(t *testing.T) {
 	bomb := "a: &a [x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]\ne: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]\nf: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e]\ng: [*f,*f,*f,*f,*f,*f,*f,*f,*f]\n"
 	for name, v := range map[string]string{
-		"list":     "- a\n- b",
-		"too big":  "k: " + strings.Repeat("x", maxValuesBytes-2),
-		"bomb":     bomb,
-		"bad tag":  "a: !!python/object:os.system x",
-		"not yaml": "a: [",
+		"list":      "- a\n- b",
+		"too big":   "k: " + strings.Repeat("x", maxValuesBytes-2),
+		"bomb":      bomb,
+		"long bomb": "a: &a " + strings.Repeat("x", 100<<10) + "\nb: [*a" + strings.Repeat(", *a", 2000) + "]\n",
+		"dense":     "a: [0" + strings.Repeat(",0", 200_000) + "]\n",
+		"bad tag":   "a: !!python/object:os.system x",
+		"not yaml":  "a: [",
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newUpgradeFixture(t, deployedWeb())

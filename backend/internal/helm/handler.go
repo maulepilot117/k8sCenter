@@ -16,6 +16,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"helm.sh/helm/v4/pkg/chart"
 	"helm.sh/helm/v4/pkg/release/common"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 
 	"github.com/kubecenter/kubecenter/internal/audit"
@@ -70,6 +72,9 @@ type Handler struct {
 	// all caches each identity's all-namespaces list per cluster. A
 	// namespaced list is read live, so the cache key stays (cluster, identity).
 	all *remotecache.Cache[[]ReleaseSummary]
+	// summaries keeps what was decoded from each release Secret, so a list
+	// reads the data only of Secrets that are new or changed.
+	summaries *summaryCache
 
 	store trackingStore // nil without a database: no tracking
 	ah    artifactHub   // nil: Artifact Hub search and links unavailable
@@ -86,7 +91,8 @@ type Handler struct {
 
 	// selfName/selfNamespace name k8sCenter's own release on the local cluster.
 	selfName, selfNamespace string
-	// Test seams: the Helm SDK over one request's REST config, and the chart download.
+	// Test seams: the metadata-only Secret list, the Helm SDK over one request's REST config, and the chart download.
+	listMeta   func(ctx context.Context, core corev1client.CoreV1Interface, namespace string, opts metav1.ListOptions) (*metav1.PartialObjectMetadataList, error)
 	newOps     func(cfg *rest.Config, namespace string) (releaseOps, error)
 	fetchChart func(ctx context.Context, link *Link, chartName, version string) (chart.Charter, string, error)
 
@@ -103,6 +109,9 @@ func NewHandler(clients k8s.ClusterClients, logger *slog.Logger, st *Store, ah *
 		all:     remotecache.New[[]ReleaseSummary](remotecache.DefaultTTL, remotecache.DefaultMaxEntries, logger),
 		audit:   auditLog,
 		baseCtx: context.Background(),
+
+		summaries: newSummaryCache(),
+		listMeta:  listSecretMeta,
 	}
 	h.fetchChart = h.chartFor
 	h.newOps = func(cfg *rest.Config, namespace string) (releaseOps, error) {
@@ -124,10 +133,11 @@ func (h *Handler) SetChecker(c checkTrigger) { h.checker = c }
 // SetRESTConfigs wires the impersonating REST config source for the Helm SDK.
 func (h *Handler) SetRESTConfigs(r RESTConfigs) { h.restCfg = r }
 
-// EvictRemoteCache drops every identity's cached release lists for
-// clusterID. Registered as a ClusterRouter evict hook.
+// EvictRemoteCache drops every identity's cached release lists and
+// the decoded release summaries for clusterID. Registered as a ClusterRouter evict hook.
 func (h *Handler) EvictRemoteCache(clusterID string) {
 	h.all.EvictCluster(clusterID)
+	h.summaries.evictCluster(clusterID)
 }
 
 // ForgetCluster deletes the tracking rows of a deleted cluster, so the
@@ -161,7 +171,7 @@ func (h *Handler) HandleListReleases(w http.ResponseWriter, r *http.Request) {
 	read := func(ctx context.Context, namespace string) ([]ReleaseSummary, error) {
 		ctx, cancel := context.WithTimeout(ctx, readTimeout)
 		defer cancel()
-		return ListReleases(ctx, client.CoreV1(), namespace)
+		return h.listReleases(ctx, client.CoreV1(), clusterID, namespace)
 	}
 
 	var releases []ReleaseSummary

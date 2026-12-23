@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v2" // the parser Helm and kubectl read manifests with
 	"golang.org/x/sync/semaphore"
 	"helm.sh/helm/v4/pkg/release/common"
 	corev1 "k8s.io/api/core/v1"
@@ -22,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/selection"
-	k8sutilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	k8syaml "github.com/kubecenter/kubecenter/internal/yaml"
@@ -37,17 +37,33 @@ const (
 // Release Secrets are attacker-plantable by anyone who can write Secrets in a
 // namespace, so every step of reading them is bounded:
 //   - maxDecodedRelease caps one inflated release (Helm gzips them);
-//   - decodeSlotCount caps how many decode at once, across all requests;
+//   - decodeSlotCount caps how many decode at once across all requests, and
+//     scanSlotCount how many have their manifest scanned: a dense manifest scans
+//     for seconds, which must not keep the release list from decoding;
 //   - listPageSize caps how many Secrets one list response holds;
-//   - maxResources caps the documents read from one manifest.
+//   - maxResources caps the documents read from one manifest;
+//   - k8syaml.MaxItems caps the items in one release, outside its strings,
+//     and in one manifest document: Helm and the YAML parser build a value of
+//     up to a few hundred bytes for each;
+//   - k8syaml.CheckSize also bounds what aliases in a manifest expand to;
+//   - maxField, maxURL, maxListField and maxDescription cap the strings kept
+//     after decoding, as a few KB of gzip can hold megabytes of one letter.
 const (
 	maxDecodedRelease = 16 << 20
 	decodeSlotCount   = 2
+	scanSlotCount     = 1
 	listPageSize      = 25
 	maxResources      = 5000
+	maxField          = 256
+	maxURL            = 2 << 10
+	maxListField      = 4 << 10
+	maxDescription    = 4 << 10
 )
 
-var decodeSlots = semaphore.NewWeighted(decodeSlotCount)
+var (
+	decodeSlots = semaphore.NewWeighted(decodeSlotCount)
+	scanSlots   = semaphore.NewWeighted(scanSlotCount)
+)
 
 var (
 	gzipMagic           = []byte{0x1f, 0x8b, 0x08}
@@ -93,19 +109,29 @@ func (t *helmTime) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, &t.Time)
 }
 
-// pageSecrets lists Helm's release Secrets matching set in namespace
-// ("" = all namespaces) a page at a time, calling fn with each Secret, so no
-// more than one page of Secret data is held at once.
-func pageSecrets(ctx context.Context, secrets corev1client.SecretsGetter, namespace string, set labels.Set, notSuperseded bool, fn func(*corev1.Secret) error) error {
+// releaseSelector selects Secrets matching set, optionally without
+// superseded revisions.
+func releaseSelector(set labels.Set, notSuperseded bool) (string, error) {
 	sel := set.AsSelector()
 	if notSuperseded {
 		r, err := labels.NewRequirement("status", selection.NotEquals, []string{string(common.StatusSuperseded)})
 		if err != nil {
-			return err
+			return "", err
 		}
 		sel = sel.Add(*r)
 	}
-	opts := metav1.ListOptions{LabelSelector: sel.String(), Limit: listPageSize}
+	return sel.String(), nil
+}
+
+// pageSecrets lists Helm's release Secrets matching set in namespace
+// ("" = all namespaces) a page at a time, calling fn with each Secret, so no
+// more than one page of Secret data is held at once.
+func pageSecrets(ctx context.Context, secrets corev1client.SecretsGetter, namespace string, set labels.Set, notSuperseded bool, fn func(*corev1.Secret) error) error {
+	sel, err := releaseSelector(set, notSuperseded)
+	if err != nil {
+		return err
+	}
+	opts := metav1.ListOptions{LabelSelector: sel, Limit: listPageSize}
 	for {
 		list, err := secrets.Secrets(namespace).List(ctx, opts)
 		if err != nil {
@@ -123,9 +149,9 @@ func pageSecrets(ctx context.Context, secrets corev1client.SecretsGetter, namesp
 	}
 }
 
-// labelRevision is the revision Helm records in the Secret's labels.
-func labelRevision(s *corev1.Secret) int {
-	v, _ := strconv.Atoi(s.Labels["version"])
+// labelRevision is the revision Helm records in a release Secret's labels.
+func labelRevision(l map[string]string) int {
+	v, _ := strconv.Atoi(l["version"])
 	return v
 }
 
@@ -159,6 +185,10 @@ func decodeRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error
 	if len(b) > maxDecodedRelease {
 		return nil, errReleaseTooLarge
 	}
+	// Skipped here, but Helm builds them all when it reads this release.
+	if k8syaml.JSONItems(b) > k8syaml.MaxItems {
+		return nil, k8syaml.ErrTooManyItems
+	}
 	var rel storedRelease
 	if err := json.Unmarshal(b, &rel); err != nil {
 		return nil, err
@@ -180,32 +210,56 @@ func readRelease(ctx context.Context, s *corev1.Secret) (*storedRelease, error) 
 	return rel, nil
 }
 
-// summarize builds a release summary. Name and namespace always come from
-// the Secret: the API server placed it, while the JSON inside says whatever
-// its writer chose. A nil rel leaves every fact the labels do not carry
-// unknown.
+// boundedURL drops a URL too long to be real: cut short it would be wrong.
+func boundedURL(s string) string {
+	if len(s) > maxURL {
+		return ""
+	}
+	return s
+}
+
+// appendBounded appends v to list if it fits what is left of *budget, which
+// counts each string's own header so many empty ones still use it up.
+func appendBounded(list []string, v string, budget *int) []string {
+	const header = 16
+	if header+len(v) > *budget {
+		return list
+	}
+	*budget -= header + len(v)
+	return append(list, v)
+}
+
+// summarize builds a release summary of bounded size. Name and namespace
+// always come from the Secret: the API server placed it, while the JSON
+// inside says whatever its writer chose. A nil rel leaves every fact the
+// labels do not carry unknown.
 func summarize(s *corev1.Secret, rel *storedRelease) ReleaseSummary {
 	out := ReleaseSummary{
 		Name:      s.Labels["name"],
 		Namespace: s.Namespace,
-		Revision:  labelRevision(s),
+		Revision:  labelRevision(s.Labels),
 		Status:    s.Labels["status"],
 		Updated:   s.CreationTimestamp.Time,
 	}
 	if rel == nil {
 		return out
 	}
-	out.Revision, out.Status, out.Updated = rel.Version, rel.Info.Status, rel.Info.LastDeployed.Time
-	out.ApplyMethod = rel.ApplyMethod
+	out.Revision, out.Status, out.Updated = rel.Version, truncate(rel.Info.Status, maxField), rel.Info.LastDeployed.Time
+	out.ApplyMethod = truncate(rel.ApplyMethod, maxField)
 	if out.ApplyMethod == "" {
 		out.ApplyMethod = "csa" // unset in storage means a client-side-apply release (Helm 3)
 	}
 	if rel.Chart != nil && rel.Chart.Metadata != nil {
 		m := rel.Chart.Metadata
-		out.Chart, out.ChartVersion, out.AppVersion, out.Icon = m.Name, m.Version, m.AppVersion, m.Icon
-		out.Match = MatchMeta{Home: m.Home, Sources: m.Sources}
+		out.Chart, out.ChartVersion, out.AppVersion = truncate(m.Name, maxField), truncate(m.Version, maxField), truncate(m.AppVersion, maxField)
+		out.Icon, out.Match.Home = boundedURL(m.Icon), boundedURL(m.Home)
+		budget := maxListField
+		for _, src := range m.Sources {
+			out.Match.Sources = appendBounded(out.Match.Sources, src, &budget)
+		}
+		budget = maxListField
 		for _, mt := range m.Maintainers {
-			out.Match.Maintainers = append(out.Match.Maintainers, mt.Name)
+			out.Match.Maintainers = appendBounded(out.Match.Maintainers, mt.Name, &budget)
 		}
 	}
 	return out
@@ -217,6 +271,11 @@ func summarize(s *corev1.Secret, rel *storedRelease) ReleaseSummary {
 // whose latest revision is uninstalled (kept with --keep-history) are left
 // out, as `helm list` does.
 func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, namespace string) ([]ReleaseSummary, error) {
+	return listFull(ctx, secrets, namespace, func(*corev1.Secret, ReleaseSummary) {})
+}
+
+// listFull is ListReleases, calling decoded with each Secret it decodes.
+func listFull(ctx context.Context, secrets corev1client.SecretsGetter, namespace string, decoded func(*corev1.Secret, ReleaseSummary)) ([]ReleaseSummary, error) {
 	type entry struct {
 		rev         int
 		uninstalled bool
@@ -224,8 +283,7 @@ func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, names
 	}
 	latest := map[string]entry{}
 	err := pageSecrets(ctx, secrets, namespace, labels.Set{"owner": "helm"}, true, func(s *corev1.Secret) error {
-		key := s.Namespace + "/" + s.Labels["name"]
-		rev := labelRevision(s)
+		key, rev, uninstalled := releaseOf(&s.ObjectMeta)
 		if cur, ok := latest[key]; ok && rev <= cur.rev {
 			return nil
 		}
@@ -233,7 +291,9 @@ func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, names
 		if err != nil {
 			return err
 		}
-		latest[key] = entry{rev: rev, uninstalled: s.Labels["status"] == string(common.StatusUninstalled), sum: summarize(s, rel)}
+		sum := summarize(s, rel)
+		decoded(s, sum)
+		latest[key] = entry{rev: rev, uninstalled: uninstalled, sum: sum}
 		return nil
 	})
 	if err != nil {
@@ -245,13 +305,23 @@ func ListReleases(ctx context.Context, secrets corev1client.SecretsGetter, names
 			out = append(out, e.sum)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Namespace != out[j].Namespace {
-			return out[i].Namespace < out[j].Namespace
-		}
-		return out[i].Name < out[j].Name
-	})
+	sortReleases(out)
 	return out, nil
+}
+
+// releaseOf returns what both lists pick a release's latest revision by: the
+// release a Secret belongs to, its revision, and whether that is uninstalled.
+func releaseOf(m *metav1.ObjectMeta) (release string, rev int, uninstalled bool) {
+	return m.Namespace + "/" + m.Labels["name"], labelRevision(m.Labels), m.Labels["status"] == string(common.StatusUninstalled)
+}
+
+func sortReleases(rels []ReleaseSummary) {
+	sort.Slice(rels, func(i, j int) bool {
+		if rels[i].Namespace != rels[j].Namespace {
+			return rels[i].Namespace < rels[j].Namespace
+		}
+		return rels[i].Name < rels[j].Name
+	})
 }
 
 // GetRelease returns one release at its latest revision with its history
@@ -273,13 +343,13 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 		sum := summarize(s, rel)
 		desc := ""
 		if rel != nil {
-			desc = rel.Info.Description
+			desc = truncate(rel.Info.Description, maxDescription)
 		}
 		d.History = append(d.History, Revision{
 			Revision: sum.Revision, Status: sum.Status, ChartVersion: sum.ChartVersion,
 			AppVersion: sum.AppVersion, Description: desc, Updated: sum.Updated,
 		})
-		if rev := labelRevision(s); rev > bestRev {
+		if rev := labelRevision(s.Labels); rev > bestRev {
 			bestRev, best, d.ReleaseSummary = rev, rel, sum
 		}
 		return nil
@@ -299,11 +369,21 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 	if fd := best.Info.FirstDeployed.Time; !fd.IsZero() {
 		d.FirstDeployed = &fd
 	}
-	d.Description = best.Info.Description
-	refs, managed, err := scanManifest(best.Manifest)
+	d.Description = truncate(best.Info.Description, maxDescription)
+	if err := scanSlots.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
+	refs, managed, err := func() ([]ResourceRef, *ManagedBy, error) {
+		defer scanSlots.Release(1) // on a panic too: the server recovers it
+		return scanManifest(ctx, best.Manifest)
+	}()
 	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
 	case errors.Is(err, errTooManyResources):
 		d.ResourcesError = tooManyResources
+	case errors.Is(err, k8syaml.ErrTooManyItems), errors.Is(err, k8syaml.ErrAliasExpansion):
+		d.ResourcesError = releaseUnreadable
 	case err != nil:
 		d.ResourcesError = manifestParseError
 	default:
@@ -313,33 +393,51 @@ func GetRelease(ctx context.Context, secrets corev1client.SecretsGetter, namespa
 	return d, nil
 }
 
-// manifestObject is the part of a manifest document resourceRefs reads.
+// manifestObject is the part of a manifest document scanManifest reads. The
+// parser skips everything else without building it or expanding its aliases.
 type manifestObject struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
 	Metadata   struct {
-		Name        string            `json:"name"`
-		Namespace   string            `json:"namespace"`
-		// Values are decoded loosely: one non-string value must not hide the object.
-		Labels      map[string]any `json:"labels"`
-		Annotations map[string]any `json:"annotations"`
-	} `json:"metadata"`
+		Name      string `yaml:"name"`
+		Namespace string `yaml:"namespace"`
+		Labels    struct {
+			FluxName      looseString `yaml:"helm.toolkit.fluxcd.io/name"`
+			FluxNamespace looseString `yaml:"helm.toolkit.fluxcd.io/namespace"`
+			ArgoInstance  looseString `yaml:"argocd.argoproj.io/instance"`
+		} `yaml:"labels"`
+		Annotations struct {
+			ArgoTrackingID looseString `yaml:"argocd.argoproj.io/tracking-id"`
+		} `yaml:"annotations"`
+	} `yaml:"metadata"`
+}
+
+// looseString is empty for a value that is not a string: one bad label must
+// not hide the object.
+type looseString string
+
+func (l *looseString) UnmarshalYAML(unmarshal func(any) error) error {
+	var s string
+	if unmarshal(&s) == nil {
+		*l = looseString(s)
+	}
+	return nil
 }
 
 // resourceRefs lists the objects a release manifest declares. The manifest
 // comes from a Secret anyone with write access to the namespace could have
-// planted, so it gets YAML apply's unsafe-tag and expansion-ratio checks. Its
-// size is already bounded by maxDecodedRelease, and real charts exceed apply's
-// 2 MiB and 100-document limits, so maxResources replaces those. Documents
-// without a kind (comments, empty documents) are skipped.
-func resourceRefs(manifest string) ([]ResourceRef, error) {
-	refs, _, err := scanManifest(manifest)
+// planted, so it gets YAML apply's unsafe-tag check. Its size is already
+// bounded by maxDecodedRelease, and real charts exceed apply's 2 MiB and
+// 100-document limits, so maxResources and k8syaml.MaxItems replace those.
+// Documents without a kind (comments, empty documents) are skipped.
+func resourceRefs(ctx context.Context, manifest string) ([]ResourceRef, error) {
+	refs, _, err := scanManifest(ctx, manifest)
 	return refs, err
 }
 
 // scanManifest is resourceRefs plus the first Flux or Argo CD owner any
-// object's labels or annotations name (nil when none does).
-func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
+// object's labels or annotations name (nil when none does). It stops when ctx ends.
+func scanManifest(ctx context.Context, manifest string) ([]ResourceRef, *ManagedBy, error) {
 	var managed *ManagedBy
 	if strings.TrimSpace(manifest) == "" {
 		return []ResourceRef{}, nil, nil
@@ -348,12 +446,15 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 	if err := k8syaml.CheckUnsafeTags(data); err != nil {
 		return nil, nil, err
 	}
-	dec := k8sutilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	rd := k8syaml.NewDocumentReader(data)
 	out := []ResourceRef{}
-	parsed := 0
+	growth := maxDecodedRelease // of all documents together
 	for docs := 0; ; docs++ {
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err == io.EOF {
+		if err := ctx.Err(); err != nil {
+			return nil, managed, err
+		}
+		doc, err := rd.Read()
+		if err == io.EOF {
 			break
 		} else if err != nil {
 			return nil, managed, err
@@ -361,12 +462,17 @@ func scanManifest(manifest string) ([]ResourceRef, *ManagedBy, error) {
 		if docs >= maxResources {
 			return nil, managed, errTooManyResources
 		}
-		parsed += len(raw)
-		if err := k8syaml.CheckExpansionRatio(len(data), parsed); err != nil {
+		if err := k8syaml.CheckSize(doc, &growth); err != nil {
 			return nil, managed, err
 		}
 		var o manifestObject
-		if json.Unmarshal(raw, &o) != nil || o.Kind == "" {
+		var wrongType *yaml.TypeError
+		if err := k8syaml.DecodeDocument(doc, &o); errors.As(err, &wrongType) {
+			continue
+		} else if err != nil {
+			return nil, managed, err
+		}
+		if o.Kind == "" {
 			continue
 		}
 		if managed == nil {
@@ -404,13 +510,11 @@ func scopeRefs(m meta.RESTMapper, namespace string, refs []ResourceRef) {
 // helm-controller labels, then Argo CD's tracking-id annotation, then its
 // legacy instance label.
 func managedByObject(o *manifestObject) *ManagedBy {
-	str := func(m map[string]any, k string) string { v, _ := m[k].(string); return v }
-	l := func(k string) string { return str(o.Metadata.Labels, k) }
-	a := func(k string) string { return str(o.Metadata.Annotations, k) }
-	if n := l("helm.toolkit.fluxcd.io/name"); n != "" {
-		return &ManagedBy{Tool: "flux", Namespace: l("helm.toolkit.fluxcd.io/namespace"), Name: n}
+	l := &o.Metadata.Labels
+	if l.FluxName != "" {
+		return &ManagedBy{Tool: "flux", Namespace: string(l.FluxNamespace), Name: string(l.FluxName)}
 	}
-	if id := a("argocd.argoproj.io/tracking-id"); id != "" {
+	if id := string(o.Metadata.Annotations.ArgoTrackingID); id != "" {
 		app, _, _ := strings.Cut(id, ":")
 		// An Argo CD app name is a DNS label, so "_" can only be the separator
 		// of the namespace-qualified form.
@@ -422,8 +526,8 @@ func managedByObject(o *manifestObject) *ManagedBy {
 			return &ManagedBy{Tool: "argocd", Namespace: ns, Name: name}
 		}
 	}
-	if n := l("argocd.argoproj.io/instance"); n != "" {
-		return &ManagedBy{Tool: "argocd", Name: n}
+	if l.ArgoInstance != "" {
+		return &ManagedBy{Tool: "argocd", Name: string(l.ArgoInstance)}
 	}
 	return nil
 }
