@@ -1331,3 +1331,55 @@ Rollback:
 
 Inspect:
     SELECT passkeys_rp_id, passkeys_origins FROM app_settings WHERE id = 1;
+
+------------------------------------------------------------------------
+000045_ai_policy (AI export policy and registration identity)
+------------------------------------------------------------------------
+
+Upgrade adds clusters.ai_binding_id and three empty AI tables. Each cluster
+registration gets its own identity. Rolling back drops these identities.
+Reapplying the migration generates new ones.
+
+Offline rollback from 45 to 44:
+  1. Back up the database. Stop all backend replicas, writers, migration
+     jobs and recover-admin invocations. Keep them stopped until you have
+     verified the resulting version. A v45 backend applies 45 on startup.
+  2. From this release's backend/ directory, set the dedicated environment
+     variable KUBECENTER_ROLLBACK_DATABASE_URL to the target PostgreSQL URL
+     including the database name. Use the same credentials and schema as
+     startup. With Go installed, run:
+
+         go run ./cmd/rollback-ai-policy
+
+     Unset the variable afterwards. This command requires exactly one clean
+     version 45 row. It locks the migration state and runs the down file
+     in the same transaction as the version change. If any policy, grant
+     or operation remains, the locked check aborts the entire transaction.
+  3. Confirm with SELECT version, dirty FROM schema_migrations;
+     Success leaves 44 | f. Deploy the version 44 backend.
+     A data refusal leaves 45 | f and all data intact. Keep version 45,
+     disable AI and restart the version 45 backend. Do not delete policy
+     or operation history to make a downgrade pass.
+
+Recovery only if you already bypassed the command with raw migrate down:
+  golang-migrate records dirty version 44 before executing the down SQL.
+  A data refusal rolls back the SQL but leaves that dirty marker, blocking
+  startup. Keep writers stopped. Confirm the attempt started at clean 45,
+  the exact error was "AI policies exist. Disable AI and retain the schema."
+  from 000045, and the following show a single 44 | t row, the binding
+  column and all three tables with the original data:
+
+      SELECT version, dirty FROM schema_migrations;
+      SELECT count(ai_binding_id) FROM clusters;
+      SELECT (SELECT count(*) FROM ai_policies) AS policies,
+             (SELECT count(*) FROM ai_export_grants) AS grants,
+             (SELECT count(*) FROM ai_policy_operations) AS operations;
+
+  Only for that verified refusal, manually restore the marker using the
+  golang-migrate CLI from backend/:
+
+      migrate -path internal/store/migrations -database <url> force 45
+
+  Confirm 45 | f before restarting the version 45 backend. For any other
+  failure or uncertain schema state, investigate or restore the backup.
+  Never force a version based on the dirty flag alone.

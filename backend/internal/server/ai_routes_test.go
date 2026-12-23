@@ -200,6 +200,77 @@ func TestAIRouteBoundaries(t *testing.T) {
 		}
 	}
 }
+func TestAISharedGateway(t *testing.T) {
+	admin := &auth.User{ID: "admin", Username: "admin", KubernetesUsername: "admin", Roles: []string{"admin"}, Provider: "local", SessionID: "admin-session"}
+	user := &auth.User{ID: "alice", Username: "alice", KubernetesUsername: "alice", KubernetesGroups: []string{"ops"}, SessionID: "session", Provider: "local"}
+	svc, c := aiFixture(t)
+	srv, _ := changesFullServer(t, nil, nil, nil, func(d *Deps) {
+		d.Config.AI = config.AIConfig{Enabled: true, EncryptionKey: strings.Repeat("k", 32)}
+		d.AI = svc
+	})
+	const triage = "10a303a1-eb92-4266-afb2-ba66e5392941"
+	const deploy = "fbfa1a8a-c597-4d83-8d3c-a1d5d754b8d5"
+	const shared = `"assignments":[
+		{"id":"` + triage + `","model":"small","agentId":"triage","agentRev":2,"rules":[
+			{"effect":"allow","actorIds":["alice"],"profile":"balanced","namespaces":["dev"],"targets":["core/v1/pods/dev/api/uid1"],"fields":["status","spec"],"tools":["read"],"maxLevel":3,"strict":true,"expiresAt":"2098-01-01T00:00:00Z"}]},
+		{"id":"` + deploy + `","model":"large","agentId":"deploy","agentRev":1,"rules":[
+			{"effect":"deny","actorIds":["alice"]}]}
+	]`
+	body := strings.Replace(grantBody, `"model":"m","agentId":"agent","agentRev":1`, shared, 1)
+	if rec := aiRequest(t, srv, admin, "PUT", adminPath, body); rec.Code != 200 {
+		t.Fatalf("shared gateway PUT = %d, %s", rec.Code, rec.Body.String())
+	}
+	request := func(id string) string {
+		return strings.TrimSuffix(grantRequest, "}") + `,"assignmentId":"` + id + `"}`
+	}
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{grantRequest, 403},
+		{request("d93ff5e7-f285-4af1-8262-6ed5dd867402"), 403},
+		{request(deploy), 403},
+		{strings.Replace(request(triage), "}", `,"model":"large"}`, 1), 400},
+		{request(triage), 200},
+	} {
+		rec := aiRequest(t, srv, user, "POST", capsPath, tc.body)
+		if rec.Code != tc.want || strings.Contains(rec.Body.String(), "small") {
+			t.Errorf("%s = %d, want %d, %s", tc.body, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+	if len(c.dyn.Actions()) != 1 {
+		t.Fatalf("expected only the authorized assignment to read Kubernetes, got %d reads", len(c.dyn.Actions()))
+	}
+	p := &svc.Store.(*aiMemoryStore).p
+	check := func(id string, allowed bool) contract.Decision {
+		t.Helper()
+		d, err := svc.Eligible(t.Context(), user, "local", p.Grants[0].ID, id)
+		if err != nil || d.Allowed != allowed {
+			t.Fatalf("assignment %s: want allowed=%v, got %+v, %v", id, allowed, d, err)
+		}
+		return d
+	}
+	d := check(triage, true)
+	if d.Scope.AssignmentID != triage || d.Scope.Model != "small" || d.Scope.AgentID != "triage" || d.Scope.AgentRev != 2 ||
+		d.Level != 1 || !d.Strict || d.Scope.ExpiresAt.Year() != 2098 || !slices.Equal(d.Scope.Fields, []string{"status"}) {
+		t.Fatalf("incorrect assignment or effective restrictions: %+v", d)
+	}
+	// Let the second assignment inherit the route unchanged. An active
+	// destination denial must still block both agents, even with local allows.
+	g := &p.Grants[0]
+	g.Assignments[1].Rules = nil
+	if d := check(deploy, true); d.Scope.Model != "large" || d.Scope.AgentID != "deploy" || d.Strict {
+		t.Fatalf("sibling assignment leaked into decision: %+v", d)
+	}
+	g.Rules = append(g.Rules, contract.Policy{Effect: "deny", Groups: []string{"ops"}})
+	check(triage, false)
+	check(deploy, false)
+	// A nonmatching destination deny alone grants nobody access, even
+	// when the assignment itself explicitly allows this actor.
+	g.Rules = []contract.Policy{{Effect: "deny", Groups: []string{"other"}}}
+	check(triage, false)
+}
+
 func TestAIGrantIntersection(t *testing.T) {
 	user := &auth.User{ID: "user", Username: "user", KubernetesUsername: "alice", KubernetesGroups: []string{"ops"}, SessionID: "session", Provider: "local"}
 	var p contract.PolicySet
@@ -217,7 +288,7 @@ func TestAIGrantIntersection(t *testing.T) {
 		svc, c := aiFixture(t)
 		p.Grants[0].Rules = rules
 		svc.Store = &aiMemoryStore{p: p}
-		d, err := svc.Eligible(t.Context(), user, "local", p.Grants[0].ID)
+		d, err := svc.Eligible(t.Context(), user, "local", p.Grants[0].ID, "")
 		if err != nil || !d.Allowed || !slices.Equal(d.Scope.Targets, narrow.Targets) ||
 			!slices.Equal(d.Scope.Namespaces, narrow.Namespaces) || !slices.Equal(d.Scope.Tools, narrow.Tools) ||
 			!slices.Equal(d.Scope.Fields, narrow.Fields) || len(c.dyn.Actions()) != 1 {
@@ -262,7 +333,7 @@ func TestAIScopedDeny(t *testing.T) {
 			svc.Store = &aiMemoryStore{p: p}
 			for _, actor := range []string{"alice", "bob"} {
 				u := &auth.User{ID: actor, KubernetesUsername: "alice", KubernetesGroups: []string{"ops"}, SessionID: "session"}
-				d, err := svc.Eligible(t.Context(), u, "local", p.Grants[0].ID)
+				d, err := svc.Eligible(t.Context(), u, "local", p.Grants[0].ID, "")
 				if err != nil || d.Allowed != (actor == "alice" && tc.alice) {
 					t.Errorf("actor=%s first=%s allowed=%v err=%v", actor, rules[0].Effect, d.Allowed, err)
 				}
@@ -348,7 +419,7 @@ func TestAIRevokedDuringRead(t *testing.T) {
 			return false, nil, nil
 		})
 		u := &auth.User{ID: "alice", KubernetesUsername: "alice", KubernetesGroups: []string{"ops"}, SessionID: "session"}
-		d, err := svc.Eligible(t.Context(), u, "local", m.p.Grants[0].ID)
+		d, err := svc.Eligible(t.Context(), u, "local", m.p.Grants[0].ID, "")
 		if err != nil || d.Allowed || len(c.dyn.Actions()) != 1 {
 			t.Fatalf("%s changed during GET: allowed=%v reads=%d err=%v", change, d.Allowed, len(c.dyn.Actions()), err)
 		}

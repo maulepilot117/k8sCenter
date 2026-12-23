@@ -107,7 +107,12 @@ func TestAIPolicyOperationReplay(t *testing.T) {
 	}
 	expires := time.Now().In(time.FixedZone("test", 19800)).Add(time.Hour).Truncate(time.Second)
 	p.Grants = []contract.ExportGrant{{
-		ID: uuid.NewString(), RouteID: "personal", RouteRev: 1,
+		ID: uuid.NewString(), RouteID: "shared", RouteRev: 1,
+		Assignments: []contract.Assignment{
+			{ID: uuid.NewString(), Model: "small", AgentID: "triage", AgentRev: 2},
+			{ID: uuid.NewString(), Model: "large", AgentID: "deploy", AgentRev: 1,
+				Rules: []contract.Policy{{Effect: "deny", Groups: []string{"ops"}, ExpiresAt: expires.Add(-time.Minute)}}},
+		},
 		Rules: []contract.Policy{{Effect: "allow", ExpiresAt: expires}, {Effect: "deny", ActorIDs: []string{"bob"}}},
 	}}
 	// Competing requests for one operation both succeed and commit only once.
@@ -128,6 +133,17 @@ func TestAIPolicyOperationReplay(t *testing.T) {
 	}
 	if stored := first.Grants[0].Rules[0].ExpiresAt; stored.Location() != time.UTC || !stored.Equal(expires) {
 		t.Errorf("grant expiry not stored in UTC: %v", stored)
+	}
+	assignments := first.Grants[0].Assignments
+	if len(assignments) != 2 || assignments[0].ID != p.Grants[0].Assignments[0].ID || assignments[1].Model != "large" ||
+		len(assignments[1].Rules) != 1 || !assignments[1].Rules[0].ExpiresAt.Equal(expires.Add(-time.Minute)) {
+		t.Fatalf("lost shared route assignments: %+v", assignments)
+	}
+	assignments[1].Model = "other"
+	retry := p
+	retry.Grants = first.Grants
+	if err := other.PutPolicies(ctx, owner, retry); !errors.Is(err, contract.ErrConflict) {
+		t.Fatalf("assignment change replayed as original operation: %v", err)
 	}
 	p.Grants[0].Rules[0].ExpiresAt = expires.UTC()
 	if err := other.PutPolicies(ctx, owner, p); err != nil {

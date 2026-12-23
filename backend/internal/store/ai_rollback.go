@@ -1,0 +1,63 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"net/url"
+
+	"github.com/golang-migrate/migrate/v4/database"
+	"github.com/jackc/pgx/v5"
+)
+
+// RollbackAIPolicyMigration is the offline 45 -> 44 maintenance command.
+// golang-migrate commits its dirty marker before running a down file. Instead,
+// commit the version change and the locked, conditional DDL in one transaction.
+func RollbackAIPolicyMigration(ctx context.Context, databaseURL string) error {
+	u, err := url.Parse(databaseURL)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || len(u.Path) < 2 {
+		return errors.New("provide an explicit PostgreSQL URL including the database name")
+	}
+	down, err := migrationsFS.ReadFile("migrations/000045_ai_policy.down.sql")
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		// Parse errors can include credentials from the supplied URL.
+		return errors.New("cannot connect to the rollback database")
+	}
+	defer conn.Close(context.Background())
+
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		// Match the advisory lock used by golang-migrate's PostgreSQL URL driver.
+		var schema string
+		if err := tx.QueryRow(ctx, "SELECT pg_catalog.current_schema()").Scan(&schema); err != nil {
+			return err
+		}
+		// The down file uses unqualified names. Keep every lookup in the
+		// migration schema, even when search_path includes other installations.
+		if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident($1), true)", schema); err != nil {
+			return err
+		}
+		lockID, err := database.GenerateAdvisoryLockId(u.Path, schema, "schema_migrations")
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1::text::bigint)", lockID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE schema_migrations SET version = 44
+			WHERE version = 45 AND NOT dirty AND (SELECT count(*) FROM schema_migrations) = 1`)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("rollback requires exactly one clean schema_migrations row at version 45")
+		}
+		_, err = tx.Exec(ctx, string(down))
+		return err
+	})
+}

@@ -93,8 +93,10 @@ func denyApplies(r contract.Policy, s contract.Scope) bool {
 // intersection. Never quietly drop a requested target or field.
 func Decide(s contract.Scope, rules []contract.Policy) contract.Decision {
 	now := time.Now()
-	if len(rules) == 0 || s.ActorID == "" || s.SessionID == "" || s.ClusterID == "" || s.Generation == "" || s.BindingID == "" ||
-		s.PolicyRev < 1 || s.RouteID == "" || s.RouteRev < 1 || s.Model == "" || s.AgentID == "" || s.AgentRev < 1 ||
+	if len(rules) == 0 || !validIdentity(s.ActorID) || !validIdentity(s.SessionID) ||
+		!validIdentity(s.ClusterID) || !validIdentity(s.Generation) || !validIdentity(s.BindingID) ||
+		s.PolicyRev < 1 || !validIdentity(s.RouteID) || s.RouteRev < 1 || s.AssignmentID != "" && !validUUID(s.AssignmentID) ||
+		!validIdentity(s.Model) || !validIdentity(s.AgentID) || s.AgentRev < 1 ||
 		!knownProfile(s.Profile) || len(s.Namespaces) == 0 || len(s.Targets) == 0 || len(s.Fields) == 0 || !s.ExpiresAt.After(now) {
 		return denied()
 	}
@@ -110,7 +112,7 @@ func Decide(s contract.Scope, rules []contract.Policy) contract.Decision {
 			return denied()
 		}
 		if r.Effect == "deny" {
-			if denyApplies(r, s) {
+			if (r.ExpiresAt.IsZero() || r.ExpiresAt.After(now)) && denyApplies(r, s) {
 				return denied()
 			}
 			continue
@@ -162,6 +164,60 @@ func parseTarget(raw string) (target, bool) {
 	return target{schema.GroupVersionResource{Group: p[0], Version: p[1], Resource: p[2]}, p[3], p[4], p[5]}, true
 }
 
+func validIdentity(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value
+}
+
+func validUUID(value string) bool {
+	id, err := uuid.Parse(value)
+	return err == nil && id != uuid.Nil && id.String() == value
+}
+
+func validRules(rules []contract.Policy) bool {
+	if len(rules) > 32 {
+		return false
+	}
+	for _, r := range rules {
+		if !validSelectors(r) {
+			return false
+		}
+		if r.Effect == "deny" {
+			continue
+		}
+		if r.Effect != "allow" || len(r.ActorIDs)+len(r.Groups) == 0 || r.ExpiresAt.IsZero() ||
+			r.MaxLevel != nil && (*r.MaxLevel < 0 || *r.MaxLevel > 3) || r.Profile == "" ||
+			len(r.Targets) == 0 || len(r.Targets) > 32 || len(r.Fields) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func validAssignments(g contract.ExportGrant) bool {
+	if g.Assignments == nil {
+		return validIdentity(g.AgentID) && g.AgentRev > 0 && validIdentity(g.Model)
+	}
+	if len(g.Assignments) == 0 || len(g.Assignments) > 64 || g.AgentID != "" || g.AgentRev != 0 || g.Model != "" {
+		return false
+	}
+	type binding struct {
+		agent string
+		rev   int64
+		model string
+	}
+	ids := make(map[string]bool)
+	seen := make(map[binding]bool)
+	for _, a := range g.Assignments {
+		key := binding{a.AgentID, a.AgentRev, a.Model}
+		if !validUUID(a.ID) || ids[a.ID] || seen[key] ||
+			!validIdentity(a.AgentID) || a.AgentRev < 1 || !validIdentity(a.Model) || !validRules(a.Rules) {
+			return false
+		}
+		ids[a.ID], seen[key] = true, true
+	}
+	return true
+}
+
 // ValidPolicies accepts a complete admin replacement. A non-nil empty
 // grant list explicitly revokes every route for this registration.
 func ValidPolicies(p contract.PolicySet) bool {
@@ -175,34 +231,31 @@ func ValidPolicies(p contract.PolicySet) bool {
 	seen := make(map[destination]bool)
 	ids := make(map[string]bool)
 	for _, g := range p.Grants {
-		id, err := uuid.Parse(g.ID)
 		dest := destination{g.RouteID, g.RouteRev}
-		if err != nil || id == uuid.Nil || id.String() != g.ID || ids[g.ID] || seen[dest] || strings.TrimSpace(g.RouteID) == "" ||
-			g.RouteRev < 1 || strings.TrimSpace(g.AgentID) == "" || g.AgentRev < 1 || strings.TrimSpace(g.Model) == "" ||
-			len(g.Rules) == 0 || len(g.Rules) > 32 {
+		if !validUUID(g.ID) || ids[g.ID] || seen[dest] ||
+			!validIdentity(g.RouteID) || g.RouteRev < 1 || len(g.Rules) == 0 || !validRules(g.Rules) || !validAssignments(g) {
 			return false
 		}
 		seen[dest], ids[g.ID] = true, true
-		for _, r := range g.Rules {
-			if !validSelectors(r) {
-				return false
-			}
-			if r.Effect == "deny" {
-				continue
-			}
-			if r.Effect != "allow" || len(r.ActorIDs)+len(r.Groups) == 0 || r.ExpiresAt.IsZero() ||
-				r.MaxLevel != nil && (*r.MaxLevel < 0 || *r.MaxLevel > 3) || r.Profile == "" ||
-				len(r.Targets) == 0 || len(r.Targets) > 32 || len(r.Fields) == 0 {
-				return false
-			}
-		}
 	}
 	return true
 }
 
-// Eligible checks a grant ID against the current registration and the
-// authenticated caller. No browser-supplied identity or object is used.
-func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id string) (contract.Decision, error) {
+func selectAssignment(g contract.ExportGrant, id string) (contract.Assignment, bool) {
+	if id == "" && g.Assignments == nil {
+		return contract.Assignment{AgentID: g.AgentID, AgentRev: g.AgentRev, Model: g.Model}, true
+	}
+	for _, assignment := range g.Assignments {
+		if assignment.ID == id {
+			return assignment, true
+		}
+	}
+	return contract.Assignment{}, false
+}
+
+// Eligible checks a grant and its selected assignment against the current
+// registration and caller. All model and agent details come from policy.
+func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id, assignmentID string) (contract.Decision, error) {
 	if u == nil || u.KubernetesUsername == "" {
 		return denied(), nil
 	}
@@ -217,21 +270,29 @@ func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id string
 		if g.ID != id {
 			continue
 		}
+		assignment, ok := selectAssignment(g, assignmentID)
+		if !ok {
+			return denied(), nil
+		}
+		// Only the destination can establish access. An assignment's allow
+		// cannot turn a deny-only destination into an authorized one.
 		firstAllow := slices.IndexFunc(g.Rules, func(r contract.Policy) bool { return r.Effect == "allow" })
 		if firstAllow < 0 {
 			return denied(), nil
 		}
 		first := g.Rules[firstAllow]
+		rules := slices.Concat(g.Rules, assignment.Rules)
 		s := contract.Scope{
 			ActorID: u.ID, Groups: u.KubernetesGroups, SessionID: u.SessionID, ClusterID: cluster,
 			BindingID: p.BindingID, Generation: p.Generation, PolicyRev: p.Revision,
-			RouteID: g.RouteID, RouteRev: g.RouteRev, AgentID: g.AgentID, AgentRev: g.AgentRev, Model: g.Model,
+			RouteID: g.RouteID, RouteRev: g.RouteRev, AssignmentID: assignment.ID,
+			AgentID: assignment.AgentID, AgentRev: assignment.AgentRev, Model: assignment.Model,
 			Profile: first.Profile, Namespaces: first.Namespaces, Targets: first.Targets,
 			Fields: first.Fields, Tools: first.Tools, ExpiresAt: first.ExpiresAt,
 		}
 		// Eligibility has no explicit requested scope. Compute the common
 		// scope before applying the same checks as an explicit request.
-		for _, r := range g.Rules[firstAllow+1:] {
+		for _, r := range rules[firstAllow+1:] {
 			if r.Effect != "allow" {
 				continue
 			}
@@ -240,7 +301,7 @@ func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id string
 			s.Fields = intersect(s.Fields, r.Fields)
 			s.Tools = intersect(s.Tools, r.Tools)
 		}
-		d := Decide(s, g.Rules)
+		d := Decide(s, rules)
 		if !d.Allowed {
 			return d, nil
 		}

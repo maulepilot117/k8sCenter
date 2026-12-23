@@ -14,7 +14,8 @@ import (
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
 )
 
-// Under /api/v1/ai, POST /capabilities accepts only {"grantId":"<uuid>"}.
+// POST /capabilities takes a grantId and, for shared routes, an assignmentId.
+// The server derives the agent revision, model and restrictions from the grant.
 // Admins GET /admin/policies for the selected cluster and PUT the replacement
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
@@ -53,12 +54,13 @@ func (s *Server) handleAIEligibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		GrantID string `json:"grantId"`
+		GrantID      string `json:"grantId"`
+		AssignmentID string `json:"assignmentId"`
 	}
 	if !decodeAI(w, r, &req) {
 		return
 	}
-	d, err := s.AI.Eligible(r.Context(), u, middleware.ClusterIDFromContext(r.Context()), req.GrantID)
+	d, err := s.AI.Eligible(r.Context(), u, middleware.ClusterIDFromContext(r.Context()), req.GrantID, req.AssignmentID)
 	if err != nil {
 		aiUnavailable(w)
 		return

@@ -1,6 +1,13 @@
 package store
 
-import "testing"
+import (
+	"errors"
+	neturl "net/url"
+	"strings"
+	"testing"
+
+	"github.com/golang-migrate/migrate/v4"
+)
 
 func TestAIPolicyMigration(t *testing.T) {
 	m, pool := migrationScratchDB(t)
@@ -15,13 +22,6 @@ func TestAIPolicyMigration(t *testing.T) {
 		t.Fatalf("upgrade to 45: %v", err)
 	}
 	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
-	for range 2 {
-		db, err := New(ctx, url, 0, 0, testLogger())
-		if err != nil {
-			t.Fatal(err)
-		}
-		db.Close()
-	}
 	var n int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM ai_export_grants").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("initial grants = %d, %v", n, err)
@@ -34,27 +34,138 @@ func TestAIPolicyMigration(t *testing.T) {
 	if tag, err := pool.Exec(ctx, insert, 1); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("existing cluster lost: %v, %v", tag, err)
 	}
-	// Exercise the refusal directly so the migrator does not mark the database dirty.
-	down, err := migrationsFS.ReadFile("migrations/000045_ai_policy.down.sql")
-	if err != nil {
+	assertVersion := func(want uint, wantDirty bool) {
+		t.Helper()
+		if v, dirty, err := m.Version(); err != nil || v != want || dirty != wantDirty {
+			t.Fatalf("version = %d, dirty = %v, err = %v; want %d, dirty = %v", v, dirty, err, want, wantDirty)
+		}
+	}
+	assertPolicy := func() {
+		t.Helper()
+		err := pool.QueryRow(ctx, `SELECT count(*) FROM ai_policies p
+			JOIN clusters c ON c.ai_binding_id = p.binding_id WHERE c.id = 'existing' AND p.revision = 1`).Scan(&n)
+		if err != nil || n != 1 {
+			t.Fatalf("policy lost after refusal: %d, %v", n, err)
+		}
+	}
+	err := RollbackAIPolicyMigration(ctx, url)
+	assertVersion(45, false)
+	if !isPgError(err, "P0001") {
+		t.Fatalf("guarded downgrade with data: %v", err)
+	}
+	assertPolicy()
+	// New migrates to the latest version, so only restart after exercising
+	// the command's exact version 45 guard.
+	for range 2 {
+		db, err := New(ctx, url, 0, 0, testLogger())
+		if err != nil {
+			t.Fatalf("restart after guarded refusal: %v", err)
+		}
+		db.Close()
+	}
+
+	// Bypassing the operator command dirties the target before running SQL.
+	if err := m.Migrate(44); err == nil || !strings.Contains(err.Error(), "AI policies exist") {
+		t.Fatalf("raw downgrade with data: %v", err)
+	}
+	assertVersion(44, true)
+	assertPolicy()
+	if err := RollbackAIPolicyMigration(ctx, url); err == nil || isPgError(err, "P0001") {
+		t.Fatalf("expected the version guard to reject a dirty database before running SQL: %v", err)
+	}
+	assertVersion(44, true)
+	if db, err := New(ctx, url, 0, 0, testLogger()); err == nil {
+		db.Close()
+		t.Fatal("startup unexpectedly cleared the dirty version")
+	} else if !errors.Is(err, migrate.ErrDirty{Version: 44}) {
+		t.Fatalf("startup failed for the wrong reason: %v", err)
+	}
+	// Simulate the manual repair in NOTES.txt only after verifying the refusal.
+	if err := m.Force(45); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, string(down)); !isPgError(err, "P0001") {
-		t.Fatalf("destructive downgrade: %v", err)
-	}
+	assertVersion(45, false)
 	if _, err := pool.Exec(ctx, "DELETE FROM ai_policies"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Migrate(44); err != nil {
+	if err := RollbackAIPolicyMigration(ctx, url); err != nil {
 		t.Fatal(err)
 	}
+	assertVersion(44, false)
 	if columnExists(t, pool, "clusters", "ai_binding_id") {
 		t.Fatal("binding survived down migration")
 	}
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM clusters WHERE id='existing'").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("existing clusters = %d, %v", n, err)
 	}
+	if err := RollbackAIPolicyMigration(ctx, url); err == nil {
+		t.Fatal("accepted a second downgrade from version 44")
+	}
+	for _, v := range []uint{45, 44, 45} {
+		if err := m.Migrate(v); err != nil {
+			t.Fatalf("migrate to %d: %v", v, err)
+		}
+		assertVersion(v, false)
+	}
+}
+
+func TestAIPolicyMigrationGuards(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
 	if err := m.Migrate(45); err != nil {
 		t.Fatal(err)
+	}
+	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
+	if err := NewClusterStore(pool, "").EnsureLocal(ctx, "existing", "in-cluster"); err != nil {
+		t.Fatal(err)
+	}
+	// Replay history can remain without a policy or grants.
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_policy_operations
+		(binding_id, actor_id, operation_id, request_hash, result_revision)
+		SELECT ai_binding_id, 'admin', gen_random_uuid(), decode(repeat('00', 32), 'hex'), 1
+		FROM clusters WHERE id = 'existing'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIPolicyMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("downgrade with operation history: %v", err)
+	}
+	if tag, err := pool.Exec(ctx, "DELETE FROM ai_policy_operations"); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("operation history lost: %v, %v", tag, err)
+	}
+
+	// The migration driver targets current_schema(). A second entry on
+	// search_path must not become a fallback rollback target.
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA empty_app"); err != nil {
+		t.Fatal(err)
+	}
+	wrongSchema, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := wrongSchema.Query()
+	q.Set("search_path", "empty_app,public")
+	wrongSchema.RawQuery = q.Encode()
+	if err := RollbackAIPolicyMigration(ctx, wrongSchema.String()); !isPgError(err, "42P01") {
+		t.Fatalf("expected missing version table in empty schema, got %v", err)
+	}
+	if v, dirty, err := m.Version(); err != nil || v != 45 || dirty || !columnExists(t, pool, "clusters", "ai_binding_id") {
+		t.Fatalf("changed fallback schema: version %d, dirty %v, error %v", v, dirty, err)
+	}
+
+	// Even with no AI data, never repair or replace an unexpected marker.
+	if _, err := pool.Exec(ctx, "INSERT INTO schema_migrations VALUES (46, false)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIPolicyMigration(ctx, url); err == nil {
+		t.Fatal("accepted multiple migration rows")
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM schema_migrations WHERE version = 46; UPDATE schema_migrations SET dirty = true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIPolicyMigration(ctx, url); err == nil {
+		t.Fatal("accepted a dirty version 45")
+	}
+	if v, dirty, err := m.Version(); err != nil || v != 45 || !dirty || !columnExists(t, pool, "clusters", "ai_binding_id") {
+		t.Fatalf("changed dirty schema: version %d, dirty %v, error %v", v, dirty, err)
 	}
 }

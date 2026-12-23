@@ -19,6 +19,7 @@ type Scope struct {
 	ClusterID       string    `json:"clusterId"`
 	Generation      string    `json:"generation"`
 	BindingID       string    `json:"bindingId"`
+	AssignmentID    string    `json:"assignmentId,omitempty"`
 	AgentID         string    `json:"agentId"`
 	AgentRev        int64     `json:"agentRev"`
 	RouteID         string    `json:"routeId"`
@@ -37,7 +38,8 @@ type Scope struct {
 }
 
 // Every allow rule is mandatory. Denies apply only to matching subjects
-// and scope. A deny with no selectors blocks everyone. Supplying both
+// and scope until ExpiresAt (zero means permanent for denies). A deny
+// with no selectors blocks everyone. Supplying both
 // actor IDs and groups requires membership in both sets.
 type Policy struct {
 	Effect     string    `json:"effect"`
@@ -69,15 +71,27 @@ type Decision struct {
 	Level   int    `json:"level"`
 }
 
-// ExportGrant identifies a single approved route revision. It contains no credential.
+// ExportGrant holds the mandatory rules for one route revision. A legacy
+// grant pins one model and agent directly. Shared routes use Assignments.
 type ExportGrant struct {
+	ID          string       `json:"id"`
+	RouteID     string       `json:"routeId"`
+	RouteRev    int64        `json:"routeRev"`
+	Model       string       `json:"model,omitempty"`
+	AgentID     string       `json:"agentId,omitempty"`
+	AgentRev    int64        `json:"agentRev,omitempty"`
+	Rules       []Policy     `json:"rules"`
+	Assignments []Assignment `json:"assignments,omitempty"`
+}
+
+// Assignment pins a selectable model and agent revision on a shared route.
+// Optional rules may only narrow the destination's permissions.
+type Assignment struct {
 	ID       string   `json:"id"`
-	RouteID  string   `json:"routeId"`
-	RouteRev int64    `json:"routeRev"`
 	Model    string   `json:"model"`
 	AgentID  string   `json:"agentId"`
 	AgentRev int64    `json:"agentRev"`
-	Rules    []Policy `json:"rules"`
+	Rules    []Policy `json:"rules,omitempty"`
 }
 
 // PolicyOperationID is optional on PUT. Reject explicit null, empty or
