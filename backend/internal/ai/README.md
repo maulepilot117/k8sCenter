@@ -13,6 +13,47 @@ send the complete replacement to `PUT /api/v1/ai/admin/policies`. Keep the retur
 read. Use a fresh UUID as `operationId` for each update and reuse it only for
 identical retries. An empty `grants` array revokes all routes for that registration.
 
+## Evidence projection
+
+The backend calls `Project` with a current policy decision and a trusted
+collector's source descriptor. It requires the same scope, an observation
+inside the permitted time window and an explicit field grant. For Kubernetes
+data the target must match a pinned resource, namespace, name and UID.
+Projection grants no additional read or export permissions.
+
+| Profile | Eligible fields when granted |
+| --- | --- |
+| Restricted | `metadata` (identity only), `status` (health counters or Pod phase), `metrics`, `event`, `check`, `graph` |
+| Balanced | Restricted fields plus `workload`, `diff` and up to 16 KiB of `logs` |
+| Extended | Balanced fields plus up to 64 KiB of `logs` and up to 32 individually named ConfigMap fields such as `configMap.data.theme` |
+
+Object inputs are Kubernetes JSON. Workload fields are limited to selected
+counts, container names and CPU or memory quantities. A diff requires
+both `before` and `after` objects for the same target and a grant for each
+selected field. Graphs contain aggregate counts. Logs require Pod
+`get` access on the `log` subresource. Secret contents, annotations, arbitrary
+labels, environment variables, container arguments and binary data are excluded.
+
+Text sources require explicit fields of their own. These are `prompt`,
+`paste`, `instructions`, `tool`, `error`, `memory`, `output` and `attachment`.
+Tool results also require an approved tool ID. Only plain-text attachments
+are supported. Mandatory inspection blocks suspicious or undecodable text
+in every profile. Detection is heuristic and can reject benign text or miss
+unrecognized credentials. Treat even accepted output as untrusted data.
+
+Pass the entire logical message to `ProjectStream` in at most 4,096 chunks.
+Buffer at most 1 MiB at collection, including all fragments. Nothing is
+released until inspection succeeds. Partial text and oversized payloads
+are rejected in full. A partial graph aggregate retains its incomplete
+state. A smaller scope byte budget caps the projected content.
+
+Keep the full evidence record on the server. Send only approved content
+and explicitly selected public fields to consumers. For derived results,
+supply all contributing evidence records. The result carries up to 128
+distinct ancestor IDs and inherits any incomplete or truncated state.
+Recheck authorization for every source before reuse. These checks are
+exercised in memory here. Provider, storage and UI integration follow later.
+
 ## Managing connections
 
 The backend stores connection settings and encrypted credentials. Creating,

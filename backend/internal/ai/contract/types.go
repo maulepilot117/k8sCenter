@@ -37,6 +37,24 @@ type Scope struct {
 	MaxBytes        int64     `json:"maxBytes"`
 }
 
+// Evidence is the server-side record. Its scope is for reauthorization and
+// must never be forwarded wholesale to a model or client.
+type Evidence struct {
+	Tool        string    `json:"tool,omitempty"`
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	Scope       Scope     `json:"scope"`
+	Target      string    `json:"target,omitempty"`
+	Verb        string    `json:"verb"`
+	Subresource string    `json:"subresource,omitempty"`
+	ObservedAt  time.Time `json:"observedAt"`
+	Sanitized   []byte    `json:"sanitized"`
+	Available   bool      `json:"available"`
+	Incomplete  bool      `json:"incomplete"`
+	Truncated   bool      `json:"truncated"`
+	EvidenceIDs []string  `json:"evidenceIds,omitempty"`
+}
+
 // Every allow rule is mandatory. Denies apply only to matching subjects
 // and scope until ExpiresAt (zero means permanent for denies). A deny
 // with no selectors blocks everyone. Supplying both

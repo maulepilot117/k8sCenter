@@ -91,24 +91,43 @@ func denyApplies(r contract.Policy, s contract.Scope) bool {
 		overlaps(r.Tools, s.Tools) && overlaps(r.Fields, s.Fields)
 }
 
-// Decide admits a requested scope only if it fits entirely inside the
-// intersection. Never quietly drop a requested target or field.
-func Decide(s contract.Scope, rules []contract.Policy) contract.Decision {
-	now := time.Now()
-	if len(rules) == 0 || !validIdentity(s.ActorID) || !validIdentity(s.SessionID) ||
+// Snapshot every mutable selector. Later changes to a collector's request
+// or to a loaded policy must not expand a decision or its evidence.
+func cloneScope(s contract.Scope) contract.Scope {
+	s.Groups = slices.Clone(s.Groups)
+	s.Namespaces = slices.Clone(s.Namespaces)
+	s.Targets = slices.Clone(s.Targets)
+	s.Fields = slices.Clone(s.Fields)
+	s.Tools = slices.Clone(s.Tools)
+	return s
+}
+
+func validScope(s contract.Scope, now time.Time) bool {
+	if !validIdentity(s.ActorID) || !validIdentity(s.SessionID) ||
 		!validIdentity(s.ClusterID) || !validIdentity(s.Generation) || !validIdentity(s.BindingID) ||
 		s.PolicyRev < 1 || !validIdentity(s.RouteID) || s.RouteRev < 1 || s.AssignmentID != "" && !validUUID(s.AssignmentID) ||
 		!validIdentity(s.Model) || !validIdentity(s.AgentID) || s.AgentRev < 1 ||
-		!knownProfile(s.Profile) || len(s.Namespaces) == 0 || len(s.Targets) == 0 || len(s.Fields) == 0 || !s.ExpiresAt.After(now) {
-		return denied()
+		!knownProfile(s.Profile) || len(s.Namespaces) == 0 || len(s.Targets) == 0 || len(s.Fields) == 0 || !s.ExpiresAt.After(now) ||
+		s.MaxBytes < 0 || (!s.Until.IsZero() && s.Until.Before(s.Since)) {
+		return false
 	}
 	for _, raw := range s.Targets {
 		t, ok := parseTarget(raw)
 		if !ok || !slices.Contains(s.Namespaces, t.namespace) {
-			return denied()
+			return false
 		}
 	}
-	d := contract.Decision{Scope: s, Level: 3}
+	return true
+}
+
+// Decide admits a requested scope only if it fits entirely inside the
+// intersection. Never quietly drop a requested target or field.
+func Decide(s contract.Scope, rules []contract.Policy) contract.Decision {
+	now := time.Now()
+	if len(rules) == 0 || !validScope(s, now) {
+		return denied()
+	}
+	d := contract.Decision{Scope: cloneScope(s), Level: 3}
 	for _, r := range rules {
 		if !validSelectors(r) {
 			return denied()
