@@ -26,6 +26,8 @@ import (
 func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/capabilities", aiAdmission(4, 60, s.handleAIEligibility))
 	admin := ar.With(middleware.RequireAdmin)
+	s.registerAIConnections(admin, "/ai/admin/connections", true)
+	s.registerAIConnections(ar, "/ai/me/connections", false)
 	admin.Get("/ai/admin/policies", s.handleAIPolicies)
 	// RequireAdmin runs before admission so denied requests cannot drain write budgets.
 	admin.Put("/ai/admin/policies", aiAdmission(1, 30, s.handleAIPolicies))
@@ -97,12 +99,13 @@ func validAIGrantFields(body []byte) bool {
 }
 
 var (
-	errAIInvalid = errors.New("invalid AI request")
-	errAIPolicy  = errors.New("invalid AI policy")
-	errAIDenied  = errors.New("AI export denied")
+	errAIConnectionsUnavailable = errors.New("AI connections unavailable")
+	errAIInvalid                = errors.New("invalid AI request")
+	errAIPolicy                 = errors.New("invalid AI policy")
+	errAIDenied                 = errors.New("AI export denied")
 )
 
-// Decode before logging only to extract a canonical policy operation ID.
+// Decode before logging only to extract a canonical operation ID.
 // No response is sent until both the attempt and the outcome are durable.
 func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string, body any, run func(*auth.User, *contract.AuditEntry) (any, error)) {
 	u, ok := httputil.RequireUser(w, r)
@@ -111,7 +114,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	}
 	entry := contract.AuditEntry{ActorID: u.ID, Action: action}
 	valid := decodeAI(w, r, body)
-	if action != "retention.update" {
+	connection := strings.HasPrefix(action, "connection.")
+	if action != "retention.update" && !connection {
 		cluster := middleware.ClusterIDFromContext(r.Context())
 		if validAIClusterID(cluster) {
 			entry.ClusterID = cluster
@@ -119,8 +123,15 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			valid = false
 		}
 	}
-	if p, ok := body.(*contract.PolicySet); ok && valid {
-		entry.OperationID = string(p.OperationID)
+	if valid {
+		switch p := body.(type) {
+		case *contract.PolicySet:
+			entry.OperationID = string(p.OperationID)
+		case *sharedConnectionWrite:
+			entry.OperationID = string(p.OperationID)
+		case *personalConnectionWrite:
+			entry.OperationID = string(p.OperationID)
+		}
 	}
 	var data any
 	err := ai.RunAudited(r.Context(), s.AI.Audit, entry, func(e *contract.AuditEntry) error {
@@ -134,12 +145,18 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	switch {
 	case err == nil:
 		httputil.WriteData(w, data)
-	case errors.Is(err, errAIInvalid):
+	case errors.Is(err, contract.ErrConnectionLimit):
+		httputil.WriteErrorWithReason(w, 429, "AI connection limit reached", "connection_limit", nil)
+	case errors.Is(err, contract.ErrConnectionNotFound):
+		httputil.WriteErrorWithReason(w, 404, "AI connection not found", "connection_not_found", nil)
+	case errors.Is(err, errAIInvalid), errors.Is(err, contract.ErrInvalidConnection):
 		httputil.WriteErrorWithReason(w, 400, "Invalid AI request", "invalid_request", nil)
 	case errors.Is(err, errAIPolicy):
 		httputil.WriteErrorWithReason(w, 400, "Invalid export policy", "invalid_policy", nil)
 	case errors.Is(err, errAIDenied):
 		httputil.WriteErrorWithReason(w, 403, "AI export denied", "export_denied", nil)
+	case connection && errors.Is(err, contract.ErrConflict):
+		httputil.WriteErrorWithReason(w, 409, "AI connection changed", "connection_conflict", nil)
 	case errors.Is(err, contract.ErrConflict):
 		if action == "retention.update" {
 			httputil.WriteErrorWithReason(w, 409, "AI retention changed", "retention_conflict", nil)

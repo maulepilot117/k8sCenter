@@ -234,7 +234,9 @@ func main() {
 			aiStore := initAIStore(db, cfg)
 			rotateAI := aiStore != nil && cfg.AI.KeyFile != ""
 			if aiStore != nil {
-				aiService = &ai.Service{Store: aiStore, Audit: aiStore}
+				if router := initAIRouter(aiStore, cfg.AI, k8sClient.BaseConfig().Host); router != nil {
+					aiService = &ai.Service{Store: aiStore, Audit: aiStore, Router: router}
+				}
 			} else {
 				// Expiry is independent of provider access and key availability.
 				// This keyless store is never exposed to the HTTP service.
@@ -244,6 +246,9 @@ func main() {
 			encKey := cfg.DataEncryptionKey()
 			settingsService = appstore.NewSettingsService(db.Pool, encKey)
 			clusterStore = appstore.NewClusterStore(db.Pool, encKey)
+			if aiService != nil {
+				aiService.Router.Destinations.ControlPlanes = aiControlPlanes(clusterStore)
+			}
 			// Metrics binding tokens use the same master secret as cluster
 			// credentials.
 			clusterMetricsStore = appstore.NewClusterMetricsStore(db.Pool, encKey)
@@ -482,7 +487,7 @@ func main() {
 	if aiService != nil {
 		aiService.Clients = clusterRouter
 	} else if cfg.AI.Enabled {
-		logger.Warn("AI unavailable: configure PostgreSQL and exactly one valid AI key source")
+		logger.Warn("AI unavailable: verify PostgreSQL, dedicated AI key source and destination policy")
 	}
 	clusterRouter.StartCacheSweeper(ctx)
 	// F#9 — wire the multi-cluster router into AccessChecker so SARs against

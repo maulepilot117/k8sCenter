@@ -26,6 +26,7 @@ type PolicyStore interface {
 }
 
 type Service struct {
+	Router  *Router
 	Store   PolicyStore
 	Clients k8s.ClusterClients
 	Audit   AuditStore
@@ -306,7 +307,16 @@ func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id, assig
 		if !d.Allowed {
 			return d, nil
 		}
-		return a.checkTargets(ctx, u, d)
+		d, err = a.checkTargets(ctx, u, d)
+		if err == nil && d.Allowed && a.Router != nil {
+			if _, err := a.Router.Resolve(ctx, d.Scope); err != nil {
+				if errors.Is(err, contract.ErrConnectionNotFound) || errors.Is(err, contract.ErrConflict) {
+					return denied(), nil
+				}
+				return denied(), err
+			}
+		}
+		return d, err
 	}
 	return denied(), nil
 }

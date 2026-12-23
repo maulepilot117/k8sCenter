@@ -85,7 +85,7 @@ func TestAIRecordProtection(t *testing.T) {
 func TestAIGrantRewrap(t *testing.T) {
 	// Rotation scans across owners. Use a dedicated throwaway database.
 	m, pool := migrationScratchDB(t)
-	if err := m.Migrate(46); err != nil {
+	if err := m.Migrate(47); err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
@@ -102,7 +102,7 @@ func TestAIGrantRewrap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range []string{"personal", "shared"} {
+	for _, route := range []string{grantTestRoute(t, s), grantTestRoute(t, s)} {
 		p.Grants = append(p.Grants, contract.ExportGrant{ID: uuid.NewString(), RouteID: route, RouteRev: 1, Rules: []contract.Policy{{Effect: "allow", ExpiresAt: time.Now().Add(time.Hour)}}})
 	}
 	if err := s.PutPolicies(ctx, "alice", p); err != nil {
@@ -223,7 +223,7 @@ func TestAIGrantRewrap(t *testing.T) {
 
 func TestAIGrantRotationWaitsForWriter(t *testing.T) {
 	m, pool := migrationScratchDB(t)
-	if err := m.Migrate(46); err != nil {
+	if err := m.Migrate(47); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -242,7 +242,7 @@ func TestAIGrantRotationWaitsForWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Grants = []contract.ExportGrant{{ID: uuid.NewString(), RouteID: "personal", RouteRev: 1, Rules: []contract.Policy{{Effect: "allow", ExpiresAt: time.Now().Add(time.Hour)}}}}
+	p.Grants = []contract.ExportGrant{{ID: uuid.NewString(), RouteID: grantTestRoute(t, writer), RouteRev: 1, Rules: []contract.Policy{{Effect: "allow", ExpiresAt: time.Now().Add(time.Hour)}}}}
 	// Block registration after the writer takes its key snapshot.
 	blocker, err := pool.Begin(ctx)
 	if err != nil {

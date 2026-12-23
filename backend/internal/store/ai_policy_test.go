@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -9,6 +10,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
+
+func grantTestRoute(t *testing.T, db *AIStore) string {
+	t.Helper()
+	c, err := db.SaveConnection(t.Context(), "admin", contract.Connection{Shared: true, Kind: "litellm", Endpoint: "https://gateway.example"}, []byte("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.RevokeConnection(context.Background(), "admin", true, c.ID, c.Revision); err != nil {
+			t.Error(err)
+		}
+	})
+	return c.ID
+}
 
 func TestAIGrantGeneration(t *testing.T) {
 	pool := testDB(t)
@@ -27,7 +42,7 @@ func TestAIGrantGeneration(t *testing.T) {
 	if err != nil || before.Generation != "2026-01-01T00:00:00Z" || before.BindingID == "" || len(before.Grants) != 0 || before.Revision != 0 {
 		t.Fatalf("new registration: %+v, %v", before, err)
 	}
-	grant := contract.ExportGrant{ID: uuid.NewString(), RouteID: "personal", RouteRev: 1, Rules: []contract.Policy{{Effect: "allow", ExpiresAt: time.Now().UTC().Add(time.Hour)}}}
+	grant := contract.ExportGrant{ID: uuid.NewString(), RouteID: grantTestRoute(t, db), RouteRev: 1, Rules: []contract.Policy{{Effect: "allow", ExpiresAt: time.Now().UTC().Add(time.Hour)}}}
 	before.Grants = []contract.ExportGrant{grant}
 	if err := db.PutPolicies(ctx, owner, before); err != nil {
 		t.Fatal(err)
@@ -72,8 +87,17 @@ func TestAIGrantGeneration(t *testing.T) {
 	newVersion.Revision = 2
 	duplicate.RouteRev = 2
 	newVersion.Grants = []contract.ExportGrant{grant, duplicate}
+	if err := db.PutPolicies(ctx, owner, newVersion); !errors.Is(err, contract.ErrConflict) {
+		t.Fatalf("preapproved future route revision: %v", err)
+	}
+	newVersion.Grants[1].RouteID = uuid.NewString()
+	newVersion.Grants[1].RouteRev = 1
+	if err := db.PutPolicies(ctx, owner, newVersion); !errors.Is(err, contract.ErrConflict) {
+		t.Fatalf("preapproved missing route: %v", err)
+	}
+	newVersion.Grants[1].RouteID = grantTestRoute(t, db)
 	if err := db.PutPolicies(ctx, owner, newVersion); err != nil {
-		t.Fatalf("separate route revisions: %v", err)
+		t.Fatalf("current routes: %v", err)
 	}
 	// Even reusing both the cluster ID and timestamp must not revive a grant.
 	if err := NewClusterStore(pool, "").Delete(ctx, cluster); err != nil {
@@ -107,7 +131,7 @@ func TestAIPolicyOperationReplay(t *testing.T) {
 	}
 	expires := time.Now().In(time.FixedZone("test", 19800)).Add(time.Hour).Truncate(time.Second)
 	p.Grants = []contract.ExportGrant{{
-		ID: uuid.NewString(), RouteID: "shared", RouteRev: 1,
+		ID: uuid.NewString(), RouteID: grantTestRoute(t, db), RouteRev: 1,
 		Assignments: []contract.Assignment{
 			{ID: uuid.NewString(), Model: "small", AgentID: "triage", AgentRev: 2},
 			{ID: uuid.NewString(), Model: "large", AgentID: "deploy", AgentRev: 1,

@@ -13,8 +13,8 @@ import (
 )
 
 type aiMaintenanceProbe struct {
-	prune, rotate int
-	backlog       bool
+	prune, rotate, credentials int
+	backlog                    bool
 }
 
 func (p *aiMaintenanceProbe) PruneAudit(_ context.Context, limit int) (int64, error) {
@@ -29,13 +29,18 @@ func (p *aiMaintenanceProbe) RewrapGrants(context.Context, int) (int, error) {
 	return 0, nil
 }
 
+func (p *aiMaintenanceProbe) RewrapCredentials(_ context.Context, limit int) (int, error) {
+	p.credentials += limit
+	return 0, nil
+}
+
 func TestAIMaintenance(t *testing.T) {
 	p := &aiMaintenanceProbe{backlog: true}
-	if !maintainAI(t.Context(), slog.Default(), p, false) || p.prune != 8 || p.rotate != 0 {
+	if !maintainAI(t.Context(), slog.Default(), p, false) || p.prune != 8 || p.rotate != 0 || p.credentials != 0 {
 		t.Fatalf("expected bounded keyless catch-up, got %+v", p)
 	}
 	p.backlog = false
-	if maintainAI(t.Context(), slog.Default(), p, true) || p.prune != 9 || p.rotate != 1 {
+	if maintainAI(t.Context(), slog.Default(), p, true) || p.prune != 9 || p.rotate != 1 || p.credentials != 32 {
 		t.Fatalf("expected one empty sweep and rotation, got %+v", p)
 	}
 }

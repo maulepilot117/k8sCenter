@@ -174,6 +174,20 @@ func (s *AIStore) PutPolicies(ctx context.Context, owner string, p contract.Poli
 			return err
 		}
 		for _, g := range p.Grants {
+			// Connection mutations take the same AI writer lock. Never grant
+			// the next revision before its destination has been selected.
+			if !validConnectionID(g.RouteID) {
+				return contract.ErrConflict
+			}
+			var live bool
+			err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+liveConnections+
+				" AND c.id=$1 AND c.revision=$2 AND k.connection_id IS NOT NULL)", g.RouteID, g.RouteRev).Scan(&live)
+			if err != nil {
+				return err
+			}
+			if !live {
+				return contract.ErrConflict
+			}
 			var expires time.Time
 			for _, r := range g.Rules {
 				if r.Effect == "allow" && (expires.IsZero() || r.ExpiresAt.Before(expires)) {

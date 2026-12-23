@@ -1408,3 +1408,16 @@ original key. Refusal leaves 46 | f and all data intact.
 Raw migrate down can leave a dirty 45 marker on refusal. Keep writers
 stopped and investigate or restore the backup. The force 45 instructions
 for migration 000045 do not apply to a failed downgrade from 46.
+
+000047_ai_connections
+
+Disable AI and keep schema 47 to preserve connection state. For an unused
+installation, stop all writers, back up the database, set
+KUBECENTER_ROLLBACK_DATABASE_URL as above and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 47
+
+Unset the variable and verify version 46 and dirty=false in schema_migrations.
+The command refuses a downgrade if any connection (even revoked), operation
+receipt, credential, model or connection audit event remains. Refusal leaves
+the version and data unchanged. Do not force a downgrade or remove audit data.

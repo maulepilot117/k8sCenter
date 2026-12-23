@@ -41,9 +41,12 @@ type Config struct {
 // KUBECENTER_AI_ENABLED defaults to false. Missing
 // dependencies disable only AI, so recovery and cluster management still work.
 type AIConfig struct {
-	Enabled       bool   `koanf:"enabled"`
-	EncryptionKey string `koanf:"encryptionkey" json:"-"`
-	KeyFile       string `koanf:"keyfile" json:"-"`
+	GatewayOnly      bool   `koanf:"gatewayonly"`
+	PrivateOnly      bool   `koanf:"privateonly"`
+	DestinationsFile string `koanf:"destinationsfile" json:"-"`
+	Enabled          bool   `koanf:"enabled"`
+	EncryptionKey    string `koanf:"encryptionkey" json:"-"`
+	KeyFile          string `koanf:"keyfile" json:"-"`
 }
 
 // HelmConfig configures Helm release tracking.

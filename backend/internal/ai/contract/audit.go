@@ -38,7 +38,8 @@ type AuditEntry struct {
 
 func ValidAuditAction(action string) bool {
 	switch action {
-	case "dispatch", "policy.replace", "eligibility.check", "retention.update":
+	case "dispatch", "policy.replace", "eligibility.check", "retention.update",
+		"connection.create", "connection.update", "connection.revoke":
 		return true
 	}
 	return false

@@ -13,17 +13,84 @@ send the complete replacement to `PUT /api/v1/ai/admin/policies`. Keep the retur
 read. Use a fresh UUID as `operationId` for each update and reuse it only for
 identical retries. An empty `grants` array revokes all routes for that registration.
 
+## Managing connections
+
+The backend stores connection settings and encrypted credentials. Creating,
+listing and checking eligibility perform no provider requests. Provider
+adapters, queue processing and dispatch ship separately.
+
+| Collection | Who can write | What to send on POST |
+| --- | --- | --- |
+| `/api/v1/ai/admin/connections` | Administrator | `kind`, `endpoint`, optional `credential`, `trustRef` and `allowPersonal` |
+| `/api/v1/ai/me/connections` | Authenticated owner | `templateId`, `templateRev` and a new `credential` |
+
+GET lists active records. The personal list also includes shared templates
+that permit personal keys. Templates omit credential status. Users cannot
+override the template's provider, URL or trust policy. Use POST to create,
+PUT on `/{id}` with the current `revision` to replace, or DELETE on `/{id}`
+with a JSON body such as `{"revision":1}` to revoke. For POST and PUT, supply
+a fresh UUID as `operationId` and reuse it only for identical retries.
+The backend accepts up to 128 active shared connections and 128 personal
+connections per owner. Credentials are limited to 16 KiB. Enter them only
+in the credential field. Endpoints and identifiers are visible metadata.
+
+**Replacing a shared connection without a credential clears its key.**
+Any replacement or revocation removes cached models and invalidates grants
+on the old revision. Editing a template also revokes its personal connections
+and deletes their keys. Users must attach new keys and administrators must
+grant each new connection revision. Local account deletion revokes personal
+connections. For externally managed accounts, revoke personal keys before
+reassigning an identity. Revocation in k8sCenter does not rotate a provider key.
+
+Provider identifiers are `openai`, `anthropic`, `gemini`, `azure-openai`,
+`bedrock`, `vertex-ai`, `ollama`, `lm-studio`, `vllm`, `openrouter`,
+`litellm` and `custom`.
+
+### Destination policy
+
+Public destinations require HTTPS on port 443 and public addresses. Set
+`KUBECENTER_AI_DESTINATIONSFILE` to a read-only JSON file to approve exact
+private destinations or identify gateways. Use normalized URLs with a
+lowercase host, no default port, no trailing slash and no query or fragment.
+The example uses a synthetic private address. Replace it with the approved
+service address. Restart the backend after editing the file.
+
+```json
+[
+  {"endpoint":"https://gateway.example/v1","gateway":true,"addresses":["10.42.0.9"]}
+]
+```
+
+* `KUBECENTER_AI_GATEWAYONLY=true` requires an exact entry with `gateway`
+  set to true and kind `litellm` or `openrouter`. Omit `addresses` for a public gateway.
+* `KUBECENTER_AI_PRIVATEONLY=true` requires private addresses on every entry.
+  Both flags can be combined. Missing required settings or an invalid file
+  disable AI at startup. The file supports up to 128 entries, 32 addresses
+  per entry and 1 MiB total.
+* For a private CA, include its PEM certificates in the entry's `caPem`
+  to replace system roots for that endpoint. Without a CA, TLS uses system
+  roots. The server marks private connections with `trustRef` set to
+  `internal` so removing the entry disables the route.
+* The transport checks every DNS answer, rechecks before dialing a pinned
+  address, verifies the TLS identity and rejects redirects. It ignores
+  environment proxies. If it cannot exclude the addresses of the local
+  and registered Kubernetes API servers, it refuses the request. Keep
+  network egress restricted to approved providers.
+
 ## Sharing a gateway
 
 Use one grant per route revision. For a gateway such as LiteLLM or OpenRouter,
 put the destination's mandatory rules on the grant and list the permitted
 agent revisions and models under `assignments`. This example is one entry in
 `grants`. Replace the sample target with the exact Kubernetes object and UID.
+Use the returned connection UUID and current revision for `routeId` and
+`routeRev`. Only live connections with a credential can receive new grants.
+Replace older placeholder route names before saving the policy.
 
 ```json
 {
   "id": "854350b1-3e87-4c3f-9ced-1b325e261dc0",
-  "routeId": "team-gateway",
+  "routeId": "6e4cd492-ed87-4ee9-a9e2-8ca5e3295552",
   "routeRev": 1,
   "rules": [{
     "effect": "allow",
@@ -91,25 +158,26 @@ a version number with a different secret.
    before activating the new version. Avoid a Secret `subPath` mount that
    would keep the old file.
 3. Increase `active` and replace the file again. The backend reloads it per
-   operation and re-encrypts up to 32 grants per minute. Grant updates and
+   operation and re-encrypts up to 32 grants and 32 credentials per minute. Writes and
    rotation lock the same version row. A stale writer cannot move the version
    backwards. PostgreSQL stores the version number and ciphertext only.
-4. Verify the write version and the remaining grant counts on the primary.
+4. Verify the write version and the remaining grant and credential counts on the primary.
    For example, when activating version 2, the first query must return 2 and
-   the second must show no other versions. Confirm reads succeed before
+   the other two must show no other versions. Confirm reads succeed before
    retiring the old key from the mount. Keep recovery keys for backups that
    still contain older ciphertext under the backup retention policy.
 
 ```sql
 SELECT version FROM ai_key_state WHERE singleton;
 SELECT key_version, count(*) FROM ai_export_grants GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_credentials GROUP BY key_version;
 ```
 
 New records bind the owner, row, purpose, revision and key version inside the
 encrypted envelope. Older grants lack the encrypted owner. Their first rewrap
 checks the original binding, route, row and revision, then binds the owner from
-the policy row. After upgrading, keep schema 46 when disabling AI. The previous
-backend cannot read new envelopes, even when the key is still version 1.
+the policy row. After upgrading, keep schema 47 when disabling AI. Backends
+before schema 46 cannot read new envelopes, even with key version 1.
 
 ## Audit and retention
 
@@ -121,7 +189,7 @@ Installation administrators can use these endpoints across all clusters.
 | `GET /api/v1/ai/admin/retention` | Returns `days` and `revision`. Retention starts at 90 days. |
 | `PUT /api/v1/ai/admin/retention` | Send the current `revision` and `days` from 1 through 3650. A stale revision returns 409. |
 
-An admitted eligibility check or policy or retention update writes an attempt
+An admitted eligibility check, connection mutation, policy or retention update writes an attempt
 before performing the action, then a separate outcome. Each retry gets its
 own attempt ID. The same operation ID links policy retries. A missing outcome
 means the result is unknown. If the caller receives 503 after a write, reread

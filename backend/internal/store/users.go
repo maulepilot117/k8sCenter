@@ -203,7 +203,8 @@ SELECT count(*),
 	return nil
 }
 
-// deleteUserTx deletes the account and its step-up grants in tx.
+// deleteUserTx deletes the account and its step-up grants and revokes
+// personal AI credentials in the same transaction.
 func deleteUserTx(ctx context.Context, tx pgx.Tx, id string) error {
 	result, err := tx.Exec(ctx, `DELETE FROM local_users WHERE id = $1`, id)
 	if err != nil {
@@ -214,6 +215,9 @@ func deleteUserTx(ctx context.Context, tx pgx.Tx, id string) error {
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM step_up_grants WHERE subject = $1`, id); err != nil {
 		return fmt.Errorf("deleting user's step-up grants: %w", err)
+	}
+	if err := revokePersonalConnections(ctx, tx, id); err != nil {
+		return fmt.Errorf("revoking personal AI connections: %w", err)
 	}
 	return nil
 }
