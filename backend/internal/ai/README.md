@@ -292,3 +292,40 @@ decoded response and two minutes, subject to tighter scope, model and
 caller limits. Provider protocols must honor cancellation and supply a
 conservative input token bound before dispatch. No live provider is
 connected in this phase.
+
+## Direct cloud adapters
+
+`provider.New` takes a resolved route, a current decision, a verified
+model record, an attempt maximum, a positive timeout and the router as
+its credential and transport binder. The cloud routes take the HTTPS
+origin only. The adapter supplies the operation path. `Models` returns
+only that configured model and makes no request. It cannot establish
+model access. Unknown streaming or context capability prevents streaming.
+Tool schemas and structured output require separate verified capabilities.
+
+| Kind | Approved origin and operation | Stored credential |
+| --- | --- | --- |
+| `openai` | `api.openai.com` [Responses v1](https://developers.openai.com/api/docs/guides/streaming-responses) | Scoped API key |
+| `anthropic` | `api.anthropic.com` [Messages v1](https://platform.claude.com/docs/en/build-with-claude/streaming), version `2023-06-01` | API key |
+| `gemini` | `generativelanguage.googleapis.com` [streamGenerateContent v1beta](https://ai.google.dev/api/generate-content) | API key |
+| `azure-openai` | `<resource>.openai.azure.com` [Responses v1](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses), model names the deployment | Prefix the API key with `api-key:` or the Entra client secret with `entra:` |
+| `bedrock` | `bedrock-runtime.<region>.amazonaws.com` [ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html), regional foundation model | Single-line JSON with only `accessKeyId` and `secretAccessKey` for a principal restricted to assuming the designated role |
+| `vertex-ai` | `<region>-aiplatform.googleapis.com` [streamGenerateContent v1](https://cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/streamGenerateContent), Google publisher model | Standard base64 of one service account RSA private key PEM |
+
+Workload identities require an administrator-provisioned `ai.CloudIdentity`
+on a shared connection. Pin the route ID, revision and model, plus the
+Entra tenant and application IDs, the AWS region and role ARN, or the
+Google project, region and service account email. Use a new revision when
+changing these settings. Each attempt obtains its own temporary credentials
+from a fixed issuer. No ambient credentials, external credential files,
+custom token URLs, redirects or retries are supported.
+
+The adapter streams text immediately. It holds tool proposals until the
+terminal event, usage and stream bounds have been checked. Finish values
+are `stop`, `length` and `tool_calls`. A proposal grants no authority to
+execute. The caller must still enforce tool approval and argument schemas.
+The adapter reports token counts when available and leaves prices unknown.
+
+The recording-server matrix uses synthetic data. Live verification remains
+a release gate for every provider. Use only approved test connections and
+an explicit call and cost cap. This change exposes no dispatch endpoint.

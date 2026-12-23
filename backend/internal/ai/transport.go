@@ -299,6 +299,7 @@ func (p *DestinationPolicy) transport(ctx context.Context, endpoint, trustRef st
 // before http.Client can interpret Location or forward credentials.
 type boundTransport struct {
 	endpoint  url.URL
+	cloudKind string
 	transport *http.Transport
 	used      atomic.Bool
 }
@@ -316,10 +317,32 @@ func (b *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		len(req.Trailer) > 0 || len(req.TransferEncoding) > 0 {
 		return reject()
 	}
-	// Expand only alongside a reviewed adapter.
+	if b.cloudKind != "" && req.Method != http.MethodPost {
+		return reject()
+	}
 	for name := range req.Header {
 		switch name {
 		case "Accept", "Authorization", "Content-Type", "User-Agent", "X-Api-Key":
+		case "Anthropic-Version":
+			if b.cloudKind != "anthropic" {
+				return reject()
+			}
+		case "Api-Key":
+			if b.cloudKind != "azure-openai" {
+				return reject()
+			}
+		case "X-Goog-Api-Key":
+			if b.cloudKind != "gemini" {
+				return reject()
+			}
+		case "X-Amz-Date", "X-Amz-Security-Token", "X-Amz-Content-Sha256":
+			if b.cloudKind != "bedrock" && b.cloudKind != "identity" {
+				return reject()
+			}
+		case "Amz-Sdk-Invocation-Id", "Amz-Sdk-Request", "X-Amz-User-Agent", "Accept-Encoding":
+			if b.cloudKind != "identity" {
+				return reject()
+			}
 		default:
 			return reject()
 		}

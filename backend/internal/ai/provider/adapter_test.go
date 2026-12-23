@@ -229,7 +229,7 @@ func TestAIProviderStream(t *testing.T) {
 		d.Scope.ExpiresAt = time.Now().Add(time.Minute)
 		q.Scope = d.Scope
 		a := newBoundedAdapter(p, r, m, d, max)
-		body, err := p.encode(wireRequest{r.Model, q.Messages, q.EvidenceIDs, q.Tools, q.MaxOutputTokens})
+		body, err := p.encode(wireRequest{r.Model, q.Messages, q.EvidenceIDs, q.Tools, q.MaxOutputTokens, nil})
 		if err != nil {
 			t.Fatal(err)
 		}

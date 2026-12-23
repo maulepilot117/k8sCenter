@@ -21,11 +21,12 @@ var (
 // Request carries projected content only. Scope is used for local checks
 // and must never be serialized into the provider request.
 type Request struct {
-	Scope           Scope        `json:"-"`
-	Messages        []Message    `json:"messages"`
-	EvidenceIDs     []string     `json:"evidenceIds,omitempty"`
-	Tools           []ToolSchema `json:"tools,omitempty"`
-	MaxOutputTokens int64        `json:"maxOutputTokens"`
+	Scope           Scope           `json:"-"`
+	Messages        []Message       `json:"messages"`
+	EvidenceIDs     []string        `json:"evidenceIds,omitempty"`
+	Tools           []ToolSchema    `json:"tools,omitempty"`
+	MaxOutputTokens int64           `json:"maxOutputTokens"`
+	ResponseSchema  json.RawMessage `json:"responseSchema,omitempty"`
 }
 
 type Message struct {

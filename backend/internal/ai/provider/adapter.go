@@ -39,6 +39,7 @@ type wireRequest struct {
 	EvidenceIDs     []string
 	Tools           []contract.ToolSchema
 	MaxOutputTokens int64
+	ResponseSchema  json.RawMessage
 }
 
 // Protocols encode the exact body (including output cap) before I/O. open
@@ -60,6 +61,7 @@ type boundedAdapter struct {
 	max           contract.Usage
 	contextTokens int64
 	tools         bool
+	structured    bool
 	timeout       time.Duration
 	responseBytes int64
 }
@@ -80,6 +82,7 @@ func newBoundedAdapter(p protocol, r ai.Route, m ai.Model, d contract.Decision, 
 	if m.ID == r.Model && m.Streaming != nil && *m.Streaming && m.ContextLimit != nil {
 		a.contextTokens = *m.ContextLimit
 		a.tools = m.Tools != nil && *m.Tools
+		a.structured = m.StructuredOutput != nil && *m.StructuredOutput
 	}
 	return a
 }
@@ -114,7 +117,10 @@ func (a *boundedAdapter) encode(q contract.Request) ([]byte, error) {
 	if q.Scope.MaxBytes > 0 {
 		limit = min(limit, q.Scope.MaxBytes)
 	}
-	left := limit
+	left := limit - int64(len(q.ResponseSchema))
+	if left < 0 || (len(q.ResponseSchema) > 0 && (!a.structured || !jsonObject(q.ResponseSchema))) {
+		return nil, errRejected
+	}
 	for _, m := range q.Messages {
 		left -= int64(len(m.Role)) + int64(len(m.Content))
 		if m.Role == "" || left < 0 {
@@ -133,7 +139,7 @@ func (a *boundedAdapter) encode(q contract.Request) ([]byte, error) {
 			return nil, errRejected
 		}
 	}
-	body, err := a.protocol.encode(wireRequest{a.route.Model, q.Messages, q.EvidenceIDs, q.Tools, q.MaxOutputTokens})
+	body, err := a.protocol.encode(wireRequest{a.route.Model, q.Messages, q.EvidenceIDs, q.Tools, q.MaxOutputTokens, q.ResponseSchema})
 	if err != nil || len(body) == 0 || int64(len(body)) > limit {
 		return nil, errRejected
 	}
@@ -176,7 +182,7 @@ func (a *boundedAdapter) exchange(ctx context.Context, body []byte, decode func(
 		return ctx.Err()
 	}
 	if err != nil || response == nil {
-		return errProvider
+		return providerError(err)
 	}
 	r := &boundedResponse{reader: io.LimitedReader{R: response, N: min(a.responseBytes, maxResponseBytes)}}
 	err = decode(r)
@@ -188,7 +194,7 @@ func (a *boundedAdapter) exchange(ctx context.Context, body []byte, decode func(
 		return ctx.Err()
 	}
 	if err != nil {
-		return errProvider
+		return providerError(err)
 	}
 	return nil
 }
@@ -216,6 +222,8 @@ func validDelta(q contract.Request, d contract.Delta) bool {
 		return false
 	}
 	switch d.Kind {
+	case "finish":
+		return d.Proposal == nil && d.EvidenceID == "" && (d.Text == "stop" || d.Text == "tool_calls" || d.Text == "length")
 	case "text":
 		return d.Proposal == nil && d.EvidenceID == ""
 	case "citation":
@@ -243,14 +251,31 @@ func (a *boundedAdapter) Stream(parent context.Context, r ai.Route, q contract.R
 	q.EvidenceIDs = slices.Clone(q.EvidenceIDs)
 	var u contract.Usage
 	var stopped error
+	var terminal []contract.Delta
+	seen := map[string]bool{}
+	finished := false
 	err = a.exchange(ctx, body, func(in *boundedResponse) error {
 		var decodeErr error
 		u, decodeErr = a.protocol.stream(in, func(d contract.Delta) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if in.failed || !validDelta(q, d) {
+			if in.failed || finished || !validDelta(q, d) {
 				stopped = errProvider
+			} else if d.Kind == "proposal" {
+				p := d.Proposal
+				if seen[p.ID] || len(seen) >= 128 || !jsonObject(p.Arguments) {
+					stopped = errProvider
+				} else {
+					seen[p.ID] = true
+					terminal = append(terminal, d)
+				}
+			} else if d.Kind == "finish" {
+				finished = true
+				if (len(seen) > 0) != (d.Text == "tool_calls") {
+					stopped = errProvider
+				}
+				terminal = append(terminal, d)
 			} else if emit(d) != nil {
 				stopped = errEmission
 			}
@@ -270,6 +295,16 @@ func (a *boundedAdapter) Stream(parent context.Context, r ai.Route, q contract.R
 	u.Bytes, u.BytesKnown = int64(len(body)), true
 	if !u.Fits(a.max) || u.OutputTokens > q.MaxOutputTokens {
 		return contract.Usage{}, errProvider
+	}
+	// Never release tool calls from an incomplete stream, even if its last
+	// valid frame ended immediately before a transport or accounting failure.
+	for _, d := range terminal {
+		if err := ctx.Err(); err != nil {
+			return contract.Usage{}, err
+		}
+		if emit(d) != nil {
+			return contract.Usage{}, errEmission
+		}
 	}
 	final := u
 	if err := ctx.Err(); err != nil {

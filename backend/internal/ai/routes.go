@@ -124,9 +124,16 @@ func (r *Router) Resolve(ctx context.Context, s contract.Scope) (Route, error) {
 // after consent, RBAC and durable audit. Never cache its result. The caller
 // must clear the credential immediately after applying provider-specific auth.
 func (r *Router) bind(ctx context.Context, s contract.Scope) (http.RoundTripper, []byte, error) {
+	return r.bindExpected(ctx, s, nil)
+}
+
+func (r *Router) bindExpected(ctx context.Context, s contract.Scope, expected *Route) (http.RoundTripper, []byte, error) {
 	route, err := r.Resolve(ctx, s)
 	if err != nil {
 		return nil, nil, err
+	}
+	if expected != nil && *expected != route {
+		return nil, nil, contract.ErrConnectionNotFound
 	}
 	tr, err := r.Destinations.transport(ctx, route.Origin+route.FixedPath, route.TrustRef)
 	if err != nil {
