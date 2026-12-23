@@ -298,6 +298,7 @@ func (p *DestinationPolicy) transport(ctx context.Context, endpoint, trustRef st
 // Each approved provider attempt gets a single-use transport. Reject 3xx
 // before http.Client can interpret Location or forward credentials.
 type boundTransport struct {
+	method    string
 	endpoint  url.URL
 	cloudKind string
 	transport *http.Transport
@@ -317,7 +318,7 @@ func (b *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		len(req.Trailer) > 0 || len(req.TransferEncoding) > 0 {
 		return reject()
 	}
-	if b.cloudKind != "" && req.Method != http.MethodPost {
+	if b.cloudKind != "" && req.Method != http.MethodPost || b.method != "" && req.Method != b.method {
 		return reject()
 	}
 	for name := range req.Header {

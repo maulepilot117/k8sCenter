@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -311,4 +312,36 @@ func checkCloudProtocol(t *testing.T, kind string) {
 			}
 		})
 	}
+}
+
+func (c *cloudRecorder) BindGateway(_ context.Context, s contract.Scope, r ai.Route, p ai.GatewayPolicy, discovery bool) (http.RoundTripper, []byte, error) {
+	target, err := ai.GatewayEndpoint(r, p, discovery)
+	if err != nil || target != c.target || s.RouteID != r.ID || s.RouteRev != r.Revision || s.Model != r.Model {
+		return nil, nil, errRejected
+	}
+	return c, c.key, nil
+}
+
+func gatewayFixture(kind string, rec *cloudRecorder) (Dependencies, contract.Request) {
+	_, r, m, d, q, max := providerFixture()
+	r.Kind, r.Model = kind, "served-alias"
+	r.Origin, r.FixedPath, r.TrustRef = "https://"+kind+".example", "/v1", "internal"
+	p := ai.GatewayPolicy{RouteID: r.ID, Revision: r.Revision, Kind: kind, Auth: "bearer"}
+	rec.key = []byte("test-token-" + kind)
+	path := "/chat/completions"
+	switch kind {
+	case "ollama":
+		r.Model, r.FixedPath, p.LocalOnly, path = "llama3.2:latest", "", true, "/api/chat"
+	case "openrouter":
+		r.Origin, r.FixedPath, r.TrustRef = "https://openrouter.ai", "/api/v1", ""
+		r.Model, p.Tenant, p.Upstream = "openai/gpt-4o", "tenant-a", "openai"
+	case "litellm":
+		r.FixedPath, p.Tenant, p.Auth, rec.key = "/team/proxy/v1", "tenant-a", "virtual", []byte("sk-test-virtual")
+	case "custom":
+		r.FixedPath, p.Auth = "/private/prefix/v1", "x-api-key"
+	}
+	p.Endpoint, p.Model, p.CredentialSHA256 = r.Origin+r.FixedPath, r.Model, sha256.Sum256(rec.key)
+	rec.target = p.Endpoint + path
+	m.ID, d.Scope.Model, q.Scope.Model = r.Model, r.Model, r.Model
+	return Dependencies{GatewayBinder: rec, Gateway: p, Route: r, Model: m, Decision: d, Maximum: max, Timeout: time.Second}, q
 }

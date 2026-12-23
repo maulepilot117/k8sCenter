@@ -23,13 +23,16 @@ type CloudBinder interface {
 var _ CloudBinder = (*ai.Router)(nil)
 
 type Dependencies struct {
-	Binder   CloudBinder
-	Route    ai.Route
-	Identity ai.CloudIdentity
-	Model    ai.Model
-	Decision contract.Decision
-	Maximum  contract.Usage
-	Timeout  time.Duration
+	Binder        CloudBinder
+	GatewayBinder GatewayBinder
+	Gateway       ai.GatewayPolicy
+	Override      *ai.Model
+	Route         ai.Route
+	Identity      ai.CloudIdentity
+	Model         ai.Model
+	Decision      contract.Decision
+	Maximum       contract.Usage
+	Timeout       time.Duration
 }
 
 type cloudProtocol struct {
@@ -47,10 +50,17 @@ type cloudProtocol struct {
 // The caller still needs consent, current policy, audit and a budget reservation.
 func New(kind string, deps Dependencies) (Adapter, error) {
 	r, s := deps.Route, deps.Decision.Scope
-	endpoint, authority, err := ai.CloudEndpoints(r, deps.Identity)
-	if err != nil || kind != r.Kind || deps.Binder == nil || deps.Timeout <= 0 || !deps.Decision.Allowed ||
+	if kind != r.Kind || deps.Timeout <= 0 || !deps.Decision.Allowed ||
 		!contract.ValidBudgetScope(s, time.Now()) || r.ID != s.RouteID || r.Revision != s.RouteRev ||
 		r.Model != s.Model || r.Model != deps.Model.ID || !deps.Maximum.ValidMaximum() {
+		return nil, errRejected
+	}
+	switch kind {
+	case "ollama", "lm-studio", "vllm", "openrouter", "litellm", "custom":
+		return newGateway(deps)
+	}
+	endpoint, authority, err := ai.CloudEndpoints(r, deps.Identity)
+	if err != nil || deps.Binder == nil || deps.GatewayBinder != nil || deps.Gateway != (ai.GatewayPolicy{}) || deps.Override != nil {
 		return nil, errRejected
 	}
 	p := &cloudProtocol{kind: kind, binder: deps.Binder, identity: deps.Identity, endpoint: endpoint, authority: authority}

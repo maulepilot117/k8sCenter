@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/ai"
@@ -55,6 +56,8 @@ type protocol interface {
 }
 
 type boundedAdapter struct {
+	synthetic     bool
+	model         ai.Model
 	protocol      protocol
 	route         ai.Route
 	decision      contract.Decision
@@ -78,7 +81,7 @@ func newBoundedAdapter(p protocol, r ai.Route, m ai.Model, d contract.Decision, 
 	s.Targets = slices.Clone(s.Targets)
 	s.Tools = slices.Clone(s.Tools)
 	s.Fields = slices.Clone(s.Fields)
-	a := &boundedAdapter{protocol: p, route: r, decision: d, max: max, timeout: maxDuration, responseBytes: maxResponseBytes}
+	a := &boundedAdapter{model: copyModel(m), protocol: p, route: r, decision: d, max: max, timeout: maxDuration, responseBytes: maxResponseBytes}
 	if m.ID == r.Model && m.Streaming != nil && *m.Streaming && m.ContextLimit != nil {
 		a.contextTokens = *m.ContextLimit
 		a.tools = m.Tools != nil && *m.Tools
@@ -86,6 +89,54 @@ func newBoundedAdapter(p protocol, r ai.Route, m ai.Model, d contract.Decision, 
 	}
 	return a
 }
+
+// Probe sends only this fixed prompt. No caller-provided content, tools or
+// cluster evidence can enter the synthetic request. Unknown capabilities
+// remain disabled on the original adapter. Use a fresh attempt for discovery.
+func Probe(ctx context.Context, a Adapter, r ai.Route, model string) (ai.Model, error) {
+	p, ok := a.(interface{ probeAdapter() *boundedAdapter })
+	if !ok || model == "" || r.Model != model {
+		return ai.Model{}, errRejected
+	}
+	base := p.probeAdapter()
+	if base == nil || base.route != r || base.model.ID != model || base.model.Streaming != nil && !*base.model.Streaming {
+		return ai.Model{}, errRejected
+	}
+	trial := *base
+	trial.synthetic = true
+	trial.contextTokens = trial.max.Tokens()
+	if base.model.ContextLimit != nil {
+		trial.contextTokens = *base.model.ContextLimit
+	}
+	q := contract.Request{Scope: trial.decision.Scope, Messages: []contract.Message{{Role: "user", Content: "Reply with exactly OK."}}, MaxOutputTokens: min(trial.max.OutputTokens, 128)}
+	var gotText, stopped bool
+	u, err := trial.Stream(ctx, r, q, func(d contract.Delta) error {
+		switch d.Kind {
+		case "text":
+			gotText = gotText || strings.TrimSpace(d.Text) != ""
+		case "finish":
+			stopped = d.Text == "stop"
+		case "usage":
+		default:
+			return errRejected
+		}
+		return nil
+	})
+	if err != nil {
+		return ai.Model{}, err
+	}
+	if !gotText || !stopped {
+		return ai.Model{}, errProvider
+	}
+	m := copyModel(base.model)
+	m.Streaming = new(true)
+	if u.InputKnown && u.OutputKnown && (m.UsageSupport == nil || *m.UsageSupport) {
+		m.UsageSupport = new(true)
+	}
+	return m, nil
+}
+
+func (a *boundedAdapter) probeAdapter() *boundedAdapter { return a }
 
 func (a *boundedAdapter) start(parent context.Context, r ai.Route) (context.Context, context.CancelFunc, error) {
 	if err := parent.Err(); err != nil {
@@ -127,9 +178,12 @@ func (a *boundedAdapter) encode(q contract.Request) ([]byte, error) {
 			return nil, errRejected
 		}
 	}
+	if !a.synthetic && len(q.EvidenceIDs) == 0 {
+		return nil, errRejected
+	}
 	for _, id := range q.EvidenceIDs {
 		left -= int64(len(id))
-		if id == "" || left < 0 {
+		if left < 0 || strings.TrimSpace(id) == "" {
 			return nil, errRejected
 		}
 	}

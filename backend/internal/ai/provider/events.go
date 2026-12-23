@@ -7,17 +7,35 @@ import (
 	"errors"
 	"io"
 	"strings"
+
+	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
 var (
-	ErrAuthentication   = errors.New("AI provider access denied")
-	ErrRateLimited      = errors.New("AI provider throttled")
-	ErrModelUnavailable = errors.New("AI model unavailable")
+	ErrAuthentication       = errors.New("AI provider access denied")
+	ErrRateLimited          = errors.New("AI provider throttled")
+	ErrModelUnavailable     = errors.New("AI model unavailable")
+	ErrDiscoveryUnsupported = errors.New("AI model discovery unsupported")
 )
+
+func gatewayError(status int) error {
+	switch status {
+	case 401, 403:
+		return ErrAuthentication
+	case 402:
+		return contract.ErrBudgetExceeded
+	case 429:
+		return ErrRateLimited
+	case 404:
+		return ErrModelUnavailable
+	default:
+		return errProvider
+	}
+}
 
 // Map only recognized categories. Never expose a wrapped SDK or HTTP error.
 func providerError(err error) error {
-	for _, safe := range []error{ErrAuthentication, ErrRateLimited, ErrModelUnavailable} {
+	for _, safe := range []error{ErrAuthentication, ErrRateLimited, ErrModelUnavailable, ErrDiscoveryUnsupported, contract.ErrBudgetExceeded} {
 		if errors.Is(err, safe) {
 			return safe
 		}

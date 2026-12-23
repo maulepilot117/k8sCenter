@@ -329,3 +329,77 @@ The adapter reports token counts when available and leaves prices unknown.
 The recording-server matrix uses synthetic data. Live verification remains
 a release gate for every provider. Use only approved test connections and
 an explicit call and cost cap. This change exposes no dispatch endpoint.
+
+## Private models and gateways
+
+For these six kinds, pass `provider.New` an `ai.ApprovedGateway` as
+`GatewayBinder` and its approved `GatewayPolicy` as `Gateway`. The backend
+must obtain that approval independently of the request. Bind the exact
+route ID and revision, HTTPS base including any prefix, kind, model, auth
+mode and SHA-256 of the provisioned credential. Replace the revision on
+any change, including tenant, upstream or response aliases. A credential
+digest detects substitution. It cannot establish who issued a key or
+whether it has administrative privileges.
+
+| Kind | Approved service and model | Auth mode |
+| --- | --- | --- |
+| [Ollama](https://docs.ollama.com/api/chat) | Internal base, local name with optional tag, `LocalOnly` required | `bearer` or `none` |
+| [LM Studio](https://lmstudio.ai/docs/developer/openai-compat/chat-completions) | Compatible base including API version, loaded model | `bearer` or `none` |
+| [vLLM](https://docs.vllm.ai/en/latest/serving/openai_compatible_server/) | Compatible base, exact served alias | `bearer` or `none` |
+| [OpenRouter](https://openrouter.ai/docs/features/provider-routing) | `https://openrouter.ai/api/v1`, tenant, vendor/model and one upstream slug | `bearer` |
+| [LiteLLM](https://docs.litellm.ai/docs/proxy/virtual_keys) | Gateway base, tenant and model alias restricted by the gateway administrator | `virtual` |
+| Custom [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) | Exact compatible base and model ID | `bearer`, `x-api-key` or `none` |
+
+Use `none` only with an explicitly trusted internal service. Store the
+sentinel `no-auth` as the connection credential. No auth header is sent.
+For Ollama, [disable cloud features](https://docs.ollama.com/faq) on the
+server before granting local-only approval. The adapter requests a
+[local source](https://github.com/ollama/ollama/blob/main/internal/modelref/modelref.go)
+and never pulls models. For LiteLLM, provision only a scoped virtual key
+for the approved owner or team. Never provision a master key. Verify the
+gateway's own routing and fallback rules before approval.
+
+OpenRouter requests restrict routing to the approved upstream and
+disable fallbacks. The first response chunk must identify the model and
+provider. Pin `ResponseProvider` if the display name differs from the
+slug. For compatible servers that report a canonical model name, pin
+`ResponseModel` and require it on the first chunk. Any conflicting model
+or OpenRouter provider aborts the stream.
+
+Use a fresh adapter per operation. Discovery checks membership via
+`GET /models` or Ollama's `GET /api/tags`. Only the approved model can
+be returned. Set `Manual` to use the configured record without a request.
+Custom overrides may narrow verified capabilities. A fixed-prompt
+`provider.Probe` can confirm streaming and observed usage. It cannot infer
+tool support or a context limit. Only this synthetic probe may stream
+without evidence IDs. Dispatch must verify evidence provenance, consent,
+authorization, audit and budget before a regular attempt.
+
+## Credentialed release check
+
+Run only in an isolated test environment with dedicated accounts and no
+production data. Start with the offline `TestAISmokePreflight` fixture in
+[`smoke_config_test.go`](provider/smoke_config_test.go). Keep the actual
+manifest and credentials outside the repository.
+
+1. Set `KUBECENTER_AI_SMOKE_FILE` to a JSON manifest with
+   `environment` set to `dedicated-test-only`, `maxCalls` set to 12,
+   a positive `maxCostMicrosUSD` up to 1,000,000 and a `routes` array
+   with one route per kind from both tables.
+2. Supply `kind`, a unique UUID `routeId`, `endpoint`, `model`,
+   `credentialSHA256` (hex) and a positive `worstCaseMicrosUSD` per route.
+   Include applicable cloud identity fields or gateway settings from the
+   [manifest schema](provider/smoke_test.go), including `privateIPs` for
+   internal services. Verify pins against the provisioned credentials.
+3. Verify account spending caps and pricing, including framing and fees.
+   The test reserves the sum of declared worst cases before any request.
+   Each probe uses a 4 KiB request allowance, 1,024 input tokens and up to
+   128 output tokens. These limits cannot determine the final invoice.
+4. Supply credentials via `KUBECENTER_AI_SMOKE_KEY_<KIND>` using uppercase
+   and underscores, for example `KUBECENTER_AI_SMOKE_KEY_LM_STUDIO`. Set
+   `KUBECENTER_AI_SMOKE=dedicated-test-only` for this invocation only.
+   From `backend`, run
+   `go test ./internal/ai/provider -run '^TestAIProviderSmoke$' -count=1 -v`.
+
+Require twelve successful probe records. A skip or missing credential
+leaves this release check incomplete.

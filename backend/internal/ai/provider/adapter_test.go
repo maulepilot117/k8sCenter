@@ -68,7 +68,7 @@ func providerFixture() (*recordingProtocol, ai.Route, ai.Model, contract.Decisio
 		Generation: "g", BindingID: "binding", AgentID: "agent", AgentRev: 1, PolicyRev: 1, Profile: "restricted",
 		Namespaces: []string{"dev"}, Targets: []string{"core/v1/pods/dev/api/uid"}, Fields: []string{"prompt"},
 		RouteID: r.ID, RouteRev: r.Revision, Model: r.Model, Tools: []string{"inspect"}, MaxBytes: 2 << 20, ExpiresAt: time.Now().Add(time.Hour)}
-	q := contract.Request{Scope: s, Messages: []contract.Message{{Role: "user", Content: "sanitized"}}, MaxOutputTokens: 28,
+	q := contract.Request{Scope: s, EvidenceIDs: []string{"evidence-1"}, Messages: []contract.Message{{Role: "user", Content: "sanitized"}}, MaxOutputTokens: 28,
 		Tools: []contract.ToolSchema{{Name: "inspect", Schema: json.RawMessage(`{"type":"object"}`)}}}
 	max := contract.Usage{Bytes: 2 << 20, BytesKnown: true, InputTokens: 100, InputKnown: true, OutputTokens: 28, OutputKnown: true}
 	return p, r, m, contract.Decision{Allowed: true, Scope: s}, q, max
