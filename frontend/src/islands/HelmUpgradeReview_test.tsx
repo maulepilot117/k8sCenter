@@ -193,6 +193,46 @@ test("a failed Preview again keeps the edited text, the diffs and the error, wit
   expect(confirm.disabled).toBe(true);
 });
 
+test("a chart's refusal shows its message and the current values, to edit and preview again", async () => {
+  const sent: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "POST") {
+      return json({ deployed: "1.0.0", versions: ["1.3.0"] });
+    }
+    const b = JSON.parse(String(init.body));
+    sent.push(b);
+    if (b.values !== undefined) return json(preview(b.version));
+    return new Response(
+      JSON.stringify({
+        error: {
+          code: 422,
+          message: "The chart refused: set ack=true",
+          reason: "chart_refused",
+          extra: { values: "a: 1\n" },
+        },
+      }),
+      { status: 422, headers: { "Content-Type": "application/json" } },
+    );
+  }) as unknown as typeof fetch;
+  open();
+  await waitFor(() => body().getByText("The chart refused: set ack=true"));
+  const confirm = body().getByRole("button", {
+    name: "Upgrade to 1.3.0",
+  }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  const editor = body().getByLabelText("values") as HTMLTextAreaElement;
+  expect(editor.value).toBe("a: 1\n");
+  fireEvent.change(editor, { target: { value: "a: 1\nack: true\n" } });
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Preview again" }));
+  });
+  await waitFor(() => expect(confirm.disabled).toBe(false));
+  expect(sent).toEqual([
+    { version: "1.3.0" },
+    { version: "1.3.0", values: "a: 1\nack: true\n" },
+  ]);
+});
+
 test("Confirm stays disabled until the preview of a newly chosen version lands", async () => {
   let release: (r: Response) => void = () => {};
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

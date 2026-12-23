@@ -89,7 +89,11 @@ export function HelmReviewDialog({
       >
         <h3 className="text-lg font-medium text-text-primary mb-4">{title}</h3>
         {children}
-        {error && <p className="mb-3 text-sm text-error">{error}</p>}
+        {error && (
+          <p className="mb-3 whitespace-pre-wrap break-words text-sm text-error">
+            {error}
+          </p>
+        )}
         <div className="flex justify-end gap-3">
           <button
             type="button"

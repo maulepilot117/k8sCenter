@@ -31,7 +31,7 @@ import (
 
 func (f *fakeOps) dryRunInstall(context.Context, string, chart.Charter, map[string]any) (*releasev1.Release, error) {
 	f.record("dryRunInstall")
-	return f.dry, nil
+	return f.dry, f.dryErr
 }
 
 // install records the call and, unless upErr is set, makes the release exist.
@@ -191,6 +191,16 @@ func TestInstallPreview_MasksSecrets(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 	if p := resp.Data; !strings.Contains(p.Manifest, "masked, sha256:") || p.Notes != "Thanks for installing" || p.ChartDigest != testDigest("2") {
 		t.Errorf("preview = %+v", p)
+	}
+}
+
+func TestInstallPreview_ChartRefusalShown(t *testing.T) {
+	f := newInstallFixture(t)
+	f.ops.dryErr = refusal(t)
+	rr := f.installPreview(t, InstallRequest{})
+	wantRefusal(t, rr, http.StatusUnprocessableEntity, "chart_refused")
+	if !strings.Contains(rr.Body.String(), "remove: old policies") {
+		t.Errorf("body = %s", rr.Body)
 	}
 }
 

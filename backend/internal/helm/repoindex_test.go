@@ -103,6 +103,40 @@ func TestRepoVersions_RedirectToPrivateFails(t *testing.T) {
 	}
 }
 
+// A lookup that fails says nothing about the address: it is an outage, not a
+// refusal, on every path that checks one.
+func TestDNSFailureIsUnreachable(t *testing.T) {
+	allowLoopback(t)
+	down := func(context.Context, string) error {
+		return fmt.Errorf("DNS resolution failed for x: %w", &net.DNSError{Err: "server misbehaving", Name: "x", IsTemporary: true})
+	}
+	ctx := context.Background()
+	check := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrRepoURLNotAllowed) || errors.Is(err, errRedirectBlocked) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	u := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://x/index.yaml", http.StatusFound)
+	})
+	validateURL = func(ctx context.Context, raw string) error {
+		if strings.HasPrefix(raw, "https://x") {
+			return down(ctx, raw)
+		}
+		return nil
+	}
+	_, err := RepoVersions(ctx, u, "web", nil)
+	check("redirect", err)
+	_, err = RepoVersions(ctx, "https://x", "web", nil)
+	check("index", err)
+	_, _, err = FetchChart(ctx, "https://x/c.tgz", "web", "1.0.0", nil)
+	check("chart", err)
+	_, err = OCIVersions(ctx, "oci://x/web", nil)
+	check("oci", err)
+	check("oci reference", validateOCIRef(ctx, "oci://x/web"))
+}
+
 func TestRepoVersions_TooManyRedirects(t *testing.T) {
 	allowLoopback(t)
 	var hits atomic.Int32

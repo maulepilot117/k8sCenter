@@ -87,8 +87,8 @@ func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string, cre
 	case u.Scheme != "http" && u.Scheme != "https", u.User != nil:
 		return nil, "", fmt.Errorf("%w: chart URL must be http or https without credentials", errChartUnreadable)
 	}
-	if err := validateURL(ctx, chartURL); err != nil {
-		return nil, "", fmt.Errorf("%w: %w", ErrRepoURLNotAllowed, err)
+	if err := checkAddr(ctx, chartURL); err != nil {
+		return nil, "", err
 	}
 	client := safeClient(maxChartRedirs, chartTimeout)
 	defer client.CloseIdleConnections()

@@ -3,7 +3,9 @@ package helm
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -154,6 +156,29 @@ func TestRepositories_PrivateAddressRefused(t *testing.T) {
 	}
 	if len(rs.repos) != 0 {
 		t.Errorf("refused repository stored: %v", rs.repos)
+	}
+}
+
+// The resolver's error names its own address, so only fixed text is sent.
+func TestRepositories_DNSFailureIsUnreachable(t *testing.T) {
+	h, rs, _, _ := repoHandler(t)
+	allowLoopback(t)
+	validateURL = func(context.Context, string) error {
+		return &net.DNSError{Err: "server misbehaving", Name: "x", Server: "10.43.0.10:53"}
+	}
+	for kind, url := range map[string]string{"http": "https://x/charts", "oci": "oci://x/charts"} {
+		save := doReq(t, adminUser, "local", http.MethodPost, "/settings/helm-repositories",
+			`{"name":"x","kind":"`+kind+`","url":"`+url+`"}`, h.HandleCreateRepository, nil)
+		link := doReq(t, testUser, "local", http.MethodPut, "/",
+			`{"kind":"`+strings.Replace(kind, "http", "repo", 1)+`","ref":"`+url+`"}`, h.HandleLinkSource, webParams)
+		for what, rr := range map[string]*httptest.ResponseRecorder{"save": save, "link": link} {
+			if _, msg := errReason(t, rr); rr.Code != http.StatusBadGateway || msg != msgSourceUnreachable || strings.Contains(rr.Body.String(), "10.43") {
+				t.Errorf("%s %s: status %d body %s", what, kind, rr.Code, rr.Body)
+			}
+		}
+	}
+	if len(rs.repos) != 0 {
+		t.Errorf("unchecked repository stored: %v", rs.repos)
 	}
 }
 
