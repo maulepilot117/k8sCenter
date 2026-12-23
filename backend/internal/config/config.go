@@ -36,12 +36,14 @@ type Config struct {
 	AI          AIConfig          `koanf:"ai"`
 }
 
-// AI requires PostgreSQL and a dedicated KUBECENTER_AI_ENCRYPTIONKEY
-// (at least 32 bytes). KUBECENTER_AI_ENABLED defaults to false. Missing
+// AI requires PostgreSQL and either a mounted KUBECENTER_AI_KEYFILE
+// or a dedicated KUBECENTER_AI_ENCRYPTIONKEY (at least 32 bytes).
+// KUBECENTER_AI_ENABLED defaults to false. Missing
 // dependencies disable only AI, so recovery and cluster management still work.
 type AIConfig struct {
 	Enabled       bool   `koanf:"enabled"`
 	EncryptionKey string `koanf:"encryptionkey" json:"-"`
+	KeyFile       string `koanf:"keyfile" json:"-"`
 }
 
 // HelmConfig configures Helm release tracking.

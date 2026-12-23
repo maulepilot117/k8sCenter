@@ -16,6 +16,7 @@ type AIStore struct {
 	db      *DB
 	localID string
 	key     string
+	keyFile string
 }
 
 func NewAIStore(db *DB, localID, key string) *AIStore {
@@ -51,9 +52,10 @@ func (s *AIStore) registration(ctx context.Context, tx pgx.Tx, cluster string, l
 
 // Bind encrypted rules to their registration, policy version and grant row.
 type storedGrant struct {
-	BindingID string
-	Revision  int64
-	Grant     contract.ExportGrant
+	BindingID  string
+	Revision   int64
+	Grant      contract.ExportGrant
+	Generation string
 }
 
 func (s *AIStore) Policies(ctx context.Context, cluster string) (contract.PolicySet, error) {
@@ -64,8 +66,12 @@ func (s *AIStore) Policies(ctx context.Context, cluster string) (contract.Policy
 		if err != nil || p.Revision == 0 {
 			return err
 		}
+		keys, err := s.keyring()
+		if err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `
-			SELECT g.id::text, g.route_id, g.route_revision, g.key_version, g.ciphertext
+			SELECT `+grantFields+`
 			FROM ai_export_grants g JOIN ai_policies p ON p.id = g.policy_id
 			WHERE p.binding_id = $1 AND p.generation = $2
 			ORDER BY g.id`, p.BindingID, p.Generation)
@@ -74,29 +80,23 @@ func (s *AIStore) Policies(ctx context.Context, cluster string) (contract.Policy
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var id, route string
-			var rev int64
-			var version int
-			var ciphertext []byte
-			if err := rows.Scan(&id, &route, &rev, &version, &ciphertext); err != nil {
-				return err
-			}
-			data, err := Decrypt(ciphertext, s.key)
+			var g encryptedGrant
+			err := rows.Scan(&g.owner, &g.id, &g.route, &g.binding, &g.generation, &g.revision, &g.routeRev, &g.version, &g.ciphertext)
 			if err != nil {
 				return err
 			}
-			var row storedGrant
-			if err := json.Unmarshal(data, &row); err != nil {
+			grant, err := keys.openGrant(g)
+			if err != nil {
 				return err
 			}
-			if version != 1 || row.BindingID != p.BindingID || row.Revision != p.Revision || row.Grant.ID != id || row.Grant.RouteID != route || row.Grant.RouteRev != rev {
-				return errors.New("AI grant binding mismatch")
-			}
-			p.Grants = append(p.Grants, row.Grant)
+			p.Grants = append(p.Grants, grant)
 		}
 		return rows.Err()
 	})
-	return p, err
+	if err != nil {
+		return contract.PolicySet{}, err
+	}
+	return p, nil
 }
 
 // policyReplay runs under the registration row lock. The receipt and grants
@@ -134,6 +134,10 @@ func policyReplay(ctx context.Context, tx pgx.Tx, actor string, p contract.Polic
 // the same row. A failed replacement leaves the previous grant set intact.
 func (s *AIStore) PutPolicies(ctx context.Context, owner string, p contract.PolicySet) error {
 	err := pgx.BeginFunc(ctx, s.db.Pool, func(tx pgx.Tx) error {
+		keys, err := s.lockGrantKeys(ctx, tx)
+		if err != nil {
+			return err
+		}
 		current, err := s.registration(ctx, tx, p.ClusterID, true)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return contract.ErrConflict
@@ -153,13 +157,13 @@ func (s *AIStore) PutPolicies(ctx context.Context, owner string, p contract.Poli
 		if current.Revision != p.Revision {
 			return contract.ErrConflict
 		}
-		var policyID string
+		var policyID, policyOwner string
 		err = tx.QueryRow(ctx, `
 			INSERT INTO ai_policies (binding_id, generation, owner_id, revision)
 			VALUES ($1, $2, $3, 1)
 			ON CONFLICT (binding_id) DO UPDATE SET revision = ai_policies.revision + 1, updated_at = now()
 			WHERE ai_policies.generation = $2 AND ai_policies.revision = $4
-			RETURNING id::text`, p.BindingID, p.Generation, owner, p.Revision).Scan(&policyID)
+			RETURNING id::text, owner_id`, p.BindingID, p.Generation, owner, p.Revision).Scan(&policyID, &policyOwner)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return contract.ErrConflict
 		}
@@ -176,17 +180,13 @@ func (s *AIStore) PutPolicies(ctx context.Context, owner string, p contract.Poli
 					expires = r.ExpiresAt
 				}
 			}
-			data, err := json.Marshal(storedGrant{p.BindingID, p.Revision + 1, g})
-			if err != nil {
-				return err
-			}
-			ciphertext, err := Encrypt(data, s.key)
+			ciphertext, version, err := keys.sealGrant(policyOwner, p.BindingID, p.Generation, p.Revision+1, g)
 			if err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `
 				INSERT INTO ai_export_grants (id, policy_id, generation, route_id, route_revision, ciphertext, key_version, expires_at)
-				VALUES ($1, $2, $3, $4, $5, $6, 1, $7)`, g.ID, policyID, p.Generation, g.RouteID, g.RouteRev, ciphertext, expires)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, g.ID, policyID, p.Generation, g.RouteID, g.RouteRev, ciphertext, version, expires)
 			if err != nil {
 				return err
 			}

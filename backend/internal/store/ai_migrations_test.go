@@ -64,6 +64,11 @@ func TestAIPolicyMigration(t *testing.T) {
 		db.Close()
 	}
 
+	// Restart upgraded to head. Pin back to 45 while newer tables are empty.
+	if err := m.Migrate(45); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		t.Fatal(err)
+	}
+	assertVersion(45, false)
 	// Bypassing the operator command dirties the target before running SQL.
 	if err := m.Migrate(44); err == nil || !strings.Contains(err.Error(), "AI policies exist") {
 		t.Fatalf("raw downgrade with data: %v", err)
@@ -168,4 +173,90 @@ func TestAIPolicyMigrationGuards(t *testing.T) {
 	if v, dirty, err := m.Version(); err != nil || v != 45 || !dirty || !columnExists(t, pool, "clusters", "ai_binding_id") {
 		t.Fatalf("changed dirty schema: version %d, dirty %v, error %v", v, dirty, err)
 	}
+}
+
+func TestAIAuditMigration(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	if err := m.Migrate(45); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewClusterStore(pool, "").EnsureLocal(ctx, "previous", "in-cluster"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_policies(binding_id,generation,owner_id,revision)
+  SELECT ai_binding_id,'local','admin',1 FROM clusters WHERE id='previous'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Migrate(46); err != nil {
+		t.Fatal(err)
+	}
+	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
+	assertClean := func(want uint) {
+		t.Helper()
+		if v, dirty, err := m.Version(); err != nil || v != want || dirty {
+			t.Fatalf("version %d dirty %t: %v", v, dirty, err)
+		}
+		var owner string
+		if err := pool.QueryRow(ctx, "SELECT owner_id FROM ai_policies").Scan(&owner); err != nil || owner != "admin" {
+			t.Fatalf("previous policy lost: %s %v", owner, err)
+		}
+	}
+	for _, stmt := range []string{"UPDATE ai_retention SET days=0", "UPDATE ai_retention SET days=3651", "UPDATE ai_retention SET revision=0"} {
+		if _, err := pool.Exec(ctx, stmt); !isPgError(err, "23514") {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	// An automatic rewrap does not produce audit history. The older
+	// application cannot read the new envelope even at key version 1.
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_export_grants
+		(id,policy_id,generation,route_id,route_revision,ciphertext,key_version,expires_at)
+		SELECT gen_random_uuid(),id,generation,'route',1,'opaque',2,now() FROM ai_policies`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIAuditMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("rollback with encrypted grant: %v", err)
+	}
+	assertClean(46)
+	if tag, err := pool.Exec(ctx, "DELETE FROM ai_export_grants"); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("lost grant: %v", err)
+	}
+	if err := RollbackAIAuditMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	assertClean(45)
+	if columnExists(t, pool, "ai_retention", "days") || columnExists(t, pool, "ai_audit_events", "actor_id") {
+		t.Fatal("audit schema survived downgrade")
+	}
+	if err := m.Migrate(46); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_audit_events(actor_id,attempt_id,operation_id,action,phase)
+ VALUES ('admin',gen_random_uuid(),gen_random_uuid(),'retention.update','attempt')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIAuditMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("history refusal: %v", err)
+	}
+	assertClean(46)
+	for range 2 {
+		db, err := New(ctx, url, 0, 0, testLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+	if err := m.Migrate(46); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		t.Fatal(err)
+	}
+	if tag, err := pool.Exec(ctx, "DELETE FROM ai_audit_events"); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("lost audit event: %v %v", tag, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE ai_retention SET revision=2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIAuditMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("retention refusal: %v", err)
+	}
+	assertClean(46)
 }

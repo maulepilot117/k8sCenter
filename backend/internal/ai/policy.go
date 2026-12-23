@@ -28,6 +28,7 @@ type PolicyStore interface {
 type Service struct {
 	Store   PolicyStore
 	Clients k8s.ClusterClients
+	Audit   AuditStore
 }
 
 func denied() contract.Decision { return contract.Decision{Reason: "export_denied"} }

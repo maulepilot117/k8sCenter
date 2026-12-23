@@ -13,11 +13,20 @@ import (
 // golang-migrate commits its dirty marker before running a down file. Instead,
 // commit the version change and the locked, conditional DDL in one transaction.
 func RollbackAIPolicyMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 45, "migrations/000045_ai_policy.down.sql")
+}
+
+// RollbackAIAuditMigration only permits an empty history and untouched settings.
+func RollbackAIAuditMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 46, "migrations/000046_ai_audit.down.sql")
+}
+
+func rollbackAI(ctx context.Context, databaseURL string, from int64, file string) error {
 	u, err := url.Parse(databaseURL)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || len(u.Path) < 2 {
 		return errors.New("provide an explicit PostgreSQL URL including the database name")
 	}
-	down, err := migrationsFS.ReadFile("migrations/000045_ai_policy.down.sql")
+	down, err := migrationsFS.ReadFile(file)
 	if err != nil {
 		return err
 	}
@@ -49,13 +58,13 @@ func RollbackAIPolicyMigration(ctx context.Context, databaseURL string) error {
 		if _, err := tx.Exec(ctx, "LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE schema_migrations SET version = 44
-			WHERE version = 45 AND NOT dirty AND (SELECT count(*) FROM schema_migrations) = 1`)
+		tag, err := tx.Exec(ctx, `UPDATE schema_migrations SET version = version - 1
+			WHERE version = $1 AND NOT dirty AND (SELECT count(*) FROM schema_migrations) = 1`, from)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() != 1 {
-			return errors.New("rollback requires exactly one clean schema_migrations row at version 45")
+			return errors.New("rollback requires exactly one clean schema_migrations row at the requested version")
 		}
 		_, err = tx.Exec(ctx, string(down))
 		return err

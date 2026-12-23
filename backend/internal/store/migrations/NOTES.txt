@@ -1383,3 +1383,28 @@ Recovery only if you already bypassed the command with raw migrate down:
   Confirm 45 | f before restarting the version 45 backend. For any other
   failure or uncertain schema state, investigate or restore the backup.
   Never force a version based on the dirty flag alone.
+
+------------------------------------------------------------------------
+000046_ai_audit
+------------------------------------------------------------------------
+
+Audit rows contain metadata only and survive deletion of related content.
+Retention starts at 90 days and permits 1 through 3650 days. A paired
+attempt and outcome expire together once both are past the cutoff.
+
+For operational rollback, disable AI and keep schema 46. Never delete
+history or reset settings to permit a downgrade. For an unused installation,
+back up the database and stop all writers as described for 000045. From
+backend/ set KUBECENTER_ROLLBACK_DATABASE_URL as above and run:
+
+    go run ./cmd/rollback-ai-policy -from 46
+
+Unset the variable. Confirm SELECT version, dirty FROM schema_migrations;
+returns 45 | f before deploying a version 45 backend. The command requires
+clean version 46 and refuses if any grant or audit event exists, the key
+version has advanced, or the retention row has changed. Older backends
+cannot read the new grant envelopes, including those encrypted with the
+original key. Refusal leaves 46 | f and all data intact.
+Raw migrate down can leave a dirty 45 marker on refusal. Keep writers
+stopped and investigate or restore the backup. The force 45 instructions
+for migration 000045 do not apply to a failed downgrade from 46.

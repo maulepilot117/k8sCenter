@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"os"
 	"time"
@@ -12,13 +13,20 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 1 || os.Getenv("KUBECENTER_ROLLBACK_DATABASE_URL") == "" {
-		log.Fatal("set KUBECENTER_ROLLBACK_DATABASE_URL and run rollback-ai-policy without arguments")
+	from := flag.Int("from", 45, "AI schema version to roll back by one step (45 or 46)")
+	flag.Parse()
+	url := os.Getenv("KUBECENTER_ROLLBACK_DATABASE_URL")
+	if flag.NArg() != 0 || url == "" || (*from != 45 && *from != 46) {
+		log.Fatal("set KUBECENTER_ROLLBACK_DATABASE_URL and specify -from 45 or -from 46")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := store.RollbackAIPolicyMigration(ctx, os.Getenv("KUBECENTER_ROLLBACK_DATABASE_URL")); err != nil {
+	rollback := store.RollbackAIPolicyMigration
+	if *from == 46 {
+		rollback = store.RollbackAIAuditMigration
+	}
+	if err := rollback(ctx, url); err != nil {
 		log.Fatal(err)
 	}
-	log.Print("rolled back migration 000045 to clean version 44")
+	log.Printf("rolled back migration %06d to clean version %d", *from, *from-1)
 }

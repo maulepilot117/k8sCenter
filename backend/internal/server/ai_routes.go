@@ -1,8 +1,10 @@
 package server
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -10,8 +12,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
+	"golang.org/x/time/rate"
 	kjson "sigs.k8s.io/json"
 )
 
@@ -20,10 +24,29 @@ import (
 // Admins GET /admin/policies for the selected cluster and PUT the replacement
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
-	ar.Post("/ai/capabilities", s.handleAIEligibility)
+	ar.Post("/ai/capabilities", aiAdmission(4, 60, s.handleAIEligibility))
 	admin := ar.With(middleware.RequireAdmin)
 	admin.Get("/ai/admin/policies", s.handleAIPolicies)
-	admin.Put("/ai/admin/policies", s.handleAIPolicies)
+	// RequireAdmin runs before admission so denied requests cannot drain write budgets.
+	admin.Put("/ai/admin/policies", aiAdmission(1, 30, s.handleAIPolicies))
+	admin.Get("/ai/admin/audit", s.handleAIAudit)
+	admin.Get("/ai/admin/retention", s.handleAIRetention)
+	admin.Put("/ai/admin/retention", aiAdmission(1, 30, s.handleAIRetention))
+}
+
+// Each route gets one token bucket per replica. Reject before decoding
+// or writing attempts, with constant memory regardless of actor count.
+func aiAdmission(perSecond rate.Limit, burst int, next http.HandlerFunc) http.HandlerFunc {
+	limiter := rate.NewLimiter(perSecond, burst)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !limiter.Allow() {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Retry-After", "1")
+			httputil.WriteErrorWithReason(w, http.StatusTooManyRequests, "AI request limit exceeded", "ai_rate_limited", nil)
+			return
+		}
+		next(w, r)
+	}
 }
 
 func aiUnavailable(w http.ResponseWriter) {
@@ -32,7 +55,7 @@ func aiUnavailable(w http.ResponseWriter) {
 
 func (s *Server) aiAvailable(w http.ResponseWriter) bool {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.AI == nil || s.AI.Store == nil || s.AI.Clients == nil || len(strings.TrimSpace(s.Config.AI.EncryptionKey)) < 32 {
+	if s.AI == nil || s.AI.Store == nil || s.AI.Clients == nil || s.AI.Audit == nil || (strings.TrimSpace(s.Config.AI.KeyFile) == "" && len(strings.TrimSpace(s.Config.AI.EncryptionKey)) < 32) {
 		aiUnavailable(w)
 		return false
 	}
@@ -50,7 +73,7 @@ func decodeAI(w http.ResponseWriter, r *http.Request, v any) bool {
 			return true
 		}
 	}
-	httputil.WriteErrorWithReason(w, 400, "Invalid AI request", "invalid_request", nil)
+
 	return false
 }
 
@@ -73,39 +96,94 @@ func validAIGrantFields(body []byte) bool {
 	return true
 }
 
-func (s *Server) handleAIEligibility(w http.ResponseWriter, r *http.Request) {
+var (
+	errAIInvalid = errors.New("invalid AI request")
+	errAIPolicy  = errors.New("invalid AI policy")
+	errAIDenied  = errors.New("AI export denied")
+)
+
+// Decode before logging only to extract a canonical policy operation ID.
+// No response is sent until both the attempt and the outcome are durable.
+func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string, body any, run func(*auth.User, *contract.AuditEntry) (any, error)) {
 	u, ok := httputil.RequireUser(w, r)
 	if !ok || !s.aiAvailable(w) {
 		return
 	}
+	entry := contract.AuditEntry{ActorID: u.ID, Action: action}
+	valid := decodeAI(w, r, body)
+	if action != "retention.update" {
+		cluster := middleware.ClusterIDFromContext(r.Context())
+		if validAIClusterID(cluster) {
+			entry.ClusterID = cluster
+		} else {
+			valid = false
+		}
+	}
+	if p, ok := body.(*contract.PolicySet); ok && valid {
+		entry.OperationID = string(p.OperationID)
+	}
+	var data any
+	err := ai.RunAudited(r.Context(), s.AI.Audit, entry, func(e *contract.AuditEntry) error {
+		if !valid {
+			return errAIInvalid
+		}
+		var err error
+		data, err = run(u, e)
+		return err
+	})
+	switch {
+	case err == nil:
+		httputil.WriteData(w, data)
+	case errors.Is(err, errAIInvalid):
+		httputil.WriteErrorWithReason(w, 400, "Invalid AI request", "invalid_request", nil)
+	case errors.Is(err, errAIPolicy):
+		httputil.WriteErrorWithReason(w, 400, "Invalid export policy", "invalid_policy", nil)
+	case errors.Is(err, errAIDenied):
+		httputil.WriteErrorWithReason(w, 403, "AI export denied", "export_denied", nil)
+	case errors.Is(err, contract.ErrConflict):
+		if action == "retention.update" {
+			httputil.WriteErrorWithReason(w, 409, "AI retention changed", "retention_conflict", nil)
+			return
+		}
+		httputil.WriteErrorWithReason(w, 409, "AI policy or registration changed", "policy_conflict", nil)
+	default:
+		aiUnavailable(w)
+	}
+}
+
+func (s *Server) handleAIEligibility(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		GrantID      string `json:"grantId"`
 		AssignmentID string `json:"assignmentId"`
 	}
-	if !decodeAI(w, r, &req) {
-		return
-	}
-	d, err := s.AI.Eligible(r.Context(), u, middleware.ClusterIDFromContext(r.Context()), req.GrantID, req.AssignmentID)
-	if err != nil {
-		aiUnavailable(w)
-		return
-	}
-	if !d.Allowed {
-		httputil.WriteErrorWithReason(w, 403, "AI export denied", d.Reason, nil)
-		return
-	}
-	httputil.WriteData(w, map[string]bool{"eligible": true})
+	s.aiAudited(w, r, "eligibility.check", &req, func(u *auth.User, e *contract.AuditEntry) (any, error) {
+		d, err := s.AI.Eligible(r.Context(), u, e.ClusterID, req.GrantID, req.AssignmentID)
+		if err != nil {
+			return nil, err
+		}
+		if !d.Allowed {
+			e.Verdict, e.Outcome = "deny", "denied"
+			return nil, errAIDenied
+		}
+		// Correlate opaque administrator labels without copying them into audit history.
+		fingerprint := func(label string) string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(label))) }
+		e.RouteID = fingerprint(d.Scope.RouteID)
+		e.AgentID = fingerprint(d.Scope.AgentID)
+		e.Model = fingerprint(d.Scope.Model)
+		e.Verdict = "allow"
+		e.AgentRev, e.RouteRev, e.PolicyRev = d.Scope.AgentRev, d.Scope.RouteRev, d.Scope.PolicyRev
+		e.BindingID = d.Scope.BindingID
+		return map[string]bool{"eligible": true}, nil
+	})
 }
 
 func (s *Server) handleAIPolicies(w http.ResponseWriter, r *http.Request) {
-	u, ok := httputil.RequireUser(w, r)
-	if !ok || !s.aiAvailable(w) {
-		return
-	}
 	ctx := r.Context()
-	cluster := middleware.ClusterIDFromContext(ctx)
 	if r.Method == http.MethodGet {
-		p, err := s.AI.Store.Policies(ctx, cluster)
+		if !s.aiAvailable(w) {
+			return
+		}
+		p, err := s.AI.Store.Policies(ctx, middleware.ClusterIDFromContext(ctx))
 		if err != nil {
 			aiUnavailable(w)
 			return
@@ -114,29 +192,20 @@ func (s *Server) handleAIPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p contract.PolicySet
-	if !decodeAI(w, r, &p) {
-		return
-	}
-	if !ai.ValidPolicies(p) {
-		httputil.WriteErrorWithReason(w, 400, "Invalid export policy", "invalid_policy", nil)
-		return
-	}
-	err := contract.ErrConflict
-	if p.ClusterID == cluster {
-		err = s.AI.Store.PutPolicies(ctx, u.ID, p)
-	}
-	if errors.Is(err, contract.ErrConflict) {
-		httputil.WriteErrorWithReason(w, 409, "AI policy or registration changed", "policy_conflict", nil)
-		return
-	}
-	if err != nil {
-		aiUnavailable(w)
-		return
-	}
-	// Optional operationId deduplicates the same PUT by this admin for the
-	// lifetime of this registration. Without it, every PUT uses revision CAS.
-	// Both an initial success and an identical replay return the original
-	// replacement, even if a later admin has since applied a different policy.
-	p.Revision++
-	httputil.WriteData(w, p)
+	s.aiAudited(w, r, "policy.replace", &p, func(u *auth.User, e *contract.AuditEntry) (any, error) {
+		if !ai.ValidPolicies(p) {
+			return nil, errAIPolicy
+		}
+		if p.ClusterID != e.ClusterID {
+			return nil, contract.ErrConflict
+		}
+		if err := s.AI.Store.PutPolicies(ctx, u.ID, p); err != nil {
+			return nil, err
+		}
+		// Identical operation retries return the original replacement even
+		// after another admin has moved the policy forward.
+		p.Revision++
+		e.PolicyRev = p.Revision
+		return p, nil
+	})
 }

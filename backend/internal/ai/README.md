@@ -2,7 +2,8 @@
 
 The policy API checks eligibility. It never contacts a provider or grants user consent.
 The routes are off by default. Enabling them requires `KUBECENTER_AI_ENABLED=true`,
-PostgreSQL and a dedicated `KUBECENTER_AI_ENCRYPTIONKEY` of at least 32 bytes.
+PostgreSQL and exactly one dedicated key source. Use `KUBECENTER_AI_KEYFILE`
+for rotation or `KUBECENTER_AI_ENCRYPTIONKEY` for a single version 1 key.
 To disable AI, turn the flag off and keep the schema. See the
 [migration notes](../store/migrations/NOTES.txt) for an offline downgrade.
 
@@ -71,3 +72,74 @@ assignment. For a single binding, existing grants with top-level `agentId`,
 grant. Each shared grant supports up to 64 distinct assignments, with up to
 32 rules per assignment and 32 on the grant. The complete request must fit
 within 128 KiB.
+
+## Rotating encryption keys
+
+Mount a read-only file outside PostgreSQL. Set `KUBECENTER_AI_KEYFILE` to its
+path. The file is a JSON object with an integer `active` and a `keys` object
+mapping positive version numbers to independent secrets of at least 32 bytes
+each. The maximum file size is 64 KiB. Use high-entropy keys and never reuse
+a version number with a different secret.
+
+1. To transition from the environment key, put its exact value in `keys["1"]`
+   with `active` set to 1, unset the environment key and restart the backend.
+   Verify that an administrator can still read the policy. A missing or invalid
+   key source at startup disables AI until the configuration is fixed and the
+   backend restarts.
+2. Add the new key under a higher version and keep the old keys. Publish the
+   complete file atomically. Verify that the backend sees the updated mount
+   before activating the new version. Avoid a Secret `subPath` mount that
+   would keep the old file.
+3. Increase `active` and replace the file again. The backend reloads it per
+   operation and re-encrypts up to 32 grants per minute. Grant updates and
+   rotation lock the same version row. A stale writer cannot move the version
+   backwards. PostgreSQL stores the version number and ciphertext only.
+4. Verify the write version and the remaining grant counts on the primary.
+   For example, when activating version 2, the first query must return 2 and
+   the second must show no other versions. Confirm reads succeed before
+   retiring the old key from the mount. Keep recovery keys for backups that
+   still contain older ciphertext under the backup retention policy.
+
+```sql
+SELECT version FROM ai_key_state WHERE singleton;
+SELECT key_version, count(*) FROM ai_export_grants GROUP BY key_version;
+```
+
+New records bind the owner, row, purpose, revision and key version inside the
+encrypted envelope. Older grants lack the encrypted owner. Their first rewrap
+checks the original binding, route, row and revision, then binds the owner from
+the policy row. After upgrading, keep schema 46 when disabling AI. The previous
+backend cannot read new envelopes, even when the key is still version 1.
+
+## Audit and retention
+
+Installation administrators can use these endpoints across all clusters.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/v1/ai/admin/audit` | Returns up to 100 newest events. Filter by `actorId`, `action`, `clusterId`, `operationId`, `since`, `before` or `limit` (1–100). Times are RFC 3339, including `since` and excluding `before`. |
+| `GET /api/v1/ai/admin/retention` | Returns `days` and `revision`. Retention starts at 90 days. |
+| `PUT /api/v1/ai/admin/retention` | Send the current `revision` and `days` from 1 through 3650. A stale revision returns 409. |
+
+An admitted eligibility check or policy or retention update writes an attempt
+before performing the action, then a separate outcome. Each retry gets its
+own attempt ID. The same operation ID links policy retries. A missing outcome
+means the result is unknown. If the caller receives 503 after a write, reread
+the current revision before retrying. Never infer from a 503 that a committed
+change was rolled back.
+
+The audit API records metadata only. Successful eligibility checks use stable
+SHA-256 fingerprints for model, agent and route labels. These enable correlation
+and can be guessed for predictable labels. Never put credentials in identifiers.
+The API accepts no prompt, response or log fields.
+
+Each backend replica admits four eligibility checks per second (burst 60)
+and one update per second per admin write endpoint (burst 30). Authentication,
+admin authorization and admission checks precede the AI audit gate. Rate limits
+return 429. Rejected requests at these earlier boundaries do not create AI events.
+
+Expiry continues when AI is disabled or its keys are unavailable. The existing
+maintenance loop checks once per minute while enabled and hourly while disabled,
+with bounded catch-up batches when behind. Attempts and outcomes expire together
+once both have aged out. Deleting a cluster or changing its policy does not erase
+history. Database backups expire independently.

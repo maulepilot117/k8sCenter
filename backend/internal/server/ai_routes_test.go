@@ -132,7 +132,7 @@ func aiFixture(t *testing.T) (*ai.Service, *aiClients) {
 	t.Helper()
 	pod := &unstructured.Unstructured{Object: map[string]any{"kind": "Pod", "apiVersion": "v1", "metadata": map[string]any{"name": "api", "namespace": "dev", "uid": "uid1"}}}
 	c := &aiClients{generation: "local", dyn: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), pod)}
-	return &ai.Service{Store: &aiMemoryStore{p: contract.PolicySet{ClusterID: "local", BindingID: "binding", Generation: "local"}}, Clients: c}, c
+	return &ai.Service{Audit: &aiAuditFixture{retention: contract.Retention{Days: 90, Revision: 1}}, Store: &aiMemoryStore{p: contract.PolicySet{ClusterID: "local", BindingID: "binding", Generation: "local"}}, Clients: c}, c
 }
 
 func TestAIRouteBoundaries(t *testing.T) {

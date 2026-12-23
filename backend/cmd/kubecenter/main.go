@@ -231,8 +231,14 @@ func main() {
 			// Initialize settings, user, and cluster stores
 			dbPing = db.Ping
 			dbPool = db.Pool
-			if cfg.AI.Enabled && len(strings.TrimSpace(cfg.AI.EncryptionKey)) >= 32 {
-				aiService = &ai.Service{Store: appstore.NewAIStore(db, cfg.ClusterID, cfg.AI.EncryptionKey)}
+			aiStore := initAIStore(db, cfg)
+			rotateAI := aiStore != nil && cfg.AI.KeyFile != ""
+			if aiStore != nil {
+				aiService = &ai.Service{Store: aiStore, Audit: aiStore}
+			} else {
+				// Expiry is independent of provider access and key availability.
+				// This keyless store is never exposed to the HTTP service.
+				aiStore = appstore.NewAIStore(db, cfg.ClusterID, "")
 			}
 			userStore = appstore.NewUserStore(db.Pool)
 			encKey := cfg.DataEncryptionKey()
@@ -268,10 +274,21 @@ func main() {
 				recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
 				ticker := time.NewTicker(24 * time.Hour)
 				defer ticker.Stop()
+				aiTimer := time.NewTimer(0)
+				defer aiTimer.Stop()
 				for {
 					select {
 					case <-ctx.Done():
 						return
+					case <-aiTimer.C:
+						next := time.Minute
+						recoverutil.Tick(ctx, logger, "AI record maintenance", func(ctx context.Context) {
+							behind := maintainAI(ctx, logger, aiStore, rotateAI)
+							if !cfg.AI.Enabled && !behind {
+								next = time.Hour
+							}
+						})
+						aiTimer.Reset(next)
 					case <-ticker.C:
 						recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
 					}
@@ -465,7 +482,7 @@ func main() {
 	if aiService != nil {
 		aiService.Clients = clusterRouter
 	} else if cfg.AI.Enabled {
-		logger.Warn("AI unavailable: PostgreSQL and a dedicated AI encryption key are required")
+		logger.Warn("AI unavailable: configure PostgreSQL and exactly one valid AI key source")
 	}
 	clusterRouter.StartCacheSweeper(ctx)
 	// F#9 — wire the multi-cluster router into AccessChecker so SARs against
