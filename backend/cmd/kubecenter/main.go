@@ -235,7 +235,7 @@ func main() {
 			rotateAI := aiStore != nil && cfg.AI.KeyFile != ""
 			if aiStore != nil {
 				if router := initAIRouter(aiStore, cfg.AI, k8sClient.BaseConfig().Host); router != nil {
-					aiService = &ai.Service{Store: aiStore, Audit: aiStore, Router: router}
+					aiService = &ai.Service{Store: aiStore, Audit: aiStore, Usage: aiStore, Router: router}
 				}
 			} else {
 				// Expiry is independent of provider access and key availability.

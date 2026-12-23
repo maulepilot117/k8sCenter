@@ -4,12 +4,131 @@ package contract
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
 
 var ErrConflict = errors.New("AI policy revision or registration changed")
+
+var (
+	ErrBudgetExceeded = errors.New("AI budget unavailable or exhausted")
+	ErrInvalidUsage   = errors.New("invalid AI usage")
+)
+
+// Request carries projected content only. Scope is used for local checks
+// and must never be serialized into the provider request.
+type Request struct {
+	Scope           Scope        `json:"-"`
+	Messages        []Message    `json:"messages"`
+	EvidenceIDs     []string     `json:"evidenceIds,omitempty"`
+	Tools           []ToolSchema `json:"tools,omitempty"`
+	MaxOutputTokens int64        `json:"maxOutputTokens"`
+}
+
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+type ToolSchema struct {
+	Name   string          `json:"name"`
+	Schema json.RawMessage `json:"schema"`
+}
+type ToolProposal struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+type Delta struct {
+	Kind       string        `json:"kind"`
+	Text       string        `json:"text,omitempty"`
+	EvidenceID string        `json:"evidenceId,omitempty"`
+	Proposal   *ToolProposal `json:"proposal,omitempty"`
+	Usage      *Usage        `json:"usage,omitempty"`
+}
+
+// Usage counts one attempt. Bytes measures the serialized request body.
+// A zero amount is confirmed only when its corresponding flag is true.
+type Usage struct {
+	Bytes        int64  `json:"bytes"`
+	BytesKnown   bool   `json:"bytesKnown"`
+	InputTokens  int64  `json:"inputTokens"`
+	InputKnown   bool   `json:"inputKnown"`
+	OutputTokens int64  `json:"outputTokens"`
+	OutputKnown  bool   `json:"outputKnown"`
+	CostMicros   int64  `json:"costMicros"`
+	CostKnown    bool   `json:"costKnown"`
+	Currency     string `json:"currency,omitempty"`
+}
+
+func (u Usage) Valid() bool {
+	if u.Bytes < 0 || u.InputTokens < 0 || u.OutputTokens < 0 || u.InputTokens > math.MaxInt64-u.OutputTokens || u.CostMicros < 0 ||
+		(!u.BytesKnown && u.Bytes != 0) || (!u.InputKnown && u.InputTokens != 0) || (!u.OutputKnown && u.OutputTokens != 0) {
+		return false
+	}
+	if !u.CostKnown {
+		return u.Currency == "" && u.CostMicros == 0
+	}
+	return len(u.Currency) == 3 && strings.IndexFunc(u.Currency, func(c rune) bool { return c < 'A' || c > 'Z' }) < 0
+}
+
+// Tokens is the sum of the known components of a validated value.
+func (u Usage) Tokens() int64 { return u.InputTokens + u.OutputTokens }
+
+func (u Usage) ValidMaximum() bool {
+	return u.Valid() && u.Bytes > 0 && u.InputTokens > 0 && u.OutputTokens > 0
+}
+
+func (u Usage) Fits(max Usage) bool {
+	return max.ValidMaximum() && u.Valid() && u.Bytes <= max.Bytes && u.InputTokens <= max.InputTokens && u.OutputTokens <= max.OutputTokens &&
+		(!max.CostKnown || !u.CostKnown || u.Currency == max.Currency && u.CostMicros <= max.CostMicros)
+}
+
+// Budget describes one fixed accounting window. Empty selectors match
+// everyone. A nil cost cap still enforces calls, bytes and tokens.
+type Budget struct {
+	ID, ActorID, BindingID, RouteID, AgentID, Model string
+	StartsAt, EndsAt                                time.Time
+	Calls, Bytes, Tokens                            int64
+	CostMicros                                      *int64
+	Currency                                        string
+}
+
+// ValidBudgetScope checks the identity needed for accounting. Consent,
+// RBAC and evidence authorization are independent dispatch preconditions.
+func ValidBudgetScope(s Scope, now time.Time) bool {
+	for _, id := range []string{s.ActorID, s.SessionID, s.ClusterID, s.BindingID, s.Generation, s.AgentID, s.RouteID, s.Model} {
+		if id == "" || len(id) > 1024 || strings.TrimSpace(id) != id {
+			return false
+		}
+	}
+	return s.AgentRev > 0 && s.RouteRev > 0 && s.PolicyRev > 0 && s.MaxBytes >= 0 && s.ExpiresAt.After(now)
+}
+
+// UsageCount uses decimal strings for exact sums across many budget
+// windows. Individual measurements are int64, lifetime totals can exceed it.
+type UsageCount struct {
+	Known           string `json:"known"`
+	Reserved        string `json:"reserved"`
+	UnknownAttempts int64  `json:"unknownAttempts"`
+}
+type CurrencyUsage struct {
+	Currency string     `json:"currency"`
+	Micros   UsageCount `json:"micros"`
+}
+type UsageSummary struct {
+	Attempts            int64           `json:"attempts"`
+	Pending             int64           `json:"pending"`
+	Uncertain           int64           `json:"uncertain"`
+	Settled             int64           `json:"settled"`
+	Bytes               UsageCount      `json:"bytes"`
+	InputTokens         UsageCount      `json:"inputTokens"`
+	OutputTokens        UsageCount      `json:"outputTokens"`
+	Costs               []CurrencyUsage `json:"costs"`
+	UnknownCostAttempts int64           `json:"unknownCostAttempts"`
+}
 
 type Scope struct {
 	ActorID         string    `json:"actorId"`

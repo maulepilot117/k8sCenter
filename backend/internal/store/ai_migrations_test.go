@@ -260,3 +260,101 @@ func TestAIAuditMigration(t *testing.T) {
 	}
 	assertClean(46)
 }
+
+func TestAIUsageMigration(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
+	if err := m.Migrate(47); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_connections(owner_id,shared,kind,endpoint)
+		VALUES ('admin',true,'custom','https://example.org')`); err != nil {
+		t.Fatal(err)
+	}
+	assertClean := func(want uint) {
+		t.Helper()
+		if v, dirty, err := m.Version(); err != nil || v != want || dirty {
+			t.Fatalf("want clean %d, got %d dirty %t: %v", want, v, dirty, err)
+		}
+		var retained bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM ai_connections
+			WHERE owner_id='admin' AND endpoint='https://example.org' AND revision=1)`).Scan(&retained); err != nil || !retained {
+			t.Fatalf("lost existing connection: %v", err)
+		}
+		if columnExists(t, pool, "ai_budgets", "id") != (want == 48) ||
+			columnExists(t, pool, "ai_reservations", "attempt_id") != (want == 48) {
+			t.Fatalf("unexpected usage schema at %d", want)
+		}
+	}
+	refuse := func() {
+		t.Helper()
+		if err := RollbackAIUsageMigration(ctx, url); !isPgError(err, "P0001") {
+			t.Fatalf("expected usage rollback refusal: %v", err)
+		}
+		assertClean(48)
+	}
+	if err := m.Migrate(48); err != nil {
+		t.Fatal(err)
+	}
+	assertClean(48)
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_budgets(id, starts_at, ends_at, calls, bytes, tokens)
+		VALUES (gen_random_uuid(),now(),now()+interval '1 day',1,100,20)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"UPDATE ai_budgets SET ends_at=starts_at",
+		"UPDATE ai_budgets SET calls=0",
+		"UPDATE ai_budgets SET cost_micros=1",
+	} {
+		if _, err := pool.Exec(ctx, stmt); !isPgError(err, "23514") {
+			t.Fatalf("missing constraint for %s: %v", stmt, err)
+		}
+	}
+	refuse()
+	if tag, err := pool.Exec(ctx, "DELETE FROM ai_budgets WHERE calls=1"); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("lost budget: %v %v", tag, err)
+	}
+	const reserve = `INSERT INTO ai_reservations(attempt_id, actor_id, cluster_id, binding_id, route_id, route_revision,
+		agent_id, agent_revision, model, policy_revision, max_bytes, max_input_tokens, max_output_tokens)
+		VALUES ('19703aea-f4c6-4f38-ada4-72869f3c6763','user','local','binding','route',1,'agent',1,'model',1,100,10,10)`
+	if _, err := pool.Exec(ctx, reserve); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, reserve); !isPgError(err, "23505") {
+		t.Fatalf("duplicate attempt: %v", err)
+	}
+	for _, stmt := range []string{
+		"UPDATE ai_reservations SET max_input_tokens=9223372036854775807",
+		"UPDATE ai_reservations SET actual_bytes=1",
+		"UPDATE ai_reservations SET settled_at=now(),actual_output_tokens=11",
+		"UPDATE ai_reservations SET settled_at=now(),actual_cost_micros=1",
+	} {
+		if _, err := pool.Exec(ctx, stmt); !isPgError(err, "23514") {
+			t.Fatalf("missing constraint for %s: %v", stmt, err)
+		}
+	}
+	refuse()
+	for range 2 {
+		db, err := New(ctx, url, 0, 0, testLogger())
+		if err != nil {
+			t.Fatalf("restart after refusal: %v", err)
+		}
+		db.Close()
+	}
+	// Startup migrates to head. Exercise the command only at its exact version.
+	if err := m.Migrate(48); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		t.Fatal(err)
+	}
+	if tag, err := pool.Exec(ctx, "DELETE FROM ai_reservations WHERE actor_id='user' AND settled_at IS NULL"); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("lost pending reservation: %v %v", tag, err)
+	}
+	if err := RollbackAIUsageMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	assertClean(47)
+	if err := m.Migrate(48); err != nil {
+		t.Fatal(err)
+	}
+	assertClean(48)
+}

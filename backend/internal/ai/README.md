@@ -252,3 +252,43 @@ maintenance loop checks once per minute while enabled and hourly while disabled,
 with bounded catch-up batches when behind. Attempts and outcomes expire together
 once both have aged out. Deleting a cluster or changing its policy does not erase
 history. Database backups expire independently.
+
+## Budgets and personal usage
+
+`GET /api/v1/ai/me/usage` returns the signed-in user's totals across clusters.
+It accepts no filters or body. Each attempt counts once, even when it uses
+several budgets. The endpoint has a per-replica limit of four reads per
+second with a burst of 60.
+
+- `pending` counts reservations awaiting settlement. `uncertain` counts
+  finalized attempts with at least one missing measurement. `settled` counts
+  fully measured attempts. Together they sum to `attempts`.
+- Bytes measure the serialized request body. For bytes and each token
+  direction, `known` totals confirmed values and `reserved` totals ceilings
+  for missing measurements. Both totals are decimal integer strings to
+  preserve precision across windows. `unknownAttempts` counts missing values.
+- `costs` groups integer millionths by currency. `unknownCostAttempts`
+  includes pending and unpriced attempts. An empty currency list with
+  unknown costs does not establish that the calls were free.
+
+The ledger retains accounting metadata independently of audit expiry.
+It stores no messages, credentials or responses. The totals cover all
+retained attempts, including holds from past budget windows. The ledger
+uses the authenticated actor ID. LDAP IDs include the provider and DN.
+Reassigning the same DN under the same provider can give the new owner
+access to the previous owner's totals. Avoid recycling these identities.
+
+Administrators have no budget editor yet. The internal store accepts
+fixed windows with inclusive starts and exclusive ends. Empty selectors
+match all values. Admission requires at least one matching window and
+capacity in every matching window. A currency cap requires a known
+ceiling in the same currency, including when the cap is zero.
+
+Use `RunBudgeted` inside an authorized `RunAudited` dispatch attempt.
+Never reuse an attempt ID or automatically retry a failed exchange.
+Timeouts and failed settlements retain the reservation. The provider
+contract limits each exchange to 1 MiB of serialized input, 4 MiB of
+decoded response and two minutes, subject to tighter scope, model and
+caller limits. Provider protocols must honor cancellation and supply a
+conservative input token bound before dispatch. No live provider is
+connected in this phase.

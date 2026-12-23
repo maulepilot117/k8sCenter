@@ -25,6 +25,7 @@ import (
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/capabilities", aiAdmission(4, 60, s.handleAIEligibility))
+	ar.Get("/ai/me/usage", aiAdmission(4, 60, s.handleAIUsage))
 	admin := ar.With(middleware.RequireAdmin)
 	s.registerAIConnections(admin, "/ai/admin/connections", true)
 	s.registerAIConnections(ar, "/ai/me/connections", false)
@@ -34,6 +35,29 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	admin.Get("/ai/admin/audit", s.handleAIAudit)
 	admin.Get("/ai/admin/retention", s.handleAIRetention)
 	admin.Put("/ai/admin/retention", aiAdmission(1, 30, s.handleAIRetention))
+}
+
+// Usage is personal across all clusters. Even an administrator cannot select
+// another actor or narrow the totals with query parameters or a request body.
+func (s *Server) handleAIUsage(w http.ResponseWriter, r *http.Request) {
+	u, ok := httputil.RequireUser(w, r)
+	if !ok || !s.aiAvailable(w) {
+		return
+	}
+	if s.AI.Usage == nil || strings.TrimSpace(u.ID) == "" {
+		aiUnavailable(w)
+		return
+	}
+	if r.URL.RawQuery != "" || r.ContentLength != 0 {
+		httputil.WriteErrorWithReason(w, http.StatusBadRequest, "Invalid AI request", "invalid_request", nil)
+		return
+	}
+	summary, err := s.AI.Usage.UsageSummary(r.Context(), u.ID)
+	if err != nil {
+		aiUnavailable(w)
+		return
+	}
+	httputil.WriteData(w, summary)
 }
 
 // Each route gets one token bucket per replica. Reject before decoding

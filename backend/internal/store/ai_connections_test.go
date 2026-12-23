@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/golang-migrate/migrate/v4"
 	"github.com/google/uuid"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
@@ -38,6 +39,10 @@ func TestAIConnectionMigration(t *testing.T) {
 		if got, err := s.Connection(ctx, "admin", c.ID, 1); err != nil || got != c {
 			t.Fatalf("lost connection: %v %v", got, err)
 		}
+	}
+	// Startup migrates to head. Restore version 47 for its rollback guard.
+	if err := m.Migrate(47); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		t.Fatal(err)
 	}
 	for _, stmt := range []string{"UPDATE ai_connections SET revision=0", "UPDATE ai_connections SET kind='unknown'", "UPDATE ai_connections SET shared=false"} {
 		if _, err := pool.Exec(ctx, stmt); !isPgError(err, "23514") {

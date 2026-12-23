@@ -1421,3 +1421,21 @@ Unset the variable and verify version 46 and dirty=false in schema_migrations.
 The command refuses a downgrade if any connection (even revoked), operation
 receipt, credential, model or connection audit event remains. Refusal leaves
 the version and data unchanged. Do not force a downgrade or remove audit data.
+
+000048_ai_usage
+
+Disable AI and keep schema 48 to preserve budgets and usage history. The
+offline command requires clean version 48 and locks both usage tables.
+Any budget or reservation, including a settled attempt, prevents rollback.
+A data refusal leaves version 48 clean and preserves all rows.
+
+If both tables are unused, stop all writers and back up the database as
+described for 000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target
+PostgreSQL URL with the startup schema and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 48
+
+Unset the variable. Check SELECT version, dirty FROM schema_migrations;
+and confirm a single clean version 47 row before deploying a version 47
+backend. Do not delete accounting rows or force a version to bypass a
+refusal. A raw migrate down can leave a dirty marker on refusal.

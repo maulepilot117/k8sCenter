@@ -26,6 +26,11 @@ func RollbackAIConnectionsMigration(ctx context.Context, databaseURL string) err
 	return rollbackAI(ctx, databaseURL, 47, "migrations/000047_ai_connections.down.sql")
 }
 
+// RollbackAIUsageMigration requires empty budget and reservation tables.
+func RollbackAIUsageMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 48, "migrations/000048_ai_usage.down.sql")
+}
+
 func rollbackAI(ctx context.Context, databaseURL string, from int64, file string) error {
 	u, err := url.Parse(databaseURL)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || len(u.Path) < 2 {
