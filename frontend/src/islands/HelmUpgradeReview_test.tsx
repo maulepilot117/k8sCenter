@@ -310,6 +310,28 @@ test("choosing another version keeps values already edited and previewed", async
   expect(posts.at(-1)?.body.values).toBe("a: 2\n");
 });
 
+test("a chart that writes its version with a v can be reviewed and upgraded", async () => {
+  // Artifact Hub lists cert-manager's v1.3.0 as 1.3.0.
+  const posts: Post[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method !== "POST") {
+      return json({ deployed: "v1.0.0", versions: ["1.3.0"] });
+    }
+    posts.push({ path, body: JSON.parse(String(init.body)) });
+    return path.endsWith("/preview")
+      ? json(preview("v1.3.0"))
+      : json({ revision: 4 }, 202);
+  }) as unknown as typeof fetch;
+  open();
+  await waitFor(() => body().getByText("Fixed things"));
+  await act(async () => {
+    fireEvent.click(confirmFor("1.3.0"));
+  });
+  expect(posts.at(-1)?.path).toEndWith("/upgrade");
+  expect(posts.at(-1)?.body.version).toBe("1.3.0");
+});
+
 test("Confirm stays disabled until the preview of a newly chosen version lands", async () => {
   let release: (r: Response) => void = () => {};
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -83,7 +83,8 @@ export default function HelmUpgradeReview({
         values === undefined ? { version } : { version, values },
       );
       if (mine !== seq.current) return;
-      setLastPreview(res.data);
+      // Kept under the version asked for: the chart may write it "v1.2.3".
+      setLastPreview({ ...res.data, toVersion: version });
       if (values === undefined) setText(res.data.values);
       setPreviewedText(values ?? res.data.values);
       setEditable(true);
