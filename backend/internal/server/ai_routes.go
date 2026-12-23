@@ -12,6 +12,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
+	kjson "sigs.k8s.io/json"
 )
 
 // POST /capabilities takes a grantId and, for shared routes, an assignmentId.
@@ -39,11 +40,35 @@ func (s *Server) aiAvailable(w http.ResponseWriter) bool {
 }
 
 func decodeAI(w http.ResponseWriter, r *http.Request, v any) bool {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(v) != nil || decoder.Decode(new(any)) != io.EOF {
-		httputil.WriteErrorWithReason(w, 400, "Invalid AI request", "invalid_request", nil)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
+	if err == nil {
+		// Exact field names and duplicate checks prevent a later key from
+		// silently replacing a deny rule, including via a case variant.
+		strict, err := kjson.UnmarshalStrict(body, v)
+		_, policy := v.(*contract.PolicySet)
+		if err == nil && len(strict) == 0 && (!policy || validAIGrantFields(body)) {
+			return true
+		}
+	}
+	httputil.WriteErrorWithReason(w, 400, "Invalid AI request", "invalid_request", nil)
+	return false
+}
+
+// The typed grant loses the distinction between omitted fields and explicit
+// null, empty or zero values. Check presence after strict decoding.
+func validAIGrantFields(body []byte) bool {
+	var wire struct {
+		Grants []map[string]json.RawMessage `json:"grants"`
+	}
+	if json.Unmarshal(body, &wire) != nil {
 		return false
+	}
+	for _, grant := range wire.Grants {
+		if assignments, ok := grant["assignments"]; ok {
+			if string(assignments) == "null" || grant["model"] != nil || grant["agentId"] != nil || grant["agentRev"] != nil {
+				return false
+			}
+		}
 	}
 	return true
 }

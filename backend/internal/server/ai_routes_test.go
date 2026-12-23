@@ -223,6 +223,29 @@ func TestAISharedGateway(t *testing.T) {
 	request := func(id string) string {
 		return strings.TrimSuffix(grantRequest, "}") + `,"assignmentId":"` + id + `"}`
 	}
+	next := strings.Replace(body, `"revision":0`, `"revision":1`, 1)
+	legacy := strings.Replace(grantBody, `"revision":0`, `"revision":1`, 1)
+	const deny = `{"effect":"deny","actorIds":["alice"]}]`
+	for name, invalid := range map[string]string{
+		"overridden deny":           strings.Replace(next, deny, deny+`,"Rules":[]`, 1),
+		"escaped duplicate":         strings.Replace(next, deny, deny+`,"r\u0075les":[]`, 1),
+		"duplicate rule field":      strings.Replace(next, `"effect":"deny"`, `"effect":"deny","effect":"deny"`, 1),
+		"duplicate revision":        strings.Replace(next, `"revision":1`, `"revision":0,"revision":1`, 1),
+		"unknown inside assignment": strings.Replace(next, deny, deny+`,"extra":true`, 1),
+		"legacy with null":          strings.Replace(legacy, `"model"`, `"assignments":null,"model"`, 1),
+		"shared with null agent":    strings.Replace(next, shared, shared+`,"agentId":null`, 1),
+		"shared with empty model":   strings.Replace(next, shared, `"model":"",`+shared, 1),
+		"shared with zero revision": strings.Replace(next, shared, shared+`,"agentRev":0`, 1),
+		"trailing object":           next + "{}",
+		"oversize":                  next + strings.Repeat(" ", 128<<10),
+	} {
+		if rec := aiRequest(t, srv, admin, "PUT", adminPath, invalid); rec.Code != 400 {
+			t.Fatalf("%s PUT = %d, want 400", name, rec.Code)
+		}
+		if svc.Store.(*aiMemoryStore).p.Revision != 1 || aiRequest(t, srv, user, "POST", capsPath, request(deploy)).Code != 403 {
+			t.Fatalf("%s changed the active revision or denial", name)
+		}
+	}
 	for _, tc := range []struct {
 		body string
 		want int
@@ -230,6 +253,8 @@ func TestAISharedGateway(t *testing.T) {
 		{grantRequest, 403},
 		{request("d93ff5e7-f285-4af1-8262-6ed5dd867402"), 403},
 		{request(deploy), 403},
+		{strings.Replace(request(triage), "{", `{"grantId":"",`, 1), 400},
+		{strings.Replace(request(triage), "{", `{"AssignmentId":"`+deploy+`",`, 1), 400},
 		{strings.Replace(request(triage), "}", `,"model":"large"}`, 1), 400},
 		{request(triage), 200},
 	} {
