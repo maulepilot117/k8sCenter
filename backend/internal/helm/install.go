@@ -143,6 +143,7 @@ func (h *Handler) writeVersionsError(w http.ResponseWriter, ref string, err erro
 	case errors.Is(err, errRepoGone):
 		httputil.WriteError(w, http.StatusUnprocessableEntity, "The linked repository was removed", "")
 	case errors.Is(err, ErrUnreachable):
+		h.logger.Info("helm source unreachable", "source", ref, "error", err)
 		httputil.WriteError(w, http.StatusBadGateway, msgSourceUnreachable, "")
 	default:
 		h.logger.Info("helm source versions read failed", "source", ref, "error", err)

@@ -44,6 +44,8 @@ export default function HelmUpgradeReview({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
+  // Set once the user edits: from then on the text is sent as typed.
+  const touched = useRef(false);
   const base = `/v1/helm/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`;
 
   const fail = (err: unknown, fallback: string) => {
@@ -91,6 +93,7 @@ export default function HelmUpgradeReview({
       const current =
         err instanceof ApiError ? errorExtra(err, "values") : undefined;
       if (values === undefined && current !== undefined) {
+        setPreview(null); // it was made with other values than the text now shown
         setText(current);
         setPreviewedText(current);
         setEditable(true);
@@ -103,7 +106,7 @@ export default function HelmUpgradeReview({
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new version re-previews with the release's own values
   useEffect(() => {
     // An edit is previewed as typed, so choosing a version never discards it.
-    if (version) run(text !== previewedText ? text : undefined);
+    if (version) run(touched.current ? text : undefined);
     return () => {
       seq.current++;
     };
@@ -173,7 +176,14 @@ export default function HelmUpgradeReview({
           <h4 className="mb-1 text-sm font-medium text-text-primary">
             Edit values
           </h4>
-          <YamlEditor value={text} onChange={setText} height="220px" />
+          <YamlEditor
+            value={text}
+            onChange={(v) => {
+              touched.current = true;
+              setText(v);
+            }}
+            height="220px"
+          />
           <button
             type="button"
             disabled={!edited || loading}

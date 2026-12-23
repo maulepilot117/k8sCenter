@@ -177,9 +177,11 @@ func failureText(err error) string {
 		return "k8sCenter shut down before the change finished"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "The change did not finish in time"
-	default:
-		return "Helm reported an error; the server log has the details"
 	}
+	if _, msg := chartRefusal(err); msg != "" { // the log leaves its message out
+		return "The chart refused to render; preview the change to see why"
+	}
+	return "Helm reported an error; the server log has the details"
 }
 
 // startWrite runs fn in the background and answers 202 with the revision it
@@ -223,7 +225,7 @@ func (h *Handler) startWrite(w http.ResponseWriter, r *http.Request, user *auth.
 				if err != nil {
 					result, outcome.State, outcome.Message = audit.ResultFailure, writeFailed, failureText(err)
 					h.logger.Warn("helm write failed", "action", action, "cluster", clusterID,
-						"namespace", d.Namespace, "release", d.Name, "error", err)
+						"namespace", d.Namespace, "release", d.Name, "error", loggable(err))
 				}
 				h.writes.set(k, outcome)
 				actx, acancel := recordCtx(ctx)

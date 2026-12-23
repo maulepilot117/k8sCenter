@@ -117,17 +117,26 @@ func (h *Handler) opsFor(w http.ResponseWriter, r *http.Request, user *auth.User
 }
 
 // chartRefusal is the message a chart's own fail or required call wrote for
-// its user, or "". Helm reports those two, and no other render error, as
-// "execution error at (template:line): message".
-func chartRefusal(err error) string {
+// its user, or "", and where in the chart it was. Helm reports those two, and
+// no other render error, as "execution error at (template:line): message".
+func chartRefusal(err error) (at, msg string) {
 	_, rest, _ := strings.Cut(err.Error(), "execution error at (")
-	_, msg, _ := strings.Cut(rest, "): ")
-	return truncate(strings.TrimSpace(msg), maxRefusal)
+	at, msg, _ = strings.Cut(rest, "): ")
+	return at, truncate(strings.TrimSpace(msg), maxRefusal)
 }
 
-// writeChartRefusal answers a chart that refused to render with its own message.
-func (h *Handler) writeChartRefusal(w http.ResponseWriter, clusterID, what, msg string, extra map[string]any) {
-	h.logger.Info("helm chart refused to render", "op", what, "cluster", clusterID, "message", msg)
+// loggable is err without the text of a chart's refusal, which can quote a
+// secret value.
+func loggable(err error) error {
+	if at, msg := chartRefusal(err); msg != "" {
+		return fmt.Errorf("the chart refused to render at %s", at)
+	}
+	return err
+}
+
+// writeChartRefusal answers err, a chart's refusal to render, with its message msg.
+func (h *Handler) writeChartRefusal(w http.ResponseWriter, clusterID, what string, err error, msg string, extra map[string]any) {
+	h.logger.Info("helm chart refused to render", "op", what, "cluster", clusterID, "error", loggable(err))
 	httputil.WriteErrorWithReason(w, http.StatusUnprocessableEntity, "The chart refused these values or this cluster: "+msg, "chart_refused", extra)
 }
 
@@ -142,8 +151,8 @@ func (h *Handler) writeSDKError(w http.ResponseWriter, ctx context.Context, clus
 		httputil.WriteError(w, http.StatusNotFound, "Helm release not found", "")
 		return
 	}
-	if msg := chartRefusal(err); msg != "" {
-		h.writeChartRefusal(w, clusterID, what, msg, nil)
+	if _, msg := chartRefusal(err); msg != "" {
+		h.writeChartRefusal(w, clusterID, what, err, msg, nil)
 		return
 	}
 	h.logger.Warn("helm SDK call failed", "op", what, "cluster", clusterID, "error", err)
@@ -320,14 +329,14 @@ func (h *Handler) HandleUpgradePreview(w http.ResponseWriter, r *http.Request) {
 	values, _ := sigsyaml.Marshal(overrides)
 	dry, err := ops.dryRunUpgrade(ctx, d.Name, ch, overrides)
 	if err != nil {
-		msg := chartRefusal(err)
+		_, msg := chartRefusal(err)
 		if msg == "" || timedOut(ctx) {
 			h.writeSDKError(w, ctx, clusterID, "Upgrade preview", err)
 			return
 		}
 		// The way past a refusal is often a value, so send them to be edited.
 		h.auditEntry(ctx, r.RemoteAddr, user, clusterID, audit.ActionHelmValuesReveal, d, "upgrade preview "+d.ChartVersion+" -> "+meta.Version+" refused by the chart", audit.ResultSuccess)
-		h.writeChartRefusal(w, clusterID, "Upgrade preview", msg, map[string]any{"values": string(values)})
+		h.writeChartRefusal(w, clusterID, "Upgrade preview", err, msg, map[string]any{"values": string(values)})
 		return
 	}
 

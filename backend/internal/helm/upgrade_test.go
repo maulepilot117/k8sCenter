@@ -1,10 +1,13 @@
 package helm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -370,6 +373,39 @@ func TestUpgradePreview_OtherSDKErrorStaysFixedText(t *testing.T) {
 	}
 }
 
+// A chart can quote a secret value in its refusal: the log says where the
+// chart refused, never what it wrote.
+func TestChartRefusal_TextNotLogged(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	check := func(what string) {
+		t.Helper()
+		if out := buf.String(); strings.Contains(out, "old policies") || !strings.Contains(out, "templates/check.yaml:1") {
+			t.Errorf("%s logged %s", what, out)
+		}
+		buf.Reset()
+	}
+	f := newUpgradeFixture(t, deployedWeb())
+	f.h.logger, f.ops.dryErr, f.ops.upErr = logger, refusal(t), refusal(t)
+	f.preview(t, "local", UpgradePreviewRequest{Version: "2"})
+	check("upgrade preview")
+
+	i := newInstallFixture(t)
+	i.h.logger, i.ops.dryErr = logger, refusal(t)
+	i.installPreview(t, InstallRequest{})
+	check("install preview")
+
+	n := len(f.au.snapshot())
+	if rr := f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}); rr.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	waitAudit(t, f.au, n+2) // the outcome is audited after it is logged
+	check("upgrade")
+	if msg := failureText(f.ops.upErr); msg != "The chart refused to render; preview the change to see why" {
+		t.Errorf("failure text = %q", msg)
+	}
+}
+
 func waitAudit(t *testing.T, au *fakeAudit, n int) []audit.Entry {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -448,6 +484,23 @@ func TestVersions_NoSource(t *testing.T) {
 	delete(f.fs.links, fkey("local", "a", "web"))
 	rr := do(t, testUser, "local", "/helm/releases/a/web/versions", f.h.HandleVersions, webParams)
 	wantRefusal(t, rr, http.StatusConflict, "no_source")
+}
+
+func TestVersions_LookupFailureIsLogged(t *testing.T) {
+	f := newUpgradeFixture(t, deployedWeb())
+	var buf bytes.Buffer
+	f.h.logger = slog.New(slog.NewTextHandler(&buf, nil))
+	allowLoopback(t)
+	validateURL = func(context.Context, string) error {
+		return &net.DNSError{Err: "server misbehaving", Name: "charts.example.com"}
+	}
+	rr := do(t, testUser, "local", "/helm/releases/a/web/versions", f.h.HandleVersions, webParams)
+	if _, msg := errReason(t, rr); rr.Code != http.StatusBadGateway || msg != msgSourceUnreachable {
+		t.Errorf("status %d: %s", rr.Code, rr.Body)
+	}
+	if !strings.Contains(buf.String(), "server misbehaving") {
+		t.Errorf("log = %q", buf.String())
+	}
 }
 
 func TestNewestFirst(t *testing.T) {
