@@ -26,6 +26,8 @@ const (
 	maxWriteBody = 4 << 20
 	// maxChangelog bounds the chart's artifacthub.io/changes text sent back.
 	maxChangelog = 8 << 10
+	// maxRefusal bounds a chart's refusal message sent back.
+	maxRefusal = 4 << 10
 )
 
 // chartSlots bounds concurrent chart downloads: each can hold ~52 MiB (the
@@ -114,7 +116,32 @@ func (h *Handler) opsFor(w http.ResponseWriter, r *http.Request, user *auth.User
 	return ops, true
 }
 
+// chartRefusal is the message a chart's own fail or required call wrote for
+// its user, or "", and where in the chart it was. Helm reports those two, and
+// no other render error, as "execution error at (template:line): message".
+func chartRefusal(err error) (at, msg string) {
+	_, rest, _ := strings.Cut(err.Error(), "execution error at (")
+	at, msg, _ = strings.Cut(rest, "): ")
+	return at, truncate(strings.TrimSpace(msg), maxRefusal)
+}
+
+// loggable is err without the text of a chart's refusal, which can quote a
+// secret value.
+func loggable(err error) error {
+	if at, msg := chartRefusal(err); msg != "" {
+		return fmt.Errorf("the chart refused to render at %s", at)
+	}
+	return err
+}
+
+// writeChartRefusal answers err, a chart's refusal to render, with its message msg.
+func (h *Handler) writeChartRefusal(w http.ResponseWriter, clusterID, what string, err error, msg string, extra map[string]any) {
+	h.logger.Info("helm chart refused to render", "op", what, "cluster", clusterID, "error", loggable(err))
+	httputil.WriteErrorWithReason(w, http.StatusUnprocessableEntity, "The chart refused these values or this cluster: "+msg, "chart_refused", extra)
+}
+
 // writeSDKError answers a failed SDK call with fixed text, logging the error.
+// Only a chart's own refusal is passed on.
 func (h *Handler) writeSDKError(w http.ResponseWriter, ctx context.Context, clusterID, what string, err error) {
 	if timedOut(ctx) {
 		writeClusterTimeout(w)
@@ -122,6 +149,10 @@ func (h *Handler) writeSDKError(w http.ResponseWriter, ctx context.Context, clus
 	}
 	if errors.Is(err, driver.ErrReleaseNotFound) || errors.Is(err, driver.ErrNoDeployedReleases) {
 		httputil.WriteError(w, http.StatusNotFound, "Helm release not found", "")
+		return
+	}
+	if _, msg := chartRefusal(err); msg != "" {
+		h.writeChartRefusal(w, clusterID, what, err, msg, nil)
 		return
 	}
 	h.logger.Warn("helm SDK call failed", "op", what, "cluster", clusterID, "error", err)
@@ -181,7 +212,7 @@ func (h *Handler) downloadChart(w http.ResponseWriter, ctx context.Context, link
 	case errors.Is(err, errChartUnreadable):
 		msg = "The chart source returned a chart that could not be used"
 	case errors.Is(err, ErrUnreachable):
-		status, msg = http.StatusBadGateway, "Chart source unreachable"
+		status, msg = http.StatusBadGateway, msgSourceUnreachable
 	default: // a refused address, an index fault, a timeout
 		status, msg = http.StatusBadGateway, "Chart source could not be read"
 	}
@@ -294,14 +325,21 @@ func (h *Handler) HandleUpgradePreview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	meta := chartMeta(ch)
+	values, _ := sigsyaml.Marshal(overrides)
 	dry, err := ops.dryRunUpgrade(ctx, d.Name, ch, overrides)
 	if err != nil {
-		h.writeSDKError(w, ctx, clusterID, "Upgrade preview", err)
+		_, msg := chartRefusal(err)
+		if msg == "" || timedOut(ctx) {
+			h.writeSDKError(w, ctx, clusterID, "Upgrade preview", err)
+			return
+		}
+		// The way past a refusal is often a value, so send them to be edited.
+		h.auditEntry(ctx, r.RemoteAddr, user, clusterID, audit.ActionHelmValuesReveal, d, "upgrade preview "+d.ChartVersion+" -> "+meta.Version+" refused by the chart", audit.ResultSuccess)
+		h.writeChartRefusal(w, clusterID, "Upgrade preview", err, msg, map[string]any{"values": string(values)})
 		return
 	}
 
-	meta := chartMeta(ch)
-	values, _ := sigsyaml.Marshal(overrides)
 	// The revision the SDK read and diffed is the one the client may apply over.
 	from, to := fmt.Sprintf("revision %d (%s)", cur.Version, d.ChartVersion), "version "+meta.Version
 	p := UpgradePreview{

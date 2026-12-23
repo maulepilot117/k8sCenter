@@ -44,8 +44,8 @@ func newOCIRepo(ctx context.Context, ref string, creds *RepoCredentials) (*remot
 		return nil, fmt.Errorf("%w: invalid OCI reference: %w", errChartUnreadable, err)
 	}
 	r.Reference = ""
-	if err := validateURL(ctx, "https://"+r.Registry); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrRepoURLNotAllowed, err)
+	if err := checkAddr(ctx, "https://"+r.Registry); err != nil {
+		return nil, err
 	}
 	client := &auth.Client{Client: safeClient(maxChartRedirs, chartTimeout), Header: http.Header{"User-Agent": {indexUserAgent}}}
 	if creds != nil {

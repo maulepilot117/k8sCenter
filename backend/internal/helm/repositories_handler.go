@@ -32,19 +32,20 @@ type repoAdmin interface {
 var repoNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 const (
-	msgRepoAddress     = "Repository URL must be a public address"
-	msgRepoPlainCreds  = "Credentials need an https:// or oci:// repository URL"
-	msgUnknownRepo     = "unknown repository"
-	maxRepoBody        = 16 << 10
-	maxRepoURLLen      = 2048
-	maxRepoUsernameLen = 256
-	maxRepoPasswordLen = 4096
+	msgRepoAddress       = "Repository URL must be a public address"
+	msgRepoPlainCreds    = "Credentials need an https:// or oci:// repository URL"
+	msgUnknownRepo       = "unknown repository"
+	msgSourceUnreachable = "Chart source unreachable"
+	maxRepoBody          = 16 << 10
+	maxRepoURLLen        = 2048
+	maxRepoUsernameLen   = 256
+	maxRepoPasswordLen   = 4096
 )
 
 // validateOCIRef checks raw is oci://host[:port]/path, without a tag or
 // digest, with a public host.
-// A refused address wraps ErrRepoURLNotAllowed; any other error names only
-// what was typed.
+// A refused address wraps ErrRepoURLNotAllowed and a failed lookup
+// ErrUnreachable; any other error names only what was typed.
 func validateOCIRef(ctx context.Context, raw string) error {
 	rest, ok := strings.CutPrefix(raw, "oci://")
 	u, err := url.Parse(raw)
@@ -57,10 +58,7 @@ func validateOCIRef(ctx context.Context, raw string) error {
 	if ref, err := registry.ParseReference(rest); err != nil || ref.Reference != "" {
 		return shapeErr
 	}
-	if err := validateURL(ctx, "https://"+u.Host); err != nil {
-		return fmt.Errorf("%w: %w", ErrRepoURLNotAllowed, err)
-	}
-	return nil
+	return checkAddr(ctx, "https://"+u.Host)
 }
 
 // repoBody is a repository as an admin saves it. A missing or null password
@@ -107,6 +105,10 @@ func (h *Handler) checkRepoBody(ctx context.Context, w http.ResponseWriter, b re
 	if errors.Is(err, ErrRepoURLNotAllowed) {
 		h.logger.Info("helm repository URL refused", "error", err)
 		return bad(msgRepoAddress)
+	} else if errors.Is(err, ErrUnreachable) {
+		h.logger.Info("helm repository lookup failed", "error", err)
+		httputil.WriteError(w, http.StatusBadGateway, msgSourceUnreachable, "")
+		return false
 	} else if err != nil {
 		return bad(err.Error())
 	}

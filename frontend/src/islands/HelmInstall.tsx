@@ -468,7 +468,11 @@ export default function HelmInstall() {
         </p>
       )}
 
-      {error && <p className="mb-4 text-sm text-error">{error}</p>}
+      {error && (
+        <p className="mb-4 whitespace-pre-wrap break-words text-sm text-error">
+          {error}
+        </p>
+      )}
       {loading && <p className="mb-4 text-sm text-text-muted">Loading…</p>}
 
       {preview && (

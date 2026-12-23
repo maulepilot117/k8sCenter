@@ -72,6 +72,9 @@ func (h *Handler) validateSource(ctx context.Context, s *ChartSource) error {
 		if err := ValidateRepoURL(ctx, s.Ref); errors.Is(err, ErrRepoURLNotAllowed) {
 			h.logger.Info("helm repository URL refused", "error", err)
 			return &sourceError{http.StatusBadRequest, ErrRepoURLNotAllowed.Error()}
+		} else if errors.Is(err, ErrUnreachable) {
+			h.logger.Info("helm repository lookup failed", "error", err)
+			return &sourceError{http.StatusBadGateway, msgSourceUnreachable}
 		} else if err != nil { // a shape error: it names only what the user typed
 			return &sourceError{http.StatusBadRequest, err.Error()}
 		}
@@ -107,6 +110,9 @@ func (h *Handler) validateSource(ctx context.Context, s *ChartSource) error {
 		if err := validateOCIRef(ctx, s.Ref); errors.Is(err, ErrRepoURLNotAllowed) {
 			h.logger.Info("helm OCI reference refused", "error", err)
 			return &sourceError{http.StatusBadRequest, msgRepoAddress}
+		} else if errors.Is(err, ErrUnreachable) {
+			h.logger.Info("helm OCI registry lookup failed", "error", err)
+			return &sourceError{http.StatusBadGateway, msgSourceUnreachable}
 		} else if err != nil {
 			return &sourceError{http.StatusBadRequest, err.Error()}
 		}
@@ -137,7 +143,8 @@ func (h *Handler) writeVersionsError(w http.ResponseWriter, ref string, err erro
 	case errors.Is(err, errRepoGone):
 		httputil.WriteError(w, http.StatusUnprocessableEntity, "The linked repository was removed", "")
 	case errors.Is(err, ErrUnreachable):
-		httputil.WriteError(w, http.StatusBadGateway, "Chart source unreachable", "")
+		h.logger.Info("helm source unreachable", "source", ref, "error", err)
+		httputil.WriteError(w, http.StatusBadGateway, msgSourceUnreachable, "")
 	default:
 		h.logger.Info("helm source versions read failed", "source", ref, "error", err)
 		httputil.WriteError(w, http.StatusBadGateway, "Chart source could not be read", "")

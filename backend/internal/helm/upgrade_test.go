@@ -1,10 +1,13 @@
 package helm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,7 +17,9 @@ import (
 	"time"
 
 	"helm.sh/helm/v4/pkg/chart"
+	chartcommon "helm.sh/helm/v4/pkg/chart/common"
 	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	"helm.sh/helm/v4/pkg/engine"
 	"helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
@@ -32,11 +37,12 @@ func (fakeREST) RESTConfigForCluster(context.Context, string, string, []string) 
 
 // fakeOps stands in for the Helm SDK and records each call.
 type fakeOps struct {
-	mu    sync.Mutex
-	calls []string
-	cur   *releasev1.Release
-	dry   *releasev1.Release
-	upErr error
+	mu     sync.Mutex
+	calls  []string
+	cur    *releasev1.Release
+	dry    *releasev1.Release
+	upErr  error
+	dryErr error // answers both dry runs
 	// currentFn, when set, answers the nth (0-based) current call instead of cur.
 	currentFn func(n int) *releasev1.Release
 	nCurrent  int
@@ -78,7 +84,7 @@ func (f *fakeOps) current(_ context.Context, _ string, rev int) (*releasev1.Rele
 
 func (f *fakeOps) dryRunUpgrade(context.Context, string, chart.Charter, map[string]any) (*releasev1.Release, error) {
 	f.record("dryRunUpgrade")
-	return f.dry, nil
+	return f.dry, f.dryErr
 }
 
 func (f *fakeOps) upgrade(ctx context.Context, _ string, _ chart.Charter, _ map[string]any) error {
@@ -326,6 +332,80 @@ func TestUpgradePreview_MasksAndAudits(t *testing.T) {
 	}
 }
 
+// refusal is what Helm's own engine reports for a chart whose template calls fail.
+func refusal(t *testing.T) error {
+	t.Helper()
+	ch := testChart("web-chart", "2")
+	ch.Templates = []*chartcommon.File{{Name: "templates/check.yaml", Data: []byte(`{{ fail "\nremove: old policies\n" }}`)}}
+	_, err := engine.Render(ch, chartcommon.Values{"Values": map[string]any{}})
+	if err == nil {
+		t.Fatal("the chart rendered")
+	}
+	return err
+}
+
+func TestUpgradePreview_ChartRefusalShown(t *testing.T) {
+	f := newUpgradeFixture(t, deployedWeb())
+	f.ops.dryErr = refusal(t)
+	rr := f.preview(t, "local", UpgradePreviewRequest{Version: "2"})
+	wantRefusal(t, rr, http.StatusUnprocessableEntity, "chart_refused")
+	if _, msg := errReason(t, rr); msg != "The chart refused these values or this cluster: remove: old policies" {
+		t.Errorf("message = %q", msg)
+	}
+	// The current values come along, so they can be edited and tried again.
+	var resp struct {
+		Error struct{ Extra struct{ Values string } }
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || resp.Error.Extra.Values != "replicas: 3\n" {
+		t.Errorf("values = %q, %v", resp.Error.Extra.Values, err)
+	}
+	if e := f.au.snapshot(); len(e) != 1 || e[0].Action != audit.ActionHelmValuesReveal {
+		t.Errorf("audit = %+v", e)
+	}
+}
+
+func TestUpgradePreview_OtherSDKErrorStaysFixedText(t *testing.T) {
+	f := newUpgradeFixture(t, deployedWeb())
+	f.ops.dryErr = errors.New("template: web/x.yaml:1:2: executing at <.Values.password>: internal detail")
+	rr := f.preview(t, "local", UpgradePreviewRequest{Version: "2"})
+	if _, msg := errReason(t, rr); rr.Code != http.StatusInternalServerError || msg != "Upgrade preview failed" {
+		t.Errorf("got %d: %s", rr.Code, rr.Body)
+	}
+}
+
+// A chart can quote a secret value in its refusal: the log says where the
+// chart refused, never what it wrote.
+func TestChartRefusal_TextNotLogged(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	check := func(what string) {
+		t.Helper()
+		if out := buf.String(); strings.Contains(out, "old policies") || !strings.Contains(out, "templates/check.yaml:1") {
+			t.Errorf("%s logged %s", what, out)
+		}
+		buf.Reset()
+	}
+	f := newUpgradeFixture(t, deployedWeb())
+	f.h.logger, f.ops.dryErr, f.ops.upErr = logger, refusal(t), refusal(t)
+	f.preview(t, "local", UpgradePreviewRequest{Version: "2"})
+	check("upgrade preview")
+
+	i := newInstallFixture(t)
+	i.h.logger, i.ops.dryErr = logger, refusal(t)
+	i.installPreview(t, InstallRequest{})
+	check("install preview")
+
+	n := len(f.au.snapshot())
+	if rr := f.apply(t, "local", UpgradeRequest{Version: "2", ExpectRevision: 1}); rr.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body)
+	}
+	waitAudit(t, f.au, n+2) // the outcome is audited after it is logged
+	check("upgrade")
+	if msg := failureText(f.ops.upErr); msg != "The chart refused to render; preview the change to see why" {
+		t.Errorf("failure text = %q", msg)
+	}
+}
+
 func waitAudit(t *testing.T, au *fakeAudit, n int) []audit.Entry {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -404,6 +484,23 @@ func TestVersions_NoSource(t *testing.T) {
 	delete(f.fs.links, fkey("local", "a", "web"))
 	rr := do(t, testUser, "local", "/helm/releases/a/web/versions", f.h.HandleVersions, webParams)
 	wantRefusal(t, rr, http.StatusConflict, "no_source")
+}
+
+func TestVersions_LookupFailureIsLogged(t *testing.T) {
+	f := newUpgradeFixture(t, deployedWeb())
+	var buf bytes.Buffer
+	f.h.logger = slog.New(slog.NewTextHandler(&buf, nil))
+	allowLoopback(t)
+	validateURL = func(context.Context, string) error {
+		return &net.DNSError{Err: "server misbehaving", Name: "charts.example.com"}
+	}
+	rr := do(t, testUser, "local", "/helm/releases/a/web/versions", f.h.HandleVersions, webParams)
+	if _, msg := errReason(t, rr); rr.Code != http.StatusBadGateway || msg != msgSourceUnreachable {
+		t.Errorf("status %d: %s", rr.Code, rr.Body)
+	}
+	if !strings.Contains(buf.String(), "server misbehaving") {
+		t.Errorf("log = %q", buf.String())
+	}
 }
 
 func TestNewestFirst(t *testing.T) {

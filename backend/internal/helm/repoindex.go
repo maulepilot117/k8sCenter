@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -55,10 +56,21 @@ func ValidateRepoURL(ctx context.Context, raw string) error {
 	if u.String() != raw { // alerts quote the URL into Slack mrkdwn: no raw <, >, | or spaces
 		return errors.New("repository URL must be percent-encoded (no spaces or characters such as < > |)")
 	}
-	if err := validateURL(ctx, raw); err != nil {
-		return fmt.Errorf("%w: %w", ErrRepoURLNotAllowed, err)
+	return checkAddr(ctx, raw)
+}
+
+// checkAddr checks the address behind raw. A failed lookup says nothing about
+// the address, so it is ErrUnreachable; a refused one is ErrRepoURLNotAllowed.
+func checkAddr(ctx context.Context, raw string) error {
+	err := validateURL(ctx, raw)
+	if err == nil {
+		return nil
 	}
-	return nil
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	return fmt.Errorf("%w: %w", ErrRepoURLNotAllowed, err)
 }
 
 // ErrRepoURLNotAllowed wraps an address check failure. Its cause can name
@@ -75,7 +87,9 @@ func safeClient(maxRedirs int, timeout time.Duration) *http.Client {
 			if len(via) > maxRedirs {
 				return fmt.Errorf("%w: too many redirects", errRedirectBlocked)
 			}
-			if err := validateURL(req.Context(), req.URL.String()); err != nil {
+			if err := checkAddr(req.Context(), req.URL.String()); errors.Is(err, ErrUnreachable) {
+				return err
+			} else if err != nil {
 				return fmt.Errorf("%w: %w", errRedirectBlocked, err)
 			}
 			// Go keeps Authorization on a redirect to the same hostname at

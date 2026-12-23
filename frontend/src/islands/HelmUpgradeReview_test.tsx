@@ -149,9 +149,9 @@ test("a 409 release_changed shows its message", async () => {
   expect(conflicts).toBe(1);
 });
 
-function bad(message: string, reason: string, status = 400) {
+function bad(message: string, reason: string, status = 400, extra?: object) {
   return new Response(
-    JSON.stringify({ error: { code: status, message, reason } }),
+    JSON.stringify({ error: { code: status, message, reason, extra } }),
     { status, headers: { "Content-Type": "application/json" } },
   );
 }
@@ -191,6 +191,119 @@ test("a failed Preview again keeps the edited text, the diffs and the error, wit
   body().getByRole("button", { name: "Preview again" });
   body().getByText("+a: 1");
   expect(confirm.disabled).toBe(true);
+});
+
+test("a chart's refusal shows its message and the current values, to edit and preview again", async () => {
+  const sent: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method !== "POST") {
+      return json({ deployed: "1.0.0", versions: ["1.3.0"] });
+    }
+    const b = JSON.parse(String(init.body));
+    sent.push(b);
+    if (b.values !== undefined) return json(preview(b.version));
+    return new Response(
+      JSON.stringify({
+        error: {
+          code: 422,
+          message: "The chart refused: set ack=true",
+          reason: "chart_refused",
+          extra: { values: "a: 1\n" },
+        },
+      }),
+      { status: 422, headers: { "Content-Type": "application/json" } },
+    );
+  }) as unknown as typeof fetch;
+  open();
+  await waitFor(() => body().getByText("The chart refused: set ack=true"));
+  const confirm = body().getByRole("button", {
+    name: "Upgrade to 1.3.0",
+  }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  const editor = body().getByLabelText("values") as HTMLTextAreaElement;
+  expect(editor.value).toBe("a: 1\n");
+  fireEvent.change(editor, { target: { value: "a: 1\nack: true\n" } });
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Preview again" }));
+  });
+  await waitFor(() => expect(confirm.disabled).toBe(false));
+  expect(sent).toEqual([
+    { version: "1.3.0" },
+    { version: "1.3.0", values: "a: 1\nack: true\n" },
+  ]);
+});
+
+// 1.3.0 previews once, then its source goes down; 1.2.0 always refuses,
+// answering with values other than the ones 1.3.0 was previewed with.
+function serveRefusing(posts: Post[]) {
+  const source = { down: false };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (init?.method !== "POST") {
+      return json({ deployed: "1.0.0", versions: ["1.3.0", "1.2.0"] });
+    }
+    const b = JSON.parse(String(init.body));
+    posts.push({ path, body: b });
+    if (path.endsWith("/preview") && b.version === "1.2.0") {
+      return bad("refused", "chart_refused", 422, {
+        values: b.values ?? "a: 9\n",
+      });
+    }
+    if (path.endsWith("/preview") && source.down) {
+      return bad("unreachable", "", 502);
+    }
+    return path.endsWith("/preview") ? json(preview(b.version)) : json({}, 202);
+  }) as unknown as typeof fetch;
+  return source;
+}
+
+const choose = (version: string) =>
+  act(async () => {
+    fireEvent.change(body().getByLabelText(/^Version/), {
+      target: { value: version },
+    });
+  });
+const editor = () => body().getByLabelText("values") as HTMLTextAreaElement;
+const confirmFor = (version: string) =>
+  body().getByRole("button", {
+    name: `Upgrade to ${version}`,
+  }) as HTMLButtonElement;
+
+test("a refusal drops the older preview, so its version cannot be confirmed with other values", async () => {
+  const source = serveRefusing([]);
+  open();
+  await waitFor(() => body().getByText("Fixed things"));
+  await choose("1.2.0");
+  await waitFor(() => body().getByText("refused"));
+  expect(editor().value).toBe("a: 9\n");
+  source.down = true;
+  await choose("1.3.0");
+  await waitFor(() => body().getByText("unreachable"));
+  expect(confirmFor("1.3.0").disabled).toBe(true);
+});
+
+test("choosing another version keeps values already edited and previewed", async () => {
+  const posts: Post[] = [];
+  const source = serveRefusing(posts);
+  open();
+  await waitFor(() => body().getByText("Fixed things"));
+  fireEvent.change(editor(), { target: { value: "a: 2\n" } });
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Preview again" }));
+  });
+  await waitFor(() => expect(confirmFor("1.3.0").disabled).toBe(false));
+  await choose("1.2.0");
+  await waitFor(() => body().getByText("refused"));
+  expect(posts.at(-1)?.body).toEqual({ version: "1.2.0", values: "a: 2\n" });
+  expect(editor().value).toBe("a: 2\n");
+  // Back on the version previewed with them, they are still what is applied.
+  source.down = true;
+  await choose("1.3.0");
+  await waitFor(() => body().getByText("unreachable"));
+  await act(async () => {
+    fireEvent.click(confirmFor("1.3.0"));
+  });
+  expect(posts.at(-1)?.body.values).toBe("a: 2\n");
 });
 
 test("Confirm stays disabled until the preview of a newly chosen version lands", async () => {
