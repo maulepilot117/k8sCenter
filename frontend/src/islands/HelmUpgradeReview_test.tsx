@@ -296,10 +296,14 @@ test("choosing another version keeps values already edited and previewed", async
   await waitFor(() => body().getByText("refused"));
   expect(posts.at(-1)?.body).toEqual({ version: "1.2.0", values: "a: 2\n" });
   expect(editor().value).toBe("a: 2\n");
+  // 1.3.0's changelog and diff are not shown as if they were 1.2.0's.
+  expect(body().queryByText("Fixed things")).toBeNull();
+  expect(body().queryByText("+a: 1")).toBeNull();
   // Back on the version previewed with them, they are still what is applied.
   source.down = true;
   await choose("1.3.0");
   await waitFor(() => body().getByText("unreachable"));
+  body().getByText("Fixed things");
   await act(async () => {
     fireEvent.click(confirmFor("1.3.0"));
   });

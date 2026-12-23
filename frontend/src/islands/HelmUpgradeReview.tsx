@@ -36,7 +36,9 @@ export default function HelmUpgradeReview({
 }: Props) {
   const [versions, setVersions] = useState<string[] | null>(null);
   const [version, setVersion] = useState("");
-  const [preview, setPreview] = useState<HelmUpgradePreview | null>(null);
+  const [lastPreview, setLastPreview] = useState<HelmUpgradePreview | null>(
+    null,
+  );
   const [text, setText] = useState("");
   const [previewedText, setPreviewedText] = useState("");
   const [editable, setEditable] = useState(false);
@@ -81,19 +83,19 @@ export default function HelmUpgradeReview({
         values === undefined ? { version } : { version, values },
       );
       if (mine !== seq.current) return;
-      setPreview(res.data);
+      setLastPreview(res.data);
       if (values === undefined) setText(res.data.values);
       setPreviewedText(values ?? res.data.values);
       setEditable(true);
     } catch (err) {
       if (mine !== seq.current) return;
-      // The last good preview and the edited text stay on screen.
+      // The version's last good preview and the edited text stay on screen.
       fail(err, "Failed to preview the upgrade");
       // A chart that refused sends the current values, so they can be changed.
       const current =
         err instanceof ApiError ? errorExtra(err, "values") : undefined;
       if (values === undefined && current !== undefined) {
-        setPreview(null); // it was made with other values than the text now shown
+        setLastPreview(null); // it was made with other values than the text now shown
         setText(current);
         setPreviewedText(current);
         setEditable(true);
@@ -112,6 +114,8 @@ export default function HelmUpgradeReview({
     };
   }, [version]);
 
+  // Another version's preview is neither shown nor confirmed.
+  const preview = lastPreview?.toVersion === version ? lastPreview : null;
   const edited = text !== previewedText;
 
   const confirm = async () => {
@@ -136,9 +140,7 @@ export default function HelmUpgradeReview({
     <HelmReviewDialog
       title={`Upgrade ${name}`}
       confirmLabel={`Upgrade to ${version}`}
-      confirmDisabled={
-        !preview || preview.toVersion !== version || edited || loading || busy
-      }
+      confirmDisabled={!preview || edited || loading || busy}
       error={error}
       onConfirm={confirm}
       onClose={() => !busy && onClose()}
