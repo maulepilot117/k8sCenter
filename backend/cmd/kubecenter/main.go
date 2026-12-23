@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -213,6 +214,7 @@ func main() {
 	var remoteComplianceRecorder *policy.RemoteComplianceRecorder
 	var dbPing func(context.Context) error
 	var dbPool *pgxpool.Pool
+	var aiService *ai.Service
 	var clusterMetricsStore *appstore.ClusterMetricsStore
 	var clusterLogsStore *appstore.ClusterLogsStore
 	if cfg.Database.URL != "" {
@@ -229,6 +231,9 @@ func main() {
 			// Initialize settings, user, and cluster stores
 			dbPing = db.Ping
 			dbPool = db.Pool
+			if cfg.AI.Enabled && len(strings.TrimSpace(cfg.AI.EncryptionKey)) >= 32 {
+				aiService = &ai.Service{Store: appstore.NewAIStore(db, cfg.ClusterID, cfg.AI.EncryptionKey)}
+			}
 			userStore = appstore.NewUserStore(db.Pool)
 			encKey := cfg.DataEncryptionKey()
 			settingsService = appstore.NewSettingsService(db.Pool, encKey)
@@ -457,6 +462,11 @@ func main() {
 		logger.Warn("database.encryptionkey is unset, so stored credentials are encrypted with the JWT secret: rotating that secret makes remote clusters and stored tokens unreadable. Set KUBECENTER_DATABASE_ENCRYPTIONKEY to the current JWT secret to keep them, then rotate freely")
 	}
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
+	if aiService != nil {
+		aiService.Clients = clusterRouter
+	} else if cfg.AI.Enabled {
+		logger.Warn("AI unavailable: PostgreSQL and a dedicated AI encryption key are required")
+	}
 	clusterRouter.StartCacheSweeper(ctx)
 	// F#9 — wire the multi-cluster router into AccessChecker so SARs against
 	// non-local clusterIDs route through the right remote API server. Without
@@ -1300,6 +1310,7 @@ func main() {
 
 	// Create HTTP server
 	srv := server.New(server.Deps{
+		AI:                     aiService,
 		Config:                 cfg,
 		K8sClient:              k8sClient,
 		Informers:              informerMgr,

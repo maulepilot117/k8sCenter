@@ -1,0 +1,295 @@
+// Package ai owns export authorization. Eligibility is neither user consent
+// nor authorization to contact a provider.
+package ai
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/k8s"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+type PolicyStore interface {
+	Policies(context.Context, string) (contract.PolicySet, error)
+	PutPolicies(context.Context, string, contract.PolicySet) error
+}
+
+type Service struct {
+	Store   PolicyStore
+	Clients k8s.ClusterClients
+}
+
+func denied() contract.Decision { return contract.Decision{Reason: "export_denied"} }
+
+func subset(want, allowed []string) bool {
+	return !slices.Contains(want, "") && sets.New(allowed...).HasAll(want...)
+}
+
+func knownProfile(profile string) bool {
+	return profile == "restricted" || profile == "balanced" || profile == "extended"
+}
+
+func intersect(a, b []string) []string {
+	return sets.List(sets.New(a...).Intersection(sets.New(b...)))
+}
+
+func matchesSubject(r contract.Policy, s contract.Scope) bool {
+	return (len(r.ActorIDs) == 0 || slices.Contains(r.ActorIDs, s.ActorID)) &&
+		(len(r.Groups) == 0 || slices.ContainsFunc(r.Groups, func(g string) bool {
+			return g != "" && slices.Contains(s.Groups, g)
+		}))
+}
+
+// Validate before matching. An omitted deny selector is a wildcard, but a
+// malformed element must never silently turn a restriction into a non-match.
+func validSelectors(r contract.Policy) bool {
+	if r.Profile != "" && !knownProfile(r.Profile) {
+		return false
+	}
+	for _, namespace := range r.Namespaces {
+		if len(validation.IsDNS1123Label(namespace)) != 0 {
+			return false
+		}
+	}
+	for _, values := range [][]string{r.ActorIDs, r.Groups, r.Tools, r.Fields} {
+		for _, value := range values {
+			if value == "" || strings.TrimSpace(value) != value {
+				return false
+			}
+		}
+	}
+	for _, raw := range r.Targets {
+		t, ok := parseTarget(raw)
+		if !ok || (r.Effect == "allow" || len(r.Namespaces) != 0) && !slices.Contains(r.Namespaces, t.namespace) {
+			return false
+		}
+	}
+	return true
+}
+
+// An omitted deny selector matches everything. Any overlap inside each
+// specified dimension blocks the request as a whole.
+func denyApplies(r contract.Policy, s contract.Scope) bool {
+	overlaps := func(selector, requested []string) bool {
+		return len(selector) == 0 || sets.New(selector...).HasAny(requested...)
+	}
+	return matchesSubject(r, s) && (r.Profile == "" || r.Profile == s.Profile) &&
+		overlaps(r.Namespaces, s.Namespaces) && overlaps(r.Targets, s.Targets) &&
+		overlaps(r.Tools, s.Tools) && overlaps(r.Fields, s.Fields)
+}
+
+// Decide admits a requested scope only if it fits entirely inside the
+// intersection. Never quietly drop a requested target or field.
+func Decide(s contract.Scope, rules []contract.Policy) contract.Decision {
+	now := time.Now()
+	if len(rules) == 0 || s.ActorID == "" || s.SessionID == "" || s.ClusterID == "" || s.Generation == "" || s.BindingID == "" ||
+		s.PolicyRev < 1 || s.RouteID == "" || s.RouteRev < 1 || s.Model == "" || s.AgentID == "" || s.AgentRev < 1 ||
+		!knownProfile(s.Profile) || len(s.Namespaces) == 0 || len(s.Targets) == 0 || len(s.Fields) == 0 || !s.ExpiresAt.After(now) {
+		return denied()
+	}
+	for _, raw := range s.Targets {
+		t, ok := parseTarget(raw)
+		if !ok || !slices.Contains(s.Namespaces, t.namespace) {
+			return denied()
+		}
+	}
+	d := contract.Decision{Scope: s, Level: 3}
+	for _, r := range rules {
+		if !validSelectors(r) {
+			return denied()
+		}
+		if r.Effect == "deny" {
+			if denyApplies(r, s) {
+				return denied()
+			}
+			continue
+		}
+		if r.Effect != "allow" || r.Profile != s.Profile || !r.ExpiresAt.After(now) ||
+			len(r.ActorIDs)+len(r.Groups) == 0 || !matchesSubject(r, s) ||
+			!subset(s.Namespaces, r.Namespaces) || !subset(s.Targets, r.Targets) ||
+			!subset(s.Tools, r.Tools) || !subset(s.Fields, r.Fields) {
+			return denied()
+		}
+		level := 1
+		if r.MaxLevel != nil {
+			level = *r.MaxLevel
+		}
+		if level <= 0 || level > 3 {
+			return denied()
+		}
+		d.Allowed = true
+		d.Level = min(d.Level, level)
+		d.Strict = d.Strict || r.Strict
+		if r.ExpiresAt.Before(d.Scope.ExpiresAt) {
+			d.Scope.ExpiresAt = r.ExpiresAt
+		}
+	}
+	if !d.Allowed {
+		return denied()
+	}
+	return d
+}
+
+type target struct {
+	gvr                  schema.GroupVersionResource
+	namespace, name, uid string
+}
+
+// Namespaced, existing objects only. "core/v1/pods/dev/api/<uid>" is an
+// exact pin. No subresource, URL, Secret or expected-absence reads here.
+func parseTarget(raw string) (target, bool) {
+	p := strings.Split(raw, "/")
+	if len(p) != 6 || len(validation.IsDNS1123Subdomain(p[0])) != 0 ||
+		len(validation.IsDNS1123Label(p[1])) != 0 || len(validation.IsDNS1123Label(p[2])) != 0 ||
+		len(validation.IsDNS1123Label(p[3])) != 0 || len(validation.IsDNS1123Subdomain(p[4])) != 0 ||
+		len(validation.IsDNS1123Subdomain(p[5])) != 0 || p[2] == "secrets" {
+		return target{}, false
+	}
+	if p[0] == "core" {
+		p[0] = ""
+	}
+	return target{schema.GroupVersionResource{Group: p[0], Version: p[1], Resource: p[2]}, p[3], p[4], p[5]}, true
+}
+
+// ValidPolicies accepts a complete admin replacement. A non-nil empty
+// grant list explicitly revokes every route for this registration.
+func ValidPolicies(p contract.PolicySet) bool {
+	if p.Revision < 0 || p.Grants == nil || len(p.Grants) > 64 {
+		return false
+	}
+	type destination struct {
+		route string
+		rev   int64
+	}
+	seen := make(map[destination]bool)
+	ids := make(map[string]bool)
+	for _, g := range p.Grants {
+		id, err := uuid.Parse(g.ID)
+		dest := destination{g.RouteID, g.RouteRev}
+		if err != nil || id == uuid.Nil || id.String() != g.ID || ids[g.ID] || seen[dest] || strings.TrimSpace(g.RouteID) == "" ||
+			g.RouteRev < 1 || strings.TrimSpace(g.AgentID) == "" || g.AgentRev < 1 || strings.TrimSpace(g.Model) == "" ||
+			len(g.Rules) == 0 || len(g.Rules) > 32 {
+			return false
+		}
+		seen[dest], ids[g.ID] = true, true
+		for _, r := range g.Rules {
+			if !validSelectors(r) {
+				return false
+			}
+			if r.Effect == "deny" {
+				continue
+			}
+			if r.Effect != "allow" || len(r.ActorIDs)+len(r.Groups) == 0 || r.ExpiresAt.IsZero() ||
+				r.MaxLevel != nil && (*r.MaxLevel < 0 || *r.MaxLevel > 3) || r.Profile == "" ||
+				len(r.Targets) == 0 || len(r.Targets) > 32 || len(r.Fields) == 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Eligible checks a grant ID against the current registration and the
+// authenticated caller. No browser-supplied identity or object is used.
+func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id string) (contract.Decision, error) {
+	if u == nil || u.KubernetesUsername == "" {
+		return denied(), nil
+	}
+	p, err := a.Store.Policies(ctx, cluster)
+	if err != nil {
+		return denied(), err
+	}
+	if p.ClusterID != cluster || !ValidPolicies(p) {
+		return denied(), nil
+	}
+	for _, g := range p.Grants {
+		if g.ID != id {
+			continue
+		}
+		firstAllow := slices.IndexFunc(g.Rules, func(r contract.Policy) bool { return r.Effect == "allow" })
+		if firstAllow < 0 {
+			return denied(), nil
+		}
+		first := g.Rules[firstAllow]
+		s := contract.Scope{
+			ActorID: u.ID, Groups: u.KubernetesGroups, SessionID: u.SessionID, ClusterID: cluster,
+			BindingID: p.BindingID, Generation: p.Generation, PolicyRev: p.Revision,
+			RouteID: g.RouteID, RouteRev: g.RouteRev, AgentID: g.AgentID, AgentRev: g.AgentRev, Model: g.Model,
+			Profile: first.Profile, Namespaces: first.Namespaces, Targets: first.Targets,
+			Fields: first.Fields, Tools: first.Tools, ExpiresAt: first.ExpiresAt,
+		}
+		// Eligibility has no explicit requested scope. Compute the common
+		// scope before applying the same checks as an explicit request.
+		for _, r := range g.Rules[firstAllow+1:] {
+			if r.Effect != "allow" {
+				continue
+			}
+			s.Namespaces = intersect(s.Namespaces, r.Namespaces)
+			s.Targets = intersect(s.Targets, r.Targets)
+			s.Fields = intersect(s.Fields, r.Fields)
+			s.Tools = intersect(s.Tools, r.Tools)
+		}
+		d := Decide(s, g.Rules)
+		if !d.Allowed {
+			return d, nil
+		}
+		return a.checkTargets(ctx, u, d)
+	}
+	return denied(), nil
+}
+
+func (a *Service) checkTargets(ctx context.Context, u *auth.User, d contract.Decision) (contract.Decision, error) {
+	s := d.Scope
+	targetSchema, err := a.Clients.TargetSchemaFor(ctx, s.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
+	if err != nil {
+		return denied(), err
+	}
+	if targetSchema == nil || targetSchema.ClusterID != s.ClusterID || targetSchema.Generation != s.Generation {
+		return denied(), nil
+	}
+	dyn, err := a.Clients.DynamicClientForCluster(ctx, s.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
+	if err != nil {
+		return denied(), err
+	}
+	if dyn == nil {
+		return denied(), errors.New("AI cluster client unavailable")
+	}
+	for _, raw := range s.Targets {
+		t, ok := parseTarget(raw)
+		if !ok {
+			return denied(), nil
+		}
+		obj, err := dyn.Resource(t.gvr).Namespace(t.namespace).Get(ctx, t.name, metav1.GetOptions{})
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsNotFound(err) {
+			return denied(), nil
+		}
+		if err != nil {
+			return denied(), err
+		}
+		if obj == nil || obj.GetNamespace() != t.namespace || obj.GetName() != t.name || string(obj.GetUID()) != t.uid {
+			return denied(), nil
+		}
+	}
+	// A deletion or policy change while waiting for Kubernetes invalidates
+	// the result, even if the schema cache still reflects an old registration.
+	live, err := a.Store.Policies(ctx, s.ClusterID)
+	if err != nil {
+		return denied(), err
+	}
+	if live.ClusterID != s.ClusterID || live.BindingID != s.BindingID || live.Generation != s.Generation ||
+		live.Revision != s.PolicyRev || !s.ExpiresAt.After(time.Now()) {
+		return denied(), nil
+	}
+	return d, nil
+}

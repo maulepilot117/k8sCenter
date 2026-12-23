@@ -33,6 +33,15 @@ type Config struct {
 	CiliumAgent CiliumAgentConfig `koanf:"ciliumagent"`
 	Rubrik      RubrikConfig      `koanf:"rubrik"`
 	Helm        HelmConfig        `koanf:"helm"`
+	AI          AIConfig          `koanf:"ai"`
+}
+
+// AI requires PostgreSQL and a dedicated KUBECENTER_AI_ENCRYPTIONKEY
+// (at least 32 bytes). KUBECENTER_AI_ENABLED defaults to false. Missing
+// dependencies disable only AI, so recovery and cluster management still work.
+type AIConfig struct {
+	Enabled       bool   `koanf:"enabled"`
+	EncryptionKey string `koanf:"encryptionkey" json:"-"`
 }
 
 // HelmConfig configures Helm release tracking.
@@ -430,6 +439,7 @@ func Load(configPath string) (*Config, error) {
 		"log.level":                    DefaultLogLevel,
 		"log.format":                   DefaultLogFormat,
 		"dev":                          DefaultDevMode,
+		"ai.enabled":                   DefaultAIEnabled,
 		"clusterid":                    DefaultClusterID,
 		"audit.retentiondays":          DefaultAuditRetentionDays,
 		"changes.receiptretentiondays": DefaultChangesReceiptRetentionDays,

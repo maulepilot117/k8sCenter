@@ -10,6 +10,7 @@ const (
 	DefaultRequestTimeout  = 60 * time.Second
 	DefaultClusterID       = "local"
 	DefaultDevMode         = false
+	DefaultAIEnabled       = false
 
 	// Audit defaults
 	DefaultAuditRetentionDays = 90
