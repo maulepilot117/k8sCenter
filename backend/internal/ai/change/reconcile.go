@@ -37,8 +37,18 @@ func (e *Executor) Operation(ctx context.Context, u *auth.User, id string) (cont
 		}
 		p, err := e.Store.ApprovalPlan(ctx, u.ID, e.ClusterID, op.PlanID, "")
 		if errors.Is(err, contract.ErrConflict) {
-			// Once the snapshot expires no further write can start. A
-			// previously started request might still have been accepted.
+			// A writer could have started between the first read and expiry.
+			// Only pending items in a fresh snapshot can now be skipped.
+			fresh, err := e.Store.ApprovalOperation(ctx, u.ID, e.ClusterID, id)
+			if err != nil {
+				return zero, err
+			}
+			target, err := e.Clients.TargetSchemaFor(ctx, e.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
+			if err != nil || target == nil || target.ClusterID != e.ClusterID || target.Generation != op.Generation ||
+				fresh.ID != id || fresh.ClusterID != e.ClusterID || fresh.Generation != op.Generation || fresh.PlanID != op.PlanID {
+				return zero, contract.ErrConflict
+			}
+			op = fresh
 			for j, item := range op.Items {
 				switch item.Status {
 				case "running":
@@ -83,7 +93,7 @@ func (e *Executor) Operation(ctx context.Context, u *auth.User, id string) (cont
 			if uid != "" {
 				op.Items[i].UID = uid
 			}
-			if status != "succeeded" {
+			if status == "failed" {
 				for j := i + 1; j < len(op.Items); j++ {
 					if op.Items[j].Status == "pending" {
 						op.Items[j].Status = "skipped"
@@ -138,7 +148,9 @@ func (e *Executor) checkReceipt(ctx context.Context, p Plan, item Item, c contra
 		return "uncertain", ""
 	}
 	if !matchesAdmission(item, live, c) {
-		return "diverged", ref.UID
+		// A later edit can change the live spec. Only the original API
+		// response can establish divergence during admission.
+		return "uncertain", ""
 	}
 	return "succeeded", ref.UID
 }

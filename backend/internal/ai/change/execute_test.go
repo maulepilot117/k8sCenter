@@ -39,6 +39,7 @@ type approvalFixture struct {
 	op          contract.Operation
 	receipts    map[uuid.UUID]*store.ChangeReceipt
 	beforeApply func()
+	afterRead   func()
 }
 
 func (f *approvalFixture) ApprovalPlan(context.Context, string, string, string, string) (Plan, error) {
@@ -74,6 +75,9 @@ func (f *approvalFixture) SetApprovalItem(_ context.Context, id uuid.UUID, v con
 func (f *approvalFixture) ApprovalOperation(context.Context, string, string, string) (contract.Operation, error) {
 	op := f.op
 	op.Items = slices.Clone(op.Items)
+	if f.afterRead != nil {
+		f.afterRead()
+	}
 	return op, nil
 }
 func (f *approvalFixture) PlanDecision(context.Context, *auth.User, string, string, string, string) (contract.Decision, contract.WorkloadConstraints, error) {
@@ -117,6 +121,7 @@ func TestAIApprovedOnce(t *testing.T) {
 		{"divergence", 1, "diverged"}, {"dropped response", 1, "uncertain"}, {"revoked", 1, "succeeded"},
 		{"audit unavailable", 0, "failed"}, {"wrong user", 0, ""}, {"stale digest", 0, ""}, {"expired", 0, ""}, {"no receipts", 0, ""},
 		{"existing receipt", 0, "failed"}, {"modified payload", 0, "failed"}, {"advisory", 0, ""},
+		{"receipt outage", 2, "succeeded"}, {"expiry race", 2, "succeeded"}, {"later edit", 1, "uncertain"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, dep, svc := constraintExample(t)
@@ -227,12 +232,30 @@ func TestAIApprovedOnce(t *testing.T) {
 					target.Generation = "new"
 				}
 			}
-			e := &Executor{Clients: clients, Policy: f, Store: f, Changes: f, OperationID: uuid.New(), ClusterID: "staging",
+			var e *Executor
+			e = &Executor{Clients: clients, Policy: f, Store: f, Changes: f, OperationID: uuid.New(), ClusterID: "staging",
 				Audit: func(_ context.Context, _ *auth.User, _ Plan, item *contract.OperationItem, run func() error) error {
 					if tc.name == "audit unavailable" {
 						return contract.ErrDispatchUnavailable
 					}
-					return run()
+					err := run()
+					if err == nil && item.OperationID == f.plan.Items[0].OperationID {
+						switch tc.name {
+						case "receipt outage":
+							// Read during finalization, then let the writer continue.
+							id := uuid.MustParse(item.ReceiptID)
+							receipt := f.receipts[id]
+							delete(f.receipts, id)
+							op, readErr := e.Operation(ctx, u, f.op.ID)
+							f.receipts[id] = receipt
+							if readErr != nil || op.Items[0].Status != "uncertain" || op.Items[1].Status != "pending" {
+								t.Errorf("transient receipt outage: %+v %v", op, readErr)
+							}
+						case "later edit":
+							return contract.ErrDispatchUnavailable // audit outcome failed
+						}
+					}
+					return err
 				}}
 			digest := f.plan.Digest
 			switch tc.name {
@@ -285,6 +308,36 @@ func TestAIApprovedOnce(t *testing.T) {
 				}
 			} else if successes.Load() != 0 || f.op.Items[1].Status == "pending" || f.op.Items[1].Status == "succeeded" {
 				t.Fatalf("continued after failure: %+v", f.op)
+			}
+			if tc.name == "expiry race" {
+				// The second item starts after the first read but before expiry.
+				f.op.Items[1] = contract.OperationItem{OperationID: f.plan.Items[1].OperationID, Status: "pending"}
+				f.afterRead = func() {
+					f.op.Items[1].Status = "running"
+					f.op.Items[1].ReceiptID = f.op.Items[1].OperationID
+					f.expired = true
+					f.afterRead = nil
+				}
+				op, err := e.Operation(ctx, u, f.op.ID)
+				if err != nil || op.Items[1].Status != "uncertain" {
+					t.Fatalf("started item reported skipped: %+v %v", op, err)
+				}
+				f.afterRead = func() { f.op.PlanID = uuid.NewString(); f.afterRead = nil }
+				if op, err = e.Operation(ctx, u, f.op.ID); err == nil || op.ID != "" {
+					t.Fatalf("replaced plan accepted: %+v %v", op, err)
+				}
+			}
+			if tc.name == "later edit" {
+				mu.Lock()
+				err := unstructured.SetNestedField(live["web"].Object, int64(1), "spec", "replicas")
+				mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				op, err := e.Operation(ctx, u, f.op.ID)
+				if err != nil || op.Items[0].Status != "uncertain" || op.Items[1].Status != "skipped" {
+					t.Fatalf("later edit attributed to admission: %+v %v", op, err)
+				}
 			}
 			if tc.name == "dropped response" {
 				f.op.Items[0].Status = "running" // process exited before recording the terminal state

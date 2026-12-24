@@ -1,5 +1,6 @@
-// Package change prepares bounded, human-reviewable dry runs. This package
-// never invokes a real write, a provider, or a model-selected Kubernetes verb.
+// Package change prepares and executes bounded, human-reviewed changes.
+// The planner only performs dry runs and reads. The executor writes only
+// after an authorized human approves the exact preview.
 package change
 
 import (
