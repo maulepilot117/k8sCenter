@@ -23,12 +23,12 @@ const PAGE_SIZE = 100;
 
 /**
  * The name violations are reported under. `name` is a display title, so a link
- * built from it matches nothing. Ids read kyverno::name, kyverno:ns/name
- * or gatekeeper::Kind/name, and only Gatekeeper reports the prefixed form.
+ * built from it matches nothing. The reported name ends every id, as in
+ * kyverno::name, kyverno:ValidatingPolicy:name, kyverno:ns/name or
+ * gatekeeper::Kind/name.
  */
 function violationKey(p: NormalizedPolicy): string {
-  const key = p.id.slice(p.id.lastIndexOf(":") + 1);
-  return p.engine === "kyverno" ? key.slice(key.lastIndexOf("/") + 1) : key;
+  return p.id.slice(p.id.lastIndexOf(":") + 1);
 }
 
 export default function PolicyDashboard() {
@@ -70,6 +70,10 @@ export default function PolicyDashboard() {
     [
       ["policy-clusterpolicies", "clusterpolicies", ""],
       ["policy-policies", "policies", ""],
+      ["policy-vpol", "validatingpolicies", ""],
+      ["policy-nvpol", "namespacedvalidatingpolicies", ""],
+      ["policy-ivpol", "imagevalidatingpolicies", ""],
+      ["policy-nivpol", "namespacedimagevalidatingpolicies", ""],
     ],
     2000,
   );

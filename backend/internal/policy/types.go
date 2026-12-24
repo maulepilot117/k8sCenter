@@ -57,8 +57,8 @@ type NormalizedPolicy struct {
 	Ready        bool   `json:"ready"`
 	RuleCount    int    `json:"ruleCount"`
 	// MatchKey is the stable identifier that NormalizedViolation.Policy uses to
-	// reference this policy. For Kyverno this is the raw k8s resource name; for
-	// Gatekeeper it is "{ConstraintKind}/{name}". It is set at normalization time
+	// reference this policy. For Kyverno this is the raw k8s resource name,
+	// prefixed "{namespace}/" when the policy is namespaced; for Gatekeeper it is "{ConstraintKind}/{name}". It is set at normalization time
 	// so count-aggregation and compliance scoring can join violations to policies
 	// without engine-aware string parsing. Not exposed over the wire — Name is
 	// what users see; this is plumbing.

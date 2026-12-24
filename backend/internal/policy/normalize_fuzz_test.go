@@ -221,6 +221,9 @@ status:
 	// spec.match.any contains items missing resources key
 	f.Add([]byte(`{"spec":{"rules":[{"name":"r","match":{"any":[{"noResources":true}]}}]}}`))
 
+	// CEL policy fields with the wrong types
+	f.Add([]byte(`{"spec":{"validationActions":"Deny","validations":{},"matchConstraints":{"resourceRules":["x",{"resources":[1]}]},"evaluation":[]},"status":{"conditionStatus":{"ready":"true"}}}`))
+
 	// scope is a list instead of an object
 	f.Add([]byte(`{"scope":["invalid","scope"]}`))
 
@@ -236,6 +239,7 @@ status:
 		// Kyverno normalizers: both clusterScoped variants
 		_ = NormalizeKyvernoPolicy(u, false)
 		_ = NormalizeKyvernoPolicy(u, true)
+		_ = NormalizeKyvernoCELPolicy(u)
 
 		// Kyverno violation extractor
 		_ = extractKyvernoViolations(u)

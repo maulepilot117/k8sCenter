@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -10,7 +11,10 @@ import (
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -30,7 +34,7 @@ type PolicyDiscoverer struct {
 	status         *EngineStatus
 	gatekeeperCRDs []*k8s.CRDInfo
 	onChange       PolicyChangeCallback
-	hasDiscovered  bool // true after first Discover completes
+	hasDiscovered  bool // true once a probe has told which engines are installed
 }
 
 // NewDiscoverer creates a new policy engine discoverer.
@@ -57,6 +61,14 @@ func (d *PolicyDiscoverer) Status() EngineStatus {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return *d.status
+}
+
+// known reports whether a probe has told which engines are installed. Until
+// then Status names none, which is not the same as none being installed.
+func (d *PolicyDiscoverer) known() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.hasDiscovered
 }
 
 // GatekeeperConstraintCRDs returns the cached constraint CRDs for Gatekeeper.
@@ -86,9 +98,27 @@ func (d *PolicyDiscoverer) RunDiscoveryLoop(ctx context.Context) {
 	}
 }
 
+// serves reports whether the cluster serves any of gvrs. NotFound means a group
+// is not installed; any other failure is an error, unless another gvr is served.
+func serves(disco discovery.DiscoveryInterface, gvrs ...schema.GroupVersionResource) (bool, error) {
+	var failed error
+	for _, gvr := range gvrs {
+		res, err := disco.ServerResourcesForGroupVersion(gvr.GroupVersion().String())
+		switch {
+		case err == nil && k8s.ServesGVR([]*metav1.APIResourceList{res}, gvr):
+			return true, nil
+		case err != nil && !apierrors.IsNotFound(err):
+			failed = err
+		}
+	}
+	return false, failed
+}
+
 // Discover probes the local cluster for policy engines and updates cached
-// state. A remote cluster's engines are read per request, as the requesting
-// identity, by Handler.remoteDiscovery.
+// state. A probe that gets no answer keeps the last known state: reading it as
+// "not installed" would score the cluster as fully compliant. A remote
+// cluster's engines are read per request, as the requesting identity, by
+// Handler.remoteDiscovery.
 func (d *PolicyDiscoverer) Discover(ctx context.Context) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	// nolint:cluster-routing local path: the Discoverer only ever probes the local cluster; remote status comes from Handler.remoteDiscovery.
@@ -98,26 +128,20 @@ func (d *PolicyDiscoverer) Discover(ctx context.Context) {
 	var gatekeeperDetail *EngineDetail
 	var constraintCRDs []*k8s.CRDInfo
 
-	// Check Kyverno: look for ClusterPolicy kind in kyverno.io/v1
-	kyvernoResources, err := disco.ServerResourcesForGroupVersion("kyverno.io/v1")
-	if err == nil && kyvernoResources != nil {
-		for _, r := range kyvernoResources.APIResources {
-			if r.Kind == "ClusterPolicy" {
-				kyvernoDetail = &EngineDetail{Available: true}
-				break
-			}
-		}
+	// Kyverno is installed when either generation of its policies is served.
+	kyverno, kyvernoErr := serves(disco, KyvernoClusterPolicyGVR, KyvernoValidatingPolicyGVR)
+	gatekeeper, gatekeeperErr := serves(disco, schema.GroupVersionResource{
+		Group: "templates.gatekeeper.sh", Version: "v1", Resource: "constrainttemplates",
+	})
+	if err := errors.Join(kyvernoErr, gatekeeperErr); err != nil {
+		d.logger.Warn("policy engine discovery failed, keeping the last known engines", "error", err)
+		return
 	}
-
-	// Check Gatekeeper: look for ConstraintTemplate kind in templates.gatekeeper.sh/v1
-	gkResources, err := disco.ServerResourcesForGroupVersion("templates.gatekeeper.sh/v1")
-	if err == nil && gkResources != nil {
-		for _, r := range gkResources.APIResources {
-			if r.Kind == "ConstraintTemplate" {
-				gatekeeperDetail = &EngineDetail{Available: true}
-				break
-			}
-		}
+	if kyverno {
+		kyvernoDetail = &EngineDetail{Available: true}
+	}
+	if gatekeeper {
+		gatekeeperDetail = &EngineDetail{Available: true}
 	}
 
 	// Discover each engine's namespace from its webhook configs.

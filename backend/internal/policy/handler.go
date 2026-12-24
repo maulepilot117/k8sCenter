@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
@@ -63,7 +64,16 @@ type cachedPolicyData struct {
 	fetchedAt  time.Time
 }
 
-const policyCacheTTL = 30 * time.Second
+const (
+	policyCacheTTL     = 30 * time.Second
+	policyFetchTimeout = 30 * time.Second
+)
+
+// errFetchPanicked is an engine fetch's result until it finishes, so a
+// recovered panic reads as a failure rather than as an engine with no policies.
+var errFetchPanicked = errors.New("policy engine fetch panicked")
+
+var errEnginesUnknown = errors.New("policy engines could not be detected")
 
 // populateViolationCounts returns a copy of policies with ViolationCount
 // populated from the given violations, using MatchKey as the join key. Policies
@@ -97,7 +107,18 @@ func (h *Handler) fetchPoliciesAndViolations(ctx context.Context) ([]NormalizedP
 	h.cacheMu.RUnlock()
 
 	result, err, _ := h.fetchGroup.Do("fetch", func() (any, error) {
-		return h.doFetch(ctx)
+		// The result is shared, so one caller going away must not fail the rest.
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyFetchTimeout)
+		defer cancel()
+		// At startup this runs before the discovery loop's first probe is done.
+		if !h.Discoverer.known() {
+			recoverutil.Safe(h.Logger, "policy discovery", func() { h.Discoverer.Discover(fetchCtx) })
+			if !h.Discoverer.known() {
+				return nil, errEnginesUnknown
+			}
+		}
+		// nolint:cluster-routing local path: this client backs the local-cluster cache and the local compliance recorder; remote reads go through fetchRemote as the user.
+		return h.doFetch(fetchCtx, h.K8sClient.BaseDynamicClient())
 	})
 	if err != nil {
 		return nil, nil, err
@@ -125,21 +146,16 @@ func (h *Handler) InvalidateCache() {
 }
 
 // doFetch queries both engines of the local cluster based on discovery status
-// and merges results. It uses the service account's dynamic client for full
-// cluster visibility.
-func (h *Handler) doFetch(ctx context.Context) (*cachedPolicyData, error) {
+// and merges results. dynClient is the service account's, for full cluster
+// visibility. An engine that cannot be read fails the fetch: leaving it out
+// would score the cluster on fewer policies and violations than it has.
+func (h *Handler) doFetch(ctx context.Context, dynClient dynamic.Interface) (*cachedPolicyData, error) {
 	// Capture current generation to detect concurrent invalidations.
 	h.cacheMu.RLock()
 	gen := h.cacheGen
 	h.cacheMu.RUnlock()
 
-	// nolint:cluster-routing local path: dynClient backs the local-cluster cache and the local compliance recorder; remote reads go through fetchRemote as the user.
-	dynClient := h.K8sClient.BaseDynamicClient()
-
 	status := h.Discoverer.Status()
-
-	var allPolicies []NormalizedPolicy
-	var allViolations []NormalizedViolation
 
 	type fetchResult struct {
 		policies   []NormalizedPolicy
@@ -156,12 +172,15 @@ func (h *Handler) doFetch(ctx context.Context) (*cachedPolicyData, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var r fetchResult
+			r := fetchResult{err: errFetchPanicked}
 			recoverutil.Safe(h.Logger, "policy kyverno-fetch", func() {
-				r.policies, r.err = listKyvernoPolicies(ctx, dynClient)
-				if r.err == nil {
-					r.violations, r.err = listKyvernoViolations(ctx, dynClient)
+				policies, err := listKyvernoPolicies(ctx, dynClient)
+				if err != nil {
+					r.err = err
+					return
 				}
+				violations, err := listKyvernoViolations(ctx, dynClient)
+				r = fetchResult{policies: policies, violations: violations, err: err}
 			})
 			kyvernoCh <- r
 		}()
@@ -174,7 +193,7 @@ func (h *Handler) doFetch(ctx context.Context) (*cachedPolicyData, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var r fetchResult
+			r := fetchResult{err: errFetchPanicked}
 			recoverutil.Safe(h.Logger, "policy gatekeeper-fetch", func() {
 				constraintCRDs := h.Discoverer.GatekeeperConstraintCRDs()
 				r.policies, r.violations, r.err = listGatekeeperPoliciesAndViolations(ctx, dynClient, constraintCRDs)
@@ -190,23 +209,14 @@ func (h *Handler) doFetch(ctx context.Context) (*cachedPolicyData, error) {
 	kr := <-kyvernoCh
 	gr := <-gatekeeperCh
 
-	if kr.err != nil {
-		h.Logger.Warn("kyverno fetch error", "error", kr.err)
-	} else {
-		allPolicies = append(allPolicies, kr.policies...)
-		allViolations = append(allViolations, kr.violations...)
-	}
-
-	if gr.err != nil {
-		h.Logger.Warn("gatekeeper fetch error", "error", gr.err)
-	} else {
-		allPolicies = append(allPolicies, gr.policies...)
-		allViolations = append(allViolations, gr.violations...)
+	// Gatekeeper drops the constraint lists it had no time left for.
+	if err := errors.Join(kr.err, gr.err, ctx.Err()); err != nil {
+		return nil, err
 	}
 
 	data := &cachedPolicyData{
-		policies:   allPolicies,
-		violations: allViolations,
+		policies:   append(kr.policies, gr.policies...),
+		violations: append(kr.violations, gr.violations...),
 		fetchedAt:  time.Now(),
 	}
 
