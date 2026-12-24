@@ -173,8 +173,8 @@ type target struct {
 	namespace, name, uid string
 }
 
-// Namespaced, existing objects only. "core/v1/pods/dev/api/<uid>" is an
-// exact pin. No subresource, URL, Secret or expected-absence reads here.
+// Pins name a single namespaced object. The final component is its UID,
+// or the reserved "absent" marker for a creation preview only.
 func parseTarget(raw string) (target, bool) {
 	p := strings.Split(raw, "/")
 	if len(p) != 6 || len(validation.IsDNS1123Subdomain(p[0])) != 0 ||
@@ -257,7 +257,7 @@ func ValidPolicies(p contract.PolicySet) bool {
 	ids := make(map[string]bool)
 	for _, g := range p.Grants {
 		dest := destination{g.RouteID, g.RouteRev}
-		if !validUUID(g.ID) || ids[g.ID] || seen[dest] ||
+		if !validUUID(g.ID) || ids[g.ID] || seen[dest] || g.Workload != nil && !g.Workload.Valid() ||
 			!validIdentity(g.RouteID) || g.RouteRev < 1 || len(g.Rules) == 0 || !validRules(g.Rules) || !validAssignments(g) {
 			return false
 		}
@@ -284,18 +284,115 @@ func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id, assig
 	return a.eligible(ctx, u, cluster, id, assignmentID, "")
 }
 
+// PlanDecision authorizes local preview only. The planner must still check
+// each exact UID or expected absence as the caller before dry-run admission.
+// Level 3 here means the plan can be submitted for approval.
+func (a *Service) PlanDecision(ctx context.Context, u *auth.User, cluster, generation, grantID, assignmentID string) (contract.Decision, contract.WorkloadConstraints, error) {
+	var zero contract.WorkloadConstraints
+	if a == nil || a.Store == nil || a.Agents == nil || a.Router == nil || a.Clients == nil {
+		return denied(), zero, contract.ErrDispatchUnavailable
+	}
+	if !validIdentity(generation) {
+		return denied(), zero, nil
+	}
+	d, c, err := a.grantDecision(ctx, u, cluster, grantID, assignmentID, "")
+	if err != nil || !d.Allowed || d.Level < 2 || d.Scope.AgentID != "deployment" || c == nil {
+		return denied(), zero, err
+	}
+	approvalLevel := d.Level
+	d, err = a.Agents.Constrain(ctx, d)
+	if err != nil || d.Level != 2 || !planTargets(&d.Scope, *c) {
+		return denied(), zero, err
+	}
+	d, err = a.checkDestination(ctx, d)
+	if err != nil || !d.Allowed {
+		return denied(), zero, err
+	}
+	// Only an authorized applicant can distinguish a stale pin from a
+	// denial. Check before opening a client to the selected cluster.
+	if generation != d.Scope.Generation {
+		return denied(), zero, contract.ErrConflict
+	}
+	if ok, err := a.checkRegistration(ctx, u, d.Scope); err != nil {
+		return denied(), zero, err
+	} else if !ok {
+		return denied(), zero, contract.ErrConflict
+	}
+	d.Level = approvalLevel
+	constraints := *c
+	constraints.Images = slices.Clone(c.Images)
+	constraints.Ports = slices.Clone(c.Ports)
+	return d, constraints, nil
+}
+
+// A shared grant may include unrelated targets. Retain only pins for this
+// workload. Two different pins for one name are ambiguous, including a
+// grant for both an update and a create.
+func planTargets(s *contract.Scope, c contract.WorkloadConstraints) bool {
+	deployment := "apps/v1/deployments/" + c.Namespace + "/" + c.Deployment + "/"
+	service := "core/v1/services/" + c.Namespace + "/" + c.Service + "/"
+	var pins []string
+	var hasDeployment, hasService bool
+	for _, raw := range s.Targets {
+		switch {
+		case strings.HasPrefix(raw, deployment):
+			if hasDeployment {
+				return false
+			}
+			hasDeployment = true
+		case c.Service != "" && strings.HasPrefix(raw, service):
+			if hasService {
+				return false
+			}
+			hasService = true
+		default:
+			// Related pins can contribute read-only dependency counts.
+			// They can never become operations in a plan.
+			_, ns, _, uid, kind := NativeTarget(raw)
+			if ns != c.Namespace || uid == "absent" || (kind != "ReplicaSet" && kind != "Pod") ||
+				!slices.Contains(s.Tools, "dependency-graph") || !slices.Contains(s.Fields, "graph") {
+				continue
+			}
+		}
+		pins = append(pins, raw)
+	}
+	s.Namespaces = []string{c.Namespace}
+	s.Targets = pins
+	return hasDeployment
+}
+
 // A contextual start has already selected a registration. Reject a
 // replacement before issuing even the reads needed to verify target UIDs.
 func (a *Service) eligible(ctx context.Context, u *auth.User, cluster, id, assignmentID, generation string) (contract.Decision, error) {
+	d, _, err := a.grantDecision(ctx, u, cluster, id, assignmentID, generation)
+	if err != nil || !d.Allowed {
+		return denied(), err
+	}
+	if a.Agents != nil {
+		d, err = a.Agents.Constrain(ctx, d)
+		if err != nil {
+			return denied(), err
+		}
+	}
+	d, err = a.checkTargets(ctx, u, d)
+	if err != nil || !d.Allowed || a.Router == nil {
+		return d, err
+	}
+	return a.checkDestination(ctx, d)
+}
+
+// grantDecision resolves the policy intersection only. Both callers must
+// still enforce the agent ceiling, registration and destination checks.
+func (a *Service) grantDecision(ctx context.Context, u *auth.User, cluster, id, assignmentID, generation string) (contract.Decision, *contract.WorkloadConstraints, error) {
 	if u == nil || u.KubernetesUsername == "" {
-		return denied(), nil
+		return denied(), nil, nil
 	}
 	p, err := a.Store.Policies(ctx, cluster)
 	if err != nil {
-		return denied(), err
+		return denied(), nil, err
 	}
 	if p.ClusterID != cluster || generation != "" && p.Generation != generation || !ValidPolicies(p) {
-		return denied(), nil
+		return denied(), nil, nil
 	}
 	for _, g := range p.Grants {
 		if g.ID != id {
@@ -303,13 +400,13 @@ func (a *Service) eligible(ctx context.Context, u *auth.User, cluster, id, assig
 		}
 		assignment, ok := selectAssignment(g, assignmentID)
 		if !ok {
-			return denied(), nil
+			return denied(), nil, nil
 		}
 		// Only the destination can establish access. An assignment's allow
 		// cannot turn a deny-only destination into an authorized one.
 		firstAllow := slices.IndexFunc(g.Rules, func(r contract.Policy) bool { return r.Effect == "allow" })
 		if firstAllow < 0 {
-			return denied(), nil
+			return denied(), nil, nil
 		}
 		first := g.Rules[firstAllow]
 		rules := slices.Concat(g.Rules, assignment.Rules)
@@ -337,10 +434,10 @@ func (a *Service) eligible(ctx context.Context, u *auth.User, cluster, id, assig
 		if a.Agents != nil {
 			agent, err := a.Agents.Pinned(ctx, s.AgentID, s.AgentRev)
 			if err != nil && !errors.Is(err, contract.ErrAgentNotFound) {
-				return denied(), dispatchError(err)
+				return denied(), nil, dispatchError(err)
 			}
 			if err != nil {
-				return denied(), contract.ErrDispatchDenied
+				return denied(), nil, contract.ErrDispatchDenied
 			}
 			c := agent.Config
 			if _, builtin := contract.BuiltinAgent(agent.ID); !builtin {
@@ -362,38 +459,33 @@ func (a *Service) eligible(ctx context.Context, u *auth.User, cluster, id, assig
 				return true
 			})
 		}
-		d := Decide(s, rules)
-		if !d.Allowed {
-			return d, nil
-		}
-		if a.Agents != nil {
-			d, err = a.Agents.Constrain(ctx, d)
-			if err != nil {
-				return denied(), err
-			}
-		}
-		d, err = a.checkTargets(ctx, u, d)
-		if err == nil && d.Allowed && a.Router != nil {
-			if _, err := a.Router.Resolve(ctx, d.Scope); err != nil {
-				if errors.Is(err, contract.ErrConnectionNotFound) || errors.Is(err, contract.ErrConflict) {
-					return denied(), nil
-				}
-				return denied(), err
-			}
-		}
-		return d, err
+		return Decide(s, rules), g.Workload, nil
 	}
-	return denied(), nil
+	return denied(), nil, nil
+}
+
+func (a *Service) checkDestination(ctx context.Context, d contract.Decision) (contract.Decision, error) {
+	if _, err := a.Router.Resolve(ctx, d.Scope); err != nil {
+		if errors.Is(err, contract.ErrConnectionNotFound) || errors.Is(err, contract.ErrConflict) {
+			return denied(), nil
+		}
+		return denied(), err
+	}
+	return d, nil
+}
+
+func (a *Service) checkRegistration(ctx context.Context, u *auth.User, s contract.Scope) (bool, error) {
+	targetSchema, err := a.Clients.TargetSchemaFor(ctx, s.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
+	return targetSchema != nil && targetSchema.ClusterID == s.ClusterID && targetSchema.Generation == s.Generation, err
 }
 
 func (a *Service) checkTargets(ctx context.Context, u *auth.User, d contract.Decision) (contract.Decision, error) {
 	s := d.Scope
-	targetSchema, err := a.Clients.TargetSchemaFor(ctx, s.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
-	if err != nil {
-		return denied(), err
-	}
-	if targetSchema == nil || targetSchema.ClusterID != s.ClusterID || targetSchema.Generation != s.Generation {
+	if slices.ContainsFunc(s.Targets, func(raw string) bool { return strings.HasSuffix(raw, "/absent") }) {
 		return denied(), nil
+	}
+	if ok, err := a.checkRegistration(ctx, u, s); err != nil || !ok {
+		return denied(), err
 	}
 	dyn, err := a.Clients.DynamicClientForCluster(ctx, s.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
 	if err != nil {

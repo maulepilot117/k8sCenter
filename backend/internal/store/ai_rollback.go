@@ -103,3 +103,8 @@ func rollbackAI(ctx context.Context, databaseURL string, from int64, file string
 func RollbackAIThreadsMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 53, "migrations/000053_ai_threads.down.sql")
 }
+
+// RollbackAIPlansMigration refuses to discard previews, approvals or Deployment agent history.
+func RollbackAIPlansMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 54, "migrations/000054_ai_plans.down.sql")
+}

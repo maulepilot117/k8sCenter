@@ -295,6 +295,9 @@ func main() {
 							if err := aiStore.PurgeThreads(ctx); err != nil {
 								logger.Warn("AI history purge failed")
 							}
+							if err := aiStore.PurgePlans(ctx); err != nil {
+								logger.Warn("AI preview purge failed")
+							}
 							if !cfg.AI.Enabled && !behind {
 								next = time.Hour
 							}

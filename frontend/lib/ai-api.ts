@@ -36,10 +36,27 @@ export interface Grant {
   routeRev: number;
   rules: PolicyRule[];
   assignments?: Assignment[];
+  workload?: {
+    namespace: string;
+    deployment: string;
+    service?: string;
+    serviceAccount: string;
+    images: string[];
+    maxReplicas: number;
+    maxCpuMillis: number;
+    maxMemoryBytes: number;
+    ports: number[];
+  };
   // Older grants pin a single model and revision directly.
   agentId?: string;
   agentRev?: number;
   model?: string;
+}
+
+export function builtinAgentName(id: string) {
+  if (id === "general") return "General";
+  if (id === "sre") return "SRE";
+  if (id === "deployment") return "Deployment";
 }
 
 export interface PolicySet {

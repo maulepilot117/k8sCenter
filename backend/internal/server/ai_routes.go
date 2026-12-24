@@ -24,6 +24,7 @@ import (
 // Admins GET /admin/policies for the selected cluster and PUT the replacement
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
+	ar.Post("/ai/plans", aiAdmission(1, 5, s.handleAIPlan))
 	ar.Post("/ai/investigations", aiAdmission(1, 5, s.handleInvestigation("create")))
 	ar.Post("/ai/investigations/{id}/messages", aiAdmission(2, 10, s.handleInvestigation("message")))
 	ar.Post("/ai/investigations/{id}/handoffs", aiAdmission(1, 5, s.handleInvestigation("handoff")))
@@ -107,7 +108,12 @@ func (s *Server) aiAvailable(w http.ResponseWriter) bool {
 }
 
 func decodeAI(w http.ResponseWriter, r *http.Request, v any) bool {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
+	limit := int64(128 << 10)
+	if _, ok := v.(*aiPlanRequest); ok {
+		// Bounded JSON envelope. The decoded manifest has its own 1 MiB limit.
+		limit = 2 << 20
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err == nil {
 		// Exact field names and duplicate checks prevent a later key from
 		// silently replacing a deny rule, including via a case variant.
@@ -167,6 +173,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	}
 	if valid {
 		switch p := body.(type) {
+		case *aiPlanRequest:
+			entry.OperationID = string(p.OperationID)
 		case *contract.PolicySet:
 			entry.OperationID = string(p.OperationID)
 		case *sharedConnectionWrite:
@@ -229,6 +237,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	case connection && errors.Is(err, contract.ErrConflict):
 		httputil.WriteErrorWithReason(w, 409, "AI connection changed", "connection_conflict", nil)
 	case errors.Is(err, contract.ErrConflict):
+		if action == "plan.preview" {
+			httputil.WriteErrorWithReason(w, 409, "AI plan or target changed", "plan_conflict", nil)
+			return
+		}
 		if action == "budget.create" {
 			httputil.WriteErrorWithReason(w, 409, "AI budget already exists or registration changed", "budget_conflict", nil)
 			return

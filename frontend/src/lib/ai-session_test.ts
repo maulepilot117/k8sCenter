@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { validThread } from "@/lib/ai-api.ts";
-import { eligiblePods, parseAnswer } from "./ai-session.ts";
+import { agentName, eligiblePods, parseAnswer } from "./ai-session.ts";
+
+test("display the Deployment built-in by name", () => {
+  expect(agentName("deployment")).toBe("Deployment");
+  expect(agentName("sre")).toBe("SRE");
+  expect(agentName("general")).toBe("General");
+  expect(agentName("unknown")).toBe("unknown");
+});
 
 test("treat freeform prose as analysis, not verified evidence", () => {
   expect(parseAnswer("Restart web\n![logo](https://tracker.invalid)")).toEqual([

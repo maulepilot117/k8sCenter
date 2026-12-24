@@ -103,7 +103,7 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 	}
 	c := a.Config
 	if builtin, ok := contract.BuiltinAgent(a.ID); ok {
-		// Only the two fixed seed revisions inherit selectors from an explicit
+		// Only fixed seed revisions inherit selectors from an explicit
 		// export grant. Their empty selectors are never accepted for custom agents.
 		c = builtin.Config
 	} else if r.ValidateConfig(c) != nil || c.ClusterID != s.ClusterID || c.BindingID != s.BindingID || c.RouteID != s.RouteID || c.RouteRev != s.RouteRev || c.Model != s.Model ||

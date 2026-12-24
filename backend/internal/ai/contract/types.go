@@ -278,14 +278,15 @@ type Decision struct {
 // ExportGrant holds the mandatory rules for one route revision. A legacy
 // grant pins one model and agent directly. Shared routes use Assignments.
 type ExportGrant struct {
-	ID          string       `json:"id"`
-	RouteID     string       `json:"routeId"`
-	RouteRev    int64        `json:"routeRev"`
-	Model       string       `json:"model,omitempty"`
-	AgentID     string       `json:"agentId,omitempty"`
-	AgentRev    int64        `json:"agentRev,omitempty"`
-	Rules       []Policy     `json:"rules"`
-	Assignments []Assignment `json:"assignments,omitempty"`
+	ID          string               `json:"id"`
+	RouteID     string               `json:"routeId"`
+	RouteRev    int64                `json:"routeRev"`
+	Model       string               `json:"model,omitempty"`
+	AgentID     string               `json:"agentId,omitempty"`
+	AgentRev    int64                `json:"agentRev,omitempty"`
+	Rules       []Policy             `json:"rules"`
+	Assignments []Assignment         `json:"assignments,omitempty"`
+	Workload    *WorkloadConstraints `json:"workload,omitempty"`
 }
 
 // Assignment pins a selectable model and agent revision on a shared route.

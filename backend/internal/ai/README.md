@@ -481,9 +481,67 @@ remains eligible. After five healthy samples, allow one background-capable
 claim per fresh sample. Restore ordinary capacity after ten. These are
 provisional thresholds pending the ARM64 acceptance run.
 
+## Workload previews
+
+`POST /api/v1/ai/plans` accepts a JSON body with a fresh UUID
+`operationId`, a `grantId`, the `assignmentId` for a shared assignment,
+the selected registration `generation` and a `yaml` string (1 MiB maximum).
+The authenticated user and selected cluster determine the identity. The
+endpoint makes no inference request. It cannot execute or approve a plan.
+
+An administrator must set a `workload` object on the export grant through
+the policy API. For example, this grant fragment allows one named workload
+and an optional matching Service in the same namespace.
+
+```json
+{
+  "workload": {
+    "namespace": "team", "deployment": "web", "service": "entry",
+    "serviceAccount": "runner", "images": ["example/web:1"],
+    "maxReplicas": 2, "maxCpuMillis": 200, "maxMemoryBytes": 134217728,
+    "ports": [80, 8080]
+  }
+}
+```
+
+Bind a published Deployment revision to the destination. The effective
+policy must allow level 2 or 3 and exact targets. For a create, use
+`apps/v1/deployments/team/web/absent` and optionally
+`core/v1/services/team/entry/absent`. For updates replace `absent` with
+each live UID. Absence grants no investigation read access. Grants with
+the graph field and dependency-graph tool can include same-namespace
+ReplicaSet and Pod pins for bounded controller counts during updates.
+Unverified relationships remain unknown.
+
+Submit one apps/v1 Deployment with a single container, explicit replicas,
+CPU and memory requests and limits, the specified service account and
+`automountServiceAccountToken: false`. Set the Deployment matchLabels
+and template labels to exactly `app.kubernetes.io/name: web` for this
+example. An optional v1 ClusterIP Service uses the same selector and TCP
+ports targeting declared container ports. Owner references, external
+management markers, Secret references, arbitrary environment settings,
+mounts, privilege increases and additional resources are unsupported.
+
+The server checks discovery and reads as the caller. Each item shows
+the exact proposed create or version-pinned update, validated dry-run
+state without bookkeeping or status, a JSON merge diff, ownership and
+risks. Admission may reject or mutate the object. Without permission for
+the requested verb, the result is advisory and cannot be approved.
+Reusing the same operation ID revalidates the request and returns the
+original preview only if the pins and material result still match.
+Server-allocated ClusterIPs on create can vary and are never reserved.
+
+Migration `000054_ai_plans` stores the encrypted snapshot and ordered
+operation IDs. Previews expire after five minutes or sooner if the grant
+expires. Maintenance clears expired payloads and retains replay receipts
+and audit metadata. For operational rollback disable AI and retain the
+database and keyring. Downgrade refuses to discard plan or agent history.
+
 ## Agent registry
 
 General Assistant (`general`) and SRE (`sre`) start at revision 1, level 1.
+Deployment (`deployment`) starts at revision 1, level 2. An explicit
+level 3 grant can make a preview eligible for a separate approval.
 Their fixed templates have no implicit routes, cluster permissions or model
 sessions. Cloning creates a draft with a new UUID. A clone of a built-in
 needs explicit selectors and a destination before publication.

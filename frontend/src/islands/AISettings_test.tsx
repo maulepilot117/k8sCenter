@@ -394,15 +394,25 @@ for (const mode of ["selected", "single", "all"] as const) {
   });
 }
 
-test("Changing strict mode preserves a group name with commas", async () => {
+test("Changing strict mode preserves workload limits and a group name with commas", async () => {
   const { default: AISettings } = await import("./AISettings.tsx");
   const groups = ["CN=review,OU=engineering"];
+  const workload = {
+    namespace: "prod",
+    deployment: "api",
+    serviceAccount: "app",
+    images: ["registry.example/api:v1"],
+    maxReplicas: 2,
+    maxCpuMillis: 200,
+    maxMemoryBytes: 268435456,
+    ports: [8080],
+  };
   const rule = {
     effect: "allow",
     profile: "balanced",
     groups,
     namespaces: ["prod"],
-    targets: ["core/v1/pods/prod/api/uid"],
+    targets: ["apps/v1/deployments/prod/api/absent"],
     fields: ["event"],
     tools: ["events"],
     strict: false,
@@ -415,9 +425,10 @@ test("Changing strict mode preserves a group name with commas", async () => {
         id: "g",
         routeId: "route",
         routeRev: 1,
-        agentId: "sre",
+        agentId: "deployment",
         agentRev: 1,
         model: "m",
+        workload,
         rules: [rule],
       },
     ],
@@ -431,7 +442,9 @@ test("Changing strict mode preserves a group name with commas", async () => {
   await settle();
   expect(
     calls.find((c) => c.path === "admin/policies" && c.body)?.body,
-  ).toMatchObject({ grants: [{ rules: [{ groups, strict: true }] }] });
+  ).toMatchObject({
+    grants: [{ workload, rules: [{ groups, strict: true }] }],
+  });
 });
 
 const routeForRollback = {
@@ -546,6 +559,7 @@ test("Restored built-ins are grantable by stable ID, disabled built-ins and seed
   };
   data["admin/agents"] = [
     restored,
+    { ...restored, id: "deployment", config: { name: "Deployment" } },
     { ...restored, id: "general", state: "disabled", activeRev: 0 },
     { ...restored, id: "other", action: "seed" },
   ];
@@ -555,7 +569,11 @@ test("Restored built-ins are grantable by stable ID, disabled built-ins and seed
   click("Add grant");
   change("Connection", "route");
   const picker = body().getByLabelText("Agent revision") as HTMLSelectElement;
-  expect(Array.from(picker.options, (o) => o.value)).toEqual(["", "sre"]);
+  expect(Array.from(picker.options, (o) => o.value)).toEqual([
+    "",
+    "sre",
+    "deployment",
+  ]);
   expect(picker.textContent).toContain("v3");
 });
 

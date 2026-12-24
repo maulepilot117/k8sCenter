@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
 import {
+  builtinAgentName,
   changeRetention,
   checkModel,
   createBudget,
@@ -999,7 +1000,7 @@ function matchesDestination(
   routeId: string,
   routeRev?: number,
 ) {
-  if (a.id === "general" || a.id === "sre") return true;
+  if (builtinAgentName(a.id)) return true;
   const c = a.config;
   return (
     !!policy &&

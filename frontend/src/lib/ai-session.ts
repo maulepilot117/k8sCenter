@@ -7,6 +7,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import {
+  builtinAgentName,
   type EligibleModel,
   type Investigation,
   investigationAPI,
@@ -199,7 +200,7 @@ export function assistantError(err: unknown) {
 
 export function agentName(id: string) {
   if (validThread(id)) return `Agent ${id.slice(0, 8)}`;
-  return id === "sre" ? "SRE" : id === "general" ? "General" : id;
+  return builtinAgentName(id) ?? id;
 }
 
 type Action =

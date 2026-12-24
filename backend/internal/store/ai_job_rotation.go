@@ -9,7 +9,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
-// RewrapJobs shares one batch limit across job inputs, events and private threads, including
+// RewrapJobs shares one batch limit across job inputs, events, threads and plans, including
 // terminal jobs. Load the keyring once under the same lock as Enqueue and Append.
 func (s *AIStore) RewrapJobs(ctx context.Context, limit int) (int, error) {
 	if limit < 1 || limit > 1000 {
@@ -85,6 +85,13 @@ func (s *AIStore) RewrapJobs(ctx context.Context, limit int) (int, error) {
 		}
 		if remaining := limit - count; remaining > 0 {
 			n, err := rewrapThreads(ctx, tx, ring, remaining)
+			if err != nil {
+				return err
+			}
+			count += n
+		}
+		if remaining := limit - count; remaining > 0 {
+			n, err := rewrapPlans(ctx, tx, ring, remaining)
 			if err != nil {
 				return err
 			}

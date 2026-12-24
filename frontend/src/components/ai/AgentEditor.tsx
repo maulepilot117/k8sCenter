@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
-import type { AISettings } from "@/lib/ai-api.ts";
+import { type AISettings, builtinAgentName } from "@/lib/ai-api.ts";
 import {
   type AgentRevision,
   agentConfig,
@@ -108,7 +108,7 @@ export function AgentEditor({ settings, reload }: Props) {
           </thead>
           <tbody className="max-sm:block">
             {settings.agents.map((a) => {
-              const builtIn = a.id === "general" || a.id === "sre";
+              const builtIn = !!builtinAgentName(a.id);
               const other =
                 !!a.config.bindingId &&
                 (a.config.bindingId !== settings.policies?.bindingId ||

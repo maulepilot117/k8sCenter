@@ -14,6 +14,12 @@ func BuiltinAgent(id string) (AgentRevision, bool) {
 		c.Description = "Correlate deployment status, events and dependencies."
 		c.Instructions = "Explain likely causes using authorized evidence. Distinguish observations from hypotheses and identify missing sources."
 		c.Tools = []ToolRef{{"deployment-status", 1}, {"events", 1}, {"dependency-graph", 1}}
+	case "deployment":
+		c.Name = "Deployment"
+		c.Description = "Draft a Deployment and its optional ClusterIP Service for human review."
+		c.Instructions = "Use authorized evidence to draft a namespaced Deployment and optional matching ClusterIP Service. Separate observed dependencies from predicted effects. Explain risks and missing evidence. Never claim a change was approved or applied."
+		c.MaxLevel = 2
+		c.Tools = []ToolRef{{"deployment-status", 1}, {"events", 2}, {"dependency-graph", 1}, {"rollout", 1}}
 	default:
 		return AgentRevision{}, false
 	}
