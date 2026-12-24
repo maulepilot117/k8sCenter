@@ -123,6 +123,10 @@ func validJobText(v string) bool {
 // Enqueue is idempotent for an identical job ID and immutable input. Distinct
 // event IDs can additionally coalesce via a monitor-supplied incident key.
 func (s *AIStore) Enqueue(ctx context.Context, j contract.Job) (string, error) {
+	return s.enqueueJob(ctx, j, nil)
+}
+
+func (s *AIStore) enqueueJob(ctx context.Context, j contract.Job, admit *threadAdmission) (string, error) {
 	if !validBudgetID(j.ID) || j.Status != "" || !validJobText(j.InputRef) ||
 		(j.Pool != "interactive" && j.Pool != "background") || j.Deadline.After(j.Scope.ExpiresAt) ||
 		(j.DedupKey != "" && (j.Pool != "background" || !validJobText(j.DedupKey))) {
@@ -170,14 +174,23 @@ func (s *AIStore) Enqueue(ctx context.Context, j contract.Job) (string, error) {
 		}
 		var prev []byte
 		err = tx.QueryRow(ctx, "SELECT job_id::text,fingerprint FROM ai_job_requests WHERE request_id=$1", j.ID).Scan(&id, &prev)
-		if err == nil {
+		resume := admit != nil && admit.previous == j.ID
+		switch {
+		case err == nil:
 			if !bytes.Equal(prev, fp[:]) {
 				return contract.ErrConflict
 			}
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+			if admit == nil {
+				return nil
+			}
+			// Only a follow-up may reuse an ID, and only for its original input.
+			if !resume || id != j.ID {
+				return contract.ErrConflict
+			}
+		case !errors.Is(err, pgx.ErrNoRows):
 			return err
+		case resume:
+			return contract.ErrConflict
 		}
 		// Honor retries of the original request above, but never admit new
 		// work that the durable Stop prevents from receiving consent.
@@ -188,6 +201,20 @@ func (s *AIStore) Enqueue(ctx context.Context, j contract.Job) (string, error) {
 			}
 			if stopped {
 				return contract.ErrDispatchDenied
+			}
+		}
+		if resume {
+			if err := resumeJob(ctx, tx, j.ID, admit.epoch); err != nil {
+				return err
+			}
+			if admit.snapshot != nil {
+				return saveThreadTx(ctx, tx, ring, *admit.snapshot)
+			}
+			return nil
+		}
+		if admit != nil && admit.previous != "" {
+			if err := s.waitingThread(ctx, tx, j, *admit); err != nil {
+				return err
 			}
 		}
 		remember := func() error {
@@ -235,7 +262,13 @@ func (s *AIStore) Enqueue(ctx context.Context, j contract.Job) (string, error) {
 		if err != nil {
 			return err
 		}
-		return remember()
+		if err := remember(); err != nil {
+			return err
+		}
+		if admit != nil && admit.snapshot != nil {
+			return saveThreadTx(ctx, tx, ring, *admit.snapshot)
+		}
+		return nil
 	})
 	if err != nil {
 		return "", err

@@ -285,6 +285,14 @@ func (run *AgentRun) checkedDecision(ctx context.Context) (contract.Decision, co
 // context from scratch. Prior evidence references, memory and approvals are
 // intentionally absent. A stale handle cannot switch or spend again.
 func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract.Scope) (*AgentRun, error) {
+	return run.handoff(ctx, user, next, run.check, run.registry.Store.(AgentRunStore).SetAgentRun)
+}
+
+// Commit the next generation before retiring the live handle. Investigations
+// use a transaction that also replaces the queue slot and history snapshot.
+func (run *AgentRun) handoff(ctx context.Context, user *auth.User, next contract.Scope,
+	check func(context.Context, contract.Scope) (contract.Decision, error),
+	commit func(context.Context, contract.Scope, string, time.Time, int) error) (*AgentRun, error) {
 	l := run.limit
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -300,7 +308,7 @@ func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract
 	// admission. Narrow it before any of those steps, not just for tools.
 	next.MaxBytes = min(next.MaxBytes, l.maxBytes)
 	next.AgentPin = ""
-	fresh, err := run.registry.newAgentRun(ctx, next, run.check)
+	fresh, err := run.registry.newAgentRun(ctx, next, check)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +323,7 @@ func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract
 	}
 	deadline = deadline.UTC().Truncate(time.Microsecond)
 	level := min(l.level, fresh.limit.level)
-	if err = run.registry.Store.(AgentRunStore).SetAgentRun(ctx, fresh.scope, s.AgentPin, deadline, level); err != nil {
+	if err = commit(ctx, fresh.scope, s.AgentPin, deadline, level); err != nil {
 		return nil, err
 	}
 	l.deadline = deadline

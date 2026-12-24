@@ -151,23 +151,28 @@ func (s *AIStore) Resume(ctx context.Context, jobID string, epoch int64) error {
 		if err := expireJobs(ctx, tx); err != nil {
 			return err
 		}
-		var full bool
-		if err := tx.QueryRow(ctx, "SELECT count(*)>=20 FROM ai_jobs WHERE status='queued'").Scan(&full); err != nil {
-			return err
-		}
-		if full {
-			return contract.ErrQueueFull
-		}
-		tag, err := tx.Exec(ctx, `UPDATE ai_jobs SET status='queued' WHERE id=$1 AND epoch=$2 AND status='waiting'
-			AND deadline>clock_timestamp() AND operation_id IS NULL AND attempt_id IS NULL`, jobID, epoch)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return contract.ErrInvalidJob
-		}
-		return nil
+		return resumeJob(ctx, tx, jobID, epoch)
 	})
+}
+
+// resumeJob runs under the queue admission lock after the expiry sweep.
+func resumeJob(ctx context.Context, tx pgx.Tx, jobID string, epoch int64) error {
+	var full bool
+	if err := tx.QueryRow(ctx, "SELECT count(*)>=20 FROM ai_jobs WHERE status='queued'").Scan(&full); err != nil {
+		return err
+	}
+	if full {
+		return contract.ErrQueueFull
+	}
+	tag, err := tx.Exec(ctx, `UPDATE ai_jobs SET status='queued' WHERE id=$1 AND epoch=$2 AND status='waiting'
+			AND deadline>clock_timestamp() AND operation_id IS NULL AND attempt_id IS NULL`, jobID, epoch)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return contract.ErrInvalidJob
+	}
+	return nil
 }
 
 func (s *AIStore) transition(ctx context.Context, l contract.Lease, query, value string) error {

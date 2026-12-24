@@ -9,7 +9,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
-// RewrapJobs shares one batch limit across job inputs and events, including
+// RewrapJobs shares one batch limit across job inputs, events and private threads, including
 // terminal jobs. Load the keyring once under the same lock as Enqueue and Append.
 func (s *AIStore) RewrapJobs(ctx context.Context, limit int) (int, error) {
 	if limit < 1 || limit > 1000 {
@@ -83,10 +83,63 @@ func (s *AIStore) RewrapJobs(ctx context.Context, limit int) (int, error) {
 			}
 			count++
 		}
+		if remaining := limit - count; remaining > 0 {
+			n, err := rewrapThreads(ctx, tx, ring, remaining)
+			if err != nil {
+				return err
+			}
+			count += n
+		}
 		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
 	return count, nil
+}
+
+// Snapshots may each hold a full MiB. Lock only IDs as a batch and process
+// one ciphertext at a time under the same rotation lock as RewrapJobs.
+func rewrapThreads(ctx context.Context, tx pgx.Tx, ring aiKeyring, limit int) (int, error) {
+	rows, err := tx.Query(ctx, `SELECT id::text FROM ai_threads WHERE key_version<$1
+        AND expires_at>statement_timestamp() ORDER BY key_version,id LIMIT $2 FOR UPDATE`, ring.Active, limit)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		t := contract.Thread{ID: id}
+		var version int
+		var c []byte
+		if err := tx.QueryRow(ctx, `SELECT owner_id,cluster_id,revision,expires_at,key_version,ciphertext
+            FROM ai_threads WHERE id=$1`, id).Scan(&t.OwnerID, &t.ClusterID, &t.Revision, &t.ExpiresAt, &version, &c); err != nil {
+			return 0, err
+		}
+		binding := threadBinding(t)
+		raw, err := Decrypt(c, ring.Keys[version])
+		if err != nil {
+			return 0, errAIRecord
+		}
+		data, err := unpackAIRecord(binding, raw, version)
+		clear(raw)
+		if err != nil {
+			return 0, err
+		}
+		sealed, v, err := ring.seal(binding, data)
+		clear(data)
+		if err != nil {
+			return 0, err
+		}
+		tag, err := tx.Exec(ctx, "UPDATE ai_threads SET key_version=$2,ciphertext=$3 WHERE id=$1 AND key_version=$4", id, v, sealed, version)
+		if err != nil {
+			return 0, err
+		}
+		if tag.RowsAffected() != 1 {
+			return 0, contract.ErrConflict
+		}
+	}
+	return len(ids), nil
 }

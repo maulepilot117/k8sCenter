@@ -98,3 +98,8 @@ func rollbackAI(ctx context.Context, databaseURL string, from int64, file string
 		return err
 	})
 }
+
+// RollbackAIThreadsMigration refuses to discard private threads or incompatible audit history.
+func RollbackAIThreadsMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 53, "migrations/000053_ai_threads.down.sql")
+}

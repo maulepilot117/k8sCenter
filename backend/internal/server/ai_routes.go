@@ -24,6 +24,14 @@ import (
 // Admins GET /admin/policies for the selected cluster and PUT the replacement
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
+	ar.Post("/ai/investigations", aiAdmission(1, 5, s.handleInvestigation("create")))
+	ar.Post("/ai/investigations/{id}/messages", aiAdmission(2, 10, s.handleInvestigation("message")))
+	ar.Post("/ai/investigations/{id}/handoffs", aiAdmission(1, 5, s.handleInvestigation("handoff")))
+	ar.Get("/ai/investigations", aiAdmission(1, 5, s.handleInvestigation("list")))
+	ar.Post("/ai/investigations/search", aiAdmission(1, 5, s.handleInvestigation("search")))
+	ar.Get("/ai/investigations/{id}", aiAdmission(4, 30, s.handleInvestigation("detail")))
+	ar.Get("/ai/investigations/{id}/evidence", aiAdmission(4, 30, s.handleInvestigation("evidence")))
+	ar.Delete("/ai/investigations/{id}", aiAdmission(1, 5, s.handleInvestigation("delete")))
 	ar.Post("/ai/capabilities", aiAdmission(4, 60, s.handleAIEligibility))
 	ar.Post("/ai/investigations/{id}/consents", aiAdmission(4, 60, s.handleAIApproval("investigation")))
 	ar.Post("/ai/connections/{id}/probe", aiAdmission(1, 30, s.handleAIApproval("probe")))
@@ -172,6 +180,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			entry.OperationID = string(p.OperationID)
 		case *aiStopRequest:
 			entry.OperationID = string(p.OperationID)
+		case *ai.InvestigationInput:
+			entry.OperationID = string(p.OperationID)
 		case *aiAgentRequest:
 			entry.OperationID = string(p.OperationID)
 		}
@@ -207,6 +217,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		httputil.WriteErrorWithReason(w, 409, "AI consent required", "consent_required", nil)
 	case errors.Is(err, contract.ErrBudgetExceeded):
 		httputil.WriteErrorWithReason(w, 429, "AI budget exceeded", "budget_exceeded", nil)
+	case errors.Is(err, contract.ErrQueueFull):
+		httputil.WriteErrorWithReason(w, 429, "AI queue full", "queue_full", nil)
 	case errors.Is(err, errAIInvalid), errors.Is(err, contract.ErrInvalidConnection):
 		httputil.WriteErrorWithReason(w, 400, "Invalid AI request", "invalid_request", nil)
 	case errors.Is(err, errAIPolicy):

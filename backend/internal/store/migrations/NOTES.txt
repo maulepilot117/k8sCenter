@@ -1507,3 +1507,22 @@ with the startup schema. From backend/ run
 Unset the variable. Verify a single clean version 51 row in schema_migrations.
 The command refuses rollback while either new audit action remains in history.
 On refusal retain schema 52 and allow normal retention to run.
+
+000053_ai_threads
+
+Private snapshots expire 720 hours after creation. Maintenance purges up
+to 500 expired rows per pass and rotates unexpired snapshots in the shared
+job batch. Keep old keys until rotation completes. Database backups have
+their own retention period. After restoring a backup, purge expired rows
+before enabling AI again.
+
+For operational rollback disable AI and retain schema 53 and the keyring.
+For an offline rollback stop all writers and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target database URL
+with the startup schema. From backend/ run
+
+    go run ./cmd/rollback-ai-policy -from 53
+
+Unset the variable. Verify a single clean version 52 row in schema_migrations.
+The command refuses rollback while any threads or incompatible audit actions
+remain. On refusal retain schema 53 and allow normal retention to run.

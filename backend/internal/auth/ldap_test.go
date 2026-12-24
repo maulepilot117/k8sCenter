@@ -8,6 +8,25 @@ import (
 	"github.com/go-ldap/ldap/v3"
 )
 
+func TestLDAPInvestigationMembership(t *testing.T) {
+	entry := ldap.NewEntry("cn=alice", map[string][]string{"memberof": {`CN=No\, Export,OU=groups`}})
+	g, err := (&LDAPProvider{}).checkedGroups(nil, entry, entry.DN, true)
+	if err != nil || len(g) != 1 || g[0] != "No, Export" {
+		t.Error("lost deny group", g, err)
+	}
+	p := &LDAPProvider{config: LDAPProviderConfig{GroupBaseDN: "dc=example", GroupFilter: "(member={0})", GroupNameAttr: "cn"}}
+	for _, entry := range []*ldap.Entry{
+		ldap.NewEntry("cn=alice", nil),
+		ldap.NewEntry("cn=alice", map[string][]string{"memberOf": {"cn=dev", "invalid"}}),
+		ldap.NewEntry("cn=alice", map[string][]string{"memberOf;range=0-1499": {"cn=dev"}}),
+	} {
+		groups, err := p.checkedGroups(func(*ldap.SearchRequest) (*ldap.SearchResult, error) { return nil, errors.New("directory unavailable") }, entry, entry.DN, true)
+		if !errors.Is(err, ErrLDAPTransient) || len(groups) != 0 {
+			t.Fatal("incomplete group lookup accepted")
+		}
+	}
+}
+
 // TestClassifyLDAPError pins the error classification contract that
 // drives the refresh handler's fail-closed vs fail-open-with-grace
 // decision. The full LDAPProvider.Revalidate path requires a live

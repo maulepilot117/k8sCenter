@@ -1,0 +1,455 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
+)
+
+// A durable thread is a history snapshot, never a capability to recreate a
+// lost run. The single backend holds live agent counters and pending actions.
+type ThreadStore interface {
+	DispatchStore
+	InvestigationModel(context.Context, string, int64, string) (contract.ModelSnapshot, error)
+	SaveThread(context.Context, contract.Thread, contract.Lease, string) error
+	LoadThread(context.Context, string, string, string) (contract.Thread, error)
+	ListThreadIDs(context.Context, string, string) ([]string, error)
+	DeleteThread(context.Context, string, string, string, int64) error
+	PurgeThreads(context.Context) error
+	AdmitThread(context.Context, contract.Job, *contract.Thread, string, int64) error
+	AdmitHandoff(context.Context, contract.Job, *contract.Thread, string, int64, string, int) error
+	CheckLease(context.Context, contract.Lease) error
+	Finish(context.Context, contract.Lease, string) error
+}
+
+type InvestigationInput struct {
+	Resume       bool                       `json:"resume,omitempty"`
+	OperationID  contract.PolicyOperationID `json:"operationId"`
+	GrantID      string                     `json:"grantId,omitempty"`
+	AssignmentID string                     `json:"assignmentId,omitempty"`
+	Message      string                     `json:"message"`
+	Temporary    bool                       `json:"temporary,omitempty"`
+	Tool         string                     `json:"tool,omitempty"`
+	Target       string                     `json:"target,omitempty"`
+}
+
+type InvestigationView struct {
+	ID        string             `json:"id"`
+	JobID     string             `json:"jobId"`
+	State     string             `json:"state"`
+	Temporary bool               `json:"temporary"`
+	AgentID   string             `json:"agentId"`
+	AgentRev  int64              `json:"agentRev"`
+	Messages  []contract.Message `json:"messages,omitempty"`
+	Evidence  []Observation      `json:"evidence,omitempty"`
+	Digest    string             `json:"digest,omitempty"`
+	Preview   *contract.Request  `json:"preview,omitempty"`
+	Scope     *contract.Scope    `json:"scope,omitempty"`
+	Strict    bool               `json:"strict,omitempty"`
+}
+type Observation struct {
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"`
+	Target     string    `json:"target"`
+	ObservedAt time.Time `json:"observedAt"`
+	Text       string    `json:"text"`
+	Incomplete bool      `json:"incomplete"`
+	Truncated  bool      `json:"truncated"`
+}
+
+type Investigations struct {
+	svc     *Service
+	store   ThreadStore
+	Session func(context.Context, string, string) (*auth.User, time.Time, error)
+	Model   func(context.Context, string, int64, string) (contract.ModelSnapshot, error)
+	Prepare func(Route, contract.Decision, contract.Request, contract.Usage, Model) (PreparedTransfer, error)
+	mu      sync.Mutex // protects membership only; never held across IO
+	active  map[string]*investigation
+	jobs    map[string]*investigation
+}
+
+type sourceGrant struct {
+	Grant string
+	Scope contract.Scope
+}
+type history struct {
+	ID, JobID, State string
+	Temporary        bool
+	Sources          []sourceGrant
+	Messages         []contract.Message
+	Evidence         []contract.Evidence
+}
+type investigation struct {
+	lifetime                            context.Context
+	cancel                              context.CancelFunc
+	mu                                  sync.Mutex
+	owner, session, cluster, id         string
+	run                                 *AgentRun
+	h                                   history
+	rev, epoch, sequence                int64
+	parked                              bool
+	firstMessage, firstEvidence, rounds int
+	pending                             []contract.ToolProposal
+	preview                             contract.TransferPreview
+	model                               Model
+	attempt                             string
+	consent                             contract.Consent
+	digest                              [32]byte
+	strict                              bool
+	deadline                            time.Time
+}
+
+func NewInvestigations(s *Service, db ThreadStore) *Investigations {
+	return &Investigations{svc: s, store: db, Model: db.InvestigationModel, active: make(map[string]*investigation), jobs: make(map[string]*investigation)}
+}
+
+func (i *Investigations) lookup(id string) *investigation {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.active[id]
+}
+func (i *Investigations) runs() []*investigation {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	var out []*investigation
+	for _, r := range i.active {
+		out = append(out, r)
+	}
+	return out
+}
+func (i *Investigations) retire(r *investigation) {
+	r.cancel()
+	i.mu.Lock()
+	delete(i.active, r.id)
+	delete(i.jobs, r.h.JobID)
+	i.mu.Unlock()
+	r.clearPreview()
+	r.h = history{}
+	r.run = nil
+}
+
+func (r *investigation) clearPreview() {
+	r.pending = nil
+	r.preview = contract.TransferPreview{}
+	r.attempt = ""
+	r.digest = [32]byte{}
+}
+
+func (i *Investigations) save(ctx context.Context, r *investigation, l contract.Lease) error {
+	b, err := json.Marshal(r.h)
+	if err != nil || len(b) > 1<<20 {
+		return contract.ErrBudgetExceeded
+	}
+	defer clear(b)
+	if r.h.Temporary {
+		if l.JobID != "" {
+			return i.store.CheckLease(ctx, l)
+		}
+		return nil
+	}
+	t := contract.Thread{ID: r.id, OwnerID: r.owner, ClusterID: r.cluster, Revision: r.rev, Data: b}
+	if err = i.store.SaveThread(ctx, t, l, ""); err == nil {
+		r.rev++
+	}
+	return err
+}
+
+func (i *Investigations) live(ctx context.Context, owner, session string) (*auth.User, time.Time, error) {
+	if i.Session == nil {
+		return nil, time.Time{}, contract.ErrDispatchUnavailable
+	}
+	u, end, err := i.Session(ctx, owner, session)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if u == nil || u.Scope != "" || u.ID != owner || u.SessionID != session || !end.After(time.Now()) {
+		return nil, time.Time{}, contract.ErrDispatchDenied
+	}
+	return u, end, nil
+}
+
+func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput) (contract.Scope, error) {
+	if u == nil || u.Scope != "" || !validUUID(in.GrantID) {
+		return contract.Scope{}, contract.ErrDispatchDenied
+	}
+	user, end, err := i.live(ctx, u.ID, u.SessionID)
+	if err != nil {
+		return contract.Scope{}, err
+	}
+	d, err := i.svc.Eligible(ctx, user, cluster, in.GrantID, in.AssignmentID)
+	if err != nil || !d.Allowed {
+		return contract.Scope{}, contract.ErrDispatchDenied
+	}
+	q := d.Scope
+	a, err := i.svc.Agents.Pinned(ctx, q.AgentID, q.AgentRev)
+	if err != nil {
+		return contract.Scope{}, err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	q.InvestigationID = id
+	q.MaxBytes = min(a.Config.MaxBytes, 1<<20)
+	q.Since = now.Add(-time.Hour)
+	q.Until = now.Add(time.Duration(a.Config.MaxSeconds) * time.Second)
+	for _, t := range []time.Time{end, q.ExpiresAt} {
+		if t.Before(q.Until) {
+			q.Until = t.UTC().Truncate(time.Microsecond)
+		}
+	}
+	q.ExpiresAt = q.Until
+	q.Groups = nil
+	if !subset([]string{"prompt", "output", "instructions"}, q.Fields) || !q.Until.After(now) {
+		return contract.Scope{}, contract.ErrDispatchDenied
+	}
+	return q, nil
+}
+
+// checkedDecision is called again for every AgentRun.Call. Grant selection
+// follows the new pinned agent after an explicit handoff.
+func (i *Investigations) check(grant string) func(context.Context, contract.Scope) (contract.Decision, error) {
+	return func(ctx context.Context, q contract.Scope) (contract.Decision, error) {
+		u, _, err := i.live(ctx, q.ActorID, q.SessionID)
+		if err != nil {
+			return denied(), err
+		}
+		return i.checkGrant(ctx, u, sourceGrant{grant, q})
+	}
+}
+
+func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string, in InvestigationInput) (string, error) {
+	if in.Resume {
+		return "", contract.ErrInvalidJob
+	}
+	id := uuid.NewString()
+	q, err := i.launch(ctx, u, cluster, id, in)
+	if err != nil {
+		return "", err
+	}
+	if err := validateQuestion(q, in); err != nil {
+		return "", err
+	}
+	r := &investigation{id: id, owner: q.ActorID, session: q.SessionID, cluster: cluster, h: history{ID: id, Temporary: in.Temporary}}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i.mu.Lock()
+	if len(i.active) >= 32 {
+		i.mu.Unlock()
+		return "", contract.ErrQueueFull
+	}
+	r.lifetime, r.cancel = context.WithCancel(context.Background())
+	i.active[id] = r
+	i.mu.Unlock()
+	r.run, err = i.svc.Agents.Pin(ctx, q, i.check(in.GrantID))
+	if err == nil {
+		err = i.queue(ctx, r, in, r.run.Scope(), "", r.run.limit.deadline, r.run.limit.level)
+	}
+	if err != nil {
+		i.retire(r)
+		return "", err
+	}
+	return id, nil
+}
+
+func validateQuestion(q contract.Scope, in InvestigationInput) error {
+	if len(in.Message) > 16<<10 || strings.TrimSpace(in.Message) == "" || !safeText([]byte(in.Message)) ||
+		(in.Tool == "") != (in.Target == "") || in.Tool != "" && (!slices.Contains(q.Tools, in.Tool) || !slices.Contains(q.Targets, in.Target)) {
+		return contract.ErrDispatchDenied
+	}
+	return nil
+}
+
+// Publish the new job in memory only after its history and agent pin commit.
+// Pre-register the lookup while holding the run lock so a fast worker will
+// wait for publication. Failed admission leaves the old handle untouched.
+func (i *Investigations) queue(ctx context.Context, r *investigation, in InvestigationInput, q contract.Scope, previousPin string, end time.Time, level int) error {
+	h := r.h
+	previous := h.JobID
+	newJob := previous == "" || previousPin != ""
+	if newJob {
+		h.JobID = uuid.NewString()
+		h.Sources = append(slices.Clone(h.Sources), sourceGrant{in.GrantID, q})
+	}
+	h.State = "queued"
+	if !in.Resume {
+		h.Messages = append(slices.Clone(h.Messages), contract.Message{Role: "user", Content: in.Message})
+	}
+	b, err := json.Marshal(h)
+	if err != nil || len(b) > 1<<20 {
+		return contract.ErrBudgetExceeded
+	}
+	defer clear(b)
+	var t *contract.Thread
+	if !h.Temporary {
+		t = &contract.Thread{ID: r.id, OwnerID: r.owner, ClusterID: r.cluster, Revision: r.rev, Data: b}
+	}
+	job := contract.Job{ID: h.JobID, Pool: "interactive", Scope: q, Deadline: end, InputRef: r.id}
+	if newJob {
+		i.mu.Lock()
+		i.jobs[h.JobID] = r
+		i.mu.Unlock()
+	}
+	if previousPin != "" {
+		err = i.store.AdmitHandoff(ctx, job, t, previous, r.epoch, previousPin, level)
+	} else {
+		err = i.store.AdmitThread(ctx, job, t, previous, r.epoch)
+	}
+	if err != nil {
+		if newJob {
+			i.mu.Lock()
+			delete(i.jobs, h.JobID)
+			i.mu.Unlock()
+		}
+		return err
+	}
+	if newJob {
+		i.mu.Lock()
+		delete(i.jobs, previous)
+		i.mu.Unlock()
+		r.deadline = end
+		r.epoch = 0
+		r.consent = contract.Consent{}
+		r.firstMessage = len(r.h.Messages)
+		r.firstEvidence = len(r.h.Evidence)
+	}
+	if !in.Resume {
+		r.clearPreview()
+	}
+	if in.Tool != "" {
+		args, _ := json.Marshal(map[string]string{"target": in.Target})
+		r.pending = []contract.ToolProposal{{Name: in.Tool, Arguments: args}}
+	}
+	if t != nil {
+		r.rev++
+	}
+	r.h = h
+	r.parked = false
+	return nil
+}
+
+func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput, handoff bool) error {
+	r := i.lookup(id)
+	if r == nil || u == nil || r.owner != u.ID || r.cluster != cluster || r.session != u.SessionID || u.Scope != "" {
+		return contract.ErrNoJob
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.run == nil || !r.parked || !time.Now().Before(r.deadline) {
+		return contract.ErrConflict
+	}
+	if in.Resume {
+		if handoff || r.h.State != "paused" || in.Message != "" || in.Tool != "" || in.Target != "" {
+			return contract.ErrConflict
+		}
+	} else if r.h.State != "complete" && !(handoff && r.h.State == "awaiting_consent") {
+		return contract.ErrConflict
+	}
+	if _, _, err := i.authorize(ctx, r.h, r.session); err != nil {
+		return err
+	}
+	if handoff {
+		q, err := i.launch(ctx, u, cluster, id, in)
+		if err != nil {
+			return err
+		}
+		if err = validateQuestion(q, in); err != nil {
+			return err
+		}
+		next, err := r.run.handoff(ctx, u, q, i.check(in.GrantID), func(ctx context.Context, q contract.Scope, previous string, end time.Time, level int) error {
+			return i.queue(ctx, r, in, q, previous, end, level)
+		})
+		if err != nil {
+			return err
+		}
+		r.run = next
+		return nil
+	}
+	if in.GrantID != "" || in.AssignmentID != "" {
+		return contract.ErrDispatchDenied
+	}
+	if !in.Resume {
+		if err := validateQuestion(r.run.Scope(), in); err != nil {
+			return err
+		}
+	}
+	return i.queue(ctx, r, in, r.run.Scope(), "", r.deadline, r.run.limit.level)
+}
+
+func (i *Investigations) end(ctx context.Context, r *investigation, state string) {
+	r.h.State = state
+	if !r.h.Temporary {
+		_ = i.save(ctx, r, contract.Lease{})
+	}
+	i.retire(r)
+}
+
+func (i *Investigations) Stop(ctx context.Context, u *auth.User, cluster, id, op string) error {
+	if u == nil || u.Scope != "" {
+		return contract.ErrDispatchDenied
+	}
+	// Do not wait behind an in-flight provider call. StopConsent fences its
+	// final preflight, cancels its stream and prevents future reservations.
+	if err := (&Dispatcher{Store: i.store}).Stop(ctx, u.ID, u.SessionID, cluster, id, op); err != nil {
+		return err
+	}
+	if r := i.lookup(id); r != nil && r.owner == u.ID && r.cluster == cluster && r.session == u.SessionID {
+		r.cancel()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.run != nil {
+			i.end(ctx, r, "canceled")
+		}
+	}
+	return nil
+}
+
+func (i *Investigations) SignOut(ctx context.Context, owner, session string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	for _, r := range i.runs() {
+		if r.owner == owner && r.session == session {
+			if err := i.Stop(ctx, &auth.User{ID: owner, SessionID: session}, r.cluster, r.id, uuid.NewString()); err != nil {
+				r.cancel()
+				r.mu.Lock()
+				if r.run != nil {
+					i.end(ctx, r, "canceled")
+				}
+				r.mu.Unlock()
+			}
+		}
+	}
+}
+
+func (i *Investigations) Sweep(ctx context.Context, now time.Time) {
+	for _, r := range i.runs() {
+		if !r.mu.TryLock() {
+			continue
+		}
+		if r.run != nil && !now.Before(r.deadline) {
+			state := "expired"
+			if r.h.State == "complete" {
+				state = "complete"
+			}
+			i.end(ctx, r, state)
+		}
+		r.mu.Unlock()
+	}
+}
+
+func (i *Investigations) TemporaryBytes() int {
+	n := 0
+	for _, r := range i.runs() {
+		r.mu.Lock()
+		if r.h.Temporary {
+			b, _ := json.Marshal(r.h)
+			n += len(b)
+		}
+		r.mu.Unlock()
+	}
+	return n
+}

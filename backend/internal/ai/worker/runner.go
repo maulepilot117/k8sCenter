@@ -113,6 +113,10 @@ func runJob(parent context.Context, client Client, initial *contract.WorkerGrant
 		return err
 	}
 	switch action {
+	case "investigate":
+		return investigationLoop(ctx, client, current.Load)
+	case "parked":
+		return nil
 	case "dispatch":
 		// Keep renewing during the call. Never retry an ambiguous result.
 		if err := client.Dispatch(ctx, *current.Load()); err != nil {

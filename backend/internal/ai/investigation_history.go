@@ -1,0 +1,210 @@
+package ai
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
+	authorization "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Eligible checks registration, effective policies, impersonated GET and UID
+// of every target, including contributors from earlier agents. A historical
+// read uses today's session, never the expired session that created the run.
+func (i *Investigations) checkGrant(ctx context.Context, u *auth.User, g sourceGrant) (contract.Decision, error) {
+	q := g.Scope
+	d, err := i.svc.Eligible(ctx, u, q.ClusterID, g.Grant, q.AssignmentID)
+	if err != nil {
+		return denied(), err
+	}
+	s := d.Scope
+	if !d.Allowed || u.ID != q.ActorID || s.Generation != q.Generation || s.BindingID != q.BindingID || s.AgentID != q.AgentID || s.AgentRev != q.AgentRev ||
+		s.RouteID != q.RouteID || s.RouteRev != q.RouteRev || s.Model != q.Model || s.Profile != q.Profile || s.PolicyRev != q.PolicyRev ||
+		!subset(q.Targets, s.Targets) || !subset(q.Tools, s.Tools) || !subset(q.Fields, s.Fields) || !subset(q.Namespaces, s.Namespaces) {
+		return denied(), contract.ErrDispatchDenied
+	}
+	q.Groups = slices.Clone(u.KubernetesGroups)
+	d.Scope = q
+	return d, nil
+}
+
+func (i *Investigations) authorize(ctx context.Context, h history, sid string) (*auth.User, time.Time, error) {
+	if len(h.Sources) == 0 {
+		return nil, time.Time{}, contract.ErrDispatchDenied
+	}
+	first := h.Sources[0].Scope
+	u, _, err := i.live(ctx, first.ActorID, sid)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	for _, g := range h.Sources {
+		if g.Scope.InvestigationID != h.ID || g.Scope.ClusterID != first.ClusterID || g.Scope.ActorID != first.ActorID {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		if _, err := i.checkGrant(ctx, u, g); err != nil {
+			return nil, time.Time{}, err
+		}
+	}
+	// A GET on a Pod does not confer access to its logs or metrics. Never
+	// reuse cached permissions, even to decide whether a result exists.
+	for _, e := range h.Evidence {
+		if !slices.ContainsFunc(h.Sources, func(g sourceGrant) bool { return contract.SameScope(g.Scope, e.Scope) }) || !slices.Contains(e.Scope.Targets, e.Target) {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		pin, ok := parseTarget(e.Target)
+		if !ok {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		a := &authorization.ResourceAttributes{Namespace: pin.namespace, Name: pin.name, Verb: "get", Resource: "pods", Version: "v1"}
+		switch e.Kind {
+		case "logs":
+			a.Subresource = "log"
+		case "metrics":
+			a.Group = "metrics.k8s.io"
+			a.Version = "v1beta1"
+		case "event":
+			a.Verb = "list"
+			a.Resource = "events"
+			a.Name = ""
+		case "object", "graph", "check":
+			continue
+		default:
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		client, err := i.svc.Clients.ClientForCluster(ctx, first.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
+		if err != nil || client == nil {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorization.SelfSubjectAccessReview{Spec: authorization.SelfSubjectAccessReviewSpec{ResourceAttributes: a}}, metav1.CreateOptions{})
+		if err != nil || result == nil || !result.Status.Allowed || result.Status.Denied || result.Status.EvaluationError != "" {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+	}
+	fresh, end, err := i.live(ctx, first.ActorID, sid)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if fresh.KubernetesUsername != u.KubernetesUsername || !slices.Equal(fresh.KubernetesGroups, u.KubernetesGroups) || fresh.SessionEpoch != u.SessionEpoch {
+		return nil, time.Time{}, contract.ErrDispatchDenied
+	}
+	return fresh, end, nil
+}
+
+func (i *Investigations) read(ctx context.Context, u *auth.User, cluster, id string) (InvestigationView, int64, error) {
+	missing := func() (InvestigationView, int64, error) { return InvestigationView{}, 0, contract.ErrNoJob }
+	if u == nil || u.Scope != "" || !validUUID(id) {
+		return missing()
+	}
+	var h history
+	var rev int64
+	r := i.lookup(id)
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.owner != u.ID || r.cluster != cluster || r.run == nil || r.h.Temporary && (u.SessionID != r.session || !r.deadline.After(time.Now())) {
+			return missing()
+		}
+		h, rev = r.h, r.rev
+	} else {
+		t, err := i.store.LoadThread(ctx, u.ID, cluster, id)
+		if err != nil || json.Unmarshal(t.Data, &h) != nil || h.Temporary {
+			return missing()
+		}
+		rev = t.Revision
+		switch h.State {
+		case "running":
+			h.State = "uncertain"
+		case "queued", "collecting", "awaiting_consent", "paused":
+			h.State = "expired"
+		}
+	}
+	if h.ID != id || len(h.Sources) == 0 || h.Sources[0].Scope.ActorID != u.ID || h.Sources[0].Scope.ClusterID != cluster {
+		return missing()
+	}
+	if _, _, err := i.authorize(ctx, h, u.SessionID); err != nil {
+		return missing()
+	}
+	q := h.Sources[len(h.Sources)-1].Scope
+	v := InvestigationView{ID: id, JobID: h.JobID, State: h.State, Temporary: h.Temporary, AgentID: q.AgentID, AgentRev: q.AgentRev, Messages: slices.Clone(h.Messages)}
+	if r != nil && !r.parked && v.State == "complete" {
+		v.State = "running"
+	}
+	for _, e := range h.Evidence {
+		v.Evidence = append(v.Evidence, Observation{ID: e.ID, Kind: e.Kind, Target: e.Target, ObservedAt: e.ObservedAt, Text: string(e.Sanitized), Incomplete: e.Incomplete, Truncated: e.Truncated})
+	}
+	if r != nil && r.session == u.SessionID && h.State == "awaiting_consent" && r.deadline.After(time.Now()) {
+		preview := r.preview.Request
+		preview.Scope = contract.Scope{}
+		q.SessionID, q.AgentPin = "", ""
+		v.Scope = &q
+		v.Preview = &preview
+		v.Digest = hex.EncodeToString(r.digest[:])
+		v.Strict = r.strict
+	}
+	return v, rev, nil
+}
+
+func (i *Investigations) Detail(ctx context.Context, u *auth.User, cluster, id string) (InvestigationView, error) {
+	v, _, err := i.read(ctx, u, cluster, id)
+	return v, err
+}
+
+func (i *Investigations) History(ctx context.Context, u *auth.User, cluster, search string) ([]InvestigationView, error) {
+	if u == nil || u.Scope != "" || len(search) > 256 {
+		return nil, contract.ErrDispatchDenied
+	}
+	if _, _, err := i.live(ctx, u.ID, u.SessionID); err != nil {
+		return nil, err
+	}
+	ids, err := i.store.ListThreadIDs(ctx, u.ID, cluster)
+	if err != nil {
+		return nil, err
+	}
+	out := []InvestigationView{}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		v, err := i.Detail(ctx, u, cluster, id)
+		if err != nil {
+			continue
+		}
+		if search != "" && !slices.ContainsFunc(v.Messages, func(m contract.Message) bool {
+			return strings.Contains(strings.ToLower(m.Content), strings.ToLower(search))
+		}) {
+			continue
+		}
+		out = append(out, InvestigationView{ID: id, State: v.State, AgentID: v.AgentID, AgentRev: v.AgentRev})
+	}
+	return out, nil
+}
+
+func (i *Investigations) Delete(ctx context.Context, u *auth.User, cluster, id string) error {
+	v, rev, err := i.read(ctx, u, cluster, id)
+	if err != nil {
+		return err
+	}
+	if r := i.lookup(id); r != nil {
+		if r.session != u.SessionID {
+			return contract.ErrNoJob
+		}
+		if err = i.Stop(ctx, u, cluster, id, uuid.NewString()); err != nil {
+			return err
+		}
+		if v.Temporary {
+			return nil
+		}
+		_, rev, err = i.read(ctx, u, cluster, id)
+		if err != nil {
+			return err
+		}
+	}
+	return i.store.DeleteThread(ctx, u.ID, cluster, id, rev)
+}

@@ -597,13 +597,87 @@ PostgreSQL records the active agent for each investigation. A second pin
 cannot reset the budget, and switching back requires fresh consent. Treat
 an interrupted run as closed to new pins. Start a new investigation to retry.
 
+## Private investigations
+
+Enable AI and its private worker listener. Configure a shared connection,
+import a verified streaming model report and grant an agent access to the
+selected cluster. Include `prompt`, `instructions`, `output` and the fields
+needed by the selected tools. Configure a budget that can reserve the
+verified context window and the encoded request bytes. The provider must
+report usage for exact settlement. No browser token enters a job.
+
+The backend loads optional installation approvals once at startup from
+`KUBECENTER_AI_INVESTIGATION_BINDINGS_FILE`. Mount a protected JSON file
+with a `routes` array of 1–256 entries (256 KiB total). A malformed file
+disables investigations. Without a file, only direct API-key adapters
+that need no separate identity approval can send. For example, replace
+the placeholders below with the approved LiteLLM route and a hex digest
+of its virtual key. Keep the credential itself in the connection.
+
+```json
+{
+  "routes": [{
+    "routeId": "<connection UUID>",
+    "revision": 1,
+    "model": "review",
+    "kind": "litellm",
+    "endpoint": "https://gateway.example.com/v1",
+    "credentialSHA256": "<64 hex characters>",
+    "auth": "virtual",
+    "tenant": "operations"
+  }]
+}
+```
+
+Use the auth modes and approved endpoints in **Private models and gateways**.
+OpenRouter also requires `upstream`. Gateway approvals support `responseModel`,
+`responseProvider` and `localOnly` as appropriate. For cloud identities
+use the same route ID, revision, model, kind and endpoint, with `principal`
+and the provider's `region`, `project` or `tenant` instead of gateway fields.
+Rotate the connection revision whenever an approval changes.
+
+### Authenticated API
+
+All paths below are relative to `/api/v1/ai`. Supply the selected cluster
+and a fresh operation UUID for each mutation with a JSON body. Treat
+messages, excerpts and model output as untrusted text. Never render as HTML.
+
+| Method and path | Behavior |
+| --- | --- |
+| POST `/investigations` | Send `operationId`, `grantId`, `message`, optional `assignmentId`, `temporary`, and optional `tool` with an exact `target` pin. Returns a new ID. |
+| GET `/investigations/{id}` | Read state, messages and evidence. At `awaiting_consent`, inspect the projected preview, scope, strict mode, job ID and digest before approving. |
+| GET `/investigations/{id}/evidence` | Read the authorized observations. |
+| POST `/investigations/{id}/messages` | Send `operationId` and a follow-up `message`, optionally with a tool and target. To resume a paused read after membership recovers, send only `operationId` and `resume: true`. |
+| POST `/investigations/{id}/handoffs` | Choose a new grant or assignment with a fresh question. Only newly requested evidence accompanies the new question. Approval must be renewed. |
+| GET `/investigations` | List currently accessible private history for the owner and cluster. |
+| POST `/investigations/search` | Submit `query` in the request body to search authorized messages. |
+| DELETE `/investigations/{id}` | Reauthorize every source, stop any live run and remove the owner's history. |
+
+The worker advances a single agent from queued through collecting, consent
+and running. A turn may request more approved reads or complete. The
+backend checks its live lease, exact agent revision, remaining calls,
+original deadline, membership, source access and model capabilities.
+Default consent permits in-scope follow-ups while valid. Strict mode
+requires another preview. Truncated answers are withheld. A lost send
+outcome stays uncertain and cannot be retried automatically.
+
+Private snapshots use authenticated encryption with a fixed 30-day expiry
+and a background purge. Each owner can retain 100 threads. The backend
+allows 32 live runs and 1 MiB per snapshot. All history reads, searches
+and deletions require current access to every contributing source from
+launch. Unavailable or replaced sources hide the thread, even from admins.
+Temporary chats are excluded from history and search. Their conversation
+payloads live only in process memory until stop, sign-out, expiry or
+restart. Job references, approval and audit metadata remain subject to
+their own retention rules. Restart never restores an agent's execution
+authority. OIDC membership requires sign-in within the last access-token
+lifetime. LDAP requires a fresh successful directory lookup.
+
 ## Consent and dispatch
 
-AI is off by default. The catalog alone cannot create a transfer. Until the
-investigation service supplies an owned action and a live source authorizer,
-approval and probe requests fail closed and workers cannot contact a model.
-The integration test uses the registered General Assistant, a synthetic
-action and a recording transport.
+AI is off by default. Only backend-owned investigation actions can send
+after preview and approval. Synthetic probes still require their own
+registered action. The lifecycle test uses a recording gateway transport.
 
 The authenticated API accepts these POST requests under `/api/v1/ai`.
 Use a new UUID for each operation and repeat it only for identical retries.

@@ -95,9 +95,10 @@ func (c transferCluster) DynamicClientForCluster(context.Context, string, string
 }
 
 type transferRecorder struct {
-	calls    int
-	body     []byte
-	redirect bool
+	truncated bool
+	calls     int
+	body      []byte
+	redirect  bool
 }
 
 func (r *transferRecorder) BindGateway(context.Context, contract.Scope, ai.Route, ai.GatewayPolicy, bool) (http.RoundTripper, []byte, error) {
@@ -123,7 +124,11 @@ data: {"id":"chat","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3
 data: [DONE]
 
 `
-	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	bodyText := reply
+	if r.truncated {
+		bodyText = strings.ReplaceAll(reply, `"finish_reason":"stop"`, `"finish_reason":"length"`)
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(bodyText))}, nil
 }
 
 func TestAIDispatchIntegration(t *testing.T) {

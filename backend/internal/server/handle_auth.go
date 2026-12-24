@@ -229,6 +229,11 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	default:
 		if session.CachedUser != nil {
 			user = session.CachedUser
+			// Rotating cached OIDC claims does not refresh membership.
+			// Investigations bound its age from the original sign-in.
+			if session.Provider == "oidc" {
+				lastRevalidated = session.LastRevalidated
+			}
 		} else {
 			user, err = s.AuthRegistry.GetUserByID(session.Provider, session.UserID)
 			if err != nil {
@@ -517,6 +522,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			if session.SessionID != "" {
 				if gerr := s.StepUpGrants.Revoke(r.Context(), session.SessionID); gerr != nil {
 					s.Logger.Error("ending step-up window on logout", "error", gerr)
+				}
+				if s.AI != nil && s.AI.Investigations != nil {
+					s.AI.Investigations.SignOut(r.Context(), session.UserID, session.SessionID)
 				}
 			}
 			username = s.sessionUsername(session)

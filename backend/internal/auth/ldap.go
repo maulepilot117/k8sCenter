@@ -242,25 +242,53 @@ func (p *LDAPProvider) buildTLSConfig() (*tls.Config, error) {
 // getGroups retrieves group membership for a user.
 // First tries memberOf attribute on the user entry, then falls back to group search.
 func (p *LDAPProvider) getGroups(conn *ldap.Conn, userEntry *ldap.Entry, userDN string) []string {
-	// Try memberOf attribute first (common in Active Directory)
+	groups, _ := p.checkedGroups(conn.Search, userEntry, userDN, false)
+	return groups
+}
+
+// A partial directory response can omit a deny group. Investigation
+// requests must pause instead of interpreting such a response as no groups.
+func (p *LDAPProvider) checkedGroups(search func(*ldap.SearchRequest) (*ldap.SearchResult, error), userEntry *ldap.Entry, userDN string, strict bool) ([]string, error) {
 	memberOf := userEntry.GetAttributeValues("memberOf")
+	if strict {
+		memberOf = nil
+		for _, a := range userEntry.Attributes {
+			if strings.EqualFold(a.Name, "memberOf") {
+				memberOf = append(memberOf, a.Values...)
+			}
+			if strings.HasPrefix(strings.ToLower(a.Name), "memberof;") {
+				return nil, ErrLDAPTransient
+			}
+		}
+	}
+	// Try memberOf attribute first (common in Active Directory)
 	if len(memberOf) > 0 {
 		groups := make([]string, 0, len(memberOf))
 		for _, groupDN := range memberOf {
 			// Extract CN from the group DN
 			cn := extractCNFromDN(groupDN)
+			if strict {
+				dn, err := ldap.ParseDN(groupDN)
+				if err != nil || len(dn.RDNs) == 0 || len(dn.RDNs[0].Attributes) != 1 || !strings.EqualFold(dn.RDNs[0].Attributes[0].Type, "cn") {
+					return nil, ErrLDAPTransient
+				}
+				cn = dn.RDNs[0].Attributes[0].Value
+			}
 			if cn != "" {
 				groups = append(groups, cn)
 			}
 		}
+		if strict && len(groups) != len(memberOf) {
+			return nil, ErrLDAPTransient
+		}
 		if len(groups) > 0 {
-			return groups
+			return groups, nil
 		}
 	}
 
 	// Fall back to group search if configured
 	if p.config.GroupBaseDN == "" || p.config.GroupFilter == "" {
-		return nil
+		return nil, nil
 	}
 
 	filter := strings.ReplaceAll(p.config.GroupFilter, "{0}", ldap.EscapeFilter(userDN))
@@ -276,20 +304,36 @@ func (p *LDAPProvider) getGroups(conn *ldap.Conn, userEntry *ldap.Entry, userDN 
 		nil,
 	)
 
-	result, err := conn.Search(searchReq)
+	result, err := search(searchReq)
 	if err != nil {
+		if strict {
+			return nil, ErrLDAPTransient
+		}
 		p.logger.Warn("LDAP group search failed", "error", err)
-		return nil
+		return nil, nil
+	}
+	if strict && len(result.Referrals) > 0 {
+		return nil, ErrLDAPTransient
 	}
 
 	groups := make([]string, 0, len(result.Entries))
 	for _, entry := range result.Entries {
 		name := entry.GetAttributeValue(p.config.GroupNameAttr)
+		if strict {
+			values := entry.GetEqualFoldAttributeValues(p.config.GroupNameAttr)
+			if len(values) != 1 {
+				return nil, ErrLDAPTransient
+			}
+			name = values[0]
+		}
+		if strict && name == "" {
+			return nil, ErrLDAPTransient
+		}
 		if name != "" {
 			groups = append(groups, name)
 		}
 	}
-	return groups
+	return groups, nil
 }
 
 // mapToUser converts an LDAP entry and groups to an auth.User.
@@ -362,6 +406,15 @@ func (p *LDAPProvider) mapToUser(entry *ldap.Entry, groups []string) *User {
 //   - userDN: the user's distinguished name as captured at login time
 //     (the second-colon-separated segment of the session UserID).
 func (p *LDAPProvider) Revalidate(ctx context.Context, userDN string) (*User, error) {
+	return p.revalidate(ctx, userDN, false)
+}
+
+// RevalidateMembership requires a complete group lookup for AI export.
+func (p *LDAPProvider) RevalidateMembership(ctx context.Context, userDN string) (*User, error) {
+	return p.revalidate(ctx, userDN, true)
+}
+
+func (p *LDAPProvider) revalidate(ctx context.Context, userDN string, strict bool) (*User, error) {
 	if userDN == "" {
 		return nil, ErrInvalidCredentials
 	}
@@ -384,7 +437,7 @@ func (p *LDAPProvider) Revalidate(ctx context.Context, userDN string) (*User, er
 		// the operator still sees the failure in logs and the audit table.
 		return nil, fmt.Errorf("%w: service bind: %w", ErrLDAPTransient, berr)
 	}
-	return p.lookupUser(conn, userDN)
+	return p.lookupUser(conn, userDN, strict)
 }
 
 // VerifyPassword re-checks the password of a user already signed in, for
@@ -423,7 +476,7 @@ func (p *LDAPProvider) VerifyPassword(ctx context.Context, userDN, password stri
 	if berr := conn.Bind(p.config.BindDN, p.config.BindPassword); berr != nil {
 		return nil, fmt.Errorf("%w: service bind: %w", ErrLDAPTransient, berr)
 	}
-	return p.lookupUser(conn, userDN)
+	return p.lookupUser(conn, userDN, false)
 }
 
 // classifyUserBindError maps a failed bind as the user. A wrong password
@@ -444,7 +497,7 @@ func classifyUserBindError(err error) error {
 
 // lookupUser reads the entry at userDN (the connection must be bound as
 // the service account) and maps it with its current groups.
-func (p *LDAPProvider) lookupUser(conn *ldap.Conn, userDN string) (*User, error) {
+func (p *LDAPProvider) lookupUser(conn *ldap.Conn, userDN string, strict bool) (*User, error) {
 	searchReq := ldap.NewSearchRequest(
 		userDN,
 		ldap.ScopeBaseObject,
@@ -475,7 +528,10 @@ func (p *LDAPProvider) lookupUser(conn *ldap.Conn, userDN string) (*User, error)
 	}
 
 	entry := result.Entries[0]
-	groups := p.getGroups(conn, entry, userDN)
+	groups, err := p.checkedGroups(conn.Search, entry, userDN, strict)
+	if err != nil {
+		return nil, err
+	}
 	return p.mapToUser(entry, groups), nil
 }
 

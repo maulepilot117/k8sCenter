@@ -11,6 +11,7 @@ import (
 )
 
 type preparedTransfer struct {
+	size    int64
 	adapter *boundedAdapter
 	request contract.Request
 	digest  [32]byte
@@ -51,7 +52,7 @@ func PrepareTransfer(d Dependencies, q contract.Request, purpose string) (ai.Pre
 		q.Tools[i].Schema = slices.Clone(q.Tools[i].Schema)
 	}
 	q.ResponseSchema = slices.Clone(q.ResponseSchema)
-	p := &preparedTransfer{adapter: base, request: q, digest: sha256.Sum256(body)}
+	p := &preparedTransfer{adapter: base, request: q, digest: sha256.Sum256(body), size: int64(len(body))}
 	switch tr := base.protocol.(type) {
 	case *cloudProtocol:
 		tr.beforeSend = p.beforeSend
@@ -64,6 +65,7 @@ func PrepareTransfer(d Dependencies, q contract.Request, purpose string) (ai.Pre
 }
 
 func (p *preparedTransfer) Digest() [32]byte { return p.digest }
+func (p *preparedTransfer) Size() int64      { return p.size }
 
 // Recheck after DNS, credential lookup and any cloud authentication.
 func (p *preparedTransfer) beforeSend(ctx context.Context, tr http.RoundTripper, body []byte) error {
