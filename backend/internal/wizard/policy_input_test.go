@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	sigsyaml "sigs.k8s.io/yaml"
 )
 
 func TestPolicyWizardInput_Validate(t *testing.T) {
@@ -184,13 +186,11 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 				ExcludedNamespaces: []string{"kube-system"},
 			},
 			checks: []string{
-				"apiVersion: kyverno.io/v1",
-				"kind: ClusterPolicy",
 				"name: deny-priv",
-				"validationFailureAction: Enforce",
-				"privileged: '!true'",
+				"- Deny",
+				"c.?securityContext.?privileged.orValue(false) == false",
 				"policies.kyverno.io/severity: high",
-				"kube-system",
+				`!(object['metadata']['namespace'] in ["kube-system"])`,
 			},
 		},
 		{
@@ -200,8 +200,8 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 				Action: "Audit", TargetKinds: []string{"Pod"},
 			},
 			checks: []string{
-				"kind: ClusterPolicy",
-				"runAsNonRoot: true",
+				"- Audit",
+				"c.?securityContext.?runAsNonRoot",
 			},
 		},
 		{
@@ -211,8 +211,7 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 				Action: "Enforce", TargetKinds: []string{"Pod"},
 			},
 			checks: []string{
-				"kind: ClusterPolicy",
-				"allowPrivilegeEscalation: '!true'",
+				"c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false",
 			},
 		},
 		{
@@ -223,9 +222,8 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 				Params: mustJSON(CapabilityParams{DropAll: true, AllowedAdd: []string{"NET_BIND_SERVICE"}}),
 			},
 			checks: []string{
-				"kind: ClusterPolicy",
-				"- ALL",
-				"- NET_BIND_SERVICE",
+				"'ALL' in ",
+				`cap in ["NET_BIND_SERVICE"]`,
 			},
 		},
 		{
@@ -236,9 +234,7 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 				Params: mustJSON(RegistryParams{Registries: []string{"ghcr.io/", "registry.k8s.io/"}}),
 			},
 			checks: []string{
-				"kind: ClusterPolicy",
-				"ghcr.io/*",
-				"registry.k8s.io/*",
+				`["ghcr.io/","registry.k8s.io/"].exists(r, c.image.startsWith(r))`,
 			},
 		},
 		{
@@ -248,8 +244,7 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 				Action: "Audit", TargetKinds: []string{"Pod"},
 			},
 			checks: []string{
-				"kind: ClusterPolicy",
-				"!*:latest",
+				"!c.image.endsWith(':latest')",
 			},
 		},
 		{
@@ -260,9 +255,8 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 				Params: mustJSON(ResourceLimitParams{RequireCPU: true, RequireMemory: true}),
 			},
 			checks: []string{
-				"kind: ClusterPolicy",
-				"cpu: ?*",
-				"memory: ?*",
+				"c.?resources.?limits.?cpu.hasValue()",
+				"c.?resources.?limits.?memory.hasValue()",
 			},
 		},
 		{
@@ -273,9 +267,7 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 				Params: mustJSON(RequireLabelsParams{Labels: []string{"app.kubernetes.io/name", "owner"}}),
 			},
 			checks: []string{
-				"kind: ClusterPolicy",
-				"app.kubernetes.io/name",
-				"owner",
+				`["app.kubernetes.io/name","owner"].all(`,
 			},
 		},
 	}
@@ -286,12 +278,53 @@ func TestPolicyWizardInput_KyvernoYAML(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ToYAML() error: %v", err)
 			}
-			for _, check := range tt.checks {
+			// Undo YAML's quoting and line wrapping.
+			yaml = strings.Join(strings.Fields(strings.ReplaceAll(yaml, "''", "'")), " ")
+			for _, check := range append(tt.checks, "apiVersion: policies.kyverno.io/v1 kind: ValidatingPolicy ") {
 				if !strings.Contains(yaml, check) {
 					t.Errorf("YAML missing %q:\n%s", check, yaml)
 				}
 			}
 		})
+	}
+}
+
+func TestPolicyWizardInput_KyvernoTargetKinds(t *testing.T) {
+	spec := func(kinds ...string) (out struct {
+		Spec struct {
+			MatchConstraints struct{ ResourceRules []map[string][]string }
+			MatchConditions  []any
+			Variables        []struct{ Name, Expression string }
+		}
+	}) {
+		t.Helper()
+		in := PolicyWizardInput{TemplateID: "disallow-privileged", Engine: "kyverno", Name: "p", Action: "Audit", TargetKinds: kinds}
+		y, err := in.ToYAML()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sigsyaml.Unmarshal([]byte(y), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// Kyverno extends a rule for Pods alone to the controllers that create them,
+	// and rewrites object.spec to do so.
+	pods := spec("Pod").Spec
+	if got := pods.MatchConstraints.ResourceRules; len(got) != 1 || got[0]["resources"][0] != "pods" || len(got[0]["resources"]) != 1 {
+		t.Errorf("Pod rules = %v, want pods alone", got)
+	}
+	if pods.Variables[0].Expression != "object.spec" || pods.MatchConditions != nil {
+		t.Errorf("Pod policy = %+v", pods)
+	}
+
+	var got []string
+	for _, r := range spec("CronJob", "Pod", "Deployment", "StatefulSet").Spec.MatchConstraints.ResourceRules {
+		got = append(got, r["apiGroups"][0]+":"+strings.Join(r["resources"], ","))
+	}
+	if want := ":pods apps:deployments,statefulsets batch:cronjobs"; strings.Join(got, " ") != want {
+		t.Errorf("rules = %v, want %s", got, want)
 	}
 }
 
