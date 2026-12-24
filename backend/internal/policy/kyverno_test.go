@@ -276,6 +276,16 @@ func TestNormalizeKyvernoCELPolicy(t *testing.T) {
 	if ns.ID != "kyverno:NamespacedValidatingPolicy:team-a/local-rule" || ns.MatchKey != "team-a/local-rule" || ns.Namespace != "team-a" {
 		t.Errorf("namespaced policy = %+v", ns)
 	}
+
+	// Once Kyverno generates a native policy, it reports violations under that one's name.
+	native := celPolicy("ValidatingPolicy", "", "p", "Audit")
+	if err := unstructured.SetNestedField(native.Object, true, "status", "generated"); err != nil {
+		t.Fatal(err)
+	}
+	v := extractKyvernoViolations(policyReport("team-a", "report", "vpol-p"))
+	if got := populateViolationCounts([]NormalizedPolicy{NormalizeKyvernoCELPolicy(native)}, v)[0].ViolationCount; got != 1 {
+		t.Errorf("ViolationCount with a generated native policy = %d, want 1", got)
+	}
 }
 
 func TestNormalizeKyvernoCELPolicy_Blocking(t *testing.T) {
@@ -404,6 +414,61 @@ func TestDiscover_Kyverno(t *testing.T) {
 	}
 }
 
+// A probe that got no answer is not an engine that is gone, and nothing is
+// scored before a probe has answered.
+func TestFetch_ProbeFailure(t *testing.T) {
+	var failing string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case failing:
+			http.Error(w, "down", http.StatusInternalServerError)
+		case "/apis/policies.kyverno.io/v1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"groupVersion":"policies.kyverno.io/v1","resources":[{"name":"validatingpolicies","kind":"ValidatingPolicy"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := newFakeCluster(nil, []runtime.Object{celPolicy("ValidatingPolicy", "", "p", "Audit")})
+	factory := k8s.NewTestClientFactoryWithDynamic(kubernetes.NewForConfigOrDie(&rest.Config{Host: srv.URL}), c.dyn)
+	logger := slog.New(slog.DiscardHandler)
+
+	for _, failing = range []string{"/apis/policies.kyverno.io/v1", "/apis/templates.gatekeeper.sh/v1"} {
+		h := &Handler{K8sClient: factory, Logger: logger, Discoverer: NewDiscoverer(factory, nil, logger)}
+		if policies, _, err := h.fetchPoliciesAndViolations(context.Background()); err == nil {
+			t.Errorf("%s down before any probe answered: got %d policies, want an error", failing, len(policies))
+		}
+
+		// The next read probes again rather than waiting for the loop. The read
+		// is shared, so it must not end with the caller that started it.
+		path := failing
+		failing = ""
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		if policies, _, err := h.fetchPoliciesAndViolations(gone); err != nil || len(policies) != 1 {
+			t.Errorf("after %s recovered: %d policies, %v; want one", path, len(policies), err)
+		}
+
+		failing = path
+		h.Discoverer.Discover(context.Background())
+		if h.Discoverer.Status().Kyverno == nil {
+			t.Errorf("%s down: kyverno dropped from the status", path)
+		}
+	}
+}
+
+// A Kyverno without the report kinds has no violations to list.
+func TestListKyvernoViolations_ReportsNotServed(t *testing.T) {
+	c := newFakeCluster(nil, nil)
+	c.dyn.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewNotFound(a.GetResource().GroupResource(), "")
+	})
+	if v, err := listKyvernoViolations(context.Background(), c.dyn); err != nil || len(v) != 0 {
+		t.Errorf("got %v, %v; want no violations and no error", v, err)
+	}
+}
+
 // A local read that fails must not be scored as a cluster with fewer policies
 // or violations.
 func TestDoFetch_FailsClosed(t *testing.T) {
@@ -421,6 +486,16 @@ func TestDoFetch_FailsClosed(t *testing.T) {
 		})
 		if data, err := h.doFetch(context.Background(), c.dyn); err == nil || h.cachedData != nil {
 			t.Errorf("%s refused: got %+v, cached %v; want an error and no cache", resource, data, h.cachedData)
+		}
+		// A nil client panics inside the fetch.
+		if data, err := h.doFetch(context.Background(), nil); err == nil || h.cachedData != nil {
+			t.Errorf("panicked: got %+v, cached %v; want an error and no cache", data, h.cachedData)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		healthy := newFakeCluster(nil, nil)
+		if data, err := h.doFetch(ctx, healthy.dyn); err == nil || h.cachedData != nil {
+			t.Errorf("out of time: got %+v, cached %v; want an error and no cache", data, h.cachedData)
 		}
 	}
 }

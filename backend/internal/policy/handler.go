@@ -73,6 +73,8 @@ const (
 // recovered panic reads as a failure rather than as an engine with no policies.
 var errFetchPanicked = errors.New("policy engine fetch panicked")
 
+var errEnginesUnknown = errors.New("policy engines could not be detected")
+
 // populateViolationCounts returns a copy of policies with ViolationCount
 // populated from the given violations, using MatchKey as the join key. Policies
 // and violations are expected to already be RBAC-filtered for the requesting
@@ -108,6 +110,13 @@ func (h *Handler) fetchPoliciesAndViolations(ctx context.Context) ([]NormalizedP
 		// The result is shared, so one caller going away must not fail the rest.
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyFetchTimeout)
 		defer cancel()
+		// At startup this runs before the discovery loop's first probe is done.
+		if !h.Discoverer.known() {
+			recoverutil.Safe(h.Logger, "policy discovery", func() { h.Discoverer.Discover(fetchCtx) })
+			if !h.Discoverer.known() {
+				return nil, errEnginesUnknown
+			}
+		}
 		// nolint:cluster-routing local path: this client backs the local-cluster cache and the local compliance recorder; remote reads go through fetchRemote as the user.
 		return h.doFetch(fetchCtx, h.K8sClient.BaseDynamicClient())
 	})
@@ -200,7 +209,8 @@ func (h *Handler) doFetch(ctx context.Context, dynClient dynamic.Interface) (*ca
 	kr := <-kyvernoCh
 	gr := <-gatekeeperCh
 
-	if err := errors.Join(kr.err, gr.err); err != nil {
+	// Gatekeeper drops the constraint lists it had no time left for.
+	if err := errors.Join(kr.err, gr.err, ctx.Err()); err != nil {
 		return nil, err
 	}
 

@@ -117,6 +117,9 @@ func (f *ClientFactory) BaseConfig() *rest.Config {
 // BaseDynamicClient returns a cached dynamic client using the service account's own
 // permissions. Used for CRD access (e.g., VolumeSnapshotClasses) in read-only contexts.
 func (f *ClientFactory) BaseDynamicClient() dynamic.Interface {
+	if f.testDynOverride != nil {
+		return f.testDynOverride
+	}
 	f.baseDynOnce.Do(func() {
 		dc, err := dynamic.NewForConfig(f.baseConfig)
 		if err != nil {

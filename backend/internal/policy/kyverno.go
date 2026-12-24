@@ -110,6 +110,11 @@ func NormalizeKyvernoCELPolicy(obj *unstructured.Unstructured) NormalizedPolicy 
 		title = name
 	}
 	matchKey := kyvernoMatchKey(obj)
+	// Kyverno reports a policy it turned into a native ValidatingAdmissionPolicy
+	// under that one's name.
+	if generated, _, _ := unstructured.NestedBool(obj.Object, "status", "generated"); generated && kind == "ValidatingPolicy" {
+		matchKey = "vpol-" + name
+	}
 
 	return NormalizedPolicy{
 		// The kind keeps it apart from a legacy policy of the same name, which
