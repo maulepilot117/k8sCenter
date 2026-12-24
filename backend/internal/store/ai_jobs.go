@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
@@ -39,8 +40,14 @@ func (s *AIStore) ConfigurePools(ctx context.Context, shared, interactive, backg
 		if err := lockQueue(ctx, tx); err != nil {
 			return err
 		}
+		if err := expireJobs(ctx, tx); err != nil {
+			return err
+		}
+		// The new profile must still accommodate all unfinished jobs.
 		var busy bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_jobs WHERE status='running' AND lease_until>clock_timestamp())`).Scan(&busy); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE status='running' AND lease_until>clock_timestamp())>0
+			OR count(*)>20+$1 FROM ai_jobs WHERE status IN ('queued','running','waiting')`,
+			shared+interactive+background).Scan(&busy); err != nil {
 			return err
 		}
 		if busy {
@@ -157,11 +164,24 @@ func (s *AIStore) Enqueue(ctx context.Context, j contract.Job) (string, error) {
 			return err
 		}
 		if digest != nil {
-			err = tx.QueryRow(ctx, `SELECT id::text FROM ai_jobs WHERE dedup_hash=$1 AND status IN ('queued','running','waiting')`, digest).Scan(&id)
+			// The expiry sweep skips locked rows. Never wait under the admission
+			// lock or record a trigger against work that is no longer viable.
+			err = tx.QueryRow(ctx, `SELECT id::text FROM ai_jobs WHERE dedup_hash=$1
+				AND status IN ('queued','running','waiting') FOR UPDATE NOWAIT`, digest).Scan(&id)
+			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55P03" {
+				return contract.ErrConflict
+			}
 			if err == nil {
-				var full bool
-				if err := tx.QueryRow(ctx, "SELECT count(*)>=256 FROM ai_job_requests WHERE job_id=$1", id).Scan(&full); err != nil {
+				var eligible, full bool
+				if err := tx.QueryRow(ctx, `SELECT deadline>clock_timestamp() AND
+					(status<>'running' OR lease_until>clock_timestamp() OR
+					 (attempt_id IS NULL AND operation_id IS NULL AND retries<2)),
+					(SELECT count(*)>=256 FROM ai_job_requests WHERE job_id=$1)
+					FROM ai_jobs WHERE id=$1`, id).Scan(&eligible, &full); err != nil {
 					return err
+				}
+				if !eligible {
+					return contract.ErrConflict
 				}
 				if full {
 					return contract.ErrQueueFull

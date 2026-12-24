@@ -416,7 +416,7 @@ contracts apply when the backend schedules work.
 | Limit | Behavior |
 | --- | --- |
 | Shared pool | One active lease across all workers. Prefer interactive jobs, then oldest first. |
-| Dedicated pools | `ConfigurePools(ctx, 0, 2, 2)` reserves two slots each for interactive and background work. Drain live leases before switching profiles. |
+| Dedicated pools | `ConfigurePools(ctx, 0, 2, 2)` reserves two slots each for interactive and background work. Drain live leases and reduce unfinished work to fit the new limit before switching profiles. |
 | Admission | At most 20 queued jobs across pools. All unfinished work, including paused jobs, is bounded by 20 plus configured slots. Reject excess work with `ErrQueueFull`. |
 | Job deadline | No later than scope expiry or 24 hours from admission. Check expiry on admission and claim. |
 | Event log | At most 4,096 ordered events and 4 MiB of encrypted event data per job. Each filtered payload is at most 32 KiB. |
@@ -428,6 +428,8 @@ key within an identical scope. The first live job owns the work. Up to
 `ai_job_requests` so a retry after completion cannot start another run.
 The mapping stores a fingerprint. The job scope, input reference and
 event content are encrypted. Keep credentials and raw input out of job IDs.
+If a competing update locks the incident, retry the same request with
+bounded backoff. Never change the payload under an existing request ID.
 
 Claims use database time and last at most 30 seconds. Heartbeats renew
 every 10 seconds. All worker mutations require the current job, worker,

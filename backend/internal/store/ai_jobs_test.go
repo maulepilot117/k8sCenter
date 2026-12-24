@@ -376,6 +376,76 @@ func TestAIQueueSkipLockedAndBoundRetries(t *testing.T) {
 	}
 }
 
+func TestAIQueueLockedTrigger(t *testing.T) {
+	ctx := t.Context()
+	s := aiQueueFixture(t)
+	old := aiQueueJob("background")
+	old.DedupKey = uuid.NewString()
+	if _, err := s.Enqueue(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Claim(ctx, "worker", "shared"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Pool.Exec(ctx, "UPDATE ai_jobs SET deadline=clock_timestamp()-interval '1 second' WHERE id=$1", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a concurrent update. This lock blocks the expiry sweep but
+	// still allows a foreign key reference to the obsolete job.
+	tx, err := s.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SELECT id FROM ai_jobs WHERE id=$1 FOR NO KEY UPDATE", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	trigger := old
+	trigger.ID = uuid.NewString()
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if id, err := s.Enqueue(bounded, trigger); !errors.Is(err, contract.ErrConflict) || id != "" {
+		t.Fatalf("locked trigger: %q %v", id, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := s.Enqueue(ctx, trigger); err != nil || id != trigger.ID {
+		t.Fatalf("fresh trigger: %q %v", id, err)
+	}
+}
+
+func TestAIQueueDownsize(t *testing.T) {
+	ctx := t.Context()
+	s := aiQueueFixture(t)
+	if err := s.ConfigurePools(ctx, 0, 2, 2); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if _, err := s.Enqueue(ctx, aiQueueJob("interactive")); err != nil {
+			t.Fatal(err)
+		}
+		l, err := s.Claim(ctx, "worker", "interactive")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Finish(ctx, l, "waiting"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 20 {
+		if _, err := s.Enqueue(ctx, aiQueueJob("interactive")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ConfigurePools(ctx, 1, 0, 0); !errors.Is(err, contract.ErrConflict) {
+		t.Fatalf("admitted 24 jobs under a 21-job limit: %v", err)
+	}
+	if _, err := s.Claim(ctx, "worker", "interactive"); err != nil {
+		t.Fatalf("lost existing profile: %v", err)
+	}
+}
+
 func TestAIPoolSplit(t *testing.T) {
 	ctx := t.Context()
 	s := aiQueueFixture(t)
