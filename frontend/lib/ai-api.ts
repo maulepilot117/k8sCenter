@@ -217,12 +217,14 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
         message,
         temporary,
       }),
-    message: (id: string, message: string, pod?: string) =>
-      write(`${thread(id)}/messages`, {
+    message: (view: Investigation, message: string, pod?: string) =>
+      write(`${thread(view.id)}/messages`, {
+        jobId: view.jobId,
         message,
         ...(pod ? { tool: "logs", target: pod } : {}),
       }),
-    resume: (id: string) => write(`${thread(id)}/messages`, { resume: true }),
+    resume: (view: Investigation) =>
+      write(`${thread(view.id)}/messages`, { jobId: view.jobId, resume: true }),
     approve: (view: Investigation) =>
       write(`${thread(view.id)}/consents`, {
         jobId: view.jobId,

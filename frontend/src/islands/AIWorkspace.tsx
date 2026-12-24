@@ -199,6 +199,9 @@ function ThreadHistory({
     try {
       await investigationAPI(clusterId, c.signal).remove(id);
       c.signal.throwIfAborted();
+      window.dispatchEvent(
+        new CustomEvent("kc:ai-thread-deleted", { detail: id }),
+      );
       if (current.current === id) select();
       setRows((rows) => rows.filter((row) => row.id !== id));
       setPending("");

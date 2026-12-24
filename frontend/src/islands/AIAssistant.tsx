@@ -3,7 +3,7 @@ import { Conversation } from "@/src/components/ai/Conversation.tsx";
 import { type PinnedScope, useAIScope } from "@/src/lib/ai-session.ts";
 
 export default function AIAssistant() {
-  const scope = useAIScope();
+  const scope = useAIScope({ reloadOnRestore: true });
   return scope ? <Panel key={scope.key} scope={scope} /> : null;
 }
 
@@ -18,6 +18,16 @@ function Panel({ scope }: { scope: PinnedScope }) {
     previous.current?.focus();
   }, []);
   const created = useCallback((id: string) => setId(id), []);
+  useEffect(() => {
+    if (!id) return;
+    const deleted = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== id) return;
+      setId(undefined);
+      setOpen(false);
+    };
+    window.addEventListener("kc:ai-thread-deleted", deleted);
+    return () => window.removeEventListener("kc:ai-thread-deleted", deleted);
+  }, [id]);
   useEffect(() => {
     function toggle() {
       if (open) {

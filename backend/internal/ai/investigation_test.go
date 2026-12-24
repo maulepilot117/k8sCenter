@@ -303,7 +303,14 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		t.Error("accepted changed membership during read")
 	}
 	i.Session = session
-	must(i.Change(ctx, u, "local", id, ai.InvestigationInput{Message: "Is the deployment ready?"}, false))
+	// A second tab can finish a handoff while the first still shows the old
+	// destination. Neither a stale nor an absent job ID may reuse its consent.
+	for _, job := range []string{previous, ""} {
+		if e := i.Change(ctx, u, "local", id, ai.InvestigationInput{JobID: job, Message: "For the previous destination"}, false); !errors.Is(e, contract.ErrConflict) {
+			t.Fatal("follow-up without the current job did not conflict", e)
+		}
+	}
+	must(i.Change(ctx, u, "local", id, ai.InvestigationInput{JobID: v.JobID, Message: "Is the deployment ready?"}, false))
 	l = claim()
 	if a, e := i.Next(ctx, l); e != nil || a != "investigate" {
 		t.Fatal("default consent follow-up", a, e)
@@ -347,7 +354,10 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	pausedView, err := i.Detail(ctx, u, "local", paused)
 	must(err)
 	checkDetail(pausedView, true, false)
-	must(i.Change(ctx, u, "local", paused, ai.InvestigationInput{Resume: true}, false))
+	if e := i.Change(ctx, u, "local", paused, ai.InvestigationInput{JobID: previous, Resume: true}, false); !errors.Is(e, contract.ErrConflict) {
+		t.Fatal("resume with stale job did not conflict", e)
+	}
+	must(i.Change(ctx, u, "local", paused, ai.InvestigationInput{JobID: pausedView.JobID, Resume: true}, false))
 	l = claim()
 	if a, e := i.Next(ctx, l); e != nil || a != "parked" {
 		t.Fatal(a, e)

@@ -188,7 +188,8 @@ export function Conversation({
   const status = busy === "stream" ? phase || "running" : view?.state;
   const canStop =
     id &&
-    (busy === "stream" ||
+    (busy === "open" ||
+      busy === "stream" ||
       error ||
       view?.state === "paused" ||
       view?.state === "awaiting_consent" ||
@@ -256,7 +257,10 @@ export function Conversation({
               size="sm"
               variant="secondary"
               disabled={busy === "stop"}
-              onClick={() => void execute({ kind: "stop" }, view)}
+              onClick={async () => {
+                const stopped = await execute({ kind: "stop" }, view);
+                if (stopped && !view) onNew();
+              }}
             >
               Stop
             </Button>

@@ -648,7 +648,7 @@ messages, excerpts and model output as untrusted text. Never render as HTML.
 | GET `/investigations/{id}` | Read state, messages and evidence. At `awaiting_consent`, inspect the projected preview, scope, strict mode, job ID and digest before approving. |
 | GET `/investigations/{id}/evidence` | Read the authorized observations. |
 | GET `/investigations/{id}/events?after=N` | Follow an answer as authenticated NDJSON. Resume from the last complete line with the matching `X-AI-Cursor` header. |
-| POST `/investigations/{id}/messages` | Send `operationId` and a follow-up `message`, optionally with a tool and target. To resume a paused read after membership recovers, send only `operationId` and `resume: true`. |
+| POST `/investigations/{id}/messages` | Send `operationId`, the `jobId` from the reviewed detail, and a follow-up `message`, optionally with a tool and target. To resume a paused read after membership recovers, send `operationId`, `jobId` and `resume: true`. A missing or stale job ID returns 409 on a live thread. Review the new destination before retrying after a handoff. |
 | POST `/investigations/{id}/handoffs` | Choose a new grant or assignment with a fresh question. Only newly requested evidence accompanies the new question. Approval must be renewed. |
 | GET `/investigations` | List currently accessible private history for the owner and cluster. |
 | POST `/investigations/search` | Submit `query` in the request body to search authorized messages. |

@@ -30,6 +30,7 @@ type ThreadStore interface {
 }
 
 type InvestigationInput struct {
+	JobID        string                     `json:"jobId,omitempty"`
 	Resume       bool                       `json:"resume,omitempty"`
 	OperationID  contract.PolicyOperationID `json:"operationId"`
 	GrantID      string                     `json:"grantId,omitempty"`
@@ -395,6 +396,11 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.run == nil || !r.parked || !time.Now().Before(r.deadline) {
+		return contract.ErrConflict
+	}
+	// A handoff keeps the thread ID but changes its destination and consent.
+	// Match the reviewed job under the same lock used to queue the next turn.
+	if !handoff && (in.JobID == "" || in.JobID != r.h.JobID) {
 		return contract.ErrConflict
 	}
 	if in.Resume {

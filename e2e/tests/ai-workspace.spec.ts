@@ -73,9 +73,10 @@ test("AI Workspace keeps one approved thread and detaches on cluster and account
       message: "Why is web restarting?",
     }),
     { operationId: expect.any(String), jobId: ai.firstJob, digest: ai.digest },
-    { operationId: expect.any(String), message: "What should I check next?" },
+    { operationId: expect.any(String), jobId: ai.firstJob, message: "What should I check next?" },
     {
       operationId: expect.any(String),
+      jobId: ai.firstJob,
       message: "Check the pod logs.",
       tool: "logs",
       target: ai.target,
@@ -109,12 +110,72 @@ test("AI Workspace expands from its own page and restores keyboard focus on clos
   await search.fill("Check this");
   await search.press("Enter");
   await expect.poll(() => ai.search).toBe("Check this");
+  await button.click();
+  await expect(panel.getByText("Check this thread")).toBeVisible();
   await page.getByRole("button", { name: /Delete thread/ }).click();
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.getByText("Check this thread")).toHaveCount(0);
   expect(ai.deleted).toBe(true);
   await expect(page).toHaveURL(/\/ai\/?$/);
+  await expect(panel).toHaveCount(0);
+  await button.click();
+  await expect(panel.getByRole("checkbox", { name: "Temporary thread" })).toBeVisible();
   expect(ai.unexpected).toEqual([]);
+});
+
+test("AI Workspace stops a temporary investigation while the opening detail is blocked", async ({ page }) => {
+  const ai = await mockAIWorkspace(page);
+  await page.goto("/ai");
+  await page.getByRole("checkbox", { name: "Temporary thread" }).check();
+  await page.getByRole("textbox", { name: "Message" }).fill("Stop before detail");
+  const detail = `**/ai/investigations/${ai.id}`;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(detail, async (route) => {
+    await held;
+    await route.fallback();
+  }, { times: 1 });
+  const opening = page.waitForRequest(detail);
+  await page.getByRole("button", { name: "Send" }).click();
+  await opening;
+  try {
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => ai.stopped).toBe(true);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("heading", { name: "New investigation" })).toBeVisible();
+  await expect(page.getByText("Stop before detail")).toHaveCount(0);
+  expect(ai.unexpected).toEqual([]);
+});
+
+test("AI Workspace resumes only the job shown in the paused investigation", async ({ page }) => {
+  const ai = await mockAIWorkspace(page);
+  ai.pauseOnOpen = true;
+  await page.goto("/ai");
+  await page.getByRole("textbox", { name: "Message" }).fill("Review before resume");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Resume" }).click();
+  await expect(page.getByRole("button", { name: "Allow" })).toBeVisible();
+  expect(ai.writes[1]).toEqual({ operationId: expect.any(String), jobId: ai.firstJob, resume: true });
+  expect(ai.unexpected).toEqual([]);
+});
+
+test("AI Workspace revalidates the session and clears drafts on a persisted restoration", async ({ page }) => {
+  await mockAIWorkspace(page);
+  await page.goto("/ai");
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.fill("cached-draft-canary");
+  const refreshed = page.waitForResponse("**/auth/me");
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  await refreshed;
+  await expect(message).toBeEnabled();
+  await expect(message).toHaveValue("");
+  await page.getByRole("button", { name: "AI assistant", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "AI assistant" })).toBeVisible();
 });
 
 test("AI Workspace clears a temporary conversation when another tab signs out", async ({ page, context }) => {

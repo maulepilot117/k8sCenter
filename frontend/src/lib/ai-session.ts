@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   type EligibleModel,
   type Investigation,
@@ -58,7 +59,7 @@ function capture(): PinnedScope | null {
 
 // A new identity or registration remounts the entire private subtree.
 // Do not put drafts, message data or session identifiers in web storage.
-export function useAIScope() {
+export function useAIScope({ reloadOnRestore = false } = {}) {
   const user = useSignalValue(authSignals().user);
   const [invalidated, invalidate] = useState(false);
   useSignalValue(selectedCluster);
@@ -69,16 +70,22 @@ export function useAIScope() {
     sessionKey,
     () => undefined,
   );
-  const enabled = !!user?.aiEnabled && !!sid && !invalidated;
+  const enabled = !!user?.aiEnabled && !!sid;
   useEffect(() => {
     if (!enabled) return;
     // The session cookie is shared by tabs. Never reuse an idle view after
     // another tab signs out, or after restoration from the back/forward cache.
     const clear = () => invalidate(true);
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) clear();
+    const transition = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      // Remove private content before caching. Only the global panel owns
+      // the reload, even when the workspace island is mounted as well.
+      flushSync(clear);
+      if (event.type === "pageshow" && reloadOnRestore)
+        window.location.reload();
     };
-    window.addEventListener("pageshow", restore);
+    window.addEventListener("pagehide", transition);
+    window.addEventListener("pageshow", transition);
     let channel: BroadcastChannel | undefined;
     try {
       channel = new window.BroadcastChannel("kc:sign-out");
@@ -88,10 +95,11 @@ export function useAIScope() {
     }
     return () => {
       channel?.close();
-      window.removeEventListener("pageshow", restore);
+      window.removeEventListener("pagehide", transition);
+      window.removeEventListener("pageshow", transition);
     };
-  }, [enabled]);
-  return enabled ? capture() : null;
+  }, [enabled, reloadOnRestore]);
+  return enabled && !invalidated ? capture() : null;
 }
 
 // Cancel before the next render, including during automatic token refresh.
@@ -277,10 +285,12 @@ export function useInvestigation(
               return true;
             break;
           case "message":
-            await api.message(id, action.message, action.pod);
+            if (reviewed?.id !== id) return false;
+            await api.message(reviewed, action.message, action.pod);
             break;
           case "resume":
-            await api.resume(id);
+            if (reviewed?.id !== id) return false;
+            await api.resume(reviewed);
             break;
           case "approve":
             if (
@@ -294,7 +304,11 @@ export function useInvestigation(
             break;
           case "stop":
             await api.stop(id);
-            if (reviewed?.temporary)
+            signal.throwIfAborted();
+            // A temporary thread may already be gone when Stop interrupts
+            // the first detail request. The caller resets the empty view.
+            if (!reviewed) return true;
+            if (reviewed.temporary)
               setView({
                 ...reviewed,
                 state: "canceled",

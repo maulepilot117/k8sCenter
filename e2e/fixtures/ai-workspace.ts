@@ -55,6 +55,7 @@ export async function mockAIWorkspace(page: Page) {
     unexpected,
     finishLogs,
     readingLogs: false,
+    pauseOnOpen: false,
     loadedBobsHistory: false,
     search: "",
     stopped: false,
@@ -150,7 +151,11 @@ export async function mockAIWorkspace(page: Page) {
       if (path === threads || (path === thread + "/messages" && state === "complete")) {
         if (path === threads) temporary = !!body.temporary;
         messages.push({ role: "user", content: body.message });
-        state = path === threads ? "awaiting_consent" : "queued";
+        state = path === threads ? (fixture.pauseOnOpen ? "paused" : "awaiting_consent") : "queued";
+        return data({ id });
+      }
+      if (path === thread + "/messages" && state === "paused" && body.resume) {
+        state = "awaiting_consent";
         return data({ id });
       }
       if (path === thread + "/consents" && state === "awaiting_consent") {
@@ -159,6 +164,7 @@ export async function mockAIWorkspace(page: Page) {
       }
     }
     if (path === thread && method === "GET") {
+      if (temporary && fixture.stopped) return route.fulfill({ status: 404 });
       const preview =
         state === "awaiting_consent"
           ? {
@@ -175,7 +181,7 @@ export async function mockAIWorkspace(page: Page) {
         temporary,
         level: 1,
         scope,
-        canFollowUp: state === "complete",
+        canFollowUp: state === "complete" || state === "paused",
         messages,
         ...preview,
       });
