@@ -137,6 +137,11 @@ export function PolicyConfigStep({
             )}
           </div>
         )}
+        {form.engine === "kyverno" && (
+          <p className="mt-1 text-xs text-text-muted">
+            Creates a ValidatingPolicy, which needs Kyverno 1.17 or newer.
+          </p>
+        )}
         {errors.engine && (
           <p className="text-sm text-danger mt-1">{errors.engine}</p>
         )}

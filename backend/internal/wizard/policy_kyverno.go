@@ -1,13 +1,16 @@
 package wizard
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
-// toKyvernoYAML generates a Kyverno ClusterPolicy YAML document.
+// toKyvernoYAML generates a Kyverno ValidatingPolicy YAML document. It needs
+// Kyverno 1.17 or later; 1.20 no longer accepts the ClusterPolicy it replaces.
 func (p *PolicyWizardInput) toKyvernoYAML() (string, error) {
 	tmpl := policyTemplates[p.TemplateID]
 
@@ -16,9 +19,73 @@ func (p *PolicyWizardInput) toKyvernoYAML() (string, error) {
 		description = tmpl.Description
 	}
 
+	action := p.Action
+	if action == "Enforce" {
+		action = "Deny"
+	}
+
+	match, checked := *p, "object.metadata.?labels"
+	if p.TemplateID != "require-labels" {
+		checked = "object.spec.?jobTemplate.?spec.?template.?spec.or(object.spec.?template.?spec).orValue(object.spec)"
+		if slices.Equal(p.TargetKinds, []string{"Pod"}) {
+			// Kyverno extends a rule for pods alone to the controllers that create
+			// them, but 1.17 to 1.19 stop once it names a subresource as well.
+			match.TargetKinds = []string{"Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob"}
+		}
+	}
+
+	var rules []map[string]any
+	for _, m := range match.kindsByAPIGroup() {
+		var resources []string
+		for _, kind := range m["kinds"].([]string) {
+			resources = append(resources, strings.ToLower(kind)+"s")
+			// Debug containers are only ever added through this subresource. They
+			// cannot have limits or labels of their own.
+			if kind == "Pod" && p.TemplateID != "require-labels" && p.TemplateID != "require-resource-limits" {
+				resources = append(resources, "pods/ephemeralcontainers")
+			}
+		}
+		rules = append(rules, map[string]any{
+			"apiGroups":   m["apiGroups"],
+			"apiVersions": []string{"v1"},
+			"operations":  []string{"CREATE", "UPDATE"},
+			"resources":   resources,
+		})
+	}
+
+	// Leave an update alone unless it changes what the policy checks. Otherwise
+	// Enforce would freeze workloads that already violate it: no relabelling, no
+	// restart, and a Job could not finish.
+	conditions := []map[string]any{{
+		"name":       "checked-part-changed",
+		"expression": fmt.Sprintf("request.operation != 'UPDATE' || %s != %s", checked, strings.ReplaceAll(checked, "object.", "oldObject.")),
+	}}
+	if len(p.ExcludedNamespaces) > 0 {
+		// Not object.metadata: Kyverno 1.17 rewrites that to the pod template for
+		// controllers, which has no namespace, and then skips them silently.
+		conditions = append(conditions, map[string]any{
+			"name":       "exclude-namespaces",
+			"expression": fmt.Sprintf("!(object['metadata']['namespace'] in %s)", celList(p.ExcludedNamespaces)),
+		})
+	}
+
+	message, expression := p.kyvernoValidation()
+	spec := map[string]any{
+		"validationActions": []string{action},
+		"matchConstraints":  map[string]any{"resourceRules": rules},
+		"matchConditions":   conditions,
+		"validations":       []map[string]any{{"message": message, "expression": expression}},
+	}
+	if p.TemplateID != "require-labels" {
+		spec["variables"] = []map[string]any{
+			{"name": "podSpec", "expression": checked},
+			{"name": "allContainers", "expression": "variables.podSpec.containers + variables.podSpec.?initContainers.orValue([]) + variables.podSpec.?ephemeralContainers.orValue([])"},
+		}
+	}
+
 	policy := map[string]any{
-		"apiVersion": "kyverno.io/v1",
-		"kind":       "ClusterPolicy",
+		"apiVersion": "policies.kyverno.io/v1",
+		"kind":       "ValidatingPolicy",
 		"metadata": map[string]any{
 			"name": p.Name,
 			"annotations": map[string]any{
@@ -29,11 +96,7 @@ func (p *PolicyWizardInput) toKyvernoYAML() (string, error) {
 				"policies.kyverno.io/description": description,
 			},
 		},
-		"spec": map[string]any{
-			"validationFailureAction": p.Action,
-			"background":              true,
-			"rules":                   p.kyvernoRules(),
-		},
+		"spec": spec,
 	}
 
 	yamlBytes, err := sigsyaml.Marshal(policy)
@@ -43,169 +106,75 @@ func (p *PolicyWizardInput) toKyvernoYAML() (string, error) {
 	return string(yamlBytes), nil
 }
 
-// kyvernoRules builds the spec.rules array based on the template.
-func (p *PolicyWizardInput) kyvernoRules() []map[string]any {
+// kyvernoValidation returns the message and the CEL expression a resource must
+// satisfy for the template.
+func (p *PolicyWizardInput) kyvernoValidation() (message, expression string) {
+	allContainers := func(check string) string {
+		return fmt.Sprintf("variables.allContainers.all(c, %s)", check)
+	}
+
 	switch p.TemplateID {
 	case "disallow-privileged":
-		return []map[string]any{
-			p.kyvernoValidateRule("deny-privileged",
-				"Privileged containers are not allowed.",
-				p.kyvernoContainerPattern(map[string]any{"privileged": "!true"})),
-		}
+		return "Privileged containers are not allowed.",
+			allContainers("c.?securityContext.?privileged.orValue(false) == false")
 
 	case "disallow-root":
-		return []map[string]any{
-			p.kyvernoValidateRule("require-run-as-non-root",
-				"Containers must run as non-root. Set runAsNonRoot to true.",
-				p.kyvernoContainerPattern(map[string]any{"runAsNonRoot": true})),
-		}
+		return "Containers must run as non-root. Set runAsNonRoot to true.",
+			allContainers("c.?securityContext.?runAsNonRoot.orValue(variables.podSpec.?securityContext.?runAsNonRoot.orValue(false)) == true")
 
 	case "disallow-privilege-escalation":
-		return []map[string]any{
-			p.kyvernoValidateRule("deny-privilege-escalation",
-				"Privilege escalation is not allowed. Set allowPrivilegeEscalation to false.",
-				p.kyvernoContainerPattern(map[string]any{"allowPrivilegeEscalation": "!true"})),
-		}
+		return "Privilege escalation is not allowed. Set allowPrivilegeEscalation to false.",
+			allContainers("c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false")
 
 	case "restrict-capabilities":
 		params := p.parseCapabilityParams()
-		caps := map[string]any{}
+		check := fmt.Sprintf("c.?securityContext.?capabilities.?add.orValue([]).all(cap, cap in %s)", celList(params.AllowedAdd))
 		if params.DropAll {
-			caps["drop"] = []string{"ALL"}
-		}
-		if len(params.AllowedAdd) > 0 {
-			caps["add"] = params.AllowedAdd
+			check = "'ALL' in c.?securityContext.?capabilities.?drop.orValue([]) && " + check
 		}
 		msg := "Capabilities must be restricted."
 		if len(params.AllowedAdd) > 0 {
 			msg = fmt.Sprintf("Capabilities must be restricted. Only allowed additions: %s.", strings.Join(params.AllowedAdd, ", "))
 		}
-		return []map[string]any{
-			p.kyvernoValidateRule("restrict-capabilities", msg,
-				p.kyvernoContainerPattern(map[string]any{"capabilities": caps})),
-		}
+		return msg, allContainers(check)
 
 	case "allowed-registries":
-		params := p.parseRegistryParams()
-		patterns := make([]string, len(params.Registries))
-		for i, reg := range params.Registries {
-			if strings.HasSuffix(reg, "/") {
-				patterns[i] = reg + "*"
-			} else {
-				patterns[i] = reg + "/*"
-			}
+		prefixes := p.parseRegistryParams().Registries
+		for i, reg := range prefixes {
+			prefixes[i] = strings.TrimSuffix(reg, "/") + "/"
 		}
-		imagePattern := strings.Join(patterns, " | ")
-		containerEntry := map[string]any{"image": imagePattern}
-		return []map[string]any{
-			p.kyvernoValidateRule("validate-image-registries",
-				"Images must come from an allowed registry.",
-				map[string]any{
-					"spec": map[string]any{
-						"containers":             []map[string]any{containerEntry},
-						"=(initContainers)":      []map[string]any{containerEntry},
-						"=(ephemeralContainers)": []map[string]any{containerEntry},
-					},
-				}),
-		}
+		return "Images must come from an allowed registry.",
+			allContainers(celList(prefixes) + ".exists(r, c.image.startsWith(r))")
 
 	case "disallow-latest-tag":
-		containerEntry := map[string]any{"image": "!*:latest & *:*"}
-		return []map[string]any{
-			p.kyvernoValidateRule("validate-image-tag",
-				"Images must have an explicit tag; ':latest' is not allowed.",
-				map[string]any{
-					"spec": map[string]any{
-						"containers":             []map[string]any{containerEntry},
-						"=(initContainers)":      []map[string]any{containerEntry},
-						"=(ephemeralContainers)": []map[string]any{containerEntry},
-					},
-				}),
-		}
+		// A colon before the last slash is a registry port, not a tag.
+		return "Images must have an explicit tag; ':latest' is not allowed.",
+			allContainers("c.image.matches('[:@][^/]*$') && !c.image.endsWith(':latest')")
 
 	case "require-resource-limits":
 		params := p.parseResourceLimitParams()
-		limits := map[string]any{}
+		var checks []string
 		if params.RequireCPU {
-			limits["cpu"] = "?*"
+			checks = append(checks, "c.?resources.?limits.?cpu.hasValue()")
 		}
 		if params.RequireMemory {
-			limits["memory"] = "?*"
+			checks = append(checks, "c.?resources.?limits.?memory.hasValue()")
 		}
-		return []map[string]any{
-			p.kyvernoValidateRule("validate-resource-limits",
-				"CPU and memory resource limits are required.",
-				map[string]any{
-					"spec": map[string]any{
-						"containers": []map[string]any{{
-							"resources": map[string]any{
-								"limits": limits,
-							},
-						}},
-					},
-				}),
-		}
+		return "CPU and memory resource limits are required.",
+			fmt.Sprintf("variables.podSpec.containers.all(c, %s)", strings.Join(checks, " && "))
 
 	case "require-labels":
-		params := p.parseRequireLabelsParams()
-		labels := map[string]any{}
-		for _, key := range params.Labels {
-			labels[key] = "?*"
-		}
-		return []map[string]any{
-			p.kyvernoValidateRule("check-for-labels",
-				fmt.Sprintf("Resources must have the following labels: %s.", strings.Join(params.Labels, ", ")),
-				map[string]any{
-					"metadata": map[string]any{
-						"labels": labels,
-					},
-				}),
-		}
+		labels := p.parseRequireLabelsParams().Labels
+		return fmt.Sprintf("Resources must have the following labels: %s.", strings.Join(labels, ", ")),
+			celList(labels) + ".all(l, object.metadata.?labels[?l].orValue('') != '')"
 
 	default:
-		return nil
+		return "", ""
 	}
 }
 
-// kyvernoValidateRule builds a complete rule with match, exclude, and validate blocks.
-func (p *PolicyWizardInput) kyvernoValidateRule(name, message string, pattern map[string]any) map[string]any {
-	rule := map[string]any{
-		"name": name,
-		"match": map[string]any{
-			"any": []map[string]any{{
-				"resources": map[string]any{
-					"kinds": p.TargetKinds,
-				},
-			}},
-		},
-		"validate": map[string]any{
-			"message": message,
-			"pattern": pattern,
-		},
-	}
-
-	if len(p.ExcludedNamespaces) > 0 {
-		rule["exclude"] = map[string]any{
-			"any": []map[string]any{{
-				"resources": map[string]any{
-					"namespaces": p.ExcludedNamespaces,
-				},
-			}},
-		}
-	}
-
-	return rule
-}
-
-// kyvernoContainerPattern builds a pattern that checks all container types
-// for a given securityContext field.
-func (p *PolicyWizardInput) kyvernoContainerPattern(securityContext map[string]any) map[string]any {
-	entry := map[string]any{"securityContext": securityContext}
-	return map[string]any{
-		"spec": map[string]any{
-			"containers":             []map[string]any{entry},
-			"=(initContainers)":      []map[string]any{entry},
-			"=(ephemeralContainers)": []map[string]any{entry},
-		},
-	}
+// celList renders values as a CEL list. A JSON string is a valid CEL string.
+func celList(values []string) string {
+	b, _ := json.Marshal(append([]string{}, values...))
+	return string(b)
 }
