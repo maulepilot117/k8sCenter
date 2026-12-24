@@ -174,11 +174,15 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	}
 	q := h.Sources[len(h.Sources)-1].Scope
 	v := InvestigationView{ID: id, JobID: h.JobID, State: h.State, Temporary: h.Temporary, AgentID: q.AgentID, AgentRev: q.AgentRev, Messages: slices.Clone(h.Messages)}
+	v.Intent, v.Target = q.Intent, q.ContextTarget
 	v.Scope = &InvestigationScope{
 		ClusterID: q.ClusterID, Generation: q.Generation, RouteID: q.RouteID, RouteRev: q.RouteRev,
 		Model: q.Model, Profile: q.Profile, Namespaces: slices.Clone(q.Namespaces), Targets: slices.Clone(q.Targets),
 		Tools: append([]string{}, q.Tools...), Fields: slices.Clone(q.Fields),
 		Since: q.Since, Until: q.Until, ExpiresAt: q.ExpiresAt, MaxBytes: q.MaxBytes,
+	}
+	if !q.LogUntil.IsZero() {
+		v.Scope.Until = q.LogUntil
 	}
 	// Older snapshots have no recorded level or narrowed execution deadline.
 	v.Level = h.Level

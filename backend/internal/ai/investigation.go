@@ -39,9 +39,15 @@ type InvestigationInput struct {
 	Temporary    bool                       `json:"temporary,omitempty"`
 	Tool         string                     `json:"tool,omitempty"`
 	Target       string                     `json:"target,omitempty"`
+	Intent       string                     `json:"intent,omitempty"`
+	Generation   string                     `json:"generation,omitempty"`
+	Since        string                     `json:"since,omitempty"`
+	Until        string                     `json:"until,omitempty"`
 }
 
 type InvestigationView struct {
+	Intent      string              `json:"intent,omitempty"`
+	Target      string              `json:"target,omitempty"`
 	ID          string              `json:"id"`
 	JobID       string              `json:"jobId"`
 	State       string              `json:"state"`
@@ -209,7 +215,7 @@ func (i *Investigations) live(ctx context.Context, owner, session string) (*auth
 }
 
 func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput) (contract.Scope, error) {
-	if u == nil || u.Scope != "" || !validUUID(in.GrantID) {
+	if u == nil || u.Scope != "" || !validUUID(in.GrantID) || in.contextual() && in.Generation == "" {
 		return contract.Scope{}, contract.ErrDispatchDenied
 	}
 	user, end, err := i.live(ctx, u.ID, u.SessionID)
@@ -219,7 +225,7 @@ func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id s
 	if user.KubernetesUsername == "" || user.KubernetesUsername != u.KubernetesUsername {
 		return contract.Scope{}, contract.ErrDispatchDenied
 	}
-	d, err := i.svc.Eligible(ctx, user, cluster, in.GrantID, in.AssignmentID)
+	d, err := i.svc.eligible(ctx, user, cluster, in.GrantID, in.AssignmentID, in.Generation)
 	if err != nil || !d.Allowed {
 		return contract.Scope{}, contract.ErrDispatchDenied
 	}
@@ -242,6 +248,9 @@ func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id s
 	q.Groups = nil
 	if !subset([]string{"prompt", "output", "instructions"}, q.Fields) || !q.Until.After(now) {
 		return contract.Scope{}, contract.ErrDispatchDenied
+	}
+	if in.contextual() {
+		return contextualScope(q, in, d.Level, now)
 	}
 	return q, nil
 }
@@ -311,6 +320,7 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 
 func validateQuestion(q contract.Scope, in InvestigationInput) error {
 	if len(in.Message) > 16<<10 || strings.TrimSpace(in.Message) == "" || !safeText([]byte(in.Message)) ||
+		in.Target != "" && q.ContextTarget != "" && in.Target != q.ContextTarget ||
 		(in.Tool == "") != (in.Target == "") || in.Tool != "" && (!slices.Contains(q.Tools, in.Tool) || !slices.Contains(q.Targets, in.Target)) {
 		return contract.ErrDispatchDenied
 	}
@@ -379,6 +389,9 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 	if in.Tool != "" {
 		args, _ := json.Marshal(map[string]string{"target": in.Target})
 		r.pending = []contract.ToolProposal{{Name: in.Tool, Arguments: args}}
+		if previous == "" && q.Intent == "investigate" && slices.Contains(q.Tools, "deployment-status") {
+			r.pending = append(r.pending, contract.ToolProposal{Name: "deployment-status", Arguments: args})
+		}
 	}
 	if t != nil {
 		r.rev++
@@ -389,6 +402,9 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 }
 
 func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput, handoff bool) error {
+	if in.contextual() {
+		return contract.ErrDispatchDenied
+	}
 	r := i.lookup(id)
 	if r == nil || u == nil || r.owner != u.ID || r.cluster != cluster || r.session != u.SessionID || u.Scope != "" {
 		return contract.ErrNoJob

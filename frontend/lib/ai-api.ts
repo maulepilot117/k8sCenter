@@ -1,6 +1,12 @@
 import type { AgentRevision, Connection, Tool } from "@/lib/ai-editors.ts";
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
 import { currentTarget } from "@/lib/cluster.ts";
+import {
+  type AIContext,
+  type AIIntent,
+  contextRequest,
+  normalizeContext,
+} from "@/src/lib/ai-context.ts";
 
 export interface PolicyRule {
   effect: "allow" | "deny";
@@ -157,6 +163,8 @@ interface Message {
   content: string;
 }
 export interface Investigation extends ThreadSummary {
+  intent?: AIIntent;
+  target?: string;
   jobId: string;
   level?: number;
   temporary: boolean;
@@ -210,13 +218,26 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
           ? apiPost<ThreadSummary[]>(`${root}/search`, { query }, opts)
           : apiGet<ThreadSummary[]>(root, opts))
       ).data ?? [],
-    start: (model: EligibleModel, message: string, temporary: boolean) =>
-      write<{ id: string }>(root, {
+    start: (
+      model: EligibleModel,
+      message: string,
+      temporary: boolean,
+      context?: AIContext,
+    ) => {
+      const pin = currentTarget();
+      const checked =
+        context && normalizeContext(context.target, context.intent, pin);
+      const request = checked && contextRequest(checked, model);
+      if (context && (!request || pin.clusterId !== clusterId))
+        throw new ApiError(409, 409, "Investigation context changed");
+      return write<{ id: string }>(root, {
         grantId: model.grantId,
         assignmentId: model.assignmentId,
         message,
         temporary,
-      }),
+        ...request,
+      });
+    },
     message: (view: Investigation, message: string, pod?: string) =>
       write(`${thread(view.id)}/messages`, {
         jobId: view.jobId,

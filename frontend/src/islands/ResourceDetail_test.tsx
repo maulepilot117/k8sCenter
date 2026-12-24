@@ -80,9 +80,9 @@ mock.module("../components/ui/CodeMirrorEditor.tsx", () => ({
 // The viewer streams the containers it mounts with, so record them.
 const logViewerContainers: string[][] = [];
 mock.module("./LogViewer.tsx", () => ({
-  default: (props: { containers: string[] }) => {
+  default: (props: { containers: string[]; podUID?: string }) => {
     logViewerContainers.push(props.containers);
-    return <div data-testid="log-viewer" />;
+    return <div data-testid="log-viewer" data-uid={props.podUID} />;
   },
 }));
 const terminalContainers: string[][] = [];
@@ -366,7 +366,9 @@ test("a #logs link opens a pod on its Logs tab", async () => {
   );
   const active = root.querySelector("[role=tab][aria-selected=true]");
   expect(active?.textContent?.trim()).toBe("Logs");
-  expect(root.querySelector("[data-testid=log-viewer]")).not.toBeNull();
+  expect(
+    root.querySelector("[data-testid=log-viewer]")?.getAttribute("data-uid"),
+  ).toBe("u");
   // Never mounted with a placeholder before the pod loaded: the viewer
   // would stream a container named "default" that the pod does not have.
   expect(logViewerContainers.length).toBeGreaterThan(0);

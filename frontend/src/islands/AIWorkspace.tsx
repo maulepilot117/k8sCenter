@@ -269,13 +269,23 @@ function ThreadHistory({
           </p>
         ) : (
           !rows.length && (
-            <p className="mx-2 text-sm leading-relaxed text-text-muted">
+            <div className="mx-2 text-sm leading-relaxed text-text-muted">
               {busy
                 ? "Loading…"
                 : filter.query
                   ? "No matching threads."
                   : "Saved investigations will appear here."}
-            </p>
+              {!busy && !filter.query && (
+                <p className="mt-4 text-xs leading-relaxed">
+                  For live evidence, open a{" "}
+                  <a href="/workloads/deployments" className="text-accent">
+                    Deployment
+                  </a>{" "}
+                  and choose Investigate with SRE. To review a log window,
+                  select lines in the pod logs.
+                </p>
+              )}
+            </div>
           )
         )}
         {rows.map((row) => (

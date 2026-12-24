@@ -86,6 +86,13 @@ export interface ValidateDocument {
   kind: string;
   name: string;
   namespace?: string;
+  /** Identity of the existing object read before the dry-run, if any. */
+  live?: {
+    apiVersion: string;
+    resource: string;
+    namespace: string;
+    uid: string;
+  };
   valid: boolean;
   errors?: Array<{ field?: string; message: string }>;
 }

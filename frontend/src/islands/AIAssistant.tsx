@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Conversation } from "@/src/components/ai/Conversation.tsx";
+import {
+  type AIContext,
+  investigationEvent,
+  normalizeContext,
+} from "@/src/lib/ai-context.ts";
 import { type PinnedScope, useAIScope } from "@/src/lib/ai-session.ts";
 
 export default function AIAssistant() {
@@ -11,13 +16,18 @@ function Panel({ scope }: { scope: PinnedScope }) {
   const [open, setOpen] = useState(false);
   const [id, setId] = useState<string>();
   const [serial, setSerial] = useState(0);
+  const [context, setContext] = useState<AIContext>();
   const previous = useRef<HTMLElement | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const close = useCallback(() => {
     setOpen(false);
+    setContext(undefined);
     previous.current?.focus();
   }, []);
-  const created = useCallback((id: string) => setId(id), []);
+  const created = useCallback((id: string) => {
+    setId(id);
+    setContext(undefined);
+  }, []);
   useEffect(() => {
     if (!id) return;
     const deleted = (event: Event) => {
@@ -40,9 +50,28 @@ function Panel({ scope }: { scope: PinnedScope }) {
           : null;
       setOpen(true);
     }
+    function investigate(event: Event) {
+      const detail = (event as CustomEvent<AIContext>).detail;
+      const next =
+        detail && normalizeContext(detail.target, detail.intent, scope);
+      if (!next) return;
+      previous.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      // Context always starts a fresh draft, even with a previously approved thread open.
+      setId(undefined);
+      setContext(next);
+      setSerial((n) => n + 1);
+      setOpen(true);
+    }
     window.addEventListener("kc:ai-assistant", toggle);
-    return () => window.removeEventListener("kc:ai-assistant", toggle);
-  }, [close, open]);
+    window.addEventListener(investigationEvent, investigate);
+    return () => {
+      window.removeEventListener("kc:ai-assistant", toggle);
+      window.removeEventListener(investigationEvent, investigate);
+    };
+  }, [close, open, scope]);
   useEffect(() => {
     if (open) panel.current?.focus();
   }, [open]);
@@ -65,8 +94,10 @@ function Panel({ scope }: { scope: PinnedScope }) {
         key={id ?? serial}
         mode="panel"
         scope={scope}
+        context={context}
         investigationId={id}
         onNew={() => {
+          setContext(undefined);
           setId(undefined);
           setSerial((n) => n + 1);
         }}

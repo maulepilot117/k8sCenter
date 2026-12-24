@@ -281,6 +281,12 @@ func selectAssignment(g contract.ExportGrant, id string) (contract.Assignment, b
 // Eligible checks a grant and its selected assignment against the current
 // registration and caller. All model and agent details come from policy.
 func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id, assignmentID string) (contract.Decision, error) {
+	return a.eligible(ctx, u, cluster, id, assignmentID, "")
+}
+
+// A contextual start has already selected a registration. Reject a
+// replacement before issuing even the reads needed to verify target UIDs.
+func (a *Service) eligible(ctx context.Context, u *auth.User, cluster, id, assignmentID, generation string) (contract.Decision, error) {
 	if u == nil || u.KubernetesUsername == "" {
 		return denied(), nil
 	}
@@ -288,7 +294,7 @@ func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id, assig
 	if err != nil {
 		return denied(), err
 	}
-	if p.ClusterID != cluster || !ValidPolicies(p) {
+	if p.ClusterID != cluster || generation != "" && p.Generation != generation || !ValidPolicies(p) {
 		return denied(), nil
 	}
 	for _, g := range p.Grants {

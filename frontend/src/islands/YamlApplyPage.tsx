@@ -27,10 +27,12 @@ import {
 } from "@/lib/change-tracking.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { type ApplyResponse, useYamlApply } from "@/lib/yaml-apply.ts";
+import { AskAI } from "@/src/components/ai/AskAI.tsx";
 import { OwnershipSection } from "@/src/components/changes/OwnershipSection.tsx";
 import { RepairBanner } from "@/src/components/changes/RepairBanner.tsx";
 import { TrackedApplyPanel } from "@/src/components/changes/TrackedApplyPanel.tsx";
 import YamlEditor from "@/src/islands/YamlEditor.tsx";
+import { makeTarget, normalizeContext } from "@/src/lib/ai-context.ts";
 import {
   clusterEpoch,
   currentTarget,
@@ -188,6 +190,33 @@ export default function YamlApplyPage() {
   };
 
   const isWorking = applyingNow || validatingNow;
+  // Only the server's existing resource identity crosses into AI. The
+  // editor may contain new objects, secrets or an unrelated same-kind CRD.
+  const doc =
+    previewNow?.documents.length === 1 ? previewNow.documents[0] : null;
+  const live = doc?.live;
+  const candidate =
+    pinNow && doc?.valid && live
+      ? makeTarget(
+          {
+            clusterId: pinNow.targetCluster,
+            generation: pinNow.targetGeneration,
+          },
+          live.resource,
+          live.namespace,
+          doc.name,
+          live.uid,
+        )
+      : null;
+  const reviewTarget =
+    pinNow &&
+    candidate &&
+    live?.apiVersion ===
+      (candidate.group === "core"
+        ? candidate.version
+        : `${candidate.group}/${candidate.version}`)
+      ? normalizeContext(candidate, "review-change", pinNow.target)?.target
+      : null;
   const isEmpty = yamlText === PLACEHOLDER_YAML;
   const applyDisabled = isWorking || isEmpty || pinNow === null;
   const capabilityNotices =
@@ -368,6 +397,19 @@ export default function YamlApplyPage() {
             >
               {validatingNow ? "Validating…" : "Validate"}
             </Button>
+            {pinNow && previewNow?.valid && !resultNow && !isWorking && (
+              <AskAI
+                target={reviewTarget ?? null}
+                intent="review-change"
+                disabledReason={
+                  stale
+                    ? "Validate on the current cluster to review."
+                    : !reviewTarget
+                      ? "Review requires one existing Deployment or Service. No draft is sent to AI."
+                      : undefined
+                }
+              />
+            )}
             <Button size="sm" onClick={handleApply} disabled={applyDisabled}>
               {applyingNow ? "Applying…" : "Apply"}
             </Button>

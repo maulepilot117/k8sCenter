@@ -170,13 +170,14 @@ func TestAIScopedEvidence(t *testing.T) {
 	}
 
 	for name, change := range map[string]func(){
-		"denied":             func() { decision.Allowed = false },
-		"wrong actor":        func() { user.ID = "bob" },
-		"wrong session":      func() { user.SessionID = "other" },
-		"changed policy":     func() { decision.Scope.PolicyRev++ },
-		"changed cluster":    func() { clients.schema.ClusterID = "local" },
-		"changed generation": func() { clients.schema.Generation = "g2" },
-		"tool outside scope": func() { scope.Tools = []string{"logs"}; decision.Scope = scope },
+		"related pin as root": func() { scope.ContextTarget = logPod; decision.Scope = scope },
+		"denied":              func() { decision.Allowed = false },
+		"wrong actor":         func() { user.ID = "bob" },
+		"wrong session":       func() { user.SessionID = "other" },
+		"changed policy":      func() { decision.Scope.PolicyRev++ },
+		"changed cluster":     func() { clients.schema.ClusterID = "local" },
+		"changed generation":  func() { clients.schema.Generation = "g2" },
+		"tool outside scope":  func() { scope.Tools = []string{"logs"}; decision.Scope = scope },
 	} {
 		t.Run(name, func(t *testing.T) {
 			oldUser, oldDecision, oldSchema := user, decision, clients.schema

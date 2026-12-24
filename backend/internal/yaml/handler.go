@@ -91,6 +91,7 @@ func (h *Handler) HandleValidate(w http.ResponseWriter, r *http.Request) {
 		Namespace string            `json:"namespace,omitempty"`
 		Valid     bool              `json:"valid"`
 		Errors    []validationError `json:"errors,omitempty"`
+		Live      *liveTarget       `json:"live,omitempty"`
 	}
 	type validateResponse struct {
 		Documents []docResult `json:"documents"`
@@ -114,13 +115,15 @@ func (h *Handler) HandleValidate(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Dry-run apply validates against the cluster's schema
-		diffResp := DiffDocuments(r.Context(), dynClient, mapper, docs[i:i+1], h.Logger)
-		if len(diffResp.Documents) > 0 && diffResp.Documents[0].Error != "" {
+		diff := diffOne(r.Context(), dynClient, mapper, obj, i, h.Logger)
+		if diff.Error != "" {
 			dr.Valid = false
 			dr.Errors = []validationError{{
-				Message: diffResp.Documents[0].Error,
+				Message: diff.Error,
 			}}
 			resp.Valid = false
+		} else {
+			dr.Live = diff.live
 		}
 
 		resp.Documents = append(resp.Documents, dr)

@@ -15,6 +15,15 @@ import (
 	sigyaml "sigs.k8s.io/yaml"
 )
 
+// liveTarget is the identity observed by validation's GET. A dry-run create
+// may have a UID of its own, which must never identify a live resource.
+type liveTarget struct {
+	APIVersion string `json:"apiVersion"`
+	Resource   string `json:"resource"`
+	Namespace  string `json:"namespace"`
+	UID        string `json:"uid"`
+}
+
 // DiffDocument describes the diff between current and proposed state
 // for a single YAML document.
 type DiffDocument struct {
@@ -26,6 +35,7 @@ type DiffDocument struct {
 	Current   string `json:"current"`  // Clean YAML of current state (empty if new)
 	Proposed  string `json:"proposed"` // Clean YAML of proposed state after dry-run
 	Error     string `json:"error,omitempty"`
+	live      *liveTarget
 }
 
 // DiffResponse is the response envelope for a multi-document diff.
@@ -127,6 +137,14 @@ func diffOne(
 
 	// Clean and serialize both to YAML
 	if current != nil {
+		if uid := current.GetUID(); uid != "" && !doc.IsNew {
+			doc.live = &liveTarget{
+				APIVersion: mapping.Resource.GroupVersion().String(),
+				Resource:   mapping.Resource.Resource,
+				Namespace:  doc.Namespace,
+				UID:        string(uid),
+			}
+		}
 		cleaned := CleanForExport(current)
 		yamlBytes, err := sigyaml.Marshal(cleaned.Object)
 		if err != nil {

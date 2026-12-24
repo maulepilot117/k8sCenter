@@ -85,11 +85,23 @@ export function ConsentReview({
           <dd>{scope.tools?.join(", ") || "None"}</dd>
           <dt>Limit</dt>
           <dd>{scope.maxBytes.toLocaleString()} bytes</dd>
-          <dt>Time range</dt>
-          <dd>
-            {new Date(scope.since).toLocaleString()} –{" "}
-            {new Date(scope.until).toLocaleString()}
-          </dd>
+          {view.intent === "explain-selection" ? (
+            <>
+              <dt>Log window</dt>
+              <dd className="col-span-2 grid gap-1 font-mono">
+                <time dateTime={scope.since}>From {scope.since}</time>
+                <time dateTime={scope.until}>To {scope.until}</time>
+              </dd>
+            </>
+          ) : (
+            <>
+              <dt>Time range</dt>
+              <dd>
+                {new Date(scope.since).toLocaleString()} –{" "}
+                {new Date(scope.until).toLocaleString()}
+              </dd>
+            </>
+          )}
           <dt>Expires</dt>
           <dd>{new Date(scope.expiresAt).toLocaleString()}</dd>
         </dl>

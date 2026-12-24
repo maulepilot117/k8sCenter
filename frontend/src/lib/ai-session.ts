@@ -23,6 +23,7 @@ import {
   selectedClusterGeneration,
   UNKNOWN_GENERATION,
 } from "@/lib/cluster.ts";
+import type { AIContext } from "./ai-context.ts";
 import { effect } from "./signals.ts";
 import { useSignalValue } from "./use-signal-value.ts";
 
@@ -202,6 +203,7 @@ type Action =
   | { kind: "message"; message: string; pod?: string }
   | {
       kind: "create";
+      context?: AIContext;
       model: EligibleModel;
       message: string;
       temporary: boolean;
@@ -258,6 +260,7 @@ export function useInvestigation(
               action.model,
               action.message,
               action.temporary,
+              action.context,
             );
             signal.throwIfAborted();
             if (!validThread(result.id))

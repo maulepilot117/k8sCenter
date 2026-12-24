@@ -42,6 +42,7 @@ import type {
   StatefulSet,
 } from "@/lib/k8s-types.ts";
 import type { ApplyResponse } from "@/lib/yaml-apply.ts";
+import { AskAI } from "@/src/components/ai/AskAI.tsx";
 import { getOverviewComponent } from "@/src/components/k8s/detail/index.tsx";
 import { PinToggle } from "@/src/components/k8s/PinToggle.tsx";
 import { CodeMirrorEditor } from "@/src/components/ui/CodeMirrorEditor.tsx";
@@ -53,6 +54,12 @@ import PerformancePanel, {
 import PodTerminal from "@/src/islands/PodTerminal.tsx";
 import RelatedPods from "@/src/islands/RelatedPods.tsx";
 import RoleBindingsList from "@/src/islands/RoleBindingsList.tsx";
+import { makeTarget } from "@/src/lib/ai-context.ts";
+import {
+  type ClusterTarget,
+  clusterEpoch,
+  currentTarget,
+} from "@/src/lib/cluster.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -277,6 +284,8 @@ export default function ResourceDetail({
 }: ResourceDetailProps) {
   const isClient = useIsClient();
   const [resource, setResource] = useState<K8sResource | null>(null);
+  const [resourcePin, setResourcePin] = useState<ClusterTarget | null>(null);
+  const epoch = useSignalValue(clusterEpoch);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
@@ -443,13 +452,17 @@ export default function ResourceDetail({
 
   // Fetch the resource
   const fetchResource = useCallback(async () => {
+    const pin = currentTarget();
     setLoading(true);
     setError(null);
+    setResourcePin(null);
     try {
       const path = namespace
         ? `/v1/resources/${kind}/${namespace}/${name}`
         : `/v1/resources/${kind}/${name}`;
-      const res = await apiGet<K8sResource>(path);
+      const res = await apiGet<K8sResource>(path, { clusterId: pin.clusterId });
+      if (clusterEpoch.peek() !== pin.epoch) return;
+      setResourcePin(pin);
       setResource(res.data);
       setUpdated(false);
       eventsFetched.current = false;
@@ -566,6 +579,16 @@ export default function ResourceDetail({
 
   // Build back-to-list URL
   const listUrl = RESOURCE_DETAIL_PATHS[kind] ?? "/";
+  // A log tab can mount after a cluster switch. Only the registration
+  // that supplied this resource can lend its UID to an investigation.
+  const aiTarget =
+    !deleted &&
+    resourcePin?.epoch === epoch &&
+    namespace &&
+    resource?.metadata.namespace === namespace &&
+    resource.metadata.name === name
+      ? makeTarget(resourcePin, kind, namespace, name, resource.metadata.uid)
+      : null;
 
   // Compute pod selector for workload kinds
   const isWorkload = ["deployments", "statefulsets", "daemonsets"].includes(
@@ -977,8 +1000,10 @@ export default function ResourceDetail({
         if (containers.length === 0) return <LoadingSpinner />;
         return (
           <LogViewer
+            key={res.metadata.uid}
             namespace={namespace}
             pod={name}
+            podUID={aiTarget?.uid}
             containers={containers}
             initContainers={initContainers}
           />
@@ -1149,6 +1174,7 @@ export default function ResourceDetail({
           Investigate
         </a>
       )}
+      <AskAI target={aiTarget} intent="investigate" />
       {/* Pin control — only for kinds the preferences API can store. It
             rejects anything without a registered adapter, so elsewhere this
             would be a button that can only ever fail. */}

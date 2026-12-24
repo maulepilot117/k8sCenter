@@ -67,7 +67,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	must(err)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	const target = "apps/v1/deployments/dev/web/id"
-	rule := contract.Policy{Effect: "allow", ActorIDs: []string{u.ID}, Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{target}, Fields: []string{"prompt", "instructions", "output", "status"}, Tools: []string{"deployment-status"}, ExpiresAt: now.Add(time.Hour)}
+	rule := contract.Policy{Effect: "allow", ActorIDs: []string{u.ID}, Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{target}, Fields: []string{"prompt", "instructions", "output", "status", "graph"}, Tools: []string{"deployment-status", "dependency-graph"}, ExpiresAt: now.Add(time.Hour)}
 	rule.MaxLevel = new(3) // The built-in agents still cap this run at level one.
 	grant := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.ID, RouteRev: c.Revision, Rules: []contract.Policy{rule}}
 	for _, agent := range []string{"sre", "general"} {
@@ -168,6 +168,52 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		_, e = i.Approve(ctx, u, preview, uuid.NewString(), [32]byte(raw))
 		must(e)
 	}
+	t.Run("contextual entry", func(t *testing.T) {
+		in := ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[0].ID, Message: "Investigate rollout", Temporary: true, Tool: "dependency-graph", Target: target}
+		in.Intent, in.Generation = "investigate", "replaced"
+		before := len(dyn.Actions())
+		if _, err := i.Start(ctx, u, "local", in); !errors.Is(err, contract.ErrDispatchDenied) {
+			t.Fatal("stale registration admitted", err)
+		}
+		if len(dyn.Actions()) != before {
+			t.Fatal("stale registration triggered Kubernetes reads")
+		}
+		index := slices.IndexFunc(reg.Tools, func(tool ai.Tool) bool { return tool.ID == in.Tool })
+		reg.Tools[index].Collect = func(_ context.Context, q contract.Scope, pin string) (ai.Source, error) {
+			if pin != target || !slices.Equal(q.Tools, []string{in.Tool, "deployment-status"}) || !slices.Contains(q.Fields, "status") {
+				t.Error("wrong rollout scope")
+			}
+			return ai.Source{Scope: q, Target: pin, Kind: "graph", Verb: "get", ObservedAt: time.Now(), Complete: false, Raw: []byte(`{"target":"apps/v1/deployments/dev/web/id","nodeCount":1,"edgeCount":0}`)}, nil
+		}
+		defer func() { reg.Tools[index].Collect = nil }()
+		in.Generation = p.Generation
+		beforeStatus := reads
+		id, err := i.Start(ctx, u, "local", in)
+		must(err)
+		if action, err := i.Next(ctx, claim()); err != nil || action != "parked" {
+			t.Fatal("context did not park for preview", action, err)
+		}
+		v, err := i.Detail(ctx, u, "local", id)
+		must(err)
+		if v.Intent != "investigate" || v.Target != target || v.State != "awaiting_consent" || v.Preview == nil || len(v.Evidence) != 2 || !v.Evidence[0].Incomplete || rec.calls != 0 {
+			t.Fatalf("missing partial graph or consent, state %q", v.State)
+		}
+		if reads != beforeStatus+1 || v.Evidence[1].Kind != "object" || v.Evidence[1].Target != target || !strings.Contains(v.Evidence[1].Text, `"readyReplicas":2`) {
+			t.Fatal("expected one independently projected rollout status")
+		}
+		for _, observation := range v.Evidence {
+			if !slices.Contains(v.Preview.EvidenceIDs, observation.ID) || !slices.ContainsFunc(v.Preview.Messages, func(m contract.Message) bool { return strings.Contains(m.Content, observation.ID) }) {
+				t.Error("observation missing from consent preview", observation.Kind)
+			}
+		}
+		must(i.Change(ctx, u, "local", id, ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[1].ID, Message: "New question"}, true))
+		v, err = i.Detail(ctx, u, "local", id)
+		must(err)
+		if v.Intent != "" || v.Target != "" {
+			t.Fatal("handoff inherited prior context")
+		}
+		must(i.Stop(ctx, u, "local", id, uuid.NewString()))
+	})
 	id, jobID := start(false)
 	retainedID := id
 	normalModel := i.Model

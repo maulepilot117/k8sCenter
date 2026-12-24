@@ -199,6 +199,9 @@ type Scope struct {
 	Groups          []string  `json:"-"`
 	SessionID       string    `json:"sessionId"`
 	InvestigationID string    `json:"investigationId"`
+	Intent          string    `json:"intent,omitempty"`
+	ContextTarget   string    `json:"contextTarget,omitempty"` // related graph pins cannot become roots
+	LogUntil        time.Time `json:"logUntil,omitzero"`       // selected logs end before the live output deadline
 	ClusterID       string    `json:"clusterId"`
 	Generation      string    `json:"generation"`
 	BindingID       string    `json:"bindingId"`

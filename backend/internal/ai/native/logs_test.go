@@ -31,6 +31,46 @@ func sourcePod(kind string) (*unstructured.Unstructured, ai.Source) {
 	return pod, ai.Source{Scope: s, Kind: kind, Target: s.Targets[0], Verb: "get", ObservedAt: now, Complete: true}
 }
 
+func TestNativeSelectedPodLogs(t *testing.T) {
+	pod, src := sourcePod("logs")
+	start := src.ObservedAt.Add(-5*time.Second + 123456789*time.Nanosecond)
+	end := start.Add(2 * time.Nanosecond)
+	src.Scope.Since = start
+	src.Scope.LogUntil = end
+	line := func(ts time.Time, text string) string { return ts.Format(time.RFC3339Nano) + " " + text + "\n" }
+	body := line(start.Add(-1), "before") + line(start, "first") + line(end, "last") + line(end.Add(1), "after")
+	client, err := kubernetes.NewForConfigAndClient(&rest.Config{Host: "https://remote.invalid"}, restfake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Query().Get("sinceTime") != start.Truncate(time.Second).Format(time.RFC3339) {
+			t.Error("kube query lost the first fractional second")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := logSource(t.Context(), client, pod, src)
+	if err != nil || string(got.Raw) != "first\nlast\n" || !got.ObservedAt.Equal(end) {
+		t.Fatal("did not isolate inclusive selection", err)
+	}
+	middle := line(start.Add(1), "interior")
+	for _, body = range []string{middle, line(start, "first") + middle, middle + line(end, "last")} {
+		if got, err = logSource(t.Context(), client, pod, src); err == nil || len(got.Raw) != 0 || got.Complete {
+			t.Error("released partial selection after endpoint rotation")
+		}
+	}
+	single := src
+	single.Scope.LogUntil = start
+	body = line(start, "one") + line(start, "two") + middle
+	if got, err = logSource(t.Context(), client, pod, single); err != nil || string(got.Raw) != "one\ntwo\n" || !got.Complete {
+		t.Error("a single timestamp must satisfy both endpoints", err)
+	}
+	for _, body = range []string{line(start.Add(-1), "before"), line(end.Add(1), "after"), line(start, "first") + "untimestamped\n", line(start, "first") + strings.Replace(line(end, "late"), "Z", "9Z", 1)} {
+		if got, err = logSource(t.Context(), client, pod, src); err == nil || len(got.Raw) != 0 {
+			t.Fatal("released empty or malformed selection")
+		}
+	}
+}
+
 func TestNativePodLogs(t *testing.T) {
 	pod, src := sourcePod("logs")
 	ts := src.ObservedAt.Add(-time.Second)

@@ -119,7 +119,8 @@ func (c *Collector) authorize(ctx context.Context, s contract.Scope, ref ai.Tool
 func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw string) (ai.Source, contract.Decision, error) {
 	deny := func(err error) (ai.Source, contract.Decision, error) { return ai.Source{}, contract.Decision{}, err }
 	p, ok := parsePin(raw)
-	if !ok || !slices.Contains(s.Tools, t.ID) || !slices.Contains(s.Fields, t.Field) || !slices.Contains(s.Targets, raw) || !slices.Contains(s.Namespaces, p.namespace) ||
+	if !ok || s.ContextTarget != "" && raw != s.ContextTarget ||
+		!slices.Contains(s.Tools, t.ID) || !slices.Contains(s.Fields, t.Field) || !slices.Contains(s.Targets, raw) || !slices.Contains(s.Namespaces, p.namespace) ||
 		(t.ID == "logs" && s.Profile != "extended" && s.Profile != "balanced") {
 		return deny(contract.ErrDispatchDenied)
 	}

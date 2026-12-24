@@ -56,14 +56,21 @@ func logSource(ctx context.Context, client kubernetes.Interface, pod *unstructur
 	if created := pod.GetCreationTimestamp().Time; created.After(since) {
 		since = created
 	}
-	// Kubernetes encodes SinceTime at second resolution. Never round down across a grant boundary.
-	if since.Nanosecond() != 0 {
+	// SinceTime has second precision and no matching upper bound. Include
+	// the first fractional second of a selection and filter every returned
+	// line locally before projection. Preserve the default grant boundary.
+	selected := !src.Scope.LogUntil.IsZero()
+	if selected && (src.Scope.Since.IsZero() || src.Scope.LogUntil.Before(since) ||
+		src.Scope.LogUntil.After(src.ObservedAt) || src.Scope.LogUntil.After(src.Scope.Until)) {
+		return ai.Source{}, errPodEvidence
+	}
+	if !selected && since.Nanosecond() != 0 {
 		since = since.Truncate(time.Second).Add(time.Second)
 	}
 	if since.After(src.ObservedAt) || (!src.Scope.Until.IsZero() && since.After(src.Scope.Until)) {
 		return ai.Source{}, errPodEvidence
 	}
-	start := metav1.NewTime(since.UTC())
+	start := metav1.NewTime(since.UTC().Truncate(time.Second))
 	stream, err := client.CoreV1().Pods(pod.GetNamespace()).GetLogs(pod.GetName(), &corev1.PodLogOptions{
 		Container: container, TailLines: &lines, LimitBytes: &limit, SinceTime: &start, Timestamps: true,
 	}).Stream(ctx)
@@ -87,20 +94,33 @@ func logSource(ctx context.Context, client kubernetes.Interface, pod *unstructur
 		return src, nil
 	}
 	var latest time.Time
+	var sawStart bool
 	var text bytes.Buffer
 	for line := range bytes.SplitAfterSeq(raw, []byte("\n")) {
 		if len(line) == 0 {
 			continue
 		}
 		stamp, msg, ok := bytes.Cut(line, []byte(" "))
-		ts, err := time.Parse(time.RFC3339Nano, string(stamp))
-		if !ok || err != nil || ts.Before(since) || ts.After(received) || (!src.Scope.Until.IsZero() && ts.After(src.Scope.Until)) {
+		ts, valid := ai.ParseLogTimestamp(string(stamp))
+		if !ok || !valid {
+			return ai.Source{}, errPodEvidence
+		}
+		if selected && (ts.Before(since) || ts.After(src.Scope.LogUntil)) {
+			continue
+		}
+		if ts.Before(since) || ts.After(received) || (!src.Scope.Until.IsZero() && ts.After(src.Scope.Until)) {
 			return ai.Source{}, errPodEvidence
 		}
 		if ts.After(latest) {
 			latest = ts
 		}
+		sawStart = sawStart || ts.Equal(src.Scope.Since)
 		text.Write(msg)
+	}
+	// Rotation can leave an apparently valid interior fragment. Require
+	// both timestamps the operator selected, even for a one-line window.
+	if latest.IsZero() || selected && (!sawStart || !latest.Equal(src.Scope.LogUntil)) {
+		return ai.Source{}, errPodEvidence
 	}
 	src.ObservedAt, src.Raw = latest, text.Bytes()
 	return src, nil

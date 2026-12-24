@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import type { Investigation, ThreadSummary } from "@/lib/ai-api.ts";
 import {
+  type AIContext,
+  contextRequest,
+  questionFor,
+  usesGraph,
+} from "@/src/lib/ai-context.ts";
+import {
   agentName,
   eligiblePods,
   type PinnedScope,
@@ -80,6 +86,13 @@ function Evidence({
       <h3 className="m-0 px-3 py-2 text-xs font-semibold text-text-secondary">
         Evidence · {items.length}
       </h3>
+      {items.some((e) => e.incomplete || e.truncated) && (
+        <p className="m-0 px-3 pb-3 text-xs text-warning">
+          {items.some((e) => e.kind === "graph" && e.incomplete)
+            ? "Some dependencies could not be verified. Missing links do not rule out an impact."
+            : "Some evidence is incomplete or truncated. Check the source before acting."}
+        </p>
+      )}
       {items.map((e) => (
         <details key={e.id} className="border-t border-border-subtle p-3">
           <summary className="cursor-pointer wrap-anywhere text-accent">
@@ -142,7 +155,85 @@ function Transcript({ view }: { view: Investigation }) {
   );
 }
 
+function ContextPreview({
+  context,
+  eligible,
+  incomplete,
+}: {
+  context: AIContext;
+  eligible: boolean;
+  incomplete: boolean;
+}) {
+  const { intent, target: t } = context;
+  const logs = intent === "explain-selection";
+  const review = intent === "review-change";
+  const graph = intent === "investigate" && usesGraph(t.resource);
+  return (
+    <section
+      aria-label="Investigation context"
+      className="my-auto space-y-4 text-sm leading-relaxed"
+    >
+      <div className="flex items-center gap-2 font-medium text-accent">
+        <Glyph name="assistant" size={20} />
+        {logs
+          ? "Explain selected logs"
+          : review
+            ? "Review a change"
+            : graph
+              ? "Investigate with SRE"
+              : "Investigate resource"}
+      </div>
+      <div className="space-y-2 rounded-lg border border-border-subtle bg-surface p-4 wrap-anywhere">
+        <h3 className="m-0 text-base font-semibold text-text-primary">
+          {t.namespace}/{t.name}
+        </h3>
+        <p className="m-0 font-mono text-xs text-text-secondary">
+          {t.group}/{t.version}/{t.resource} · {t.clusterId}
+        </p>
+        <p className="m-0 font-mono text-xs text-text-muted">UID {t.uid}</p>
+        {logs && (
+          <div className="border-t border-border-subtle pt-2 font-mono text-xs">
+            {t.since}
+            <br />
+            {t.until}
+          </div>
+        )}
+      </div>
+      <p className="text-text-secondary">
+        {logs
+          ? "The server will fetch current container logs between these timestamps, including both endpoints. Lines with matching timestamps may be included."
+          : review
+            ? "Describe the change in your own words. Only the live resource and your question are reviewed. Your YAML draft stays out of this request."
+            : graph
+              ? "The server will fetch permitted dependencies and, when authorized, Deployment status. Missing sources can leave gaps in the graph."
+              : "The server will fetch permitted metadata for this resource."}
+      </p>
+      {eligible ? (
+        <p className="text-text-secondary">
+          Send to prepare the evidence. Review the filtered request before
+          allowing any transfer to the model.
+        </p>
+      ) : (
+        <div role="alert" className="text-warning">
+          {incomplete ? "Some permissions could not be verified. " : ""}
+          {logs
+            ? "No eligible model has log access for this profile."
+            : review
+              ? "Review requires an agent with level 2 or higher and read access to this resource."
+              : graph
+                ? "No eligible SRE model has dependency graph access."
+                : "No eligible model has metadata access."}{" "}
+          <a className="text-accent" href="/settings/ai-preferences">
+            Check AI preferences
+          </a>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export interface ConversationProps {
+  context?: AIContext;
   investigationId?: string;
   mode: "panel" | "full";
   scope: PinnedScope;
@@ -152,6 +243,7 @@ export interface ConversationProps {
   onNew: () => void;
 }
 export function Conversation({
+  context,
   investigationId: id,
   mode,
   scope,
@@ -160,9 +252,22 @@ export function Conversation({
   onSummary,
   onNew,
 }: ConversationProps): React.JSX.Element {
-  const { view, models, busy, error, live, phase, execute, incomplete } =
-    useInvestigation(scope, id, onCreated);
-  const [draft, setDraft] = useState("");
+  const {
+    view,
+    models: available,
+    busy,
+    error,
+    live,
+    phase,
+    execute,
+    incomplete,
+  } = useInvestigation(scope, id, onCreated);
+  const models = context
+    ? available.filter((m) => contextRequest(context, m))
+    : available;
+  const [draft, setDraft] = useState(() =>
+    context ? questionFor(context) : "",
+  );
   const [temporary, setTemporary] = useState(false);
   const [choice, setChoice] = useState(0);
   const [pod, setPod] = useState("");
@@ -208,7 +313,7 @@ export function Conversation({
     const ok = await execute(
       id
         ? { kind: "message", message: draft, pod }
-        : { kind: "create", message: draft, model, temporary },
+        : { kind: "create", message: draft, model, temporary, context },
       view,
     );
     if (ok) {
@@ -280,7 +385,12 @@ export function Conversation({
                 type="button"
                 className={iconButton}
                 aria-label="Open workspace"
-                title="Open workspace"
+                disabled={!!context}
+                title={
+                  context
+                    ? "Send the request to open this investigation in the workspace"
+                    : "Open workspace"
+                }
                 onClick={() => {
                   if (/^\/ai\/?$/.test(location.pathname)) {
                     window.dispatchEvent(
@@ -311,7 +421,9 @@ export function Conversation({
             <Glyph name="cluster" size={15} />
             <span className="wrap-anywhere">
               {scope.clusterId} /{" "}
-              {view?.scope.namespaces.join(", ") || "Granted namespaces"}
+              {context?.target.namespace ||
+                view?.scope.namespaces.join(", ") ||
+                "Granted namespaces"}
             </span>
           </span>
           {!id && models.length > 0 ? (
@@ -367,6 +479,12 @@ export function Conversation({
                 Reload
               </Button>
             </div>
+          ) : context && !loading ? (
+            <ContextPreview
+              context={context}
+              eligible={!!model}
+              incomplete={incomplete}
+            />
           ) : !id && !loading ? (
             <div className="mx-auto my-auto w-full max-w-lg py-5">
               <div className="mb-4 flex size-12 items-center justify-center rounded-2xl border border-border-primary bg-accent-dim text-accent">
@@ -412,6 +530,25 @@ export function Conversation({
               )}
             </div>
           ) : null}
+          {view?.target && (
+            <p className="m-0 wrap-anywhere text-xs text-text-secondary">
+              {view.intent === "review-change"
+                ? "Live resource for review"
+                : view.intent === "explain-selection"
+                  ? "Selected pod logs"
+                  : "Investigation target"}
+              <span className="mt-1 block font-mono text-text-primary">
+                {view.target}
+              </span>
+              {view.intent === "investigate" &&
+                view.target.startsWith("apps/v1/deployments/") &&
+                !view.scope.tools?.includes("deployment-status") && (
+                  <span className="mt-2 block text-warning">
+                    Deployment status is unavailable for this investigation.
+                  </span>
+                )}
+            </p>
+          )}
           {view && <Transcript view={view} />}
           {live && (
             <p className="m-0 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">

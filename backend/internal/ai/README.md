@@ -654,6 +654,24 @@ messages, excerpts and model output as untrusted text. Never render as HTML.
 | POST `/investigations/search` | Submit `query` in the request body to search authorized messages. |
 | DELETE `/investigations/{id}` | Reauthorize every source, stop any live run and remove the owner's history. |
 
+Contextual starts add `intent`, the cluster registration `generation`, a
+`tool` and an exact `target` such as `apps/v1/deployments/dev/web/<uid>`.
+Each start creates a separate investigation and requires fresh consent.
+Send only a question and references. The backend re-reads the resource
+with the caller's permissions on the selected cluster. A stale registration
+or a replacement object invalidates the request.
+
+| Intent | Required access and evidence |
+| --- | --- |
+| `investigate` | For a Deployment or Pod, use SRE with `dependency-graph` and the `graph` field. If the grant also permits `deployment-status` and the `status` field, the first Deployment preview includes a separate health observation. Related reads are limited to authorized pins in the same namespace. A partial graph cannot prove a dependency is absent. Other supported resources require an agent with `metadata`. |
+| `explain-selection` | Use a balanced or extended agent with the `logs` tool and field on a single-container Pod. Supply inclusive RFC 3339 timestamps `since` and `until` within the last hour, with up to nine fractional digits. The backend filters timestamped lines before projection, including all lines sharing either endpoint. It withholds malformed or truncated excerpts and any selection missing either endpoint. |
+| `review-change` | For a Deployment or Service, use an agent with effective level 2 or 3 and `metadata`. A Deployment also supports `deployment-status` with the `status` field. This action reads the live object only. Keep draft YAML local. |
+
+Authorized detail includes `intent` and the root `target` for the current
+contextual job. For selected logs, `scope.since` and `scope.until` show
+the exact observation interval. `scope.expiresAt` bounds the live run.
+Follow-ups stay within the same selection. Handoffs clear the context.
+
 The worker advances a single agent from queued through collecting, consent
 and running. A turn may request more approved reads or complete. The
 backend checks its live lease, exact agent revision, remaining calls,
