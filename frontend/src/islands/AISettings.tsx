@@ -16,7 +16,12 @@ import {
   settingsError,
   type Usage,
 } from "@/lib/ai-api.ts";
-import { connectionLabel, useEditorRequest } from "@/lib/ai-editors.ts";
+import {
+  type AgentRevision,
+  connectionLabel,
+  useEditorRequest,
+} from "@/lib/ai-editors.ts";
+import { apiGet } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
   clusterEpoch,
@@ -931,6 +936,132 @@ function localDate(value?: string) {
     .slice(0, 16);
 }
 
+// Built-ins inherit the route from the grant, even after a rollback. A
+// custom publication must be pinned to this exact route and registration.
+function matchesDestination(
+  a: AgentRevision,
+  policy: PolicySet | null,
+  routeId: string,
+  routeRev?: number,
+) {
+  if (a.id === "general" || a.id === "sre") return true;
+  const c = a.config;
+  return (
+    !!policy &&
+    c.clusterId === policy.clusterId &&
+    c.bindingId === policy.bindingId &&
+    c.routeId === routeId &&
+    c.routeRev === routeRev
+  );
+}
+
+function RollbackSources({
+  head,
+  policy,
+  routeId,
+  routeRev,
+  source,
+  onSelect,
+}: {
+  head: AgentRevision;
+  policy: PolicySet;
+  routeId: string;
+  routeRev: number;
+  source?: AgentRevision;
+  onSelect: (source?: AgentRevision) => void;
+}) {
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<AgentRevision[] | string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const url = `/v1/ai/admin/agents/${encodeURIComponent(head.id)}/revisions?limit=25&offset=${offset}`;
+    apiGet<AgentRevision[]>(url, { signal, clusterId: policy.clusterId }).then(
+      ({ data }) => {
+        if (signal.aborted) return;
+        // Offsets count backwards from the current head. Never combine two
+        // snapshots or stage the wrong next revision after a concurrent edit.
+        if (
+          !data?.length ||
+          data.some(
+            (a, i) =>
+              a.id !== head.id || a.revision !== head.revision - offset - i,
+          )
+        ) {
+          setPage(
+            "Agent history changed. Refresh settings before staging a rollback.",
+          );
+          return;
+        }
+        setPage(
+          data.filter(
+            (a) =>
+              a.state === "published" &&
+              a.revision !== head.activeRev &&
+              matchesDestination(a, policy, routeId, routeRev),
+          ),
+        );
+      },
+      (error) => {
+        if (!signal.aborted) setPage(settingsError(error));
+      },
+    );
+    return () => controller.abort();
+  }, [head, offset, policy, routeId, routeRev]);
+  if (page === null) return <p role="status">Loading publication history…</p>;
+  if (typeof page === "string") return <Alert>{page}</Alert>;
+  function move(delta: number) {
+    onSelect(undefined);
+    setPage(null);
+    setOffset(offset + delta);
+  }
+  return (
+    <div className="space-y-2 md:col-span-2">
+      {page.length ? (
+        <label className={label}>
+          Published configuration
+          <select
+            required
+            className={input}
+            value={source?.revision ?? ""}
+            onChange={(e) =>
+              onSelect(page.find((a) => a.revision === Number(e.target.value)))
+            }
+          >
+            <option value="">Choose a publication</option>
+            {page.map((a) => (
+              <option key={a.revision} value={a.revision}>
+                v{a.revision} · {a.config.name} · {a.config.model || "Built-in"}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <p className={hint}>
+          No previous publications on this page match this route and cluster
+          registration.
+        </p>
+      )}
+      {offset > 0 && (
+        <Button variant="secondary" size="sm" onClick={() => move(-25)}>
+          Newer revisions
+        </Button>
+      )}
+      {offset + 25 < head.revision && (
+        <Button variant="secondary" size="sm" onClick={() => move(25)}>
+          Older revisions
+        </Button>
+      )}
+      {source && (
+        <p className={hint}>
+          This stages access for v{head.revision + 1}. To publish, roll back to
+          v{source.revision} in the agent’s history.
+        </p>
+      )}
+    </div>
+  );
+}
+
 interface GrantFormProps {
   settings: Settings;
   editing: Grant | null;
@@ -955,20 +1086,27 @@ function GrantForm({
   const rule = editing?.rules.find((r) => r.effect === "allow");
   const [routeId, setRoute] = useState(editing?.routeId ?? "");
   const [agentId, setAgent] = useState("");
+  const [rollback, setRollback] = useState(false);
+  const [source, setSource] = useState<AgentRevision>();
   const connection = settings.connections.find((c) => c.id === routeId);
   const routeRev = editing?.routeRev ?? connection?.revision;
   const personal = routeId === "personal";
-  const agents = settings.agents.filter(
-    (a) =>
-      a.action === "seed" ||
-      (a.state !== "disabled" &&
-        a.config.bindingId === settings.policies?.bindingId &&
-        a.config.routeId === routeId &&
-        a.config.routeRev === routeRev),
+  const agents = settings.agents.filter((a) =>
+    rollback
+      ? a.revision > 1
+      : a.state !== "disabled" &&
+        matchesDestination(a, settings.policies, routeId, routeRev),
   );
   const agent = agents.find((a) => a.id === agentId);
-  const config = agent?.config;
-  const next = agent && agent.revision + Number(agent.state === "draft");
+  const config = rollback ? source?.config : agent?.config;
+  const configKey = `${routeId}:${agentId}:${source?.revision ?? ""}`;
+  const next =
+    agent && agent.revision + Number(rollback || agent.state === "draft");
+  function resetAgent() {
+    setSource(undefined);
+    setAgent("");
+    setError("");
+  }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -984,6 +1122,14 @@ function GrantForm({
         "This route revision already has a grant. Add an assignment to the existing grant.",
       );
     if (!editing || append) {
+      if (
+        rollback &&
+        (!source ||
+          source.id !== agent?.id ||
+          source.state !== "published" ||
+          !matchesDestination(source, settings.policies, id, rev))
+      )
+        return setError("Choose a compatible published configuration.");
       if (!agent || !next || !id || !Number.isSafeInteger(rev) || rev < 1)
         return setError("Choose a valid route and an agent revision.");
     }
@@ -991,7 +1137,7 @@ function GrantForm({
       id: crypto.randomUUID(),
       agentId,
       agentRev: next ?? 0,
-      model: field(form, "model"),
+      model: config?.model || field(form, "model"),
     };
     if (append && editing?.assignments) {
       if (
@@ -1087,7 +1233,8 @@ function GrantForm({
               value={routeId}
               onChange={(e) => {
                 setRoute(e.target.value);
-                setAgent("");
+                setRollback(false);
+                resetAgent();
               }}
             >
               <option value="">Choose a route</option>
@@ -1128,19 +1275,41 @@ function GrantForm({
       )}
       {(!editing || append) && (
         <div className={grid}>
+          {connection?.hasCredential && connection.revision === routeRev && (
+            <label className="flex items-center gap-2 md:col-span-2">
+              <input
+                type="checkbox"
+                checked={rollback}
+                onChange={(e) => {
+                  setRollback(e.target.checked);
+                  resetAgent();
+                }}
+              />
+              Stage a rollback
+            </label>
+          )}
           <label className={label}>
-            Agent revision
+            {rollback ? "Agent to restore" : "Agent revision"}
             <select
               required
               className={input}
               value={agentId}
-              onChange={(e) => setAgent(e.target.value)}
+              onChange={(e) => {
+                setSource(undefined);
+                setAgent(e.target.value);
+                setError("");
+              }}
             >
               <option value="">Choose an agent</option>
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
-                  {a.config.name} · v{a.revision + Number(a.state === "draft")}
-                  {a.state === "draft" ? " (next publication)" : ""}
+                  {a.config.name} · v
+                  {a.revision + Number(!rollback && a.state === "draft")}
+                  {rollback
+                    ? ` (${a.state})`
+                    : a.state === "draft"
+                      ? " (next publication)"
+                      : ""}
                 </option>
               ))}
             </select>
@@ -1148,12 +1317,13 @@ function GrantForm({
           <label className={label}>
             Model
             <input
-              key={agentId}
+              key={configKey}
               className={input}
               name="model"
               required
               defaultValue={config?.model}
               readOnly={!!config?.model}
+              disabled={rollback && !source}
               list="ai-models"
             />
           </label>
@@ -1164,10 +1334,21 @@ function GrantForm({
                 <option key={m.model} value={m.model} />
               ))}
           </datalist>
+          {rollback && agent && settings.policies && routeRev && (
+            <RollbackSources
+              key={agent.id}
+              head={agent}
+              policy={settings.policies}
+              routeId={routeId}
+              routeRev={routeRev}
+              source={source}
+              onSelect={setSource}
+            />
+          )}
         </div>
       )}
-      {!append && (
-        <fieldset key={agentId} disabled={busy} className="space-y-4">
+      {!append && (!rollback || source) && (
+        <fieldset key={configKey} disabled={busy} className="space-y-4">
           <p className={hint}>
             Enter one user ID or group per line. If both are set, users must
             match both. Separate other lists with commas.
@@ -1286,7 +1467,7 @@ function GrantForm({
         </div>
       )}
       <div className="flex gap-2">
-        <Button type="submit" loading={busy}>
+        <Button type="submit" loading={busy} disabled={rollback && !source}>
           {append ? "Save assignment" : "Save grant"}
         </Button>
         <Button variant="secondary" disabled={busy} onClick={cancel}>

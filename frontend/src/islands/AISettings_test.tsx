@@ -25,6 +25,16 @@ const admin = {
   kubernetesUsername: "admin",
 };
 const viewer = { ...admin, id: "b", roles: [] };
+function withSessionToken(user: typeof admin) {
+  const payload = btoa(
+    JSON.stringify({ sub: user.id, provider: user.provider }),
+  )
+    .replaceAll("=", "")
+    .replaceAll("+", "-")
+    .replaceAll("/", "_");
+  setAccessToken(`eyJhbGciOiJIUzI1NiJ9.${payload}.c2ln`);
+  return user;
+}
 const calls: { path: string; body: unknown; cluster: string | null }[] = [];
 const count = { known: "9007199254740993", reserved: "13", unknownAttempts: 1 };
 const policies = {
@@ -51,8 +61,7 @@ const model = {
 };
 let data: Record<string, unknown>;
 beforeEach(() => {
-  setAccessToken("token");
-  useAuth().user.value = admin;
+  useAuth().user.value = withSessionToken(admin);
   calls.length = 0;
   data = {
     "admin/policies": policies,
@@ -95,7 +104,7 @@ const tab = (name: string) =>
 test("AI Settings SSR does not request data and viewers never request admin settings", async () => {
   const { default: AISettings } = await import("./AISettings.tsx");
   expect(renderToString(<AISettings admin />)).not.toContain("approved-model");
-  useAuth().user.value = viewer;
+  useAuth().user.value = withSessionToken(viewer);
   render(<AISettings admin />);
   await settle();
   expect(
@@ -106,7 +115,7 @@ test("AI Settings SSR does not request data and viewers never request admin sett
 
 test("AI Preferences checks only the chosen assignment and preserves exact personal usage", async () => {
   const { default: AISettings } = await import("./AISettings.tsx");
-  useAuth().user.value = viewer;
+  useAuth().user.value = withSessionToken(viewer);
   render(<AISettings admin={false} />);
   await settle();
   tab("Preferences");
@@ -139,7 +148,7 @@ test("AI Settings saves retention with revision and clears results on role chang
     calls.find((c) => c.path === "admin/retention" && c.body)?.body,
   ).toEqual({ revision: 3, days: 45 });
   act(() => {
-    useAuth().user.value = viewer;
+    useAuth().user.value = withSessionToken(viewer);
   });
   expect(body().queryByRole("tab")).toBeNull();
   expect(
@@ -211,6 +220,7 @@ test("AI Settings stages the publication revision and preserves existing deny ru
       state: "draft",
       config: {
         name: "Incident review",
+        clusterId: "local",
         routeId: "route",
         routeRev: 2,
         bindingId: "binding",
@@ -378,4 +388,195 @@ test("Changing strict mode preserves a group name with commas", async () => {
   expect(
     calls.find((c) => c.path === "admin/policies" && c.body)?.body,
   ).toMatchObject({ grants: [{ rules: [{ groups, strict: true }] }] });
+});
+
+const routeForRollback = {
+  id: "route",
+  shared: true,
+  revision: 2,
+  hasCredential: true,
+  kind: "openrouter",
+};
+const priorConfig = {
+  name: "Prior configuration",
+  clusterId: "local",
+  bindingId: "binding",
+  routeId: "route",
+  routeRev: 2,
+  model: "historical-model",
+  fields: ["event"],
+  tools: [{ id: "events", version: 1 }],
+  actorIds: ["u1"],
+  namespaces: ["prod"],
+  maxLevel: 1,
+  profile: "balanced",
+};
+for (const state of ["disabled", "published"]) {
+  test(`Grant staging restores a ${state} agent from a compatible publication only`, async () => {
+    const { default: AISettings } = await import("./AISettings.tsx");
+    const head = {
+      id: "agent",
+      state,
+      revision: 6,
+      activeRev: state === "published" ? 6 : 0,
+      config: { ...priorConfig, routeId: "replaced", model: "new-model" },
+    };
+    data["admin/connections"] = [
+      routeForRollback,
+      { ...routeForRollback, id: "another" },
+    ];
+    data["admin/agents"] = [head, { ...head, id: "unrelated" }];
+    const historical = {
+      ...head,
+      state: "published",
+      revision: 5,
+      config: priorConfig,
+    };
+    data["admin/agents/agent/revisions"] = [
+      head,
+      historical,
+      { ...historical, revision: 4, config: { ...priorConfig, routeRev: 1 } },
+      {
+        ...historical,
+        revision: 3,
+        config: { ...priorConfig, bindingId: "wrong" },
+      },
+      {
+        ...historical,
+        revision: 2,
+        config: { ...priorConfig, clusterId: "wrong" },
+      },
+      { ...historical, revision: 1, state: "draft" },
+    ];
+    render(<AISettings admin />);
+    await settle();
+    tab("Cluster grants");
+    click("Add grant");
+    change("Connection", "route");
+    expect(calls.some((c) => c.path.includes("revisions"))).toBe(false);
+    fireEvent.click(body().getByLabelText("Stage a rollback"));
+    change("Agent to restore", "agent");
+    await settle();
+    expect(
+      calls.filter((c) => c.path.includes("revisions")).map((c) => c.path),
+    ).toEqual(["admin/agents/agent/revisions"]);
+    const sources = body().getByLabelText(
+      "Published configuration",
+    ) as HTMLSelectElement;
+    expect(Array.from(sources.options, (o) => o.value)).toEqual(["", "5"]);
+    change("Published configuration", "5");
+    expect((body().getByLabelText("Model") as HTMLInputElement).value).toBe(
+      "historical-model",
+    );
+    change("Target pins", "core/v1/pods/prod/api/uid");
+    change("Expires (local time)", "2099-02-01T00:00");
+    click("Save grant");
+    await settle();
+    expect(
+      calls.find((c) => c.path === "admin/policies" && c.body)?.body,
+    ).toMatchObject({
+      grants: [
+        {
+          routeId: "route",
+          routeRev: 2,
+          assignments: [
+            { agentId: "agent", agentRev: 7, model: "historical-model" },
+          ],
+          rules: [{ actorIds: ["u1"], fields: ["event"] }],
+        },
+      ],
+    });
+  });
+}
+
+test("Restored built-ins are grantable by stable ID, disabled built-ins and seed lookalikes are not", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  data["admin/connections"] = [routeForRollback];
+  const restored = {
+    id: "sre",
+    state: "published",
+    action: "rollback",
+    revision: 3,
+    activeRev: 3,
+    config: { name: "SRE" },
+  };
+  data["admin/agents"] = [
+    restored,
+    { ...restored, id: "general", state: "disabled", activeRev: 0 },
+    { ...restored, id: "other", action: "seed" },
+  ];
+  render(<AISettings admin />);
+  await settle();
+  tab("Cluster grants");
+  click("Add grant");
+  change("Connection", "route");
+  const picker = body().getByLabelText("Agent revision") as HTMLSelectElement;
+  expect(Array.from(picker.options, (o) => o.value)).toEqual(["", "sre"]);
+  expect(picker.textContent).toContain("v3");
+});
+
+test("A different sign-in provider with the same user ID cannot see pending rollback data", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  const head = {
+    id: "agent",
+    state: "disabled",
+    revision: 4,
+    activeRev: 0,
+    config: priorConfig,
+  };
+  const pending = Promise.withResolvers<unknown>();
+  data["admin/connections"] = [routeForRollback];
+  data["admin/agents"] = [head];
+  data["admin/agents/agent/revisions"] = pending.promise;
+  render(<AISettings admin />);
+  await settle();
+  tab("Cluster grants");
+  click("Add grant");
+  change("Connection", "route");
+  fireEvent.click(body().getByLabelText("Stage a rollback"));
+  change("Agent to restore", "agent");
+  await settle();
+  expect(body().getByText("Loading publication history…")).toBeTruthy();
+  data["admin/agents"] = [];
+  act(() => {
+    useAuth().user.value = withSessionToken({ ...admin, provider: "oidc" });
+  });
+  pending.resolve([head, { ...head, state: "published", revision: 3 }]);
+  await settle();
+  expect(body().queryByLabelText("Published configuration")).toBeNull();
+  expect(document.body.textContent).not.toContain("historical-model");
+  expect(calls.filter((c) => c.path === "admin/agents")).toHaveLength(2);
+});
+
+test("A changed agent head blocks staging a rollback against a stale catalog", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  const head = {
+    id: "agent",
+    state: "disabled",
+    revision: 4,
+    activeRev: 0,
+    config: priorConfig,
+  };
+  data["admin/connections"] = [routeForRollback];
+  data["admin/agents"] = [head];
+  data["admin/agents/agent/revisions"] = [
+    { ...head, revision: 5, state: "published" },
+    head,
+  ];
+  render(<AISettings admin />);
+  await settle();
+  tab("Cluster grants");
+  click("Add grant");
+  change("Connection", "route");
+  fireEvent.click(body().getByLabelText("Stage a rollback"));
+  change("Agent to restore", "agent");
+  await settle();
+  expect(body().getByText(/Agent history changed/)).toBeTruthy();
+  expect(
+    (body().getByRole("button", { name: "Save grant" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(
+    calls.find((c) => c.path === "admin/policies" && c.body),
+  ).toBeUndefined();
 });
