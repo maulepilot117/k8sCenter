@@ -50,6 +50,10 @@ var requiredLabelsV1GVR = schema.GroupVersionResource{Group: gatekeeperConstrain
 var listKinds = map[schema.GroupVersionResource]string{
 	KyvernoClusterPolicyGVR: "ClusterPolicyList",
 	KyvernoPolicyGVR:        "PolicyList",
+	KyvernoPolicyGVRs[2]:    "ValidatingPolicyList",
+	KyvernoPolicyGVRs[3]:    "NamespacedValidatingPolicyList",
+	KyvernoPolicyGVRs[4]:    "ImageValidatingPolicyList",
+	KyvernoPolicyGVRs[5]:    "NamespacedImageValidatingPolicyList",
 	PolicyReportGVR:         "PolicyReportList",
 	ClusterPolicyReportGVR:  "ClusterPolicyReportList",
 	requiredLabelsGVR:       "K8sRequiredLabelsList",
@@ -889,6 +893,7 @@ func TestRemote_PartialDiscoveryFailure(t *testing.T) {
 		wantUnknown bool
 	}{
 		{"kyverno group", "kyverno.io", true},
+		{"kyverno CEL policies group", "policies.kyverno.io", true},
 		{"gatekeeper templates group", "templates.gatekeeper.sh", true},
 		{"reports group while kyverno is installed", "wgpolicyk8s.io", true},
 		{"constraints group while gatekeeper is installed", gatekeeperConstraintsGroup, true},
@@ -941,6 +946,28 @@ func TestRemote_KyvernoWithoutReports(t *testing.T) {
 		if a.GetResource().Group == PolicyReportGVR.Group {
 			t.Errorf("listed %v, which the remote does not serve", a.GetResource())
 		}
+	}
+}
+
+// A cluster migrated to ValidatingPolicy is scored on those policies, not on
+// an empty list that reads as fully compliant.
+func TestRemote_KyvernoCELPolicies(t *testing.T) {
+	// Without kyverno.io: the legacy kinds are on their way out.
+	lists := append(engineLists(true, false)[1:], &metav1.APIResourceList{
+		GroupVersion: "policies.kyverno.io/v1",
+		APIResources: []metav1.APIResource{{Name: "validatingpolicies", Kind: "ValidatingPolicy"}},
+	})
+	f := newRemoteFixture(t, newFakeCluster(lists, []runtime.Object{
+		celPolicy("ValidatingPolicy", "", "disallow-capabilities", "Audit"),
+		policyReport("shop", "report", "disallow-capabilities"),
+	}))
+
+	policies := decode[[]NormalizedPolicy](t, call(t, f.h.HandleListPolicies, "/policies"))
+	if len(policies) != 1 || policies[0].Kind != "ValidatingPolicy" || policies[0].ViolationCount != 1 {
+		t.Errorf("policies = %+v, want one ValidatingPolicy with one violation", policies)
+	}
+	if score := decode[ComplianceScore](t, call(t, f.h.HandleCompliance, "/policies/compliance")); score.Total != 1 || score.Score != 0 {
+		t.Errorf("compliance = %+v, want 0 of 1 passing", score)
 	}
 }
 

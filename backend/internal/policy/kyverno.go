@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,36 +19,126 @@ var (
 	KyvernoClusterPolicyGVR = schema.GroupVersionResource{Group: "kyverno.io", Version: "v1", Resource: "clusterpolicies"}
 	// KyvernoPolicyGVR is the GVR for Kyverno Policy resources.
 	KyvernoPolicyGVR = schema.GroupVersionResource{Group: "kyverno.io", Version: "v1", Resource: "policies"}
+	// KyvernoValidatingPolicyGVR is the GVR for Kyverno ValidatingPolicy
+	// resources, the CEL-based replacement for ClusterPolicy.
+	KyvernoValidatingPolicyGVR = schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "validatingpolicies"}
 	// PolicyReportGVR is the GVR for PolicyReport resources.
 	PolicyReportGVR = schema.GroupVersionResource{Group: "wgpolicyk8s.io", Version: "v1alpha2", Resource: "policyreports"}
 	// ClusterPolicyReportGVR is the GVR for ClusterPolicyReport resources.
 	ClusterPolicyReportGVR = schema.GroupVersionResource{Group: "wgpolicyk8s.io", Version: "v1alpha2", Resource: "clusterpolicyreports"}
 )
 
-// listKyvernoPolicies fetches Kyverno ClusterPolicies and namespaced Policies,
-// returning them as normalized policy objects.
+// KyvernoPolicyGVRs are the Kyverno policy kinds that are listed and watched:
+// the legacy ones, then their CEL-based replacements that check resources.
+// Mutating, generating and deleting policies are left out: they check nothing,
+// so they would only pad the score.
+//
+// shortcut: v1 is served from Kyverno 1.17; read v1beta1 too if older versions matter.
+var KyvernoPolicyGVRs = []schema.GroupVersionResource{
+	KyvernoClusterPolicyGVR,
+	KyvernoPolicyGVR,
+	KyvernoValidatingPolicyGVR,
+	{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedvalidatingpolicies"},
+	{Group: "policies.kyverno.io", Version: "v1", Resource: "imagevalidatingpolicies"},
+	{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedimagevalidatingpolicies"},
+}
+
+// listKyvernoPolicies fetches Kyverno's legacy and CEL-based policies,
+// returning them as normalized policy objects. A kind this Kyverno does not
+// serve is skipped; any other failure fails the list.
 func listKyvernoPolicies(ctx context.Context, dynClient dynamic.Interface) ([]NormalizedPolicy, error) {
 	var policies []NormalizedPolicy
 
-	// Cluster-scoped policies
-	clusterList, err := dynClient.Resource(KyvernoClusterPolicyGVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("listing kyverno cluster policies: %w", err)
-	}
-	for i := range clusterList.Items {
-		policies = append(policies, NormalizeKyvernoPolicy(&clusterList.Items[i], true))
-	}
-
-	// Namespace-scoped policies
-	nsList, err := dynClient.Resource(KyvernoPolicyGVR).Namespace("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("listing kyverno policies: %w", err)
-	}
-	for i := range nsList.Items {
-		policies = append(policies, NormalizeKyvernoPolicy(&nsList.Items[i], false))
+	for _, gvr := range KyvernoPolicyGVRs {
+		list, err := dynClient.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
+		if k8s.IsResourceGone(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("listing kyverno %s: %w", gvr.Resource, err)
+		}
+		for i := range list.Items {
+			policies = append(policies, NormalizeKyverno(&list.Items[i]))
+		}
 	}
 
 	return policies, nil
+}
+
+// NormalizeKyverno normalizes a policy of any kind in KyvernoPolicyGVRs.
+func NormalizeKyverno(obj *unstructured.Unstructured) NormalizedPolicy {
+	if obj.GroupVersionKind().Group == KyvernoValidatingPolicyGVR.Group {
+		return NormalizeKyvernoCELPolicy(obj)
+	}
+	return NormalizeKyvernoPolicy(obj, obj.GetNamespace() == "")
+}
+
+// NormalizeKyvernoCELPolicy normalizes a policies.kyverno.io policy.
+func NormalizeKyvernoCELPolicy(obj *unstructured.Unstructured) NormalizedPolicy {
+	name, kind, annotations := obj.GetName(), obj.GetKind(), obj.GetAnnotations()
+
+	// Kyverno denies when no action is set, and a policy that skips admission
+	// can deny nothing.
+	actions, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "validationActions")
+	if len(actions) == 0 {
+		actions = []string{"Deny"}
+	}
+	action := strings.Join(actions, ", ")
+	admission, found, _ := unstructured.NestedBool(obj.Object, "spec", "evaluation", "admission", "enabled")
+	blocking := slices.Contains(actions, "Deny") && (admission || !found)
+
+	ready, _, _ := unstructured.NestedBool(obj.Object, "status", "conditionStatus", "ready")
+	validations, _, _ := unstructured.NestedSlice(obj.Object, "spec", "validations")
+
+	// These policies match plural resource names, not kinds.
+	var targets []string
+	rules, _, _ := unstructured.NestedSlice(obj.Object, "spec", "matchConstraints", "resourceRules")
+	for _, rule := range rules {
+		if m, ok := rule.(map[string]interface{}); ok {
+			resources, _, _ := unstructured.NestedStringSlice(m, "resources")
+			targets = append(targets, resources...)
+		}
+	}
+	slices.Sort(targets)
+
+	severity := annotations["policies.kyverno.io/severity"]
+	if severity == "" {
+		severity = defaultSeverity
+	}
+	title := annotations["policies.kyverno.io/title"]
+	if title == "" {
+		title = name
+	}
+	matchKey := kyvernoMatchKey(obj)
+
+	return NormalizedPolicy{
+		// The kind keeps it apart from a legacy policy of the same name, which
+		// a cluster has both of while it migrates.
+		ID:           fmt.Sprintf("kyverno:%s:%s", kind, matchKey),
+		Name:         title,
+		Namespace:    obj.GetNamespace(),
+		Kind:         kind,
+		Action:       action,
+		Category:     annotations["policies.kyverno.io/category"],
+		Severity:     strings.ToLower(severity),
+		Description:  annotations["policies.kyverno.io/description"],
+		NativeAction: action,
+		Engine:       EngineKyverno,
+		Blocking:     blocking,
+		Ready:        ready,
+		RuleCount:    len(validations),
+		MatchKey:     matchKey,
+		TargetKinds:  slices.Compact(targets),
+	}
+}
+
+// kyvernoMatchKey is the name PolicyReport.results[].policy gives a policy:
+// "namespace/name" when it is namespaced, its bare name otherwise.
+func kyvernoMatchKey(obj *unstructured.Unstructured) string {
+	if ns := obj.GetNamespace(); ns != "" {
+		return ns + "/" + obj.GetName()
+	}
+	return obj.GetName()
 }
 
 func NormalizeKyvernoPolicy(obj *unstructured.Unstructured, clusterScoped bool) NormalizedPolicy {
@@ -141,30 +232,28 @@ func NormalizeKyvernoPolicy(obj *unstructured.Unstructured, clusterScoped bool) 
 		Blocking:     blocking,
 		Ready:        ready,
 		RuleCount:    ruleCount,
-		// Violations reference policies by raw k8s name in PolicyReport.results[].policy.
-		MatchKey:    name,
-		TargetKinds: targetKinds,
+		MatchKey:     kyvernoMatchKey(obj),
+		TargetKinds:  targetKinds,
 	}
 }
 
 // listKyvernoViolations fetches PolicyReports and ClusterPolicyReports,
-// extracting failed/warning results as normalized violations.
+// extracting failed/warning results as normalized violations. Reports that are
+// not served hold none; any other failure fails the list, since fewer
+// violations read as a more compliant cluster.
 func listKyvernoViolations(ctx context.Context, dynClient dynamic.Interface) ([]NormalizedViolation, error) {
 	var violations []NormalizedViolation
 
-	// Namespace-scoped policy reports
-	nsList, err := dynClient.Resource(PolicyReportGVR).Namespace("").List(ctx, metav1.ListOptions{})
-	if err == nil {
-		for i := range nsList.Items {
-			violations = append(violations, extractKyvernoViolations(&nsList.Items[i])...)
+	for _, gvr := range []schema.GroupVersionResource{PolicyReportGVR, ClusterPolicyReportGVR} {
+		list, err := dynClient.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
+		if k8s.IsResourceGone(err) {
+			continue
 		}
-	}
-
-	// Cluster-scoped policy reports
-	clusterList, err := dynClient.Resource(ClusterPolicyReportGVR).List(ctx, metav1.ListOptions{})
-	if err == nil {
-		for i := range clusterList.Items {
-			violations = append(violations, extractKyvernoViolations(&clusterList.Items[i])...)
+		if err != nil {
+			return nil, fmt.Errorf("listing kyverno %s: %w", gvr.Resource, err)
+		}
+		for i := range list.Items {
+			violations = append(violations, extractKyvernoViolations(&list.Items[i])...)
 		}
 	}
 

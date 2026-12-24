@@ -125,6 +125,7 @@ test("a violation count links by resource name, not display title", async () => 
   POLICIES = [
     titled("kyverno::disallow-capabilities", "kyverno"),
     titled("kyverno:team-a/local-rule", "kyverno"),
+    titled("kyverno:NamespacedValidatingPolicy:team-a/cel-rule", "kyverno"),
     titled("gatekeeper::K8sRequiredLabels/owner", "gatekeeper"),
   ];
   try {
@@ -136,7 +137,8 @@ test("a violation count links by resource name, not display title", async () => 
     );
     expect(hrefs).toEqual([
       "disallow-capabilities",
-      "local-rule",
+      "team-a/local-rule",
+      "team-a/cel-rule",
       "K8sRequiredLabels/owner",
     ]);
   } finally {

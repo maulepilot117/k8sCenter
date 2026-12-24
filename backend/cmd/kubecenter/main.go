@@ -647,21 +647,15 @@ func main() {
 		// Wire Policy CRD watches — Kyverno policies and reports, Gatekeeper constraint templates
 		policyDiscoverer.SetOnChange(func(kyvernoAvailable, gatekeeperAvailable bool) {
 			if kyvernoAvailable {
-				websocket.RegisterAllowedKind("clusterpolicies", "kyverno.io")
-				informerMgr.WatchCRD(ctx, policy.KyvernoClusterPolicyGVR, "clusterpolicies", func(obj *unstructured.Unstructured) (any, error) {
-					return policy.NormalizeKyvernoPolicy(obj, true), nil
-				}, func(eventType, kind, ns, name string, obj any) {
-					hub.HandleEvent(eventType, kind, ns, name, obj)
-					policyHandler.InvalidateCache()
-				})
-
-				websocket.RegisterAllowedKind("policies", "kyverno.io")
-				informerMgr.WatchCRD(ctx, policy.KyvernoPolicyGVR, "policies", func(obj *unstructured.Unstructured) (any, error) {
-					return policy.NormalizeKyvernoPolicy(obj, false), nil
-				}, func(eventType, kind, ns, name string, obj any) {
-					hub.HandleEvent(eventType, kind, ns, name, obj)
-					policyHandler.InvalidateCache()
-				})
+				for _, gvr := range policy.KyvernoPolicyGVRs {
+					websocket.RegisterAllowedKind(gvr.Resource, gvr.Group)
+					informerMgr.WatchCRD(ctx, gvr, gvr.Resource, func(obj *unstructured.Unstructured) (any, error) {
+						return policy.NormalizeKyverno(obj), nil
+					}, func(eventType, kind, ns, name string, obj any) {
+						hub.HandleEvent(eventType, kind, ns, name, obj)
+						policyHandler.InvalidateCache()
+					})
+				}
 
 				websocket.RegisterAllowedKind("policyreports", "wgpolicyk8s.io")
 				// PolicyReports are watched but not normalized individually — the frontend
@@ -683,10 +677,10 @@ func main() {
 					policyHandler.InvalidateCache()
 				})
 			} else {
-				informerMgr.StopCRD(policy.KyvernoClusterPolicyGVR)
-				websocket.UnregisterAllowedKind("clusterpolicies")
-				informerMgr.StopCRD(policy.KyvernoPolicyGVR)
-				websocket.UnregisterAllowedKind("policies")
+				for _, gvr := range policy.KyvernoPolicyGVRs {
+					informerMgr.StopCRD(gvr)
+					websocket.UnregisterAllowedKind(gvr.Resource)
+				}
 				informerMgr.StopCRD(policy.PolicyReportGVR)
 				websocket.UnregisterAllowedKind("policyreports")
 				informerMgr.StopCRD(policy.ClusterPolicyReportGVR)

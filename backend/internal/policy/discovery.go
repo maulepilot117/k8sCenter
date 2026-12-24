@@ -11,6 +11,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -98,14 +99,12 @@ func (d *PolicyDiscoverer) Discover(ctx context.Context) {
 	var gatekeeperDetail *EngineDetail
 	var constraintCRDs []*k8s.CRDInfo
 
-	// Check Kyverno: look for ClusterPolicy kind in kyverno.io/v1
-	kyvernoResources, err := disco.ServerResourcesForGroupVersion("kyverno.io/v1")
-	if err == nil && kyvernoResources != nil {
-		for _, r := range kyvernoResources.APIResources {
-			if r.Kind == "ClusterPolicy" {
-				kyvernoDetail = &EngineDetail{Available: true}
-				break
-			}
+	// Check Kyverno: either generation of its policies
+	for _, gvr := range []schema.GroupVersionResource{KyvernoClusterPolicyGVR, KyvernoValidatingPolicyGVR} {
+		res, err := disco.ServerResourcesForGroupVersion(gvr.GroupVersion().String())
+		if err == nil && res != nil && servesKyverno([]*metav1.APIResourceList{res}) {
+			kyvernoDetail = &EngineDetail{Available: true}
+			break
 		}
 	}
 

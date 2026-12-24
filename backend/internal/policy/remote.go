@@ -49,16 +49,16 @@ const (
 )
 
 var (
-	// kyvernoDetectGV / gatekeeperDetectGV and their kinds are what the
-	// local Discoverer detects each engine by; remote detection matches.
-	kyvernoDetectGV    = KyvernoClusterPolicyGVR.GroupVersion().String()
+	// gatekeeperDetectGV and its kind are what the local Discoverer detects
+	// Gatekeeper by; remote detection matches.
 	gatekeeperDetectGV = "templates.gatekeeper.sh/v1"
 
 	// presenceResources are the resources whose presence means an engine
-	// is installed. Both definitely absent is "no engine" without reading
+	// is installed. All definitely absent is "no engine" without reading
 	// the rest of discovery.
 	presenceResources = []schema.GroupResource{
 		KyvernoClusterPolicyGVR.GroupResource(),
+		KyvernoValidatingPolicyGVR.GroupResource(),
 		{Group: "templates.gatekeeper.sh", Resource: "constrainttemplates"},
 	}
 )
@@ -218,10 +218,10 @@ func (h *Handler) remoteDiscovery(ctx context.Context, clusterID string, user *a
 	// Detection mirrors the local Discoverer. A group that failed to load
 	// makes the answer unknown only when this package needs it: an engine's
 	// detection group, or a group an installed engine is listed from.
-	if failedGroups[KyvernoClusterPolicyGVR.Group] || failedGroups["templates.gatekeeper.sh"] {
+	if failedGroups[KyvernoClusterPolicyGVR.Group] || failedGroups[KyvernoValidatingPolicyGVR.Group] || failedGroups["templates.gatekeeper.sh"] {
 		return nil, k8s.ErrDiscoveryUnavailable
 	}
-	kyverno := servesKind(lists, kyvernoDetectGV, "ClusterPolicy")
+	kyverno := servesKyverno(lists)
 	gatekeeper := servesKind(lists, gatekeeperDetectGV, "ConstraintTemplate")
 	if (kyverno && failedGroups[PolicyReportGVR.Group]) || (gatekeeper && failedGroups[gatekeeperConstraintsGroup]) {
 		return nil, k8s.ErrDiscoveryUnavailable
@@ -257,21 +257,21 @@ func (h *Handler) remoteDiscovery(ctx context.Context, clusterID string, user *a
 // lists are skipped when the reports API is not installed, as there is then
 // nothing to report.
 func kyvernoSources(lists []*metav1.APIResourceList) []remoteSource {
-	var out []remoteSource
-	for _, s := range []remoteSource{
-		{gvr: KyvernoClusterPolicyGVR, add: func(d *remoteData, o *unstructured.Unstructured) {
-			d.policies = append(d.policies, NormalizeKyvernoPolicy(o, true))
-		}},
-		{gvr: KyvernoPolicyGVR, add: func(d *remoteData, o *unstructured.Unstructured) {
-			d.policies = append(d.policies, NormalizeKyvernoPolicy(o, false))
-		}},
+	sources := []remoteSource{
 		{gvr: PolicyReportGVR, add: func(d *remoteData, o *unstructured.Unstructured) {
 			d.violations = append(d.violations, extractKyvernoViolations(o)...)
 		}},
 		{gvr: ClusterPolicyReportGVR, add: func(d *remoteData, o *unstructured.Unstructured) {
 			d.violations = append(d.violations, extractKyvernoViolations(o)...)
 		}},
-	} {
+	}
+	for _, gvr := range KyvernoPolicyGVRs {
+		sources = append(sources, remoteSource{gvr: gvr, add: func(d *remoteData, o *unstructured.Unstructured) {
+			d.policies = append(d.policies, NormalizeKyverno(o))
+		}})
+	}
+	var out []remoteSource
+	for _, s := range sources {
 		if k8s.ServesGVR(lists, s.gvr) {
 			s.label = remoteListLabel + s.gvr.Resource
 			out = append(out, s)
@@ -335,6 +335,12 @@ func gatekeeperSources(lists []*metav1.APIResourceList) []remoteSource {
 		})
 	}
 	return out
+}
+
+// servesKyverno reports whether lists serve either generation of Kyverno's
+// policies, which is what both the local and the remote detection go by.
+func servesKyverno(lists []*metav1.APIResourceList) bool {
+	return k8s.ServesGVR(lists, KyvernoClusterPolicyGVR) || k8s.ServesGVR(lists, KyvernoValidatingPolicyGVR)
 }
 
 // servesKind reports whether lists serve kind at exactly groupVersion.

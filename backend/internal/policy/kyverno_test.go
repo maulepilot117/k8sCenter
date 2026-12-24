@@ -1,13 +1,26 @@
 package policy
 
 import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
+	"github.com/kubecenter/kubecenter/internal/k8s"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	apimachineryjson "k8s.io/apimachinery/pkg/util/json"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
 )
 
@@ -217,5 +230,197 @@ func TestPopulateViolationCounts_JoinByMatchKey(t *testing.T) {
 	// Original slice must not be mutated.
 	if policy.ViolationCount != 0 {
 		t.Errorf("source policy mutated (ViolationCount = %d), want 0", policy.ViolationCount)
+	}
+}
+
+// celPolicy is a policies.kyverno.io policy as the kyverno-policies chart
+// writes it, blocking when actions name Deny.
+func celPolicy(kind, ns, name string, actions ...any) *unstructured.Unstructured {
+	o := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "policies.kyverno.io/v1",
+		"kind":       kind,
+		"metadata": map[string]any{"name": name, "annotations": map[string]any{
+			"policies.kyverno.io/title":    "Disallow Capabilities",
+			"policies.kyverno.io/severity": "high",
+		}},
+		"spec": map[string]any{
+			"validationActions": actions,
+			"matchConstraints": map[string]any{"resourceRules": []any{
+				map[string]any{"resources": []any{"pods", "deployments"}},
+				map[string]any{"resources": []any{"pods"}},
+			}},
+			"validations": []any{map[string]any{"expression": "true"}, map[string]any{"expression": "true"}},
+		},
+		"status": map[string]any{"conditionStatus": map[string]any{"ready": true}},
+	}}
+	if ns != "" {
+		o.SetNamespace(ns)
+	}
+	return o
+}
+
+func TestNormalizeKyvernoCELPolicy(t *testing.T) {
+	got := NormalizeKyvernoCELPolicy(celPolicy("ValidatingPolicy", "", "disallow-capabilities", "Audit"))
+	want := NormalizedPolicy{
+		ID: "kyverno:ValidatingPolicy:disallow-capabilities", Name: "Disallow Capabilities",
+		Kind: "ValidatingPolicy", Action: "Audit", NativeAction: "Audit", Severity: "high",
+		Engine: EngineKyverno, Ready: true, RuleCount: 2,
+		MatchKey: "disallow-capabilities", TargetKinds: []string{"deployments", "pods"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+
+	// Reports name a namespaced policy "namespace/name".
+	ns := NormalizeKyvernoCELPolicy(celPolicy("NamespacedValidatingPolicy", "team-a", "local-rule", "Audit"))
+	if ns.ID != "kyverno:NamespacedValidatingPolicy:team-a/local-rule" || ns.MatchKey != "team-a/local-rule" || ns.Namespace != "team-a" {
+		t.Errorf("namespaced policy = %+v", ns)
+	}
+}
+
+func TestNormalizeKyvernoCELPolicy_Blocking(t *testing.T) {
+	backgroundOnly := celPolicy("ValidatingPolicy", "", "p", "Deny")
+	if err := unstructured.SetNestedField(backgroundOnly.Object, false, "spec", "evaluation", "admission", "enabled"); err != nil {
+		t.Fatal(err)
+	}
+	unset := celPolicy("ValidatingPolicy", "", "p")
+	unstructured.RemoveNestedField(unset.Object, "spec", "validationActions")
+
+	for name, tt := range map[string]struct {
+		obj    *unstructured.Unstructured
+		action string
+		want   bool
+	}{
+		"deny":                       {celPolicy("ValidatingPolicy", "", "p", "Deny", "Audit"), "Deny, Audit", true},
+		"warn":                       {celPolicy("ValidatingPolicy", "", "p", "Warn"), "Warn", false},
+		"no action means deny":       {unset, "Deny", true},
+		"deny, but not at admission": {backgroundOnly, "Deny", false},
+	} {
+		if p := NormalizeKyvernoCELPolicy(tt.obj); p.Blocking != tt.want || p.Action != tt.action {
+			t.Errorf("%s: action %q blocking %v, want %q %v", name, p.Action, p.Blocking, tt.action, tt.want)
+		}
+	}
+}
+
+// A namespaced legacy Policy is reported as "namespace/name" too, so its
+// violations must count against it rather than leave it passing.
+func TestNormalizeKyvernoPolicy_NamespacedMatchKey(t *testing.T) {
+	p := NormalizeKyvernoPolicy(kyvernoPolicy(KyvernoPolicyGVR, "Policy", "team-a", "local-rule"), false)
+	v := extractKyvernoViolations(policyReport("team-a", "report", "team-a/local-rule"))
+	if got := populateViolationCounts([]NormalizedPolicy{p}, v)[0].ViolationCount; got != 1 {
+		t.Errorf("ViolationCount = %d, want 1", got)
+	}
+}
+
+func TestListKyvernoPolicies(t *testing.T) {
+	newCluster := func() *fakeCluster {
+		return newFakeCluster(nil, []runtime.Object{
+			kyvernoPolicy(KyvernoClusterPolicyGVR, "ClusterPolicy", "", "legacy"),
+			celPolicy("ValidatingPolicy", "", "validating", "Audit"),
+			celPolicy("NamespacedValidatingPolicy", "team-a", "validating", "Audit"),
+			celPolicy("ImageValidatingPolicy", "", "images", "Audit"),
+			celPolicy("NamespacedImageValidatingPolicy", "team-a", "images", "Audit"),
+		})
+	}
+	ids := func(t *testing.T, c *fakeCluster) []string {
+		t.Helper()
+		policies, err := listKyvernoPolicies(context.Background(), c.dyn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range policies {
+			out = append(out, p.ID)
+		}
+		return out
+	}
+
+	want := []string{
+		"kyverno::legacy",
+		"kyverno:ValidatingPolicy:validating",
+		"kyverno:NamespacedValidatingPolicy:team-a/validating",
+		"kyverno:ImageValidatingPolicy:images",
+		"kyverno:NamespacedImageValidatingPolicy:team-a/images",
+	}
+	if got := ids(t, newCluster()); !reflect.DeepEqual(got, want) {
+		t.Errorf("ids = %v, want %v", got, want)
+	}
+
+	// Kyverno before 1.17 does not serve the new group.
+	old := newCluster()
+	old.dyn.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetResource().Group == "policies.kyverno.io" {
+			return true, nil, apierrors.NewNotFound(a.GetResource().GroupResource(), "")
+		}
+		return false, nil, nil
+	})
+	if got := ids(t, old); !reflect.DeepEqual(got, want[:1]) {
+		t.Errorf("ids on an older Kyverno = %v, want %v", got, want[:1])
+	}
+
+	// Nor will a later one serve the legacy kinds.
+	recent := newCluster()
+	recent.dyn.PrependReactor("list", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetResource().Group == "kyverno.io" {
+			return true, nil, apierrors.NewNotFound(a.GetResource().GroupResource(), "")
+		}
+		return false, nil, nil
+	})
+	if got := ids(t, recent); !reflect.DeepEqual(got, want[1:]) {
+		t.Errorf("ids without the legacy kinds = %v, want %v", got, want[1:])
+	}
+
+	// A refused list is a failure, never a shorter list.
+	refused := newCluster()
+	refused.dyn.PrependReactor("list", "validatingpolicies", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "", errors.New("no"))
+	})
+	if _, err := listKyvernoPolicies(context.Background(), refused.dyn); !apierrors.IsForbidden(err) {
+		t.Errorf("err = %v, want forbidden", err)
+	}
+}
+
+// Kyverno counts as installed when either policy group is served.
+func TestDiscover_Kyverno(t *testing.T) {
+	for path, body := range map[string]string{
+		"/apis/kyverno.io/v1":          `{"groupVersion":"kyverno.io/v1","resources":[{"name":"clusterpolicies","kind":"ClusterPolicy"}]}`,
+		"/apis/policies.kyverno.io/v1": `{"groupVersion":"policies.kyverno.io/v1","resources":[{"name":"validatingpolicies","kind":"ValidatingPolicy"}]}`,
+		"/apis/other.io/v1":            `{}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != path {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		d := NewDiscoverer(k8s.NewTestClientFactoryWithDynamic(kubernetes.NewForConfigOrDie(&rest.Config{Host: srv.URL}), nil), nil, slog.New(slog.DiscardHandler))
+		d.Discover(context.Background())
+		srv.Close()
+		if got, want := d.Status().Kyverno != nil, strings.Contains(path, "kyverno"); got != want {
+			t.Errorf("serving %s: kyverno detected = %v, want %v", path, got, want)
+		}
+	}
+}
+
+// A local read that fails must not be scored as a cluster with fewer policies
+// or violations.
+func TestDoFetch_FailsClosed(t *testing.T) {
+	for _, resource := range []string{"clusterpolicies", "validatingpolicies", "policyreports", "clusterpolicyreports"} {
+		c := newFakeCluster(nil, []runtime.Object{celPolicy("ValidatingPolicy", "", "p", "Audit")})
+		h := &Handler{Logger: slog.New(slog.DiscardHandler), Discoverer: NewDiscoverer(nil, nil, nil)}
+		h.Discoverer.status = &EngineStatus{Kyverno: &EngineDetail{Available: true}}
+
+		if data, err := h.doFetch(context.Background(), c.dyn); err != nil || len(data.policies) != 1 {
+			t.Fatalf("healthy read = %+v, %v; want one policy", data, err)
+		}
+		h.InvalidateCache()
+		c.dyn.PrependReactor("list", resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "", errors.New("no"))
+		})
+		if data, err := h.doFetch(context.Background(), c.dyn); err == nil || h.cachedData != nil {
+			t.Errorf("%s refused: got %+v, cached %v; want an error and no cache", resource, data, h.cachedData)
+		}
 	}
 }
