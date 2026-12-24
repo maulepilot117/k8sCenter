@@ -1,6 +1,18 @@
 // Shared signal for the collapsible secondary nav panel.
 // Mirrors the pattern used by lib/namespace.ts (selectedNamespace).
+import { type DomainSection, SETTINGS_SECTION } from "@/lib/constants.ts";
 import { signal } from "@/src/lib/signals.ts";
+
+/** Keep the sidebar and search results in sync without changing the shared
+ * section object when the signed-in account changes. */
+export function settingsForRole(admin: boolean): DomainSection {
+  const items = [{ label: "AI Preferences", href: "/settings/ai-preferences" }];
+  if (admin) items.push({ label: "AI Settings", href: "/settings/ai" });
+  return {
+    ...SETTINGS_SECTION,
+    groups: [...(SETTINGS_SECTION.groups ?? []), { header: "AI", items }],
+  };
+}
 
 // Inlined rather than imported from "fresh/runtime": this file is shared by
 // both the Fresh tree (frontend/islands/) and the Astro/Bun port

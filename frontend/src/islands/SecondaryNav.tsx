@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "@/lib/auth.ts";
 import {
   domainById,
   getActiveDomain,
   type Health,
   type NavItem,
 } from "@/lib/constants.ts";
-import { navCollapsed, toggleNav } from "@/lib/nav.ts";
+import { navCollapsed, settingsForRole, toggleNav } from "@/lib/nav.ts";
 import PinnedResources from "@/src/islands/PinnedResources.tsx";
 import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -70,7 +71,10 @@ export default function SecondaryNav({ currentPath }: SecondaryNavProps) {
   const [query, setQuery] = useState("");
   const collapsed = useSignalValue(navCollapsed);
   const domainId = getActiveDomain(currentPath);
-  const domain = domainById(domainId);
+  const user = useSignalValue(useAuth().user);
+  const admin = useIsClient() && !!user?.roles?.includes("admin");
+  const domain =
+    domainId === "settings" ? settingsForRole(admin) : domainById(domainId);
 
   // Keep the grid column width in sync with the collapse state.
   // Must run in an effect (not the render body) to avoid a synchronous

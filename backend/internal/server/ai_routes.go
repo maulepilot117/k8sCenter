@@ -29,7 +29,12 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/connections/{id}/probe", aiAdmission(1, 30, s.handleAIApproval("probe")))
 	ar.Post("/ai/investigations/{id}/stop", aiAdmission(4, 60, s.handleAIStop))
 	ar.Get("/ai/me/usage", aiAdmission(4, 60, s.handleAIUsage))
+	ar.Get("/ai/me/settings", aiAdmission(1, 5, s.handleAISettings))
+	ar.Post("/ai/me/connections/{id}/test", aiAdmission(1, 30, s.handleAIConnectionTest))
 	admin := ar.With(middleware.RequireAdmin)
+	admin.Get("/ai/admin/models", aiAdmission(4, 60, s.handleAIModels))
+	admin.Get("/ai/admin/budgets", aiAdmission(4, 60, s.handleAIBudgets))
+	admin.Post("/ai/admin/budgets", aiAdmission(1, 30, s.handleAIBudgets))
 	s.registerAIAgents(admin)
 	s.registerAIConnections(admin, "/ai/admin/connections", true)
 	s.registerAIConnections(ar, "/ai/me/connections", false)
@@ -159,6 +164,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			entry.OperationID = string(p.OperationID)
 		case *personalConnectionWrite:
 			entry.OperationID = string(p.OperationID)
+		case *aiConnectionTest:
+			entry.OperationID = string(p.OperationID)
+		case *aiBudgetWindow:
+			entry.OperationID = string(p.ID)
 		case *aiApprovalRequest:
 			entry.OperationID = string(p.OperationID)
 		case *aiStopRequest:
@@ -207,6 +216,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	case connection && errors.Is(err, contract.ErrConflict):
 		httputil.WriteErrorWithReason(w, 409, "AI connection changed", "connection_conflict", nil)
 	case errors.Is(err, contract.ErrConflict):
+		if action == "budget.create" {
+			httputil.WriteErrorWithReason(w, 409, "AI budget already exists or registration changed", "budget_conflict", nil)
+			return
+		}
 		if action == "consent.approve" || action == "probe.approve" || action == "investigation.stop" {
 			httputil.WriteErrorWithReason(w, 409, "AI transfer changed", "transfer_conflict", nil)
 			return

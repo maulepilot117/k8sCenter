@@ -13,6 +13,22 @@ send the complete replacement to `PUT /api/v1/ai/admin/policies`. Keep the retur
 read. Use a fresh UUID as `operationId` for each update and reuse it only for
 identical retries. An empty `grants` array revokes all routes for that registration.
 
+## Settings
+
+`GET /api/v1/ai/me/settings` lists eligible model and agent choices for
+the current user and cluster. It checks current Kubernetes access, agent
+publication and routing policy. It returns the effective fields, tools,
+level, profile, strict mode and expiry for each choice. A request checks
+up to 32 choices with a target read budget of 128. When `incomplete` is
+true, additional choices may exist. To recheck a selection, send the
+`grantId` and optional `assignmentId` to `POST /api/v1/ai/capabilities`.
+The selection grants no consent.
+
+`GET /api/v1/ai/admin/models` returns the installation's `gatewayOnly` flag
+and a `capabilities` list of up to 256 recent capability snapshots
+on current shared connections. Missing observations remain null. A snapshot
+alone does not authorize an agent or make a model eligible.
+
 ## Evidence projection
 
 The backend calls `Project` with a current policy decision and a trusted
@@ -82,6 +98,12 @@ and deletes their keys. Users must attach new keys and administrators must
 grant each new connection revision. Local account deletion revokes personal
 connections. For externally managed accounts, revoke personal keys before
 reassigning an identity. Revocation in k8sCenter does not rotate a provider key.
+
+Use `POST /api/v1/ai/me/connections/{id}/test` with a fresh `operationId`
+and current `revision` for a local check. This confirms ownership, template
+and routing policy, and the presence of a credential. It never decrypts
+the key or contacts the provider. A successful check cannot establish
+provider availability or acceptance of the key.
 
 Provider identifiers are `openai`, `anthropic`, `gemini`, `azure-openai`,
 `bedrock`, `vertex-ai`, `ollama`, `lm-studio`, `vllm`, `openrouter`,
@@ -282,9 +304,14 @@ uses the authenticated actor ID. LDAP IDs include the provider and DN.
 Reassigning the same DN under the same provider can give the new owner
 access to the previous owner's totals. Avoid recycling these identities.
 
-Administrators have no budget editor yet. The internal store accepts
-fixed windows with inclusive starts and exclusive ends. Empty selectors
-match all values. Admission requires at least one matching window and
+Administrators can create immutable windows for the selected cluster
+registration at `POST /api/v1/ai/admin/budgets`. Supply a new UUID as
+`id`, the current `bindingId`, inclusive `startsAt`, exclusive `endsAt`
+and positive decimal strings for `calls`, `bytes` and `tokens`. For a cost
+cap include `costMicros` as a decimal string and a three-letter `currency`.
+GET lists up to 256 active and upcoming cluster-wide windows, earliest
+start first. Installation-wide and more specific windows also apply during
+admission. Admission requires at least one matching window and
 capacity in every matching window. A currency cap requires a known
 ceiling in the same currency, including when the cap is zero.
 

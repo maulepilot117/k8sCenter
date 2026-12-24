@@ -1490,3 +1490,20 @@ the startup schema. From backend/ run
 Unset the variable. Verify a single clean version 50 row in schema_migrations.
 The command refuses to discard edits, run pins, test receipts or incompatible
 audit history. Retain the newer schema on refusal.
+
+000052_ai_settings
+
+Adds connection.test and budget.create to the audit action constraint.
+The planned threads migration must use 000053 or later. Renumber later
+unreleased migrations against the actual migration head.
+
+For operational rollback disable AI and retain schema 52 and the keyring.
+For an offline rollback stop all writers and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target database URL
+with the startup schema. From backend/ run
+
+    go run ./cmd/rollback-ai-policy -from 52
+
+Unset the variable. Verify a single clean version 51 row in schema_migrations.
+The command refuses rollback while either new audit action remains in history.
+On refusal retain schema 52 and allow normal retention to run.

@@ -5,17 +5,16 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  DOMAIN_SECTIONS,
-  flattenGroups,
-  SETTINGS_SECTION,
-} from "@/lib/constants.ts";
+import { useAuth } from "@/lib/auth.ts";
+import { DOMAIN_SECTIONS, flattenGroups } from "@/lib/constants.ts";
 import type { SearchItem } from "@/lib/fuzzy-search.ts";
 import { fuzzySearch } from "@/lib/fuzzy-search.ts";
+import { settingsForRole } from "@/lib/nav.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
+import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
-export function buildSearchIndex(): SearchItem[] {
+export function buildSearchIndex(admin = false): SearchItem[] {
   const items: SearchItem[] = [];
 
   // Navigation items from DOMAIN_SECTIONS
@@ -41,7 +40,7 @@ export function buildSearchIndex(): SearchItem[] {
   }
 
   // Settings section
-  for (const tab of flattenGroups(SETTINGS_SECTION)) {
+  for (const tab of flattenGroups(settingsForRole(admin))) {
     items.push({
       id: `nav-settings-${tab.label}`,
       type: "navigation",
@@ -205,7 +204,9 @@ export default function CommandPalette() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const searchIndex = useMemo(() => buildSearchIndex(), []);
+  const user = useSignalValue(useAuth().user);
+  const admin = isClient && !!user?.roles?.includes("admin");
+  const searchIndex = useMemo(() => buildSearchIndex(admin), [admin]);
 
   const { grouped, flatResults } = useMemo(() => {
     const results = fuzzySearch(searchIndex, query);
