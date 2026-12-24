@@ -358,3 +358,91 @@ func TestAIUsageMigration(t *testing.T) {
 	}
 	assertClean(48)
 }
+
+func TestAIJobsMigration(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
+	if err := m.Migrate(48); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_budgets(id, starts_at, ends_at, calls, bytes, tokens)
+		VALUES (gen_random_uuid(), now(), now()+interval '1 day', 1, 100, 20)`); err != nil {
+		t.Fatal(err)
+	}
+	assertQueueSchema := func(want uint, capacity int) {
+		t.Helper()
+		if v, dirty, err := m.Version(); err != nil || v != want || dirty {
+			t.Fatalf("want clean %d, got %d dirty %t: %v", want, v, dirty, err)
+		}
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM ai_budgets WHERE calls=1").Scan(&n); err != nil || n != 1 {
+			t.Fatalf("previous budgets = %d: %v", n, err)
+		}
+		if columnExists(t, pool, "ai_jobs", "id") != (want == 49) ||
+			columnExists(t, pool, "ai_job_requests", "request_id") != (want == 49) ||
+			columnExists(t, pool, "ai_job_events", "sequence") != (want == 49) ||
+			columnExists(t, pool, "ai_pool_slots", "capacity") != (want == 49) {
+			t.Fatalf("unexpected queue schema at %d", want)
+		}
+		if want == 49 {
+			var ok bool
+			if err := pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(pool='shared' AND capacity=$1)
+				FROM ai_pool_slots`, capacity).Scan(&ok); err != nil || !ok {
+				t.Fatalf("want one shared pool with capacity %d: %v", capacity, err)
+			}
+		}
+	}
+	if err := m.Migrate(49); err != nil {
+		t.Fatal(err)
+	}
+	assertQueueSchema(49, 1)
+	for _, sql := range []string{
+		"UPDATE ai_pool_slots SET capacity=0",
+		`INSERT INTO ai_jobs(id,owner_id,pool,status,deadline,ciphertext,key_version)
+		 VALUES(gen_random_uuid(),'owner','interactive','running',now(),'opaque',1)`,
+	} {
+		if _, err := pool.Exec(ctx, sql); !isPgError(err, "23514") {
+			t.Fatalf("missing queue constraint: %v", err)
+		}
+	}
+	if _, err := pool.Exec(ctx, "UPDATE ai_pool_slots SET capacity=2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIJobsMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("expected rollback refusal for changed pool capacity: %v", err)
+	}
+	assertQueueSchema(49, 2)
+	if _, err := pool.Exec(ctx, "UPDATE ai_pool_slots SET capacity=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIJobsMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	assertQueueSchema(48, 0)
+	if err := m.Migrate(49); err != nil {
+		t.Fatal(err)
+	}
+	assertQueueSchema(49, 1)
+
+	// Even a terminal job without stream events is retained history.
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_jobs(id, owner_id, pool, status, deadline, ciphertext, key_version)
+		VALUES (gen_random_uuid(), 'user', 'interactive', 'expired', now(), 'opaque', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIJobsMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("expected rollback refusal for retained job: %v", err)
+	}
+	assertQueueSchema(49, 1)
+	for range 2 {
+		db, err := New(ctx, url, 0, 0, testLogger())
+		if err != nil {
+			t.Fatalf("restart with retained job: %v", err)
+		}
+		db.Close()
+	}
+	var n int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM ai_jobs WHERE status='expired'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("retained jobs = %d: %v", n, err)
+	}
+}

@@ -31,6 +31,11 @@ func RollbackAIUsageMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 48, "migrations/000048_ai_usage.down.sql")
 }
 
+// RollbackAIJobsMigration requires empty job and event tables and the default pool configuration.
+func RollbackAIJobsMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 49, "migrations/000049_ai_jobs.down.sql")
+}
+
 func rollbackAI(ctx context.Context, databaseURL string, from int64, file string) error {
 	u, err := url.Parse(databaseURL)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || len(u.Path) < 2 {

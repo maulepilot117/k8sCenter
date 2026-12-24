@@ -1439,3 +1439,21 @@ Unset the variable. Check SELECT version, dirty FROM schema_migrations;
 and confirm a single clean version 47 row before deploying a version 47
 backend. Do not delete accounting rows or force a version to bypass a
 refusal. A raw migrate down can leave a dirty marker on refusal.
+
+000049_ai_jobs
+
+Disable AI and keep schema 49 to preserve job history and pool settings.
+The offline command requires clean version 49, no jobs or job events,
+and exactly one pool named shared with capacity 1. A data refusal leaves
+version 49 clean and preserves all rows.
+
+For an unused queue with the default pool, stop all writers and back up
+the database as described for 000045. Set KUBECENTER_ROLLBACK_DATABASE_URL
+to the target PostgreSQL URL with the startup schema and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 49
+
+Unset the variable. Check SELECT version, dirty FROM schema_migrations;
+and confirm a single clean version 48 row before deploying a version 48
+backend. Do not delete history, reset pool settings or force a version
+to bypass a refusal. A raw migrate down can leave a dirty marker.

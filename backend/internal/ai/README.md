@@ -199,12 +199,13 @@ a version number with a different secret.
    before activating the new version. Avoid a Secret `subPath` mount that
    would keep the old file.
 3. Increase `active` and replace the file again. The backend reloads it per
-   operation and re-encrypts up to 32 grants and 32 credentials per minute. Writes and
+   operation and re-encrypts up to 32 grants, 32 credentials and 32 combined
+   jobs and events per rotation batch. Writes and
    rotation lock the same version row. A stale writer cannot move the version
    backwards. PostgreSQL stores the version number and ciphertext only.
-4. Verify the write version and the remaining grant and credential counts on the primary.
+4. Check the write version and all four ciphertext tables on the primary.
    For example, when activating version 2, the first query must return 2 and
-   the other two must show no other versions. Confirm reads succeed before
+   the remaining queries must show no other versions. Confirm reads succeed before
    retiring the old key from the mount. Keep recovery keys for backups that
    still contain older ciphertext under the backup retention policy.
 
@@ -212,12 +213,14 @@ a version number with a different secret.
 SELECT version FROM ai_key_state WHERE singleton;
 SELECT key_version, count(*) FROM ai_export_grants GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_credentials GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_jobs GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_job_events GROUP BY key_version;
 ```
 
 New records bind the owner, row, purpose, revision and key version inside the
 encrypted envelope. Older grants lack the encrypted owner. Their first rewrap
 checks the original binding, route, row and revision, then binds the owner from
-the policy row. After upgrading, keep schema 47 when disabling AI. Backends
+the policy row. After upgrading, keep schema 49 when disabling AI. Backends
 before schema 46 cannot read new envelopes, even with key version 1.
 
 ## Audit and retention
@@ -403,3 +406,47 @@ manifest and credentials outside the repository.
 
 Require twelve successful probe records. A skip or missing credential
 leaves this release check incomplete.
+
+## Durable queue and overload controls
+
+Migration 49 creates an idle queue. No worker, pressure collector, public
+job endpoint or provider dispatch starts with this migration. The following
+contracts apply when the backend schedules work.
+
+| Limit | Behavior |
+| --- | --- |
+| Shared pool | One active lease across all workers. Prefer interactive jobs, then oldest first. |
+| Dedicated pools | `ConfigurePools(ctx, 0, 2, 2)` reserves two slots each for interactive and background work. Drain live leases before switching profiles. |
+| Admission | At most 20 queued jobs across pools. All unfinished work, including paused jobs, is bounded by 20 plus configured slots. Reject excess work with `ErrQueueFull`. |
+| Job deadline | No later than scope expiry or 24 hours from admission. Check expiry on admission and claim. |
+| Event log | At most 4,096 ordered events and 4 MiB of encrypted event data per job. Each filtered payload is at most 32 KiB. |
+
+Use a fresh UUID per enqueue request. Retry with the identical scope,
+deadline and input reference. Background triggers may share an incident
+key within an identical scope. The first live job owns the work. Up to
+256 request IDs per job, including the original, retain that mapping in
+`ai_job_requests` so a retry after completion cannot start another run.
+The mapping stores a fingerprint. The job scope, input reference and
+event content are encrypted. Keep credentials and raw input out of job IDs.
+
+Claims use database time and last at most 30 seconds. Heartbeats renew
+every 10 seconds. All worker mutations require the current job, worker,
+epoch and live lease. A read that loses its lease can be reassigned twice.
+Waiting for human input releases capacity. Resume only after the backend
+has reauthorized the request and checked the waiting epoch.
+
+Before provider I/O, reserve the attempt and commit `BeginTransfer`.
+Confirm the outcome, settle the reservation and call `CompleteTransfer`
+before continuing. Commit `MarkSubmitted` before sending a Kubernetes
+write. A lost lease with either marker becomes uncertain. Reconcile writes
+by operation ID. Never replay them automatically. A lease confers no RBAC,
+consent, budget or export permission.
+
+Use one shared scheduler per backend. The initial pressure policy samples
+every 15 seconds. Three consecutive samples above 85% busy CPU, below 15%
+available memory, above 20% I/O wait or above 500 ms database p95 pause
+new background work. Kubernetes pressure, invalid or unavailable signals
+and samples older than a minute pause it immediately. Interactive work
+remains eligible. After five healthy samples, allow one background-capable
+claim per fresh sample. Restore ordinary capacity after ten. These are
+provisional thresholds pending the ARM64 acceptance run.

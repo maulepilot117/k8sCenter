@@ -13,6 +13,44 @@ import (
 
 var ErrConflict = errors.New("AI policy revision or registration changed")
 
+const (
+	LeaseDuration     = 30 * time.Second
+	HeartbeatInterval = 10 * time.Second
+)
+
+var (
+	ErrNoJob      = errors.New("no eligible AI job")
+	ErrQueueFull  = errors.New("AI queue at capacity")
+	ErrLeaseLost  = errors.New("AI job lease expired or reassigned")
+	ErrInvalidJob = errors.New("invalid AI job or transition")
+)
+
+// Job is backend-only. Scope and InputRef are encrypted together at rest.
+// A worker receives a lease, never this record or the authority to dispatch.
+type Job struct {
+	ID, Pool, Status string
+	Scope            Scope
+	Deadline         time.Time
+	InputRef         string
+	DedupKey         string
+}
+
+type Lease struct {
+	JobID     string    `json:"jobId"`
+	WorkerID  string    `json:"workerId"`
+	Epoch     int64     `json:"epoch"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// Event carries filtered content. The store assigns Sequence during append.
+type Event struct {
+	JobID       string   `json:"jobId"`
+	Sequence    int64    `json:"sequence"`
+	Kind        string   `json:"kind"`
+	EvidenceIDs []string `json:"evidenceIds,omitempty"`
+	Payload     []byte   `json:"payload,omitempty"`
+}
+
 var (
 	ErrBudgetExceeded = errors.New("AI budget unavailable or exhausted")
 	ErrInvalidUsage   = errors.New("invalid AI usage")

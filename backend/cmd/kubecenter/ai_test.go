@@ -13,8 +13,8 @@ import (
 )
 
 type aiMaintenanceProbe struct {
-	prune, rotate, credentials int
-	backlog                    bool
+	prune, rotate, credentials, jobs int
+	backlog                          bool
 }
 
 func (p *aiMaintenanceProbe) PruneAudit(_ context.Context, limit int) (int64, error) {
@@ -34,13 +34,20 @@ func (p *aiMaintenanceProbe) RewrapCredentials(_ context.Context, limit int) (in
 	return 0, nil
 }
 
+func (p *aiMaintenanceProbe) RewrapJobs(ctx context.Context, limit int) (int, error) {
+	if ctx.Err() == nil {
+		p.jobs += limit
+	}
+	return 0, ctx.Err()
+}
+
 func TestAIMaintenance(t *testing.T) {
 	p := &aiMaintenanceProbe{backlog: true}
-	if !maintainAI(t.Context(), slog.Default(), p, false) || p.prune != 8 || p.rotate != 0 || p.credentials != 0 {
+	if !maintainAI(t.Context(), slog.Default(), p, false) || p.prune != 8 || p.rotate != 0 || p.credentials != 0 || p.jobs != 0 {
 		t.Fatalf("expected bounded keyless catch-up, got %+v", p)
 	}
 	p.backlog = false
-	if maintainAI(t.Context(), slog.Default(), p, true) || p.prune != 9 || p.rotate != 1 || p.credentials != 32 {
+	if maintainAI(t.Context(), slog.Default(), p, true) || p.prune != 9 || p.rotate != 1 || p.credentials != 32 || p.jobs != 32 {
 		t.Fatalf("expected one empty sweep and rotation, got %+v", p)
 	}
 }
