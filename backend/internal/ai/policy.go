@@ -26,6 +26,7 @@ type PolicyStore interface {
 }
 
 type Service struct {
+	Agents    *Registry
 	Transfers Transfers
 	Router    *Router
 	Store     PolicyStore

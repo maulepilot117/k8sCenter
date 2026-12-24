@@ -1473,3 +1473,20 @@ the startup schema. From backend/ run
 Unset the variable. Verify a single clean version 49 row in schema_migrations
 before running a version 49 backend. Never delete records or force a version
 change to bypass a refusal.
+
+000051_ai_agents
+
+Disable AI and retain schema 51 and the AI keyring for operational rollback.
+Published and draft configurations are encrypted. Keep old keys until all
+encrypted agent revisions have rotated. The two original catalog templates
+carry no ciphertext and create no export grants.
+
+For an unused registry, stop every writer and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target database URL with
+the startup schema. From backend/ run
+
+    go run ./cmd/rollback-ai-policy -from 51
+
+Unset the variable. Verify a single clean version 50 row in schema_migrations.
+The command refuses to discard edits or incompatible audit history. Retain
+the newer schema on refusal.

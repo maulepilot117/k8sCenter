@@ -143,7 +143,7 @@ func TestAIDispatchIntegration(t *testing.T) {
 	p, err := s.Policies(ctx, "local")
 	must(err)
 	owner := &auth.User{ID: uuid.NewString(), SessionID: uuid.NewString(), KubernetesUsername: "operator"}
-	scope := contract.Scope{ActorID: owner.ID, SessionID: owner.SessionID, InvestigationID: uuid.NewString(), ClusterID: "local", Generation: "local", BindingID: p.BindingID, PolicyRev: 1, RouteID: c.ID, RouteRev: c.Revision, AgentID: "synthetic", AgentRev: 1, Model: "review", Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{"core/v1/pods/dev/web/uid"}, Fields: []string{"status"}, Tools: []string{"read"}, Since: now.Add(-time.Hour), Until: now, ExpiresAt: now.Add(time.Hour), MaxBytes: 16384}
+	scope := contract.Scope{ActorID: owner.ID, SessionID: owner.SessionID, InvestigationID: uuid.NewString(), ClusterID: "local", Generation: "local", BindingID: p.BindingID, PolicyRev: 1, RouteID: c.ID, RouteRev: c.Revision, AgentID: "general", AgentRev: 1, Model: "review", Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{"core/v1/pods/dev/web/uid"}, Fields: []string{"status"}, Since: now.Add(-time.Hour), Until: now, ExpiresAt: now.Add(time.Hour), MaxBytes: 16384}
 	rule := contract.Policy{Effect: "allow", ActorIDs: []string{owner.ID}, Profile: scope.Profile, Namespaces: scope.Namespaces, Targets: scope.Targets, Fields: scope.Fields, Tools: scope.Tools, ExpiresAt: scope.ExpiresAt}
 	grant := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.ID, RouteRev: c.Revision, AgentID: scope.AgentID, AgentRev: 1, Model: scope.Model, Rules: []contract.Policy{rule}}
 	p.Grants = []contract.ExportGrant{grant}
@@ -154,7 +154,7 @@ func TestAIDispatchIntegration(t *testing.T) {
 	l, err := s.Claim(ctx, uuid.NewString(), "shared")
 	must(err)
 	pod := &unstructured.Unstructured{Object: map[string]any{"kind": "Pod", "apiVersion": "v1", "metadata": map[string]any{"namespace": "dev", "name": "web", "uid": "uid"}}}
-	svc := &ai.Service{Store: s, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}, Clients: transferCluster{dyn: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), pod)}}
+	svc := &ai.Service{Agents: &ai.Registry{Store: s, Tools: ai.NativeTools()}, Store: s, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}, Clients: transferCluster{dyn: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), pod)}}
 
 	q := contract.Request{Scope: scope, Messages: []contract.Message{{Role: "user", Content: "filtered question"}}, EvidenceIDs: []string{"e1"}, MaxOutputTokens: 128}
 	rec := &transferRecorder{}
@@ -167,7 +167,7 @@ func TestAIDispatchIntegration(t *testing.T) {
 	must(err)
 	a := provider.TransferAction{Preview: contract.TransferPreview{PreviewedAt: now, JobID: jobID, GrantID: grant.ID, Purpose: "investigation", Maximum: maxUsage, Request: q}, Dependencies: dep, AttemptID: uuid.NewString(),
 		Authorize: func(_ context.Context, r contract.Request) (*auth.User, time.Time, error) {
-			if r.Scope.AgentID != "synthetic" || r.Scope.AgentRev != 1 || len(r.EvidenceIDs) != 1 || r.EvidenceIDs[0] != "e1" {
+			if r.Scope.AgentID != "general" || r.Scope.AgentRev != 1 || len(r.EvidenceIDs) != 1 || r.EvidenceIDs[0] != "e1" {
 				return nil, time.Time{}, contract.ErrDispatchDenied
 			}
 			return owner, scope.ExpiresAt, nil

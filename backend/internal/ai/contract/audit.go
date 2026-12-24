@@ -40,7 +40,8 @@ func ValidAuditAction(action string) bool {
 	switch action {
 	case "dispatch", "policy.replace", "eligibility.check", "retention.update",
 		"connection.create", "connection.update", "connection.revoke",
-		"consent.approve", "probe.approve", "investigation.stop":
+		"consent.approve", "probe.approve", "investigation.stop",
+		"agent.draft", "agent.clone", "agent.test", "agent.publish", "agent.disable", "agent.rollback":
 		return true
 	}
 	return false

@@ -36,6 +36,10 @@ func RollbackAIJobsMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 49, "migrations/000049_ai_jobs.down.sql")
 }
 
+func RollbackAIAgentsMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 51, "migrations/000051_ai_agents.down.sql")
+}
+
 // RollbackAIConsentMigration preserves all transfer records and related audit events.
 func RollbackAIConsentMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 50, "migrations/000050_ai_consent.down.sql")

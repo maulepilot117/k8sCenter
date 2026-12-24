@@ -238,8 +238,9 @@ func main() {
 			if aiStore != nil {
 				if router := initAIRouter(aiStore, cfg.AI, k8sClient.BaseConfig().Host); router != nil {
 					aiService = &ai.Service{Store: aiStore, Audit: aiStore, Usage: aiStore, Router: router}
-					// Deny all transfers until a registered agent supplies an
-					// owned action and a live source authorizer.
+					aiService.Agents = &ai.Registry{Store: aiStore, Tools: ai.NativeTools(), Validate: aiService.ValidateAgentPublication}
+					// A catalog entry never creates an investigation action.
+					// Keep dispatch closed without an owned, authorized source.
 					transfers = &provider.Coordinator{Service: aiService, Store: aiStore}
 					aiService.Transfers = transfers
 				}

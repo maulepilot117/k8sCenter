@@ -1,0 +1,93 @@
+package ai_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/store"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+)
+
+func TestAIAgentPublication(t *testing.T) {
+	ctx := t.Context()
+	db := transferDatabase(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.NewClusterStore(db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"))
+	s := store.NewAIStore(db, "local", strings.Repeat("k", 32))
+	route, err := s.SaveConnection(ctx, "admin", contract.Connection{Shared: true, Kind: "litellm", Endpoint: "https://gateway.example"}, []byte("synthetic"))
+	must(err)
+	p, err := s.Policies(ctx, "local")
+	must(err)
+	u := &auth.User{ID: "admin", Roles: []string{"admin"}, Provider: "local", KubernetesUsername: "alice", KubernetesGroups: []string{"ops"}, SessionID: uuid.NewString()}
+	a := contract.AgentRevision{ID: uuid.NewString(), Revision: 1, OperationID: uuid.NewString(), Config: contract.AgentConfig{
+		Name: "Payments", Description: "Review", Instructions: "Explain status", ClusterID: "local", BindingID: p.BindingID, Namespaces: []string{"dev"}, Groups: []string{"ops"}, RouteID: route.ID, RouteRev: route.Revision, Model: "review", Fields: []string{"status"}, Profile: "balanced", MaxLevel: 1, MaxCalls: 6, MaxSeconds: 120, MaxBytes: 4096, Tools: []contract.ToolRef{{ID: "deployment-status", Version: 1}}}}
+	rule := contract.Policy{Effect: "allow", Groups: a.Config.Groups, Profile: a.Config.Profile, Namespaces: a.Config.Namespaces, Targets: []string{"apps/v1/deployments/dev/web/uid"}, Fields: a.Config.Fields, Tools: []string{"deployment-status"}, ExpiresAt: time.Now().Add(time.Hour)}
+	p.Grants = []contract.ExportGrant{{ID: uuid.NewString(), RouteID: route.ID, RouteRev: route.Revision, AgentID: a.ID, AgentRev: 1, Model: a.Config.Model, Rules: []contract.Policy{rule}}}
+	must(s.PutPolicies(ctx, u.ID, p))
+	obj := &unstructured.Unstructured{Object: map[string]any{"kind": "Deployment", "apiVersion": "apps/v1", "metadata": map[string]any{"name": "web", "namespace": "dev", "uid": "uid"}}}
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), obj)
+	svc := &ai.Service{Store: s, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}, Clients: transferCluster{dyn: dyn}}
+	reg := &ai.Registry{Store: s, ActorID: u.ID, Tools: ai.NativeTools(), Validate: svc.ValidateAgentPublication}
+	svc.Agents = reg
+	if _, err = reg.Publish(ctx, a, 0); !errors.Is(err, contract.ErrInvalidAgent) {
+		t.Fatalf("missing capability snapshot: %v", err)
+	}
+	_, err = db.Pool.Exec(ctx, "INSERT INTO ai_models(connection_id,connection_revision,model,streaming,context_limit) VALUES ($1,$2,$3,true,8192)", route.ID, route.Revision, a.Config.Model)
+	must(err)
+	if _, err = reg.Publish(ctx, a, 0); !errors.Is(err, contract.ErrInvalidAgent) {
+		t.Fatalf("unknown tools: %v", err)
+	}
+	_, err = db.Pool.Exec(ctx, "UPDATE ai_models SET tools=true WHERE connection_id=$1", route.ID)
+	must(err)
+	_, err = svc.TestAgent(ctx, u, a, false)
+	must(err)
+	denied := *u
+	denied.KubernetesGroups = nil
+	if _, err = svc.TestAgent(ctx, &denied, a, true); !errors.Is(err, contract.ErrDispatchDenied) || len(dyn.Actions()) != 0 {
+		t.Fatal("tester bypassed audience or synthetic test reached cluster", err)
+	}
+	preview, err := svc.TestAgent(ctx, u, a, true)
+	must(err)
+	if preview.Level != 1 || preview.CheckedTargets != 1 || len(dyn.Actions()) != 1 || dyn.Actions()[0].GetVerb() != "get" {
+		t.Fatal("expected one authorized read", preview)
+	}
+	published, err := reg.Publish(ctx, a, 0)
+	must(err)
+	if published.PublisherID != u.ID || published.ActiveRev != 1 {
+		t.Fatal(published)
+	}
+	_, err = reg.Disable(ctx, ai.AgentRevision{ID: a.ID, OperationID: uuid.NewString()}, 1)
+	must(err)
+	if _, err = reg.Pinned(ctx, a.ID, 1); err == nil {
+		t.Fatal("disabled pin allowed")
+	}
+	rollback := ai.AgentRevision{ID: a.ID, OperationID: uuid.NewString(), SourceID: a.ID, SourceRev: 1}
+	if _, err = reg.Rollback(ctx, rollback, 2); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatal("rollback inherited prior grant", err)
+	}
+	p, err = s.Policies(ctx, "local")
+	must(err)
+	p.Grants[0].AgentRev = 3
+	must(s.PutPolicies(ctx, u.ID, p))
+	restored, err := reg.Rollback(ctx, rollback, 2)
+	must(err)
+	if restored.ActiveRev != 3 || restored.DisableEpoch != 1 {
+		t.Fatal("rollback reused old approval", restored)
+	}
+	if _, err = reg.Pinned(ctx, a.ID, 1); err == nil {
+		t.Fatal("rollback revived invalidated agent")
+	}
+}

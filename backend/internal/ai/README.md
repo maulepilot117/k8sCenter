@@ -199,11 +199,11 @@ a version number with a different secret.
    before activating the new version. Avoid a Secret `subPath` mount that
    would keep the old file.
 3. Increase `active` and replace the file again. The backend reloads it per
-   operation and re-encrypts up to 32 grants, 32 credentials and 32 combined
-   jobs and events per rotation batch. Writes and
+   operation and re-encrypts up to 32 grants, 32 credentials, 32 agent revisions
+   and 32 combined jobs and events per rotation batch. Writes and
    rotation lock the same version row. A stale writer cannot move the version
    backwards. PostgreSQL stores the version number and ciphertext only.
-4. Check the write version and all four ciphertext tables on the primary.
+4. Check the write version and all five ciphertext tables on the primary.
    For example, when activating version 2, the first query must return 2 and
    the remaining queries must show no other versions. Confirm reads succeed before
    retiring the old key from the mount. Keep recovery keys for backups that
@@ -215,12 +215,13 @@ SELECT key_version, count(*) FROM ai_export_grants GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_credentials GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_jobs GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_job_events GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_agent_revisions WHERE key_version IS NOT NULL GROUP BY key_version;
 ```
 
 New records bind the owner, row, purpose, revision and key version inside the
 encrypted envelope. Older grants lack the encrypted owner. Their first rewrap
 checks the original binding, route, row and revision, then binds the owner from
-the policy row. After upgrading, keep schema 50 when disabling AI. Backends
+the policy row. After upgrading, keep schema 51 when disabling AI. Backends
 before schema 46 cannot read new envelopes, even with key version 1.
 
 ## Audit and retention
@@ -453,12 +454,57 @@ remains eligible. After five healthy samples, allow one background-capable
 claim per fresh sample. Restore ordinary capacity after ten. These are
 provisional thresholds pending the ARM64 acceptance run.
 
+## Agent registry
+
+General Assistant (`general`) and SRE (`sre`) start at revision 1, level 1.
+Their fixed templates have no implicit routes, cluster permissions or model
+sessions. Cloning creates a draft with a new UUID. A clone of a built-in
+needs explicit selectors and a destination before publication.
+
+Administrators can GET `/api/v1/ai/admin/agents` and `/api/v1/ai/admin/tools`.
+Append `/{id}/revisions` for history or `/{id}/revisions/{revision}` for a
+specific version. Lists take `limit` (1–100, default 25) and `offset`.
+The latest draft can differ from `activeRev`. A zero active revision means
+there is no enabled publication. The tool catalog lists reviewed schemas.
+Until a native collector is registered its calls and model proposals fail closed.
+
+POST to `/api/v1/ai/admin/agents/{id}/{action}` with a fresh UUID in
+`operationId` and the last observed head in `expectedRev` (zero for creation).
+Use the same operation ID only to retry an identical edit.
+
+| Action | Additional fields and effect |
+| --- | --- |
+| `clone` | Use a new target UUID, `sourceId` and a published `sourceRev`. |
+| `draft` | Save a complete `config` without changing the active revision. |
+| `test` | Check `config` with synthetic data. Explicit `live: true` checks the staged grant and the tester's read access to pinned objects. Neither mode sends content to a provider. |
+| `publish` | Check `config` against the current registration, model and policy and activate the next revision. |
+| `disable` | Invalidate every previous pin. |
+| `rollback` | Supply a published `sourceRev` of this agent. Revalidate and publish a new revision. |
+
+Use [AgentConfig](contract/agents.go) for the complete field set. For custom
+agents stage a grant or assignment for the **next** revision on the selected
+cluster and a shared connection. The agent audience, namespaces, fields,
+tool versions and level must fit the grant. Both audience selectors apply
+when users and groups are specified together. Verified model snapshots in
+`ai_models` must match the connection revision and show streaming, a known
+context limit and tool support if requested. Missing observations block
+publication. The registry does not infer capabilities from a model name
+or accept a capability claim from the editor. Memory sources stay empty
+until their access checks ship.
+
+An existing run remains pinned across edits. Disablement invalidates its
+revision even after rollback. A user-directed switch discards approval,
+private memory and evidence references. The new agent inherits spent
+calls, bytes, the original deadline and the lower autonomy ceiling.
+The backend checks access again before releasing evidence or sending bytes.
+
 ## Consent and dispatch
 
-AI is off by default. The agent registry is the next phase. In this build
-the backend has no registered transfer source. Approval and probe requests
-therefore fail closed and workers cannot contact a model. The integration
-test supplies a pinned synthetic agent and a recording transport.
+AI is off by default. The catalog alone cannot create a transfer. Until the
+investigation service supplies an owned action and a live source authorizer,
+approval and probe requests fail closed and workers cannot contact a model.
+The integration test uses the registered General Assistant, a synthetic
+action and a recording transport.
 
 The authenticated API accepts these POST requests under `/api/v1/ai`.
 Use a new UUID for each operation and repeat it only for identical retries.

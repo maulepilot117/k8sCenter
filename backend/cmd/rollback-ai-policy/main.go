@@ -13,16 +13,18 @@ import (
 )
 
 func main() {
-	from := flag.Int("from", 45, "AI schema version to roll back by one step (45 through 50)")
+	from := flag.Int("from", 45, "AI schema version to roll back by one step (45 through 51)")
 	flag.Parse()
 	url := os.Getenv("KUBECENTER_ROLLBACK_DATABASE_URL")
-	if flag.NArg() != 0 || url == "" || *from < 45 || *from > 50 {
-		log.Fatal("set KUBECENTER_ROLLBACK_DATABASE_URL and specify -from 45 through 50")
+	if flag.NArg() != 0 || url == "" || *from < 45 || *from > 51 {
+		log.Fatal("set KUBECENTER_ROLLBACK_DATABASE_URL and specify -from 45 through 51")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	rollback := store.RollbackAIPolicyMigration
 	switch *from {
+	case 51:
+		rollback = store.RollbackAIAgentsMigration
 	case 50:
 		rollback = store.RollbackAIConsentMigration
 	case 49:

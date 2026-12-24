@@ -37,6 +37,7 @@ type aiMaintenance interface {
 	RewrapGrants(context.Context, int) (int, error)
 	RewrapCredentials(context.Context, int) (int, error)
 	RewrapJobs(context.Context, int) (int, error)
+	RewrapAgents(context.Context, int) (int, error)
 }
 
 // Limit cleanup time and row locks even after a large retention reduction.
@@ -57,11 +58,17 @@ func maintainAI(ctx context.Context, logger *slog.Logger, s aiMaintenance, rotat
 			logger.Info("AI credentials rewrapped", "count", n)
 		}
 		n, err = s.RewrapJobs(batch, 32)
-		cancel()
 		if err != nil {
 			logger.Warn("AI job and event rewrap failed, retain all key versions and verify the mounted key file")
 		} else if n > 0 {
 			logger.Info("AI jobs and events rewrapped", "count", n)
+		}
+		n, err = s.RewrapAgents(batch, 32)
+		cancel()
+		if err != nil {
+			logger.Warn("AI agent rewrap failed, retain all key versions and verify the mounted key file")
+		} else if n > 0 {
+			logger.Info("AI agent revisions rewrapped", "count", n)
 		}
 	}
 	batch, cancel := context.WithTimeout(ctx, 15*time.Second)

@@ -30,6 +30,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/investigations/{id}/stop", aiAdmission(4, 60, s.handleAIStop))
 	ar.Get("/ai/me/usage", aiAdmission(4, 60, s.handleAIUsage))
 	admin := ar.With(middleware.RequireAdmin)
+	s.registerAIAgents(admin)
 	s.registerAIConnections(admin, "/ai/admin/connections", true)
 	s.registerAIConnections(ar, "/ai/me/connections", false)
 	admin.Get("/ai/admin/policies", s.handleAIPolicies)
@@ -162,6 +163,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			entry.OperationID = string(p.OperationID)
 		case *aiStopRequest:
 			entry.OperationID = string(p.OperationID)
+		case *aiAgentRequest:
+			entry.OperationID = string(p.OperationID)
 		}
 	}
 	var data any
@@ -183,6 +186,12 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		httputil.WriteErrorWithReason(w, 429, "AI connection limit reached", "connection_limit", nil)
 	case errors.Is(err, contract.ErrConnectionNotFound):
 		httputil.WriteErrorWithReason(w, 404, "AI connection not found", "connection_not_found", nil)
+	case errors.Is(err, contract.ErrAgentNotFound):
+		httputil.WriteErrorWithReason(w, 404, "AI agent revision not found", "agent_not_found", nil)
+	case errors.Is(err, contract.ErrInvalidAgent):
+		httputil.WriteErrorWithReason(w, 400, "Invalid AI agent or incompatible model", "invalid_agent", nil)
+	case strings.HasPrefix(action, "agent.") && errors.Is(err, contract.ErrConflict):
+		httputil.WriteErrorWithReason(w, 409, "AI agent changed", "agent_conflict", nil)
 	case errors.Is(err, contract.ErrNoJob):
 		httputil.WriteErrorWithReason(w, 404, "AI transfer not found", "transfer_not_found", nil)
 	case errors.Is(err, contract.ErrConsentRequired):
@@ -219,6 +228,9 @@ func (s *Server) handleAIEligibility(w http.ResponseWriter, r *http.Request) {
 	}
 	s.aiAudited(w, r, "eligibility.check", &req, func(u *auth.User, e *contract.AuditEntry) (any, error) {
 		d, err := s.AI.Eligible(r.Context(), u, e.ClusterID, req.GrantID, req.AssignmentID)
+		if err == nil && d.Allowed && s.AI.Agents != nil {
+			d, err = s.AI.Agents.Constrain(r.Context(), d)
+		}
 		if err != nil {
 			return nil, err
 		}

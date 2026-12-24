@@ -119,7 +119,7 @@ func TestAITransferBoundary(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	s := contract.Scope{ActorID: "alice", SessionID: "session", InvestigationID: uuid.NewString(), ClusterID: "local", Generation: "local", BindingID: uuid.NewString(), PolicyRev: 1,
-		RouteID: uuid.NewString(), RouteRev: 1, AgentID: "synthetic", AgentRev: 1, Model: "m", Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{"core/v1/pods/dev/web/uid"}, Fields: []string{"status"}, Tools: []string{"read"},
+		RouteID: uuid.NewString(), RouteRev: 1, AgentID: uuid.NewString(), AgentRev: 1, Model: "m", Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{"core/v1/pods/dev/web/uid"}, Fields: []string{"status"}, Tools: []string{"deployment-status"},
 		Since: now.Add(-time.Hour), Until: now, ExpiresAt: now.Add(time.Hour), MaxBytes: 4096}
 	q := contract.Request{Scope: s, Messages: []contract.Message{{Role: "user", Content: "what changed?"}}, EvidenceIDs: []string{"e1"}, MaxOutputTokens: 128}
 	lease := contract.Lease{JobID: uuid.NewString(), WorkerID: "w", Epoch: 1, ExpiresAt: now.Add(25 * time.Second)}
@@ -133,6 +133,13 @@ func TestAITransferBoundary(t *testing.T) {
 			row: contract.Connection{ID: s.RouteID, Revision: 1, OwnerID: s.ActorID, TemplateID: uuid.NewString(), TemplateRev: 1, Kind: "openai", Endpoint: "https://gateway.example/api", HasCredential: true}}
 		pod := &unstructured.Unstructured{Object: map[string]any{"kind": "Pod", "apiVersion": "v1", "metadata": map[string]any{"namespace": "dev", "name": "web", "uid": "uid"}}}
 		svc := &Service{Store: f, Router: &Router{Store: f, Policies: f, Destinations: &DestinationPolicy{}}, Clients: dispatchClients{dyn: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), pod)}}
+		cfg := contract.AgentConfig{
+			Name: "Test reviewer", Description: "Synthetic agent", Instructions: "Explain status",
+			ClusterID: s.ClusterID, BindingID: s.BindingID, RouteID: s.RouteID, RouteRev: s.RouteRev,
+			Model: s.Model, Profile: s.Profile, Namespaces: s.Namespaces, Fields: rule.Fields, Groups: []string{"ops"},
+			Tools: []ToolRef{{ID: "deployment-status", Version: 1}}, MaxLevel: 1, MaxCalls: 6, MaxBytes: s.MaxBytes, MaxSeconds: 900,
+		}
+		svc.Agents = &Registry{Store: agentRunStore{s.AgentID: {{ID: s.AgentID, Revision: 1, ActiveRev: 1, State: "published", Config: cfg}}}, Tools: NativeTools()}
 		store := &recordingDispatch{}
 		d := &Dispatcher{PreviewedAt: now, ConsentID: uuid.NewString(), Purpose: "investigation", Store: store, Service: svc, Maximum: contract.Usage{BytesKnown: true, Bytes: 4096, InputKnown: true, InputTokens: 256, OutputKnown: true, OutputTokens: 128},
 			Authorize: func(_ context.Context, r contract.Request) (*auth.User, time.Time, error) {
@@ -338,7 +345,12 @@ func TestAITransferBoundary(t *testing.T) {
 		for _, kind := range []string{"proposal", "finish", "usage"} {
 			d, store, _ := fixture(false)
 			req := q
-			req.Tools = []contract.ToolSchema{{Name: "read"}}
+			tool := &d.Service.Agents.Tools[0]
+			tool.Collect = func(context.Context, contract.Scope, string) (Source, error) {
+				t.Fatal("proposal executed")
+				return Source{}, nil
+			}
+			req.Tools = []contract.ToolSchema{{Name: tool.ID, Schema: tool.InputSchema}}
 			if _, err := d.Approve(ctx, d.ConsentID, lease.JobID, grantID, req, digest(req)); err != nil {
 				t.Fatal(err)
 			}
@@ -346,7 +358,7 @@ func TestAITransferBoundary(t *testing.T) {
 				store.stopped.Store(true)
 				delta := contract.Delta{Kind: kind}
 				if kind == "proposal" {
-					delta.Proposal = &contract.ToolProposal{Name: "read"}
+					delta.Proposal = &contract.ToolProposal{Name: tool.ID}
 				}
 				return emit(delta)
 			}
@@ -399,6 +411,65 @@ func TestAITransferBoundary(t *testing.T) {
 		}
 		if _, err := d.Send(ctx, first, q, emit); err != nil {
 			t.Fatalf("renewed lease: %v", err)
+		}
+	})
+	t.Run("agent disablement invalidates consent even during connection setup", func(t *testing.T) {
+		for _, late := range []bool{false, true} {
+			d, store, _ := fixture(false)
+			approve(t, d)
+			revoke := func() {
+				agents := d.Service.Agents.Store.(agentRunStore)
+				agents[s.AgentID] = append(agents[s.AgentID], AgentRevision{ID: s.AgentID, Revision: 2, State: "disabled", DisableEpoch: 1})
+			}
+			if late {
+				store.beforeWire = revoke
+			} else {
+				revoke()
+			}
+			reject(t, d, q)
+			if store.calls != 0 || (!late && store.begins != 0) || (late && store.outcome != "denied") {
+				t.Fatal("disabled agent transferred data")
+			}
+		}
+	})
+	t.Run("pinned scope and tool implementation required", func(t *testing.T) {
+		d, store, _ := fixture(false)
+		registry := d.Service.Agents
+		a := &registry.Store.(agentRunStore)[s.AgentID][0]
+		for _, change := range []func(*contract.AgentConfig){
+			func(c *contract.AgentConfig) { c.Model = "other" },
+			func(c *contract.AgentConfig) { c.Profile = "extended" },
+			func(c *contract.AgentConfig) { c.Groups = []string{"other"} },
+			func(c *contract.AgentConfig) { c.Namespaces = []string{"other"} },
+			func(c *contract.AgentConfig) { c.MaxBytes-- },
+			func(c *contract.AgentConfig) { c.Tools = nil },
+			func(c *contract.AgentConfig) { c.MaxSeconds = 1; d.PreviewedAt = now.Add(-time.Minute) },
+		} {
+			original := a.Config
+			change(&a.Config)
+			if _, err := d.Approve(ctx, d.ConsentID, lease.JobID, grantID, q, digest(q)); err == nil {
+				t.Fatal("approved outside agent scope")
+			}
+			a.Config = original
+			d.PreviewedAt = now
+		}
+		tool := &registry.Tools[0]
+		req := q
+		req.Tools = []contract.ToolSchema{{Name: tool.ID, Schema: tool.InputSchema}}
+		if _, err := d.Approve(ctx, d.ConsentID, lease.JobID, grantID, req, digest(req)); err == nil {
+			t.Fatal("unregistered tool")
+		}
+		tool.Collect = func(context.Context, contract.Scope, string) (Source, error) {
+			t.Fatal("tool ran")
+			return Source{}, nil
+		}
+		req.Tools[0].Schema = json.RawMessage(`{"type":"object"}`)
+		if _, err := d.Approve(ctx, d.ConsentID, lease.JobID, grantID, req, digest(req)); err == nil {
+			t.Fatal("schema substitution")
+		}
+		d.Service.Agents = nil
+		if _, err := d.Approve(ctx, d.ConsentID, lease.JobID, grantID, q, digest(q)); err == nil || store.calls != 0 {
+			t.Fatal("missing registry")
 		}
 	})
 	t.Run("changed encoding before network", func(t *testing.T) {

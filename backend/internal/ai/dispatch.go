@@ -110,6 +110,20 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 		return deny(contract.ErrDispatchDenied)
 	}
 	decision.Scope = cloneScope(q.Scope)
+	// Check the exact subset and declared schema versions after resolving
+	// fresh groups, including at the last preflight before network I/O.
+	decision, agent, err := d.Service.Agents.constrainAgent(ctx, decision, q.Tools)
+	if err != nil {
+		return deny(dispatchError(err))
+	}
+	now := time.Now()
+	agentEnd := d.PreviewedAt.Add(time.Duration(agent.MaxSeconds) * time.Second)
+	if d.PreviewedAt.After(now) || !agentEnd.After(now) {
+		return deny(contract.ErrConsentRequired)
+	}
+	if agentEnd.Before(sessionEnd) {
+		sessionEnd = agentEnd
+	}
 	decision.Strict = decision.Strict || d.Purpose == "probe"
 	p, err := d.Prepare(route, decision, q, d.Maximum)
 	if err != nil || p == nil || p.Digest() == ([32]byte{}) {
