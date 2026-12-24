@@ -60,8 +60,8 @@ type aiDirectoryStub struct {
 	onRead func()
 }
 
-func (d aiDirectoryStub) RevalidateMembership(_ context.Context, dn string) (*auth.User, error) {
-	if dn != d.dn {
+func (d aiDirectoryStub) RevalidateMembership(_ context.Context, dn, mappedName string) (*auth.User, error) {
+	if dn != d.dn || mappedName != "bob" {
 		return nil, auth.ErrInvalidCredentials
 	}
 	if d.onRead != nil {
@@ -79,17 +79,22 @@ func TestAISessionExternal(t *testing.T) {
 	row := auth.RefreshSession{
 		Token: "cookie", UserID: id, Provider: "ldap", SessionID: "sid",
 		ExpiresAt: now.Add(time.Hour), LastRevalidated: now,
-		CachedUser: &auth.User{ID: id, Provider: "ldap", KubernetesGroups: []string{"old"}},
+		CachedUser: &auth.User{ID: id, Provider: "ldap", Username: "Display Name", KubernetesUsername: "bob", KubernetesGroups: []string{"old"}},
 	}
 	s.Sessions.Store(row)
 	d := &aiDirectoryStub{fakeDirectory: fakeDirectory{
-		dn: dn, user: &auth.User{ID: id, Provider: "ldap", KubernetesGroups: []string{"current"}},
+		dn: dn, user: &auth.User{ID: id, Provider: "ldap", KubernetesUsername: "bob", KubernetesGroups: []string{"current"}},
 	}}
 	s.AuthRegistry.RegisterCredential("corp", "Corp", d)
 	u, _, err := resolve(t.Context(), id, row.SessionID)
 	if err != nil || u == nil || len(u.KubernetesGroups) != 1 || u.KubernetesGroups[0] != "current" || d.user.SessionID != "" {
 		t.Fatalf("LDAP live lookup: %v %v", u, err)
 	}
+	d.user.KubernetesUsername = "renamed"
+	if u, _, err = resolve(t.Context(), id, row.SessionID); u != nil || !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Errorf("changed LDAP identity accepted: %v %v", u, err)
+	}
+	d.user.KubernetesUsername = "bob"
 	for cause, want := range map[error]error{auth.ErrLDAPTransient: contract.ErrDispatchUnavailable, auth.ErrInvalidCredentials: contract.ErrDispatchDenied} {
 		d.err = cause
 		if u, _, err = resolve(t.Context(), id, row.SessionID); u != nil || !errors.Is(err, want) {

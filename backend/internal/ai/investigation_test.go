@@ -25,6 +25,25 @@ import (
 
 type rejectingQueue struct{ *store.AIStore }
 
+type budgetFailureStore struct {
+	*store.AIStore
+	afterSend bool
+}
+
+func (s budgetFailureStore) BeginDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt) error {
+	if s.afterSend {
+		return s.AIStore.BeginDispatch(ctx, l, a)
+	}
+	return contract.ErrBudgetExceeded
+}
+
+func (s budgetFailureStore) EndDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt, u contract.Usage, outcome string) error {
+	if err := s.AIStore.EndDispatch(ctx, l, a, u, outcome); err != nil {
+		return err
+	}
+	return contract.ErrBudgetExceeded
+}
+
 func (rejectingQueue) AdmitHandoff(context.Context, contract.Job, *contract.Thread, string, int64, string, int) error {
 	return contract.ErrQueueFull
 }
@@ -239,6 +258,56 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 	must(i.Stop(ctx, u, "local", id2, uuid.NewString()))
 	normal := i
+	for _, tc := range []struct {
+		afterSend bool
+		wantState string
+		wantCalls int
+	}{{false, "denied", 0}, {true, "uncertain", 1}} {
+		i = ai.NewInvestigations(svc, budgetFailureStore{s, tc.afterSend})
+		i.Model, i.Session, i.Prepare = normal.Model, normal.Session, normal.Prepare
+		run, lease := start(false)
+		approve(run)
+		before := rec.calls
+		must(i.Dispatch(ctx, lease))
+		_, err := i.Next(ctx, lease)
+		must(err)
+		v, err := i.Detail(ctx, u, "local", run)
+		must(err)
+		if v.State != tc.wantState || v.Preview != nil || rec.calls-before != tc.wantCalls {
+			t.Errorf("budget failure afterSend=%t: state=%s calls=%d", tc.afterSend, v.State, rec.calls-before)
+		}
+	}
+	i = normal
+	for _, change := range []string{"groups", "username", "epoch"} {
+		run, err := i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[0].ID, Message: "Check status", Tool: "deployment-status", Target: target})
+		must(err)
+		lease := claim()
+		before := reads
+		i.Session = func(ctx context.Context, _, _ string) (*auth.User, time.Time, error) {
+			fresh := *u
+			fresh.KubernetesGroups = []string{"log-readers"}
+			// Membership changes after collection has captured its user.
+			if _, ok := auth.UserFromContext(ctx); ok {
+				switch change {
+				case "groups":
+					fresh.KubernetesGroups = nil
+				case "username":
+					fresh.KubernetesUsername = "changed"
+				case "epoch":
+					fresh.SessionEpoch++
+				}
+			}
+			return &fresh, now.Add(time.Hour), nil
+		}
+		_, err = i.Next(ctx, lease)
+		must(err)
+		i.Session = session
+		v, err := i.Detail(ctx, u, "local", run)
+		must(err)
+		if reads != before || v.State != "denied" {
+			t.Errorf("changed %s before tool: reads=%d state=%s", change, reads-before, v.State)
+		}
+	}
 	i = ai.NewInvestigations(svc, rejectingQueue{s})
 	i.Model, i.Session, i.Prepare = normal.Model, normal.Session, normal.Prepare
 	temp, lt := start(true)
@@ -269,6 +338,20 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	if len(found) != 1 || found[0].ID != id {
 		t.Fatal("encrypted history missing after restart")
 	}
+	// A new session for the same LDAP DN can have a different mapped identity.
+	replacement := *u
+	replacement.SessionID, replacement.KubernetesUsername = uuid.NewString(), "replacement"
+	restarted.Session = func(context.Context, string, string) (*auth.User, time.Time, error) {
+		return &replacement, now.Add(time.Hour), nil
+	}
+	if _, err = restarted.Detail(ctx, &replacement, "local", id); !errors.Is(err, contract.ErrNoJob) {
+		t.Fatal("replacement Kubernetes identity inherited private history")
+	}
+	replacement.KubernetesUsername = u.KubernetesUsername
+	if _, err = restarted.Detail(ctx, &replacement, "local", id); err != nil {
+		t.Fatal("original principal could not read history with a new session", err)
+	}
+	restarted.Session = i.Session
 	if _, err = restarted.Detail(ctx, u, "local", temp); err == nil {
 		t.Fatal("temporary history survived restart")
 	}

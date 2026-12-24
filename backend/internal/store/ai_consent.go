@@ -298,7 +298,8 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 		// snapshot for the sum. The stop key is stable across agent switches.
 		predicate := "c.job_id=$2"
 		var envelope any = c.JobID
-		if c.Purpose == "investigation" && q.AgentPin != "" {
+		pinned := c.Purpose == "investigation" && q.AgentPin != ""
+		if pinned {
 			key, hash := agentRunKey(q)
 			tag, err := tx.Exec(ctx, `SELECT 1 FROM ai_agent_runs r
  JOIN ai_agents ag ON ag.id=r.agent_id
@@ -323,6 +324,11 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 		    WHERE `+predicate, c.ID, envelope, a.Maximum.Bytes, q.MaxBytes).Scan(&used, &started, &room)
 		if err != nil {
 			return err
+		}
+		if pinned && !room {
+			// The byte limit spans approvals and handoffs. A new preview
+			// cannot restore capacity for this request.
+			return contract.ErrBudgetExceeded
 		}
 		if !room || used && (c.Strict || c.Purpose == "probe") || !started && a.Digest != c.Digest {
 			return contract.ErrConsentRequired

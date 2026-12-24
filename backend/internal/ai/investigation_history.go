@@ -44,6 +44,10 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	// A refresh or new login can remap an existing actor to another principal.
+	if h.KubernetesUsername == "" || h.KubernetesUsername != u.KubernetesUsername {
+		return nil, time.Time{}, contract.ErrDispatchDenied
+	}
 	for _, g := range h.Sources {
 		if g.Scope.InvestigationID != h.ID || g.Scope.ClusterID != first.ClusterID || g.Scope.ActorID != first.ActorID {
 			return nil, time.Time{}, contract.ErrDispatchDenied
@@ -125,7 +129,7 @@ func (i *Investigations) read(ctx context.Context, u *auth.User, cluster, id str
 			h.State = "expired"
 		}
 	}
-	if h.ID != id || len(h.Sources) == 0 || h.Sources[0].Scope.ActorID != u.ID || h.Sources[0].Scope.ClusterID != cluster {
+	if h.ID != id || h.KubernetesUsername != u.KubernetesUsername || len(h.Sources) == 0 || h.Sources[0].Scope.ActorID != u.ID || h.Sources[0].Scope.ClusterID != cluster {
 		return missing()
 	}
 	if _, _, err := i.authorize(ctx, h, u.SessionID); err != nil {

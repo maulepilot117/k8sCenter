@@ -82,16 +82,20 @@ func NewAISessionResolver(sessions *auth.SessionStore, registry *auth.ProviderRe
 				return nil, zero, contract.ErrDispatchDenied
 			}
 			directory, ok := provider.(interface {
-				RevalidateMembership(context.Context, string) (*auth.User, error)
+				RevalidateMembership(context.Context, string, string) (*auth.User, error)
 			})
 			if !ok {
 				return nil, zero, contract.ErrDispatchUnavailable
 			}
-			user, err = directory.RevalidateMembership(ctx, parts[2])
+			cached := row.CachedUser
+			if cached == nil || cached.ID != owner || cached.Provider != row.Provider || cached.KubernetesUsername == "" {
+				return nil, zero, contract.ErrDispatchDenied
+			}
+			user, err = directory.RevalidateMembership(ctx, parts[2], cached.KubernetesUsername)
 			if errors.Is(err, auth.ErrLDAPTransient) || ctx.Err() != nil {
 				return nil, zero, contract.ErrDispatchUnavailable
 			}
-			if err != nil {
+			if err != nil || user == nil || user.KubernetesUsername != cached.KubernetesUsername {
 				return nil, zero, contract.ErrDispatchDenied
 			}
 		case "oidc":
@@ -124,6 +128,9 @@ func NewAISessionResolver(sessions *auth.SessionStore, registry *auth.ProviderRe
 		// Logout may have won while a directory or policy read was in flight.
 		live := aiLiveSession(sessions, owner, sid)
 		if live.Provider != row.Provider || live.SessionEpoch != row.SessionEpoch {
+			return nil, zero, contract.ErrDispatchDenied
+		}
+		if live.Provider == "ldap" && (live.CachedUser == nil || live.CachedUser.KubernetesUsername != user.KubernetesUsername) {
 			return nil, zero, contract.ErrDispatchDenied
 		}
 		if live.ExpiresAt.Before(end) {

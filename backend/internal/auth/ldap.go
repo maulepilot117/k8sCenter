@@ -406,15 +406,19 @@ func (p *LDAPProvider) mapToUser(entry *ldap.Entry, groups []string) *User {
 //   - userDN: the user's distinguished name as captured at login time
 //     (the second-colon-separated segment of the session UserID).
 func (p *LDAPProvider) Revalidate(ctx context.Context, userDN string) (*User, error) {
-	return p.revalidate(ctx, userDN, false)
+	return p.revalidate(ctx, userDN, "")
 }
 
-// RevalidateMembership requires a complete group lookup for AI export.
-func (p *LDAPProvider) RevalidateMembership(ctx context.Context, userDN string) (*User, error) {
-	return p.revalidate(ctx, userDN, true)
+// RevalidateMembership requires a session-bound mapped name and a complete
+// group lookup for AI export.
+func (p *LDAPProvider) RevalidateMembership(ctx context.Context, userDN, mappedName string) (*User, error) {
+	if mappedName == "" {
+		return nil, ErrInvalidCredentials
+	}
+	return p.revalidate(ctx, userDN, mappedName)
 }
 
-func (p *LDAPProvider) revalidate(ctx context.Context, userDN string, strict bool) (*User, error) {
+func (p *LDAPProvider) revalidate(ctx context.Context, userDN, mappedName string) (*User, error) {
 	if userDN == "" {
 		return nil, ErrInvalidCredentials
 	}
@@ -437,7 +441,7 @@ func (p *LDAPProvider) revalidate(ctx context.Context, userDN string, strict boo
 		// the operator still sees the failure in logs and the audit table.
 		return nil, fmt.Errorf("%w: service bind: %w", ErrLDAPTransient, berr)
 	}
-	return p.lookupUser(conn, userDN, strict)
+	return p.lookupUser(conn.Search, userDN, mappedName)
 }
 
 // VerifyPassword re-checks the password of a user already signed in, for
@@ -476,7 +480,7 @@ func (p *LDAPProvider) VerifyPassword(ctx context.Context, userDN, password stri
 	if berr := conn.Bind(p.config.BindDN, p.config.BindPassword); berr != nil {
 		return nil, fmt.Errorf("%w: service bind: %w", ErrLDAPTransient, berr)
 	}
-	return p.lookupUser(conn, userDN, false)
+	return p.lookupUser(conn.Search, userDN, "")
 }
 
 // classifyUserBindError maps a failed bind as the user. A wrong password
@@ -495,24 +499,36 @@ func classifyUserBindError(err error) error {
 	return fmt.Errorf("%w: user bind: %w", ErrLDAPTransient, err)
 }
 
-// lookupUser reads the entry at userDN (the connection must be bound as
-// the service account) and maps it with its current groups.
-func (p *LDAPProvider) lookupUser(conn *ldap.Conn, userDN string, strict bool) (*User, error) {
+// lookupUser runs as the service account. AI rechecks login eligibility
+// using the session's mapped name. Only the original DN may match.
+func (p *LDAPProvider) lookupUser(search func(*ldap.SearchRequest) (*ldap.SearchResult, error), userDN, mappedName string) (*User, error) {
+	strict := mappedName != ""
+	base, scope, filter := userDN, ldap.ScopeBaseObject, "(objectClass=*)"
+	if strict {
+		base, scope = p.config.UserBaseDN, ldap.ScopeWholeSubtree
+		filter = strings.ReplaceAll(p.config.UserFilter, "{0}", ldap.EscapeFilter(mappedName))
+	}
 	searchReq := ldap.NewSearchRequest(
-		userDN,
-		ldap.ScopeBaseObject,
+		base,
+		scope,
 		ldap.NeverDerefAliases,
 		2, // SizeLimit: expect exactly 1 entry; 2 surfaces ambiguity.
 		int(ldapOperationTimeout.Seconds()),
 		false,
-		"(objectClass=*)",
+		filter,
 		p.config.UserAttributes,
 		nil,
 	)
 
-	result, err := conn.Search(searchReq)
+	result, err := search(searchReq)
 	if err != nil {
+		if strict && ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
+			return nil, ErrInvalidCredentials
+		}
 		return nil, classifyLDAPError(err)
+	}
+	if strict && len(result.Referrals) != 0 {
+		return nil, ErrLDAPTransient
 	}
 
 	switch len(result.Entries) {
@@ -528,7 +544,10 @@ func (p *LDAPProvider) lookupUser(conn *ldap.Conn, userDN string, strict bool) (
 	}
 
 	entry := result.Entries[0]
-	groups, err := p.checkedGroups(conn.Search, entry, userDN, strict)
+	if strict && entry.DN != userDN {
+		return nil, ErrInvalidCredentials
+	}
+	groups, err := p.checkedGroups(search, entry, userDN, strict)
 	if err != nil {
 		return nil, err
 	}

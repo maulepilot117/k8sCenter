@@ -80,11 +80,12 @@ type sourceGrant struct {
 	Scope contract.Scope
 }
 type history struct {
-	ID, JobID, State string
-	Temporary        bool
-	Sources          []sourceGrant
-	Messages         []contract.Message
-	Evidence         []contract.Evidence
+	ID, JobID, State   string
+	KubernetesUsername string
+	Temporary          bool
+	Sources            []sourceGrant
+	Messages           []contract.Message
+	Evidence           []contract.Evidence
 }
 type investigation struct {
 	lifetime                            context.Context
@@ -183,6 +184,9 @@ func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id s
 	if err != nil {
 		return contract.Scope{}, err
 	}
+	if user.KubernetesUsername == "" || user.KubernetesUsername != u.KubernetesUsername {
+		return contract.Scope{}, contract.ErrDispatchDenied
+	}
 	d, err := i.svc.Eligible(ctx, user, cluster, in.GrantID, in.AssignmentID)
 	if err != nil || !d.Allowed {
 		return contract.Scope{}, contract.ErrDispatchDenied
@@ -218,6 +222,15 @@ func (i *Investigations) check(grant string) func(context.Context, contract.Scop
 		if err != nil {
 			return denied(), err
 		}
+		// Only a pinned run can collect. Its native tools impersonate the
+		// context user, which may predate this call's membership refresh.
+		if q.AgentPin != "" {
+			caller, ok := auth.UserFromContext(ctx)
+			if !ok || caller == nil || caller.ID != u.ID || caller.SessionID != u.SessionID || caller.SessionEpoch != u.SessionEpoch ||
+				caller.KubernetesUsername != u.KubernetesUsername || !slices.Equal(caller.KubernetesGroups, u.KubernetesGroups) {
+				return denied(), contract.ErrDispatchDenied
+			}
+		}
 		return i.checkGrant(ctx, u, sourceGrant{grant, q})
 	}
 }
@@ -234,7 +247,8 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 	if err := validateQuestion(q, in); err != nil {
 		return "", err
 	}
-	r := &investigation{id: id, owner: q.ActorID, session: q.SessionID, cluster: cluster, h: history{ID: id, Temporary: in.Temporary}}
+	r := &investigation{id: id, owner: q.ActorID, session: q.SessionID, cluster: cluster,
+		h: history{ID: id, Temporary: in.Temporary, KubernetesUsername: u.KubernetesUsername}}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	i.mu.Lock()

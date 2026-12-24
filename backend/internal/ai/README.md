@@ -671,7 +671,17 @@ payloads live only in process memory until stop, sign-out, expiry or
 restart. Job references, approval and audit metadata remain subject to
 their own retention rules. Restart never restores an agent's execution
 authority. OIDC membership requires sign-in within the last access-token
-lifetime. LDAP requires a fresh successful directory lookup.
+lifetime. LDAP requires a fresh directory lookup under the configured
+user base. The login filter must match exactly one entry when its
+`{0}` placeholder receives the escaped Kubernetes username. If users log
+in with an alias, make sure the filter also accepts the mapped username.
+The returned DN and mapped username must still match the session.
+
+Private history is bound to the original actor and Kubernetes username.
+Changing the mapping hides prior conversations. Do not reassign both
+the same LDAP DN and mapped username under the same provider to another
+person. With equivalent source access, the application cannot distinguish
+the new owner from the previous one.
 
 ## Consent and dispatch
 

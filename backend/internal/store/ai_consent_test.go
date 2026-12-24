@@ -670,7 +670,7 @@ func TestAIAgentRunBytes(t *testing.T) {
 	must(s.SetAgentRun(ctx, q, previous, deadline, 1))
 	second, b := job()
 	b.Maximum.Bytes = 2048
-	if err := s.BeginDispatch(ctx, second, b); !errors.Is(err, contract.ErrConsentRequired) {
+	if err := s.BeginDispatch(ctx, second, b); !errors.Is(err, contract.ErrBudgetExceeded) {
 		t.Fatal("handoff reset spent bytes", err)
 	}
 	// The two new jobs race for the remaining KiB. The first reservation
@@ -684,7 +684,7 @@ func TestAIAgentRunBytes(t *testing.T) {
 	if x != nil {
 		x, y = y, x
 	}
-	if x != nil || !errors.Is(y, contract.ErrConsentRequired) {
+	if x != nil || !errors.Is(y, contract.ErrBudgetExceeded) {
 		t.Fatal("concurrent jobs overspent run", x, y)
 	}
 }

@@ -370,7 +370,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	switch {
 	case truncated:
 		r.h.State = "denied"
-	case errors.Is(err, contract.ErrDispatchDenied):
+	case errors.Is(err, contract.ErrDispatchDenied), errors.Is(err, errBudgetAdmission):
 		r.h.State = "denied"
 	case err != nil || !finished:
 		r.h.State = "uncertain"
