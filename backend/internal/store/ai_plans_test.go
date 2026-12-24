@@ -50,7 +50,8 @@ func TestAISavePlan(t *testing.T) {
 		t.Fatalf("lost workload constraints: %v", err)
 	}
 	p := contract.Plan{ID: uuid.NewString(), OperationID: uuid.NewString(), Initiator: q.ActorID, GrantID: g.ID, Digest: strings.Repeat("a", 64), Revision: 1,
-		Scope: q, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), ApprovalEligible: true, Items: []contract.PlanItem{
+		Observations: []string{"Verified controller links: 1."},
+		Scope:        q, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), ApprovalEligible: true, Items: []contract.PlanItem{
 			{OperationID: uuid.NewString(), Verb: "create", Target: "deployment/web", ExpectedAbsence: true, Request: []byte(`{"image":"private:v1"}`), DryRun: []byte(`{"uid":"first"}`), Diff: []byte("{}")},
 			{OperationID: uuid.NewString(), Verb: "create", Target: "core/v1/services/apps/web", ExpectedAbsence: true, Request: []byte("{}"), DryRun: []byte(`{"spec":{"clusterIP":"10.0.0.1"}}`), Diff: []byte("{}")},
 		}}
@@ -80,6 +81,12 @@ func TestAISavePlan(t *testing.T) {
 	p.Items[1].DryRun = []byte(`{"spec":{"clusterIP":"10.0.0.2"}}`)
 	if replay, err := s.SavePlan(ctx, p); err != nil || !reflect.DeepEqual(replay.Items, one.p.Items) || string(replay.Items[1].DryRun) != `{"spec":{"clusterIP":"10.0.0.1"}}` {
 		t.Fatalf("retry lost original dry-run or operation IDs: %v", err)
+	}
+	// Even a stale digest must not expose dependency data after a denied read.
+	denied := p
+	denied.Observations = []string{"Verified controller links: 0. Some reads were denied."}
+	if replay, err := s.SavePlan(ctx, denied); !errors.Is(err, contract.ErrConflict) || len(replay.Observations) != 0 {
+		t.Fatalf("changed dependency observations returned prior evidence: %v", err)
 	}
 	var items int
 	if err = s.db.Pool.QueryRow(ctx, "SELECT ciphertext,(SELECT count(*) FROM ai_plan_items WHERE plan_id=$1) FROM ai_plans WHERE id=$1", one.p.ID).Scan(&ciphertext, &items); err != nil || items != 2 || bytes.Contains(ciphertext, []byte("private:v1")) {

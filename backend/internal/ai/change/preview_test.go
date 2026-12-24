@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,10 +70,16 @@ func TestAIPreviewAdmission(t *testing.T) {
 	})
 	writes, denied, creates, updates := 0, 0, 0, 0
 	live, inject, owned := false, false, false
+	var denyReplicaSet atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == "GET" {
 			if strings.HasSuffix(r.URL.Path, "/replicasets/rs") {
+				if denyReplicaSet.Load() {
+					w.WriteHeader(http.StatusForbidden)
+					io.WriteString(w, `{"kind":"Status","apiVersion":"v1","reason":"Forbidden","code":403}`)
+					return
+				}
 				io.WriteString(w, `{"kind":"ReplicaSet","apiVersion":"apps/v1","metadata":{"name":"rs","namespace":"team","uid":"rs1","ownerReferences":[{"apiVersion":"apps/v1","kind":"Deployment","name":"web","uid":"uid1","controller":true}]}}`)
 				return
 			}
@@ -174,6 +182,15 @@ func TestAIPreviewAdmission(t *testing.T) {
 	withGraph, err := p.Preview(ctx, graph, raw(dep))
 	if err != nil || !strings.Contains(strings.Join(withGraph.Observations, " "), "Verified controller links: 1") {
 		t.Fatalf("missing verified dependency: %v %v", withGraph.Observations, err)
+	}
+	denyReplicaSet.Store(true)
+	rechecked, err := p.Preview(ctx, graph, raw(dep))
+	if err != nil || len(rechecked.Items) != 1 || !reflect.DeepEqual(rechecked.Items[0].ForComparison(), withGraph.Items[0].ForComparison()) ||
+		!strings.Contains(strings.Join(rechecked.Observations, " "), "Some reads were denied.") {
+		t.Fatalf("expected unchanged Deployment and denied ReplicaSet read: %v %v", rechecked.Observations, err)
+	}
+	if rechecked.Digest == withGraph.Digest {
+		t.Fatal("revoking dependency access left the preview digest unchanged")
 	}
 	inject = true
 	if _, err = p.Preview(ctx, s, raw(dep)); err != nil {

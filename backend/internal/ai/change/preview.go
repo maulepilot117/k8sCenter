@@ -184,11 +184,12 @@ func (p *Planner) Preview(ctx context.Context, s Scope, raw []byte) (Plan, error
 		plan.Items[i].OperationID = uuid.NewString()
 	}
 	material, err := json.Marshal(struct {
-		Scope    contract.Scope
-		GrantID  string
-		Items    []Item
-		Eligible bool
-	}{q, s.GrantID, items, plan.ApprovalEligible})
+		Scope        contract.Scope
+		GrantID      string
+		Items        []Item
+		Observations []string
+		Eligible     bool
+	}{q, s.GrantID, items, plan.Observations, plan.ApprovalEligible})
 	if err != nil {
 		return Plan{}, ErrInvalid
 	}

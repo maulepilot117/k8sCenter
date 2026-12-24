@@ -154,7 +154,8 @@ func (s *AIStore) replayPlan(ctx context.Context, tx pgx.Tx, p contract.Plan) (c
 	}
 	saved.Scope.Groups = saved.Groups
 	if saved.Digest != p.Digest || saved.GrantID != p.GrantID || saved.Advisory != p.Advisory || saved.ApprovalEligible != p.ApprovalEligible ||
-		!reflect.DeepEqual(saved.Scope, p.Scope) || len(saved.Items) != len(p.Items) || !saved.ExpiresAt.Truncate(time.Microsecond).Equal(prior.ExpiresAt) {
+		!reflect.DeepEqual(saved.Scope, p.Scope) || !reflect.DeepEqual(saved.Observations, p.Observations) ||
+		len(saved.Items) != len(p.Items) || !saved.ExpiresAt.Truncate(time.Microsecond).Equal(prior.ExpiresAt) {
 		return zero, contract.ErrConflict
 	}
 	for i, item := range saved.Items {
