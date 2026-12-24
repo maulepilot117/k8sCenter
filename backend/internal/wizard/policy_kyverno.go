@@ -24,11 +24,26 @@ func (p *PolicyWizardInput) toKyvernoYAML() (string, error) {
 		action = "Deny"
 	}
 
+	match, checked := *p, "object.metadata.?labels"
+	if p.TemplateID != "require-labels" {
+		checked = "object.spec.?jobTemplate.?spec.?template.?spec.or(object.spec.?template.?spec).orValue(object.spec)"
+		if slices.Equal(p.TargetKinds, []string{"Pod"}) {
+			// Kyverno extends a rule for pods alone to the controllers that create
+			// them, but 1.17 to 1.19 stop once it names a subresource as well.
+			match.TargetKinds = []string{"Pod", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob"}
+		}
+	}
+
 	var rules []map[string]any
-	for _, m := range p.kindsByAPIGroup() {
+	for _, m := range match.kindsByAPIGroup() {
 		var resources []string
 		for _, kind := range m["kinds"].([]string) {
 			resources = append(resources, strings.ToLower(kind)+"s")
+			// Debug containers are only ever added through this subresource. They
+			// cannot have limits or labels of their own.
+			if kind == "Pod" && p.TemplateID != "require-labels" && p.TemplateID != "require-resource-limits" {
+				resources = append(resources, "pods/ephemeralcontainers")
+			}
 		}
 		rules = append(rules, map[string]any{
 			"apiGroups":   m["apiGroups"],
@@ -38,32 +53,34 @@ func (p *PolicyWizardInput) toKyvernoYAML() (string, error) {
 		})
 	}
 
+	// Leave an update alone unless it changes what the policy checks. Otherwise
+	// Enforce would freeze workloads that already violate it: no relabelling, no
+	// restart, and a Job could not finish.
+	conditions := []map[string]any{{
+		"name":       "checked-part-changed",
+		"expression": fmt.Sprintf("request.operation != 'UPDATE' || %s != %s", checked, strings.ReplaceAll(checked, "object.", "oldObject.")),
+	}}
+	if len(p.ExcludedNamespaces) > 0 {
+		// Not object.metadata: Kyverno 1.17 rewrites that to the pod template for
+		// controllers, which has no namespace, and then skips them silently.
+		conditions = append(conditions, map[string]any{
+			"name":       "exclude-namespaces",
+			"expression": fmt.Sprintf("!(object['metadata']['namespace'] in %s)", celList(p.ExcludedNamespaces)),
+		})
+	}
+
 	message, expression := p.kyvernoValidation()
 	spec := map[string]any{
 		"validationActions": []string{action},
 		"matchConstraints":  map[string]any{"resourceRules": rules},
+		"matchConditions":   conditions,
 		"validations":       []map[string]any{{"message": message, "expression": expression}},
 	}
 	if p.TemplateID != "require-labels" {
-		// Kyverno extends a policy for Pods alone to the controllers that create
-		// them, by rewriting object.spec. Any other choice has to find the pod
-		// spec itself.
-		podSpec := "object.spec"
-		if !slices.Equal(p.TargetKinds, []string{"Pod"}) {
-			podSpec = "object.spec.?jobTemplate.?spec.?template.?spec.or(object.spec.?template.?spec).orValue(object.spec)"
-		}
 		spec["variables"] = []map[string]any{
-			{"name": "podSpec", "expression": podSpec},
+			{"name": "podSpec", "expression": checked},
 			{"name": "allContainers", "expression": "variables.podSpec.containers + variables.podSpec.?initContainers.orValue([]) + variables.podSpec.?ephemeralContainers.orValue([])"},
 		}
-	}
-	if len(p.ExcludedNamespaces) > 0 {
-		// Not object.metadata: Kyverno 1.17 rewrites that to the pod template for
-		// controllers, which has no namespace, and then skips them silently.
-		spec["matchConditions"] = []map[string]any{{
-			"name":       "exclude-namespaces",
-			"expression": fmt.Sprintf("!(object['metadata']['namespace'] in %s)", celList(p.ExcludedNamespaces)),
-		}}
 	}
 
 	policy := map[string]any{

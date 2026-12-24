@@ -186,8 +186,8 @@ class _ListBodyState extends ConsumerState<_ListBody> with RefreshGuardMixin {
                         items.isEmpty
                             ? 'No policies defined on this cluster. The '
                                 'policy engine will populate the list once '
-                                'a ClusterPolicy or ConstraintTemplate is '
-                                'created.'
+                                'a ValidatingPolicy or ConstraintTemplate '
+                                'is created.'
                             : 'No policies match the current filters.',
                         style: TextStyle(color: colors.textMuted),
                         textAlign: TextAlign.center,
