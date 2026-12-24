@@ -5,16 +5,23 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
 // Record writes one event in its own transaction so a failed operation
 // cannot roll back its attempt. Only the database supplies identity and time.
 func (s *AIStore) Record(ctx context.Context, e contract.AuditEntry) error {
+	return recordAudit(ctx, s.db.Pool, e)
+}
+
+func recordAudit(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, e contract.AuditEntry) error {
 	if err := e.Validate(); err != nil {
 		return err
 	}
-	tag, err := s.db.Pool.Exec(ctx, `INSERT INTO ai_audit_events (
+	tag, err := db.Exec(ctx, `INSERT INTO ai_audit_events (
     attempt_id, operation_id, actor_id, approver_id, cluster_id, binding_id,
     action, phase, verdict, outcome, agent_id, agent_rev, route_id, route_rev,
     model, policy_rev, tool, target, input_tokens, output_tokens)
@@ -105,6 +112,9 @@ func (s *AIStore) PruneAudit(ctx context.Context, limit int) (int64, error) {
  ), expired AS (
     SELECT a.attempt_id FROM ai_audit_events a CROSS JOIN policy
     WHERE a.phase='attempt' AND a.occurred_at < policy.cutoff
+      AND NOT EXISTS (
+        SELECT FROM ai_dispatches d WHERE d.attempt_id=a.attempt_id AND d.outcome IS NULL
+      )
       AND NOT EXISTS (
         SELECT FROM ai_audit_events o WHERE o.attempt_id=a.attempt_id
         AND o.phase='outcome' AND o.occurred_at >= policy.cutoff

@@ -257,13 +257,20 @@ func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, all
 		if pool == "background" && interactiveOnly {
 			return nil
 		}
+		// Consume a fresh approval directly under the normal slot limit.
+		// A wake does not manufacture a 21st queued job, and another pause
+		// cannot consume the same wake again.
 		err = tx.QueryRow(ctx, `WITH next AS (
 			SELECT id FROM ai_jobs WHERE ($1='shared' OR pool=$1) AND (NOT $2 OR pool='interactive')
 			AND deadline>clock_timestamp() AND (status='queued' OR
+				(status='waiting' AND pool='interactive' AND EXISTS(
+					SELECT FROM ai_consents c WHERE c.id=ai_jobs.consent_wake AND c.job_id=ai_jobs.id
+					AND c.expires_at>clock_timestamp()
+					AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=c.stop_key))) OR
 				(status='running' AND lease_until<=clock_timestamp() AND retries<2
 				 AND attempt_id IS NULL AND operation_id IS NULL))
 			ORDER BY (pool='interactive') DESC,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-			UPDATE ai_jobs j SET status='running',worker_id=$3,epoch=epoch+1,
+			UPDATE ai_jobs j SET status='running',worker_id=$3,epoch=epoch+1,consent_wake=NULL,
 				retries=retries+(status='running')::int,
 				lease_until=least(deadline,clock_timestamp()+$4::interval)
 			FROM next WHERE j.id=next.id AND deadline>clock_timestamp()

@@ -29,21 +29,33 @@ type workerQueue interface {
 	Finish(context.Context, contract.Lease, string) error
 }
 
+// WorkerDispatch resolves all payloads and authorization inside the backend.
+// Ready is advisory. Dispatch must independently recheck every precondition.
+type WorkerDispatch interface {
+	Ready(context.Context, contract.Lease) (bool, error)
+	Dispatch(context.Context, contract.Lease) error
+}
+
 type workerAPI struct {
-	store     workerQueue
-	scheduler *ai.Scheduler
-	pools     []string
-	key       [32]byte
-	inflight  chan struct{}
+	store       workerQueue
+	transfers   WorkerDispatch
+	dispatching chan struct{}
+	scheduler   *ai.Scheduler
+	pools       []string
+	key         [32]byte
+	inflight    chan struct{}
 }
 
 // NewAIWorkerServer owns its own listener and handler. Never register this
 // handler on the public router, even behind an administrator middleware.
-func NewAIWorkerServer(store workerQueue, cert tls.Certificate, roots *x509.CertPool, pools []string) (*http.Server, error) {
+func NewAIWorkerServer(store workerQueue, cert tls.Certificate, roots *x509.CertPool, pools []string, transfers WorkerDispatch) (*http.Server, error) {
 	if store == nil || roots == nil || len(cert.Certificate) == 0 || cert.PrivateKey == nil || len(pools) == 0 {
 		return nil, errors.New("incomplete AI worker configuration")
 	}
-	api := &workerAPI{store: store, scheduler: ai.NewScheduler(store, ai.DefaultPressurePolicy()), pools: slices.Clone(pools), inflight: make(chan struct{}, 16)}
+	api := &workerAPI{
+		store: store, scheduler: ai.NewScheduler(store, ai.DefaultPressurePolicy()), pools: slices.Clone(pools),
+		transfers: transfers, inflight: make(chan struct{}, 16), dispatching: make(chan struct{}, 16),
+	}
 	// Ephemeral signing key. A restart invalidates every outstanding grant.
 	rand.Read(api.key[:])
 	return &http.Server{
@@ -112,9 +124,15 @@ func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	// Long provider calls cannot exhaust the slots needed for lease renewal.
+	slots := a.inflight
+	dispatch := r.URL.Path == "/worker/v1/dispatch"
+	if dispatch {
+		slots = a.dispatching
+	}
 	select {
-	case a.inflight <- struct{}{}:
-		defer func() { <-a.inflight }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
@@ -125,8 +143,25 @@ func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	var req contract.WorkerRequest
-	if err != nil || json.Unmarshal(raw, &req, json.RejectUnknownMembers(true)) != nil {
+	if dispatch {
+		// Only the signed grant and its worker identity may cross this path.
+		// Reject even null event/status fields and future request extensions.
+		var in struct {
+			WorkerID string                `json:"workerId"`
+			Pool     string                `json:"pool"`
+			Grant    *contract.WorkerGrant `json:"grant"`
+		}
+		err = json.Unmarshal(raw, &in, json.RejectUnknownMembers(true))
+		req.WorkerID, req.Pool, req.Grant = in.WorkerID, in.Pool, in.Grant
+	} else {
+		err = json.Unmarshal(raw, &req, json.RejectUnknownMembers(true))
+	}
+	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -135,7 +170,15 @@ func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	timeout := 4 * time.Second
+	if dispatch {
+		timeout = 125 * time.Second
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + time.Second)); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	resp, status := a.handle(ctx, r.URL.Path, req, leaf)
 	if status != http.StatusOK {
@@ -177,11 +220,31 @@ func (a *workerAPI) handle(ctx context.Context, path string, r contract.WorkerRe
 		l, err = a.scheduler.Claim(ctx, r.WorkerID, r.Pool)
 	case "/worker/v1/renew":
 		l, err = a.store.Renew(ctx, l)
-	case "/worker/v1/next":
-		// Until the consent and dispatch gate exists, the only authorized
-		// action is to wait. Never return job inputs, scopes or credentials.
-		err = a.store.CheckLease(ctx, l)
+	case "/worker/v1/next", "/worker/v1/dispatch":
+		checkCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		err = a.store.CheckLease(checkCtx, l)
+		cancel()
+		if err != nil {
+			break
+		}
+		if !l.ExpiresAt.After(time.Now()) {
+			return out, http.StatusConflict
+		}
+		if path == "/worker/v1/dispatch" {
+			if a.transfers == nil {
+				return out, http.StatusServiceUnavailable
+			}
+			err = a.transfers.Dispatch(ctx, l)
+			break
+		}
 		out.Action = "wait"
+		if a.transfers != nil {
+			var ready bool
+			ready, err = a.transfers.Ready(ctx, l)
+			if ready {
+				out.Action = "dispatch"
+			}
+		}
 	case "/worker/v1/event":
 		e := r.Event
 		if e == nil || e.JobID != l.JobID || e.Sequence != 0 || e.Kind != "progress" || len(e.Payload) != 0 || len(e.EvidenceIDs) != 0 {
@@ -197,6 +260,12 @@ func (a *workerAPI) handle(ctx context.Context, path string, r contract.WorkerRe
 		return out, http.StatusNotFound
 	}
 	switch {
+	case errors.Is(err, contract.ErrDispatchDenied):
+		return out, http.StatusForbidden
+	case errors.Is(err, contract.ErrConsentRequired):
+		return out, http.StatusConflict
+	case errors.Is(err, contract.ErrBudgetExceeded):
+		return out, http.StatusTooManyRequests
 	case errors.Is(err, contract.ErrNoJob):
 		return out, http.StatusNoContent
 	case errors.Is(err, contract.ErrLeaseLost), errors.Is(err, contract.ErrInvalidJob), errors.Is(err, contract.ErrConflict):

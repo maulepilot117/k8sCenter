@@ -57,8 +57,8 @@ exercised in memory here. Provider, storage and UI integration follow later.
 ## Managing connections
 
 The backend stores connection settings and encrypted credentials. Creating,
-listing and checking eligibility perform no provider requests. Provider
-adapters, queue processing and dispatch ship separately.
+listing and checking eligibility perform no provider requests. Only the
+[consent and dispatch path](#consent-and-dispatch) may send model input.
 
 | Collection | Who can write | What to send on POST |
 | --- | --- | --- |
@@ -220,7 +220,7 @@ SELECT key_version, count(*) FROM ai_job_events GROUP BY key_version;
 New records bind the owner, row, purpose, revision and key version inside the
 encrypted envelope. Older grants lack the encrypted owner. Their first rewrap
 checks the original binding, route, row and revision, then binds the owner from
-the policy row. After upgrading, keep schema 49 when disabling AI. Backends
+the policy row. After upgrading, keep schema 50 when disabling AI. Backends
 before schema 46 cannot read new envelopes, even with key version 1.
 
 ## Audit and retention
@@ -287,7 +287,8 @@ match all values. Admission requires at least one matching window and
 capacity in every matching window. A currency cap requires a known
 ceiling in the same currency, including when the cap is zero.
 
-Use `RunBudgeted` inside an authorized `RunAudited` dispatch attempt.
+For queued calls use `Dispatcher.Send` so the reservation, consent claim,
+lease marker and audit attempt commit together.
 Never reuse an attempt ID or automatically retry a failed exchange.
 Timeouts and failed settlements retain the reservation. The provider
 contract limits each exchange to 1 MiB of serialized input, 4 MiB of
@@ -331,7 +332,7 @@ The adapter reports token counts when available and leaves prices unknown.
 
 The recording-server matrix uses synthetic data. Live verification remains
 a release gate for every provider. Use only approved test connections and
-an explicit call and cost cap. This change exposes no dispatch endpoint.
+an explicit call and cost cap. Dispatch is private to the worker listener.
 
 ## Private models and gateways
 
@@ -437,9 +438,8 @@ epoch and live lease. A read that loses its lease can be reassigned twice.
 Waiting for human input releases capacity. Resume only after the backend
 has reauthorized the request and checked the waiting epoch.
 
-Before provider I/O, reserve the attempt and commit `BeginTransfer`.
-Confirm the outcome, settle the reservation and call `CompleteTransfer`
-before continuing. Commit `MarkSubmitted` before sending a Kubernetes
+Use `BeginDispatch` and `EndDispatch` for provider attempts. They own
+the transfer marker and accounting. Commit `MarkSubmitted` before sending a Kubernetes
 write. A lost lease with either marker becomes uncertain. Reconcile writes
 by operation ID. Never replay them automatically. A lease confers no RBAC,
 consent, budget or export permission.
@@ -453,14 +453,64 @@ remains eligible. After five healthy samples, allow one background-capable
 claim per fresh sample. Restore ordinary capacity after ten. These are
 provisional thresholds pending the ARM64 acceptance run.
 
+## Consent and dispatch
+
+AI is off by default. The agent registry is the next phase. In this build
+the backend has no registered transfer source. Approval and probe requests
+therefore fail closed and workers cannot contact a model. The integration
+test supplies a pinned synthetic agent and a recording transport.
+
+The authenticated API accepts these POST requests under `/api/v1/ai`.
+Use a new UUID for each operation and repeat it only for identical retries.
+
+| Path | JSON fields | Result |
+| --- | --- | --- |
+| `/investigations/{id}/consents` | `operationId`, `jobId`, `digest` | Approve an owned investigation preview. |
+| `/connections/{id}/probe` | `operationId`, `jobId`, `digest` | Approve one fixed synthetic request. Shared connections require an administrator. |
+| `/investigations/{id}/stop` | `operationId` | Revoke outstanding consent and interrupt active dispatch. Use a fresh investigation ID to restart. |
+
+The digest is the hex SHA-256 of the exact serialized provider body.
+The backend reconstructs the action, resolves its destination and validates
+the authenticated owner, session and cluster. Approval returns the job ID,
+strict flag and expiry. It never takes messages, tool arguments, model
+choices, credentials or a destination from the browser. A stale preview
+requires a new approval. A denial cannot be overridden by consent.
+
+Consent expires at the earliest of session expiry, scope expiry and 15
+minutes from creation of the server-held preview. Delaying approval
+cannot extend that window. A new approval wakes a waiting job once.
+The first transfer must match the preview. Later
+questions can reuse default consent only inside the same job, pinned
+scope and cumulative byte limit. Strict mode and probes consume approval
+once, even on failure. A retry requires a fresh preview and operation ID.
+Interactive consent never authorizes background monitoring or a write.
+
+The registry must resolve an immutable backend action with a stable
+attempt ID, a verified model and route configuration, filtered evidence
+and conservative usage ceilings. Its authorizer must refresh the session,
+agent revision and every source permission before each transfer. A worker
+supplies only its lease grant. The backend compares the outgoing bytes
+to the recorded digest and repeats authorization after the TLS handshake
+before sending HTTP headers or content. Each output sink must check the
+lease and attempt ID in the transaction that records a visible event.
+No provider I/O runs inside a database transaction.
+
+Stop prevents new sends. Bytes already sent cannot be recalled. A lost
+response or lease leaves the attempt uncertain and retains the usage hold.
+If the backend stops before recording an outcome, the transaction that
+marks the abandoned job uncertain also records the missing outcome.
+Never automatically replay it. Audit records contain attempt and outcome
+metadata. Raw prompts and model output stay out of audit records.
+
 ## Private worker deployment
 
 Helm defaults to `ai.enabled: false`. With AI enabled the backend serves
-`POST /worker/v1/{claim,renew,next,event,finish}` on a separate mTLS listener
-on TCP 9443. These routes are absent from the public API. The worker can
-currently record an empty progress event and put a job into `waiting`.
-Provider dispatch, Kubernetes actions and a live pressure collector are
-outside this phase. Background claims stay paused without fresh samples.
+`POST /worker/v1/{claim,renew,next,dispatch,event,finish}` on a separate
+mTLS listener on TCP 9443. These routes are absent from the public API.
+The worker keeps renewing its lease during dispatch. It receives no model
+credentials, prompts or authority to perform Kubernetes actions. Jobs
+without a registered action wait. Background claims stay paused without
+fresh pressure samples.
 
 Use an installation with PostgreSQL configured and an enforcing CNI.
 For example, add these values to an existing installation after creating

@@ -52,7 +52,6 @@ func NewClient(host, workerID string, cfg *tls.Config) (Client, error) {
 		workerID: workerID,
 		client: &http.Client{
 			Transport:     transport,
-			Timeout:       5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
@@ -72,6 +71,13 @@ func (c *httpClient) post(ctx context.Context, op string, in contract.WorkerRequ
 		return out, ErrStaleLease
 	}
 	in.WorkerID = c.workerID
+	timeout := 5 * time.Second
+	if op == "dispatch" {
+		// Allow the backend's 125s dispatch deadline plus transport time.
+		timeout = 130 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	data, err := json.Marshal(in)
 	if err != nil {
 		return out, errRequest
@@ -133,6 +139,14 @@ func (c *httpClient) Renew(ctx context.Context, g contract.WorkerGrant) (*contra
 func (c *httpClient) Next(ctx context.Context, g contract.WorkerGrant) (string, error) {
 	out, err := c.post(ctx, "next", contract.WorkerRequest{Pool: g.Pool, Grant: &g})
 	return out.Action, err
+}
+
+func (c *httpClient) Dispatch(ctx context.Context, g contract.WorkerGrant) error {
+	out, err := c.post(ctx, "dispatch", contract.WorkerRequest{Pool: g.Pool, Grant: &g})
+	if err == nil && out != (contract.WorkerResponse{}) {
+		return errProtocol
+	}
+	return err
 }
 
 func (c *httpClient) Event(ctx context.Context, g contract.WorkerGrant, e contract.Event) (int64, error) {

@@ -25,6 +25,9 @@ import (
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/capabilities", aiAdmission(4, 60, s.handleAIEligibility))
+	ar.Post("/ai/investigations/{id}/consents", aiAdmission(4, 60, s.handleAIApproval("investigation")))
+	ar.Post("/ai/connections/{id}/probe", aiAdmission(1, 30, s.handleAIApproval("probe")))
+	ar.Post("/ai/investigations/{id}/stop", aiAdmission(4, 60, s.handleAIStop))
 	ar.Get("/ai/me/usage", aiAdmission(4, 60, s.handleAIUsage))
 	admin := ar.With(middleware.RequireAdmin)
 	s.registerAIConnections(admin, "/ai/admin/connections", true)
@@ -155,6 +158,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			entry.OperationID = string(p.OperationID)
 		case *personalConnectionWrite:
 			entry.OperationID = string(p.OperationID)
+		case *aiApprovalRequest:
+			entry.OperationID = string(p.OperationID)
+		case *aiStopRequest:
+			entry.OperationID = string(p.OperationID)
 		}
 	}
 	var data any
@@ -164,6 +171,9 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		}
 		var err error
 		data, err = run(u, e)
+		if errors.Is(err, contract.ErrDispatchDenied) {
+			e.Verdict, e.Outcome = "deny", "denied"
+		}
 		return err
 	})
 	switch {
@@ -173,15 +183,25 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		httputil.WriteErrorWithReason(w, 429, "AI connection limit reached", "connection_limit", nil)
 	case errors.Is(err, contract.ErrConnectionNotFound):
 		httputil.WriteErrorWithReason(w, 404, "AI connection not found", "connection_not_found", nil)
+	case errors.Is(err, contract.ErrNoJob):
+		httputil.WriteErrorWithReason(w, 404, "AI transfer not found", "transfer_not_found", nil)
+	case errors.Is(err, contract.ErrConsentRequired):
+		httputil.WriteErrorWithReason(w, 409, "AI consent required", "consent_required", nil)
+	case errors.Is(err, contract.ErrBudgetExceeded):
+		httputil.WriteErrorWithReason(w, 429, "AI budget exceeded", "budget_exceeded", nil)
 	case errors.Is(err, errAIInvalid), errors.Is(err, contract.ErrInvalidConnection):
 		httputil.WriteErrorWithReason(w, 400, "Invalid AI request", "invalid_request", nil)
 	case errors.Is(err, errAIPolicy):
 		httputil.WriteErrorWithReason(w, 400, "Invalid export policy", "invalid_policy", nil)
-	case errors.Is(err, errAIDenied):
+	case errors.Is(err, errAIDenied), errors.Is(err, contract.ErrDispatchDenied):
 		httputil.WriteErrorWithReason(w, 403, "AI export denied", "export_denied", nil)
 	case connection && errors.Is(err, contract.ErrConflict):
 		httputil.WriteErrorWithReason(w, 409, "AI connection changed", "connection_conflict", nil)
 	case errors.Is(err, contract.ErrConflict):
+		if action == "consent.approve" || action == "probe.approve" || action == "investigation.stop" {
+			httputil.WriteErrorWithReason(w, 409, "AI transfer changed", "transfer_conflict", nil)
+			return
+		}
 		if action == "retention.update" {
 			httputil.WriteErrorWithReason(w, 409, "AI retention changed", "retention_conflict", nil)
 			return

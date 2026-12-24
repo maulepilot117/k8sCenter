@@ -295,6 +295,44 @@ func (p *DestinationPolicy) transport(ctx context.Context, endpoint, trustRef st
 	return &boundTransport{endpoint: *u, transport: tr}, nil
 }
 
+// BindTransferCheck runs the final authorization on the verified TLS
+// connection, after the dialer's second DNS lookup and before net/http can
+// write headers or content. The router creates a private, single-use transport
+// for every request. Recording adapters have no separate dial phase.
+func BindTransferCheck(ctx context.Context, tr http.RoundTripper) error {
+	b, ok := tr.(*boundTransport)
+	if !ok {
+		return BeforeTransfer(ctx)
+	}
+	t := b.transport
+	if b.used.Load() || t.DialTLSContext != nil || t.DialContext == nil || t.TLSClientConfig == nil {
+		return errDestination
+	}
+	// VerifyConnection can run before the last TLS 1.2 handshake flight.
+	// Hold the socket until the full handshake AND authorization succeed.
+	// net/http may detach its dial context. Keep the original attempt's
+	// cancellation and deadline for both the pinned dial and the final gate.
+	t.DialTLSContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+		raw, err := t.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		conn := tls.Client(raw, t.TLSClientConfig)
+		handshake, cancel := context.WithTimeout(ctx, t.TLSHandshakeTimeout)
+		err = conn.HandshakeContext(handshake)
+		cancel()
+		if err == nil {
+			err = BeforeTransfer(ctx)
+		}
+		if err != nil {
+			raw.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+	return nil
+}
+
 // Each approved provider attempt gets a single-use transport. Reject 3xx
 // before http.Client can interpret Location or forward credentials.
 type boundTransport struct {

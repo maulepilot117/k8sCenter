@@ -22,11 +22,12 @@ type GatewayBinder interface {
 var _ GatewayBinder = (*ai.ApprovedGateway)(nil)
 
 type gatewayProtocol struct {
-	binder GatewayBinder
-	policy ai.GatewayPolicy
-	model  ai.Model
-	scope  contract.Scope
-	used   atomic.Bool
+	beforeSend func(context.Context, http.RoundTripper, []byte) error
+	binder     GatewayBinder
+	policy     ai.GatewayPolicy
+	model      ai.Model
+	scope      contract.Scope
+	used       atomic.Bool
 }
 
 func newGateway(d Dependencies) (Adapter, error) {
@@ -163,6 +164,11 @@ func (p *gatewayProtocol) open(ctx context.Context, r ai.Route, body []byte) (io
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if p.beforeSend != nil {
+		if err := p.beforeSend(ctx, tr, body); err != nil {
+			return nil, err
+		}
 	}
 	res, err := tr.RoundTrip(req)
 	if res == nil || res.Body == nil {

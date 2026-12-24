@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/provider"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -232,10 +233,15 @@ func main() {
 			dbPing = db.Ping
 			dbPool = db.Pool
 			aiStore := initAIStore(db, cfg)
+			var transfers *provider.Coordinator
 			rotateAI := aiStore != nil && cfg.AI.KeyFile != ""
 			if aiStore != nil {
 				if router := initAIRouter(aiStore, cfg.AI, k8sClient.BaseConfig().Host); router != nil {
 					aiService = &ai.Service{Store: aiStore, Audit: aiStore, Usage: aiStore, Router: router}
+					// Deny all transfers until a registered agent supplies an
+					// owned action and a live source authorizer.
+					transfers = &provider.Coordinator{Service: aiService, Store: aiStore}
+					aiService.Transfers = transfers
 				}
 			} else {
 				// Expiry is independent of provider access and key availability.
@@ -303,7 +309,7 @@ func main() {
 			// Close database on shutdown
 			defer db.Close()
 			if aiService != nil && cfg.AI.WorkerEnabled {
-				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore)
+				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, transfers)
 				defer stopWorkers()
 			}
 		}

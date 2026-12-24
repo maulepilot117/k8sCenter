@@ -16,6 +16,7 @@ type Client interface {
 	Claim(context.Context, string) (*contract.WorkerGrant, error)
 	Renew(context.Context, contract.WorkerGrant) (*contract.WorkerGrant, error)
 	Next(context.Context, contract.WorkerGrant) (string, error)
+	Dispatch(context.Context, contract.WorkerGrant) error
 	Event(context.Context, contract.WorkerGrant, contract.Event) (int64, error)
 	Finish(context.Context, contract.WorkerGrant, string) error
 }
@@ -103,12 +104,21 @@ func runJob(parent context.Context, client Client, initial *contract.WorkerGrant
 		}
 	}()
 
-	// Until dispatch is available only the server-authorized wait action exists.
 	action, err := client.Next(ctx, *initial)
 	if err != nil {
 		return err
 	}
-	if action != "wait" {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	switch action {
+	case "dispatch":
+		// Keep renewing during the call. Never retry an ambiguous result.
+		if err := client.Dispatch(ctx, *current.Load()); err != nil {
+			return err
+		}
+	case "wait":
+	default:
 		return contract.ErrInvalidJob
 	}
 	if err := context.Cause(ctx); err != nil {

@@ -151,35 +151,42 @@ func (s *AIStore) Settle(ctx context.Context, attemptID string, actual contract.
 		return contract.ErrInvalidUsage
 	}
 	return pgx.BeginTxFunc(ctx, s.db.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		maximum := contract.Usage{BytesKnown: true, InputKnown: true, OutputKnown: true}
-		err := tx.QueryRow(ctx, `SELECT max_bytes,max_input_tokens,max_output_tokens,
+		return settleBudget(ctx, tx, attemptID, actual, false)
+	})
+}
+
+// A dispatch reservation must settle inside EndDispatch with its outcome and
+// job fence. Check ownership in the same snapshot as the reservation lookup.
+func settleBudget(ctx context.Context, tx pgx.Tx, attemptID string, actual contract.Usage, dispatch bool) error {
+	maximum := contract.Usage{BytesKnown: true, InputKnown: true, OutputKnown: true}
+	err := tx.QueryRow(ctx, `SELECT max_bytes,max_input_tokens,max_output_tokens,
             max_cost_micros IS NOT NULL,coalesce(max_cost_micros,0),currency
-            FROM ai_reservations WHERE attempt_id=$1 AND settled_at IS NULL FOR UPDATE`, attemptID).
-			Scan(&maximum.Bytes, &maximum.InputTokens, &maximum.OutputTokens, &maximum.CostKnown, &maximum.CostMicros, &maximum.Currency)
-		if err == pgx.ErrNoRows {
-			return contract.ErrConflict
-		}
-		if err != nil {
-			return err
-		}
-		if !actual.Fits(maximum) {
-			return contract.ErrInvalidUsage
-		}
-		tag, err := tx.Exec(ctx, `UPDATE ai_reservations SET settled_at=clock_timestamp(),
+            FROM ai_reservations WHERE attempt_id=$1 AND settled_at IS NULL
+              AND EXISTS (SELECT FROM ai_dispatches WHERE attempt_id=$1) = $2 FOR UPDATE`, attemptID, dispatch).
+		Scan(&maximum.Bytes, &maximum.InputTokens, &maximum.OutputTokens, &maximum.CostKnown, &maximum.CostMicros, &maximum.Currency)
+	if err == pgx.ErrNoRows {
+		return contract.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if !actual.Fits(maximum) {
+		return contract.ErrInvalidUsage
+	}
+	tag, err := tx.Exec(ctx, `UPDATE ai_reservations SET settled_at=clock_timestamp(),
             actual_bytes=CASE WHEN $2 THEN $3::bigint END,
             actual_input_tokens=CASE WHEN $4 THEN $5::bigint END,
             actual_output_tokens=CASE WHEN $6 THEN $7::bigint END,
             actual_cost_micros=CASE WHEN $8 THEN $9::bigint END,
             currency=CASE WHEN $8 THEN $10 ELSE currency END
             WHERE attempt_id=$1 AND settled_at IS NULL`, attemptID, actual.BytesKnown, actual.Bytes,
-			actual.InputKnown, actual.InputTokens, actual.OutputKnown, actual.OutputTokens,
-			actual.CostKnown, actual.CostMicros, actual.Currency)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
-			return contract.ErrConflict
-		}
-		return nil
-	})
+		actual.InputKnown, actual.InputTokens, actual.OutputKnown, actual.OutputTokens,
+		actual.CostKnown, actual.CostMicros, actual.Currency)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return contract.ErrConflict
+	}
+	return nil
 }

@@ -26,11 +26,12 @@ type PolicyStore interface {
 }
 
 type Service struct {
-	Router  *Router
-	Store   PolicyStore
-	Clients k8s.ClusterClients
-	Audit   AuditStore
-	Usage   UsageReader
+	Transfers Transfers
+	Router    *Router
+	Store     PolicyStore
+	Clients   k8s.ClusterClients
+	Audit     AuditStore
+	Usage     UsageReader
 }
 
 func denied() contract.Decision { return contract.Decision{Reason: "export_denied"} }

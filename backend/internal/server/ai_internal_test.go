@@ -61,6 +61,25 @@ type workerQueueProbe struct {
 	mu                       sync.Mutex
 	lease                    contract.Lease
 	claims, events, finished int
+	readyChecks, dispatched  int
+}
+
+func (q *workerQueueProbe) Ready(_ context.Context, l contract.Lease) (bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.readyChecks++
+	return q.readyChecks == 2 && l == q.lease, nil
+}
+
+func (q *workerQueueProbe) Dispatch(ctx context.Context, l contract.Lease) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.dispatched++
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) < 120*time.Second || time.Until(deadline) > 125*time.Second || l != q.lease {
+		return contract.ErrInvalidJob
+	}
+	return nil
 }
 
 func (q *workerQueueProbe) ClaimScheduled(_ context.Context, workerID, pool string, allow func() bool) (contract.Lease, error) {
@@ -113,7 +132,7 @@ func (q *workerQueueProbe) Finish(ctx context.Context, l contract.Lease, status 
 func TestAIWorkerIsolation(t *testing.T) {
 	roots, issue := workerPKI(t)
 	q := &workerQueueProbe{}
-	srv, err := NewAIWorkerServer(q, issue("backend.test", x509.ExtKeyUsageServerAuth), roots, []string{"shared"})
+	srv, err := NewAIWorkerServer(q, issue("backend.test", x509.ExtKeyUsageServerAuth), roots, []string{"shared"}, q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +140,7 @@ func TestAIWorkerIsolation(t *testing.T) {
 		t.Fatalf("unexpected private address %s", srv.Addr)
 	}
 	server := httptest.NewUnstartedServer(srv.Handler)
+	server.Config.WriteTimeout = srv.WriteTimeout
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.TLS = srv.TLSConfig.Clone()
 	server.StartTLS()
@@ -151,7 +171,9 @@ func TestAIWorkerIsolation(t *testing.T) {
 		}
 		var result contract.WorkerResponse
 		if want == 200 {
-			if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+			decoder := json.NewDecoder(res.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&result); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -167,6 +189,7 @@ func TestAIWorkerIsolation(t *testing.T) {
 	call(good, "claim", r, 403)
 	r.Pool = "shared"
 	call(good, "next", r, 403)
+	call(good, "dispatch", r, 403)
 	if q.claims != 0 {
 		t.Fatal("unauthorized claim reached store")
 	}
@@ -176,6 +199,7 @@ func TestAIWorkerIsolation(t *testing.T) {
 	}
 	call(good, "claim", contract.WorkerRequest{Pool: r.Pool, WorkerID: r.WorkerID}, 204)
 	call(issueWorker("shared"), "next", r, 403)
+	call(issueWorker("shared"), "dispatch", r, 403)
 	other := r
 	other.WorkerID = uuid.NewString()
 	call(good, "next", other, 403)
@@ -184,6 +208,7 @@ func TestAIWorkerIsolation(t *testing.T) {
 	other = r
 	other.Grant = &forged
 	call(good, "next", other, 403)
+	call(good, "dispatch", other, 403)
 	// Even a correctly signed, expired grant must fail while the database
 	// still holds a live lease for this epoch.
 	expired := *r.Grant
@@ -196,11 +221,44 @@ func TestAIWorkerIsolation(t *testing.T) {
 	other = r
 	other.Grant = &expired
 	call(good, "next", other, 409)
+	call(good, "dispatch", other, 409)
 	r.Grant = call(good, "renew", r, 200).Grant
 	if got := call(good, "next", r, 200).Action; got != "wait" {
 		t.Fatalf("unexpected action %q", got)
 	}
+	if got := call(good, "next", r, 200); got != (contract.WorkerResponse{Action: "dispatch"}) {
+		t.Fatal("expected only a dispatch instruction")
+	}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, override := range []string{`"input":"not allowed"`, `"messages":[]`, `"event":null`, `"status":""`} {
+		body := append(bytes.Clone(raw[:len(raw)-1]), ","+override+"}"...)
+		res, err := good.Post(server.URL+"/worker/v1/dispatch", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("extra dispatch field accepted, status %d", res.StatusCode)
+		}
+	}
+	// A full dispatch pool must not prevent renewal.
+	api := srv.Handler.(*workerAPI)
+	for range cap(api.dispatching) {
+		api.dispatching <- struct{}{}
+	}
+	call(good, "dispatch", r, 429)
+	r.Grant = call(good, "renew", r, 200).Grant
+	for range cap(api.dispatching) {
+		<-api.dispatching
+	}
+	if got := call(good, "dispatch", r, 200); got != (contract.WorkerResponse{}) {
+		t.Fatal("dispatch exposed data to worker")
+	}
 	r.Event = &contract.Event{JobID: r.Grant.Lease.JobID, Kind: "progress", Payload: []byte("private")}
+	call(good, "dispatch", r, 400)
 	call(good, "event", r, 400)
 	r.Event.Payload = nil
 	if seq := call(good, "event", r, 200).Sequence; seq != 1 {
@@ -208,6 +266,7 @@ func TestAIWorkerIsolation(t *testing.T) {
 	}
 	r.Event = nil
 	r.Status = "completed"
+	call(good, "dispatch", r, 400)
 	call(good, "finish", r, 400)
 	r.Status = "waiting"
 	call(good, "finish", r, 200)
@@ -215,9 +274,10 @@ func TestAIWorkerIsolation(t *testing.T) {
 	r.Status = ""
 	call(good, "renew", r, 409)
 	call(good, "next", r, 409)
+	call(good, "dispatch", r, 409)
 	r.Event = &contract.Event{JobID: r.Grant.Lease.JobID, Kind: "progress"}
 	call(good, "event", r, 409)
-	if q.events != 1 || q.finished != 1 {
+	if q.events != 1 || q.finished != 1 || q.readyChecks != 2 || q.dispatched != 1 {
 		t.Fatal("stale mutation")
 	}
 
@@ -229,7 +289,7 @@ func TestAIWorkerIsolation(t *testing.T) {
 	svc, _ := aiFixture(t)
 	public, _ := changesFullServer(t, nil, nil, nil, func(d *Deps) { d.Config = cfg; d.AI = svc })
 	for _, base := range []string{"/worker/v1/", "/api/v1/worker/v1/"} {
-		for _, op := range []string{"claim", "renew", "next", "event", "finish"} {
+		for _, op := range []string{"claim", "renew", "next", "dispatch", "event", "finish"} {
 			rec := aiRequest(t, public, nil, "POST", base+op, "{}")
 			if rec.Code != 404 {
 				t.Fatalf("public %s%s: %d", base, op, rec.Code)

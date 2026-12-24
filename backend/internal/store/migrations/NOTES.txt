@@ -1457,3 +1457,19 @@ Unset the variable. Check SELECT version, dirty FROM schema_migrations;
 and confirm a single clean version 48 row before deploying a version 48
 backend. Do not delete history, reset pool settings or force a version
 to bypass a refusal. A raw migrate down can leave a dirty marker.
+
+000050_ai_consent
+
+Disable AI and retain schema 50 for operational rollback. The consent scope
+uses the existing encrypted job record. Retain its keyring. The down migration
+refuses to run with any consent, dispatch, stop or incompatible audit history.
+
+For an unused installation, stop all writers and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target database URL with
+the startup schema. From backend/ run
+
+    go run ./cmd/rollback-ai-policy -from 50
+
+Unset the variable. Verify a single clean version 49 row in schema_migrations
+before running a version 49 backend. Never delete records or force a version
+change to bypass a refusal.

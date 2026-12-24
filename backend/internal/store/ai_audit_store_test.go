@@ -104,7 +104,7 @@ func TestAIAuditStore(t *testing.T) {
 func TestAIAuditRetention(t *testing.T) {
 	// Retention is global. Never change settings or prune the shared test DB.
 	m, pool := migrationScratchDB(t)
-	if err := m.Migrate(46); err != nil {
+	if err := m.Up(); err != nil {
 		t.Fatal(err)
 	}
 	s := NewAIStore(&DB{Pool: pool}, "local", "")

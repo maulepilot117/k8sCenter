@@ -56,6 +56,7 @@ func testGrant() contract.WorkerGrant {
 type scriptedClient struct {
 	t                                  *testing.T
 	claims, renewals, events, finishes int
+	dispatches                         int
 	delay                              time.Duration
 	failure                            string
 }
@@ -77,7 +78,7 @@ func (c *scriptedClient) Claim(ctx context.Context, pool string) (*contract.Work
 
 func (c *scriptedClient) Renew(ctx context.Context, g contract.WorkerGrant) (*contract.WorkerGrant, error) {
 	c.renewals++
-	if c.failure == "renew" {
+	if c.failure == "renew" || c.failure == "dispatch-revoked" {
 		return nil, contract.ErrLeaseLost
 	}
 	if c.failure == "stall" {
@@ -96,9 +97,25 @@ func (c *scriptedClient) Next(ctx context.Context, g contract.WorkerGrant) (stri
 	case <-time.After(c.delay):
 	}
 	if c.failure == "unexpected" {
+		return "unapproved", nil
+	}
+	if strings.HasPrefix(c.failure, "dispatch") {
 		return "dispatch", nil
 	}
 	return "wait", nil
+}
+
+func (c *scriptedClient) Dispatch(ctx context.Context, g contract.WorkerGrant) error {
+	c.dispatches++
+	if c.failure == "dispatch-lost" {
+		return errors.New("response lost")
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(31 * time.Second):
+		return nil
+	}
 }
 
 func (c *scriptedClient) Event(ctx context.Context, g contract.WorkerGrant, e contract.Event) (int64, error) {
@@ -106,7 +123,7 @@ func (c *scriptedClient) Event(ctx context.Context, g contract.WorkerGrant, e co
 	if e.JobID != g.Lease.JobID || e.Kind != "progress" || len(e.Payload) != 0 || len(e.EvidenceIDs) != 0 {
 		c.t.Error("invalid progress event")
 	}
-	if c.delay > contract.HeartbeatInterval && g.Token != "renewed" {
+	if (c.delay > contract.HeartbeatInterval || c.dispatches > 0) && g.Token != "renewed" {
 		c.t.Error("event used old grant")
 	}
 	if c.failure == "event" {
@@ -133,6 +150,9 @@ func TestWorkerRun(t *testing.T) {
 		renewals, events, finishes int
 	}{
 		{"wait", 0, 0, 1, 1},
+		{"dispatch", 0, 3, 1, 1},
+		{"dispatch-lost", 0, 0, 0, 0},
+		{"dispatch-revoked", 0, 1, 0, 0},
 		{"heartbeat", 31 * time.Second, 3, 1, 1},
 		{"renew", 12 * time.Second, 1, 0, 0},
 		{"expiry", 2 * time.Second, 0, 0, 0},
@@ -149,6 +169,13 @@ func TestWorkerRun(t *testing.T) {
 				defer cancel()
 				if err := Run(ctx, client, "shared"); !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("Run: %v", err)
+				}
+				want := 0
+				if strings.HasPrefix(tc.name, "dispatch") {
+					want = 1
+				}
+				if client.dispatches != want {
+					t.Fatalf("dispatches=%d, want %d", client.dispatches, want)
 				}
 				if client.claims < 2 || client.claims > 36 || client.renewals != tc.renewals || client.events != tc.events || client.finishes != tc.finishes {
 					t.Fatalf("calls: claims=%d renewals=%d events=%d finishes=%d", client.claims, client.renewals, client.events, client.finishes)

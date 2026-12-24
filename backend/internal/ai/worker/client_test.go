@@ -115,6 +115,13 @@ func TestWorkerClient(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]string{"action": "wait", "unexpected": "extra field"})
 		case 13:
 			json.NewEncoder(w).Encode(contract.WorkerResponse{Action: strings.Repeat("x", 17<<10)})
+		case 14:
+			if r.URL.Path != "/worker/v1/dispatch" || req.Grant == nil || req.Grant.Token != "renewed" || req.Event != nil || req.Status != "" {
+				t.Error("invalid dispatch")
+			}
+			json.NewEncoder(w).Encode(contract.WorkerResponse{})
+		case 15:
+			json.NewEncoder(w).Encode(contract.WorkerResponse{Action: "wait"})
 		default:
 			t.Error("unexpected extra request")
 		}
@@ -170,7 +177,13 @@ func TestWorkerClient(t *testing.T) {
 			t.Error("accepted malformed response")
 		}
 	}
-	if calls.Load() != 13 {
+	if err := c.Dispatch(ctx, *g); err != nil {
+		t.Fatal("dispatch", err)
+	}
+	if err := c.Dispatch(ctx, *g); !errors.Is(err, errProtocol) {
+		t.Error("accepted unexpected dispatch response")
+	}
+	if calls.Load() != 15 {
 		t.Errorf("got %d requests", calls.Load())
 	}
 }

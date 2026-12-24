@@ -39,7 +39,8 @@ type AuditEntry struct {
 func ValidAuditAction(action string) bool {
 	switch action {
 	case "dispatch", "policy.replace", "eligibility.check", "retention.update",
-		"connection.create", "connection.update", "connection.revoke":
+		"connection.create", "connection.update", "connection.revoke",
+		"consent.approve", "probe.approve", "investigation.stop":
 		return true
 	}
 	return false
@@ -71,7 +72,7 @@ func (e AuditEntry) Validate() error {
 		}
 	case "outcome":
 		switch e.Outcome {
-		case "success", "failure", "denied", "conflict":
+		case "success", "failure", "denied", "conflict", "uncertain":
 		default:
 			return invalid
 		}

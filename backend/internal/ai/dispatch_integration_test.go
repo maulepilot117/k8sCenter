@@ -1,0 +1,217 @@
+package ai_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/ai/provider"
+	"github.com/kubecenter/kubecenter/internal/auth"
+	"github.com/kubecenter/kubecenter/internal/k8s"
+	"github.com/kubecenter/kubecenter/internal/store"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+)
+
+func TestNoAgentRegistered(t *testing.T) {
+	c := &provider.Coordinator{}
+	l := contract.Lease{JobID: uuid.NewString()}
+	if ready, err := c.Ready(t.Context(), l); err != nil || ready {
+		t.Fatal("unregistered agent may run")
+	}
+	if err := c.Dispatch(t.Context(), l); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatal(err)
+	}
+	if _, err := c.Preview(context.Background(), &auth.User{ID: "owner"}, "local", l.JobID); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatal(err)
+	}
+}
+
+// Queue capacity is installation-wide. Use a disposable database per test.
+func transferDatabase(t *testing.T) *store.DB {
+	t.Helper()
+	raw := os.Getenv("KUBECENTER_TEST_DATABASE_URL")
+	if raw == "" {
+		if os.Getenv("KUBECENTER_TEST_REQUIRE_DATABASE") == "1" {
+			t.Fatal("test database required")
+		}
+		t.Skip("requires KUBECENTER_TEST_DATABASE_URL")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "postgresql" && u.Scheme != "postgres" || u.Query().Has("dbname") {
+		t.Fatal("invalid test database URL")
+	}
+	admin, err := pgx.Connect(t.Context(), raw)
+	if err != nil {
+		t.Fatal("cannot connect to test database")
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	name := "transfer_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	ident := pgx.Identifier{name}.Sanitize()
+	if _, err = admin.Exec(t.Context(), "CREATE DATABASE "+ident); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := admin.Exec(ctx, "DROP DATABASE "+ident); err != nil {
+			t.Error(err)
+		}
+	})
+	u.Path = "/" + name
+	u.RawPath = ""
+	db, err := store.New(t.Context(), u.String(), 0, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+type transferCluster struct {
+	k8s.ClusterClients
+	dyn dynamic.Interface
+}
+
+func (c transferCluster) TargetSchemaFor(context.Context, string, string, []string) (*k8s.TargetSchema, error) {
+	return &k8s.TargetSchema{ClusterID: "local", Generation: "local"}, nil
+}
+func (c transferCluster) DynamicClientForCluster(context.Context, string, string, []string) (dynamic.Interface, error) {
+	return c.dyn, nil
+}
+
+type transferRecorder struct {
+	calls    int
+	body     []byte
+	redirect bool
+}
+
+func (r *transferRecorder) BindGateway(context.Context, contract.Scope, ai.Route, ai.GatewayPolicy, bool) (http.RoundTripper, []byte, error) {
+	return r, []byte("synthetic"), nil
+}
+func (r *transferRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.calls++
+	defer req.Body.Close()
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	r.body = body
+	if r.redirect {
+		return &http.Response{StatusCode: 307, Header: http.Header{"Location": {"https://unapproved.invalid"}}, Body: http.NoBody}, nil
+	}
+	const reply = `data: {"id":"chat","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chat","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chat","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}
+
+data: [DONE]
+
+`
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(reply))}, nil
+}
+
+func TestAIDispatchIntegration(t *testing.T) {
+	ctx := t.Context()
+	db := transferDatabase(t)
+	s := store.NewAIStore(db, "local", strings.Repeat("k", 32))
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.NewClusterStore(db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"))
+	c, err := s.SaveConnection(ctx, "admin", contract.Connection{Shared: true, Kind: "litellm", Endpoint: "https://gateway.example"}, []byte("synthetic"))
+	must(err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	p, err := s.Policies(ctx, "local")
+	must(err)
+	owner := &auth.User{ID: uuid.NewString(), SessionID: uuid.NewString(), KubernetesUsername: "operator"}
+	scope := contract.Scope{ActorID: owner.ID, SessionID: owner.SessionID, InvestigationID: uuid.NewString(), ClusterID: "local", Generation: "local", BindingID: p.BindingID, PolicyRev: 1, RouteID: c.ID, RouteRev: c.Revision, AgentID: "synthetic", AgentRev: 1, Model: "review", Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{"core/v1/pods/dev/web/uid"}, Fields: []string{"status"}, Tools: []string{"read"}, Since: now.Add(-time.Hour), Until: now, ExpiresAt: now.Add(time.Hour), MaxBytes: 16384}
+	rule := contract.Policy{Effect: "allow", ActorIDs: []string{owner.ID}, Profile: scope.Profile, Namespaces: scope.Namespaces, Targets: scope.Targets, Fields: scope.Fields, Tools: scope.Tools, ExpiresAt: scope.ExpiresAt}
+	grant := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.ID, RouteRev: c.Revision, AgentID: scope.AgentID, AgentRev: 1, Model: scope.Model, Rules: []contract.Policy{rule}}
+	p.Grants = []contract.ExportGrant{grant}
+	must(s.PutPolicies(ctx, "admin", p))
+	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), ActorID: owner.ID, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Calls: 5, Bytes: 32768, Tokens: 8192}))
+	jobID, err := s.Enqueue(ctx, contract.Job{ID: uuid.NewString(), Scope: scope, InputRef: uuid.NewString(), Pool: "interactive", Deadline: now.Add(time.Minute * 5)})
+	must(err)
+	l, err := s.Claim(ctx, uuid.NewString(), "shared")
+	must(err)
+	pod := &unstructured.Unstructured{Object: map[string]any{"kind": "Pod", "apiVersion": "v1", "metadata": map[string]any{"namespace": "dev", "name": "web", "uid": "uid"}}}
+	svc := &ai.Service{Store: s, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}, Clients: transferCluster{dyn: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), pod)}}
+
+	q := contract.Request{Scope: scope, Messages: []contract.Message{{Role: "user", Content: "filtered question"}}, EvidenceIDs: []string{"e1"}, MaxOutputTokens: 128}
+	rec := &transferRecorder{}
+	maxUsage := contract.Usage{BytesKnown: true, Bytes: 4096, InputTokens: 512, InputKnown: true, OutputTokens: 128, OutputKnown: true}
+	dep := provider.Dependencies{GatewayBinder: rec, Gateway: ai.GatewayPolicy{Kind: c.Kind, RouteID: c.ID, Revision: c.Revision, Endpoint: c.Endpoint, Model: scope.Model, Tenant: "ops", Auth: "virtual", CredentialSHA256: sha256.Sum256([]byte("synthetic"))}, Model: ai.Model{ID: scope.Model, ContextLimit: new(int64(4096)), Streaming: new(true)}, Maximum: maxUsage, Timeout: 5 * time.Second}
+	dep.Route, err = svc.Router.Resolve(ctx, scope)
+	must(err)
+	dep.Decision = contract.Decision{Scope: scope, Allowed: true}
+	prepared, err := provider.PrepareTransfer(dep, q, "investigation")
+	must(err)
+	a := provider.TransferAction{Preview: contract.TransferPreview{PreviewedAt: now, JobID: jobID, GrantID: grant.ID, Purpose: "investigation", Maximum: maxUsage, Request: q}, Dependencies: dep, AttemptID: uuid.NewString(),
+		Authorize: func(_ context.Context, r contract.Request) (*auth.User, time.Time, error) {
+			if r.Scope.AgentID != "synthetic" || r.Scope.AgentRev != 1 || len(r.EvidenceIDs) != 1 || r.EvidenceIDs[0] != "e1" {
+				return nil, time.Time{}, contract.ErrDispatchDenied
+			}
+			return owner, scope.ExpiresAt, nil
+		}, Emit: func(ctx context.Context, lease contract.Lease, attempt string, _ contract.Delta) error {
+			var live bool
+			err := db.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM ai_jobs WHERE id=$1 AND worker_id=$2 AND epoch=$3 AND attempt_id=$4 AND lease_until>clock_timestamp())", lease.JobID, lease.WorkerID, lease.Epoch, attempt).Scan(&live)
+			if err != nil || !live {
+				return contract.ErrLeaseLost
+			}
+			return nil
+		}}
+	co := provider.Coordinator{Store: s, Service: svc, Resolve: func(context.Context, string) (provider.TransferAction, error) { return a, nil }}
+	if ready, err := co.Ready(ctx, l); err != nil || ready {
+		t.Fatal("ready before consent")
+	}
+	preview, err := co.Preview(ctx, owner, "local", jobID)
+	must(err)
+	consent, err := co.Approve(ctx, owner, preview, uuid.NewString(), prepared.Digest())
+	must(err)
+	a.ConsentID = consent.ID
+	if ready, err := co.Ready(ctx, l); err != nil || !ready {
+		t.Fatalf("approved job unavailable: %v", err)
+	}
+	must(co.Dispatch(ctx, l))
+	if rec.calls != 1 || sha256.Sum256(rec.body) != consent.Digest || strings.Contains(string(rec.body), scope.SessionID) {
+		t.Fatal("provider bytes differ from preview")
+	}
+	if err := co.Dispatch(ctx, l); err == nil || rec.calls != 1 {
+		t.Fatal("worker redelivery sent twice")
+	}
+
+	rec.redirect = true
+	a.AttemptID = uuid.NewString()
+	a.Preview.Request.Messages = []contract.Message{{Role: "user", Content: "filtered follow-up"}}
+	if err := co.Dispatch(ctx, l); err == nil || rec.calls != 2 {
+		t.Fatalf("redirect: calls=%d, err=%v", rec.calls, err)
+	}
+	var outcomes int
+	must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_audit_events WHERE operation_id=$1 AND ((phase='attempt' AND verdict='allow') OR (phase='outcome' AND outcome IN ('success','uncertain')))", consent.ID).Scan(&outcomes))
+	if outcomes != 4 {
+		t.Fatalf("attempts and outcomes: %d", outcomes)
+	}
+	must(co.Stop(ctx, owner, scope.ClusterID, scope.InvestigationID, uuid.NewString()))
+	if err := co.Dispatch(ctx, l); err == nil || rec.calls != 2 {
+		t.Fatal("transfer resumed after stop")
+	}
+}

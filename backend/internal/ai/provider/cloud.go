@@ -36,6 +36,7 @@ type Dependencies struct {
 }
 
 type cloudProtocol struct {
+	beforeSend          func(context.Context, http.RoundTripper, []byte) error
 	kind                string
 	binder              CloudBinder
 	identity            ai.CloudIdentity
@@ -157,6 +158,11 @@ func (p *cloudProtocol) open(ctx context.Context, r ai.Route, body []byte) (io.R
 		return nil, err
 	}
 	// RoundTrip directly. Redirects, alternate hosts and retries are forbidden.
+	if p.beforeSend != nil {
+		if err := p.beforeSend(ctx, b.Provider, body); err != nil {
+			return nil, err
+		}
+	}
 	res, err := b.Provider.RoundTrip(req)
 	if res == nil || res.Body == nil {
 		return nil, errProvider

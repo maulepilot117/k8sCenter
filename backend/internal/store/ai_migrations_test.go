@@ -446,3 +446,74 @@ func TestAIJobsMigration(t *testing.T) {
 		t.Fatalf("retained jobs = %d: %v", n, err)
 	}
 }
+
+func TestAIConsentMigration(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
+	if err := m.Migrate(49); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_jobs(id,owner_id,pool,status,deadline,ciphertext,key_version)
+	    VALUES(gen_random_uuid(),'owner','interactive','queued',now()+interval '1 hour','opaque',1)`); err != nil {
+		t.Fatal(err)
+	}
+	assertClean := func(want uint) {
+		t.Helper()
+		if v, dirty, err := m.Version(); err != nil || dirty || v != want {
+			t.Fatalf("version %d dirty %t: %v", v, dirty, err)
+		}
+		if columnExists(t, pool, "ai_consents", "id") != (want == 50) || columnExists(t, pool, "ai_dispatches", "attempt_id") != (want == 50) || columnExists(t, pool, "ai_consent_stops", "job_id") != (want == 50) {
+			t.Fatalf("schema at %d", want)
+		}
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM ai_jobs WHERE owner_id='owner'").Scan(&n); err != nil || n != 1 {
+			t.Fatalf("existing job lost: %v", err)
+		}
+	}
+	if err := m.Migrate(50); err != nil {
+		t.Fatal(err)
+	}
+	assertClean(50)
+	if err := RollbackAIConsentMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	assertClean(49)
+	if err := m.Migrate(50); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO ai_audit_events(actor_id,attempt_id,operation_id,action,phase)
+	    VALUES ('owner',gen_random_uuid(),gen_random_uuid(),'investigation.stop','attempt')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIConsentMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("audit guard: %v", err)
+	}
+	assertClean(50)
+	if _, err := pool.Exec(ctx, `DELETE FROM ai_audit_events`); err != nil {
+		t.Fatal(err)
+	}
+	insert := `INSERT INTO ai_consents(id,job_id,grant_id,policy_revision,purpose,strict,digest,scope_hash,stop_key,expires_at)
+	    SELECT gen_random_uuid(),id,gen_random_uuid(),1,'investigation',true,$1,decode(repeat('ab',32),'hex'),decode(repeat('cd',32),'hex'),now()+interval '1 minute' FROM ai_jobs`
+	if _, err := pool.Exec(ctx, insert, []byte("short")); !isPgError(err, "23514") {
+		t.Fatalf("digest constraint: %v", err)
+	}
+	if _, err := pool.Exec(ctx, insert, make([]byte, 32)); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIConsentMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("history guard: %v", err)
+	}
+	assertClean(50)
+	for range 2 {
+		db, err := New(ctx, url, 0, 0, testLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM ai_consents`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("approval lost after restarts: %v", err)
+	}
+}

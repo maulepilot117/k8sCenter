@@ -262,16 +262,24 @@ func (s *AIStore) readJob(ctx context.Context, tx pgx.Tx, l contract.Lease) (con
 	if err != nil {
 		return contract.Job{}, err
 	}
-	raw, err := s.Open(jobBinding(owner, l.JobID), c, version)
+	j, err := s.decodeJob(owner, l.JobID, pool, deadline, c, version)
+	if err != nil {
+		return contract.Job{}, err
+	}
+	j.Status = "running"
+	return j, nil
+}
+
+func (s *AIStore) decodeJob(owner, id, pool string, deadline time.Time, c []byte, version int) (contract.Job, error) {
+	raw, err := s.Open(jobBinding(owner, id), c, version)
 	if err != nil {
 		return contract.Job{}, err
 	}
 	var j storedJob
-	if json.Unmarshal(raw, &j) != nil || j.ID != l.JobID || j.Scope.ActorID != owner || j.Pool != pool ||
+	if json.Unmarshal(raw, &j) != nil || j.ID != id || j.Scope.ActorID != owner || j.Pool != pool ||
 		!j.Deadline.Truncate(time.Microsecond).Equal(deadline) {
 		return contract.Job{}, errAIRecord
 	}
 	j.Scope.Groups = j.Groups
-	j.Status = "running"
 	return j.Job, nil
 }
