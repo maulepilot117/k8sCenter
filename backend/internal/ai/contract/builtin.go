@@ -1,0 +1,21 @@
+package contract
+
+// BuiltinAgent contains only catalog metadata. The route, model, audience
+// and target permissions must all come from an explicit installation grant.
+func BuiltinAgent(id string) (AgentRevision, bool) {
+	c := AgentConfig{MaxLevel: 1, MaxCalls: 6, MaxSeconds: 120, MaxBytes: 1 << 20}
+	switch id {
+	case "general":
+		c.Name = "General Assistant"
+		c.Description = "Answer questions about explicitly selected Kubernetes resources."
+		c.Instructions = "Explain the supplied evidence, cite its sources and flag missing facts. Do not propose writes."
+	case "sre":
+		c.Name = "SRE"
+		c.Description = "Correlate deployment status, events and dependencies."
+		c.Instructions = "Explain likely causes using authorized evidence. Distinguish observations from hypotheses and identify missing sources."
+		c.Tools = []ToolRef{{"deployment-status", 1}, {"events", 1}, {"dependency-graph", 1}}
+	default:
+		return AgentRevision{}, false
+	}
+	return AgentRevision{ID: id, Revision: 1, ActiveRev: 1, State: "published", Action: "seed", OwnerID: "system", PublisherID: "system", Config: c}, true
+}

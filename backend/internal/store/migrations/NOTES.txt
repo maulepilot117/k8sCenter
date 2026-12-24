@@ -1331,3 +1331,179 @@ Rollback:
 
 Inspect:
     SELECT passkeys_rp_id, passkeys_origins FROM app_settings WHERE id = 1;
+
+------------------------------------------------------------------------
+000045_ai_policy (AI export policy and registration identity)
+------------------------------------------------------------------------
+
+Upgrade adds clusters.ai_binding_id and three empty AI tables. Each cluster
+registration gets its own identity. Rolling back drops these identities.
+Reapplying the migration generates new ones.
+
+Offline rollback from 45 to 44:
+  1. Back up the database. Stop all backend replicas, writers, migration
+     jobs and recover-admin invocations. Keep them stopped until you have
+     verified the resulting version. A v45 backend applies 45 on startup.
+  2. From this release's backend/ directory, set the dedicated environment
+     variable KUBECENTER_ROLLBACK_DATABASE_URL to the target PostgreSQL URL
+     including the database name. Use the same credentials and schema as
+     startup. With Go installed, run:
+
+         go run ./cmd/rollback-ai-policy
+
+     Unset the variable afterwards. This command requires exactly one clean
+     version 45 row. It locks the migration state and runs the down file
+     in the same transaction as the version change. If any policy, grant
+     or operation remains, the locked check aborts the entire transaction.
+  3. Confirm with SELECT version, dirty FROM schema_migrations;
+     Success leaves 44 | f. Deploy the version 44 backend.
+     A data refusal leaves 45 | f and all data intact. Keep version 45,
+     disable AI and restart the version 45 backend. Do not delete policy
+     or operation history to make a downgrade pass.
+
+Recovery only if you already bypassed the command with raw migrate down:
+  golang-migrate records dirty version 44 before executing the down SQL.
+  A data refusal rolls back the SQL but leaves that dirty marker, blocking
+  startup. Keep writers stopped. Confirm the attempt started at clean 45,
+  the exact error was "AI policies exist. Disable AI and retain the schema."
+  from 000045, and the following show a single 44 | t row, the binding
+  column and all three tables with the original data:
+
+      SELECT version, dirty FROM schema_migrations;
+      SELECT count(ai_binding_id) FROM clusters;
+      SELECT (SELECT count(*) FROM ai_policies) AS policies,
+             (SELECT count(*) FROM ai_export_grants) AS grants,
+             (SELECT count(*) FROM ai_policy_operations) AS operations;
+
+  Only for that verified refusal, manually restore the marker using the
+  golang-migrate CLI from backend/:
+
+      migrate -path internal/store/migrations -database <url> force 45
+
+  Confirm 45 | f before restarting the version 45 backend. For any other
+  failure or uncertain schema state, investigate or restore the backup.
+  Never force a version based on the dirty flag alone.
+
+------------------------------------------------------------------------
+000046_ai_audit
+------------------------------------------------------------------------
+
+Audit rows contain metadata only and survive deletion of related content.
+Retention starts at 90 days and permits 1 through 3650 days. A paired
+attempt and outcome expire together once both are past the cutoff.
+
+For operational rollback, disable AI and keep schema 46. Never delete
+history or reset settings to permit a downgrade. For an unused installation,
+back up the database and stop all writers as described for 000045. From
+backend/ set KUBECENTER_ROLLBACK_DATABASE_URL as above and run:
+
+    go run ./cmd/rollback-ai-policy -from 46
+
+Unset the variable. Confirm SELECT version, dirty FROM schema_migrations;
+returns 45 | f before deploying a version 45 backend. The command requires
+clean version 46 and refuses if any grant or audit event exists, the key
+version has advanced, or the retention row has changed. Older backends
+cannot read the new grant envelopes, including those encrypted with the
+original key. Refusal leaves 46 | f and all data intact.
+Raw migrate down can leave a dirty 45 marker on refusal. Keep writers
+stopped and investigate or restore the backup. The force 45 instructions
+for migration 000045 do not apply to a failed downgrade from 46.
+
+000047_ai_connections
+
+Disable AI and keep schema 47 to preserve connection state. For an unused
+installation, stop all writers, back up the database, set
+KUBECENTER_ROLLBACK_DATABASE_URL as above and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 47
+
+Unset the variable and verify version 46 and dirty=false in schema_migrations.
+The command refuses a downgrade if any connection (even revoked), operation
+receipt, credential, model or connection audit event remains. Refusal leaves
+the version and data unchanged. Do not force a downgrade or remove audit data.
+
+000048_ai_usage
+
+Disable AI and keep schema 48 to preserve budgets and usage history. The
+offline command requires clean version 48 and locks both usage tables.
+Any budget or reservation, including a settled attempt, prevents rollback.
+A data refusal leaves version 48 clean and preserves all rows.
+
+If both tables are unused, stop all writers and back up the database as
+described for 000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target
+PostgreSQL URL with the startup schema and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 48
+
+Unset the variable. Check SELECT version, dirty FROM schema_migrations;
+and confirm a single clean version 47 row before deploying a version 47
+backend. Do not delete accounting rows or force a version to bypass a
+refusal. A raw migrate down can leave a dirty marker on refusal.
+
+000049_ai_jobs
+
+Disable AI and keep schema 49 to preserve job history and pool settings.
+The offline command requires clean version 49, no jobs or job events,
+and exactly one pool named shared with capacity 1. A data refusal leaves
+version 49 clean and preserves all rows.
+
+For an unused queue with the default pool, stop all writers and back up
+the database as described for 000045. Set KUBECENTER_ROLLBACK_DATABASE_URL
+to the target PostgreSQL URL with the startup schema and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 49
+
+Unset the variable. Check SELECT version, dirty FROM schema_migrations;
+and confirm a single clean version 48 row before deploying a version 48
+backend. Do not delete history, reset pool settings or force a version
+to bypass a refusal. A raw migrate down can leave a dirty marker.
+
+000050_ai_consent
+
+Disable AI and retain schema 50 for operational rollback. The consent scope
+uses the existing encrypted job record. Retain its keyring. The down migration
+refuses to run with any consent, dispatch, stop or incompatible audit history.
+
+For an unused installation, stop all writers and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target database URL with
+the startup schema. From backend/ run
+
+    go run ./cmd/rollback-ai-policy -from 50
+
+Unset the variable. Verify a single clean version 49 row in schema_migrations
+before running a version 49 backend. Never delete records or force a version
+change to bypass a refusal.
+
+000051_ai_agents
+
+Disable AI and retain schema 51 and the AI keyring for operational rollback.
+Published and draft configurations are encrypted. Keep old keys until all
+encrypted agent revisions have rotated. The two original catalog templates
+carry no ciphertext and create no export grants.
+
+For an unused registry, stop every writer and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target database URL with
+the startup schema. From backend/ run
+
+    go run ./cmd/rollback-ai-policy -from 51
+
+Unset the variable. Verify a single clean version 50 row in schema_migrations.
+The command refuses to discard edits, run pins, test receipts or incompatible
+audit history. Retain the newer schema on refusal.
+
+000052_ai_settings
+
+Adds connection.test and budget.create to the audit action constraint.
+The planned threads migration must use 000053 or later. Renumber later
+unreleased migrations against the actual migration head.
+
+For operational rollback disable AI and retain schema 52 and the keyring.
+For an offline rollback stop all writers and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target database URL
+with the startup schema. From backend/ run
+
+    go run ./cmd/rollback-ai-policy -from 52
+
+Unset the variable. Verify a single clean version 51 row in schema_migrations.
+The command refuses rollback while either new audit action remains in history.
+On refusal retain schema 52 and allow normal retention to run.

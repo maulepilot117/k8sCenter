@@ -137,6 +137,9 @@ func (s *Server) registerRoutes() {
 			ar.Use(middleware.Auth(s.TokenValidator))
 			ar.Use(middleware.CSRF)
 			ar.Use(middleware.ClusterContext)
+			if s.Config.AI.Enabled {
+				s.registerAIRoutes(ar)
+			}
 
 			ar.Get("/auth/me", s.handleAuthMe)
 			// The caller's own passkeys; empty for an account that is not

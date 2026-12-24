@@ -139,7 +139,8 @@ func (s *UserStore) List(ctx context.Context) ([]auth.UserRecord, error) {
 // foreign-key cascades (000035). Grants are keyed by subject, not a foreign
 // key, because any provider's user can hold one.
 func (s *UserStore) Delete(ctx context.Context, id string) error {
-	tx, err := s.pool.Begin(ctx)
+	// Revocation needs a fresh snapshot after waiting for the AI writer lock.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("beginning user delete: %w", err)
 	}
@@ -159,7 +160,8 @@ func (s *UserStore) Delete(ctx context.Context, id string) error {
 // delete and a passkey revoke decide in turn and each sees the other's
 // result.
 func (s *UserStore) DeleteLeavingAnAdmin(ctx context.Context, id string) error {
-	tx, err := s.pool.Begin(ctx)
+	// As in Delete, include any credential committed while we waited.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("beginning user delete: %w", err)
 	}
@@ -203,7 +205,8 @@ SELECT count(*),
 	return nil
 }
 
-// deleteUserTx deletes the account and its step-up grants in tx.
+// deleteUserTx deletes the account and its step-up grants and revokes
+// personal AI credentials in the same transaction.
 func deleteUserTx(ctx context.Context, tx pgx.Tx, id string) error {
 	result, err := tx.Exec(ctx, `DELETE FROM local_users WHERE id = $1`, id)
 	if err != nil {
@@ -214,6 +217,9 @@ func deleteUserTx(ctx context.Context, tx pgx.Tx, id string) error {
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM step_up_grants WHERE subject = $1`, id); err != nil {
 		return fmt.Errorf("deleting user's step-up grants: %w", err)
+	}
+	if err := revokePersonalConnections(ctx, tx, id); err != nil {
+		return fmt.Errorf("revoking personal AI connections: %w", err)
 	}
 	return nil
 }

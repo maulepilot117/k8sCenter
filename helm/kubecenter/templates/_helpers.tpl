@@ -48,6 +48,39 @@ app.kubernetes.io/name: {{ include "kubecenter.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{/* A single source for backend slot ceilings and active worker pools. */}}
+{{- define "kubecenter.aiSlots" -}}
+{{- $ai := .Values.ai -}}
+{{- if eq $ai.profile "homelab" -}}
+shared: 1
+{{- else -}}
+interactive: {{ $ai.slots.interactive | default 2 }}
+background: {{ $ai.slots.background | default 2 }}
+{{- end -}}
+{{- end -}}
+
+{{/* Project only the trust bundle and this workload's leaf credentials. */}}
+{{- define "kubecenter.aiTLS" -}}
+- name: ai-tls
+  projected:
+    defaultMode: 0440
+    sources:
+      - secret:
+          name: {{ .ca | quote }}
+          optional: {{ .optional }}
+          items:
+            - key: ca.crt
+              path: ca.crt
+      - secret:
+          name: {{ .cert | quote }}
+          optional: {{ .optional }}
+          items:
+            - key: tls.crt
+              path: tls.crt
+            - key: tls.key
+              path: tls.key
+{{- end -}}
+
 {{/*
 Frontend fullname
 */}}

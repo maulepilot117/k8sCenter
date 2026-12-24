@@ -9,7 +9,7 @@ import { fileURLToPath } from "url";
 // source tree, pulls out every literal "/v1/..." path, and confirms the
 // backend responds to it with something other than 404. It is intentionally
 // permissive about other status codes (401/403/400) — any non-404 response
-// proves a route is mounted; only a missing route is a bug.
+// proves a route is mounted. AI routes must be absent when AI is disabled.
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_ROOT = path.resolve(__dirname, "../../frontend");
@@ -54,6 +54,9 @@ const PATH_REGEX = /["'`](\/v1\/[A-Za-z0-9/_-]+)(?:\?[^"'`]*)?["'`]/g;
 // frontend (`${basePath}/alerts`) rather than called directly — the backend
 // mounts the subpaths but not the base.
 const IGNORE: RegExp[] = [
+  // AgentEditor appends an id and an action. The collection without the
+  // trailing slash is a real endpoint and remains in the contract.
+  /^\/v1\/ai\/admin\/agents\/$/,
   // Flux notifications uses this as a concat base; real routes are
   // /v1/gitops/notifications/{status,alerts,providers,receivers}.
   /^\/v1\/gitops\/notifications$/,
@@ -65,6 +68,8 @@ const IGNORE: RegExp[] = [
   // that hook calls /v1/auth/me and would feed itself forever. The subpaths
   // are mounted; the prefix itself is not.
   /^\/v1\/auth\/$/,
+  // The identity guard in lib/api.ts uses this prefix to match AI requests.
+  /^\/v1\/ai\/$/,
   // A dashboard layout is a singleton per (owner, cluster, scope), addressed
   // as /v1/preferences/layouts/{scope} — GET and PUT, no POST and no list,
   // because the scope IS the address in both directions. So unlike the sibling
@@ -159,18 +164,37 @@ test.describe("API route contract @smoke", () => {
     expect(paths.length).toBeGreaterThan(10);
   });
 
+  // routes.go mounts AI as one group. Probe a known endpoint once per worker
+  // because a reused local server can have different flags from Playwright.
+  let aiMounted: boolean | undefined;
   for (const p of paths) {
-    test(`GET /api${p} is mounted (not 404)`, async ({ page }) => {
+    const ai = p.startsWith("/v1/ai/");
+    const outcome = ai ? "matches AI availability" : "is mounted (not 404)";
+    test(`GET /api${p} ${outcome}`, async ({ page }) => {
       const headers: Record<string, string> = {
         "X-Requested-With": "XMLHttpRequest",
       };
       if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
+
+      if (ai && aiMounted === undefined) {
+        const probe = await page.request.get("/api/v1/ai/me/connections", {
+          headers,
+          failOnStatusCode: false,
+        });
+        // An enabled server without a configured key answers 503.
+        expect([200, 404, 503]).toContain(probe.status());
+        aiMounted = probe.status() !== 404;
+      }
 
       const res = await page.request.get(`/api${p}`, {
         headers,
         failOnStatusCode: false,
       });
 
+      if (ai && !aiMounted) {
+        expect(res.status(), `AI disabled but ${p} was reachable`).toBe(404);
+        return;
+      }
       expect(
         res.status(),
         `frontend references ${p} but backend returned 404 — route mismatch between frontend/lib/api.ts and backend/internal/server/routes.go`,

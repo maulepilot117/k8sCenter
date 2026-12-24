@@ -50,6 +50,7 @@ export interface APIError {
 
 /** User info from /auth/me — matches backend auth.User struct. */
 export interface UserInfo {
+  aiEnabled?: boolean;
   id: string;
   username: string;
   provider: string;
