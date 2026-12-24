@@ -556,14 +556,6 @@ func TestAIPlansMigration(t *testing.T) {
 			check(53)
 		}
 	}
-	for range 2 {
-		db, err := New(ctx, url, 0, 0, testLogger())
-		if err != nil {
-			t.Fatal(err)
-		}
-		db.Close()
-		check(54)
-	}
 	insert := `INSERT INTO ai_plans(id,operation_id,owner_id,revision,digest,created_at,expires_at,approval_eligible,ciphertext,key_version)
 	VALUES (gen_random_uuid(),gen_random_uuid(),'owner',1,decode(repeat('ab',32),'hex'),now(),now()+$1::interval,true,'opaque',1)`
 	if _, err := pool.Exec(ctx, insert, "6 minutes"); !isPgError(err, "23514") {

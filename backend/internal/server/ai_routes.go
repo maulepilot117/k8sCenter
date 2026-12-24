@@ -25,6 +25,8 @@ import (
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/plans", aiAdmission(1, 5, s.handleAIPlan))
+	ar.Post("/ai/plans/{id}/approve", aiAdmission(1, 5, s.handleAIPlanApproval))
+	ar.Get("/ai/operations/{id}", aiAdmission(4, 30, s.handleAIOperation))
 	ar.Post("/ai/investigations", aiAdmission(1, 5, s.handleInvestigation("create")))
 	ar.Post("/ai/investigations/{id}/messages", aiAdmission(2, 10, s.handleInvestigation("message")))
 	ar.Post("/ai/investigations/{id}/handoffs", aiAdmission(1, 5, s.handleInvestigation("handoff")))
@@ -151,6 +153,7 @@ var (
 	errAIInvalid                = errors.New("invalid AI request")
 	errAIPolicy                 = errors.New("invalid AI policy")
 	errAIDenied                 = errors.New("AI export denied")
+	errAIExecutionStopped       = errors.New("AI execution stopped")
 )
 
 // Decode before logging only to extract a canonical operation ID.
@@ -174,6 +177,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	if valid {
 		switch p := body.(type) {
 		case *aiPlanRequest:
+			entry.OperationID = string(p.OperationID)
+		case *aiExecutionRequest:
 			entry.OperationID = string(p.OperationID)
 		case *contract.PolicySet:
 			entry.OperationID = string(p.OperationID)
@@ -202,6 +207,11 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		}
 		var err error
 		data, err = run(u, e)
+		// A later item can be denied after an earlier write. Preserve the
+		// consumed approval's outcome and direct callers to the operation.
+		if action == "plan.approve" && e.Verdict == "allow" && err != nil && !errors.Is(err, ai.ErrAuditUnavailable) {
+			return errAIExecutionStopped
+		}
 		if errors.Is(err, contract.ErrDispatchDenied) {
 			e.Verdict, e.Outcome = "deny", "denied"
 		}
@@ -210,6 +220,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	switch {
 	case err == nil:
 		httputil.WriteData(w, data)
+	case errors.Is(err, errAIExecutionStopped):
+		httputil.WriteErrorWithReason(w, 409, "Execution stopped. Check the operation before preparing a new preview.", "execution_stopped", map[string]any{"operationId": entry.OperationID})
 	case errors.Is(err, contract.ErrConnectionLimit):
 		httputil.WriteErrorWithReason(w, 429, "AI connection limit reached", "connection_limit", nil)
 	case errors.Is(err, contract.ErrConnectionNotFound):
@@ -237,7 +249,7 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	case connection && errors.Is(err, contract.ErrConflict):
 		httputil.WriteErrorWithReason(w, 409, "AI connection changed", "connection_conflict", nil)
 	case errors.Is(err, contract.ErrConflict):
-		if action == "plan.preview" {
+		if action == "plan.preview" || action == "plan.approve" {
 			httputil.WriteErrorWithReason(w, 409, "AI plan or target changed", "plan_conflict", nil)
 			return
 		}

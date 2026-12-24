@@ -537,6 +537,48 @@ expires. Maintenance clears expired payloads and retains replay receipts
 and audit metadata. For operational rollback disable AI and retain the
 database and keyring. Downgrade refuses to discard plan or agent history.
 
+## Approving a workload
+
+Level 3 requires an explicit workload grant, a live sign-in, Kubernetes
+permissions and PostgreSQL change receipts. AI stays off by default.
+Use level 2 when the cluster cannot enforce required final-state controls.
+An admission change can only be detected after a write has happened.
+
+Only the initiating human in the same session and cluster may submit
+`POST /api/v1/ai/plans/{id}/approve`. Send the exact lowercase preview
+`digest` and a fresh UUIDv4 `operationId` in JSON. Save the ID first.
+Do not send a replacement manifest. The response returns the operation
+ID on success. A consumed approval cannot be used again. On
+`execution_stopped`, a timeout or a lost response, check the operation
+before making another decision.
+
+`GET /api/v1/ai/operations/{operationId}` returns the owner's ordered
+results for the same cluster registration. Match each item to the preview
+by its own operation ID. A started item has a change receipt with that ID.
+The audit actions are `plan.approve` for the approval and `plan.execute`
+for each attempted item. An operation can be partially applied.
+
+* `pending` and `running` indicate an unfinished operation.
+* `succeeded` confirms the returned object matched the preview. It does
+  not establish rollout health.
+* `diverged` means Kubernetes accepted a material difference. Inspect
+  the live object before preparing a new preview.
+* `failed` indicates a rejection or preflight failure. Later objects
+  are `skipped`.
+* `uncertain` means the server cannot prove the outcome. Reconciliation
+  is read-only and requires a matching receipt and live object identity.
+  A matching name alone cannot establish a successful create.
+
+No automatic retry, resume or rollback occurs. Once the encrypted preview
+expires, status remains available but fresh admission comparisons stop.
+For a live integration test, set `KUBECENTER_AI_TEST_KUBECONFIG` to an
+isolated local kind cluster named `byoai19-*` and run
+`go test ./internal/ai/change -run '^TestAIRealAdmission$' -count=1 -v`
+from `backend/`. The test creates and removes a temporary namespace.
+To include PostgreSQL receipts, set `KUBECENTER_TEST_DATABASE_URL` to
+a disposable `postgresql://` database named `pr19api` on 127.0.0.1 with
+an explicit port and `?sslmode=disable`. The test runs migrations there.
+
 ## Agent registry
 
 General Assistant (`general`) and SRE (`sre`) start at revision 1, level 1.

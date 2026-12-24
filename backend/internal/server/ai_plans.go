@@ -52,6 +52,9 @@ func (s *Server) handleAIPlan(w http.ResponseWriter, r *http.Request) {
 		e.RouteRev = d.Scope.RouteRev
 		e.Model = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(d.Scope.Model)))
 		planner := change.Planner{Clients: s.AI.Clients}
+		if (!s.ChangesService.Available() || s.AI.Session == nil) && d.Level == 3 {
+			d.Level = 2
+		}
 		p, err := planner.Preview(ctx, change.Scope{Decision: d, Constraints: c, GrantID: in.GrantID, OperationID: string(in.OperationID)}, []byte(in.YAML))
 		if errors.Is(err, change.ErrInvalid) {
 			return nil, errAIInvalid

@@ -1526,3 +1526,22 @@ with the startup schema. From backend/ run
 Unset the variable. Verify a single clean version 52 row in schema_migrations.
 The command refuses rollback while any threads or incompatible audit actions
 remain. On refusal retain schema 53 and allow normal retention to run.
+
+000054_ai_plans and 000055_ai_approvals
+
+Migration 54 stores encrypted previews and ordered item operation IDs.
+Migration 55 binds new approvals to the selected registration and stores
+receipt IDs and returned object UIDs. Older rows without registration
+pins remain inaccessible. Erasing an expired preview does not undo an
+approval, forget a consumed ID or remove a Kubernetes object.
+
+To suspend execution, disable AI and keep the schema and keyring.
+For an offline downgrade stop all writers and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 55
+
+Verify a clean version 54 before optionally running the command with
+-from 54 to reach version 53. Unset the variable. Each step refuses to
+discard incompatible history, including audit events. Retain the schema
+if refused. Never delete approval or receipt history to force rollback.

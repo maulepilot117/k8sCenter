@@ -26,6 +26,7 @@ type PolicyStore interface {
 }
 
 type Service struct {
+	Session        func(context.Context, string, string) (*auth.User, time.Time, error)
 	Investigations *Investigations
 	Agents         *Registry
 	Transfers      Transfers

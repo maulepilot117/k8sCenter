@@ -495,11 +495,12 @@ func main() {
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
 	if aiService != nil {
 		aiService.Clients = clusterRouter
+		aiService.Session = server.NewAISessionResolver(sessions, authRegistry, userStore, passkeyService, settingsService, logger)
 		collector := native.Collector{Clients: clusterRouter, Authorize: aiService.AuthorizeCollection}
 		aiService.Agents.Tools = collector.Tools()
 		if cfg.AI.WorkerEnabled {
 			engine := ai.NewInvestigations(aiService, aiStore)
-			engine.Session = server.NewAISessionResolver(sessions, authRegistry, userStore, passkeyService, settingsService, logger)
+			engine.Session = aiService.Session
 			if err := configureInvestigationProviders(engine, aiService.Router, os.Getenv("KUBECENTER_AI_INVESTIGATION_BINDINGS_FILE")); err != nil {
 				logger.Error("AI investigation bindings invalid, investigations unavailable")
 			} else {
