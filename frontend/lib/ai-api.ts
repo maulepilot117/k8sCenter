@@ -136,6 +136,8 @@ interface Retention {
 }
 
 export interface AISettings extends Preferences {
+  modelError?: string;
+  usageError?: string;
   connections: Connection[];
   agents: AgentRevision[];
   tools: Tool[];
@@ -145,6 +147,30 @@ export interface AISettings extends Preferences {
   retention: Retention | null;
   audit: AuditRow[];
   usage: Usage | null;
+}
+
+// Rate limits and service failures must not prevent revocation of a personal
+// credential. Authentication, scope changes and cancellation still fail closed.
+function temporaryFailure(error: unknown) {
+  if (error instanceof ApiError)
+    return (
+      error.reason !== "scope_changed" &&
+      (error.status === 429 || error.status >= 500)
+    );
+  return error instanceof TypeError && error.name !== "AbortError";
+}
+
+async function personalSection<T>(request: Promise<T>, section: string) {
+  try {
+    return { data: await request, error: undefined };
+  } catch (error) {
+    if (!temporaryFailure(error)) throw error;
+    const retry =
+      error instanceof ApiError && error.status === 429
+        ? "Wait a moment before refreshing."
+        : "Refresh to try again.";
+    return { data: null, error: `${section} is unavailable. ${retry}` };
+  }
 }
 
 // Use the personal surface unless the caller explicitly requests administration.
@@ -170,13 +196,17 @@ export async function loadAISettings(
   }
   if (!admin) {
     const [prefs, connections, usage] = await Promise.all([
-      get<Preferences>("/v1/ai/me/settings"),
+      personalSection(get<Preferences>("/v1/ai/me/settings"), "Model access"),
       get<Connection[]>("/v1/ai/me/connections"),
-      get<Usage>("/v1/ai/me/usage"),
+      personalSection(get<Usage>("/v1/ai/me/usage"), "Usage"),
     ]);
+    signal.throwIfAborted();
     return {
-      ...prefs,
-      models: prefs.models ?? [],
+      gatewayOnly: prefs.data?.gatewayOnly ?? true,
+      incomplete: prefs.data?.incomplete ?? false,
+      models: prefs.data?.models ?? [],
+      modelError: prefs.error,
+      usageError: usage.error,
       connections: connections ?? [],
       agents: [],
       tools: [],
@@ -185,7 +215,7 @@ export async function loadAISettings(
       audit: [],
       policies: null,
       retention: null,
-      usage,
+      usage: usage.data,
     };
   }
   const [
@@ -254,16 +284,40 @@ export function changeRetention(next: Retention, signal: AbortSignal) {
   return apiPut<Retention>("/v1/ai/admin/retention", next, signal);
 }
 
-export async function checkModel(
-  { grantId, assignmentId }: EligibleModel,
-  signal: AbortSignal,
-) {
-  const { data } = await apiPost<{ eligible: boolean }>(
-    "/v1/ai/capabilities",
-    { grantId, assignmentId },
-    signal,
+export async function checkModel(expected: EligibleModel, signal: AbortSignal) {
+  // A policy replacement can retain the same grant and assignment IDs.
+  // The audited settings read rechecks eligibility and returns the effective
+  // model and permissions, unlike a boolean eligibility response.
+  const { data, error } = await personalSection(
+    apiGet<Preferences>("/v1/ai/me/settings", signal).then(
+      (response) => response.data,
+    ),
+    "Model access",
   );
-  if (!data.eligible) throw new Error("Eligibility changed");
+  signal.throwIfAborted();
+  if (error) return error;
+  const current = data?.models?.find(
+    (m) =>
+      m.grantId === expected.grantId &&
+      m.assignmentId === expected.assignmentId,
+  );
+  if (
+    !current ||
+    current.routeId !== expected.routeId ||
+    current.routeRev !== expected.routeRev ||
+    current.agentId !== expected.agentId ||
+    current.agentRev !== expected.agentRev ||
+    current.model !== expected.model ||
+    current.profile !== expected.profile ||
+    current.strict !== expected.strict ||
+    current.level !== expected.level ||
+    current.expiresAt !== expected.expiresAt ||
+    !(Date.parse(current.expiresAt) > Date.now()) ||
+    JSON.stringify(current.fields) !== JSON.stringify(expected.fields) ||
+    JSON.stringify(current.tools) !== JSON.stringify(expected.tools)
+  )
+    return "Model access changed. Refresh to review the current options before selecting a model.";
+  return null;
 }
 
 // Never render arbitrary API or upstream error detail. It can include inputs.

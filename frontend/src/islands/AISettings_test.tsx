@@ -79,7 +79,6 @@ beforeEach(() => {
       costs: [],
       unknownCostAttempts: 1,
     },
-    capabilities: { eligible: true },
   };
   globalThis.fetch = (async (input: string, init: RequestInit) => {
     const path =
@@ -113,7 +112,7 @@ test("AI Settings SSR does not request data and viewers never request admin sett
   expect(calls).toHaveLength(0);
 });
 
-test("AI Preferences checks only the chosen assignment and preserves exact personal usage", async () => {
+test("AI Preferences rechecks the reviewed model once and preserves exact personal usage", async () => {
   const { default: AISettings } = await import("./AISettings.tsx");
   useAuth().user.value = withSessionToken(viewer);
   render(<AISettings admin={false} />);
@@ -124,10 +123,9 @@ test("AI Preferences checks only the chosen assignment and preserves exact perso
   });
   fireEvent.click(body().getByRole("button", { name: "Select model" }));
   await settle();
-  expect(calls.find((c) => c.path === "capabilities")?.body).toEqual({
-    grantId: "g",
-    assignmentId: "a",
-  });
+  expect(body().getByText("Selected approved-model")).toBeTruthy();
+  expect(calls.filter((c) => c.path === "me/settings")).toHaveLength(2);
+  expect(calls.some((c) => c.path === "capabilities")).toBe(false);
   tab("Usage");
   expect(body().getAllByText("9007199254740993")).toHaveLength(3);
   expect(calls.some((c) => c.path.startsWith("admin/"))).toBe(false);
@@ -579,4 +577,112 @@ test("A changed agent head blocks staging a rollback against a stale catalog", a
   expect(
     calls.find((c) => c.path === "admin/policies" && c.body),
   ).toBeUndefined();
+});
+
+const personalConnection = {
+  id: "mine",
+  revision: 3,
+  shared: false,
+  kind: "openrouter",
+  hasCredential: true,
+  endpoint: "https://gateway.example.test",
+};
+function unavailable(status: number) {
+  return new Response(
+    JSON.stringify({
+      error: { code: status, message: "sensitive-error-canary" },
+    }),
+    { status },
+  );
+}
+
+for (const [path, status, section] of [
+  ["me/settings", 503, "Preferences"],
+  ["me/settings", 429, "Preferences"],
+  ["me/usage", 503, "Usage"],
+] as const) {
+  test(`Personal key revocation survives ${path} HTTP ${status}`, async () => {
+    const { default: AISettings } = await import("./AISettings.tsx");
+    data["me/connections"] = [personalConnection];
+    data[path] = unavailable(status);
+    render(<AISettings admin={false} />);
+    await settle();
+    tab(section);
+    expect(body().getByText(/unavailable/i)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("sensitive-error-canary");
+    expect(calls.filter((c) => c.path === path)).toHaveLength(1);
+    tab("Connections");
+    click("Revoke");
+    data["me/connections"] = [];
+    data[path] = unavailable(status);
+    click("Confirm revoke");
+    await settle();
+    expect(
+      calls.filter((c) => c.path === "me/connections/mine").map((c) => c.body),
+    ).toEqual([{ revision: 3 }]);
+    expect(body().queryByRole("button", { name: "Revoke" })).toBeNull();
+  });
+}
+
+test("An authorization failure in a personal section still blocks the entire settings view", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  data["me/connections"] = [personalConnection];
+  data["me/usage"] = unavailable(403);
+  render(<AISettings admin={false} />);
+  await settle();
+  expect(body().getByText(/Access denied/)).toBeTruthy();
+  expect(body().queryByRole("tab")).toBeNull();
+  expect(document.body.textContent).not.toContain(personalConnection.endpoint);
+});
+
+for (const [reason, models] of [
+  ["strict mode", [{ ...model, strict: true }]],
+  ["fields", [{ ...model, strict: false, fields: ["metadata"] }]],
+  ["route revision", [{ ...model, strict: false, routeRev: 2 }]],
+  ["model", [{ ...model, strict: false, model: "new-model" }]],
+  ["permission removal", []],
+] as const) {
+  test(`Model selection clears stale details after a change in ${reason}`, async () => {
+    const { default: AISettings } = await import("./AISettings.tsx");
+    data["me/settings"] = {
+      models: [{ ...model, strict: false }],
+      gatewayOnly: true,
+    };
+    render(<AISettings admin={false} />);
+    await settle();
+    tab("Preferences");
+    change("Allowed model", "0");
+    expect(body().getByText(/Investigation consent/)).toBeTruthy();
+    click("Select model");
+    await settle();
+    expect(body().getByText("Selected approved-model")).toBeTruthy();
+    data["me/settings"] = { models, gatewayOnly: true };
+    click("Select model");
+    await settle();
+    expect(document.body.textContent).not.toContain("Selected approved-model");
+    expect(document.body.textContent).not.toContain("Investigation consent");
+    expect(body().queryByLabelText("Allowed model")).toBeNull();
+    expect(body().getByText(/Refresh.*review/i)).toBeTruthy();
+    tab("Usage");
+    tab("Preferences");
+    expect(document.body.textContent).not.toContain("approved-model");
+    expect(calls.filter((c) => c.path === "me/settings")).toHaveLength(3);
+  });
+}
+
+test("A rate-limited recheck hides stale policy without retrying or blocking revocation", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  data["me/connections"] = [personalConnection];
+  render(<AISettings admin={false} />);
+  await settle();
+  tab("Preferences");
+  change("Allowed model", "0");
+  data["me/settings"] = unavailable(429);
+  click("Select model");
+  await settle();
+  expect(body().getByText(/Wait a moment before refreshing/)).toBeTruthy();
+  expect(document.body.textContent).not.toContain("approved-model");
+  expect(calls.filter((c) => c.path === "me/settings")).toHaveLength(2);
+  tab("Connections");
+  expect(body().getByRole("button", { name: "Revoke" })).toBeTruthy();
 });

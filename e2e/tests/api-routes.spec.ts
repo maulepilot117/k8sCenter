@@ -68,6 +68,8 @@ const IGNORE: RegExp[] = [
   // that hook calls /v1/auth/me and would feed itself forever. The subpaths
   // are mounted; the prefix itself is not.
   /^\/v1\/auth\/$/,
+  // The identity guard in lib/api.ts uses this prefix to match AI requests.
+  /^\/v1\/ai\/$/,
   // A dashboard layout is a singleton per (owner, cluster, scope), addressed
   // as /v1/preferences/layouts/{scope} — GET and PUT, no POST and no list,
   // because the scope IS the address in both directions. So unlike the sibling

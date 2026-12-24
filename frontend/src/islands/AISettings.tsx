@@ -226,16 +226,29 @@ function Workspace({ admin }: { admin: boolean }) {
           <Retention retention={result.retention} reload={reload} />
         )}
         {name === "Audit" && <Audit audit={result.audit} />}
-        {name === "Preferences" && (
-          <Preferences
-            settings={result}
-            selection={selection}
-            select={setSelection}
-          />
-        )}
-        {name === "Usage" && result.usage && (
-          <PersonalUsage usage={result.usage} />
-        )}
+        {name === "Preferences" &&
+          (result.modelError ? (
+            <Alert variant="warning">{result.modelError}</Alert>
+          ) : (
+            <Preferences
+              settings={result}
+              selection={selection}
+              select={setSelection}
+              invalidate={(message, fatal) =>
+                setResult(
+                  fatal
+                    ? message
+                    : { ...result, models: [], modelError: message },
+                )
+              }
+            />
+          ))}
+        {name === "Usage" &&
+          (result.usage ? (
+            <PersonalUsage usage={result.usage} />
+          ) : (
+            <Alert variant="warning">{result.usageError}</Alert>
+          ))}
       </div>
     </section>
   );
@@ -245,13 +258,15 @@ function Preferences({
   settings,
   selection,
   select,
+  invalidate,
 }: {
   settings: Settings;
   selection: string;
   select: (value: string) => void;
+  invalidate: (message: string, fatal: boolean) => void;
 }) {
   const [index, setIndex] = useState(selection);
-  const { busy, run, error, setError } = useEditorRequest();
+  const { busy, run } = useEditorRequest();
   const model = index === "" ? undefined : settings.models[Number(index)];
   return (
     <>
@@ -276,10 +291,7 @@ function Preferences({
               className={input}
               value={index}
               disabled={busy}
-              onChange={(e) => {
-                setIndex(e.target.value);
-                setError("");
-              }}
+              onChange={(e) => setIndex(e.target.value)}
             >
               <option value="">Choose a model</option>
               {settings.models.map((m, i) => (
@@ -317,8 +329,16 @@ function Preferences({
                 if (model) {
                   select("");
                   void run(
-                    (signal) => checkModel(model, signal),
-                    () => select(index),
+                    (signal) =>
+                      checkModel(model, signal).then(
+                        (message) => ({ message, fatal: false }),
+                        (error) => ({
+                          message: settingsError(error),
+                          fatal: true,
+                        }),
+                      ),
+                    ({ message, fatal }) =>
+                      message ? invalidate(message, fatal) : select(index),
                   );
                 }
               }}
@@ -329,7 +349,6 @@ function Preferences({
               <span role="status">Selected {model.model}</span>
             )}
           </div>
-          {error && <Alert>{error}</Alert>}
         </>
       )}
     </>
