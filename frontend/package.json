@@ -53,6 +53,7 @@
   },
   "overrides": {
     "@astrojs/internal-helpers": "0.13.1",
+    "domutils@<4.1.0": "4.1.2",
     "picomatch@<2.3.2": "2.3.2",
     "picomatch@>=4 <4.0.4": "4.0.4",
     "source-map-js@<1.2.2": "1.2.2",
