@@ -1488,5 +1488,5 @@ the startup schema. From backend/ run
     go run ./cmd/rollback-ai-policy -from 51
 
 Unset the variable. Verify a single clean version 50 row in schema_migrations.
-The command refuses to discard edits or incompatible audit history. Retain
-the newer schema on refusal.
+The command refuses to discard edits, run pins, test receipts or incompatible
+audit history. Retain the newer schema on refusal.

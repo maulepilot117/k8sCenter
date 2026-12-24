@@ -108,3 +108,48 @@ func TestAIAgentStore(t *testing.T) {
 		t.Fatalf("history %v %v", list, err)
 	}
 }
+
+func TestAIAgentReceipts(t *testing.T) {
+	ctx := t.Context()
+	s := aiQueueFixture(t)
+	op := uuid.NewString()
+	fp := [32]byte{9}
+	claim := func() error {
+		_, _, replay, err := s.ClaimAgentTest(ctx, "admin", op, fp)
+		if replay {
+			t.Error("replayed an unfinished test")
+		}
+		return err
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- claim() }()
+	}
+	x, y := <-results, <-results
+	if x != nil {
+		x, y = y, x
+	}
+	if x != nil || !errors.Is(y, contract.ErrConflict) {
+		t.Fatal("concurrent claim", x, y)
+	}
+	a := contract.AgentRevision{ID: uuid.NewString(), OwnerID: "admin", PublisherID: "admin", Revision: 1, OperationID: op, State: "published", Action: "publish"}
+	if _, err := s.SaveAgent(ctx, a, 0); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("reused preview operation", err)
+	}
+	if err := s.CompleteAgentTest(ctx, "admin", op, fp, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	if count, strict, replay, err := s.ClaimAgentTest(ctx, "admin", op, fp); err != nil || !replay || !strict || count != 2 {
+		t.Fatal("receipt lost", err)
+	}
+	if _, _, _, err := s.ClaimAgentTest(ctx, "admin", op, [32]byte{1}); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("changed request accepted", err)
+	}
+	a.OperationID = uuid.NewString()
+	if _, err := s.SaveAgent(ctx, a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.ClaimAgentTest(ctx, "admin", a.OperationID, fp); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("reused publication", err)
+	}
+}

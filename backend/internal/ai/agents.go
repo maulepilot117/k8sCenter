@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -102,6 +103,14 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 		c.Profile != s.Profile || !matchesSubject(contract.Policy{ActorIDs: c.ActorIDs, Groups: c.Groups}, s) || !subset(s.Namespaces, c.Namespaces) || !subset(s.Fields, c.Fields) {
 		return reject()
 	}
+	if _, builtin := contract.BuiltinAgent(a.ID); !builtin {
+		if reader, ok := r.Store.(AgentModelReader); ok {
+			compatible, err := reader.AgentModel(ctx, c.RouteID, c.RouteRev, c.Model, len(c.Tools) > 0)
+			if err != nil || !compatible {
+				return reject()
+			}
+		}
+	}
 	if s.MaxBytes > c.MaxBytes {
 		return reject()
 	}
@@ -134,6 +143,29 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 	return d, c, nil
 }
 
+// AgentRunStore reserves a single durable generation for each investigation.
+// The local runtime owns cumulative counters. A lost runtime cannot be
+// recreated with a fresh budget by calling Pin again.
+type AgentRunStore interface {
+	SetAgentRun(context.Context, contract.Scope, string, time.Time, int) error
+	CheckAgentRun(context.Context, contract.Scope) (time.Time, int, error)
+}
+
+func (r *Registry) checkRunFence(ctx context.Context, q contract.Scope) (time.Time, int, error) {
+	if r == nil || !validUUID(q.AgentPin) {
+		return time.Time{}, 0, contract.ErrDispatchDenied
+	}
+	store, ok := r.Store.(AgentRunStore)
+	if !ok {
+		return time.Time{}, 0, contract.ErrDispatchDenied
+	}
+	end, level, err := store.CheckAgentRun(ctx, q)
+	if err != nil || level < 1 || level > 3 || !end.After(time.Now()) {
+		return time.Time{}, 0, contract.ErrDispatchDenied
+	}
+	return end, level, nil
+}
+
 // An AgentRun belongs to the authenticated backend, never a worker or model.
 // Only the active handle can spend the shared budget. No per-agent worker,
 // provider session, or goroutine is created.
@@ -159,8 +191,25 @@ type runLimit struct {
 // Pin requires a backend authorizer that reloads identity, policy and target
 // permissions for the exact scope and supplies fresh groups on every check.
 func (r *Registry) Pin(ctx context.Context, s contract.Scope, check func(context.Context, contract.Scope) (contract.Decision, error)) (*AgentRun, error) {
+	run, err := r.newAgentRun(ctx, s, check)
+	if err != nil {
+		return nil, err
+	}
+	if err = r.Store.(AgentRunStore).SetAgentRun(ctx, run.scope, "", run.limit.deadline, run.limit.level); err != nil {
+		return nil, err
+	}
+	return run, nil
+}
+
+// Scope returns an independent snapshot for an encrypted backend job.
+func (run *AgentRun) Scope() contract.Scope { return cloneScope(run.scope) }
+
+func (r *Registry) newAgentRun(ctx context.Context, s contract.Scope, check func(context.Context, contract.Scope) (contract.Decision, error)) (*AgentRun, error) {
 	now := time.Now()
 	if r == nil || check == nil || !validIdentity(s.InvestigationID) || s.MaxBytes < 1 || !validScope(s, now) {
+		return nil, contract.ErrDispatchDenied
+	}
+	if _, ok := r.Store.(AgentRunStore); !ok || s.AgentPin != "" {
 		return nil, contract.ErrDispatchDenied
 	}
 	s.Groups = nil
@@ -169,10 +218,12 @@ func (r *Registry) Pin(ctx context.Context, s contract.Scope, check func(context
 	if err != nil {
 		return nil, err
 	}
+	run.scope.AgentPin = uuid.NewString()
 	run.limit = &runLimit{active: run, started: now, duration: time.Duration(c.MaxSeconds) * time.Second, deadline: now.Add(time.Duration(c.MaxSeconds) * time.Second), maxCalls: c.MaxCalls, maxBytes: s.MaxBytes, level: d.Level}
 	if s.ExpiresAt.Before(run.limit.deadline) {
 		run.limit.deadline = s.ExpiresAt
 	}
+	run.limit.deadline = run.limit.deadline.UTC().Truncate(time.Microsecond)
 	if !run.limit.deadline.After(time.Now()) {
 		return nil, context.DeadlineExceeded
 	}
@@ -183,6 +234,13 @@ func (run *AgentRun) checkedDecision(ctx context.Context) (contract.Decision, co
 	d, err := run.check(ctx, cloneScope(run.scope))
 	if err != nil || !contract.SameScope(d.Scope, run.scope) {
 		return denied(), contract.AgentConfig{}, contract.ErrDispatchDenied
+	}
+	if run.scope.AgentPin != "" {
+		_, level, err := run.registry.checkRunFence(ctx, run.scope)
+		if err != nil {
+			return denied(), contract.AgentConfig{}, err
+		}
+		d.Level = min(d.Level, level)
 	}
 	return run.registry.constrainAgent(ctx, d, nil)
 }
@@ -202,7 +260,8 @@ func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract
 	}
 	ctx, cancel := context.WithDeadline(ctx, l.deadline)
 	defer cancel()
-	fresh, err := run.registry.Pin(ctx, next, run.check)
+	next.AgentPin = ""
+	fresh, err := run.registry.newAgentRun(ctx, next, run.check)
 	if err != nil {
 		return nil, err
 	}
@@ -215,10 +274,15 @@ func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract
 	if !deadline.After(time.Now()) || ctx.Err() != nil {
 		return nil, context.DeadlineExceeded
 	}
+	deadline = deadline.UTC().Truncate(time.Microsecond)
+	level := min(l.level, fresh.limit.level)
+	if err = run.registry.Store.(AgentRunStore).SetAgentRun(ctx, fresh.scope, s.AgentPin, deadline, level); err != nil {
+		return nil, err
+	}
 	l.deadline = deadline
 	l.maxCalls = min(l.maxCalls, fresh.limit.maxCalls)
 	l.maxBytes = min(l.maxBytes, fresh.limit.maxBytes)
-	l.level = min(l.level, fresh.limit.level)
+	l.level = level
 	run.retire()
 	fresh.limit = l
 	l.active = fresh

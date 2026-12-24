@@ -13,6 +13,40 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
 
+type fakeRunFence struct {
+	q     contract.Scope
+	end   time.Time
+	level int
+}
+type testAgentStore struct {
+	agentRunStore
+	mu   sync.Mutex
+	runs map[[2]string]fakeRunFence
+}
+
+func (s *testAgentStore) SetAgentRun(_ context.Context, q contract.Scope, prior string, end time.Time, level int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runs == nil {
+		s.runs = make(map[[2]string]fakeRunFence)
+	}
+	key := [2]string{q.ActorID, q.InvestigationID}
+	if s.runs[key].q.AgentPin != prior {
+		return contract.ErrConflict
+	}
+	s.runs[key] = fakeRunFence{cloneScope(q), end, level}
+	return nil
+}
+func (s *testAgentStore) CheckAgentRun(_ context.Context, q contract.Scope) (time.Time, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.runs[[2]string{q.ActorID, q.InvestigationID}]
+	if !contract.SameScope(q, f.q) || !f.end.After(time.Now()) {
+		return time.Time{}, 0, contract.ErrDispatchDenied
+	}
+	return f.end, f.level, nil
+}
+
 type agentRunStore map[string][]AgentRevision
 
 func (s agentRunStore) Agent(_ context.Context, id string, rev int64) (AgentRevision, error) {
@@ -39,7 +73,7 @@ func (s agentRunStore) Agents(context.Context, string, int, int64) ([]AgentRevis
 func TestAIAgentCeiling(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
-	store := agentRunStore{}
+	store := &testAgentStore{agentRunStore: agentRunStore{}}
 	reg := &Registry{Store: store, Tools: NativeTools(), ActorID: "admin", Validate: func(context.Context, AgentRevision) error { return nil }}
 	event := ToolRef{ID: "events", Version: 1}
 	cfg := contract.AgentConfig{
@@ -115,9 +149,16 @@ func TestAIAgentCeiling(t *testing.T) {
 	if _, err = run.Handoff(ctx, nil, next); err == nil {
 		t.Fatal("model switched agent")
 	}
-	switched, err := run.Handoff(ctx, user, next)
-	if err != nil {
-		t.Fatal(err)
+	switches := make(chan *AgentRun, 2)
+	for range 2 {
+		go func() { active, _ := run.Handoff(ctx, user, next); switches <- active }()
+	}
+	switched, rival := <-switches, <-switches
+	if switched == nil {
+		switched, rival = rival, switched
+	}
+	if switched == nil || rival != nil || switched.Scope().AgentPin == run.Scope().AgentPin {
+		t.Fatal("handoff was not exclusive")
 	}
 	if _, err = run.Call(ctx, event, target); err == nil {
 		t.Fatal("stale agent handle")
@@ -140,10 +181,15 @@ func TestAIAgentCeiling(t *testing.T) {
 	if calls.Load() != 6 {
 		t.Fatalf("calls=%d", calls.Load())
 	}
+	if _, err := reg.Pin(ctx, s, check); err == nil {
+		t.Fatal("duplicate pin reset investigation budget")
+	}
+	s.InvestigationID = uuid.NewString()
 	revoked, err := reg.Pin(ctx, s, check)
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.InvestigationID = uuid.NewString()
 	lostGroup, err := reg.Pin(ctx, s, check)
 	if err != nil {
 		t.Fatal(err)

@@ -149,12 +149,23 @@ func TestAIDispatchIntegration(t *testing.T) {
 	p.Grants = []contract.ExportGrant{grant}
 	must(s.PutPolicies(ctx, "admin", p))
 	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), ActorID: owner.ID, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Calls: 5, Bytes: 32768, Tokens: 8192}))
+	registry := &ai.Registry{Store: s, Tools: ai.NativeTools()}
+	check := func(_ context.Context, q contract.Scope) (contract.Decision, error) {
+		return contract.Decision{Allowed: true, Scope: q, Level: 1}, nil
+	}
+	run, err := registry.Pin(ctx, scope, check)
+	must(err)
+	another := *registry
+	if _, err = another.Pin(ctx, scope, check); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("repeated durable pin", err)
+	}
+	scope = run.Scope()
 	jobID, err := s.Enqueue(ctx, contract.Job{ID: uuid.NewString(), Scope: scope, InputRef: uuid.NewString(), Pool: "interactive", Deadline: now.Add(time.Minute * 5)})
 	must(err)
 	l, err := s.Claim(ctx, uuid.NewString(), "shared")
 	must(err)
 	pod := &unstructured.Unstructured{Object: map[string]any{"kind": "Pod", "apiVersion": "v1", "metadata": map[string]any{"namespace": "dev", "name": "web", "uid": "uid"}}}
-	svc := &ai.Service{Agents: &ai.Registry{Store: s, Tools: ai.NativeTools()}, Store: s, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}, Clients: transferCluster{dyn: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), pod)}}
+	svc := &ai.Service{Agents: registry, Store: s, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}, Clients: transferCluster{dyn: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), pod)}}
 
 	q := contract.Request{Scope: scope, Messages: []contract.Message{{Role: "user", Content: "filtered question"}}, EvidenceIDs: []string{"e1"}, MaxOutputTokens: 128}
 	rec := &transferRecorder{}
@@ -192,7 +203,7 @@ func TestAIDispatchIntegration(t *testing.T) {
 		t.Fatalf("approved job unavailable: %v", err)
 	}
 	must(co.Dispatch(ctx, l))
-	if rec.calls != 1 || sha256.Sum256(rec.body) != consent.Digest || strings.Contains(string(rec.body), scope.SessionID) {
+	if rec.calls != 1 || sha256.Sum256(rec.body) != consent.Digest || strings.Contains(string(rec.body), scope.SessionID) || strings.Contains(string(rec.body), scope.AgentPin) {
 		t.Fatal("provider bytes differ from preview")
 	}
 	if err := co.Dispatch(ctx, l); err == nil || rec.calls != 1 {
@@ -209,6 +220,27 @@ func TestAIDispatchIntegration(t *testing.T) {
 	must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_audit_events WHERE operation_id=$1 AND ((phase='attempt' AND verdict='allow') OR (phase='outcome' AND outcome IN ('success','uncertain')))", consent.ID).Scan(&outcomes))
 	if outcomes != 4 {
 		t.Fatalf("attempts and outcomes: %d", outcomes)
+	}
+	// Even an otherwise valid, still-resolvable action cannot use the old
+	// durable consent after switching away and back to the same revision.
+	next := scope
+	next.AgentID = "sre"
+	other, err := run.Handoff(ctx, owner, next)
+	must(err)
+	active, err := other.Handoff(ctx, owner, scope)
+	must(err)
+	if active.Scope().AgentPin == scope.AgentPin {
+		t.Fatal("reused original generation")
+	}
+	stalePreview, err := co.Preview(ctx, owner, "local", jobID)
+	must(err)
+	if _, err = co.Approve(ctx, owner, stalePreview, uuid.NewString(), prepared.Digest()); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatal("approved stale generation", err)
+	}
+	a.AttemptID = uuid.NewString()
+	rec.redirect = false
+	if err := co.Dispatch(ctx, l); !errors.Is(err, contract.ErrDispatchDenied) || rec.calls != 2 {
+		t.Fatal("stale consent after handoff", err)
 	}
 	must(co.Stop(ctx, owner, scope.ClusterID, scope.InvestigationID, uuid.NewString()))
 	if err := co.Dispatch(ctx, l); err == nil || rec.calls != 2 {

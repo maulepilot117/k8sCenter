@@ -116,6 +116,19 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	if err != nil {
 		return deny(dispatchError(err))
 	}
+	if d.Purpose == "investigation" {
+		end, level, err := d.Service.Agents.checkRunFence(ctx, s)
+		if err != nil {
+			return deny(err)
+		}
+		if end.Before(sessionEnd) {
+			sessionEnd = end
+		}
+		decision.Level = min(decision.Level, level)
+	}
+	// The generation is internal to job storage, consent and preflight.
+	q.Scope.AgentPin = ""
+	decision.Scope.AgentPin = ""
 	now := time.Now()
 	agentEnd := d.PreviewedAt.Add(time.Duration(agent.MaxSeconds) * time.Second)
 	if d.PreviewedAt.After(now) || !agentEnd.After(now) {
@@ -212,6 +225,9 @@ func (d *Dispatcher) watchDispatch(ctx context.Context, cancel context.CancelFun
 		case <-ticker.C:
 			check, stop := context.WithTimeout(ctx, time.Second)
 			err := d.Store.CheckDispatch(check, l, a)
+			if err == nil && a.Consent.Purpose == "investigation" {
+				_, _, err = d.Service.Agents.checkRunFence(check, a.Consent.Scope)
+			}
 			stop()
 			if err != nil {
 				cancel()
@@ -343,6 +359,11 @@ func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.
 		if delta.Kind == "proposal" || delta.Kind == "finish" || delta.Kind == "usage" {
 			if e := d.Store.CheckDispatch(ctx, lease, a); e != nil {
 				return dispatchError(e)
+			}
+		}
+		if c.Purpose == "investigation" {
+			if _, _, e := d.Service.Agents.checkRunFence(ctx, c.Scope); e != nil {
+				return e
 			}
 		}
 		return emit(delta)

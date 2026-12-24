@@ -3,7 +3,7 @@ ALTER TABLE ai_audit_events DROP CONSTRAINT ai_audit_events_action_check,
  'dispatch','policy.replace','eligibility.check','retention.update',
  'connection.create','connection.update','connection.revoke',
  'consent.approve','probe.approve','investigation.stop',
- 'agent.draft','agent.clone','agent.test','agent.publish','agent.disable','agent.rollback'));
+ 'agent.draft','agent.clone','agent.test','agent.publish','agent.disable','agent.rollback','agent.model.import'));
 
 -- Drafts advance the head, never the published pointer. The epoch fences
 -- pre-disable pins even when a later rollback restores identical content.
@@ -57,3 +57,27 @@ BEGIN
 END $$;
 CREATE TRIGGER ai_agent_revision_immutable BEFORE UPDATE OR DELETE ON ai_agent_revisions
     FOR EACH ROW EXECUTE FUNCTION ai_guard_agent_revision();
+
+-- The row remains after expiry to prevent a retry recreating a fresh budget.
+CREATE TABLE ai_agent_runs (
+    run_key BYTEA PRIMARY KEY CHECK (octet_length(run_key)=32),
+    scope_hash BYTEA NOT NULL CHECK (octet_length(scope_hash)=32),
+    pin UUID NOT NULL UNIQUE,
+    agent_id TEXT NOT NULL,
+    revision BIGINT NOT NULL,
+    deadline TIMESTAMPTZ NOT NULL,
+    max_level INTEGER NOT NULL CHECK (max_level BETWEEN 1 AND 3),
+    FOREIGN KEY (agent_id,revision) REFERENCES ai_agent_revisions(agent_id,revision)
+);
+
+-- NULL checked_targets means claimed. A failed or interrupted check must
+-- not be retried under the same operation ID.
+CREATE TABLE ai_agent_tests (
+    actor_id TEXT NOT NULL CHECK (octet_length(actor_id) BETWEEN 1 AND 1024),
+    operation_id UUID NOT NULL,
+    fingerprint BYTEA NOT NULL CHECK (octet_length(fingerprint)=32),
+    checked_targets INTEGER CHECK (checked_targets BETWEEN 0 AND 32),
+    strict BOOLEAN,
+    CHECK ((checked_targets IS NULL)=(strict IS NULL)),
+    PRIMARY KEY(actor_id,operation_id)
+);

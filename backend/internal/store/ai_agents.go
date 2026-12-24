@@ -101,6 +101,13 @@ func (s *AIStore) SaveAgent(ctx context.Context, a contract.AgentRevision, expec
 		if err != nil {
 			return err
 		}
+		var used bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM ai_agent_tests WHERE actor_id=$1 AND operation_id=$2)", a.PublisherID, a.OperationID).Scan(&used); err != nil {
+			return err
+		}
+		if used {
+			return contract.ErrConflict
+		}
 		prior, err := s.scanAgent(tx.QueryRow(ctx, agentColumns+"WHERE r.publisher_id=$1 AND r.operation_id=$2", a.PublisherID, a.OperationID))
 		if err == nil {
 			if prior.ID != a.ID || prior.Revision != a.Revision || prior.State != a.State || prior.Action != a.Action || prior.SourceID != a.SourceID || prior.SourceRev != a.SourceRev || !reflect.DeepEqual(prior.Config, a.Config) {
@@ -210,4 +217,45 @@ func (s *AIStore) RewrapAgents(ctx context.Context, limit int) (int, error) {
 		return 0, err
 	}
 	return count, nil
+}
+
+// ClaimAgentTest serializes claims and revision writes under the same lock.
+// A committed incomplete claim is deliberately not reusable after interruption.
+func (s *AIStore) ClaimAgentTest(ctx context.Context, actor, op string, fp [32]byte) (int, bool, bool, error) {
+	if !validJobText(actor) || !validBudgetID(op) {
+		return 0, false, false, contract.ErrInvalidAgent
+	}
+	var n int
+	var strict, replay bool
+	err := s.queueTx(ctx, func(tx pgx.Tx) error {
+		if _, err := s.lockGrantKeys(ctx, tx); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO ai_agent_tests(actor_id,operation_id,fingerprint)
+ SELECT $1,$2,$3 WHERE NOT EXISTS(SELECT FROM ai_agent_revisions WHERE publisher_id=$1 AND operation_id=$2)
+ ON CONFLICT DO NOTHING`, actor, op, fp[:])
+		if err != nil || tag.RowsAffected() == 1 {
+			return err
+		}
+		err = tx.QueryRow(ctx, `SELECT checked_targets,strict FROM ai_agent_tests
+ WHERE actor_id=$1 AND operation_id=$2 AND fingerprint=$3 AND checked_targets IS NOT NULL`, actor, op, fp[:]).Scan(&n, &strict)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return contract.ErrConflict
+		}
+		replay = err == nil
+		return err
+	})
+	return n, strict, replay, err
+}
+
+func (s *AIStore) CompleteAgentTest(ctx context.Context, actor, op string, fp [32]byte, count int, strict bool) error {
+	tag, err := s.db.Pool.Exec(ctx, `UPDATE ai_agent_tests SET checked_targets=$4,strict=$5
+ WHERE actor_id=$1 AND operation_id=$2 AND fingerprint=$3 AND checked_targets IS NULL`, actor, op, fp[:], count, strict)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return contract.ErrConflict
+	}
+	return nil
 }

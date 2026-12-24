@@ -325,9 +325,42 @@ func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id, assig
 			s.Fields = intersect(s.Fields, r.Fields)
 			s.Tools = intersect(s.Tools, r.Tools)
 		}
+		// A broad installation grant may cover several agents. Narrow the
+		// implicit eligibility scope before processing denies or issuing reads.
+		if a.Agents != nil {
+			agent, err := a.Agents.Pinned(ctx, s.AgentID, s.AgentRev)
+			if err != nil {
+				return denied(), contract.ErrDispatchDenied
+			}
+			c := agent.Config
+			if _, builtin := contract.BuiltinAgent(agent.ID); !builtin {
+				s.Namespaces = intersect(s.Namespaces, c.Namespaces)
+				s.Fields = intersect(s.Fields, c.Fields)
+			}
+			s.Targets = slices.DeleteFunc(slices.Clone(s.Targets), func(raw string) bool {
+				target, ok := parseTarget(raw)
+				return !ok || !slices.Contains(s.Namespaces, target.namespace)
+			})
+			s.Tools = intersect(s.Tools, agentToolIDs(c))
+			s.Tools = slices.DeleteFunc(s.Tools, func(id string) bool {
+				for _, ref := range c.Tools {
+					if ref.ID == id {
+						tool, ok := a.Agents.catalogTool(ref)
+						return !ok || !slices.Contains(s.Fields, tool.Field)
+					}
+				}
+				return true
+			})
+		}
 		d := Decide(s, rules)
 		if !d.Allowed {
 			return d, nil
+		}
+		if a.Agents != nil {
+			d, err = a.Agents.Constrain(ctx, d)
+			if err != nil {
+				return denied(), err
+			}
 		}
 		d, err = a.checkTargets(ctx, u, d)
 		if err == nil && d.Allowed && a.Router != nil {

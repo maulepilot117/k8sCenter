@@ -228,9 +228,6 @@ func (s *Server) handleAIEligibility(w http.ResponseWriter, r *http.Request) {
 	}
 	s.aiAudited(w, r, "eligibility.check", &req, func(u *auth.User, e *contract.AuditEntry) (any, error) {
 		d, err := s.AI.Eligible(r.Context(), u, e.ClusterID, req.GrantID, req.AssignmentID)
-		if err == nil && d.Allowed && s.AI.Agents != nil {
-			d, err = s.AI.Agents.Constrain(r.Context(), d)
-		}
 		if err != nil {
 			return nil, err
 		}

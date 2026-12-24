@@ -1,6 +1,9 @@
 package server
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -133,6 +136,11 @@ func (s *Server) handleAITools(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteData(w, rows[start:min(start+limit, len(rows))])
 }
 
+type agentTestReceipt interface {
+	ClaimAgentTest(context.Context, string, string, [32]byte) (count int, strict, replay bool, err error)
+	CompleteAgentTest(context.Context, string, string, [32]byte, int, bool) error
+}
+
 type aiAgentRequest struct {
 	OperationID contract.PolicyOperationID `json:"operationId"`
 	ExpectedRev *int64                     `json:"expectedRev"`
@@ -191,8 +199,35 @@ func (s *Server) handleAIAgentMutation(op string) http.HandlerFunc {
 				}
 				return reg.Rollback(ctx, a, expected)
 			case "test":
+				receipts, ok := reg.Store.(agentTestReceipt)
+				if !ok || u.SessionID == "" || !auth.IsAdmin(u) {
+					return nil, contract.ErrDispatchDenied
+				}
+				// Bind the receipt to the authenticated tester and the complete request.
+				// Only a digest and successful counts are retained. No transaction spans
+				// a potentially slow Kubernetes API request.
+				raw, err := json.Marshal([]any{u.ID, u.SessionID, u.KubernetesUsername, u.KubernetesGroups, id, req})
+				if err != nil {
+					return nil, errAIInvalid
+				}
+				fp := sha256.Sum256(raw)
+				clear(raw)
+				n, strict, replay, err := receipts.ClaimAgentTest(ctx, u.ID, a.OperationID, fp)
+				if err != nil {
+					return nil, err
+				}
+				if replay {
+					return ai.AgentPreview{Config: a.Config, Live: req.Live, Level: 1, Strict: strict, CheckedTargets: n}, nil
+				}
 				a.Revision = expected + 1
-				return s.AI.TestAgent(ctx, u, a, req.Live)
+				result, err := s.AI.TestAgent(ctx, u, a, req.Live)
+				if err != nil {
+					return nil, err
+				}
+				if err = receipts.CompleteAgentTest(ctx, u.ID, a.OperationID, fp, result.CheckedTargets, result.Strict); err != nil {
+					return nil, err
+				}
+				return result, nil
 			}
 			return nil, errAIInvalid
 		})

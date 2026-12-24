@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/kubecenter/kubecenter/internal/ai"
@@ -15,6 +16,13 @@ import (
 
 type agentAPIStore struct {
 	rows map[string][]contract.AgentRevision
+	*aiMemoryStore
+	ai.ConnectionStore
+	receipts map[string]struct {
+		fp     [32]byte
+		count  int
+		strict bool
+	}
 }
 
 func (m *agentAPIStore) Agent(_ context.Context, id string, rev int64) (contract.AgentRevision, error) {
@@ -41,17 +49,53 @@ func (m *agentAPIStore) SaveAgent(_ context.Context, a contract.AgentRevision, e
 	return a, nil
 }
 
+func (m *agentAPIStore) Connection(_ context.Context, _ string, id string, rev int64) (contract.Connection, error) {
+	return contract.Connection{ID: id, Revision: rev, Shared: true, Kind: "litellm", Endpoint: "https://gateway.example", HasCredential: true}, nil
+}
+func (m *agentAPIStore) AgentModel(context.Context, string, int64, string, bool) (bool, error) {
+	return true, nil
+}
+func (m *agentAPIStore) ClaimAgentTest(_ context.Context, actor, id string, fp [32]byte) (int, bool, bool, error) {
+	prior, ok := m.receipts[actor+id]
+	if ok {
+		if prior.fp != fp || prior.count < 0 {
+			return 0, false, false, contract.ErrConflict
+		}
+		return prior.count, prior.strict, true, nil
+	}
+	prior.fp, prior.count = fp, -1
+	m.receipts[actor+id] = prior
+	return 0, false, false, nil
+}
+func (m *agentAPIStore) CompleteAgentTest(_ context.Context, actor, id string, fp [32]byte, n int, strict bool) error {
+	prior := m.receipts[actor+id]
+	if prior.fp != fp || prior.count != -1 {
+		return contract.ErrConflict
+	}
+	prior.count, prior.strict = n, strict
+	m.receipts[actor+id] = prior
+	return nil
+}
+
 func TestAIAgentAdministration(t *testing.T) {
 	svc, clients := aiFixture(t)
 	seed, _ := contract.BuiltinAgent("general")
 	store := &agentAPIStore{rows: map[string][]contract.AgentRevision{"general": {seed}}}
+	store.receipts = make(map[string]struct {
+		fp     [32]byte
+		count  int
+		strict bool
+	})
+	store.aiMemoryStore = svc.Store.(*aiMemoryStore)
+	svc.Store = store
+	svc.Router = &ai.Router{Store: store, Policies: store, Destinations: &ai.DestinationPolicy{}}
 	svc.Agents = &ai.Registry{Store: store, Tools: ai.NativeTools(), Validate: func(context.Context, ai.AgentRevision) error { return nil }}
 	srv, _ := changesFullServer(t, nil, nil, nil, func(d *Deps) {
 		d.Config.AI = config.AIConfig{Enabled: true, EncryptionKey: strings.Repeat("k", 32)}
 		d.AI = svc
 	})
 	user := &auth.User{ID: "user", Username: "user", Provider: "local", SessionID: "user-session"}
-	admin := &auth.User{ID: "admin", Username: "admin", Provider: "local", SessionID: "admin-session", KubernetesUsername: "alice", Roles: []string{"admin"}}
+	admin := &auth.User{ID: "admin", Username: "admin", Provider: "local", SessionID: "admin-session", KubernetesUsername: "alice", KubernetesGroups: []string{"ops"}, Roles: []string{"admin"}}
 	const path = "/api/v1/ai/admin/"
 	check := func(u *auth.User, method, suffix, body string, want int) string {
 		t.Helper()
@@ -81,9 +125,21 @@ func TestAIAgentAdministration(t *testing.T) {
 	check(user, "POST", base+"draft", draft, 403)
 	check(admin, "POST", base+"draft", strings.Replace(draft, "{", `{"publisherId":"other",`, 1), 400)
 	check(admin, "POST", base+"test", draft, 200)
+	check(admin, "POST", base+"test", strings.Replace(draft, "{", `{"live":true,`, 1), 409)
 	if len(clients.dyn.Actions()) != 0 || len(store.rows[id]) != 0 {
 		t.Fatal("synthetic test changed state")
 	}
+	store.p.Revision = 1
+	store.p.Grants = []contract.ExportGrant{{ID: uuid.NewString(), RouteID: c.RouteID, RouteRev: 1, Model: c.Model, AgentID: id, AgentRev: 1,
+		Rules: []contract.Policy{{Effect: "allow", Groups: c.Groups, Profile: c.Profile, Namespaces: c.Namespaces, Targets: []string{"core/v1/pods/dev/api/uid1"}, Fields: c.Fields, ExpiresAt: time.Now().Add(time.Hour)}}}}
+	live := body(0, map[string]any{"config": c, "live": true})
+	check(admin, "POST", base+"test", live, 200)
+	replay := check(admin, "POST", base+"test", live, 200)
+	if !strings.Contains(replay, `"checkedTargets":1`) || len(clients.dyn.Actions()) != 1 {
+		t.Fatal("preview retry repeated or lost target reads", replay)
+	}
+	check(admin, "POST", base+"test", strings.Replace(live, "Payments", "Changed", 1), 409)
+	draft = body(0, map[string]any{"config": c})
 	check(admin, "POST", base+"draft", draft, 200)
 	check(admin, "POST", base+"publish", draft, 409)
 	check(admin, "POST", base+"publish", body(1, map[string]any{"config": c}), 200)

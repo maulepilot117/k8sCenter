@@ -470,7 +470,9 @@ Until a native collector is registered its calls and model proposals fail closed
 
 POST to `/api/v1/ai/admin/agents/{id}/{action}` with a fresh UUID in
 `operationId` and the last observed head in `expectedRev` (zero for creation).
-Use the same operation ID only to retry an identical edit.
+Use the same operation ID only to retry an identical request. Retrying a
+successful preview returns the earlier result without repeating any reads.
+Use a new operation for a fresh test, including a switch to live mode.
 
 | Action | Additional fields and effect |
 | --- | --- |
@@ -492,11 +494,52 @@ publication. The registry does not infer capabilities from a model name
 or accept a capability claim from the editor. Memory sources stay empty
 until their access checks ship.
 
+### Import verified model observations
+
+An installation operator can load a trusted probe report for a shared
+connection. Verify the report against the actual provider, endpoint, model
+and revision first. A streaming probe alone establishes neither tool support
+nor context length. Leave unverified capabilities unknown. Never include a
+key, authorization header, prompt or response in the report.
+
+Set `KUBECENTER_AI_MODEL_DATABASE_URL` for this command only, targeting the
+migrated installation. From `backend/`, pass one JSON object on standard input.
+
+```sh
+go run ./cmd/import-ai-model < verified-observation.json
+```
+
+Example format with illustrative values only
+
+```json
+{
+  "connectionId": "21be7307-9d1b-404d-882e-eab12b466fb5",
+  "connectionRevision": 3,
+  "kind": "litellm",
+  "model": "review",
+  "observedAt": "2026-12-23T18:00:00Z",
+  "streaming": true,
+  "tools": true,
+  "structuredOutput": null,
+  "contextLimit": 8192,
+  "usageSupport": true
+}
+```
+
+The importer uses the database operator's authority. It does not contact a
+model or run migrations. A newer observation replaces the previous snapshot.
+Rotating or revoking the connection invalidates its capabilities.
+
+### Run lifetime
+
 An existing run remains pinned across edits. Disablement invalidates its
 revision even after rollback. A user-directed switch discards approval,
 private memory and evidence references. The new agent inherits spent
 calls, bytes, the original deadline and the lower autonomy ceiling.
 The backend checks access again before releasing evidence or sending bytes.
+PostgreSQL records the active agent for each investigation. A second pin
+cannot reset the budget, and switching back requires fresh consent. Treat
+an interrupted run as closed to new pins. Start a new investigation to retry.
 
 ## Consent and dispatch
 

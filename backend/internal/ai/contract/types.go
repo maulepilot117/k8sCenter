@@ -194,6 +194,7 @@ type UsageSummary struct {
 }
 
 type Scope struct {
+	AgentPin        string    `json:"agentPin,omitempty"` // encrypted job only; changes on every handoff
 	ActorID         string    `json:"actorId"`
 	Groups          []string  `json:"-"`
 	SessionID       string    `json:"sessionId"`

@@ -45,13 +45,33 @@ func TestAIAgentPublication(t *testing.T) {
 	if _, err = reg.Publish(ctx, a, 0); !errors.Is(err, contract.ErrInvalidAgent) {
 		t.Fatalf("missing capability snapshot: %v", err)
 	}
-	_, err = db.Pool.Exec(ctx, "INSERT INTO ai_models(connection_id,connection_revision,model,streaming,context_limit) VALUES ($1,$2,$3,true,8192)", route.ID, route.Revision, a.Config.Model)
-	must(err)
+	report := store.AIModelReport{ConnectionID: route.ID, ConnectionRevision: route.Revision, Kind: route.Kind, Model: a.Config.Model, Streaming: new(true), ContextLimit: new(int64(8192)), ObservedAt: time.Now().UTC().Add(-time.Hour)}
+	wrong := report
+	wrong.ConnectionRevision++
+	if err = store.ImportAIModel(ctx, db.Pool, wrong); err == nil {
+		t.Fatal("accepted stale connection")
+	}
+	wrong = report
+	wrong.Kind = "openai"
+	if err = store.ImportAIModel(ctx, db.Pool, wrong); err == nil {
+		t.Fatal("accepted wrong provider kind")
+	}
+	must(store.ImportAIModel(ctx, db.Pool, report))
 	if _, err = reg.Publish(ctx, a, 0); !errors.Is(err, contract.ErrInvalidAgent) {
 		t.Fatalf("unknown tools: %v", err)
 	}
-	_, err = db.Pool.Exec(ctx, "UPDATE ai_models SET tools=true WHERE connection_id=$1", route.ID)
-	must(err)
+	stale := report
+	report.ObservedAt = report.ObservedAt.Add(time.Minute)
+	report.Tools = new(true)
+	must(store.ImportAIModel(ctx, db.Pool, report))
+	if err = store.ImportAIModel(ctx, db.Pool, stale); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("old observation overwrote new", err)
+	}
+	var auditCount int
+	must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_audit_events WHERE action='agent.model.import' AND model LIKE 'sha256:%'").Scan(&auditCount))
+	if auditCount != 4 {
+		t.Fatal("expected atomic audit pairs", auditCount)
+	}
 	_, err = svc.TestAgent(ctx, u, a, false)
 	must(err)
 	denied := *u
@@ -69,6 +89,15 @@ func TestAIAgentPublication(t *testing.T) {
 	if published.PublisherID != u.ID || published.ActiveRev != 1 {
 		t.Fatal(published)
 	}
+	report.Tools = new(false)
+	report.ObservedAt = report.ObservedAt.Add(time.Minute)
+	must(store.ImportAIModel(ctx, db.Pool, report))
+	if d, _ := svc.Eligible(ctx, u, "local", p.Grants[0].ID, ""); d.Allowed {
+		t.Fatal("downgraded model allowed")
+	}
+	report.Tools = new(true)
+	report.ObservedAt = report.ObservedAt.Add(time.Minute)
+	must(store.ImportAIModel(ctx, db.Pool, report))
 	_, err = reg.Disable(ctx, ai.AgentRevision{ID: a.ID, OperationID: uuid.NewString()}, 1)
 	must(err)
 	if _, err = reg.Pinned(ctx, a.ID, 1); err == nil {
