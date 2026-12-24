@@ -267,9 +267,16 @@ export async function followAI(
             throw new Gap();
           if (event.sequence <= after) continue;
           if (event.sequence !== after + 1) throw new Gap();
+          try {
+            // Keep the wire position intact even if the consumer edits its copy.
+            emit({ ...event });
+          } catch (error) {
+            // Return directly so neither transport recovery nor a simultaneous
+            // abort can replace the consumer's original failure.
+            return Promise.reject(error);
+          }
           binding = remember(key, event);
           after = event.sequence;
-          emit(event);
         }
         // Idle segments normally last ~14s. Avoid a tight loop on a broken proxy.
         if (after === previous && Date.now() - start < 10_000)

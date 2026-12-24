@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { type AIEvent, followAI } from "./ai-stream.ts";
-import { setAccessToken } from "./api.ts";
+import { ApiError, setAccessToken } from "./api.ts";
 import { useAuth as authSignals } from "./auth.ts";
 import { switchCluster } from "./cluster.ts";
 import { bytesToBase64url } from "./passkey.ts";
@@ -318,6 +318,55 @@ test("reject oversized or invalid frames without emitting or retrying", async ()
     await expect(read()).rejects.toThrow("Invalid AI event");
   }
   expect(events).toHaveLength(0);
+});
+
+for (const [status, cancel] of [
+  [503, false],
+  [409, false],
+  [503, true],
+] as const) {
+  test(`consumer ${status} propagates without acknowledging the failed event (abort=${cancel})`, async () => {
+    const failure = new ApiError(status, status, "consumer", {
+      error: { reason: status === 409 ? "cursor_expired" : "unavailable" },
+    });
+    replies.push(() => segment(line(first), line(second)));
+    const reading = followAI(id, 0, abort.signal, (event) => {
+      if (event.sequence === 2) {
+        if (cancel) abort.abort();
+        throw failure;
+      }
+    });
+    await expect(reading).rejects.toBe(failure);
+    expect(calls).toHaveLength(1);
+
+    abort = new AbortController();
+    replies.push(
+      () => Response.json({ data: detail }),
+      () => segment(line(second)),
+      done,
+    );
+    await expect(read(2)).rejects.toMatchObject({ name: "AICursorExpired" });
+    expect(calls[1].url).toBe(path);
+    await read(1);
+    expect(events).toEqual([second]);
+  });
+}
+
+test("consumer edits cannot change the acknowledged position or job binding", async () => {
+  replies.push(
+    () => segment(line(first)),
+    () => segment(line(second)),
+    done,
+  );
+  await followAI(id, 0, abort.signal, (event) => {
+    events.push({ ...event });
+    event.sequence = 42;
+    event.jobId = id;
+    event.cursor = "b".repeat(64);
+  });
+  expect(events).toEqual([first, second]);
+  expect(calls[1].url).toBe(`${path}/events?after=1`);
+  expect(calls[1].headers.get("X-AI-Cursor")).toBe(cursor);
 });
 
 test("retry transport failures with a bound, never retry a consumer failure", async () => {
