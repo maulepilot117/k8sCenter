@@ -647,6 +647,7 @@ messages, excerpts and model output as untrusted text. Never render as HTML.
 | POST `/investigations` | Send `operationId`, `grantId`, `message`, optional `assignmentId`, `temporary`, and optional `tool` with an exact `target` pin. Returns a new ID. |
 | GET `/investigations/{id}` | Read state, messages and evidence. At `awaiting_consent`, inspect the projected preview, scope, strict mode, job ID and digest before approving. |
 | GET `/investigations/{id}/evidence` | Read the authorized observations. |
+| GET `/investigations/{id}/events?after=N` | Follow an answer as authenticated NDJSON. Resume from the last complete line with the matching `X-AI-Cursor` header. |
 | POST `/investigations/{id}/messages` | Send `operationId` and a follow-up `message`, optionally with a tool and target. To resume a paused read after membership recovers, send only `operationId` and `resume: true`. |
 | POST `/investigations/{id}/handoffs` | Choose a new grant or assignment with a fresh question. Only newly requested evidence accompanies the new question. Approval must be renewed. |
 | GET `/investigations` | List currently accessible private history for the owner and cluster. |
@@ -682,6 +683,31 @@ Changing the mapping hides prior conversations. Do not reassign both
 the same LDAP DN and mapped username under the same provider to another
 person. With equivalent source access, the application cannot distinguish
 the new owner from the previous one.
+
+### Following an investigation
+
+Start at `after=0`. Each newline commits one JSON event with `jobId`,
+`sequence`, `cursor` and `kind`. A `state`, `consent` or `terminal` frame carries
+`payload.state`. A `citation` frame references collected sources by `evidenceIds`.
+Read the authorized detail for current consent options and source contents.
+A `delta` carries `payload.text` from a screened assistant message. The
+provider response must finish, pass screening and settle before text is
+released. Delivery uses UTF-8 chunks of at most 16 KiB each.
+
+The server admits up to 16 concurrent readers per replica. Each segment
+lasts up to 14 seconds. Disconnecting releases the reader and leaves the
+job alone. Ignore incomplete final lines and repeated sequences. Reconnect
+with the last contiguous sequence and its opaque cursor until HTTP 204
+confirms that the reader has caught up at a pause or terminal state.
+An approved turn or follow-up can continue the same job. Handoff starts a
+new job and sequence. The initiating session owns the live stream.
+
+Every frame requires current access to all contributing sources. A scope
+change can close a response mid-stream. A hidden investigation returns 404.
+On a gap or HTTP 409 `cursor_expired`, discard the partial display and
+reload authorized detail. The browser helper `followAI` reports that fresh
+snapshot in `AICursorExpired.detail`. Snapshots saved before event indexing
+remain available through detail only. No inference is replayed.
 
 ## Consent and dispatch
 

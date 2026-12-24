@@ -365,6 +365,147 @@ test("PROXY_TIMEOUT_MS default matches the spec exactly", () => {
   expect(PROXY_TIMEOUT_MS).toBe(30_000);
 });
 
+// --- resumable AI answer streams ---
+
+const eventsPath = "/api/v1/ai/investigations/job-1/events?after=7";
+
+test("AI events stream split UTF-8 bytes before EOF and forward the resume cursor only on this route", async () => {
+  const frames = Buffer.from('{"seq":8,"text":"🌐"}\n{"seq":9,"text":"ok"}\n');
+  const split = frames.indexOf("🌐") + 2;
+  const seen: IncomingHttpHeaders[] = [];
+  const finish = Promise.withResolvers<void>();
+  cleanups.push(finish.resolve);
+  const backend = await startStubBackend((req, res) => {
+    seen.push(req.headers);
+    if (req.url !== eventsPath) {
+      res.end("other route");
+      return;
+    }
+    res.setHeader("Content-Type", "application/x-ndjson");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.write(frames.subarray(0, split));
+    void finish.promise.then(() => res.end(frames.subarray(split)));
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+  const headers = {
+    "X-AI-Cursor": "opaque-7",
+    authorization: "Bearer test",
+    "X-Cluster-ID": "test-cluster",
+  };
+  const res = await fetch(proxy.url + eventsPath, {
+    headers,
+    signal: AbortSignal.timeout(2000),
+  });
+  expect(res.headers.get("content-type")).toBe("application/x-ndjson");
+  const reader = res.body!.getReader();
+  const first = await reader.read();
+  expect(first.value?.length).toBeGreaterThan(0);
+  finish.resolve();
+  const chunks = [first.value!];
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+  }
+  expect(Buffer.concat(chunks)).toEqual(frames);
+  expect(seen[0]?.authorization).toBe("Bearer test");
+  expect(seen[0]?.["x-cluster-id"]).toBe("test-cluster");
+  expect(seen[0]?.["x-ai-cursor"]).toBe("opaque-7");
+  expect(res.headers.get("cache-control")).toContain("no-store");
+  await fetch(`${proxy.url}/api/v1/pods`, { headers });
+  expect(seen[1]?.["x-ai-cursor"]).toBeUndefined();
+});
+
+test("AI events prohibit caching an upstream error", async () => {
+  const backend = await startStubBackend((_req, res) => {
+    res.writeHead(410, { "Cache-Control": "public" });
+    res.end("expired");
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+  const res = await fetch(proxy.url + eventsPath);
+  expect(res.status).toBe(410);
+  expect(res.headers.get("cache-control")).toContain("no-store");
+});
+
+test("AI events refuse redirects instead of forwarding the cursor to another endpoint", async () => {
+  const originalError = console.error;
+  const logged: string[] = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  cleanups.push(() => {
+    console.error = originalError;
+  });
+  let redirected = false;
+  const backend = await startStubBackend((req, res) => {
+    if (req.url === eventsPath) {
+      res.writeHead(302, { Location: "/api/v1/pods" });
+    } else {
+      redirected = true;
+    }
+    res.end();
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+  const res = await fetch(proxy.url + eventsPath, {
+    headers: { "X-AI-Cursor": "opaque-7" },
+  });
+  expect(redirected).toBe(false);
+  expect(res.status).toBe(502);
+  expect(res.headers.get("cache-control")).toContain("no-store");
+  expect(logged.join(" ")).not.toContain(backend.url);
+  expect(logged.join(" ")).not.toContain(eventsPath);
+});
+
+test("AI events return a non-cacheable 504 on proxy timeout", async () => {
+  const backend = await startStubBackend(() => {});
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({
+    backendUrl: backend.url,
+    timeoutMs: 100,
+  });
+  cleanups.push(proxy.close);
+  const res = await fetch(proxy.url + eventsPath);
+  expect(res.status).toBe(504);
+  expect(res.headers.get("cache-control")).toContain("no-store");
+});
+
+for (const streaming of [false, true]) {
+  test(`AI events abort the backend on client disconnect ${streaming ? "during streaming" : "before headers"}`, async () => {
+    const started = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const backend = await startStubBackend((_req, res) => {
+      res.once("close", closed.resolve);
+      cleanups.push(() => res.end());
+      if (streaming) res.write('{"seq":8}\n');
+      started.resolve();
+    });
+    cleanups.push(backend.close);
+    const proxy = await startProxyServer({ backendUrl: backend.url });
+    cleanups.push(proxy.close);
+    const controller = new AbortController();
+    const response = fetch(proxy.url + eventsPath, {
+      signal: controller.signal,
+    });
+    await started.promise;
+    if (streaming) {
+      const reader = (await response).body!.getReader();
+      expect((await reader.read()).done).toBe(false);
+    }
+    controller.abort();
+    await response.catch(() => {});
+    await Promise.race([
+      closed.promise,
+      Bun.sleep(1000).then(() => {
+        throw new Error("backend subscription remained open");
+      }),
+    ]);
+  });
+}
+
 // --- no backend-URL leakage ---
 
 test("neither the 502 body nor any console.error line contains the backend URL", async () => {

@@ -30,8 +30,6 @@ func (i *Investigations) checkGrant(ctx context.Context, u *auth.User, g sourceG
 		!subset(q.Targets, s.Targets) || !subset(q.Tools, s.Tools) || !subset(q.Fields, s.Fields) || !subset(q.Namespaces, s.Namespaces) {
 		return denied(), contract.ErrDispatchDenied
 	}
-	q.Groups = slices.Clone(u.KubernetesGroups)
-	d.Scope = q
 	return d, nil
 }
 
@@ -40,7 +38,7 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 		return nil, time.Time{}, contract.ErrDispatchDenied
 	}
 	first := h.Sources[0].Scope
-	u, _, err := i.live(ctx, first.ActorID, sid)
+	u, validUntil, err := i.live(ctx, first.ActorID, sid)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -52,8 +50,14 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 		if g.Scope.InvestigationID != h.ID || g.Scope.ClusterID != first.ClusterID || g.Scope.ActorID != first.ActorID {
 			return nil, time.Time{}, contract.ErrDispatchDenied
 		}
-		if _, err := i.checkGrant(ctx, u, g); err != nil {
+		d, err := i.checkGrant(ctx, u, g)
+		if err != nil {
 			return nil, time.Time{}, err
+		}
+		// Use the current grant's expiration. A historical run's execution
+		// deadline does not bound access to a retained conversation.
+		if d.Scope.ExpiresAt.Before(validUntil) {
+			validUntil = d.Scope.ExpiresAt
 		}
 	}
 	// A GET on a Pod does not confer access to its logs or metrics. Never
@@ -98,10 +102,30 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 	if fresh.KubernetesUsername != u.KubernetesUsername || !slices.Equal(fresh.KubernetesGroups, u.KubernetesGroups) || fresh.SessionEpoch != u.SessionEpoch {
 		return nil, time.Time{}, contract.ErrDispatchDenied
 	}
+	// Policy or registration can change during a subresource or directory
+	// lookup. Fence the result once more before returning any content.
+	p, err := i.svc.Store.Policies(ctx, first.ClusterID)
+	if err != nil {
+		return nil, time.Time{}, contract.ErrDispatchUnavailable
+	}
+	if validUntil.Before(end) {
+		end = validUntil
+	}
+	if p.ClusterID != first.ClusterID || p.BindingID != first.BindingID || p.Generation != first.Generation ||
+		p.Revision != first.PolicyRev || !end.After(time.Now()) {
+		return nil, time.Time{}, contract.ErrDispatchDenied
+	}
 	return fresh, end, nil
 }
 
 func (i *Investigations) read(ctx context.Context, u *auth.User, cluster, id string) (InvestigationView, int64, error) {
+	return i.readAuthorized(ctx, u, cluster, id, nil)
+}
+
+// The stream and the detail endpoint share the same ownership, membership
+// and source checks. Build at most one frame under the lock. Network writes
+// to the subscriber must never hold up handoff, cancellation or dispatch.
+func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, cluster, id string, stream *answerRead) (InvestigationView, int64, error) {
 	missing := func() (InvestigationView, int64, error) { return InvestigationView{}, 0, contract.ErrNoJob }
 	if u == nil || u.Scope != "" || !validUUID(id) {
 		return missing()
@@ -110,9 +134,19 @@ func (i *Investigations) read(ctx context.Context, u *auth.User, cluster, id str
 	var rev int64
 	r := i.lookup(id)
 	if r != nil {
-		r.mu.Lock()
+		// These bindings are immutable. A foreign subscriber must not be
+		// able to distinguish a busy run from a missing one.
+		if r.owner != u.ID || r.cluster != cluster || stream != nil && r.session != u.SessionID {
+			return missing()
+		}
+		if stream == nil {
+			r.mu.Lock()
+		} else if !r.mu.TryLock() {
+			// The provider can hold the run lock beyond a segment deadline.
+			return InvestigationView{}, 0, contract.ErrConflict
+		}
 		defer r.mu.Unlock()
-		if r.owner != u.ID || r.cluster != cluster || r.run == nil || r.h.Temporary && (u.SessionID != r.session || !r.deadline.After(time.Now())) {
+		if r.run == nil || r.h.Temporary && (u.SessionID != r.session || !r.deadline.After(time.Now())) {
 			return missing()
 		}
 		h, rev = r.h, r.rev
@@ -134,6 +168,9 @@ func (i *Investigations) read(ctx context.Context, u *auth.User, cluster, id str
 	}
 	if _, _, err := i.authorize(ctx, h, u.SessionID); err != nil {
 		return missing()
+	}
+	if stream != nil {
+		return InvestigationView{}, 0, stream.next(h, u.SessionID, r)
 	}
 	q := h.Sources[len(h.Sources)-1].Scope
 	v := InvestigationView{ID: id, JobID: h.JobID, State: h.State, Temporary: h.Temporary, AgentID: q.AgentID, AgentRev: q.AgentRev, Messages: slices.Clone(h.Messages)}

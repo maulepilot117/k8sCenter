@@ -126,6 +126,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		must(e)
 	}
 	id, l := start(false)
+	retainedID := id
 	normalModel := i.Model
 	i.Model = func(ctx context.Context, route string, rev int64, name string) (contract.ModelSnapshot, error) {
 		m, err := normalModel(ctx, route, rev, name)
@@ -154,6 +155,13 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		t.Fatal(a, e)
 	}
 	previous := l.JobID
+	beforeHandoff, _, err := i.NextEvent(ctx, u, "local", id, 0, "")
+	must(err)
+	citation, _, err := i.NextEvent(ctx, u, "local", id, 2, beforeHandoff.Cursor)
+	must(err)
+	if citation.Kind != "citation" || len(citation.EvidenceIDs) != 1 {
+		t.Fatal("missing observation reference", citation)
+	}
 	must(i.Change(ctx, u, "local", id, ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[1].ID, Message: "Review the new request"}, true))
 	var oldStatus string
 	must(db.Pool.QueryRow(ctx, "SELECT status FROM ai_jobs WHERE id=$1", previous).Scan(&oldStatus))
@@ -191,6 +199,28 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	if v.State != "complete" {
 		t.Fatal(v.State)
 	}
+	if _, _, err = i.NextEvent(ctx, u, "local", id, 1, beforeHandoff.Cursor); !errors.Is(err, contract.ErrCursorExpired) {
+		t.Fatal("reused handoff cursor", err)
+	}
+	var seq int64
+	var cursor, answer string
+	for range 32 {
+		e, done, err := i.NextEvent(ctx, u, "local", id, seq, cursor)
+		must(err)
+		if done {
+			break
+		}
+		if e.JobID != l.JobID || e.Sequence != seq+1 || e.Kind == "citation" {
+			t.Fatal("invalid handoff stream", e)
+		}
+		if e.Kind == "delta" {
+			answer += e.Payload.Text
+		}
+		cursor, seq = e.Cursor, e.Sequence
+	}
+	if answer == "" || answer != v.Messages[len(v.Messages)-1].Content || rec.calls != 1 {
+		t.Fatal("replayed inference or unscreened answer")
+	}
 	session := i.Session
 	refreshes := 0
 	i.Session = func(context.Context, string, string) (*auth.User, time.Time, error) {
@@ -220,6 +250,17 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	must(err)
 	if v.State == "complete" || v.Messages[len(v.Messages)-1].Role == "assistant" {
 		t.Error("truncated output was treated as a complete answer")
+	}
+	for range 32 {
+		e, done, err := i.NextEvent(ctx, u, "local", id, seq, cursor)
+		must(err)
+		if done {
+			break
+		}
+		if e.Kind == "delta" || e.Sequence != seq+1 {
+			t.Fatal("truncated answer released", e)
+		}
+		seq = e.Sequence
 	}
 	if _, err = i.Detail(ctx, &auth.User{ID: uuid.NewString(), SessionID: u.SessionID}, "local", id); !errors.Is(err, contract.ErrNoJob) {
 		t.Fatal("foreign read")
@@ -333,6 +374,9 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 	restarted := ai.NewInvestigations(svc, s)
 	restarted.Session = i.Session
+	if _, done, err := restarted.NextEvent(ctx, u, "local", id, seq, cursor); err != nil || !done {
+		t.Fatal("lost persisted cursor", err)
+	}
 	found, err := restarted.History(ctx, u, "local", "new request")
 	must(err)
 	if len(found) != 1 || found[0].ID != id {
@@ -362,6 +406,9 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	if _, err = restarted.Detail(ctx, u, "local", id); err == nil {
 		t.Fatal("recreated deployment exposed history")
 	}
+	if _, _, err = restarted.NextEvent(ctx, u, "local", id, 1, cursor); !errors.Is(err, contract.ErrNoJob) {
+		t.Fatal("recreated deployment exposed replay", err)
+	}
 	if got, e := restarted.History(ctx, u, "local", "new request"); e != nil || len(got) > 0 {
 		t.Fatal("search leaked inaccessible content")
 	}
@@ -374,5 +421,20 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	must(restarted.Delete(ctx, u, "local", id))
 	if _, err = i.Detail(ctx, u, "local", id); err == nil {
 		t.Fatal("deleted history still readable")
+	}
+	// Revoke the grant during the last session check, after all Kubernetes reads.
+	refreshes = 0
+	restarted.Session = func(ctx context.Context, owner, sid string) (*auth.User, time.Time, error) {
+		refreshes++
+		if refreshes == 2 {
+			current, e := s.Policies(ctx, "local")
+			must(e)
+			current.Grants = nil
+			must(s.PutPolicies(ctx, "admin", current))
+		}
+		return session(ctx, owner, sid)
+	}
+	if e, _, err := restarted.NextEvent(ctx, u, "local", retainedID, 0, ""); !errors.Is(err, contract.ErrNoJob) || e.Sequence != 0 || refreshes != 2 {
+		t.Fatal("event survived revocation during final membership lookup", err, refreshes)
 	}
 }

@@ -86,6 +86,7 @@ type history struct {
 	Sources            []sourceGrant
 	Messages           []contract.Message
 	Evidence           []contract.Evidence
+	Answers            answerLog
 }
 type investigation struct {
 	lifetime                            context.Context
@@ -144,20 +145,26 @@ func (r *investigation) clearPreview() {
 }
 
 func (i *Investigations) save(ctx context.Context, r *investigation, l contract.Lease) error {
-	b, err := json.Marshal(r.h)
+	h := r.h
+	h.recordAnswer(false, r.consent.ID == "")
+	b, err := json.Marshal(h)
 	if err != nil || len(b) > 1<<20 {
 		return contract.ErrBudgetExceeded
 	}
 	defer clear(b)
 	if r.h.Temporary {
 		if l.JobID != "" {
-			return i.store.CheckLease(ctx, l)
+			if err := i.store.CheckLease(ctx, l); err != nil {
+				return err
+			}
 		}
+		r.h.Answers = h.Answers
 		return nil
 	}
 	t := contract.Thread{ID: r.id, OwnerID: r.owner, ClusterID: r.cluster, Revision: r.rev, Data: b}
 	if err = i.store.SaveThread(ctx, t, l, ""); err == nil {
 		r.rev++
+		r.h.Answers = h.Answers
 	}
 	return err
 }
@@ -231,7 +238,14 @@ func (i *Investigations) check(grant string) func(context.Context, contract.Scop
 				return denied(), contract.ErrDispatchDenied
 			}
 		}
-		return i.checkGrant(ctx, u, sourceGrant{grant, q})
+		d, err := i.checkGrant(ctx, u, sourceGrant{grant, q})
+		if err != nil {
+			return denied(), err
+		}
+		// Collector calls retain the narrower pinned run scope.
+		q.Groups = slices.Clone(u.KubernetesGroups)
+		d.Scope = q
+		return d, nil
 	}
 }
 
@@ -293,6 +307,7 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 	if !in.Resume {
 		h.Messages = append(slices.Clone(h.Messages), contract.Message{Role: "user", Content: in.Message})
 	}
+	h.recordAnswer(newJob, false)
 	b, err := json.Marshal(h)
 	if err != nil || len(b) > 1<<20 {
 		return contract.ErrBudgetExceeded

@@ -30,6 +30,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Get("/ai/investigations", aiAdmission(1, 5, s.handleInvestigation("list")))
 	ar.Post("/ai/investigations/search", aiAdmission(1, 5, s.handleInvestigation("search")))
 	ar.Get("/ai/investigations/{id}", aiAdmission(4, 30, s.handleInvestigation("detail")))
+	ar.Get("/ai/investigations/{id}/events", aiAdmission(8, 32, s.handleAIEvents()))
 	ar.Get("/ai/investigations/{id}/evidence", aiAdmission(4, 30, s.handleInvestigation("evidence")))
 	ar.Delete("/ai/investigations/{id}", aiAdmission(1, 5, s.handleInvestigation("delete")))
 	ar.Post("/ai/capabilities", aiAdmission(4, 60, s.handleAIEligibility))

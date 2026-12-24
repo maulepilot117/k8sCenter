@@ -28,6 +28,13 @@ import {
 
 /** In-memory access token. Never stored in localStorage. */
 let accessToken: string | null = null;
+const tokenChecks = new Set<() => void>();
+
+/** Recheck the session of an open response, including on refresh or step-up. */
+export function onAccessTokenChange(check: () => void): () => void {
+  tokenChecks.add(check);
+  return () => tokenChecks.delete(check);
+}
 
 /** Track in-flight refresh to avoid concurrent refresh requests. */
 let refreshPromise: Promise<boolean> | null = null;
@@ -75,7 +82,9 @@ export function onAIRequest(bind: () => AIRequestGuard): void {
 }
 
 export function setAccessToken(token: string | null) {
+  if (token === accessToken) return;
   accessToken = token;
+  for (const check of tokenChecks) check();
 }
 
 export function getAccessToken(): string | null {
@@ -201,7 +210,7 @@ async function refreshAccessToken(): Promise<boolean> {
 
     const body = (await res.json()) as APIResponse<{ accessToken: string }>;
     if (body.data?.accessToken) {
-      accessToken = body.data.accessToken;
+      setAccessToken(body.data.accessToken);
       return true;
     }
     return false;
@@ -226,7 +235,7 @@ async function adoptTokens(request: Promise<Response>): Promise<void> {
     const res = await request;
     if (!res.ok) return;
     const token = (await res.clone().json())?.data?.accessToken;
-    if (token) accessToken = token;
+    if (token) setAccessToken(token);
   } catch {
     // The caller sees the failure; there is no token to take.
   }
@@ -346,8 +355,16 @@ export async function apiBlob(
   return { blob: await res.blob(), headers: res.headers, status: res.status };
 }
 
+/** GET through the authenticated transport without buffering the body. */
+export function apiStream(
+  path: string,
+  options: { clusterId: string; signal: AbortSignal; headers?: HeadersInit },
+): Promise<Response> {
+  return send(path, { ...options, method: "GET", cache: "no-store" });
+}
+
 /**
- * The shared transport behind `api()` and `apiBlob()`: returns the OK
+ * The shared transport behind `api()`, `apiStream()` and `apiBlob()`: returns the OK
  * response, or throws ApiError (with the response's headers) for any other.
  */
 async function send(
@@ -364,6 +381,8 @@ async function send(
   const doFetch = async (): Promise<Response> => {
     // A refresh finishing later would put the old session's token back.
     if (replacesSession && refreshPromise) await refreshPromise;
+    // A refresh can change the stream's session even for the same account.
+    if (isAI) init.signal?.throwIfAborted();
     const headers = new Headers(init.headers);
     if (isAI && !matchesAccount?.(accessToken)) {
       throw new ApiError(401, 401, "AI account changed. Sign in again.");
@@ -412,7 +431,7 @@ async function send(
     const refreshed = joined === false ? false : await refreshSession();
     if (refreshed) return await doFetch();
     // Refresh failed — clear token and redirect to login
-    accessToken = null;
+    setAccessToken(null);
     if (typeof globalThis.document !== "undefined") {
       globalThis.location.href = "/login";
     }
