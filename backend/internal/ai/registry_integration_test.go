@@ -1,6 +1,7 @@
 package ai_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -84,6 +85,25 @@ func TestAIAgentPublication(t *testing.T) {
 	if preview.Level != 1 || preview.CheckedTargets != 1 || len(dyn.Actions()) != 1 || dyn.Actions()[0].GetVerb() != "get" {
 		t.Fatal("expected one authorized read", preview)
 	}
+	// Commit a capability change in the gap between validation and activation.
+	racing := *reg
+	racing.Validate = func(ctx context.Context, candidate ai.AgentRevision) (contract.Scope, error) {
+		q, err := svc.ValidateAgentPublication(ctx, candidate)
+		must(err)
+		report.Tools = new(false)
+		report.ObservedAt = report.ObservedAt.Add(time.Minute)
+		must(store.ImportAIModel(ctx, db.Pool, report))
+		return q, nil
+	}
+	if _, err = racing.Publish(ctx, a, 0); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("activated after model downgrade", err)
+	}
+	if _, err = s.Agent(ctx, a.ID, 0); !errors.Is(err, contract.ErrAgentNotFound) {
+		t.Fatal("failed publication wrote a revision", err)
+	}
+	report.Tools = new(true)
+	report.ObservedAt = report.ObservedAt.Add(time.Minute)
+	must(store.ImportAIModel(ctx, db.Pool, report))
 	published, err := reg.Publish(ctx, a, 0)
 	must(err)
 	if published.PublisherID != u.ID || published.ActiveRev != 1 {
@@ -111,6 +131,22 @@ func TestAIAgentPublication(t *testing.T) {
 	must(err)
 	p.Grants[0].AgentRev = 3
 	must(s.PutPolicies(ctx, u.ID, p))
+	racing.Validate = func(ctx context.Context, candidate ai.AgentRevision) (contract.Scope, error) {
+		q, err := svc.ValidateAgentPublication(ctx, candidate)
+		must(err)
+		current, err := s.Policies(ctx, "local")
+		must(err)
+		current.Grants = nil
+		must(s.PutPolicies(ctx, u.ID, current))
+		return q, nil
+	}
+	if _, err = racing.Rollback(ctx, rollback, 2); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("rolled back after grant removal", err)
+	}
+	current, err := s.Policies(ctx, "local")
+	must(err)
+	current.Grants = p.Grants
+	must(s.PutPolicies(ctx, u.ID, current))
 	restored, err := reg.Rollback(ctx, rollback, 2)
 	must(err)
 	if restored.ActiveRev != 3 || restored.DisableEpoch != 1 {

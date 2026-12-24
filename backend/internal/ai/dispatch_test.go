@@ -417,6 +417,42 @@ func TestAITransferBoundary(t *testing.T) {
 			t.Fatalf("renewed lease: %v", err)
 		}
 	})
+	t.Run("temporary authorization failure and bad schemas leave consent intact", func(t *testing.T) {
+		d, _, _ := fixture(false)
+		approve(t, d)
+		authorize := d.Authorize
+		d.Authorize = func(context.Context, contract.Request) (*auth.User, time.Time, error) {
+			return nil, time.Time{}, errors.New("identity service offline")
+		}
+		if _, err := d.Send(ctx, lease, q, emit); !errors.Is(err, contract.ErrDispatchUnavailable) {
+			t.Fatal(err)
+		}
+		d.Authorize = authorize
+		bad := q
+		bad.Tools = []contract.ToolSchema{{Name: "unknown"}}
+		reject(t, d, bad)
+		if _, err := d.Send(ctx, lease, q, emit); err != nil {
+			t.Fatal("valid retry denied", err)
+		}
+	})
+	t.Run("group loss at the wire invalidates consent after restoration", func(t *testing.T) {
+		d, store, _ := fixture(false)
+		approve(t, d)
+		authorize := d.Authorize
+		store.beforeWire = func() {
+			d.Authorize = func(ctx context.Context, req contract.Request) (*auth.User, time.Time, error) {
+				u, end, err := authorize(ctx, req)
+				u.KubernetesGroups = nil
+				return u, end, err
+			}
+		}
+		reject(t, d, q)
+		store.beforeWire, d.Authorize = nil, authorize
+		reject(t, d, q)
+		if store.calls != 0 || store.begins != 1 {
+			t.Fatal("lost access did not permanently fence the approval")
+		}
+	})
 	t.Run("agent disablement invalidates consent even during connection setup", func(t *testing.T) {
 		for _, late := range []bool{false, true} {
 			d, store, _ := fixture(false)

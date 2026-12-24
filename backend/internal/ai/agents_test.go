@@ -37,6 +37,17 @@ func (s *testAgentStore) SetAgentRun(_ context.Context, q contract.Scope, prior 
 	s.runs[key] = fakeRunFence{cloneScope(q), end, level}
 	return nil
 }
+func (s *testAgentStore) ExpireAgentRun(ctx context.Context, q contract.Scope) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := [2]string{q.ActorID, q.InvestigationID}
+	if f := s.runs[key]; contract.SameScope(q, f.q) {
+		f.end = time.Now()
+		s.runs[key] = f
+	}
+	return ctx.Err()
+}
+
 func (s *testAgentStore) CheckAgentRun(_ context.Context, q contract.Scope) (time.Time, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,7 +70,7 @@ func (s agentRunStore) Agent(_ context.Context, id string, rev int64) (AgentRevi
 	}
 	return rows[rev-1], nil
 }
-func (s agentRunStore) SaveAgent(_ context.Context, a AgentRevision, expected int64) (AgentRevision, error) {
+func (s agentRunStore) SaveAgent(_ context.Context, a AgentRevision, expected int64, _ contract.Scope) (AgentRevision, error) {
 	if int64(len(s[a.ID])) != expected {
 		return AgentRevision{}, contract.ErrConflict
 	}
@@ -74,7 +85,7 @@ func TestAIAgentCeiling(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
 	store := &testAgentStore{agentRunStore: agentRunStore{}}
-	reg := &Registry{Store: store, Tools: NativeTools(), ActorID: "admin", Validate: func(context.Context, AgentRevision) error { return nil }}
+	reg := &Registry{Store: store, Tools: NativeTools(), ActorID: "admin", Validate: func(context.Context, AgentRevision) (contract.Scope, error) { return contract.Scope{}, nil }}
 	event := ToolRef{ID: "events", Version: 1}
 	cfg := contract.AgentConfig{
 		Name: "Payments rollout reviewer", Description: "Staging only",
@@ -119,6 +130,7 @@ func TestAIAgentCeiling(t *testing.T) {
 		t.Fatal("unregistered collector", err)
 	}
 	var calls atomic.Int32
+	var revokeDuringCollection bool
 	for i := range reg.Tools {
 		if reg.Tools[i].ID == event.ID {
 			reg.Tools[i].Collect = func(ctx context.Context, q contract.Scope, target string) (Source, error) {
@@ -127,6 +139,9 @@ func TestAIAgentCeiling(t *testing.T) {
 					t.Error("missing collector timeout")
 				}
 				calls.Add(1)
+				if revokeDuringCollection {
+					user.KubernetesGroups = nil
+				}
 				return Source{Scope: q, Target: target, Verb: "get", Kind: "event", ObservedAt: now, Complete: true, Raw: []byte(`{"target":"` + target + `","type":"Normal","reason":"Started","count":1}`)}, nil
 			}
 		}
@@ -203,10 +218,28 @@ func TestAIAgentCeiling(t *testing.T) {
 	if _, err = lostGroup.Call(ctx, event, target); err == nil {
 		t.Fatal("revoked handle resumed")
 	}
+	if _, _, err = store.CheckAgentRun(ctx, lostGroup.Scope()); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatal("revoked generation resumed", err)
+	}
+	s.InvestigationID = uuid.NewString()
+	late, err := reg.Pin(ctx, s, check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokeDuringCollection = true
+	calls.Store(0) // Independent investigation.
+	if e, err := late.Call(ctx, event, target); !errors.Is(err, contract.ErrDispatchDenied) || e.ID != "" || calls.Load() != 1 {
+		t.Fatal("late denial released evidence", err)
+	}
+	revokeDuringCollection = false
+	user.KubernetesGroups = cfg.Groups
+	if _, _, err = store.CheckAgentRun(ctx, late.Scope()); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatal("late denial left generation live", err)
+	}
 	if _, err = reg.Disable(ctx, AgentRevision{ID: id, OperationID: uuid.NewString()}, 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = revoked.Call(ctx, event, target); err == nil || calls.Load() != 6 {
+	if _, err = revoked.Call(ctx, event, target); err == nil || calls.Load() != 1 {
 		t.Fatal("disabled agent executed")
 	}
 }

@@ -41,7 +41,7 @@ func (m *agentAPIStore) Agents(_ context.Context, id string, _ int, _ int64) ([]
 	}
 	return m.rows[id], nil
 }
-func (m *agentAPIStore) SaveAgent(_ context.Context, a contract.AgentRevision, expected int64) (contract.AgentRevision, error) {
+func (m *agentAPIStore) SaveAgent(_ context.Context, a contract.AgentRevision, expected int64, _ contract.Scope) (contract.AgentRevision, error) {
 	if int64(len(m.rows[a.ID])) != expected {
 		return contract.AgentRevision{}, contract.ErrConflict
 	}
@@ -89,7 +89,7 @@ func TestAIAgentAdministration(t *testing.T) {
 	store.aiMemoryStore = svc.Store.(*aiMemoryStore)
 	svc.Store = store
 	svc.Router = &ai.Router{Store: store, Policies: store, Destinations: &ai.DestinationPolicy{}}
-	svc.Agents = &ai.Registry{Store: store, Tools: ai.NativeTools(), Validate: func(context.Context, ai.AgentRevision) error { return nil }}
+	svc.Agents = &ai.Registry{Store: store, Tools: ai.NativeTools(), Validate: func(context.Context, ai.AgentRevision) (contract.Scope, error) { return contract.Scope{}, nil }}
 	srv, _ := changesFullServer(t, nil, nil, nil, func(d *Deps) {
 		d.Config.AI = config.AIConfig{Enabled: true, EncryptionKey: strings.Repeat("k", 32)}
 		d.AI = svc

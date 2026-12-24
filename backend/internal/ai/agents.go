@@ -3,6 +3,7 @@ package ai
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -87,10 +88,16 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 	reject := func() (contract.Decision, contract.AgentConfig, error) {
 		return denied(), contract.AgentConfig{}, contract.ErrDispatchDenied
 	}
-	if r == nil || !d.Allowed || d.Level < 1 || d.Level > 3 || !validScope(s, time.Now()) || ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
+		return denied(), contract.AgentConfig{}, err
+	}
+	if r == nil || !d.Allowed || d.Level < 1 || d.Level > 3 || !validScope(s, time.Now()) {
 		return reject()
 	}
 	a, err := r.Pinned(ctx, s.AgentID, s.AgentRev)
+	if err != nil && !errors.Is(err, contract.ErrAgentNotFound) {
+		return denied(), contract.AgentConfig{}, dispatchError(err)
+	}
 	if err != nil || a.ID != s.AgentID || a.Revision != s.AgentRev || a.State != "published" {
 		return reject()
 	}
@@ -106,7 +113,10 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 	if _, builtin := contract.BuiltinAgent(a.ID); !builtin {
 		if reader, ok := r.Store.(AgentModelReader); ok {
 			compatible, err := reader.AgentModel(ctx, c.RouteID, c.RouteRev, c.Model, len(c.Tools) > 0)
-			if err != nil || !compatible {
+			if err != nil {
+				return denied(), contract.AgentConfig{}, dispatchError(err)
+			}
+			if !compatible {
 				return reject()
 			}
 		}
@@ -134,7 +144,8 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 	for _, schema := range schemas {
 		tool, ok := allowed[schema.Name]
 		if !ok || tool.Collect == nil || !bytes.Equal(tool.InputSchema, schema.Schema) {
-			return reject()
+			// A malformed request is not evidence that authorization changed.
+			return denied(), contract.AgentConfig{}, contract.ErrInvalidAgent
 		}
 		delete(allowed, schema.Name)
 	}
@@ -149,6 +160,25 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 type AgentRunStore interface {
 	SetAgentRun(context.Context, contract.Scope, string, time.Time, int) error
 	CheckAgentRun(context.Context, contract.Scope) (time.Time, int, error)
+	ExpireAgentRun(context.Context, contract.Scope) error
+}
+
+// An observed denial invalidates all approvals for this generation, including
+// those held on other replicas, even if the requesting client disconnects.
+func (r *Registry) expireRun(ctx context.Context, q contract.Scope) error {
+	if r == nil || !validUUID(q.AgentPin) {
+		return contract.ErrDispatchDenied
+	}
+	store, ok := r.Store.(AgentRunStore)
+	if !ok {
+		return contract.ErrDispatchDenied
+	}
+	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := store.ExpireAgentRun(final, q); err != nil {
+		return contract.ErrDispatchUnavailable
+	}
+	return contract.ErrDispatchDenied
 }
 
 func (r *Registry) checkRunFence(ctx context.Context, q contract.Scope) (time.Time, int, error) {
@@ -160,7 +190,10 @@ func (r *Registry) checkRunFence(ctx context.Context, q contract.Scope) (time.Ti
 		return time.Time{}, 0, contract.ErrDispatchDenied
 	}
 	end, level, err := store.CheckAgentRun(ctx, q)
-	if err != nil || level < 1 || level > 3 || !end.After(time.Now()) {
+	if err != nil {
+		return time.Time{}, 0, dispatchError(err)
+	}
+	if level < 1 || level > 3 || !end.After(time.Now()) {
 		return time.Time{}, 0, contract.ErrDispatchDenied
 	}
 	return end, level, nil
@@ -232,7 +265,10 @@ func (r *Registry) newAgentRun(ctx context.Context, s contract.Scope, check func
 
 func (run *AgentRun) checkedDecision(ctx context.Context) (contract.Decision, contract.AgentConfig, error) {
 	d, err := run.check(ctx, cloneScope(run.scope))
-	if err != nil || !contract.SameScope(d.Scope, run.scope) {
+	if err != nil {
+		return denied(), contract.AgentConfig{}, dispatchError(err)
+	}
+	if !d.Allowed || !contract.SameScope(d.Scope, run.scope) {
 		return denied(), contract.AgentConfig{}, contract.ErrDispatchDenied
 	}
 	if run.scope.AgentPin != "" {
@@ -322,9 +358,19 @@ func (run *AgentRun) Call(ctx context.Context, ref ToolRef, target string) (Evid
 	if err := ctx.Err(); err != nil {
 		return Evidence{}, err
 	}
-	d, c, err := run.checkedDecision(ctx)
-	if err != nil || !slices.Contains(c.Tools, ref) {
-		run.retire()
+	check := func() (contract.Decision, contract.AgentConfig, error) {
+		d, c, err := run.checkedDecision(ctx)
+		if errors.Is(err, contract.ErrDispatchDenied) {
+			run.retire()
+			err = run.registry.expireRun(ctx, run.scope)
+		}
+		return d, c, err
+	}
+	d, c, err := check()
+	if err != nil {
+		return Evidence{}, err
+	}
+	if !slices.Contains(c.Tools, ref) {
 		return Evidence{}, contract.ErrDispatchDenied
 	}
 	if err := ctx.Err(); err != nil {
@@ -347,8 +393,7 @@ func (run *AgentRun) Call(ctx context.Context, ref ToolRef, target string) (Evid
 	if err := ctx.Err(); err != nil {
 		return Evidence{}, err
 	}
-	if _, _, err := run.checkedDecision(ctx); err != nil {
-		run.retire()
+	if _, _, err := check(); err != nil {
 		return Evidence{}, err
 	}
 	if err := ctx.Err(); err != nil {

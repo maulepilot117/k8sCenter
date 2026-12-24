@@ -24,9 +24,9 @@ func agentToolIDs(c contract.AgentConfig) []string {
 // A publisher may stage grants for the candidate revision. This check never
 // creates a grant or turns a model capability supplied by the browser into
 // verified evidence. Do not read credentials or contact the provider here.
-func (s *Service) ValidateAgentPublication(ctx context.Context, a AgentRevision) error {
-	_, _, err := s.candidateScope(ctx, a)
-	return err
+func (s *Service) ValidateAgentPublication(ctx context.Context, a AgentRevision) (contract.Scope, error) {
+	q, _, err := s.candidateScope(ctx, a)
+	return q, err
 }
 
 func (s *Service) candidateScope(ctx context.Context, a AgentRevision) (contract.Scope, []contract.Policy, error) {

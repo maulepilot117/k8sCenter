@@ -50,6 +50,15 @@ func (s *AIStore) SetAgentRun(ctx context.Context, q contract.Scope, previous st
 	return nil
 }
 
+// ExpireAgentRun retains the investigation reservation so a later Pin cannot
+// reset the budget. An already expired or superseded generation is a no-op.
+func (s *AIStore) ExpireAgentRun(ctx context.Context, q contract.Scope) error {
+	key, hash := agentRunKey(q)
+	_, err := s.db.Pool.Exec(ctx, `UPDATE ai_agent_runs SET deadline=clock_timestamp()
+ WHERE run_key=$1 AND scope_hash=$2 AND pin=$3 AND deadline>clock_timestamp()`, key, hash, q.AgentPin)
+	return err
+}
+
 // CheckAgentRun also fences a stream when its agent is disabled and restored.
 func (s *AIStore) CheckAgentRun(ctx context.Context, q contract.Scope) (time.Time, int, error) {
 	var end time.Time

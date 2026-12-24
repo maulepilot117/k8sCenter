@@ -329,6 +329,9 @@ func (a *Service) Eligible(ctx context.Context, u *auth.User, cluster, id, assig
 		// implicit eligibility scope before processing denies or issuing reads.
 		if a.Agents != nil {
 			agent, err := a.Agents.Pinned(ctx, s.AgentID, s.AgentRev)
+			if err != nil && !errors.Is(err, contract.ErrAgentNotFound) {
+				return denied(), dispatchError(err)
+			}
 			if err != nil {
 				return denied(), contract.ErrDispatchDenied
 			}

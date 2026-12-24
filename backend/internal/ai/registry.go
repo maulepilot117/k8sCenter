@@ -12,7 +12,7 @@ import (
 
 type AgentStore interface {
 	Agent(context.Context, string, int64) (AgentRevision, error)
-	SaveAgent(context.Context, AgentRevision, int64) (AgentRevision, error)
+	SaveAgent(context.Context, AgentRevision, int64, contract.Scope) (AgentRevision, error)
 	Agents(context.Context, string, int, int64) ([]AgentRevision, error)
 }
 
@@ -22,7 +22,7 @@ type Registry struct {
 	Store    AgentStore
 	Tools    []Tool
 	ActorID  string
-	Validate func(context.Context, AgentRevision) error
+	Validate func(context.Context, AgentRevision) (contract.Scope, error)
 }
 
 // Pinned deliberately permits an older publication until disabled. A later
@@ -146,6 +146,8 @@ func (r *Registry) saveRevision(ctx context.Context, action string, in AgentRevi
 	default:
 		return zero, contract.ErrInvalidAgent
 	}
+	// The validated scope is a transient write precondition, never revision data.
+	var validated contract.Scope
 	if a.State == "published" {
 		if seed, ok := contract.BuiltinAgent(a.ID); ok {
 			if !reflect.DeepEqual(a.Config, seed.Config) {
@@ -158,12 +160,14 @@ func (r *Registry) saveRevision(ctx context.Context, action string, in AgentRevi
 			if err := r.ValidateConfig(a.Config); err != nil {
 				return zero, err
 			}
-			if err := r.Validate(ctx, a); err != nil {
+			var err error
+			validated, err = r.Validate(ctx, a)
+			if err != nil {
 				return zero, err
 			}
 		}
 		a.ActiveRev = a.Revision
 	}
 	a.Changed = agentChanges(prev, a)
-	return r.Store.SaveAgent(ctx, a, expected)
+	return r.Store.SaveAgent(ctx, a, expected, validated)
 }

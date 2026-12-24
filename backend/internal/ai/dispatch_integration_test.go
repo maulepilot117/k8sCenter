@@ -127,6 +127,14 @@ data: [DONE]
 }
 
 func TestAIDispatchIntegration(t *testing.T) {
+	testAIDispatch(t, false)
+}
+
+func TestAIDispatchRevocation(t *testing.T) {
+	testAIDispatch(t, true)
+}
+
+func testAIDispatch(t *testing.T, revoke bool) {
 	ctx := t.Context()
 	db := transferDatabase(t)
 	s := store.NewAIStore(db, "local", strings.Repeat("k", 32))
@@ -144,14 +152,24 @@ func TestAIDispatchIntegration(t *testing.T) {
 	must(err)
 	owner := &auth.User{ID: uuid.NewString(), SessionID: uuid.NewString(), KubernetesUsername: "operator"}
 	scope := contract.Scope{ActorID: owner.ID, SessionID: owner.SessionID, InvestigationID: uuid.NewString(), ClusterID: "local", Generation: "local", BindingID: p.BindingID, PolicyRev: 1, RouteID: c.ID, RouteRev: c.Revision, AgentID: "general", AgentRev: 1, Model: "review", Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{"core/v1/pods/dev/web/uid"}, Fields: []string{"status"}, Since: now.Add(-time.Hour), Until: now, ExpiresAt: now.Add(time.Hour), MaxBytes: 16384}
-	rule := contract.Policy{Effect: "allow", ActorIDs: []string{owner.ID}, Profile: scope.Profile, Namespaces: scope.Namespaces, Targets: scope.Targets, Fields: scope.Fields, Tools: scope.Tools, ExpiresAt: scope.ExpiresAt}
+	if revoke {
+		scope.AgentID = "sre"
+		scope.Tools = []string{"deployment-status"}
+		owner.KubernetesGroups = []string{"ops"}
+	}
+	rule := contract.Policy{Effect: "allow", ActorIDs: []string{owner.ID}, Groups: owner.KubernetesGroups, Profile: scope.Profile, Namespaces: scope.Namespaces, Targets: scope.Targets, Fields: scope.Fields, Tools: scope.Tools, ExpiresAt: scope.ExpiresAt}
 	grant := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.ID, RouteRev: c.Revision, AgentID: scope.AgentID, AgentRev: 1, Model: scope.Model, Rules: []contract.Policy{rule}}
 	p.Grants = []contract.ExportGrant{grant}
 	must(s.PutPolicies(ctx, "admin", p))
 	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), ActorID: owner.ID, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Calls: 5, Bytes: 32768, Tokens: 8192}))
 	registry := &ai.Registry{Store: s, Tools: ai.NativeTools()}
+	registry.Tools[0].Collect = func(context.Context, contract.Scope, string) (ai.Source, error) {
+		t.Fatal("revoked collector ran")
+		return ai.Source{}, nil
+	}
 	check := func(_ context.Context, q contract.Scope) (contract.Decision, error) {
-		return contract.Decision{Allowed: true, Scope: q, Level: 1}, nil
+		q.Groups = owner.KubernetesGroups
+		return ai.Decide(q, grant.Rules), nil
 	}
 	run, err := registry.Pin(ctx, scope, check)
 	must(err)
@@ -171,14 +189,16 @@ func TestAIDispatchIntegration(t *testing.T) {
 	rec := &transferRecorder{}
 	maxUsage := contract.Usage{BytesKnown: true, Bytes: 4096, InputTokens: 512, InputKnown: true, OutputTokens: 128, OutputKnown: true}
 	dep := provider.Dependencies{GatewayBinder: rec, Gateway: ai.GatewayPolicy{Kind: c.Kind, RouteID: c.ID, Revision: c.Revision, Endpoint: c.Endpoint, Model: scope.Model, Tenant: "ops", Auth: "virtual", CredentialSHA256: sha256.Sum256([]byte("synthetic"))}, Model: ai.Model{ID: scope.Model, ContextLimit: new(int64(4096)), Streaming: new(true)}, Maximum: maxUsage, Timeout: 5 * time.Second}
-	dep.Route, err = svc.Router.Resolve(ctx, scope)
+	live := scope
+	live.Groups = owner.KubernetesGroups
+	dep.Route, err = svc.Router.Resolve(ctx, live)
 	must(err)
 	dep.Decision = contract.Decision{Scope: scope, Allowed: true}
 	prepared, err := provider.PrepareTransfer(dep, q, "investigation")
 	must(err)
 	a := provider.TransferAction{Preview: contract.TransferPreview{PreviewedAt: now, JobID: jobID, GrantID: grant.ID, Purpose: "investigation", Maximum: maxUsage, Request: q}, Dependencies: dep, AttemptID: uuid.NewString(),
 		Authorize: func(_ context.Context, r contract.Request) (*auth.User, time.Time, error) {
-			if r.Scope.AgentID != "general" || r.Scope.AgentRev != 1 || len(r.EvidenceIDs) != 1 || r.EvidenceIDs[0] != "e1" {
+			if r.Scope.AgentID != scope.AgentID || r.Scope.AgentRev != 1 || len(r.EvidenceIDs) != 1 || r.EvidenceIDs[0] != "e1" {
 				return nil, time.Time{}, contract.ErrDispatchDenied
 			}
 			return owner, scope.ExpiresAt, nil
@@ -201,6 +221,21 @@ func TestAIDispatchIntegration(t *testing.T) {
 	a.ConsentID = consent.ID
 	if ready, err := co.Ready(ctx, l); err != nil || !ready {
 		t.Fatalf("approved job unavailable: %v", err)
+	}
+	if revoke {
+		owner.KubernetesGroups = nil
+		if _, err := run.Call(ctx, ai.ToolRef{ID: "deployment-status", Version: 1}, scope.Targets[0]); !errors.Is(err, contract.ErrDispatchDenied) {
+			t.Fatal("group removal failed to deny tool", err)
+		}
+		owner.KubernetesGroups = []string{"ops"}
+		if err := co.Dispatch(ctx, l); !errors.Is(err, contract.ErrDispatchDenied) || rec.calls != 0 {
+			t.Fatal("restoring group revived consent", err, rec.calls)
+		}
+		scope.AgentPin = ""
+		if _, err := registry.Pin(ctx, scope, check); !errors.Is(err, contract.ErrConflict) {
+			t.Fatal("revocation reset the budget", err)
+		}
+		return
 	}
 	must(co.Dispatch(ctx, l))
 	if rec.calls != 1 || sha256.Sum256(rec.body) != consent.Digest || strings.Contains(string(rec.body), scope.SessionID) || strings.Contains(string(rec.body), scope.AgentPin) {
@@ -232,6 +267,9 @@ func TestAIDispatchIntegration(t *testing.T) {
 	if active.Scope().AgentPin == scope.AgentPin {
 		t.Fatal("reused original generation")
 	}
+	must(s.ExpireAgentRun(ctx, scope))
+	_, _, err = s.CheckAgentRun(ctx, active.Scope())
+	must(err)
 	stalePreview, err := co.Preview(ctx, owner, "local", jobID)
 	must(err)
 	if _, err = co.Approve(ctx, owner, stalePreview, uuid.NewString(), prepared.Digest()); !errors.Is(err, contract.ErrDispatchDenied) {

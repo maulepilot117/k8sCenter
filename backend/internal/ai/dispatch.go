@@ -77,21 +77,29 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	if !d.Maximum.ValidMaximum() || d.Maximum.Bytes > 1<<20 || d.Maximum.Bytes > s.MaxBytes || q.MaxOutputTokens <= 0 || q.MaxOutputTokens > d.Maximum.OutputTokens {
 		return deny(contract.ErrInvalidUsage)
 	}
+	// Only a live access denial retires a generation. Bad schemas, encoding
+	// errors, transient failures and probe requests cannot revoke a run.
+	accessFailure := func(err error) error {
+		if d.Purpose == "investigation" && errors.Is(err, contract.ErrDispatchDenied) {
+			return d.Service.Agents.expireRun(ctx, s)
+		}
+		return dispatchError(err)
+	}
 	user, sessionEnd, err := d.Authorize(ctx, q)
 	if err != nil {
-		return deny(dispatchError(err))
+		return deny(accessFailure(err))
 	}
 	if user == nil || user.ID != s.ActorID || user.SessionID != s.SessionID || !sessionEnd.After(time.Now()) {
-		return deny(contract.ErrDispatchDenied)
+		return deny(accessFailure(contract.ErrDispatchDenied))
 	}
 	decision, err := d.Service.Eligible(ctx, user, s.ClusterID, grantID, s.AssignmentID)
 	if err != nil {
-		return deny(dispatchError(err))
+		return deny(accessFailure(err))
 	}
 	live := decision.Scope
 	if !decision.Allowed || live.BindingID != s.BindingID || live.Generation != s.Generation || live.RouteID != s.RouteID || live.RouteRev != s.RouteRev ||
 		live.AgentID != s.AgentID || live.AgentRev != s.AgentRev || live.Model != s.Model || live.Profile != s.Profile {
-		return deny(contract.ErrDispatchDenied)
+		return deny(accessFailure(contract.ErrDispatchDenied))
 	}
 	if live.PolicyRev != s.PolicyRev {
 		return deny(contract.ErrConsentRequired)
@@ -101,7 +109,7 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	q.Scope.Groups = slices.Clone(user.KubernetesGroups)
 	route, err := d.Service.Router.Resolve(ctx, q.Scope)
 	if errors.Is(err, contract.ErrConnectionNotFound) {
-		return deny(contract.ErrDispatchDenied)
+		return deny(accessFailure(contract.ErrDispatchDenied))
 	}
 	if err != nil {
 		return deny(dispatchError(err))
@@ -113,8 +121,11 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	// Check the exact subset and declared schema versions after resolving
 	// fresh groups, including at the last preflight before network I/O.
 	decision, agent, err := d.Service.Agents.constrainAgent(ctx, decision, q.Tools)
+	if errors.Is(err, contract.ErrInvalidAgent) {
+		return deny(contract.ErrDispatchDenied)
+	}
 	if err != nil {
-		return deny(dispatchError(err))
+		return deny(accessFailure(err))
 	}
 	if d.Purpose == "investigation" {
 		end, level, err := d.Service.Agents.checkRunFence(ctx, s)

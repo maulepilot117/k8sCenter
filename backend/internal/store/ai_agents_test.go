@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
@@ -55,7 +56,23 @@ func TestAIAgentStore(t *testing.T) {
 		}
 	}
 	a := contract.AgentRevision{ID: uuid.NewString(), OwnerID: "admin", PublisherID: "admin", Revision: 1, OperationID: uuid.NewString(), State: "published", Action: "publish", Config: contract.AgentConfig{Name: "payments", Instructions: "private instructions"}}
-	if _, err := s.SaveAgent(ctx, a, 0); err != nil {
+	if err := NewClusterStore(s.db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Policies(ctx, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := contract.Scope{ClusterID: "local", BindingID: p.BindingID, Generation: p.Generation, PolicyRev: 1, AgentID: a.ID, AgentRev: 1, RouteID: grantTestRoute(t, s), RouteRev: 1, Model: "review", ExpiresAt: time.Now().Add(time.Hour)}
+	a.Config.ClusterID, a.Config.BindingID, a.Config.RouteID, a.Config.RouteRev, a.Config.Model = q.ClusterID, q.BindingID, q.RouteID, q.RouteRev, q.Model
+	p.Grants = []contract.ExportGrant{{ID: uuid.NewString(), RouteID: q.RouteID, RouteRev: 1, Model: q.Model, AgentID: q.AgentID, AgentRev: 1, Rules: []contract.Policy{{Effect: "allow", ExpiresAt: q.ExpiresAt}}}}
+	if err = s.PutPolicies(ctx, "admin", p); err != nil {
+		t.Fatal(err)
+	}
+	if err = ImportAIModel(ctx, s.db.Pool, AIModelReport{ConnectionID: q.RouteID, ConnectionRevision: 1, Kind: "litellm", Model: q.Model, Streaming: new(true), ContextLimit: new(int64(8192)), ObservedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveAgent(ctx, a, 0, q); err != nil {
 		t.Fatal(err)
 	}
 	other := a
@@ -67,8 +84,8 @@ func TestAIAgentStore(t *testing.T) {
 	rival := other
 	rival.OperationID = uuid.NewString()
 	ch := make(chan error, 1)
-	go func() { _, err := s.SaveAgent(ctx, other, 1); ch <- err }()
-	_, e1 := s.SaveAgent(ctx, rival, 1)
+	go func() { _, err := s.SaveAgent(ctx, other, 1, contract.Scope{}); ch <- err }()
+	_, e1 := s.SaveAgent(ctx, rival, 1, contract.Scope{})
 	e2 := <-ch
 	if !(e1 == nil && errors.Is(e2, contract.ErrConflict) || e2 == nil && errors.Is(e1, contract.ErrConflict)) {
 		t.Fatalf("competing edits: %v %v", e1, e2)
@@ -77,12 +94,12 @@ func TestAIAgentStore(t *testing.T) {
 	if err != nil || latest.ActiveRev != 1 || latest.Revision != 2 || latest.Config.Instructions != other.Config.Instructions {
 		t.Fatalf("draft changed current publication %+v %v", latest, err)
 	}
-	if old, err := s.SaveAgent(ctx, a, 0); err != nil || old.Revision != 1 {
+	if old, err := s.SaveAgent(ctx, a, 0, q); err != nil || old.Revision != 1 {
 		t.Fatalf("retry %v", err)
 	}
 	changed := a
 	changed.Config.Name = "other"
-	if _, err := s.SaveAgent(ctx, changed, 0); !errors.Is(err, contract.ErrConflict) {
+	if _, err := s.SaveAgent(ctx, changed, 0, q); !errors.Is(err, contract.ErrConflict) {
 		t.Fatalf("operation reused %v", err)
 	}
 	var ciphertext []byte
@@ -132,8 +149,8 @@ func TestAIAgentReceipts(t *testing.T) {
 	if x != nil || !errors.Is(y, contract.ErrConflict) {
 		t.Fatal("concurrent claim", x, y)
 	}
-	a := contract.AgentRevision{ID: uuid.NewString(), OwnerID: "admin", PublisherID: "admin", Revision: 1, OperationID: op, State: "published", Action: "publish"}
-	if _, err := s.SaveAgent(ctx, a, 0); !errors.Is(err, contract.ErrConflict) {
+	a := contract.AgentRevision{ID: uuid.NewString(), OwnerID: "admin", PublisherID: "admin", Revision: 1, OperationID: op, State: "draft", Action: "draft"}
+	if _, err := s.SaveAgent(ctx, a, 0, contract.Scope{}); !errors.Is(err, contract.ErrConflict) {
 		t.Fatal("reused preview operation", err)
 	}
 	if err := s.CompleteAgentTest(ctx, "admin", op, fp, 2, true); err != nil {
@@ -146,10 +163,10 @@ func TestAIAgentReceipts(t *testing.T) {
 		t.Fatal("changed request accepted", err)
 	}
 	a.OperationID = uuid.NewString()
-	if _, err := s.SaveAgent(ctx, a, 0); err != nil {
+	if _, err := s.SaveAgent(ctx, a, 0, contract.Scope{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, _, err := s.ClaimAgentTest(ctx, "admin", a.OperationID, fp); !errors.Is(err, contract.ErrConflict) {
-		t.Fatal("reused publication", err)
+		t.Fatal("reused draft operation", err)
 	}
 }

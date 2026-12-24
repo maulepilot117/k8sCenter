@@ -15,11 +15,11 @@ func TestAIRegistryLifecycle(t *testing.T) {
 	seed, _ := contract.BuiltinAgent("general")
 	store := agentRunStore{"general": {seed}}
 	allowed := true
-	r := Registry{Store: store, Tools: NativeTools(), ActorID: "admin", Validate: func(context.Context, AgentRevision) error {
+	r := Registry{Store: store, Tools: NativeTools(), ActorID: "admin", Validate: func(context.Context, AgentRevision) (contract.Scope, error) {
 		if !allowed {
-			return contract.ErrDispatchDenied
+			return contract.Scope{}, contract.ErrDispatchDenied
 		}
-		return nil
+		return contract.Scope{}, nil
 	}}
 	id := uuid.NewString()
 	newOp := func() AgentRevision { return AgentRevision{ID: id, OperationID: uuid.NewString()} }
@@ -83,7 +83,7 @@ func TestAIRegistryPolicy(t *testing.T) {
 	g := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.RouteID, RouteRev: 1, Rules: []contract.Policy{rule}, Assignments: []contract.Assignment{{ID: uuid.NewString(), Model: c.Model, AgentID: a.ID, AgentRev: 2}}}
 	f := &agentPolicyFixture{routeFixture: &routeFixture{policy: contract.PolicySet{ClusterID: "local", Generation: "local", BindingID: c.BindingID, Revision: 1, Grants: []contract.ExportGrant{g}}, row: contract.Connection{ID: c.RouteID, Revision: 1, Shared: true, HasCredential: true, Kind: "litellm", Endpoint: "https://gateway.example"}}, compatible: true}
 	svc := Service{Store: f, Agents: &Registry{Tools: NativeTools()}, Router: &Router{Policies: f, Store: f, Destinations: &DestinationPolicy{}}}
-	if err := svc.ValidateAgentPublication(ctx, a); err != nil {
+	if _, err := svc.ValidateAgentPublication(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	for _, mutate := range []func(*AgentRevision){
@@ -97,18 +97,18 @@ func TestAIRegistryPolicy(t *testing.T) {
 	} {
 		b := a
 		mutate(&b)
-		if err := svc.ValidateAgentPublication(ctx, b); err == nil {
+		if _, err := svc.ValidateAgentPublication(ctx, b); err == nil {
 			t.Fatal("incompatible publication", b)
 		}
 	}
 	f.compatible = false
-	if err := svc.ValidateAgentPublication(ctx, a); err == nil {
+	if _, err := svc.ValidateAgentPublication(ctx, a); err == nil {
 		t.Fatal("unknown model")
 	}
 	f.compatible = true
 	g.Rules = append(g.Rules, contract.Policy{Effect: "deny", Groups: c.Groups})
 	f.policy.Grants[0] = g
-	if err := svc.ValidateAgentPublication(ctx, a); err == nil || f.reads != 0 {
+	if _, err := svc.ValidateAgentPublication(ctx, a); err == nil || f.reads != 0 {
 		t.Fatal("deny bypassed or secret used")
 	}
 }

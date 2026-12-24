@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
@@ -17,8 +18,12 @@ const agentColumns = `SELECT a.id,a.owner_id,coalesce(a.active,0),r.revision,r.s
 // AgentModel reads only observed capabilities bound to this exact connection
 // revision. A missing row or unknown required feature is never an approval.
 func (s *AIStore) AgentModel(ctx context.Context, route string, revision int64, model string, needsTools bool) (bool, error) {
+	return agentModel(ctx, s.db.Pool, route, revision, model, needsTools)
+}
+
+func agentModel(ctx context.Context, db connectionReader, route string, revision int64, model string, needsTools bool) (bool, error) {
 	var ok bool
-	err := s.db.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM ai_models
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT FROM ai_models
         WHERE connection_id=$1 AND connection_revision=$2 AND model=$3
           AND streaming IS TRUE AND context_limit>0 AND (NOT $4 OR tools IS TRUE))`,
 		route, revision, model, needsTools).Scan(&ok)
@@ -88,9 +93,48 @@ func (s *AIStore) Agents(ctx context.Context, id string, limit int, offset int64
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (contract.AgentRevision, error) { return s.scanAgent(row) })
 }
 
+// PutPolicies locks the registration. ImportAIModel locks the connection
+// before upserting observations. Hold both locks through activation and read
+// the capabilities in a fresh READ COMMITTED snapshot after acquiring them.
+func (s *AIStore) checkAgentPublication(ctx context.Context, tx pgx.Tx, a contract.AgentRevision, q contract.Scope) error {
+	c := a.Config
+	if q.AgentID != a.ID || q.AgentRev != a.Revision || q.ClusterID != c.ClusterID || q.BindingID != c.BindingID || q.PolicyRev < 1 ||
+		q.RouteID != c.RouteID || q.RouteRev != c.RouteRev || q.Model != c.Model {
+		return contract.ErrConflict
+	}
+	p, err := s.registration(ctx, tx, q.ClusterID, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return contract.ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if p.BindingID != q.BindingID || p.Generation != q.Generation || p.Revision != q.PolicyRev {
+		return contract.ErrConflict
+	}
+	var live bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_connections c
+ JOIN ai_credentials k ON k.connection_id=c.id AND k.connection_revision=c.revision
+ WHERE c.id=$1 AND c.revision=$2 AND c.shared AND NOT c.revoked FOR SHARE OF c,k)`, c.RouteID, c.RouteRev).Scan(&live)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return contract.ErrConflict
+	}
+	compatible, err := agentModel(ctx, tx, c.RouteID, c.RouteRev, c.Model, len(c.Tools) > 0)
+	if err != nil {
+		return err
+	}
+	if !compatible || !q.ExpiresAt.After(time.Now()) {
+		return contract.ErrConflict
+	}
+	return nil
+}
+
 // SaveAgent commits the immutable snapshot and both pointers together.
 // The shared key-version lock also orders operation receipts across writers.
-func (s *AIStore) SaveAgent(ctx context.Context, a contract.AgentRevision, expected int64) (contract.AgentRevision, error) {
+func (s *AIStore) SaveAgent(ctx context.Context, a contract.AgentRevision, expected int64, validated contract.Scope) (contract.AgentRevision, error) {
 	var out contract.AgentRevision
 	if !validBudgetID(a.OperationID) || !validJobText(a.PublisherID) || !validJobText(a.OwnerID) || !validJobText(a.ID) ||
 		expected < 0 || a.Revision <= 0 || a.Revision != expected+1 {
@@ -133,6 +177,11 @@ func (s *AIStore) SaveAgent(ctx context.Context, a contract.AgentRevision, expec
 		}
 		switch a.State {
 		case "published":
+			if _, builtin := contract.BuiltinAgent(a.ID); !builtin {
+				if err := s.checkAgentPublication(ctx, tx, a, validated); err != nil {
+					return err
+				}
+			}
 			active = a.Revision
 		case "draft":
 		case "disabled":
