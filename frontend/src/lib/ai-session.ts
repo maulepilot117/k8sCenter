@@ -62,6 +62,7 @@ function capture(): PinnedScope | null {
 export function useAIScope({ reloadOnRestore = false } = {}) {
   const user = useSignalValue(authSignals().user);
   const [invalidated, invalidate] = useState(false);
+  const [suspended, setSuspended] = useState(false);
   useSignalValue(selectedCluster);
   useSignalValue(selectedClusterGeneration);
   useSignalValue(clusterEpoch);
@@ -78,11 +79,13 @@ export function useAIScope({ reloadOnRestore = false } = {}) {
     const clear = () => invalidate(true);
     const transition = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
-      // Remove private content before caching. Only the global panel owns
-      // the reload, even when the workspace island is mounted as well.
-      flushSync(clear);
-      if (event.type === "pageshow" && reloadOnRestore)
-        window.location.reload();
+      // Drop the private subtree before caching. Only /ai reloads its
+      // session. On other pages the panel reopens empty and fetches fresh
+      // authorized settings without discarding unrelated unsaved work.
+      flushSync(() => setSuspended(true));
+      if (event.type !== "pageshow") return;
+      if (reloadOnRestore) window.location.reload();
+      else setSuspended(false);
     };
     window.addEventListener("pagehide", transition);
     window.addEventListener("pageshow", transition);
@@ -99,7 +102,7 @@ export function useAIScope({ reloadOnRestore = false } = {}) {
       window.removeEventListener("pageshow", transition);
     };
   }, [enabled, reloadOnRestore]);
-  return enabled && !invalidated ? capture() : null;
+  return enabled && !invalidated && !suspended ? capture() : null;
 }
 
 // Cancel before the next render, including during automatic token refresh.

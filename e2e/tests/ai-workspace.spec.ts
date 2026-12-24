@@ -178,6 +178,30 @@ test("AI Workspace revalidates the session and clears drafts on a persisted rest
   await expect(page.getByRole("dialog", { name: "AI assistant" })).toBeVisible();
 });
 
+test("AI Workspace clears the panel without reloading unrelated form state on restore", async ({ page }) => {
+  await mockAIWorkspace(page);
+  await page.goto("/settings/ai-preferences");
+  await expect(page.getByRole("tablist", { name: "Personal AI" })).toBeVisible();
+  const filter = page.getByLabel("Filter in this section");
+  await filter.fill("Preferences");
+  const button = page.getByRole("button", { name: "AI assistant", exact: true });
+  await button.click();
+  const panel = page.getByRole("dialog", { name: "AI assistant" });
+  const message = panel.getByRole("textbox", { name: "Message" });
+  await message.fill("cached-panel-draft");
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
+  await expect(panel).toHaveCount(0);
+  const settings = page.waitForResponse("**/ai/me/settings");
+  await button.click();
+  await settings;
+  await expect(message).toBeEnabled();
+  await expect(message).toHaveValue("");
+  await expect(filter).toHaveValue("Preferences", { timeout: 1200 });
+});
+
 test("AI Workspace clears a temporary conversation when another tab signs out", async ({ page, context }) => {
   const ai = await mockAIWorkspace(page);
   await page.setViewportSize({ width: 390, height: 844 });

@@ -22,7 +22,7 @@ import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 export default function AIWorkspace() {
-  const scope = useAIScope();
+  const scope = useAIScope({ reloadOnRestore: true });
   const ready = useSignalValue(useAuth().loadAttempted);
   const client = useIsClient();
   if (!client || (!ready && !scope))
