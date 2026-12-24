@@ -66,6 +66,14 @@ export function onForbidden(cb: (() => void) | null): (() => void) | null {
   return previous;
 }
 
+type AIRequestGuard = (token: string | null) => boolean;
+let bindAIRequest: (() => AIRequestGuard) | undefined;
+
+/** auth.ts supplies the displayed identity without a circular import. */
+export function onAIRequest(bind: () => AIRequestGuard): void {
+  bindAIRequest = bind;
+}
+
 export function setAccessToken(token: string | null) {
   accessToken = token;
 }
@@ -348,11 +356,18 @@ async function send(
 ): Promise<Response> {
   const { clusterId, replacesSession, ...init } = options;
   const targetCluster = clusterId ?? selectedCluster.value;
+  // Pin the account before awaiting even an in-flight refresh. Another tab
+  // can replace the refresh cookie while this page still displays its owner.
+  const isAI = path.startsWith("/v1/ai/");
+  const matchesAccount = isAI ? bindAIRequest?.() : undefined;
 
   const doFetch = async (): Promise<Response> => {
     // A refresh finishing later would put the old session's token back.
     if (replacesSession && refreshPromise) await refreshPromise;
     const headers = new Headers(init.headers);
+    if (isAI && !matchesAccount?.(accessToken)) {
+      throw new ApiError(401, 401, "AI account changed. Sign in again.");
+    }
     if (accessToken) {
       headers.set("Authorization", `Bearer ${accessToken}`);
     }

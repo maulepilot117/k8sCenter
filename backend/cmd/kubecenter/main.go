@@ -20,6 +20,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/provider"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -213,6 +215,7 @@ func main() {
 	var remoteComplianceRecorder *policy.RemoteComplianceRecorder
 	var dbPing func(context.Context) error
 	var dbPool *pgxpool.Pool
+	var aiService *ai.Service
 	var clusterMetricsStore *appstore.ClusterMetricsStore
 	var clusterLogsStore *appstore.ClusterLogsStore
 	if cfg.Database.URL != "" {
@@ -229,10 +232,30 @@ func main() {
 			// Initialize settings, user, and cluster stores
 			dbPing = db.Ping
 			dbPool = db.Pool
+			aiStore := initAIStore(db, cfg)
+			var transfers *provider.Coordinator
+			rotateAI := aiStore != nil && cfg.AI.KeyFile != ""
+			if aiStore != nil {
+				if router := initAIRouter(aiStore, cfg.AI, k8sClient.BaseConfig().Host); router != nil {
+					aiService = &ai.Service{Store: aiStore, Audit: aiStore, Usage: aiStore, Router: router}
+					aiService.Agents = &ai.Registry{Store: aiStore, Tools: ai.NativeTools(), Validate: aiService.ValidateAgentPublication}
+					// A catalog entry never creates an investigation action.
+					// Keep dispatch closed without an owned, authorized source.
+					transfers = &provider.Coordinator{Service: aiService, Store: aiStore}
+					aiService.Transfers = transfers
+				}
+			} else {
+				// Expiry is independent of provider access and key availability.
+				// This keyless store is never exposed to the HTTP service.
+				aiStore = appstore.NewAIStore(db, cfg.ClusterID, "")
+			}
 			userStore = appstore.NewUserStore(db.Pool)
 			encKey := cfg.DataEncryptionKey()
 			settingsService = appstore.NewSettingsService(db.Pool, encKey)
 			clusterStore = appstore.NewClusterStore(db.Pool, encKey)
+			if aiService != nil {
+				aiService.Router.Destinations.ControlPlanes = aiControlPlanes(clusterStore)
+			}
 			// Metrics binding tokens use the same master secret as cluster
 			// credentials.
 			clusterMetricsStore = appstore.NewClusterMetricsStore(db.Pool, encKey)
@@ -263,10 +286,21 @@ func main() {
 				recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
 				ticker := time.NewTicker(24 * time.Hour)
 				defer ticker.Stop()
+				aiTimer := time.NewTimer(0)
+				defer aiTimer.Stop()
 				for {
 					select {
 					case <-ctx.Done():
 						return
+					case <-aiTimer.C:
+						next := time.Minute
+						recoverutil.Tick(ctx, logger, "AI record maintenance", func(ctx context.Context) {
+							behind := maintainAI(ctx, logger, aiStore, rotateAI)
+							if !cfg.AI.Enabled && !behind {
+								next = time.Hour
+							}
+						})
+						aiTimer.Reset(next)
 					case <-ticker.C:
 						recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
 					}
@@ -275,6 +309,10 @@ func main() {
 
 			// Close database on shutdown
 			defer db.Close()
+			if aiService != nil && cfg.AI.WorkerEnabled {
+				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, transfers)
+				defer stopWorkers()
+			}
 		}
 	} else {
 		auditLogger = audit.NewSlogLogger(logger)
@@ -457,6 +495,11 @@ func main() {
 		logger.Warn("database.encryptionkey is unset, so stored credentials are encrypted with the JWT secret: rotating that secret makes remote clusters and stored tokens unreadable. Set KUBECENTER_DATABASE_ENCRYPTIONKEY to the current JWT secret to keep them, then rotate freely")
 	}
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
+	if aiService != nil {
+		aiService.Clients = clusterRouter
+	} else if cfg.AI.Enabled {
+		logger.Warn("AI unavailable: verify PostgreSQL, dedicated AI key source and destination policy")
+	}
 	clusterRouter.StartCacheSweeper(ctx)
 	// F#9 — wire the multi-cluster router into AccessChecker so SARs against
 	// non-local clusterIDs route through the right remote API server. Without
@@ -1294,6 +1337,7 @@ func main() {
 
 	// Create HTTP server
 	srv := server.New(server.Deps{
+		AI:                     aiService,
 		Config:                 cfg,
 		K8sClient:              k8sClient,
 		Informers:              informerMgr,

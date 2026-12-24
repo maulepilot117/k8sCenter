@@ -8,6 +8,7 @@ import {
   api,
   getAccessToken,
   goToPasskeyEnrollment,
+  onAIRequest,
   onForbidden,
   setAccessToken,
 } from "@/lib/api.ts";
@@ -20,6 +21,7 @@ import { clearPendingCaptures } from "@/lib/incident-create.ts";
 import type { RBACSummary, UserInfo } from "@/lib/k8s-types.ts";
 import { selectedNamespace } from "@/lib/namespace.ts";
 import {
+  base64urlToBytes,
   type SessionTokens,
   signInWithAutofill,
   signInWithPasskey,
@@ -50,6 +52,33 @@ const ENROLL_SCOPE = "enroll";
 
 /** Whether the user is authenticated. */
 const isAuthenticated = computed(() => userSignal.value !== null);
+
+// Prevent replaying an AI request under a different account after refresh
+// or step-up. The backend still verifies the signature and authorizes access.
+onAIRequest(() => {
+  const { id, provider } = userSignal.peek() ?? {};
+  return (token) => {
+    const current = userSignal.peek();
+    if (
+      !id ||
+      !provider ||
+      current?.id !== id ||
+      current.provider !== provider ||
+      !token ||
+      !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)
+    )
+      return false;
+    try {
+      const payload = base64urlToBytes(token.split(".")[1]);
+      const claims = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(payload),
+      );
+      return claims.sub === id && claims.provider === provider;
+    } catch {
+      return false;
+    }
+  };
+});
 
 // Self-correcting: on any 403, refresh RBAC permissions for the current namespace.
 // This handles the case where permissions changed while the user was active.

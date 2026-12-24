@@ -7,6 +7,8 @@ metadata:
   labels:
     {{- include "kubecenter.labels" . | nindent 4 }}
 data:
+  {{- /* AI settings live in deployment-backend.yaml so changing slot ceilings
+         or disabling AI always rolls the backend pod. */}}
   KUBECENTER_SERVER_PORT: {{ .Values.backend.port | quote }}
   KUBECENTER_DEV: {{ .Values.backend.config.dev | quote }}
   {{- if .Values.backend.config.devInClusterAllow }}

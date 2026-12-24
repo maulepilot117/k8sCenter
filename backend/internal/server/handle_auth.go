@@ -754,7 +754,12 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, api.Response{
 		Data: map[string]any{
-			"user": user,
+			// Expose the installation switch to navigation only on a full
+			// session. Keep the principal and token claims unchanged.
+			"user": struct {
+				*auth.User
+				AIEnabled bool `json:"aiEnabled,omitempty"`
+			}{user, s.Config != nil && s.Config.AI.Enabled},
 			"rbac": summary,
 		},
 	})

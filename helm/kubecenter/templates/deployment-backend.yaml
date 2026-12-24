@@ -7,6 +7,7 @@
        on every render) and committing secrets to values is unacceptable
        (Finding P0-1). Empty → default chart-managed Secret. */}}
 {{- $appSecret := .Values.auth.existingSecret | default (include "kubecenter.fullname" .) }}
+{{- $ai := .Values.ai | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -40,6 +41,29 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 45
+      {{- if $ai.enabled }}
+      # Missing AI material disables the private listener without blocking management.
+      volumes:
+        - name: ai-key
+          secret:
+            secretName: {{ $ai.keySecret | quote }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: keys.json
+                path: keys.json
+        {{- with $ai.destinationsSecret }}
+        - name: ai-destinations
+          secret:
+            secretName: {{ . | quote }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: destinations.json
+                path: destinations.json
+        {{- end }}
+        {{- include "kubecenter.aiTLS" (dict "ca" $ai.caSecret "cert" $ai.serverTLSSecret "optional" true) | nindent 8 }}
+      {{- end }}
       {{- if or .Values.postgresql.enabled .Values.externalDatabase.host }}
       initContainers:
         - name: wait-for-postgres
@@ -80,10 +104,50 @@ spec:
             - name: http
               containerPort: {{ .Values.backend.port }}
               protocol: TCP
+            {{- if $ai.enabled }}
+            - name: ai-internal
+              containerPort: 9443
+              protocol: TCP
+          volumeMounts:
+            - name: ai-key
+              mountPath: /etc/kubecenter/ai-key
+              readOnly: true
+            {{- if $ai.destinationsSecret }}
+            - name: ai-destinations
+              mountPath: /etc/kubecenter/ai-destinations
+              readOnly: true
+            {{- end }}
+            - name: ai-tls
+              mountPath: /etc/kubecenter/ai-tls
+              readOnly: true
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "kubecenter.fullname" . }}-config
           env:
+            {{- if $ai.enabled }}
+            {{- $slots := include "kubecenter.aiSlots" . | fromYaml }}
+            - name: KUBECENTER_AI_ENABLED
+              value: "true"
+            - name: KUBECENTER_AI_KEYFILE
+              value: /etc/kubecenter/ai-key/keys.json
+            - name: KUBECENTER_AI_GATEWAYONLY
+              value: {{ $ai.gatewayOnly | default false | quote }}
+            - name: KUBECENTER_AI_PRIVATEONLY
+              value: {{ $ai.privateOnly | default false | quote }}
+            {{- if $ai.destinationsSecret }}
+            - name: KUBECENTER_AI_DESTINATIONSFILE
+              value: /etc/kubecenter/ai-destinations/destinations.json
+            {{- end }}
+            - name: KUBECENTER_AI_WORKERENABLED
+              value: "true"
+            - name: KUBECENTER_AI_WORKERSHARED
+              value: {{ $slots.shared | default 0 | quote }}
+            - name: KUBECENTER_AI_WORKERINTERACTIVE
+              value: {{ $slots.interactive | default 0 | quote }}
+            - name: KUBECENTER_AI_WORKERBACKGROUND
+              value: {{ $slots.background | default 0 | quote }}
+            {{- end }}
             # Go runtime tuning
             {{- if .Values.backend.goMemLimit }}
             - name: GOMEMLIMIT

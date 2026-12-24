@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -52,6 +53,7 @@ import (
 type Server struct {
 	Router       *chi.Mux
 	Config       *config.Config
+	AI           *ai.Service
 	K8sClient    *k8s.ClientFactory
 	Informers    *k8s.InformerManager
 	Logger       *slog.Logger
@@ -249,6 +251,7 @@ type Deps struct {
 	ComplianceIdentityStore  *store.ComplianceIdentityStore
 	RemoteComplianceRecorder *policy.RemoteComplianceRecorder
 	Config                   *config.Config
+	AI                       *ai.Service
 	K8sClient                *k8s.ClientFactory
 	Informers                *k8s.InformerManager
 	Logger                   *slog.Logger
@@ -345,6 +348,7 @@ func New(deps Deps) *Server {
 	s := &Server{
 		Router:               chi.NewRouter(),
 		Config:               deps.Config,
+		AI:                   deps.AI,
 		K8sClient:            deps.K8sClient,
 		Informers:            deps.Informers,
 		Logger:               deps.Logger,
