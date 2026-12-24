@@ -103,6 +103,11 @@ func (c *httpClient) post(ctx context.Context, op string, in contract.WorkerRequ
 		return out, errProtocol
 	case http.StatusConflict:
 		return out, ErrStaleLease
+	case http.StatusPreconditionFailed:
+		if op == "dispatch" {
+			return out, contract.ErrConsentRequired
+		}
+		return out, errRequest
 	case http.StatusOK:
 	default:
 		return out, errRequest

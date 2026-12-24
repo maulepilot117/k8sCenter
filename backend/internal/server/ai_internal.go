@@ -235,6 +235,11 @@ func (a *workerAPI) handle(ctx context.Context, path string, r contract.WorkerRe
 				return out, http.StatusServiceUnavailable
 			}
 			err = a.transfers.Dispatch(ctx, l)
+			// Only dispatch can signal a consent pause to the worker. A
+			// stale lease remains a conflict and cannot advance the job.
+			if errors.Is(err, contract.ErrConsentRequired) {
+				return out, http.StatusPreconditionFailed
+			}
 			break
 		}
 		out.Action = "wait"

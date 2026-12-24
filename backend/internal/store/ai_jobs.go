@@ -148,6 +148,13 @@ func (s *AIStore) Enqueue(ctx context.Context, j contract.Job) (string, error) {
 		if err != nil {
 			return err
 		}
+		var stopKey []byte
+		if j.Pool == "interactive" && j.Scope.InvestigationID != "" {
+			stopKey = consentKey(j.Scope)
+			if err := lockConsentScope(ctx, tx, stopKey); err != nil {
+				return err
+			}
+		}
 		if err := lockQueue(ctx, tx); err != nil {
 			return err
 		}
@@ -171,6 +178,17 @@ func (s *AIStore) Enqueue(ctx context.Context, j contract.Job) (string, error) {
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		// Honor retries of the original request above, but never admit new
+		// work that the durable Stop prevents from receiving consent.
+		if stopKey != nil {
+			var stopped bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=$1)", stopKey).Scan(&stopped); err != nil {
+				return err
+			}
+			if stopped {
+				return contract.ErrDispatchDenied
+			}
 		}
 		remember := func() error {
 			_, err := tx.Exec(ctx, `INSERT INTO ai_job_requests(request_id,job_id,fingerprint) VALUES($1,$2,$3)`, j.ID, id, fp[:])

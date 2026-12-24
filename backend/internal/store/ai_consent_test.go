@@ -148,6 +148,16 @@ func TestAIConsentStop(t *testing.T) {
 	s, l, a := consentFixture(t)
 	q := a.Consent.Scope
 	op := uuid.NewString()
+	queued := aiQueueJob("interactive")
+	queued.Scope = q
+	other := aiQueueJob("interactive")
+	other.Scope = q
+	other.Scope.SessionID = uuid.NewString()
+	for _, job := range []contract.Job{queued, other} {
+		if _, err := s.Enqueue(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := s.StopConsent(ctx, q.ActorID, "other", q.ClusterID, q.InvestigationID, op); err == nil {
 		t.Fatal("stopped another session")
 	}
@@ -163,14 +173,69 @@ func TestAIConsentStop(t *testing.T) {
 	if err := s.StopConsent(ctx, q.ActorID, q.SessionID, q.ClusterID, q.InvestigationID, uuid.NewString()); !errors.Is(err, contract.ErrConflict) {
 		t.Fatalf("stop operation alias: %v", err)
 	}
-	if err := s.Finish(ctx, l, "canceled"); err != nil {
-		t.Fatal(err)
+	if err := s.Finish(ctx, l, "waiting"); !errors.Is(err, contract.ErrLeaseLost) {
+		t.Fatalf("stopped lease could pause again: %v", err)
+	}
+	if next, err := s.Claim(ctx, "next", "shared"); err != nil || next.JobID != other.ID {
+		t.Fatalf("expected only the other session to survive: %+v %v", next, err)
+	}
+	if id, err := s.Enqueue(ctx, queued); err != nil || id != queued.ID {
+		t.Fatalf("original request lost idempotency: %s %v", id, err)
+	}
+	queued.ID = uuid.NewString()
+	if _, err := s.Enqueue(ctx, queued); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatalf("admitted new job for stopped target: %v", err)
 	}
 	if err := s.StopConsent(ctx, q.ActorID, q.SessionID, q.ClusterID, q.InvestigationID, op); err != nil {
 		t.Fatalf("retry after terminal state: %v", err)
 	}
 	if err := s.StopConsent(ctx, q.ActorID, q.SessionID, q.ClusterID, uuid.NewString(), op); !errors.Is(err, contract.ErrConflict) {
 		t.Fatalf("operation reused for different target: %v", err)
+	}
+}
+
+func TestAIConsentStopWrite(t *testing.T) {
+	ctx := t.Context()
+	s, l, a := consentFixture(t)
+	q := a.Consent.Scope
+	write := uuid.NewString()
+	if err := s.MarkSubmitted(ctx, l, write); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StopConsent(ctx, q.ActorID, q.SessionID, q.ClusterID, q.InvestigationID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	var preserved bool
+	if err := s.db.Pool.QueryRow(ctx, "SELECT status='running' AND operation_id=$2 FROM ai_jobs WHERE id=$1", l.JobID, write).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("submitted write lost its marker or lease: %v", err)
+	}
+}
+
+func TestAIConsentStopDuringDispatch(t *testing.T) {
+	ctx := t.Context()
+	s, l, a := consentFixture(t)
+	q := a.Consent.Scope
+	if err := s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), ActorID: q.ActorID, StartsAt: time.Now().Add(-time.Hour), EndsAt: time.Now().Add(time.Hour), Calls: 10, Bytes: 9999, Tokens: 9999}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveConsent(ctx, a.Consent); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginDispatch(ctx, l, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StopConsent(ctx, q.ActorID, q.SessionID, q.ClusterID, q.InvestigationID, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EndDispatch(ctx, l, a, contract.Usage{BytesKnown: true, InputKnown: true, OutputKnown: true}, "denied"); err != nil {
+		t.Fatal(err)
+	}
+	var settled bool
+	if err := s.db.Pool.QueryRow(ctx, `SELECT j.status='canceled' AND j.attempt_id IS NULL
+		AND d.outcome='denied' AND r.settled_at IS NOT NULL AND r.actual_bytes=0
+		FROM ai_jobs j JOIN ai_consents c ON j.id=c.job_id JOIN ai_dispatches d ON d.consent_id=c.id
+		JOIN ai_reservations r ON r.attempt_id=d.attempt_id WHERE j.id=$1`, l.JobID).Scan(&settled); err != nil || !settled {
+		t.Fatalf("stopped job not canceled and settled: %v", err)
 	}
 }
 
@@ -531,15 +596,30 @@ func TestAIConsentWakeCapacity(t *testing.T) {
 	if err := s.Finish(ctx, next, "waiting"); err != nil {
 		t.Fatal(err)
 	}
+	// Free one of the 20 queued slots while keeping all 21 active slots full.
+	bg, err := s.Claim(ctx, "background", "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(ctx, bg, "waiting"); err != nil {
+		t.Fatal(err)
+	}
 	a.Consent.ID = uuid.NewString()
 	if err := s.SaveConsent(ctx, a.Consent); err != nil {
 		t.Fatal(err)
 	}
 	q := a.Consent.Scope
+	fresh := aiQueueJob("interactive")
+	if _, err := s.Enqueue(ctx, fresh); !errors.Is(err, contract.ErrQueueFull) {
+		t.Fatalf("expected full active queue before Stop: %v", err)
+	}
 	if err := s.StopConsent(ctx, q.ActorID, q.SessionID, q.ClusterID, q.InvestigationID, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ClaimScheduled(ctx, "blocked", "shared", func() bool { return false }); !errors.Is(err, contract.ErrNoJob) {
 		t.Fatalf("stopped approval woke job: %v", err)
+	}
+	if _, err := s.Enqueue(ctx, fresh); err != nil {
+		t.Fatalf("Stop did not free queue capacity: %v", err)
 	}
 }

@@ -170,6 +170,13 @@ func (s *AIStore) loadConsent(ctx context.Context, db connectionReader, actor, i
 	return c, nil
 }
 
+// Serialize Stop with admission for this investigation without holding the
+// installation-wide queue lock while Stop authenticates encrypted jobs.
+func lockConsentScope(ctx context.Context, tx pgx.Tx, key []byte) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('kubecenter.ai_consent'), hashtext(encode($1::bytea,'hex')))`, key)
+	return err
+}
+
 // Stop can precede the first approval. Search only this owner's active jobs,
 // bounded by queue capacity. Never create records for unknown investigations.
 func (s *AIStore) StopConsent(ctx context.Context, actor, session, cluster, investigation, operationID string) error {
@@ -178,6 +185,9 @@ func (s *AIStore) StopConsent(ctx context.Context, actor, session, cluster, inve
 	}
 	key := consentKey(contract.Scope{ActorID: actor, SessionID: session, ClusterID: cluster, InvestigationID: investigation})
 	return s.queueTx(ctx, func(tx pgx.Tx) error {
+		if err := lockConsentScope(ctx, tx, key); err != nil {
+			return err
+		}
 		// Keep exactly one receipt per stopped target, even after the job
 		// becomes terminal. A changed operation or target is a conflict.
 		const receipt = `SELECT operation_id=$1 AND stop_key=$2 FROM ai_consent_stops
@@ -196,6 +206,7 @@ func (s *AIStore) StopConsent(ctx context.Context, actor, session, cluster, inve
 			return err
 		}
 		defer rows.Close()
+		var ids []string
 		for rows.Next() {
 			var id string
 			var deadline time.Time
@@ -209,26 +220,33 @@ func (s *AIStore) StopConsent(ctx context.Context, actor, session, cluster, inve
 				return err
 			}
 			if bytes.Equal(key, consentKey(j.Scope)) {
-				rows.Close()
-				tag, err := tx.Exec(ctx, `INSERT INTO ai_consent_stops(job_id,stop_key,operation_id)
-					VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, id, key, operationID)
-				if err != nil || tag.RowsAffected() == 1 {
-					return err
-				}
-				// An insert may have won while we authenticated the job.
-				if err := tx.QueryRow(ctx, receipt, operationID, key).Scan(&same); err != nil {
-					return err
-				}
-				if !same {
-					return contract.ErrConflict
-				}
-				return nil
+				ids = append(ids, id)
 			}
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		return contract.ErrDispatchDenied
+		if len(ids) == 0 {
+			return contract.ErrDispatchDenied
+		}
+		// Lock even in-flight rows. Either EndDispatch has already released
+		// its marker, or it will see our receipt after acquiring the lock.
+		if _, err := tx.Exec(ctx, `SELECT id FROM ai_jobs WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE`, ids); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO ai_consent_stops(job_id,stop_key,operation_id)
+			VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, ids[0], key, operationID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			// A concurrent Stop for another target used the same operation.
+			return contract.ErrConflict
+		}
+		_, err = tx.Exec(ctx, `UPDATE ai_jobs SET status='canceled',worker_id=NULL,lease_until=NULL,consent_wake=NULL
+			WHERE id=ANY($1::uuid[]) AND status IN ('queued','waiting','running')
+			AND attempt_id IS NULL AND operation_id IS NULL`, ids)
+		return err
 	})
 }
 
@@ -437,7 +455,14 @@ func (s *AIStore) EndDispatch(ctx context.Context, l contract.Lease, a contract.
 		if outcome == "uncertain" {
 			return nil
 		}
-		tag, err = tx.Exec(ctx, `UPDATE ai_jobs SET attempt_id=NULL WHERE `+liveJob+` AND attempt_id=$4`, l.JobID, l.WorkerID, l.Epoch, a.AttemptID)
+		// A Stop during transfer deferred cancellation until the attempt
+		// could be settled. Never leave a resumable lease for that target.
+		tag, err = tx.Exec(ctx, `UPDATE ai_jobs SET attempt_id=NULL,
+			status=CASE WHEN stopped THEN 'canceled' ELSE status END,
+			worker_id=CASE WHEN NOT stopped THEN worker_id END,
+			lease_until=CASE WHEN NOT stopped THEN lease_until END
+			FROM (SELECT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=$5) AS stopped) stop
+			WHERE `+liveJob+` AND attempt_id=$4`, l.JobID, l.WorkerID, l.Epoch, a.AttemptID, consentKey(a.Consent.Scope))
 		if err != nil {
 			return err
 		}

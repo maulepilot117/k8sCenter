@@ -122,6 +122,17 @@ func TestWorkerClient(t *testing.T) {
 			json.NewEncoder(w).Encode(contract.WorkerResponse{})
 		case 15:
 			json.NewEncoder(w).Encode(contract.WorkerResponse{Action: "wait"})
+		case 16, 19:
+			w.WriteHeader(http.StatusPreconditionFailed)
+		case 17:
+			w.WriteHeader(http.StatusConflict)
+		case 18:
+			json.NewEncoder(w).Encode(contract.WorkerResponse{Action: "dispatch"})
+		case 20:
+			if r.URL.Path != "/worker/v1/finish" || req.Grant == nil || req.Grant.Token != "renewed" || req.Status != "waiting" {
+				t.Error("consent pause did not release the current lease")
+			}
+			json.NewEncoder(w).Encode(contract.WorkerResponse{})
 		default:
 			t.Error("unexpected extra request")
 		}
@@ -183,7 +194,16 @@ func TestWorkerClient(t *testing.T) {
 	if err := c.Dispatch(ctx, *g); !errors.Is(err, errProtocol) {
 		t.Error("accepted unexpected dispatch response")
 	}
-	if calls.Load() != 15 {
+	if _, err := c.Next(ctx, *g); !errors.Is(err, errRequest) {
+		t.Errorf("unexpected consent signal outside dispatch: %v", err)
+	}
+	if err := c.Dispatch(ctx, *g); !errors.Is(err, ErrStaleLease) {
+		t.Errorf("dispatch lost stale lease error: %v", err)
+	}
+	if err := runJob(ctx, c, g); err != nil {
+		t.Errorf("dispatch requiring fresh consent must pause without replay: %v", err)
+	}
+	if calls.Load() != 20 {
 		t.Errorf("got %d requests", calls.Load())
 	}
 }

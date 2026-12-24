@@ -3,6 +3,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -115,7 +116,14 @@ func runJob(parent context.Context, client Client, initial *contract.WorkerGrant
 	case "dispatch":
 		// Keep renewing during the call. Never retry an ambiguous result.
 		if err := client.Dispatch(ctx, *current.Load()); err != nil {
-			return err
+			if !errors.Is(err, contract.ErrConsentRequired) {
+				return err
+			}
+			if err := context.Cause(ctx); err != nil {
+				return err
+			}
+			// No progress was made. Release the slot until fresh approval.
+			return client.Finish(ctx, *current.Load(), "waiting")
 		}
 	case "wait":
 	default:

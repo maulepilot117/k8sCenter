@@ -79,6 +79,9 @@ func (q *workerQueueProbe) Dispatch(ctx context.Context, l contract.Lease) error
 	if !ok || time.Until(deadline) < 120*time.Second || time.Until(deadline) > 125*time.Second || l != q.lease {
 		return contract.ErrInvalidJob
 	}
+	if q.dispatched == 2 {
+		return contract.ErrConsentRequired
+	}
 	return nil
 }
 
@@ -257,6 +260,7 @@ func TestAIWorkerIsolation(t *testing.T) {
 	if got := call(good, "dispatch", r, 200); got != (contract.WorkerResponse{}) {
 		t.Fatal("dispatch exposed data to worker")
 	}
+	call(good, "dispatch", r, http.StatusPreconditionFailed)
 	r.Event = &contract.Event{JobID: r.Grant.Lease.JobID, Kind: "progress", Payload: []byte("private")}
 	call(good, "dispatch", r, 400)
 	call(good, "event", r, 400)
@@ -277,7 +281,7 @@ func TestAIWorkerIsolation(t *testing.T) {
 	call(good, "dispatch", r, 409)
 	r.Event = &contract.Event{JobID: r.Grant.Lease.JobID, Kind: "progress"}
 	call(good, "event", r, 409)
-	if q.events != 1 || q.finished != 1 || q.readyChecks != 2 || q.dispatched != 1 {
+	if q.events != 1 || q.finished != 1 || q.readyChecks != 2 || q.dispatched != 2 {
 		t.Fatal("stale mutation")
 	}
 
