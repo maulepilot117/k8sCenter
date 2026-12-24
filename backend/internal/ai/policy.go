@@ -243,6 +243,29 @@ func validAssignments(g contract.ExportGrant) bool {
 	return true
 }
 
+// ValidWorkloadConstraints keeps Kubernetes validation on the backend.
+// The wire contract is shared with the isolated worker.
+func ValidWorkloadConstraints(c contract.WorkloadConstraints) bool {
+	if len(validation.IsDNS1123Label(c.Namespace)) != 0 || len(validation.IsDNS1123Label(c.Deployment)) != 0 ||
+		c.Service != "" && len(validation.IsDNS1035Label(c.Service)) != 0 ||
+		len(validation.IsDNS1123Subdomain(c.ServiceAccount)) != 0 ||
+		c.MaxReplicas < 1 || c.MaxCPUMillis < 1 || c.MaxMemoryBytes < 1 ||
+		len(c.Images) == 0 || len(c.Images) > 64 || len(c.Ports) == 0 || len(c.Ports) > 64 {
+		return false
+	}
+	for _, img := range c.Images {
+		if img == "" || len(img) > 512 || strings.ContainsAny(img, " *?\r\n\t") {
+			return false
+		}
+	}
+	for _, port := range c.Ports {
+		if port < 1 || port > 65535 {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidPolicies accepts a complete admin replacement. A non-nil empty
 // grant list explicitly revokes every route for this registration.
 func ValidPolicies(p contract.PolicySet) bool {
@@ -257,7 +280,7 @@ func ValidPolicies(p contract.PolicySet) bool {
 	ids := make(map[string]bool)
 	for _, g := range p.Grants {
 		dest := destination{g.RouteID, g.RouteRev}
-		if !validUUID(g.ID) || ids[g.ID] || seen[dest] || g.Workload != nil && !g.Workload.Valid() ||
+		if !validUUID(g.ID) || ids[g.ID] || seen[dest] || g.Workload != nil && !ValidWorkloadConstraints(*g.Workload) ||
 			!validIdentity(g.RouteID) || g.RouteRev < 1 || len(g.Rules) == 0 || !validRules(g.Rules) || !validAssignments(g) {
 			return false
 		}

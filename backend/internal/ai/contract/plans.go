@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
-
-	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // WorkloadConstraints are administrator-authored limits on a specific grant.
@@ -20,27 +18,6 @@ type WorkloadConstraints struct {
 	MaxCPUMillis   int64    `json:"maxCpuMillis"`
 	MaxMemoryBytes int64    `json:"maxMemoryBytes"`
 	Ports          []int32  `json:"ports"`
-}
-
-func (c WorkloadConstraints) Valid() bool {
-	if len(validation.IsDNS1123Label(c.Namespace)) != 0 || len(validation.IsDNS1123Label(c.Deployment)) != 0 ||
-		c.Service != "" && len(validation.IsDNS1035Label(c.Service)) != 0 ||
-		len(validation.IsDNS1123Subdomain(c.ServiceAccount)) != 0 ||
-		c.MaxReplicas < 1 || c.MaxCPUMillis < 1 || c.MaxMemoryBytes < 1 ||
-		len(c.Images) == 0 || len(c.Images) > 64 || len(c.Ports) == 0 || len(c.Ports) > 64 {
-		return false
-	}
-	for _, img := range c.Images {
-		if img == "" || len(img) > 512 || strings.ContainsAny(img, " *?\r\n\t") {
-			return false
-		}
-	}
-	for _, port := range c.Ports {
-		if port < 1 || port > 65535 {
-			return false
-		}
-	}
-	return true
 }
 
 // Plan is the encrypted server record. Use a separate DTO for the human review.

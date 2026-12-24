@@ -123,12 +123,12 @@ func TestDeploymentPlanDecision(t *testing.T) {
 				t.Fatal("policy decision read a target or credential")
 			}
 			if want == 0 {
-				if d.Allowed || c.Valid() {
+				if d.Allowed || ValidWorkloadConstraints(c) {
 					t.Fatalf("unexpected plan access: %+v", d)
 				}
 				return
 			}
-			if err != nil || !d.Allowed || d.Level != want || !c.Valid() || d.Scope.ActorID != user.ID || d.Scope.SessionID != user.SessionID ||
+			if err != nil || !d.Allowed || d.Level != want || !ValidWorkloadConstraints(c) || d.Scope.ActorID != user.ID || d.Scope.SessionID != user.SessionID ||
 				d.Scope.AssignmentID != id || !slices.Equal(d.Scope.Tools, []string{"deployment-status"}) || !slices.Equal(d.Scope.Targets, allow.Targets) {
 				t.Fatalf("plan: %+v %+v %v", d, c, err)
 			}

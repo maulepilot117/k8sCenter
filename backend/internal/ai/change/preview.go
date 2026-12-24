@@ -15,6 +15,7 @@ import (
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/ai/native"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -110,7 +111,7 @@ func (p *Planner) Preview(ctx context.Context, s Scope, raw []byte) (Plan, error
 	q := s.Decision.Scope
 	c := s.Constraints
 	if !ok || u == nil || u.Scope != "" || u.ID == "" || u.ID != q.ActorID || u.SessionID == "" || u.SessionID != q.SessionID || u.KubernetesUsername == "" ||
-		!s.Decision.Allowed || s.Decision.Level < 2 || s.Decision.Level > 3 || !c.Valid() ||
+		!s.Decision.Allowed || s.Decision.Level < 2 || s.Decision.Level > 3 || !ai.ValidWorkloadConstraints(c) ||
 		q.AgentID != "deployment" || q.AgentRev < 1 || !slices.Contains(q.Namespaces, c.Namespace) ||
 		q.ClusterID == "" || q.Generation == "" || q.BindingID == "" || q.PolicyRev < 1 || !q.ExpiresAt.After(time.Now()) {
 		return Plan{}, contract.ErrDispatchDenied

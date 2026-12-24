@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -118,7 +119,7 @@ func decodeWorkload(obj *unstructured.Unstructured, spec any) bool {
 }
 
 func validateWorkload(c contract.WorkloadConstraints, obj *unstructured.Unstructured, admitted bool) error {
-	if obj == nil || !c.Valid() || obj.GetNamespace() != c.Namespace || obj.GetName() == "" {
+	if obj == nil || !ai.ValidWorkloadConstraints(c) || obj.GetNamespace() != c.Namespace || obj.GetName() == "" {
 		return ErrInvalid
 	}
 	selector := map[string]string{workloadLabel: c.Deployment}
