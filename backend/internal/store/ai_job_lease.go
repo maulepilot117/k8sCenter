@@ -30,6 +30,22 @@ func lockLease(ctx context.Context, tx pgx.Tx, l contract.Lease) error {
 	return nil
 }
 
+// CheckLease gates read-only worker actions. Each mutation checks the same
+// predicate again under its own row lock. The grant cannot extend a lease.
+func (s *AIStore) CheckLease(ctx context.Context, l contract.Lease) error {
+	if !validBudgetID(l.JobID) || !validJobText(l.WorkerID) || l.Epoch < 1 {
+		return contract.ErrLeaseLost
+	}
+	tag, err := s.db.Pool.Exec(ctx, "SELECT 1 FROM ai_jobs WHERE "+liveJob, l.JobID, l.WorkerID, l.Epoch)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return contract.ErrLeaseLost
+	}
+	return nil
+}
+
 func (s *AIStore) Renew(ctx context.Context, l contract.Lease) (contract.Lease, error) {
 	err := s.queueTx(ctx, func(tx pgx.Tx) error {
 		if err := lockQueue(ctx, tx); err != nil {

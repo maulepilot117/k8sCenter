@@ -1,0 +1,21 @@
+{{- include "kubecenter.validatePlaceholders" . }}
+{{- if (.Values.ai | default dict).enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kubecenter.fullname" . }}-ai-internal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ai-internal
+spec:
+  type: ClusterIP
+  ports:
+    - name: ai-internal
+      port: 9443
+      targetPort: 9443
+      protocol: TCP
+  selector:
+    {{- include "kubecenter.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+{{- end }}

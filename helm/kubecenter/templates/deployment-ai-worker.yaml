@@ -1,0 +1,87 @@
+{{- include "kubecenter.validatePlaceholders" . }}
+{{- $ai := .Values.ai | default dict }}
+{{- if $ai.enabled }}
+{{- $image := .Values.backend.image }}
+{{- range $pool, $slots := include "kubecenter.aiSlots" . | fromYaml }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kubecenter.fullname" $ }}-ai-{{ $pool }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: ai-worker
+    kubecenter.io/ai-pool: {{ $pool | quote }}
+spec:
+  replicas: {{ index $ai.replicas $pool | default $slots }}
+  {{- if eq $pool "shared" }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kubecenter.selectorLabels" $ | nindent 6 }}
+      app.kubernetes.io/component: ai-worker
+      kubecenter.io/ai-pool: {{ $pool | quote }}
+  template:
+    metadata:
+      labels:
+        {{- include "kubecenter.selectorLabels" $ | nindent 8 }}
+        app.kubernetes.io/component: ai-worker
+        kubecenter.io/ai-pool: {{ $pool | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if eq $pool "shared" }}
+      # k3s servers can be untainted. Keep the shared worker on agents.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: node-role.kubernetes.io/control-plane
+                    operator: DoesNotExist
+                  - key: node-role.kubernetes.io/master
+                    operator: DoesNotExist
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        {{- include "kubecenter.aiTLS" (dict "ca" $ai.caSecret "cert" (index $ai.clientTLSSecrets $pool) "optional" false) | nindent 8 }}
+      containers:
+        - name: ai-worker
+          image: {{ printf "%s:%s" $image.repository ($image.tag | default $.Chart.AppVersion | toString) | quote }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          command: ["/ai-worker"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: AI_BACKEND_HOST
+              value: {{ printf "%s-ai-internal.%s.svc" (include "kubecenter.fullname" $) $.Release.Namespace | quote }}
+            - name: AI_POOL
+              value: {{ $pool | quote }}
+            - name: AI_WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+          volumeMounts:
+            - name: ai-tls
+              mountPath: /etc/kubecenter/ai-tls
+              readOnly: true
+          resources:
+            {{- toYaml $ai.resources | nindent 12 }}
+{{- end }}
+{{- end }}

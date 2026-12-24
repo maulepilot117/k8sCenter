@@ -40,6 +40,19 @@ func (s *AIStore) ConfigurePools(ctx context.Context, shared, interactive, backg
 		if err := lockQueue(ctx, tx); err != nil {
 			return err
 		}
+		// Restarting an unchanged backend must not drain active leases or
+		// rewrite the installation-wide ceiling.
+		var unchanged bool
+		if err := tx.QueryRow(ctx, `SELECT
+			coalesce(max(capacity) FILTER(WHERE pool='shared'),0)=$1 AND
+			coalesce(max(capacity) FILTER(WHERE pool='interactive'),0)=$2 AND
+			coalesce(max(capacity) FILTER(WHERE pool='background'),0)=$3
+			FROM ai_pool_slots`, shared, interactive, background).Scan(&unchanged); err != nil {
+			return err
+		}
+		if unchanged {
+			return nil
+		}
 		if err := expireJobs(ctx, tx); err != nil {
 			return err
 		}

@@ -302,6 +302,10 @@ func main() {
 
 			// Close database on shutdown
 			defer db.Close()
+			if aiService != nil && cfg.AI.WorkerEnabled {
+				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore)
+				defer stopWorkers()
+			}
 		}
 	} else {
 		auditLogger = audit.NewSlogLogger(logger)

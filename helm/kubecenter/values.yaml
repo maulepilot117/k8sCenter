@@ -62,6 +62,38 @@ backend:
     # proxy. Example: ["10.42.5.0/24"]
     clientIPProxyCIDRs: []
 
+# -- Private AI workers. Requires PostgreSQL and a NetworkPolicy-enforcing CNI.
+# Provision separate Secrets in the release namespace before enabling AI.
+# Use a dedicated AI CA per installation. Keep its signing key out of the Secrets.
+# Issue the backend certificate with serverAuth EKU and the DNS SAN
+# <fullname>-ai-internal.<namespace>.svc. Each worker certificate must have
+# only clientAuth EKU and exactly one DNS SAN matching its pool (ai-worker-shared,
+# ai-worker-interactive or ai-worker-background).
+# The backend and workers load TLS material only at startup. Rotate with
+# versioned Secret names or explicitly restart both after updating Secrets.
+ai:
+  enabled: false
+  profile: homelab  # homelab | standard | enterprise
+  keySecret: ""        # keys.json (backend only)
+  caSecret: ""         # ca.crt (trust bundle only)
+  serverTLSSecret: ""  # tls.crt / tls.key
+  clientTLSSecrets:    # tls.crt / tls.key per pool
+    shared: ""         # homelab only
+    interactive: ""    # standard and enterprise
+    background: ""     # standard and enterprise
+  # Homelab always runs one shared worker with a single slot. For dedicated
+  # pools, standard defaults to two slots each. Enterprise requires both
+  # ceilings explicitly. Replicas default to slots and can vary independently.
+  slots: {}            # e.g. {interactive: 4, background: 2}
+  replicas: {}         # e.g. {interactive: 5, background: 2}
+  resources:
+    requests:
+      cpu: 25m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
 # -- Frontend (Bun/Astro SSR)
 frontend:
   enabled: true

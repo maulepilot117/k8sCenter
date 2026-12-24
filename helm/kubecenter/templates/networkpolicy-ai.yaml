@@ -1,0 +1,62 @@
+{{- include "kubecenter.validatePlaceholders" . }}
+{{- if (.Values.ai | default dict).enabled }}
+{{- $egress := .Values.networkPolicy.egress | default dict }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kubecenter.fullname" . }}-ai-worker
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kubecenter.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ai-worker
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "kubecenter.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: backend
+      ports:
+        - port: 9443
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $egress.dnsNamespace | default "kube-system" | quote }}
+          podSelector:
+            matchLabels:
+              k8s-app: {{ $egress.dnsPodLabel | default "kube-dns" | quote }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kubecenter.fullname" . }}-ai-internal
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "kubecenter.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: backend
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "kubecenter.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: ai-worker
+      ports:
+        - port: 9443
+          protocol: TCP
+{{- end }}

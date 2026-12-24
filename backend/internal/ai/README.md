@@ -452,3 +452,68 @@ and samples older than a minute pause it immediately. Interactive work
 remains eligible. After five healthy samples, allow one background-capable
 claim per fresh sample. Restore ordinary capacity after ten. These are
 provisional thresholds pending the ARM64 acceptance run.
+
+## Private worker deployment
+
+Helm defaults to `ai.enabled: false`. With AI enabled the backend serves
+`POST /worker/v1/{claim,renew,next,event,finish}` on a separate mTLS listener
+on TCP 9443. These routes are absent from the public API. The worker can
+currently record an empty progress event and put a job into `waiting`.
+Provider dispatch, Kubernetes actions and a live pressure collector are
+outside this phase. Background claims stay paused without fresh samples.
+
+Use an installation with PostgreSQL configured and an enforcing CNI.
+For example, add these values to an existing installation after creating
+the named Secrets in the release namespace.
+
+```yaml
+networkPolicy:
+  enabled: true
+ai:
+  enabled: true
+  profile: homelab
+  keySecret: ai-keyring
+  caSecret: ai-ca-v1
+  serverTLSSecret: ai-backend-v1
+  clientTLSSecrets:
+    shared: ai-shared-v1
+```
+
+* Supply `keys.json` in the backend-only key Secret using the
+  [key rotation format](#rotating-encryption-keys). Use distinct names
+  and key material for every credential.
+* Give each installation its own CA. Mount only its public trust bundle
+  as `ca.crt`. Never include shared cluster or organization roots. Another
+  installation could otherwise authenticate with the same pool name.
+* Each TLS Secret contains `tls.crt` and `tls.key`. Issue a serverAuth
+  certificate for `<fullname>-ai-internal.<namespace>.svc`. Issue each
+  pool a clientAuth-only certificate with exactly one DNS SAN,
+  `ai-worker-shared`, `ai-worker-interactive` or `ai-worker-background`.
+  A worker mounts only its pool identity and the CA bundle. The pod UID
+  is self-reported for correlation. The certificate authenticates the
+  pool. Each short-lived grant binds that certificate to one lease.
+* For TLS rotation use versioned Secret names. Both processes load
+  [TLS credentials](https://pkg.go.dev/crypto/tls#Config) at startup.
+  If names stay the same, explicitly restart both the backend and workers.
+  For a planned issuer change, roll out a bundle trusting both dedicated
+  issuers, replace both sets of leaf certificates, then remove the old
+  issuer and roll out the reduced bundle. Verify each rollout finishes.
+  A backend restart invalidates outstanding grants.
+
+The chart disables worker service account token mounting and permits worker
+egress only to the release backend on TCP 9443 and the configured DNS pods
+on port 53. Check DNS labels and review all matching
+[NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
+Allow rules are additive. Test enforcement before enabling AI.
+
+Homelab uses one shared slot and one worker with a Recreate rollout.
+It excludes nodes labeled control-plane or master. Standard uses separate
+`interactive` and `background` client Secrets and defaults to two slots
+per pool. Enterprise requires both `ai.slots.interactive` and
+`ai.slots.background`. Set `ai.replicas` by pool to scale workers
+independently of database ceilings. Drain active leases before changing
+ceilings. The private listener retries unavailable configuration every
+30 seconds while the public API remains available.
+
+To roll back, disable AI in Helm. Retain PostgreSQL and the keyring so
+existing records remain recoverable.

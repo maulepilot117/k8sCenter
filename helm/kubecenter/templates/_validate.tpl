@@ -189,6 +189,56 @@ shape, origin on the RP ID). */}}
 {{- end -}}
 {{- end }}
 
+{{- $ai := .Values.ai | default dict -}}
+{{- if $ai.enabled -}}
+{{- if not (or .Values.postgresql.enabled (trim .Values.externalDatabase.host)) -}}
+{{- fail "AI requires PostgreSQL: enable postgresql.enabled or set externalDatabase.host." -}}
+{{- end -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail "AI requires networkPolicy.enabled=true and a CNI that enforces NetworkPolicy." -}}
+{{- end -}}
+{{- if eq (int .Values.backend.port) 9443 -}}
+{{- fail "backend.port 9443 is reserved for the private AI listener." -}}
+{{- end -}}
+{{- $fullname := include "kubecenter.fullname" . -}}
+{{- if not (regexMatch "^[a-z][-a-z0-9]{0,50}$" $fullname) -}}
+{{- fail "AI requires a DNS service name: set fullnameOverride to a lowercase DNS label of at most 51 characters starting with a letter." -}}
+{{- end -}}
+{{- if and (eq $ai.profile "enterprise") (not (and $ai.slots.interactive $ai.slots.background)) -}}
+{{- fail "Enterprise requires explicit ai.slots.interactive and ai.slots.background ceilings." -}}
+{{- end -}}
+{{- $refs := dict "keySecret" $ai.keySecret "caSecret" $ai.caSecret "serverTLSSecret" $ai.serverTLSSecret -}}
+{{- range $pool, $_ := include "kubecenter.aiSlots" . | fromYaml -}}
+{{- $_ := set $refs (printf "clientTLSSecrets.%s" $pool) (index $ai.clientTLSSecrets $pool) -}}
+{{- end -}}
+{{- $used := list $fullname .Values.auth.existingSecret -}}
+{{- /* Reserve the public TLS keys referenced by gateway.yaml and ingress.yaml. */ -}}
+{{- if and $gateway.enabled $gateway.create -}}
+{{- $used = append $used ($gateway.tls.secretName | default (printf "%s-tls" $fullname)) -}}
+{{- end -}}
+{{- if .Values.ingress.enabled -}}
+{{- range .Values.ingress.tls -}}
+{{- $used = append $used .secretName -}}
+{{- end -}}
+{{- end -}}
+{{- /* Public templates emit plain YAML scalars. Reject names that YAML
+       could reinterpret (e.g. whitespace or a trailing comment). */ -}}
+{{- range $name := $used -}}
+{{- if and $name (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name)) -}}
+{{- fail "AI requires valid Secret names for application and public TLS credentials." -}}
+{{- end -}}
+{{- end -}}
+{{- range $field, $name := $refs -}}
+{{- if not $name -}}
+{{- fail (printf "ai.%s must name an existing Secret." $field) -}}
+{{- end -}}
+{{- if has $name $used -}}
+{{- fail (printf "ai.%s must use a distinct Secret from all other AI, app and public TLS credentials." $field) -}}
+{{- end -}}
+{{- $used = append $used $name -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* ── Replicas ─────────────────────────────────────────────────────── */}}
 {{- if gt (int .Values.replicaCount) 1 -}}
 {{- fail "replicaCount must be 1: the backend keeps sessions, OIDC state, alerts and cluster client caches in memory, and runs the digest and ESO orphan reaper on every replica, so a second replica breaks sign-in and duplicates work." -}}

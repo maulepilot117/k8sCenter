@@ -2,7 +2,46 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "title": "k8sCenter Helm Chart Values",
   "type": "object",
+  "definitions": {
+    "aiSecretName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    },
+    "aiPools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "interactive": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "background": { "type": "integer", "minimum": 1, "maximum": 256 }
+      }
+    }
+  },
   "properties": {
+    "ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "profile", "clientTLSSecrets", "slots", "replicas", "resources"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "profile": { "enum": ["homelab", "standard", "enterprise"] },
+        "keySecret": { "$ref": "#/definitions/aiSecretName" },
+        "caSecret": { "$ref": "#/definitions/aiSecretName" },
+        "serverTLSSecret": { "$ref": "#/definitions/aiSecretName" },
+        "clientTLSSecrets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shared": { "$ref": "#/definitions/aiSecretName" },
+            "interactive": { "$ref": "#/definitions/aiSecretName" },
+            "background": { "$ref": "#/definitions/aiSecretName" }
+          }
+        },
+        "slots": { "$ref": "#/definitions/aiPools" },
+        "replicas": { "$ref": "#/definitions/aiPools" },
+        "resources": { "type": "object" }
+      }
+    },
     "replicaCount": {
       "type": "integer",
       "minimum": 1,

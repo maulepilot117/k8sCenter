@@ -72,6 +72,7 @@ jobs:
               - '.github/workflows/ci.yml'
             helm:
               - 'helm/**'
+              - 'scripts/test-ai-chart.sh'
               - '.github/workflows/ci.yml'
 
   backend:
@@ -185,6 +186,25 @@ jobs:
 
       - name: Build
         run: go build -o /dev/null ./cmd/kubecenter
+
+      - name: Check AI worker isolation and build both Linux targets
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+        run: |
+          module=$(go list -m)
+          for arch in amd64 arm64; do
+            export GOARCH="$arch"
+            # Include transitive dependencies. The wire contract uses google/uuid.
+            deps=$(go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./cmd/ai-worker)
+            while read -r pkg; do
+              case "$pkg" in
+                "$module/cmd/ai-worker"|"$module/internal/ai/worker"|"$module/internal/ai/contract"|github.com/google/uuid) ;;
+                *) echo "::error::Unexpected AI worker dependency on $arch: $pkg"; exit 1 ;;
+              esac
+            done <<< "$deps"
+            go build -o /dev/null ./cmd/ai-worker
+          done
 
   frontend:
     name: Frontend
@@ -326,6 +346,11 @@ jobs:
       # so template render doesn't fail on missing deps.
       - name: helm dependency build
         run: helm dependency build helm/kubecenter
+
+      - name: Check AI worker profiles and network policies
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/ai-chart" PyYAML==6.0.3
+          PYTHONPATH="$RUNNER_TEMP/ai-chart" bash scripts/test-ai-chart.sh
 
       - name: helm template — Universal Links enabled
         run: |

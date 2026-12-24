@@ -42,6 +42,30 @@ type Lease struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
+// WorkerGrant is private to the mTLS channel. Its token is valid only for
+// this certificate, pool and lease, and never authorizes provider egress.
+type WorkerGrant struct {
+	Lease Lease  `json:"lease"`
+	Pool  string `json:"pool"`
+	Token string `json:"token"`
+}
+
+type WorkerRequest struct {
+	// WorkerID is a self-reported pod UID for lease correlation only. The
+	// client certificate authenticates the pool, never an individual pod.
+	WorkerID string       `json:"workerId"`
+	Pool     string       `json:"pool"`
+	Grant    *WorkerGrant `json:"grant,omitempty"`
+	Event    *Event       `json:"event,omitempty"`
+	Status   string       `json:"status,omitempty"`
+}
+
+type WorkerResponse struct {
+	Grant    *WorkerGrant `json:"grant,omitempty"`
+	Action   string       `json:"action,omitempty"`
+	Sequence int64        `json:"sequence,omitempty"`
+}
+
 // Event carries filtered content. The store assigns Sequence during append.
 type Event struct {
 	JobID       string   `json:"jobId"`
