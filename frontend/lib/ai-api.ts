@@ -1,5 +1,5 @@
 import type { AgentRevision, Connection, Tool } from "@/lib/ai-editors.ts";
-import { ApiError, apiGet, apiPost, apiPut } from "@/lib/api.ts";
+import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
 import { currentTarget } from "@/lib/cluster.ts";
 
 export interface PolicyRule {
@@ -96,7 +96,7 @@ export interface Usage {
   unknownCostAttempts: number;
 }
 
-interface EligibleModel {
+export interface EligibleModel {
   grantId: string;
   assignmentId?: string;
   routeId: string;
@@ -128,6 +128,109 @@ interface Preferences {
   gatewayOnly: boolean;
   models: EligibleModel[];
   incomplete: boolean;
+}
+
+export interface ThreadSummary {
+  id: string;
+  agentId: string;
+  agentRev: number;
+  state: string;
+}
+export interface ThreadScope {
+  clusterId: string;
+  generation: string;
+  namespaces: string[];
+  targets: string[];
+  tools: string[];
+  fields: string[];
+  profile: string;
+  model: string;
+  routeId: string;
+  routeRev: number;
+  expiresAt: string;
+  since: string;
+  until: string;
+  maxBytes: number;
+}
+interface Message {
+  role: string;
+  content: string;
+}
+export interface Investigation extends ThreadSummary {
+  jobId: string;
+  level?: number;
+  temporary: boolean;
+  canFollowUp: boolean;
+  messages?: Message[];
+  scope: ThreadScope;
+  evidence?: {
+    id: string;
+    kind: string;
+    target: string;
+    text: string;
+    observedAt: string;
+    truncated: boolean;
+    incomplete: boolean;
+  }[];
+  digest?: string;
+  strict?: boolean;
+  preview?: { messages: Message[]; tools?: unknown[]; maxOutputTokens: number };
+}
+
+export function validThread(id: string) {
+  return (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) &&
+    id !== "00000000-0000-0000-0000-000000000000"
+  );
+}
+
+export function investigationAPI(clusterId: string, signal: AbortSignal) {
+  const opts = { clusterId, signal };
+  const root = "/v1/ai/investigations";
+  function thread(id: string) {
+    if (!validThread(id)) throw new Error("Invalid investigation");
+    return `${root}/${id}`;
+  }
+  const write = async <T>(path: string, body: object) =>
+    (
+      await apiPost<T>(
+        path,
+        { ...body, operationId: crypto.randomUUID() },
+        opts,
+      )
+    ).data;
+  return {
+    models: async () =>
+      (await apiGet<Preferences>("/v1/ai/me/settings", opts)).data,
+    detail: async (id: string) =>
+      (await apiGet<Investigation>(thread(id), opts)).data,
+    history: async (query: string) =>
+      (
+        await (query
+          ? apiPost<ThreadSummary[]>(`${root}/search`, { query }, opts)
+          : apiGet<ThreadSummary[]>(root, opts))
+      ).data ?? [],
+    start: (model: EligibleModel, message: string, temporary: boolean) =>
+      write<{ id: string }>(root, {
+        grantId: model.grantId,
+        assignmentId: model.assignmentId,
+        message,
+        temporary,
+      }),
+    message: (id: string, message: string, pod?: string) =>
+      write(`${thread(id)}/messages`, {
+        message,
+        ...(pod ? { tool: "logs", target: pod } : {}),
+      }),
+    resume: (id: string) => write(`${thread(id)}/messages`, { resume: true }),
+    approve: (view: Investigation) =>
+      write(`${thread(view.id)}/consents`, {
+        jobId: view.jobId,
+        digest: view.digest,
+      }),
+    stop: (id: string) => write(`${thread(id)}/stop`, {}),
+    remove: (id: string) => apiDelete(thread(id), opts),
+  };
 }
 
 interface Retention {

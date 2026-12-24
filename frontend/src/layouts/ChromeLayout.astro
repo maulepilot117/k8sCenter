@@ -1,4 +1,5 @@
 ---
+import AIAssistant from "../islands/AIAssistant.tsx";
 import AlertBanner from "../islands/AlertBanner.tsx";
 import CommandPalette from "../islands/CommandPalette.tsx";
 import IconRail from "../islands/IconRail.tsx";
@@ -15,7 +16,7 @@ import { shouldBypassChrome } from "../lib/chrome-bypass.ts";
 // island flips to 0px when collapsed (see lib/nav.ts). Collapse is
 // instant — no CSS transition on the grid track (per design spec).
 //
-// U9: the eight chrome islands now live under frontend/src/islands/ (ported
+// U9: the chrome islands now live under frontend/src/islands/ (ported
 // from frontend/islands/ along with the other 133 uniform islands) and are
 // imported directly here, each with client:load — KTD4 requires every
 // island hydrate eagerly, and this layout (not a page) is the one place U9
@@ -94,6 +95,7 @@ const bypass = shouldBypassChrome(pathname);
       <ToastProvider client:load />
       {/* Identity confirmation for guarded actions (428 step_up_required) */}
       <StepUpDialog client:load />
+      <AIAssistant client:load />
       <KeyboardShortcuts client:load />
       <CommandPalette client:load />
       <div id="quick-actions">

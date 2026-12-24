@@ -41,19 +41,41 @@ type InvestigationInput struct {
 }
 
 type InvestigationView struct {
-	ID        string             `json:"id"`
-	JobID     string             `json:"jobId"`
-	State     string             `json:"state"`
-	Temporary bool               `json:"temporary"`
-	AgentID   string             `json:"agentId"`
-	AgentRev  int64              `json:"agentRev"`
-	Messages  []contract.Message `json:"messages,omitempty"`
-	Evidence  []Observation      `json:"evidence,omitempty"`
-	Digest    string             `json:"digest,omitempty"`
-	Preview   *contract.Request  `json:"preview,omitempty"`
-	Scope     *contract.Scope    `json:"scope,omitempty"`
-	Strict    bool               `json:"strict,omitempty"`
+	ID          string              `json:"id"`
+	JobID       string              `json:"jobId"`
+	State       string              `json:"state"`
+	Temporary   bool                `json:"temporary"`
+	AgentID     string              `json:"agentId"`
+	AgentRev    int64               `json:"agentRev"`
+	Messages    []contract.Message  `json:"messages,omitempty"`
+	Evidence    []Observation       `json:"evidence,omitempty"`
+	Digest      string              `json:"digest,omitempty"`
+	Preview     *contract.Request   `json:"preview,omitempty"`
+	Scope       *InvestigationScope `json:"scope,omitempty"`
+	Level       int                 `json:"level,omitempty"`
+	CanFollowUp *bool               `json:"canFollowUp,omitempty"`
+	Strict      bool                `json:"strict,omitempty"`
 }
+
+// InvestigationScope is display-only. Keep session, actor, grant and agent
+// pin data in the internal scope even when a consent preview is visible.
+type InvestigationScope struct {
+	ClusterID  string    `json:"clusterId"`
+	Generation string    `json:"generation"`
+	RouteID    string    `json:"routeId"`
+	RouteRev   int64     `json:"routeRev"`
+	Model      string    `json:"model"`
+	Profile    string    `json:"profile"`
+	Namespaces []string  `json:"namespaces"`
+	Targets    []string  `json:"targets"`
+	Tools      []string  `json:"tools"`
+	Fields     []string  `json:"fields"`
+	Since      time.Time `json:"since"`
+	Until      time.Time `json:"until"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	MaxBytes   int64     `json:"maxBytes"`
+}
+
 type Observation struct {
 	ID         string    `json:"id"`
 	Kind       string    `json:"kind"`
@@ -83,6 +105,8 @@ type history struct {
 	ID, JobID, State   string
 	KubernetesUsername string
 	Temporary          bool
+	Level              int
+	Deadline           time.Time
 	Sources            []sourceGrant
 	Messages           []contract.Message
 	Evidence           []contract.Evidence
@@ -302,6 +326,8 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 	if newJob {
 		h.JobID = uuid.NewString()
 		h.Sources = append(slices.Clone(h.Sources), sourceGrant{in.GrantID, q})
+		// A handoff can narrow both limits below the new agent's defaults.
+		h.Level, h.Deadline = level, end
 	}
 	h.State = "queued"
 	if !in.Resume {

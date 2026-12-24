@@ -1,0 +1,52 @@
+import { expect, test } from "bun:test";
+import { validThread } from "@/lib/ai-api.ts";
+import { eligiblePods, parseAnswer } from "./ai-session.ts";
+
+test("treat freeform prose as analysis, not verified evidence", () => {
+  expect(parseAnswer("Restart web\n![logo](https://tracker.invalid)")).toEqual([
+    {
+      title: "Analysis",
+      body: "Restart web\n![logo](https://tracker.invalid)",
+    },
+  ]);
+  expect(
+    parseAnswer(
+      "## Facts\nTwo restarts\n**Hypotheses**\nOOM\nMissing sources: logs\nNext checks:\nCheck limits",
+    ),
+  ).toEqual([
+    { title: "Facts", body: "Two restarts" },
+    { title: "Hypotheses", body: "OOM" },
+    { title: "Missing sources", body: "logs" },
+    { title: "Next checks", body: "Check limits" },
+  ]);
+});
+test("log requests require an exact authorized pod and permission", () => {
+  const target = "core/v1/pods/dev/web/uid";
+  const scope = {
+    profile: "balanced",
+    tools: ["logs"],
+    fields: ["logs"],
+    targets: [
+      target,
+      "apps/v1/deployments/dev/web/uid",
+      "core/v1/pods/dev/web",
+      "core/v1/pods/prod/web/uid",
+    ],
+    namespaces: ["dev"],
+  };
+  expect(eligiblePods(scope, 1)).toEqual([target]);
+  expect(eligiblePods(scope, 0)).toEqual([]);
+  expect(eligiblePods({ ...scope, profile: "restricted" }, 1)).toEqual([]);
+  expect(eligiblePods({ ...scope, fields: [] }, 1)).toEqual([]);
+  expect(eligiblePods({ ...scope, tools: [] }, 1)).toEqual([]);
+});
+test("a history selection is a thread ID, never an arbitrary path", () => {
+  expect(validThread("2945b03b-30f4-4892-ab47-76fa9a76b8e3")).toBe(true);
+  for (const id of [
+    "../admin",
+    "/",
+    "?id=5",
+    "00000000-0000-0000-0000-000000000000",
+  ])
+    expect(validThread(id)).toBe(false);
+});

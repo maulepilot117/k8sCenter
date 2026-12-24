@@ -53,7 +53,7 @@ function validID(id: unknown): id is string {
 const decoder = new TextDecoder("utf-8", { fatal: true });
 // The API client checks the displayed provider and account before every fetch.
 // Also pin the sign-in session across refreshes and while a response is open.
-function sessionKey() {
+export function sessionKey() {
   const user = authSignals().user.value;
   const token = getAccessToken();
   if (!user || !token) return;

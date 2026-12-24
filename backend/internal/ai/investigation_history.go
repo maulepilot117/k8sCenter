@@ -174,17 +174,33 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	}
 	q := h.Sources[len(h.Sources)-1].Scope
 	v := InvestigationView{ID: id, JobID: h.JobID, State: h.State, Temporary: h.Temporary, AgentID: q.AgentID, AgentRev: q.AgentRev, Messages: slices.Clone(h.Messages)}
-	if r != nil && !r.parked && v.State == "complete" {
+	v.Scope = &InvestigationScope{
+		ClusterID: q.ClusterID, Generation: q.Generation, RouteID: q.RouteID, RouteRev: q.RouteRev,
+		Model: q.Model, Profile: q.Profile, Namespaces: slices.Clone(q.Namespaces), Targets: slices.Clone(q.Targets),
+		Tools: append([]string{}, q.Tools...), Fields: slices.Clone(q.Fields),
+		Since: q.Since, Until: q.Until, ExpiresAt: q.ExpiresAt, MaxBytes: q.MaxBytes,
+	}
+	// Older snapshots have no recorded level or narrowed execution deadline.
+	v.Level = h.Level
+	if !h.Deadline.IsZero() && h.Deadline.Before(q.ExpiresAt) {
+		v.Scope.ExpiresAt = h.Deadline
+	}
+	// A retained snapshot cannot resume. Change rechecks authorization and
+	// accepts only a resume request when the active run is paused.
+	active := r != nil && r.session == u.SessionID && r.deadline.After(time.Now()) && r.lifetime.Err() == nil
+	v.CanFollowUp = new(active && r.parked && (h.State == "complete" || h.State == "paused"))
+	// Match the stream's lease boundary. An approved run (including a
+	// follow-up with reusable consent) stays awaiting_consent until Dispatch.
+	// Next parks it for review only if it still needs a decision.
+	if r != nil && !r.parked && (v.State == "complete" || v.State == "paused" || v.State == "awaiting_consent") {
 		v.State = "running"
 	}
 	for _, e := range h.Evidence {
 		v.Evidence = append(v.Evidence, Observation{ID: e.ID, Kind: e.Kind, Target: e.Target, ObservedAt: e.ObservedAt, Text: string(e.Sanitized), Incomplete: e.Incomplete, Truncated: e.Truncated})
 	}
-	if r != nil && r.session == u.SessionID && h.State == "awaiting_consent" && r.deadline.After(time.Now()) {
+	if active && v.State == "awaiting_consent" {
 		preview := r.preview.Request
 		preview.Scope = contract.Scope{}
-		q.SessionID, q.AgentPin = "", ""
-		v.Scope = &q
 		v.Preview = &preview
 		v.Digest = hex.EncodeToString(r.digest[:])
 		v.Strict = r.strict

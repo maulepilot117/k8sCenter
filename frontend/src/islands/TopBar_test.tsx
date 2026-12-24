@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { batch } from "@/src/lib/signals.ts";
 import {
   act,
@@ -16,6 +16,7 @@ const bunWebSocket = globalThis.WebSocket;
 setupDom({ browser: true });
 
 const { default: TopBarV2 } = await import("./TopBarV2.tsx");
+const { useAuth } = await import("@/lib/auth.ts");
 const { default: ClusterSwitcher } = await import("./ClusterSwitcher.tsx");
 const { selectedNamespace } = await import("@/src/lib/namespace.ts");
 const { LOCAL_CLUSTER_ID, LOCAL_GENERATION, selectedCluster, switchCluster } =
@@ -82,6 +83,37 @@ afterEach(() => {
 const trigger = () => body().getByRole("button", { name: /Active cluster/ });
 const nsSelect = () =>
   body().getByLabelText("Select namespace") as HTMLSelectElement;
+
+test("the AI assistant button follows the current user and opens the panel", async () => {
+  const { user } = useAuth();
+  const readUser = () => user.value;
+  const original = user.value;
+  const open = mock(() => {});
+  window.addEventListener("kc:ai-assistant", open);
+  user.value = null;
+  const view = render(<TopBarV2 />);
+  const assistant = () =>
+    body().queryByRole("button", { name: "AI assistant" });
+  try {
+    await waitFor(() => expect(user.value?.username).toBe("ada"));
+    expect(assistant()).toBeNull();
+    const account = readUser();
+    if (!account) throw new Error("Missing user");
+    act(() => {
+      user.value = { ...account, aiEnabled: true };
+    });
+    fireEvent.click(body().getByRole("button", { name: "AI assistant" }));
+    expect(open).toHaveBeenCalledTimes(1);
+    act(() => {
+      user.value = null;
+    });
+    expect(assistant()).toBeNull();
+  } finally {
+    view.unmount();
+    window.removeEventListener("kc:ai-assistant", open);
+    user.value = original;
+  }
+});
 
 test("switching cluster updates the top bar and the namespace selector in one render pass", async () => {
   render(<TopBarV2 />);

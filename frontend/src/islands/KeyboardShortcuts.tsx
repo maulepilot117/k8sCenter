@@ -1,18 +1,26 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "@/lib/auth.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
+import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 const shortcuts = [
   { key: "?", description: "Show keyboard shortcuts" },
   { key: "/", description: "Focus search" },
+  {
+    key: "Ctrl/⌘ + Shift + A",
+    description: "Open AI assistant",
+    requiresAI: true,
+  },
   { key: "Escape", description: "Close modal / blur focus" },
 ];
 
 /**
  * Global keyboard shortcut handler + help modal.
- * Mount once in _layout.tsx.
+ * Mount once in ChromeLayout.
  */
 export default function KeyboardShortcuts() {
   const [showHelp, setShowHelp] = useState(false);
+  const aiEnabled = useSignalValue(useAuth().user)?.aiEnabled === true;
 
   useEffect(() => {
     if (!IS_BROWSER) return;
@@ -29,6 +37,20 @@ export default function KeyboardShortcuts() {
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (target?.isContentEditable) return;
+
+      if (
+        aiEnabled &&
+        e.shiftKey &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === "a"
+      ) {
+        e.preventDefault();
+        if (e.repeat) return;
+        setShowHelp(false);
+        window.dispatchEvent(new CustomEvent("kc:ai-assistant"));
+        return;
+      }
 
       switch (e.key) {
         case "?":
@@ -53,7 +75,7 @@ export default function KeyboardShortcuts() {
 
     globalThis.addEventListener("keydown", handler);
     return () => globalThis.removeEventListener("keydown", handler);
-  }, []);
+  }, [aiEnabled]);
 
   if (!showHelp) return null;
 
@@ -72,17 +94,19 @@ export default function KeyboardShortcuts() {
           Keyboard shortcuts
         </h2>
         <div className="space-y-2">
-          {shortcuts.map((s) => (
-            <div
-              key={s.key}
-              className="flex items-center justify-between gap-3 text-sm"
-            >
-              <span className="text-text-secondary">{s.description}</span>
-              <kbd className="rounded bg-elevated px-2 py-0.5 font-mono text-xs text-text-secondary">
-                {s.key}
-              </kbd>
-            </div>
-          ))}
+          {shortcuts
+            .filter((s) => !s.requiresAI || aiEnabled)
+            .map((s) => (
+              <div
+                key={s.key}
+                className="flex items-center justify-between gap-3 text-sm"
+              >
+                <span className="text-text-secondary">{s.description}</span>
+                <kbd className="rounded bg-elevated px-2 py-0.5 font-mono text-xs text-text-secondary">
+                  {s.key}
+                </kbd>
+              </div>
+            ))}
         </div>
         <p className="mt-4 text-xs text-text-muted">
           Press <kbd className="font-mono">Escape</kbd> to close

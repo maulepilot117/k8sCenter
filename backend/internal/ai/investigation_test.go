@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	const target = "apps/v1/deployments/dev/web/id"
 	rule := contract.Policy{Effect: "allow", ActorIDs: []string{u.ID}, Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{target}, Fields: []string{"prompt", "instructions", "output", "status"}, Tools: []string{"deployment-status"}, ExpiresAt: now.Add(time.Hour)}
+	rule.MaxLevel = new(3) // The built-in agents still cap this run at level one.
 	grant := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.ID, RouteRev: c.Revision, Rules: []contract.Policy{rule}}
 	for _, agent := range []string{"sre", "general"} {
 		grant.Assignments = append(grant.Assignments, contract.Assignment{ID: uuid.NewString(), AgentID: agent, AgentRev: 1, Model: "review", Rules: []contract.Policy{rule}})
@@ -99,8 +101,45 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	i.Model = func(context.Context, string, int64, string) (contract.ModelSnapshot, error) {
 		return contract.ModelSnapshot{RouteID: c.ID, RouteRev: c.Revision, Model: "review", ContextLimit: new(int64(4096)), Streaming: new(true), Tools: new(true)}, nil
 	}
+	checkDetail := func(v ai.InvestigationView, follow, consent bool) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		must(err)
+		var detail struct {
+			Scope       map[string]any
+			Level       int
+			CanFollowUp *bool
+		}
+		must(json.Unmarshal(b, &detail))
+		if detail.Level != 1 || detail.CanFollowUp == nil || *detail.CanFollowUp != follow {
+			t.Fatalf("incorrect level or follow-up eligibility in %s", v.State)
+		}
+		if (v.Preview != nil) != consent || (v.Digest != "") != consent || (!consent && v.Strict) {
+			t.Fatal("incorrect consent disclosure")
+		}
+		fields := []string{"clusterId", "generation", "routeId", "routeRev", "model", "profile", "namespaces", "targets", "tools", "fields", "since", "until", "expiresAt", "maxBytes"}
+		for key := range detail.Scope {
+			if !slices.Contains(fields, key) {
+				t.Fatalf("internal scope key %q exposed", key)
+			}
+		}
+		q := detail.Scope
+		targets, _ := q["targets"].([]any)
+		if len(q) != len(fields) || q["clusterId"] != "local" || q["routeId"] != c.ID || q["model"] != "review" ||
+			q["profile"] != "balanced" || q["tools"] == nil || len(targets) != 1 || targets[0] != target {
+			t.Fatal("missing pinned display scope")
+		}
+	}
 	claim := func() contract.Lease { t.Helper(); l, e := s.Claim(ctx, uuid.NewString(), "shared"); must(e); return l }
-	start := func(temp bool) (string, contract.Lease) {
+	checkRunning := func(id, phase string) {
+		t.Helper()
+		v, e := i.Detail(ctx, u, "local", id)
+		must(e)
+		if v.State != "running" || v.Preview != nil || v.Digest != "" || v.Strict || v.CanFollowUp == nil || *v.CanFollowUp {
+			t.Errorf("reopened %s as %s, preview=%t", phase, v.State, v.Preview != nil)
+		}
+	}
+	start := func(temp bool) (string, string) {
 		id, e := i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[0].ID, Message: "Private fact about the web deployment", Temporary: temp, Tool: "deployment-status", Target: target})
 		must(e)
 		l := claim()
@@ -110,7 +149,11 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		if i.Advance(ctx, l, event) == nil || reads != before || reads == 0 {
 			t.Fatal("stale event replayed or no collection")
 		}
-		return id, l
+		checkRunning(id, "before consent parks")
+		if a, e := i.Next(ctx, l); e != nil || a != "parked" {
+			t.Fatal(a, e)
+		}
+		return id, l.JobID
 	}
 	approve := func(id string) {
 		v, e := i.Detail(ctx, u, "local", id)
@@ -125,7 +168,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		_, e = i.Approve(ctx, u, preview, uuid.NewString(), [32]byte(raw))
 		must(e)
 	}
-	id, l := start(false)
+	id, jobID := start(false)
 	retainedID := id
 	normalModel := i.Model
 	i.Model = func(ctx context.Context, route string, rev int64, name string) (contract.ModelSnapshot, error) {
@@ -135,26 +178,38 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 	view, err := i.Detail(ctx, u, "local", id)
 	must(err)
+	checkDetail(view, false, true)
+	other := *u
+	other.SessionID = uuid.NewString()
+	otherSession := func(context.Context, string, string) (*auth.User, time.Time, error) {
+		return &other, now.Add(time.Hour), nil
+	}
+	original := i.Session
+	i.Session = otherSession
+	redacted, err := i.Detail(ctx, &other, "local", id)
+	must(err)
+	checkDetail(redacted, false, false)
+	i.Session = original
 	raw, err := hex.DecodeString(view.Digest)
 	must(err)
-	held, err := i.Preview(ctx, u, "local", l.JobID)
+	held, err := i.Preview(ctx, u, "local", jobID)
 	must(err)
 	if _, e := i.Approve(ctx, u, held, uuid.NewString(), [32]byte(raw)); e == nil {
 		t.Error("stale model capabilities accepted")
 	}
 	i.Model = normalModel
 	must(i.Stop(ctx, u, "local", id, uuid.NewString()))
-	id, l = start(false)
+	id, _ = start(false)
 	approve(id)
+	l := claim()
 	must(i.Stop(ctx, u, "local", id, uuid.NewString()))
 	if i.Dispatch(ctx, l) == nil || rec.calls != 0 {
 		t.Fatal("late send")
 	}
-	id, l = start(false)
-	if a, e := i.Next(ctx, l); e != nil || a != "parked" {
-		t.Fatal(a, e)
-	}
-	previous := l.JobID
+	id, previous := start(false)
+	prior, err := i.Detail(ctx, u, "local", id)
+	must(err)
+	checkDetail(prior, false, true)
 	beforeHandoff, _, err := i.NextEvent(ctx, u, "local", id, 0, "")
 	must(err)
 	citation, _, err := i.NextEvent(ctx, u, "local", id, 2, beforeHandoff.Cursor)
@@ -183,11 +238,10 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	must(err)
 	_, err = i.Approve(ctx, u, preview, uuid.NewString(), [32]byte(digest))
 	must(err)
+	checkRunning(id, "after approval before dispatch")
 	l = claim()
 	must(i.Dispatch(ctx, l))
-	if v, e := i.Detail(ctx, u, "local", id); e != nil || v.State == "complete" {
-		t.Error("published complete before followups can resume", e)
-	}
+	checkRunning(id, "before completion parks")
 	if a, e := i.Next(ctx, l); e != nil || a != "parked" {
 		t.Fatal(a, e)
 	}
@@ -198,6 +252,20 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	must(err)
 	if v.State != "complete" {
 		t.Fatal(v.State)
+	}
+	checkDetail(v, true, false)
+	i.Session = otherSession
+	redacted, err = i.Detail(ctx, &other, "local", id)
+	must(err)
+	checkDetail(redacted, false, false)
+	i.Session = original
+	snapshot := ai.NewInvestigations(svc, s)
+	snapshot.Session = i.Session
+	retained, err := snapshot.Detail(ctx, u, "local", id)
+	must(err)
+	checkDetail(retained, false, false)
+	if retained.AgentID != "general" || len(retained.Scope.Tools) != 0 || retained.Scope.ExpiresAt.After(prior.Scope.ExpiresAt) {
+		t.Fatal("handoff did not retain the new agent's tools and bounded deadline")
 	}
 	if _, _, err = i.NextEvent(ctx, u, "local", id, 1, beforeHandoff.Cursor); !errors.Is(err, contract.ErrCursorExpired) {
 		t.Fatal("reused handoff cursor", err)
@@ -240,6 +308,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	if a, e := i.Next(ctx, l); e != nil || a != "investigate" {
 		t.Fatal("default consent follow-up", a, e)
 	}
+	checkRunning(id, "follow-up with existing consent")
 	rec.truncated = true
 	must(i.Dispatch(ctx, l))
 	rec.truncated = false
@@ -275,6 +344,9 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		t.Fatal("could not pause", a, e)
 	}
 	i.Session = session
+	pausedView, err := i.Detail(ctx, u, "local", paused)
+	must(err)
+	checkDetail(pausedView, true, false)
 	must(i.Change(ctx, u, "local", paused, ai.InvestigationInput{Resume: true}, false))
 	l = claim()
 	if a, e := i.Next(ctx, l); e != nil || a != "parked" {
@@ -287,13 +359,18 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	if i.TemporaryBytes() != 0 {
 		t.Fatal("signout retained temporary bytes")
 	}
-	id2, lease2 := start(true)
+	id2, _ := start(true)
 	approve(id2)
+	lease2 := claim()
 	i.Session = func(context.Context, string, string) (*auth.User, time.Time, error) {
 		return nil, time.Time{}, contract.ErrDispatchUnavailable
 	}
 	must(i.Dispatch(ctx, lease2))
 	i.Session = session
+	checkRunning(id2, "before pause parks")
+	if a, e := i.Next(ctx, lease2); e != nil || a != "parked" {
+		t.Fatal(a, e)
+	}
 	if v, e := i.Detail(ctx, u, "local", id2); e != nil || v.State != "paused" {
 		t.Errorf("directory disruption before send: %s %v", v.State, e)
 	}
@@ -306,8 +383,9 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}{{false, "denied", 0}, {true, "uncertain", 1}} {
 		i = ai.NewInvestigations(svc, budgetFailureStore{s, tc.afterSend})
 		i.Model, i.Session, i.Prepare = normal.Model, normal.Session, normal.Prepare
-		run, lease := start(false)
+		run, _ := start(false)
 		approve(run)
+		lease := claim()
 		before := rec.calls
 		must(i.Dispatch(ctx, lease))
 		_, err := i.Next(ctx, lease)
@@ -351,10 +429,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 	i = ai.NewInvestigations(svc, rejectingQueue{s})
 	i.Model, i.Session, i.Prepare = normal.Model, normal.Session, normal.Prepare
-	temp, lt := start(true)
-	if a, e := i.Next(ctx, lt); e != nil || a != "parked" {
-		t.Fatal(a, e)
-	}
+	temp, _ := start(true)
 	if e := i.Change(ctx, u, "local", temp, ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[1].ID, Message: "new question"}, true); !errors.Is(e, contract.ErrQueueFull) {
 		t.Error("missed queue rejection", e)
 	}
@@ -381,6 +456,13 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	must(err)
 	if len(found) != 1 || found[0].ID != id {
 		t.Fatal("encrypted history missing after restart")
+	}
+	list, err := json.Marshal(found)
+	must(err)
+	for _, key := range []string{"scope", "level", "canFollowUp", "preview", "digest"} {
+		if strings.Contains(string(list), `"`+key+`":`) {
+			t.Errorf("history list exposed detail field %s", key)
+		}
 	}
 	// A new session for the same LDAP DN can have a different mapped identity.
 	replacement := *u

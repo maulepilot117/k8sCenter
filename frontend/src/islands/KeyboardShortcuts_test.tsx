@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { act, render, setupDom } from "@/src/test-utils/render.tsx";
 
 /**
@@ -10,9 +10,15 @@ import { act, render, setupDom } from "@/src/test-utils/render.tsx";
 setupDom({ browser: true });
 
 const { default: KeyboardShortcuts } = await import("./KeyboardShortcuts.tsx");
+const { useAuth } = await import("@/lib/auth.ts");
 
-function press(target: EventTarget, key: string) {
+function press(
+  target: EventTarget,
+  key: string,
+  options: KeyboardEventInit = {},
+) {
   const event = new KeyboardEvent("keydown", {
+    ...options,
     key,
     bubbles: true,
     cancelable: true,
@@ -25,6 +31,75 @@ function press(target: EventTarget, key: string) {
 
 const helpOpen = () =>
   document.body.textContent?.includes("Keyboard shortcuts") ?? false;
+
+test("only AI-enabled accounts get the assistant shortcut and help entry", () => {
+  const { user } = useAuth();
+  const original = user.value;
+  const account = {
+    id: "u1",
+    username: "ada",
+    provider: "local",
+    kubernetesUsername: "ada",
+    kubernetesGroups: [],
+    roles: ["user"],
+  };
+  const open = mock(() => {});
+  window.addEventListener("kc:ai-assistant", open);
+  user.value = account;
+  const view = render(<KeyboardShortcuts />);
+  const chord = { ctrlKey: true, shiftKey: true };
+  const field = document.createElement("textarea");
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  document.body.append(field, editor);
+  try {
+    press(document.body, "?");
+    expect(document.body.textContent).not.toContain("AI assistant");
+    expect(press(document.body, "A", chord).defaultPrevented).toBe(false);
+    act(() => {
+      user.value = { ...account, aiEnabled: true };
+    });
+    expect(document.body.textContent).toContain("AI assistant");
+    press(field, "A", chord);
+    press(editor, "A", chord);
+    press(document.body, "a", { ctrlKey: true });
+    press(document.body, "A", { ...chord, altKey: true });
+    press(document.body, "A", { ...chord, repeat: true });
+    expect(open).not.toHaveBeenCalled();
+    expect(press(document.body, "A", chord).defaultPrevented).toBe(true);
+    expect(helpOpen()).toBe(false);
+    press(document.body, "a", { metaKey: true, shiftKey: true });
+    expect(open).toHaveBeenCalledTimes(2);
+    act(() => {
+      user.value = null;
+    });
+    press(document.body, "A", chord);
+    expect(open).toHaveBeenCalledTimes(2);
+  } finally {
+    field.remove();
+    editor.remove();
+    view.unmount();
+    window.removeEventListener("kc:ai-assistant", open);
+    user.value = original;
+  }
+});
+
+test("Escape handled by a panel preserves the restored focus", () => {
+  render(<KeyboardShortcuts />);
+  const trigger = document.createElement("button");
+  document.body.appendChild(trigger);
+  document.body.addEventListener(
+    "keydown",
+    (event) => {
+      event.preventDefault();
+      trigger.focus();
+    },
+    { once: true },
+  );
+  press(document.body, "Escape");
+  expect(document.activeElement).toBe(trigger);
+  trigger.remove();
+});
 
 test("? opens the help from the page", () => {
   render(<KeyboardShortcuts />);
