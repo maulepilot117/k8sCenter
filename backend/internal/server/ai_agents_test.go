@@ -106,11 +106,11 @@ func TestAIAgentAdministration(t *testing.T) {
 		}
 		return rec.Body.String()
 	}
-	for _, suffix := range []string{"agents", "agents/general/revisions", "agents/general/revisions/1", "tools", "tools/events/revisions", "tools/events/revisions/1"} {
+	for _, suffix := range []string{"agents", "agents/general/revisions", "agents/general/revisions/1", "tools", "tools/events/revisions", "tools/events/revisions/1", "tools/events/revisions/2"} {
 		check(user, "GET", suffix, "", 403)
 		check(admin, "GET", suffix, "", 200)
 	}
-	check(admin, "GET", "tools/events/revisions/2", "", 404)
+	check(admin, "GET", "tools/events/revisions/3", "", 404)
 	check(admin, "GET", "agents/general/revisions/0", "", 400)
 	check(admin, "GET", "agents?limit=101", "", 400)
 	id := uuid.NewString()

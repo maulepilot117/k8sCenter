@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/native"
 	"github.com/kubecenter/kubecenter/internal/ai/provider"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
@@ -497,6 +498,8 @@ func main() {
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
 	if aiService != nil {
 		aiService.Clients = clusterRouter
+		collector := native.Collector{Clients: clusterRouter, Authorize: aiService.AuthorizeCollection}
+		aiService.Agents.Tools = collector.Tools()
 	} else if cfg.AI.Enabled {
 		logger.Warn("AI unavailable: verify PostgreSQL, dedicated AI key source and destination policy")
 	}

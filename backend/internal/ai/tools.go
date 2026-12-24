@@ -4,8 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 type ToolRef = contract.ToolRef
@@ -41,6 +46,7 @@ func NativeTools() []Tool {
 		{"metadata", "metadata", "object"},
 		{"metrics", "metrics", "metrics"},
 		{"logs", "logs", "logs"},
+		{"rollout", "check", "check"},
 	} {
 		tools = append(tools, Tool{
 			ID: spec.id, Version: 1, Field: spec.field, Kind: spec.kind,
@@ -48,8 +54,106 @@ func NativeTools() []Tool {
 			OutputSchema: json.RawMessage(`{"type":"object","properties":{"evidenceId":{"type":"string","format":"uuid"}},"required":["evidenceId"],"additionalProperties":false}`),
 			Effect:       "read", Verbs: []string{"get"}, Destinations: []string{"registered-cluster"}, MaxSeconds: 10, MaxBytes: 64 << 10,
 		})
+		if spec.id == "events" {
+			// A UID-filtered list still requires namespace list permission.
+			// Do not expand the verbs of previously published v1 references.
+			v2 := tools[len(tools)-1]
+			v2.Version = 2
+			v2.Verbs = []string{"get", "list"}
+			v2.InputSchema = slices.Clone(v2.InputSchema)
+			v2.OutputSchema = slices.Clone(v2.OutputSchema)
+			v2.Destinations = slices.Clone(v2.Destinations)
+			tools = append(tools, v2)
+		}
 	}
 	return tools
+}
+
+// NativeTarget uses the policy parser and the projection allowlist. A pin
+// never grants access to an arbitrary dynamic API resource.
+func NativeTarget(raw string) (schema.GroupVersionResource, string, string, string, string) {
+	t, ok := parseTarget(raw)
+	if !ok {
+		return schema.GroupVersionResource{}, "", "", "", ""
+	}
+	return t.gvr, t.namespace, t.name, t.uid, projectedKinds[t.gvr.GroupVersion().String()+"/"+t.gvr.Resource]
+}
+
+// NativeArgs accepts exactly the reviewed input schema, including rejecting
+// duplicate keys and alternate spellings before any cluster access.
+func NativeArgs(args json.RawMessage) (string, error) {
+	if len(args) <= 4096 {
+		obj := decodeStructured(args)
+		if target, ok := obj["target"].(string); ok && len(obj) == 1 && len(target) > 0 && len(target) <= 1024 {
+			return target, nil
+		}
+	}
+	return "", contract.ErrDispatchDenied
+}
+
+// AuthorizeCollection runs inside an authenticated backend call. The user is
+// never reconstructed from worker-supplied IDs or serialized group claims.
+func (a *Service) AuthorizeCollection(ctx context.Context, s contract.Scope, ref ToolRef) (*auth.User, contract.Decision, error) {
+	u, ok := auth.UserFromContext(ctx)
+	if !ok || u == nil || u.Scope != "" || u.ID != s.ActorID || u.SessionID != s.SessionID || u.KubernetesUsername == "" || a == nil || a.Agents == nil || !validScope(s, time.Now()) {
+		return nil, denied(), contract.ErrDispatchDenied
+	}
+	s.Groups = slices.Clone(u.KubernetesGroups)
+	_, level, err := a.Agents.checkRunFence(ctx, s)
+	if err != nil {
+		return nil, denied(), err
+	}
+	if _, err := a.Router.Resolve(ctx, s); err != nil {
+		return nil, denied(), contract.ErrDispatchDenied
+	}
+	d, cfg, err := a.Agents.constrainAgent(ctx, contract.Decision{Allowed: true, Scope: s, Level: level}, nil)
+	if err == nil && (!slices.Contains(cfg.Tools, ref) || !slices.Contains(s.Tools, ref.ID)) {
+		return nil, denied(), contract.ErrDispatchDenied
+	}
+	return u, d, err
+}
+
+// ProjectTool narrows only after the collector has verified the original
+// scope against its durable run pin. Never overwrite a mismatched source.
+func ProjectTool(d contract.Decision, t Tool, src Source, remaining int64) (Evidence, error) {
+	if !d.Allowed || !reflect.DeepEqual(src.Scope, d.Scope) || src.Kind != t.Kind || !slices.Contains(d.Scope.Tools, t.ID) || !slices.Contains(d.Scope.Fields, t.Field) || remaining <= 0 || int64(len(src.Raw)) > t.MaxBytes {
+		return Evidence{}, contract.ErrDispatchDenied
+	}
+	original := d.Scope
+	cap := min(remaining, t.MaxBytes)
+	if d.Scope.MaxBytes > 0 {
+		cap = min(cap, d.Scope.MaxBytes)
+	}
+	d.Scope.MaxBytes = cap
+	if t.Kind == "object" {
+		d.Scope.Fields = []string{t.Field}
+	}
+	src.Scope = d.Scope
+	// At either log ceiling no prefix is safe. Return an unavailable marker
+	// without passing any bytes to a consumer or treating it as evidence.
+	if t.ID == "logs" && src.Kind == "logs" && !src.Complete && src.Truncated && len(src.Raw) == 0 {
+		p, ok := parseTarget(src.Target)
+		if !ok || p.gvr != (schema.GroupVersionResource{Version: "v1", Resource: "pods"}) || !validScope(d.Scope, time.Now()) ||
+			d.Scope.Profile == "restricted" || !slices.Contains(d.Scope.Targets, src.Target) || src.Verb != "get" || src.Subresource != "log" || d.Level < 1 || d.Level > 3 {
+			return Evidence{}, contract.ErrDispatchDenied
+		}
+		return Evidence{ID: uuid.NewString(), Scope: cloneScope(original), Target: src.Target, Kind: "logs", Verb: "get", Subresource: "log", ObservedAt: src.ObservedAt, Incomplete: true, Truncated: true}, nil
+	}
+	// Only complete structured summaries can describe partial discovery.
+	partial, truncated := !src.Complete || src.Truncated, src.Truncated
+	if t.Kind == "check" || t.Kind == "event" {
+		src.Complete, src.Truncated = true, false
+	}
+	e, err := Project(d, src)
+	if err != nil {
+		return Evidence{}, err
+	}
+	// The next authorization must see the pinned scope, not the temporary
+	// projection limits used to generate this observation.
+	e.Scope = cloneScope(original)
+	e.Incomplete = e.Incomplete || partial
+	e.Truncated = e.Truncated || truncated
+	return e, nil
 }
 
 // Fail closed on duplicate registrations or schema/effect drift under an

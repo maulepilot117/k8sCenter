@@ -377,16 +377,12 @@ func (run *AgentRun) Call(ctx context.Context, ref ToolRef, target string) (Evid
 		return Evidence{}, err
 	}
 	d.Level = min(l.level, d.Level)
-	d.Scope.MaxBytes = min(l.maxBytes-l.bytes, tool.MaxBytes)
-	if tool.Kind == "object" {
-		d.Scope.Fields = []string{tool.Field}
-	}
 	l.calls++
 	source, err := tool.Collect(ctx, cloneScope(d.Scope), target)
 	if err != nil || source.Target != target || source.Kind != tool.Kind || int64(len(source.Raw)) > tool.MaxBytes {
 		return Evidence{}, contract.ErrDispatchDenied
 	}
-	e, err := Project(d, source)
+	e, err := ProjectTool(d, tool, source, l.maxBytes-l.bytes)
 	if err != nil {
 		return Evidence{}, err
 	}
@@ -400,6 +396,8 @@ func (run *AgentRun) Call(ctx context.Context, ref ToolRef, target string) (Evid
 		return Evidence{}, err
 	}
 	l.bytes += int64(len(e.Sanitized))
-	run.evidenceIDs = append(run.evidenceIDs, e.ID)
+	if e.Available {
+		run.evidenceIDs = append(run.evidenceIDs, e.ID)
+	}
 	return e, nil
 }

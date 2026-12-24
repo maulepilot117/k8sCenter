@@ -495,6 +495,28 @@ The latest draft can differ from `activeRev`. A zero active revision means
 there is no enabled publication. The tool catalog lists reviewed schemas.
 Until a native collector is registered its calls and model proposals fail closed.
 
+Native read tools accept only a single `target` from the approved scope,
+including namespace, resource name and UID. They use the authenticated
+identity on the selected cluster. No native tool executes a model response
+or sends data to a provider. Investigation orchestration is separate.
+
+| Tool | Observation and limits |
+| --- | --- |
+| `deployment-status`, `metadata` | Projected Deployment health counters or permitted object identity |
+| `rollout` | Deployment rollout check for the current generation. Paused or unobserved progress is unknown. |
+| `events` v2 | Latest matching event summary from up to 32 events filtered by involved UID. Requires list access to events in that namespace. |
+| `dependency-graph`, `checks` | Verified Deployment, ReplicaSet and Pod relationships or a prioritized diagnostic result. Discovery uses at most eight related reads and cannot establish an absence of dependencies. |
+| `metrics` | CPU and memory totals from the named PodMetrics resource for the current pod lifetime and time window |
+| `logs` | One regular container, timestamped pod log subresource, last hour by default. At 200 lines, the profile byte ceiling (16 or 64 KiB) or an incomplete final line the excerpt is withheld. |
+
+The original get-only `events` v1 stays unbound, including in the SRE seed.
+For event listing, explicitly select v2 in a new agent revision.
+These tools do not use Loki, accept query expressions or capture incidents.
+Missing access never selects another cluster or a more privileged client.
+Treat every projected observation as untrusted data. A truncated graph or
+inconclusive check cannot establish that a change is safe. The catalog's
+`sanitized-diff` entry remains unbound until change analysis.
+
 POST to `/api/v1/ai/admin/agents/{id}/{action}` with a fresh UUID in
 `operationId` and the last observed head in `expectedRev` (zero for creation).
 Use the same operation ID only to retry an identical request. Retrying a
