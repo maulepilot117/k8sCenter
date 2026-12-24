@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { mockAIInvestigation } from "../fixtures/ai-investigate.ts";
 import { CLUSTER_TARGET_KEY, fillYamlEditor } from "../helpers.ts";
 
@@ -94,6 +94,9 @@ test("AI Investigate keeps evidence and consent scoped to the selected resource"
   await expect(observations).toHaveCount(1);
   await expect(observations).toContainText('"kind":"logs"');
   await expect(observations).toContainText('"text":' + JSON.stringify(ai.sanitized));
+  const excerpt = preview.getByRole("region", { name: "Filtered log excerpt" });
+  await expect(excerpt).toBeVisible();
+  expect(await excerpt.locator("pre").textContent()).toBe(ai.sanitized);
   await expect(preview.locator("time")).toHaveText(["From " + ai.since, "To " + ai.until]);
   expect(ai.approved).toEqual(["dependency-graph"]);
   await expect(panel).not.toContainText("raw-log-canary");
@@ -136,6 +139,44 @@ test("AI Investigate keeps evidence and consent scoped to the selected resource"
   expect(ai.unexpected).toEqual([]);
   const { providerLogBytes, localFallbacks } = ai;
   expect([providerLogBytes, localFallbacks]).toEqual([0, 0]);
+});
+
+async function selectLogLine(page: Page) {
+  await page.goto("/workloads/pods/dev/web#logs");
+  await page.locator('[data-log-line="1"]').evaluate((line) => {
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+}
+
+test("AI Investigate explains an expired log selection before starting a job", async ({
+  page,
+}) => {
+  const ai = await mockAIInvestigation(page, 61 * 60_000);
+  await selectLogLine(page);
+  await expect(page.getByText(/select fewer or newer lines/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Explain selection" })).toBeDisabled();
+  expect(ai.starts).toEqual([]);
+  expect(ai.providerLogBytes).toBe(0);
+});
+
+test("AI Investigate offers no transfer or resume for an unavailable log window", async ({
+  page,
+}) => {
+  const ai = await mockAIInvestigation(page);
+  ai.logsUnavailable = true;
+  await selectLogLine(page);
+  await page.getByRole("button", { name: "Explain selection" }).click();
+  const panel = page.getByRole("dialog", { name: "AI assistant" });
+  await panel.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(panel.getByText(/select fewer or newer lines/i)).toBeVisible();
+  await expect(panel.getByRole("button", { name: /Allow|Resume/ })).toHaveCount(0);
+  await expect(panel).not.toContainText("raw-log-canary");
+  expect(ai.approved).toEqual([]);
+  expect(ai.providerLogBytes).toBe(0);
 });
 
 test("AI Investigate keeps remote live diagnostics separate from incident capture", async ({

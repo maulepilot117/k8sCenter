@@ -5,6 +5,7 @@ import {
   type AIContext,
   contextRequest,
   questionFor,
+  unavailableLogMessage,
   usesGraph,
 } from "@/src/lib/ai-context.ts";
 import {
@@ -540,9 +541,17 @@ export function Conversation({
               <span className="mt-1 block font-mono text-text-primary">
                 {view.target}
               </span>
-              {view.intent === "investigate" &&
+              {(view.intent === "investigate" ||
+                view.intent === "review-change") &&
                 view.target.startsWith("apps/v1/deployments/") &&
-                !view.scope.tools?.includes("deployment-status") && (
+                ((!view.scope.tools?.includes("deployment-status") &&
+                  view.intent === "investigate") ||
+                  view.evidence?.some(
+                    (e) =>
+                      e.kind === "object" &&
+                      e.target === view.target &&
+                      e.incomplete,
+                  )) && (
                   <span className="mt-2 block text-warning">
                     Deployment status is unavailable for this investigation.
                   </span>
@@ -578,7 +587,9 @@ export function Conversation({
                 className="flex flex-wrap items-center gap-2 text-sm text-text-secondary"
               >
                 <span className="size-2 rounded-full bg-accent" />
-                {states[view.state] ?? "Unavailable"}
+                {view.reason === "selection_unavailable"
+                  ? unavailableLogMessage
+                  : (states[view.state] ?? "Unavailable")}
                 {view.state === "paused" && view.canFollowUp && !expired && (
                   <Button
                     size="sm"

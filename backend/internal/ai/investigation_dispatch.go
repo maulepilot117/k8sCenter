@@ -75,6 +75,8 @@ func (i *Investigations) Approve(ctx context.Context, u *auth.User, p contract.T
 	return c, err
 }
 
+const selectionUnavailable = "selection_unavailable"
+
 func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	u, _, err := i.authorize(ctx, r.h, r.session)
 	if err != nil {
@@ -100,6 +102,12 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 		e, err := r.run.Call(ctx, cfg.Tools[idx], target)
 		if errors.Is(err, contract.ErrDispatchUnavailable) {
 			return err
+		}
+		// A verified, content-free marker is distinct from a failed access
+		// check. Keep temporary detail readable, but never retry this window.
+		if err == nil && q.Intent == "explain-selection" && e.Kind == "logs" && !e.Available && e.Truncated {
+			r.h.Reason = selectionUnavailable
+			return contract.ErrDispatchUnavailable
 		}
 		if err != nil || !e.Available {
 			return contract.ErrDispatchDenied

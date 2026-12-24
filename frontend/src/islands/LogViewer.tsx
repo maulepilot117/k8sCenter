@@ -21,9 +21,11 @@ import {
 import { AskAI } from "@/src/components/ai/AskAI.tsx";
 import { SessionClusterBadge } from "@/src/components/SessionClusterBadge.tsx";
 import {
+  logSelectionUnavailable,
   logWindow,
   makeTarget,
   maxSelectedLines,
+  unavailableLogMessage,
 } from "@/src/lib/ai-context.ts";
 import { type ClusterTarget, currentTarget } from "@/src/lib/cluster.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -627,6 +629,8 @@ export default function LogViewer({
   const selectable = !!(aiEnabled && podUID && !selectionReason);
   const [windowRange, setWindowRange] =
     useState<ReturnType<typeof logWindow>>(null);
+  const unavailableWindow =
+    windowRange && logSelectionUnavailable(windowRange.since, activeLines);
   const linesRef = useLatest(activeLines);
   useEffect(() => {
     setWindowRange(null);
@@ -885,15 +889,17 @@ export default function LogViewer({
           <AskAI
             intent="explain-selection"
             target={
-              selectable && windowRange
+              selectable && windowRange && !unavailableWindow
                 ? { ...podTarget, ...windowRange }
                 : null
             }
             disabledReason={
               selectionReason ||
-              (!windowRange
-                ? `Select up to ${maxSelectedLines} consecutive timestamped lines from the last hour.`
-                : undefined)
+              (unavailableWindow
+                ? unavailableLogMessage
+                : !windowRange
+                  ? `Select up to ${maxSelectedLines} consecutive timestamped lines from the last hour.`
+                  : undefined)
             }
           />
           {selectable && windowRange && (

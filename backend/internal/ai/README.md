@@ -672,6 +672,17 @@ contextual job. For selected logs, `scope.since` and `scope.until` show
 the exact observation interval. `scope.expiresAt` bounds the live run.
 Follow-ups stay within the same selection. Handoffs clear the context.
 
+If a verified Deployment has no projectable status counters, the preview
+marks its status incomplete and preserves the authorized graph. A missing
+counter does not establish that the rollout succeeded or failed.
+
+Select at most 199 consecutive lines. The collector reads from the start
+of the first selected second, so newer lines can bring even a small
+selection to the 200-line or byte limit. Hitting either limit or losing
+an endpoint pauses the job without releasing a log excerpt. A job with
+`reason: "selection_unavailable"` and `canFollowUp: false` has no preview
+to approve. Select fewer or newer lines and start a fresh investigation.
+
 The worker advances a single agent from queued through collecting, consent
 and running. A turn may request more approved reads or complete. The
 backend checks its live lease, exact agent revision, remaining calls,

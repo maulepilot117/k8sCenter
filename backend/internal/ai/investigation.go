@@ -46,6 +46,7 @@ type InvestigationInput struct {
 }
 
 type InvestigationView struct {
+	Reason      string              `json:"reason,omitempty"`
 	Intent      string              `json:"intent,omitempty"`
 	Target      string              `json:"target,omitempty"`
 	ID          string              `json:"id"`
@@ -109,6 +110,7 @@ type sourceGrant struct {
 	Scope contract.Scope
 }
 type history struct {
+	Reason             string `json:",omitempty"`
 	ID, JobID, State   string
 	KubernetesUsername string
 	Temporary          bool
@@ -411,7 +413,7 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.run == nil || !r.parked || !time.Now().Before(r.deadline) {
+	if r.run == nil || !r.parked || r.h.Reason == selectionUnavailable || !time.Now().Before(r.deadline) {
 		return contract.ErrConflict
 	}
 	// A handoff keeps the thread ID but changes its destination and consent.

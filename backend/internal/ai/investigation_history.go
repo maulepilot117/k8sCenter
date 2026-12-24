@@ -192,7 +192,10 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	// A retained snapshot cannot resume. Change rechecks authorization and
 	// accepts only a resume request when the active run is paused.
 	active := r != nil && r.session == u.SessionID && r.deadline.After(time.Now()) && r.lifetime.Err() == nil
-	v.CanFollowUp = new(active && r.parked && (h.State == "complete" || h.State == "paused"))
+	if h.State == "paused" {
+		v.Reason = h.Reason
+	}
+	v.CanFollowUp = new(active && r.parked && (h.State == "complete" || h.State == "paused" && v.Reason != selectionUnavailable))
 	// Match the stream's lease boundary. An approved run (including a
 	// follow-up with reusable consent) stays awaiting_consent until Dispatch.
 	// Next parks it for review only if it still needs a decision.

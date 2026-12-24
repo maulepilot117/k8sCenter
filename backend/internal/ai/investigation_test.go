@@ -169,6 +169,12 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		must(e)
 	}
 	t.Run("contextual entry", func(t *testing.T) {
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 		in := ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[0].ID, Message: "Investigate rollout", Temporary: true, Tool: "dependency-graph", Target: target}
 		in.Intent, in.Generation = "investigate", "replaced"
 		before := len(dyn.Actions())
@@ -211,6 +217,25 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		must(err)
 		if v.Intent != "" || v.Target != "" {
 			t.Fatal("handoff inherited prior context")
+		}
+		must(i.Stop(ctx, u, "local", id, uuid.NewString()))
+		original := reg.Tools[0].Collect
+		defer func() { reg.Tools[0].Collect = original }()
+		reg.Tools[0].Collect = func(ctx context.Context, q contract.Scope, pin string) (ai.Source, error) {
+			src, err := original(ctx, q, pin)
+			src.Raw = []byte(strings.Replace(deployment, `"readyReplicas":2`, `"conditions":[{"message":"private-condition"}]`, 1))
+			return src, err
+		}
+		id, err = i.Start(ctx, u, "local", in)
+		must(err)
+		if action, err := i.Next(ctx, claim()); err != nil || action != "parked" {
+			t.Fatal("missing manual review", action, err)
+		}
+		v, err = i.Detail(ctx, u, "local", id)
+		must(err)
+		if v.State != "awaiting_consent" || v.Preview == nil || len(v.Evidence) != 2 || v.Evidence[0].Kind != "graph" ||
+			!v.Evidence[1].Incomplete || !strings.Contains(v.Evidence[1].Text, "unavailable") || rec.calls != 0 {
+			t.Fatal("lost graph or missing status warning", v.State)
 		}
 		must(i.Stop(ctx, u, "local", id, uuid.NewString()))
 	})

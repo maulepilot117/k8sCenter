@@ -163,6 +163,7 @@ interface Message {
   content: string;
 }
 export interface Investigation extends ThreadSummary {
+  reason?: "selection_unavailable";
   intent?: AIIntent;
   target?: string;
   jobId: string;

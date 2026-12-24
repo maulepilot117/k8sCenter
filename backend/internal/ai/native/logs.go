@@ -79,19 +79,22 @@ func logSource(ctx context.Context, client kubernetes.Interface, pod *unstructur
 	}
 	defer stream.Close()
 	raw, err := io.ReadAll(io.LimitReader(stream, limit))
-	if err != nil || len(raw) == 0 {
+	if err != nil || len(raw) == 0 && !selected {
 		return ai.Source{}, errPodEvidence
 	}
 	src.Subresource = "log"
 	received := time.Now().UTC()
-	// A response touching either ceiling might be partial. Do not project a prefix.
-	if int64(len(raw)) == limit || int64(bytes.Count(raw, []byte("\n"))) >= lines || raw[len(raw)-1] != '\n' {
+	unavailable := func() (ai.Source, error) {
 		if !src.Scope.Until.IsZero() && received.After(src.Scope.Until) {
 			return ai.Source{}, errPodEvidence
 		}
 		src.ObservedAt = received
 		src.Complete, src.Truncated, src.Raw = false, true, nil
 		return src, nil
+	}
+	// A response touching either ceiling might be partial. Do not project a prefix.
+	if len(raw) == 0 || int64(len(raw)) == limit || int64(bytes.Count(raw, []byte("\n"))) >= lines || raw[len(raw)-1] != '\n' {
+		return unavailable()
 	}
 	var latest time.Time
 	var sawStart bool
@@ -119,7 +122,10 @@ func logSource(ctx context.Context, client kubernetes.Interface, pod *unstructur
 	}
 	// Rotation can leave an apparently valid interior fragment. Require
 	// both timestamps the operator selected, even for a one-line window.
-	if latest.IsZero() || selected && (!sawStart || !latest.Equal(src.Scope.LogUntil)) {
+	if selected && (!sawStart || !latest.Equal(src.Scope.LogUntil)) {
+		return unavailable()
+	}
+	if latest.IsZero() {
 		return ai.Source{}, errPodEvidence
 	}
 	src.ObservedAt, src.Raw = latest, text.Bytes()

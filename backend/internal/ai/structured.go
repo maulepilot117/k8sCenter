@@ -57,6 +57,8 @@ func decodeStructured(raw []byte) jsonObject {
 	return nil
 }
 
+const unavailableDeploymentStatus = `{"status":"unavailable"}`
+
 func projectStructured(s Source) ([]byte, error) {
 	t, ok := parseTarget(s.Target)
 	if !ok || !knownProfile(s.Scope.Profile) {
@@ -70,6 +72,12 @@ func projectStructured(s Source) ([]byte, error) {
 	switch s.Kind {
 	case "object":
 		out = projectKubeObject(s, t, in)
+		// A non-nil empty projection passed the exact identity and counter
+		// checks. Kubernetes may omit every zero-valued Deployment counter.
+		if out != nil && len(out) == 0 && s.Scope.ContextTarget == s.Target &&
+			t.gvr.Group == "apps" && t.gvr.Resource == "deployments" && slices.Equal(s.Scope.Fields, []string{"status"}) {
+			return []byte(unavailableDeploymentStatus), nil
+		}
 	case "diff":
 		if s.Scope.Profile == "restricted" || len(in) != 2 {
 			return nil, errProjection

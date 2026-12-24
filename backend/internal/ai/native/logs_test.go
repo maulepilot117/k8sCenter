@@ -53,8 +53,9 @@ func TestNativeSelectedPodLogs(t *testing.T) {
 		t.Fatal("did not isolate inclusive selection", err)
 	}
 	middle := line(start.Add(1), "interior")
-	for _, body = range []string{middle, line(start, "first") + middle, middle + line(end, "last")} {
-		if got, err = logSource(t.Context(), client, pod, src); err == nil || len(got.Raw) != 0 || got.Complete {
+	src.Scope.Until = src.ObservedAt.Add(time.Minute)
+	for _, body = range []string{"", line(start.Add(-1), "before"), line(end.Add(1), "after"), middle, line(start, "first") + middle, middle + line(end, "last"), strings.Repeat(middle, 200)} {
+		if got, err = logSource(t.Context(), client, pod, src); err != nil || len(got.Raw) != 0 || got.Complete || !got.Truncated {
 			t.Error("released partial selection after endpoint rotation")
 		}
 	}
@@ -64,9 +65,9 @@ func TestNativeSelectedPodLogs(t *testing.T) {
 	if got, err = logSource(t.Context(), client, pod, single); err != nil || string(got.Raw) != "one\ntwo\n" || !got.Complete {
 		t.Error("a single timestamp must satisfy both endpoints", err)
 	}
-	for _, body = range []string{line(start.Add(-1), "before"), line(end.Add(1), "after"), line(start, "first") + "untimestamped\n", line(start, "first") + strings.Replace(line(end, "late"), "Z", "9Z", 1)} {
+	for _, body = range []string{line(start, "first") + "untimestamped\n", line(start, "first") + strings.Replace(line(end, "late"), "Z", "9Z", 1)} {
 		if got, err = logSource(t.Context(), client, pod, src); err == nil || len(got.Raw) != 0 {
-			t.Fatal("released empty or malformed selection")
+			t.Fatal("released malformed selection")
 		}
 	}
 }

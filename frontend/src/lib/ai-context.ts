@@ -86,6 +86,22 @@ function timeRange(since: string, until: string) {
 
 // The native collector withholds results touching its 200-line read ceiling.
 export const maxSelectedLines = 199;
+export const unavailableLogMessage =
+  "The selected logs are unavailable. Select fewer or newer lines from the last hour.";
+
+// The API returns a bounded tail from the first whole second onward.
+// Recheck age when submitting, even if the composer has stayed open.
+export function logSelectionUnavailable(
+  since: string,
+  lines: readonly { raw: string }[] = [],
+  now = Date.now(),
+) {
+  const start = Date.parse(since);
+  if (!Number.isFinite(start) || start < now - 3_600_000) return true;
+  const boundary = lines.at(-maxSelectedLines - 1);
+  const stamp = boundary && logLineTimestamp(boundary.raw);
+  return !!stamp && stamp[0] >= since.slice(0, 19);
+}
 
 // Use only the timestamps Kubernetes prepended. Keep nanoseconds intact so
 // two lines within one millisecond never expand to the entire millisecond.

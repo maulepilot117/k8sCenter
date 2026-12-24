@@ -202,8 +202,8 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 
 func statusSource(root *unstructured.Unstructured, src ai.Source, field string) (ai.Source, error) {
 	obj := map[string]any{"apiVersion": root.GetAPIVersion(), "kind": root.GetKind(), "metadata": map[string]any{"name": root.GetName(), "namespace": root.GetNamespace(), "uid": root.GetUID()}}
-	if field == "status" {
-		obj["status"] = root.Object["status"]
+	if status, present := root.Object["status"]; field == "status" && present {
+		obj["status"] = status
 	}
 	raw, err := json.Marshal(obj)
 	src.Raw = raw

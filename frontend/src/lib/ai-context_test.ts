@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   contextRequest,
+  logSelectionUnavailable,
   logWindow,
   makeTarget,
   normalizeContext,
@@ -10,6 +11,17 @@ const pin = { clusterId: "remote", generation: "2026-03-04T04:05:06Z" };
 const pod = makeTarget(pin, "pods", "dev", "api", "uid1")!;
 const since = "2026-12-20T12:00:10.000000003Z";
 const until = "2026-12-20T12:00:10.000000009Z";
+
+test("a selection must still fit the live lookback and bounded tail", () => {
+  const now = Date.parse(since) + 60_000;
+  expect(logSelectionUnavailable(since, [], now)).toBe(false);
+  expect(logSelectionUnavailable(since, [], now + 3_600_000)).toBe(true);
+  const lines = Array.from({ length: 200 }, () => ({ raw: `${until} later` }));
+  expect(logSelectionUnavailable(since, lines, now)).toBe(true);
+  expect(logSelectionUnavailable(since, lines.slice(1), now)).toBe(false);
+  lines[0].raw = "2026-12-20T12:00:09Z earlier";
+  expect(logSelectionUnavailable(since, lines, now)).toBe(false);
+});
 
 test("selected log window retains nanoseconds and never carries line data", () => {
   const lines = [since, until].map((ts) => ({ raw: `${ts} log-canary` }));

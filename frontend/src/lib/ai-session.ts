@@ -23,7 +23,11 @@ import {
   selectedClusterGeneration,
   UNKNOWN_GENERATION,
 } from "@/lib/cluster.ts";
-import type { AIContext } from "./ai-context.ts";
+import {
+  type AIContext,
+  logSelectionUnavailable,
+  unavailableLogMessage,
+} from "./ai-context.ts";
 import { effect } from "./signals.ts";
 import { useSignalValue } from "./use-signal-value.ts";
 
@@ -256,6 +260,13 @@ export function useInvestigation(
         signal.throwIfAborted();
         if (!id) {
           if (action.kind === "create") {
+            if (
+              action.context?.intent === "explain-selection" &&
+              logSelectionUnavailable(action.context.target.since ?? "")
+            ) {
+              setError(unavailableLogMessage);
+              return false;
+            }
             const result = await api.start(
               action.model,
               action.message,

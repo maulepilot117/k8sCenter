@@ -154,7 +154,7 @@ func ProjectTool(d contract.Decision, t Tool, src Source, remaining int64) (Evid
 	// The next authorization must see the pinned scope, not the temporary
 	// projection limits used to generate this observation.
 	e.Scope = cloneScope(original)
-	e.Incomplete = e.Incomplete || partial
+	e.Incomplete = e.Incomplete || partial || t.ID == "deployment-status" && string(e.Sanitized) == unavailableDeploymentStatus
 	e.Truncated = e.Truncated || truncated
 	return e, nil
 }

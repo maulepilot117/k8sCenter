@@ -29,6 +29,13 @@ export function ConsentReview({
 }) {
   const { preview, scope, strict, digest } = view;
   const expired = useExpired(scope.expiresAt);
+  const excerpt =
+    view.intent === "explain-selection" &&
+    view.evidence?.length === 1 &&
+    view.evidence[0].kind === "logs" &&
+    view.evidence[0].target === view.target
+      ? view.evidence[0].text
+      : undefined;
   if (!preview || !digest)
     return (
       <p role="status">
@@ -105,6 +112,16 @@ export function ConsentReview({
           <dt>Expires</dt>
           <dd>{new Date(scope.expiresAt).toLocaleString()}</dd>
         </dl>
+        {excerpt && (
+          <section aria-label="Filtered log excerpt" className="space-y-1">
+            <h4 className="m-0 text-xs font-medium text-text-secondary">
+              Filtered log excerpt
+            </h4>
+            <pre className="m-0 max-h-40 overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border border-border-subtle bg-base p-3 text-xs leading-relaxed">
+              {excerpt}
+            </pre>
+          </section>
+        )}
         <div className="max-h-64 space-y-3 overflow-y-auto rounded-lg border border-border-subtle bg-base p-3">
           {preview.messages.map((msg, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: immutable ordered preview without message IDs

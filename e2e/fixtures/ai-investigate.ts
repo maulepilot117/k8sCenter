@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { mockAIWorkspace } from "./ai-workspace.ts";
 
-export async function mockAIInvestigation(page: Page) {
+export async function mockAIInvestigation(page: Page, logAgeMs = 10_000) {
   const ai = await mockAIWorkspace(page);
   const sre = {
     ...ai.model,
@@ -22,7 +22,7 @@ export async function mockAIInvestigation(page: Page) {
     fields: ["prompt", "instructions", "output", "status"],
   };
   // Adjacent log records are a nanosecond apart, so rounding expands the selection.
-  const time = new Date(Date.now() - 10_000).toISOString();
+  const time = new Date(Date.now() - logAgeMs).toISOString();
   const stamps = [0, 1, 2, 3].map((i) => time.replace("Z", "12345" + i + "Z"));
   const lines = stamps.map((ts, i) => ts + " raw-log-canary-" + i);
   const sanitized = "Connection failed [redacted]\nRetrying upstream";
@@ -38,6 +38,7 @@ export async function mockAIInvestigation(page: Page) {
     validation: "",
     localFallbacks: 0,
     providerLogBytes: 0,
+    logsUnavailable: false,
     approved: [] as string[],
     stopped: [] as string[],
     starts: [] as object[],
@@ -165,7 +166,7 @@ export async function mockAIInvestigation(page: Page) {
       jobId = randomUUID();
       observationId = randomUUID();
       statusId = randomUUID();
-      state = "awaiting_consent";
+      state = start.tool === "logs" && fixture.logsUnavailable ? "paused" : "awaiting_consent";
       return data({ id });
     }
     const thread = root + "/" + id;
@@ -212,7 +213,7 @@ export async function mockAIInvestigation(page: Page) {
       // Match the server's projected observations, including the two layers of
       // JSON encoding for structured evidence in the outbound user message.
       const evidence = [];
-      if (!isReview) {
+      if (!isReview && state !== "paused") {
         evidence.push({
           id: observationId,
           kind: isLogs ? "logs" : "graph",
@@ -250,6 +251,7 @@ export async function mockAIInvestigation(page: Page) {
         level: model.level,
         temporary: false,
         canFollowUp: state === "complete",
+        ...(state === "paused" && { reason: "selection_unavailable" }),
         scope: {
           clusterId,
           generation: clusterId === "staging" ? fixture.generation : "local",
