@@ -493,6 +493,56 @@ func TestAITransferBoundary(t *testing.T) {
 			t.Fatal("explicit transfer expanded")
 		}
 	})
+	t.Run("handoff cannot expand provider bytes", func(t *testing.T) {
+		d, store, f := fixture(false)
+		reg := d.Service.Agents
+		rows := reg.Store.(*testAgentStore).agentRunStore
+		user, _, _ := d.Authorize(ctx, q)
+		original := s
+		original.AgentPin = ""
+		original.InvestigationID = uuid.NewString()
+		var authorizedBytes int64
+		check := func(_ context.Context, scope contract.Scope) (contract.Decision, error) {
+			authorizedBytes = scope.MaxBytes
+			scope.Groups = user.KubernetesGroups
+			return contract.Decision{Scope: scope, Allowed: true, Level: 1}, nil
+		}
+		run, err := reg.Pin(ctx, original, check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := original
+		next.AgentID = uuid.NewString()
+		next.MaxBytes = 64 << 10
+		b := rows[s.AgentID][0]
+		b.ID = next.AgentID
+		b.Config.MaxBytes = next.MaxBytes
+		rows[b.ID] = []AgentRevision{b}
+		fresh, err := run.Handoff(ctx, user, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.policy.Grants[0].AgentID = next.AgentID
+		d.Authorize = func(context.Context, contract.Request) (*auth.User, time.Time, error) {
+			return user, now.Add(10 * time.Minute), nil
+		}
+		req := q
+		req.Scope = fresh.Scope()
+		d.Maximum.Bytes = original.MaxBytes + 1
+		if _, err = d.Approve(ctx, d.ConsentID, lease.JobID, grantID, req, digest(req)); !errors.Is(err, contract.ErrInvalidUsage) {
+			t.Fatal("handoff expanded provider bytes", err)
+		}
+		if authorizedBytes != original.MaxBytes || req.Scope.MaxBytes != original.MaxBytes {
+			t.Fatal("oversized scope authorized")
+		}
+		d.Maximum.Bytes = original.MaxBytes
+		if _, err = d.Approve(ctx, d.ConsentID, lease.JobID, grantID, req, digest(req)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = d.Send(ctx, lease, req, emit); err != nil || store.calls != 1 {
+			t.Fatal("valid narrowed transfer denied", err)
+		}
+	})
 	t.Run("A to B to A invalidates prior consent and stops old streams", func(t *testing.T) {
 		for _, phase := range []string{"approval", "send", "tls", "stream"} {
 			d, store, _ := fixture(false)

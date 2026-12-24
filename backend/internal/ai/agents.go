@@ -260,6 +260,9 @@ func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract
 	}
 	ctx, cancel := context.WithDeadline(ctx, l.deadline)
 	defer cancel()
+	// The exact scope is authorized, persisted and later used for provider
+	// admission. Narrow it before any of those steps, not just for tools.
+	next.MaxBytes = min(next.MaxBytes, l.maxBytes)
 	next.AgentPin = ""
 	fresh, err := run.registry.newAgentRun(ctx, next, run.check)
 	if err != nil {

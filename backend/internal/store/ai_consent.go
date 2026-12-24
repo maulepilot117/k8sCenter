@@ -293,12 +293,34 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 		if err = s.checkConsentGrant(ctx, tx, c); err != nil {
 			return err
 		}
+		// Pinned investigations may have several jobs and generations.
+		// Serialize admissions with handoff, then take a fresh READ COMMITTED
+		// snapshot for the sum. The stop key is stable across agent switches.
+		predicate := "c.job_id=$2"
+		var envelope any = c.JobID
+		if c.Purpose == "investigation" && q.AgentPin != "" {
+			key, hash := agentRunKey(q)
+			tag, err := tx.Exec(ctx, `SELECT 1 FROM ai_agent_runs r
+ JOIN ai_agents ag ON ag.id=r.agent_id
+ JOIN ai_agent_revisions v ON v.agent_id=r.agent_id AND v.revision=r.revision
+ WHERE r.run_key=$1 AND r.scope_hash=$2 AND r.pin=$3 AND r.agent_id=$4 AND r.revision=$5
+ AND r.deadline>clock_timestamp() AND v.state='published' AND ag.active>=r.revision
+ AND v.disable_epoch=ag.disable_epoch FOR UPDATE OF r`, key, hash, q.AgentPin, q.AgentID, q.AgentRev)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return contract.ErrDispatchDenied
+			}
+			predicate = "c.stop_key=$2 AND c.purpose='investigation'"
+			envelope = consentKey(q)
+		}
 		var used, started, room bool
 		err = tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE d.consent_id=$1)>0,
 		    count(*) FILTER(WHERE d.consent_id=$1 AND d.outcome='success')>0,
 		    coalesce(sum(coalesce(r.actual_bytes,r.max_bytes)),0)+$3::bigint<=$4::bigint
 		    FROM ai_consents c JOIN ai_dispatches d ON d.consent_id=c.id JOIN ai_reservations r USING(attempt_id)
-		    WHERE c.job_id=$2`, c.ID, c.JobID, a.Maximum.Bytes, q.MaxBytes).Scan(&used, &started, &room)
+		    WHERE `+predicate, c.ID, envelope, a.Maximum.Bytes, q.MaxBytes).Scan(&used, &started, &room)
 		if err != nil {
 			return err
 		}

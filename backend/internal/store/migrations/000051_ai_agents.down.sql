@@ -7,6 +7,7 @@ BEGIN
         RAISE EXCEPTION 'Cannot discard AI agent history';
     END IF;
 END $$;
+DROP INDEX ai_consents_run_bytes;
 DROP TABLE ai_agent_runs,ai_agent_tests,ai_agent_revisions,ai_agents;
 DROP FUNCTION ai_guard_agent_revision();
 ALTER TABLE ai_audit_events DROP CONSTRAINT ai_audit_events_action_check,

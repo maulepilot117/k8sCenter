@@ -58,6 +58,8 @@ END $$;
 CREATE TRIGGER ai_agent_revision_immutable BEFORE UPDATE OR DELETE ON ai_agent_revisions
     FOR EACH ROW EXECUTE FUNCTION ai_guard_agent_revision();
 
+CREATE INDEX ai_consents_run_bytes ON ai_consents(stop_key) WHERE purpose='investigation';
+
 -- The row remains after expiry to prevent a retry recreating a fresh budget.
 CREATE TABLE ai_agent_runs (
     run_key BYTEA PRIMARY KEY CHECK (octet_length(run_key)=32),

@@ -623,3 +623,68 @@ func TestAIConsentWakeCapacity(t *testing.T) {
 		t.Fatalf("Stop did not free queue capacity: %v", err)
 	}
 }
+
+func TestAIAgentRunBytes(t *testing.T) {
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, l, base := consentFixture(t)
+	must(s.Finish(ctx, l, "completed"))
+	must(s.ConfigurePools(ctx, 2, 0, 0))
+	q := base.Consent.Scope
+	q.AgentPin = uuid.NewString()
+	q.MaxBytes = 4096
+	deadline := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
+	must(s.SetAgentRun(ctx, q, "", deadline, 1))
+	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), ActorID: q.ActorID, StartsAt: time.Now().Add(-time.Hour), EndsAt: time.Now().Add(time.Hour), Calls: 10, Bytes: 65536, Tokens: 9999}))
+	job := func() (contract.Lease, contract.DispatchAttempt) {
+		t.Helper()
+		j := aiQueueJob("interactive")
+		j.Scope = q
+		_, err := s.Enqueue(ctx, j)
+		must(err)
+		lease, err := s.Claim(ctx, uuid.NewString(), "shared")
+		must(err)
+		a := base
+		a.Consent.ID = uuid.NewString()
+		a.Consent.Scope = q
+		a.Consent.JobID = j.ID
+		a.AttemptID = uuid.NewString()
+		must(s.SaveConsent(ctx, a.Consent))
+		return lease, a
+	}
+	first, a := job()
+	a.Maximum.Bytes = 4096
+	must(s.BeginDispatch(ctx, first, a))
+	actual := a.Maximum
+	actual.Bytes = 3072
+	must(s.EndDispatch(ctx, first, a, actual, "success"))
+	must(s.Finish(ctx, first, "completed"))
+	previous := q.AgentPin
+	q.AgentID = "sre"
+	q.AgentPin = uuid.NewString()
+	must(s.SetAgentRun(ctx, q, previous, deadline, 1))
+	second, b := job()
+	b.Maximum.Bytes = 2048
+	if err := s.BeginDispatch(ctx, second, b); !errors.Is(err, contract.ErrConsentRequired) {
+		t.Fatal("handoff reset spent bytes", err)
+	}
+	// The two new jobs race for the remaining KiB. The first reservation
+	// must count even before settlement, regardless of consent ID.
+	third, c := job()
+	b.Maximum.Bytes, c.Maximum.Bytes = 1024, 1024
+	results := make(chan error, 2)
+	go func() { results <- s.BeginDispatch(ctx, second, b) }()
+	go func() { results <- s.BeginDispatch(ctx, third, c) }()
+	x, y := <-results, <-results
+	if x != nil {
+		x, y = y, x
+	}
+	if x != nil || !errors.Is(y, contract.ErrConsentRequired) {
+		t.Fatal("concurrent jobs overspent run", x, y)
+	}
+}
