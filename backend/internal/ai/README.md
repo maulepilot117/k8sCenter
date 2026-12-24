@@ -500,6 +500,13 @@ including namespace, resource name and UID. They use the authenticated
 identity on the selected cluster. No native tool executes a model response
 or sends data to a provider. Investigation orchestration is separate.
 
+Each collection has a 1 MiB response budget across Kubernetes reads,
+including related objects and identity rechecks. Oversized responses
+are rejected before Kubernetes object decoding. Projected evidence and
+log excerpts have separate, smaller limits. A graph or diagnostic cannot
+use a related read that finished after the approved time window. A log
+truncation marker is eligible only if receipt falls within that window.
+
 | Tool | Observation and limits |
 | --- | --- |
 | `deployment-status`, `metadata` | Projected Deployment health counters or permitted object identity |

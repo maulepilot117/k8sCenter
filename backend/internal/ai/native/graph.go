@@ -3,6 +3,7 @@ package native
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -23,6 +24,14 @@ import (
 const maxGraphReads = 8
 
 func graphSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.Unstructured, src ai.Source) (ai.Source, error) {
+	if src.ObservedAt.Before(src.Scope.Since) || src.ObservedAt.After(time.Now()) {
+		return ai.Source{}, contract.ErrDispatchUnavailable
+	}
+	if !src.Scope.Until.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, src.Scope.Until)
+		defer cancel()
+	}
 	target := &diagnostics.DiagnosticTarget{Kind: root.GetKind(), Name: root.GetName(), Namespace: root.GetNamespace()}
 	nodes := 1
 	switch target.Kind {
@@ -59,6 +68,12 @@ func graphSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 	}
 	if ctx.Err() != nil {
 		return ai.Source{}, ctx.Err()
+	}
+	// The aggregate includes related reads made after the initial root GET.
+	// Even a client which ignored its deadline must not backdate a result.
+	src.ObservedAt = time.Now().UTC()
+	if !src.Scope.Until.IsZero() && src.ObservedAt.After(src.Scope.Until) {
+		return ai.Source{}, contract.ErrDispatchUnavailable
 	}
 	if src.Kind == "graph" {
 		var err error

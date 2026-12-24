@@ -76,13 +76,17 @@ func logSource(ctx context.Context, client kubernetes.Interface, pod *unstructur
 		return ai.Source{}, errPodEvidence
 	}
 	src.Subresource = "log"
+	received := time.Now().UTC()
 	// A response touching either ceiling might be partial. Do not project a prefix.
 	if int64(len(raw)) == limit || int64(bytes.Count(raw, []byte("\n"))) >= lines || raw[len(raw)-1] != '\n' {
+		if !src.Scope.Until.IsZero() && received.After(src.Scope.Until) {
+			return ai.Source{}, errPodEvidence
+		}
+		src.ObservedAt = received
 		src.Complete, src.Truncated, src.Raw = false, true, nil
 		return src, nil
 	}
 	var latest time.Time
-	received := time.Now()
 	var text bytes.Buffer
 	for line := range bytes.SplitAfterSeq(raw, []byte("\n")) {
 		if len(line) == 0 {

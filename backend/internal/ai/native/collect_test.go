@@ -16,8 +16,6 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
-	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
@@ -38,12 +36,8 @@ func (c *scopedEvidenceClients) config(cluster, user string, groups []string) *r
 	return &rest.Config{Host: host, QPS: -1}
 }
 
-func (c *scopedEvidenceClients) ClientForCluster(_ context.Context, cluster, user string, groups []string) (kubernetes.Interface, error) {
-	return kubernetes.NewForConfig(c.config(cluster, user, groups))
-}
-
-func (c *scopedEvidenceClients) DynamicClientForCluster(_ context.Context, cluster, user string, groups []string) (dynamic.Interface, error) {
-	return dynamic.NewForConfig(c.config(cluster, user, groups))
+func (c *scopedEvidenceClients) RESTConfigForCluster(_ context.Context, cluster, user string, groups []string) (*rest.Config, error) {
+	return c.config(cluster, user, groups), nil
 }
 
 func (c *scopedEvidenceClients) TargetSchemaFor(_ context.Context, cluster, user string, groups []string) (*k8s.TargetSchema, error) {

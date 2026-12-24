@@ -16,10 +16,17 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
+type configRouter interface {
+	RESTConfigForCluster(context.Context, string, string, []string) (*rest.Config, error)
+	TargetSchemaFor(context.Context, string, string, []string) (*k8s.TargetSchema, error)
+}
+
 type Collector struct {
-	Clients   k8s.ClusterClients
+	Clients   configRouter
 	Authorize func(context.Context, contract.Scope, ai.ToolRef) (*auth.User, contract.Decision, error)
 }
 
@@ -124,7 +131,15 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 		return deny(err)
 	}
 	user, groups := u.KubernetesUsername, slices.Clone(u.KubernetesGroups)
-	dyn, err := c.Clients.DynamicClientForCluster(ctx, s.ClusterID, user, groups)
+	cfg, err := c.Clients.RESTConfigForCluster(ctx, s.ClusterID, user, groups)
+	if err != nil || cfg == nil {
+		return deny(contract.ErrDispatchUnavailable)
+	}
+	httpClient, err := collectionClient(cfg)
+	if err != nil {
+		return deny(contract.ErrDispatchUnavailable)
+	}
+	dyn, err := dynamic.NewForConfigAndClient(cfg, httpClient)
 	if err != nil || dyn == nil {
 		return deny(contract.ErrDispatchUnavailable)
 	}
@@ -150,7 +165,7 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 			return deny(contract.ErrDispatchDenied)
 		}
 		if t.ID == "logs" {
-			client, e := c.Clients.ClientForCluster(ctx, s.ClusterID, user, groups)
+			client, e := kubernetes.NewForConfigAndClient(cfg, httpClient)
 			if e != nil || client == nil {
 				return deny(contract.ErrDispatchUnavailable)
 			}

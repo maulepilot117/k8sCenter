@@ -63,6 +63,13 @@ func TestNativePodLogs(t *testing.T) {
 	if got, err = logSource(t.Context(), client, pod, started); err != nil || !got.ObservedAt.Equal(ts) {
 		t.Error("lost a line produced during the read")
 	}
+	body = strings.Repeat(line, 200)
+	ended := src
+	ended.Scope.Until = ts.Add(-time.Second)
+	if _, err = logSource(t.Context(), client, pod, ended); err == nil {
+		t.Fatal("out-of-window truncation disclosed")
+	}
+	src.Scope.Until = time.Now().Add(time.Minute)
 	for _, body = range []string{strings.Repeat(line, 200), strings.Repeat("x", 16<<10), strings.Repeat("x", 128<<10), strings.TrimSuffix(line, "\n")} {
 		got, err = logSource(t.Context(), client, pod, src)
 		if err != nil || got.Complete || !got.Truncated || len(got.Raw) != 0 {

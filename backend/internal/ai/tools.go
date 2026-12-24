@@ -133,7 +133,10 @@ func ProjectTool(d contract.Decision, t Tool, src Source, remaining int64) (Evid
 	// without passing any bytes to a consumer or treating it as evidence.
 	if t.ID == "logs" && src.Kind == "logs" && !src.Complete && src.Truncated && len(src.Raw) == 0 {
 		p, ok := parseTarget(src.Target)
-		if !ok || p.gvr != (schema.GroupVersionResource{Version: "v1", Resource: "pods"}) || !validScope(d.Scope, time.Now()) ||
+		now := time.Now()
+		if !ok || p.gvr != (schema.GroupVersionResource{Version: "v1", Resource: "pods"}) || !validScope(d.Scope, now) ||
+			src.ObservedAt.IsZero() || src.ObservedAt.After(now) || src.ObservedAt.Before(d.Scope.Since) ||
+			(!d.Scope.Until.IsZero() && src.ObservedAt.After(d.Scope.Until)) ||
 			d.Scope.Profile == "restricted" || !slices.Contains(d.Scope.Targets, src.Target) || src.Verb != "get" || src.Subresource != "log" || d.Level < 1 || d.Level > 3 {
 			return Evidence{}, contract.ErrDispatchDenied
 		}

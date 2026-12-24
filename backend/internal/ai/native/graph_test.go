@@ -66,7 +66,7 @@ func TestGraphSource(t *testing.T) {
 			for _, kind := range []string{"check", "graph"} {
 				src.Kind = kind
 				got, err := graphSource(t.Context(), dyn, root, src)
-				if err != nil || got.Complete || got.Truncated || got.ObservedAt != src.ObservedAt {
+				if err != nil || got.Complete || got.Truncated || got.ObservedAt.Before(src.ObservedAt) {
 					t.Fatalf("%s metadata complete=%t truncated=%t err=%v", kind, got.Complete, got.Truncated, err)
 				}
 				want := map[string]any{"target": deployment, "nodeCount": tc.nodes, "edgeCount": tc.nodes - 1}
@@ -111,6 +111,30 @@ func TestGraphSource(t *testing.T) {
 		expected := fmt.Sprintf(`{"name":"ReplicaMismatch","status":"%s","target":"%s"}`, tc.status, deployment)
 		if err != nil || got.Complete || string(got.Raw) != expected {
 			t.Fatalf("replica mismatch: %s %v", got.Raw, err)
+		}
+	}
+}
+
+func TestGraphReadWindow(t *testing.T) {
+	root := new(unstructured.Unstructured)
+	root.SetKind("Deployment")
+	root.SetNamespace("dev")
+	for _, kind := range []string{"graph", "check"} {
+		dyn := fake.NewSimpleDynamicClient(runtime.NewScheme())
+		src := ai.Source{Kind: kind, Target: "apps/v1/deployments/dev/web/d", ObservedAt: time.Now()}
+		src.Scope.Targets = []string{src.Target, "core/v1/pods/dev/web/p"}
+		src.Scope.Until = src.ObservedAt.Add(20 * time.Millisecond)
+		dyn.PrependReactor("get", "pods", func(a ktesting.Action) (bool, runtime.Object, error) {
+			time.Sleep(time.Until(src.Scope.Until) + time.Millisecond)
+			return true, nil, fmt.Errorf("unavailable")
+		})
+		if got, err := graphSource(t.Context(), dyn, root, src); err == nil || len(got.Raw) != 0 {
+			t.Fatalf("%s included a late read", kind)
+		}
+		src.Scope.Since = src.ObservedAt.Add(time.Millisecond)
+		src.Scope.Until = time.Time{}
+		if _, err := graphSource(t.Context(), dyn, root, src); err == nil {
+			t.Fatalf("%s included a stale root", kind)
 		}
 	}
 }
