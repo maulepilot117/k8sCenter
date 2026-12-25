@@ -259,9 +259,7 @@ test("event link locks the exact target and does not list unrelated cluster acti
   expect(body().queryByText("Audit activity")).toBeNull();
 });
 
-test("held transfer needs current owner, matching revision and exact route before approval", async () => {
-  history.replaceState(null, "", `/ai/operations?finding=${id}`);
-  let revision = 6;
+function mockHeldTransfer(getRevision: () => number) {
   const regular = globalThis.fetch;
   globalThis.fetch = (async (input: string, init: RequestInit) => {
     if (input.endsWith(`/findings/${id}`))
@@ -271,9 +269,12 @@ test("held transfer needs current owner, matching revision and exact route befor
         ownerId: "a",
         state: "active",
         id: finding.monitorId,
-        revision,
+        revision: getRevision(),
+        runs: [id],
+        collectionStatus: { result: "sampled", nextAt: finding.expiresAt },
         clusterId: "local",
         preview: {
+          prompt: "Monitor preview",
           routeId: "reviewed-route",
           routeRev: 4,
           model: "approved-model",
@@ -287,6 +288,8 @@ test("held transfer needs current owner, matching revision and exact route befor
           target,
           source: "alert",
           fields: ["metadata", "output"],
+          destinations: [],
+          maintenance: [],
           budget: { outputTokens: 256 },
         },
       });
@@ -300,6 +303,11 @@ test("held transfer needs current owner, matching revision and exact route befor
     }
     return regular(input, init);
   }) as unknown as typeof fetch;
+}
+test("held transfer needs current owner, matching revision and exact route before approval", async () => {
+  history.replaceState(null, "", `/ai/operations?finding=${id}`);
+  let revision = 6;
+  mockHeldTransfer(() => revision);
   render(<AIOperations />);
   await settle();
   expect(body().queryByText("Approve this transfer")).toBeNull();
@@ -319,4 +327,79 @@ test("held transfer needs current owner, matching revision and exact route befor
     `/monitors/${finding.monitorId}/runs/${id}/approve`,
   );
   expect(posts[0].body).toEqual({ revision: 5 });
+});
+
+test("the ninth monitor exposes held runs omitted from limited activity and rechecks consent", async () => {
+  const monitors = Array.from({ length: 9 }, (_, i) => ({
+    id: i === 8 ? finding.monitorId : id.slice(0, -1) + i,
+    state: "active",
+    revision: 5,
+  }));
+  globalThis.fetch = (async () =>
+    json({
+      ...overview,
+      activityLimited: true,
+      monitors,
+    })) as unknown as typeof fetch;
+  let reads = 0;
+  mockHeldTransfer(() => {
+    reads++;
+    return 5;
+  });
+  render(<AIOperations />);
+  await settle();
+  fireEvent.click(
+    body().getAllByRole("button", { name: "Inspect monitor" })[8],
+  );
+  await settle();
+  expect(body().getByText(/sampled/)).toBeTruthy();
+  expect(body().queryByText(finding.prompt)).toBeNull();
+  fireEvent.click(body().getByRole("button", { name: `Open run ${id}` }));
+  await settle();
+  expect(reads).toBe(2);
+  expect(body().getByText(finding.prompt)).toBeTruthy();
+  fireEvent.click(
+    body().getByRole("button", { name: "Approve this transfer" }),
+  );
+  await settle();
+  expect(calls.at(-1)?.path).toEndWith(
+    `/monitors/${finding.monitorId}/runs/${id}/approve`,
+  );
+  expect(body().queryByText(finding.prompt)).toBeNull();
+});
+
+test("pressure reports dispatch state during high samples and limited recovery", async () => {
+  const pressure = {
+    observedAt: finding.observedAt,
+    lastWorkerAt: finding.observedAt,
+    cpuBusy: 99,
+    memoryAvailable: 1,
+    processRSSBytes: 100,
+    ioWait: 0,
+    dbP95Ms: 2,
+    paused: false,
+    recovering: false,
+    stale: false,
+    unavailable: false,
+    kubernetesPressure: false,
+  };
+  globalThis.fetch = (async () =>
+    json({ ...overview, pressure })) as unknown as typeof fetch;
+  render(<AIOperations />);
+  await settle();
+  expect(body().getByText("Unthrottled")).toBeTruthy();
+  pressure.paused = true;
+  fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  await settle();
+  expect(body().getByText(/Background dispatch paused/)).toBeTruthy();
+  Object.assign(pressure, {
+    cpuBusy: 5,
+    memoryAvailable: 80,
+    recovering: true,
+  });
+  fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  await settle();
+  expect(body().getByText("Recovering")).toBeTruthy();
+  expect(body().getByText(/Background dispatch limited/)).toBeTruthy();
+  expect(body().queryByText(/Background dispatch paused/)).toBeNull();
 });

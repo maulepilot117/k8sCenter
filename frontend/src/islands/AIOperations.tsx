@@ -191,7 +191,12 @@ function Operations({
   );
 
   const openFinding = useCallback(
-    async (api: Client, signal: AbortSignal, id: string) => {
+    async (
+      api: Client,
+      signal: AbortSignal,
+      id: string,
+      selected?: MonitorView,
+    ) => {
       setMonitor(undefined);
       setFinding(undefined);
       setEditing(false);
@@ -199,6 +204,9 @@ function Operations({
       signal.throwIfAborted();
       if (
         item.jobId !== id ||
+        (selected &&
+          (item.monitorId !== selected.id ||
+            item.revision !== selected.revision)) ||
         item.generation !== generation ||
         !validThread(item.monitorId)
       )
@@ -274,7 +282,8 @@ function Operations({
     if (
       !validThread(view.id) ||
       view.clusterId !== clusterId ||
-      ((view.config || view.preview) && view.ownerId !== userId) ||
+      ((view.config || view.preview || view.runs || view.collectionStatus) &&
+        view.ownerId !== userId) ||
       (id && view.id !== id) ||
       !Number.isSafeInteger(view.revision) ||
       view.revision < 1
@@ -457,6 +466,39 @@ function Operations({
                 })
               }
             />
+          )}
+          {monitor?.state === "active" && (
+            <>
+              {monitor.collectionStatus && (
+                <p className="mt-3">
+                  Collection status ·{" "}
+                  {monitor.collectionStatus.result || "No sample"} · Next{" "}
+                  {when(monitor.collectionStatus.nextAt)}
+                </p>
+              )}
+              {monitor.runs !== undefined && (
+                <div className="mt-3 space-y-2">
+                  <h3 className="font-semibold">Monitor runs</h3>
+                  {!monitor.runs?.length && <p>No runs for this revision.</p>}
+                  {monitor.runs?.map((jobId) => (
+                    <div key={jobId}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          void run((api, signal) =>
+                            openFinding(api, signal, jobId, monitor),
+                          )
+                        }
+                      >
+                        Open run {jobId}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
           {finding && (
             <Finding
@@ -729,7 +771,7 @@ function Overview({ data }: { data: OperationsSnapshot }) {
               ? "Throttled"
               : p.kubernetesPressure
                 ? "Node pressure"
-                : "Within limits";
+                : "Unthrottled";
   return (
     <section className={panel}>
       <dl className="grid grid-cols-2 gap-4 md:grid-cols-4">
@@ -758,8 +800,10 @@ function Overview({ data }: { data: OperationsSnapshot }) {
         <p className="mt-2 text-text-secondary">
           {!missing &&
             `CPU ${p.cpuBusy.toFixed(1)}% · Memory available ${p.memoryAvailable.toFixed(1)}% · I/O wait ${p.ioWait.toFixed(1)}% · Database p95 ${p.dbP95Ms.toFixed(1)} ms · `}
-          {p.paused && "Background dispatch paused · "}Last worker report{" "}
-          {when(p.lastWorkerAt)}
+          {p.recovering
+            ? "Background dispatch limited · "
+            : p.paused && "Background dispatch paused · "}
+          Last worker report {when(p.lastWorkerAt)}
         </p>
       )}
       <h2 className="mt-4 border-t border-border-subtle pt-3 font-semibold">

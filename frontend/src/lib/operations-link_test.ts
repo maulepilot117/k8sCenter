@@ -35,6 +35,12 @@ test("partial topology links preserve the name without inventing the uid", () =>
 
 test("local alerts stay local and unresolved registrations have no link", () => {
   const alert = { alert: "a-1", namespace: "prod" };
+  expect(
+    operationsHref(
+      { clusterId: "local", generation: "local" },
+      { alert: "a-1" },
+    ),
+  ).toBeNull();
   expect(operationsHref(pin, alert)).toBeNull();
   expect(
     operationsHref({ clusterId: "local", generation: "local" }, alert),

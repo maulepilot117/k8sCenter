@@ -657,6 +657,7 @@ interface MonitorStatus {
 export interface MonitorView extends MonitorStatus {
   ownerId: string;
   clusterId: string;
+  runs?: string[] | null;
   config?: MonitorConfig;
   preview?: {
     targets: string[];

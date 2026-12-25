@@ -4,11 +4,14 @@ import { act, body, render, setupDom } from "@/src/test-utils/render.tsx";
 setupDom({ browser: true });
 const { OperationsLink } = await import("./OperationsLink.tsx");
 const { useAuth } = await import("@/lib/auth.ts");
-const { selectedClusterGeneration } = await import("@/src/lib/cluster.ts");
+const { selectedCluster, selectedClusterGeneration } = await import(
+  "@/src/lib/cluster.ts"
+);
 
 test("entry link follows AI access and withholds stale registrations", () => {
   const auth = useAuth();
   const previous = auth.user.value;
+  const cluster = selectedCluster.value;
   const gen = selectedClusterGeneration.value;
   const account = {
     id: "u",
@@ -27,6 +30,8 @@ test("entry link follows AI access and withholds stale registrations", () => {
   const link = () => body().queryByRole("link", { name: "AI Operations" });
   try {
     act(() => {
+      selectedCluster.value = "local";
+      selectedClusterGeneration.value = "local";
       auth.user.value = { ...account, aiEnabled: false };
     });
     expect(link()).toBeNull();
@@ -43,6 +48,7 @@ test("entry link follows AI access and withholds stale registrations", () => {
   } finally {
     view.unmount();
     auth.user.value = previous;
+    selectedCluster.value = cluster;
     selectedClusterGeneration.value = gen;
   }
 });

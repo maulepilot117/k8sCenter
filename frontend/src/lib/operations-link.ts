@@ -79,7 +79,9 @@ export function operationsHref(
     return null;
   if (
     scope.alert !== undefined &&
-    (pin.clusterId !== LOCAL_CLUSTER_ID || !validPart(scope.alert))
+    (pin.clusterId !== LOCAL_CLUSTER_ID ||
+      !scope.namespace ||
+      !validPart(scope.alert))
   )
     return null;
   const query = new URLSearchParams({
