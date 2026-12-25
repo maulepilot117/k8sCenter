@@ -27,6 +27,38 @@ type MonitorConfig struct {
 	Maintenance     []MaintenanceWindow `json:"maintenance"`
 	Audience        string              `json:"audience"`
 	Destinations    []string            `json:"destinations"`
+	Collection      *CollectionRule     `json:"collection,omitempty"`
+	Delivery        DeliveryRule        `json:"delivery,omitzero"`
+}
+
+// A nil rule preserves event-only behavior and existing delegation fingerprints.
+type CollectionRule struct {
+	Mode            string `json:"mode"`
+	IntervalSeconds int    `json:"intervalSeconds"`
+	WindowSeconds   int    `json:"windowSeconds,omitempty"`
+	SampleEvery     int    `json:"sampleEvery,omitempty"`
+	MaxLines        int    `json:"maxLines,omitempty"`
+	MaxBytes        int    `json:"maxBytes,omitempty"`
+	MaxSeconds      int    `json:"maxSeconds"`
+}
+
+// CollectionResult contains only bounded numeric observations, never log lines.
+type CollectionResult struct {
+	Logs     *WindowSummary `json:"logs,omitempty"`
+	Replicas *int32         `json:"replicas,omitempty"`
+	Ready    *int32         `json:"ready,omitempty"`
+}
+
+type MonitorWindow struct {
+	ID         string
+	Revision   int64
+	Start, End time.Time
+}
+
+type CollectionStatus struct {
+	NextAt    time.Time  `json:"nextAt"`
+	WindowEnd *time.Time `json:"windowEnd,omitempty"`
+	Result    string     `json:"result"`
 }
 
 // MaintenanceWindow is a daily UTC half-open interval, possibly overnight.
@@ -42,4 +74,5 @@ type MonitorRun struct {
 	Held, Approved                    bool
 	Scope                             Scope
 	Prompt, Finding, Status           string
+	Collection                        *CollectionResult
 }

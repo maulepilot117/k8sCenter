@@ -4,6 +4,8 @@ import { agentName, eligiblePods, parseAnswer } from "./ai-session.ts";
 
 test("display the Deployment built-in by name", () => {
   expect(agentName("deployment")).toBe("Deployment");
+  expect(agentName("networking")).toBe("Networking");
+  expect(agentName("storage")).toBe("Storage");
   expect(agentName("sre")).toBe("SRE");
   expect(agentName("general")).toBe("General");
   expect(agentName("unknown")).toBe("unknown");

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/store"
 )
@@ -906,16 +907,25 @@ func (s *Store) decryptConfig(encrypted []byte) (ChannelConfig, error) {
 // restarts and lets us drop stale devices via a periodic sweep on
 // last_seen_at age.
 func (s *Store) RegisterDevice(ctx context.Context, userID, deviceToken, platform string) (MobilePushDevice, error) {
+	// Ordinary dispatch uses the Kubernetes username. Private monitor links
+	// additionally require a registration by the same immutable local account.
+	// Clear that binding on every unverified or nonlocal re-registration.
+	var ownerID *string
+	if u, ok := auth.UserFromContext(ctx); ok && u != nil && u.Provider == "local" &&
+		u.Scope == "" && u.ID != "" && u.KubernetesUsername == userID {
+		ownerID = &u.ID
+	}
 	var d MobilePushDevice
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO mobile_push_devices (user_id, device_token, platform)
-		VALUES ($1, $2, $3)
+		INSERT INTO mobile_push_devices (user_id, device_token, platform, owner_id)
+		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (device_token) DO UPDATE
 			SET user_id = EXCLUDED.user_id,
+			    owner_id = EXCLUDED.owner_id,
 			    platform = EXCLUDED.platform,
 			    last_seen_at = now()
 		RETURNING id, user_id, device_token, platform, registered_at, last_seen_at`,
-		userID, deviceToken, platform,
+		userID, deviceToken, platform, ownerID,
 	).Scan(&d.ID, &d.UserID, &d.DeviceToken, &d.Platform, &d.RegisteredAt, &d.LastSeenAt)
 	if err != nil {
 		return MobilePushDevice{}, fmt.Errorf("register device: %w", err)

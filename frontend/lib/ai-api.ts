@@ -58,6 +58,8 @@ export function builtinAgentName(id: string) {
   if (id === "general") return "General";
   if (id === "sre") return "SRE";
   if (id === "deployment") return "Deployment";
+  if (id === "networking") return "Networking";
+  if (id === "storage") return "Storage";
 }
 
 export interface PolicySet {

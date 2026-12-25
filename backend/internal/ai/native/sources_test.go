@@ -30,7 +30,7 @@ func TestNativeToolCatalog(t *testing.T) {
 		}
 	}
 	slices.Sort(live)
-	if !slices.Equal(live, []string{"checks", "dependency-graph", "deployment-status", "events", "logs", "metadata", "metrics", "rollout"}) {
+	if !slices.Equal(live, []string{"checks", "connectivity", "dependency-graph", "deployment-status", "events", "logs", "metadata", "metrics", "network-policy", "rollout", "volume"}) {
 		t.Fatal(live)
 	}
 }

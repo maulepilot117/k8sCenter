@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"time"
@@ -11,13 +12,16 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
 
-// Prompt is also the review text. Only these two closed vocabularies
-// contribute to it. No alert text, target, event ID or agent instructions
-// enter the request.
+// The definition previews the template. For timed runs, the owner can
+// inspect the exact numeric observations in the held request before approval.
 func Prompt(m contract.Monitor) string {
 	c := m.Config
 	switch c.Source {
 	case "alert", "rollout", "diagnostic":
+	case "scheduled":
+		return "Compare the observed Deployment replica counts. Suggest one read-only check. Do not infer a cause or recommend changes."
+	case "continuous":
+		return "Review the sampled Pod log counts. A sample cannot establish health. Suggest one read-only check. Do not infer a cause or recommend changes."
 	default:
 		return ""
 	}
@@ -28,6 +32,25 @@ func Prompt(m contract.Monitor) string {
 	}
 	return "A Kubernetes monitor reported an event. Source: " + c.Source + ". Severity: " + c.Severity +
 		". Suggest one read-only check. State what is unknown. Do not infer a cause or recommend changes."
+}
+
+func summaryPrompt(m contract.Monitor, c *contract.CollectionResult) string {
+	base := Prompt(m)
+	rule := m.Config.Collection
+	if rule == nil && c == nil && ValidCollection(m.Config) {
+		return base
+	}
+	if rule == nil || c == nil || !ValidCollection(m.Config) {
+		return ""
+	}
+	if rule.Mode == "scheduled" && c.Logs == nil && c.Replicas != nil && *c.Replicas >= 0 && c.Ready != nil && *c.Ready >= 0 {
+		return fmt.Sprintf("%s Replicas %d, ready %d.", base, *c.Replicas, *c.Ready)
+	}
+	if l := c.Logs; rule.Mode == "continuous" && l != nil && c.Replicas == nil && c.Ready == nil && l.Lines > 0 && l.Lines <= rule.MaxLines &&
+		l.Errors >= 0 && l.Errors <= l.Lines && l.Bytes > 0 && l.Bytes <= rule.MaxBytes {
+		return fmt.Sprintf("%s Sampled lines %d, error matches %d, truncated %t.", base, l.Lines, l.Errors, l.Truncated)
+	}
+	return ""
 }
 
 type dispatchStore interface {
@@ -45,7 +68,7 @@ func NewDispatch(service *ai.Service, db dispatchStore, prepare func(ai.Route, c
 		c, s := m.Config, r.Scope
 		if l.JobID != r.JobID || m.ID != r.MonitorID || m.Revision != r.Revision || m.State != "active" ||
 			m.OwnerID != s.ActorID || m.ClusterID != s.ClusterID || c.Source != r.Source ||
-			r.Prompt == "" || r.Prompt != Prompt(m) || !slices.Equal(c.Fields, []string{"metadata", "output"}) ||
+			r.Prompt == "" || r.Prompt != summaryPrompt(m, r.Collection) ||
 			!slices.Equal(s.Fields, c.Fields) || !slices.Equal(s.Targets, []string{c.Target}) || !r.ExpiresAt.After(time.Now()) {
 			return "", contract.ErrDispatchDenied
 		}
@@ -66,7 +89,7 @@ func NewDispatch(service *ai.Service, db dispatchStore, prepare func(ai.Route, c
 		scoped := *service
 		scoped.Store = monitorPolicyStore{service.Store, monitorApproval{
 			ClusterID: s.ClusterID, Generation: s.Generation, BindingID: s.BindingID, GrantID: c.GrantID,
-			RouteID: s.RouteID, RouteRev: s.RouteRev, Target: c.Target,
+			RouteID: s.RouteID, RouteRev: s.RouteRev, Target: c.Target, Source: c.Source,
 		}}
 		d := ai.Dispatcher{Store: db, Service: &scoped, Purpose: "monitor", ConsentID: r.JobID, Maximum: c.Budget, PreviewedAt: time.Now(),
 			Authorize: func(ctx context.Context, request contract.Request) (*auth.User, time.Time, error) {

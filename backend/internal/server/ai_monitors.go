@@ -79,7 +79,7 @@ func (s *Server) handleAIMonitorRead(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			data = map[string]any{"jobId": job, "revision": run.Revision, "source": run.Source, "observedAt": run.ObservedAt,
-				"status": run.Status, "held": run.Held && !run.Approved, "approved": run.Approved, "expiresAt": run.ExpiresAt, "prompt": run.Prompt, "finding": run.Finding}
+				"status": run.Status, "held": run.Held && !run.Approved, "approved": run.Approved, "expiresAt": run.ExpiresAt, "prompt": run.Prompt, "finding": run.Finding, "collection": run.Collection}
 		} else {
 			m, reveal, err := svc.InspectMonitor(ctx, u, cluster, id)
 			if err != nil {
@@ -92,6 +92,17 @@ func (s *Server) handleAIMonitorRead(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 				out["runs"] = ids
+				if m.Config.Collection != nil {
+					store, ok := svc.Store.(monitor.ScheduleStore)
+					if !ok {
+						return contract.ErrDispatchUnavailable
+					}
+					status, err := store.CollectionStatus(ctx, id, m.Revision)
+					if err != nil {
+						return err
+					}
+					out["collectionStatus"] = status
+				}
 			}
 			data = out
 		}

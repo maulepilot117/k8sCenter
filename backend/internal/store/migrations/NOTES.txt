@@ -1594,3 +1594,20 @@ Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
 Unset the variable and verify a single clean version 56 row. Rollback
 refuses to discard monitor definitions, runs, consent or audit history.
 Keep schema 57 on refusal.
+
+000058 AI timed collection, delivery and infrastructure specialists
+
+This adds revision-bound collection checkpoints, per-run incident receipts,
+mobile device owner IDs and the Networking and Storage seeds. Event monitors
+stay event-only. Existing devices require re-registration for monitor pushes.
+Prefer disabling monitoring and keeping schema 58 and the encryption keys.
+For offline rollback stop writers and back up PostgreSQL as for 000045.
+Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 58
+
+Unset the variable and verify a single clean version 57 row. Downgrade drops
+the device account binding. It refuses if a monitor ever opted into collection
+or delivery, checkpoints or receipts remain, or specialist revisions, state
+changes or runs would be lost. Keep schema 58 on refusal.
+Use 000059 or later for the next extension.

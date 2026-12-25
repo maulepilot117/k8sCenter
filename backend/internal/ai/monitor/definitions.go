@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -126,6 +127,9 @@ func (s *MonitorService) Run(ctx context.Context, u *auth.User, cluster, id, job
 		return contract.MonitorRun{}, contract.ErrNoJob
 	}
 	if _, _, err = s.live(ctx, m); err != nil {
+		if errors.Is(err, contract.ErrConflict) {
+			return contract.MonitorRun{}, contract.ErrNoJob
+		}
 		return contract.MonitorRun{}, err
 	}
 	r, err := s.Store.MonitorRun(ctx, job)

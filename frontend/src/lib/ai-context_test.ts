@@ -137,3 +137,29 @@ test("context requests never substitute an unapproved agent or generic tool", ()
     "metadata",
   );
 });
+
+test("infrastructure checks need an explicit matching tool and field", () => {
+  expect(makeTarget(pin, "pvcs", "dev", "api", "uid1")?.resource).toBe(
+    "persistentvolumeclaims",
+  );
+  for (const [resource, tool, agentId] of [
+    ["services", "connectivity", "networking"],
+    ["endpointslices", "connectivity", "networking"],
+    ["networkpolicies", "network-policy", "networking"],
+    ["persistentvolumeclaims", "volume", "storage"],
+  ]) {
+    const target = makeTarget(pin, resource, "dev", "api", "uid1")!;
+    expect(target).toBeTruthy();
+    const request = { intent: "investigate", target } as const;
+    const model = {
+      agentId,
+      tools: [tool],
+      fields: ["check"],
+      level: 1,
+      profile: "restricted",
+    };
+    expect(contextRequest(request, model)?.tool).toBe(tool);
+    expect(contextRequest(request, { ...model, fields: [] })).toBeNull();
+    expect(contextRequest(request, { ...model, tools: [] })).toBeNull();
+  }
+});
