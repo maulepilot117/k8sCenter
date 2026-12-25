@@ -743,22 +743,21 @@ export interface OperationsSnapshot {
 
 export function operationsAPI(clusterId: string, signal: AbortSignal) {
   const opts = { clusterId, signal };
-  const root = "/v1/ai";
-  const monitors = `${root}/monitors`;
+  const monitors = "/v1/ai/monitors";
   function checked(id: string) {
     if (!validThread(id)) throw new Error("Invalid AI identifier");
     return id;
   }
   return {
     snapshot: async () =>
-      (await apiGet<OperationsSnapshot>(`${root}/operations`, opts)).data,
+      (await apiGet<OperationsSnapshot>("/v1/ai/operations", opts)).data,
     pause: async (paused: boolean) =>
       (
         await apiPost<{
           paused: boolean;
           canceled: number;
           submittedWrites: OperationsSnapshot["submittedWrites"];
-        }>(`${root}/admin/${paused ? "pause" : "resume"}`, {}, opts)
+        }>(paused ? "/v1/ai/admin/pause" : "/v1/ai/admin/resume", {}, opts)
       ).data,
     monitor: async (id: string) =>
       (await apiGet<MonitorView>(`${monitors}/${checked(id)}`, opts)).data,
@@ -775,7 +774,7 @@ export function operationsAPI(clusterId: string, signal: AbortSignal) {
     disable: async ({ id, revision }: MonitorView) =>
       apiPost(`${monitors}/${checked(id)}/disable`, { revision }, opts),
     finding: async (id: string) =>
-      (await apiGet<MonitorFinding>(`${root}/findings/${checked(id)}`, opts))
+      (await apiGet<MonitorFinding>(`/v1/ai/findings/${checked(id)}`, opts))
         .data,
     approve: async ({ jobId, monitorId, revision }: MonitorFinding) =>
       apiPost(
