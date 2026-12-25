@@ -1186,6 +1186,9 @@ export default function ResourceDetail({
                 : "investigate"
         }
       />
+      {aiTarget?.resource === "deployments" && aiTarget.uid !== "absent" && (
+        <AskAI target={aiTarget} intent="review-change" />
+      )}
       {aiTarget?.resource === "pods" && (
         <AskAI target={aiTarget} intent="resource-requests" />
       )}

@@ -1,0 +1,465 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { Grant, PolicySet } from "@/lib/ai-api.ts";
+import {
+  act,
+  body,
+  fireEvent,
+  json,
+  render,
+  settle,
+  setupDom,
+} from "@/src/test-utils/render.tsx";
+
+setupDom({ browser: true });
+const { useAuth } = await import("@/lib/auth.ts");
+const { setAccessToken } = await import("@/lib/api.ts");
+const { currentTarget, switchCluster } = await import("@/lib/cluster.ts");
+const { default: AISettings } = await import("@/src/islands/AISettings.tsx");
+const { loadAISettings } = await import("@/lib/ai-api.ts");
+const { GrantSetup, guidedEdit } = await import("./GrantSetup.tsx");
+const original = currentTarget();
+const originalFetch = globalThis.fetch;
+const admin = {
+  id: "u-17",
+  username: "reader",
+  roles: ["admin"],
+  kubernetesGroups: ["ops"],
+  kubernetesUsername: "reader",
+  provider: "local",
+  aiEnabled: true,
+};
+const policy = {
+  clusterId: "local",
+  bindingId: "reg",
+  generation: "local",
+  revision: 3,
+  grants: [],
+};
+const fields = ["prompt", "instructions", "output"];
+const agents = [
+  ["sre", "SRE", ["dependency-graph", "deployment-status"], 1],
+  ["deployment", "Deployment", ["deployment-status"], 2],
+  ["custom", "Log helper", ["logs"], 1],
+] as const;
+function resource(name: string, uid = "uid-1") {
+  return {
+    metadata: { name, uid, namespace: "prod" },
+    spec: { containers: [{ name: "web" }] },
+  };
+}
+let responses: Record<string, unknown>;
+let writes: PolicySet[];
+let conflict: boolean;
+beforeEach(() => {
+  switchCluster("local", "local");
+  useAuth().user.value = admin;
+  setAccessToken(
+    "eyJhbGciOiJIUzI1NiJ9." +
+      btoa(
+        JSON.stringify({ sub: admin.id, provider: "local", sid: "grant" }),
+      ).replaceAll("=", "") +
+      ".c2ln",
+  );
+  writes = [];
+  conflict = false;
+  responses = {
+    "ai/admin/policies": policy,
+    "ai/admin/connections": [
+      {
+        id: "r",
+        revision: 2,
+        kind: "anthropic",
+        hasCredential: true,
+        shared: true,
+      },
+    ],
+    "ai/admin/models": { capabilities: [] },
+    "ai/admin/agents": agents.map(([id, name, tools, maxLevel]) => ({
+      id,
+      revision: 4,
+      activeRev: 4,
+      state: "published",
+      config: {
+        name,
+        maxLevel,
+        tools: tools.map((id) => ({ id, version: 1 })),
+        ...(id === "custom"
+          ? {
+              profile: "balanced",
+              actorIds: ["u-17"],
+              namespaces: ["prod"],
+              fields: [...fields, "logs"],
+              routeId: "r",
+              routeRev: 2,
+              clusterId: "local",
+              bindingId: "reg",
+              model: "approved",
+            }
+          : {}),
+      },
+    })),
+    users: [
+      {
+        id: "u-882",
+        username: "dev",
+        displayName: "Devin",
+        k8sUsername: "devo",
+        k8sGroups: ["team,A"],
+        roles: ["admin"],
+      },
+    ],
+    "resources/namespaces": [{ metadata: { name: "prod" } }],
+    "resources/deployments/prod": [resource("api")],
+    "resources/deployments/prod/api": resource("api"),
+    "resources/pods/prod": [resource("api")],
+    "resources/pods/prod/api": resource("api"),
+  };
+  globalThis.fetch = (async (url: string, options: RequestInit) => {
+    const path = String(url).split("/api/v1/")[1].split("?")[0];
+    if (path === "ai/admin/policies" && options.method === "PUT") {
+      writes.push(JSON.parse(String(options.body)));
+      if (conflict) return json({}, 409);
+    }
+    const result = await Promise.resolve(responses[path] ?? []);
+    return result instanceof Response ? result : json(result);
+  }) as unknown as typeof fetch;
+});
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  useAuth().user.value = null;
+  setAccessToken(null);
+  switchCluster(original.clusterId, original.generation);
+});
+const change = (label: string, value: string) =>
+  fireEvent.change(body().getByLabelText(label), { target: { value } });
+const click = (name: string) =>
+  fireEvent.click(body().getByRole("button", { name }));
+const check = (label: string | RegExp) =>
+  fireEvent.click(body().getByLabelText(label));
+async function open() {
+  render(<AISettings admin />);
+  await settle();
+  fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+  click("Add grant");
+  expect(body().queryByLabelText("Purpose")).toBeTruthy();
+  change("Model", "approved");
+}
+async function browse() {
+  click("Browse namespaces");
+  await settle();
+  change("Namespace", "prod");
+  await settle();
+}
+test("read-only investigation pins current UIDs and exact accounts, never role names", async () => {
+  await open();
+  click("Choose people and groups");
+  await settle();
+  change("Search people and groups", "Devin");
+  check(/Devin/);
+  change("Search people and groups", "");
+  check(/team,A/);
+  expect(body().queryAllByRole("checkbox", { name: /admin/ })).toHaveLength(0);
+  await browse();
+  check("Deployment prod/api");
+  expect(writes).toHaveLength(0);
+  click("Save grant");
+  await settle();
+  expect(writes[0]).toMatchObject({
+    revision: 3,
+    grants: [
+      {
+        routeId: "r",
+        routeRev: 2,
+        assignments: [{ model: "approved", agentId: "sre", agentRev: 4 }],
+        rules: [
+          {
+            actorIds: ["u-882"],
+            groups: ["team,A"],
+            strict: true,
+            profile: "restricted",
+            maxLevel: 1,
+            fields: [...fields, "graph", "status"],
+            tools: ["dependency-graph", "deployment-status"],
+            targets: ["apps/v1/deployments/prod/api/uid-1"],
+            namespaces: ["prod"],
+          },
+        ],
+      },
+    ],
+  });
+  const days =
+    (Date.parse(writes[0].grants[0].rules[0].expiresAt) - Date.now()) /
+    86400000;
+  expect(days).toBeGreaterThan(29.9);
+  expect(days).toBeLessThan(30.1);
+});
+test("log access requires explicit disclosure, a custom publication and a selected Pod", async () => {
+  await open();
+  change("Purpose", "logs");
+  await browse();
+  check("Pod prod/api");
+  expect(
+    (body().getByRole("button", { name: "Save grant" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  check(/I understand/);
+  click("Save grant");
+  await settle();
+  expect(writes[0].grants[0]).toMatchObject({
+    assignments: [{ agentId: "custom", model: "approved" }],
+    rules: [
+      {
+        actorIds: ["u-17"],
+        profile: "balanced",
+        maxLevel: 1,
+        fields: [...fields, "logs"],
+        tools: ["logs"],
+        targets: ["core/v1/pods/prod/api/uid-1"],
+      },
+    ],
+  });
+});
+test("proposals allow status and level two only", async () => {
+  await open();
+  change("Purpose", "change");
+  await browse();
+  check("Deployment prod/api");
+  click("Save grant");
+  await settle();
+  expect(writes[0].grants[0]).toMatchObject({
+    assignments: [{ agentId: "deployment" }],
+    rules: [
+      {
+        strict: true,
+        profile: "restricted",
+        maxLevel: 2,
+        fields: [...fields, "status"],
+        tools: ["deployment-status"],
+      },
+    ],
+  });
+});
+for (const problem of ["recreated", 403, 404]) {
+  test(`a ${problem} target cannot be saved until explicitly reselected`, async () => {
+    await open();
+    await browse();
+    check("Deployment prod/api");
+    responses["resources/deployments/prod/api"] =
+      typeof problem === "number"
+        ? json({}, problem)
+        : resource("api", "uid-2");
+    click("Save grant");
+    await settle();
+    expect(writes).toHaveLength(0);
+    expect(document.body.textContent).toContain("Select it again");
+    expect(
+      (body().getByRole("button", { name: "Save grant" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+}
+test("truncated lists show partial results and cannot select a 33rd target", async () => {
+  responses["resources/deployments/prod"] = new Response(
+    JSON.stringify({
+      data: Array.from({ length: 33 }, (_, i) =>
+        resource(`api-${i}`, `uid-${i}`),
+      ),
+      metadata: { truncated: true },
+    }),
+  );
+  await open();
+  await browse();
+  expect(document.body.textContent).toContain("Partial list");
+  for (let i = 0; i < 32; i++) check(`Deployment prod/api-${i}`);
+  expect(
+    (body().getByLabelText("Deployment prod/api-32") as HTMLInputElement)
+      .disabled,
+  ).toBe(true);
+});
+test("a cluster switch while checking identity cancels the save", async () => {
+  const delayed = Promise.withResolvers<unknown>();
+  responses["resources/deployments/prod/api"] = delayed.promise;
+  await open();
+  await browse();
+  check("Deployment prod/api");
+  click("Save grant");
+  act(() => switchCluster("next", "new"));
+  delayed.resolve(resource("api"));
+  await settle();
+  expect(writes).toHaveLength(0);
+});
+test("a conflict reloads the new policy instead of allowing a stale retry", async () => {
+  await open();
+  await browse();
+  check("Deployment prod/api");
+  conflict = true;
+  responses["ai/admin/policies"] = { ...policy, revision: 9 };
+  click("Save grant");
+  await settle();
+  expect(writes).toHaveLength(1);
+  expect(document.body.textContent).toContain("Policy v9");
+  expect(body().queryByRole("button", { name: "Save grant" })).toBeNull();
+});
+
+const prior = {
+  id: "g",
+  routeId: "r",
+  routeRev: 2,
+  assignments: [{ id: "a", agentId: "sre", agentRev: 4, model: "old" }],
+  rules: [
+    {
+      effect: "deny",
+      actorIds: ["denied"],
+      expiresAt: "0001-01-01T00:00:00Z",
+      strict: false,
+      fields: [],
+      tools: [],
+      profile: "",
+      namespaces: [],
+      targets: [],
+    },
+    {
+      effect: "allow",
+      actorIds: ["u-882"],
+      groups: ["team,A"],
+      strict: false,
+      profile: "restricted",
+      maxLevel: 1,
+      fields: [...fields, "graph", "status"],
+      tools: ["dependency-graph", "deployment-status"],
+      targets: ["apps/v1/deployments/prod/api/uid-1"],
+      namespaces: ["prod"],
+      expiresAt: "2099-01-01T12:00:10Z",
+    },
+  ],
+} satisfies Grant;
+async function existing() {
+  responses["ai/admin/policies"] = { ...policy, grants: [prior] };
+  render(<AISettings admin />);
+  await settle();
+  fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+}
+test("a guided edit preserves audience, denies, assignment and precise expiry when only consent changes", async () => {
+  await existing();
+  click("Edit grant");
+  expect(!!body().queryByLabelText("Purpose")).toBe(true);
+  check(/Strict mode/);
+  click("Save grant");
+  await settle();
+  expect(writes[0]?.grants).toEqual([
+    { ...prior, rules: [prior.rules[0], { ...prior.rules[1], strict: true }] },
+  ]);
+});
+test("an added assignment inherits the original rules without merging or widening them", async () => {
+  await existing();
+  click("Add assignment");
+  change("Model", "other");
+  click("Save assignment");
+  await settle();
+  expect(writes[0]?.grants).toEqual([
+    {
+      ...prior,
+      assignments: [
+        ...prior.assignments,
+        { id: expect.any(String), agentId: "sre", agentRev: 4, model: "other" },
+      ],
+    },
+  ]);
+});
+test("a forbidden list can be retried and paged without dropping selected targets", async () => {
+  responses["resources/deployments/prod"] = json({}, 403);
+  await open();
+  await browse();
+  expect(document.body.textContent).toContain("Access denied");
+  responses["resources/deployments/prod"] = new Response(
+    JSON.stringify({ data: [resource("api")], metadata: { continue: "next" } }),
+  );
+  click("Retry");
+  await settle();
+  check("Deployment prod/api");
+  responses["resources/deployments/prod"] = [resource("worker", "uid-2")];
+  click("Load more");
+  await settle();
+  expect(
+    (body().getByLabelText("Deployment prod/api") as HTMLInputElement).checked,
+  ).toBe(true);
+  expect(body().getByLabelText("Deployment prod/worker")).toBeTruthy();
+});
+
+test("missing logs support explains staging and the operator report before publication", async () => {
+  responses["ai/admin/agents"] = (
+    responses["ai/admin/agents"] as { id: string }[]
+  ).filter((a) => a.id !== "custom");
+  await open();
+  expect(document.body.textContent).toContain("Only reader (me)");
+  change("Purpose", "logs");
+  expect(document.body.textContent).toContain("Advanced");
+  expect(document.body.textContent).toMatch(/stage.*next.*revision/i);
+  expect(document.body.textContent).toMatch(/operator.*tool support/i);
+  expect(
+    (body().getByRole("button", { name: "Save grant" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(writes).toHaveLength(0);
+});
+
+for (const mode of ["create", "append", "edit"]) {
+  test(`${mode} sends the exact reviewed assignment back to setup`, async () => {
+    const settings = await loadAISettings(new AbortController().signal, true);
+    const grant = {
+      ...prior,
+      assignments: [
+        ...prior.assignments,
+        { ...prior.assignments[0], id: "b", model: "second" },
+      ],
+    };
+    const setup = {
+      routeId: "r",
+      rev: 2,
+      model: "second",
+      open: true,
+      assignmentId: "b",
+      agentId: "sre",
+    };
+    let result: Grant | undefined;
+    let pick: unknown;
+    const noop = () => {};
+    render(
+      <GrantSetup
+        settings={settings}
+        agents={settings.agents}
+        routeId="r"
+        setup={setup}
+        appendTo={mode === "append" ? grant : undefined}
+        edit={mode === "edit" ? guidedEdit(grant, settings.agents) : undefined}
+        onRoute={noop}
+        onAdvanced={noop}
+        cancel={noop}
+        busy={false}
+        error=""
+        save={(g: Grant, choice?: unknown) => {
+          result = g;
+          pick = choice;
+        }}
+      />,
+    );
+    if (mode === "create") {
+      await browse();
+      check("Deployment prod/api");
+    }
+    if (mode === "edit")
+      expect((body().getByLabelText("Model") as HTMLInputElement).value).toBe(
+        "second",
+      );
+    else change("Model", "replacement");
+    click(mode === "append" ? "Save assignment" : "Save grant");
+    await settle();
+    expect(result?.assignments?.at(-1)?.id).toBeTruthy();
+    expect(pick).toEqual({
+      routeId: "r",
+      rev: 2,
+      model: mode === "edit" ? "second" : "replacement",
+      assignmentId: mode === "edit" ? "b" : result?.assignments?.at(-1)?.id,
+    });
+  });
+}

@@ -97,14 +97,15 @@ type Observation struct {
 }
 
 type Investigations struct {
-	svc     *Service
-	store   ThreadStore
-	Session func(context.Context, string, string) (*auth.User, time.Time, error)
-	Model   func(context.Context, string, int64, string) (contract.ModelSnapshot, error)
-	Prepare func(Route, contract.Decision, contract.Request, contract.Usage, Model) (PreparedTransfer, error)
-	mu      sync.Mutex // protects membership only; never held across IO
-	active  map[string]*investigation
-	jobs    map[string]*investigation
+	svc          *Service
+	store        ThreadStore
+	Session      func(context.Context, string, string) (*auth.User, time.Time, error)
+	Model        func(context.Context, string, int64, string) (contract.ModelSnapshot, error)
+	CheckBinding func(Route, contract.Scope, []byte) bool
+	Prepare      func(Route, contract.Decision, contract.Request, contract.Usage, Model) (PreparedTransfer, error)
+	mu           sync.Mutex // protects membership only; never held across IO
+	active       map[string]*investigation
+	jobs         map[string]*investigation
 }
 
 type sourceGrant struct {

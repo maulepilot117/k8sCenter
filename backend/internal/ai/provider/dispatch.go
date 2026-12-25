@@ -31,8 +31,11 @@ func PrepareTransfer(d Dependencies, q contract.Request, purpose string) (ai.Pre
 			return nil, errRejected
 		}
 		base.synthetic = true
-		if base.model.ContextLimit == nil {
-			base.contextTokens = base.max.Tokens()
+		// A listed model can have a trusted ceiling before its first
+		// streaming observation. Apply it only to this fixed prompt.
+		base.contextTokens = base.max.Tokens()
+		if base.model.ContextLimit != nil {
+			base.contextTokens = *base.model.ContextLimit
 		}
 	case "investigation":
 	default:

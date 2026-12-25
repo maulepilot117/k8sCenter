@@ -33,7 +33,7 @@ test("AI Settings isolates personal keys and restricts administration", async ({
 
   await page.goto("/settings/ai-preferences");
   await expect(page.getByRole("heading", { name: "AI Preferences" })).toBeVisible();
-  await add.click();
+  await page.getByRole("button", { name: "Add personal key" }).click();
   await page.getByRole("combobox", { name: "Gateway", exact: true }).selectOption(ai.templateId);
   await key.fill(keys.original);
   await save.click();
@@ -99,7 +99,7 @@ test("AI Settings isolates personal keys and restricts administration", async ({
   expect(denied.status()).toBe(adminRead.status() === 404 ? 404 : 403);
 
   const document = await viewer.goto("/settings/ai-preferences");
-  await expect(viewer.getByRole("button", { name: "Add connection" })).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "Add personal key" })).toBeVisible();
   await expect(viewer.getByRole("button", { name: "Rotate key" })).toHaveCount(0);
   await expect(viewer.getByText("other-user-key-canary")).toHaveCount(0);
   await viewer.getByRole("tab", { name: "Preferences" }).click();

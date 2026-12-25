@@ -1,4 +1,9 @@
-import { type FormEvent, useEffect, useState } from "react";
+import {
+  type FormEvent,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
@@ -22,7 +27,8 @@ import {
   connectionLabel,
   useEditorRequest,
 } from "@/lib/ai-editors.ts";
-import { ApiError, apiGet } from "@/lib/api.ts";
+import { sessionKey } from "@/lib/ai-stream.ts";
+import { ApiError, apiGet, onAccessTokenChange } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
   clusterEpoch,
@@ -34,7 +40,23 @@ import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { AgentEditor } from "@/src/components/ai/AgentEditor.tsx";
 import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
 import { Connections } from "@/src/components/ai/Connections.tsx";
+import {
+  type GrantSelection,
+  GrantSetup,
+  guidedEdit,
+  hasGuidedAgent,
+  type SetupPick,
+} from "@/src/components/ai/GrantSetup.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
+import { ModelSetup } from "@/src/components/ai/ModelSetup.tsx";
+import { SetupChecklist } from "@/src/components/ai/SetupChecklist.tsx";
+import {
+  type Choice,
+  currencyMicros,
+  emptyChoice,
+  setupFor,
+  showMoney,
+} from "@/src/components/ai/setup.ts";
 import { ToolRegistry } from "@/src/components/ai/ToolRegistry.tsx";
 import { WorkflowEditor } from "@/src/components/ai/WorkflowEditor.tsx";
 import { useAIScope } from "@/src/lib/ai-session.ts";
@@ -71,11 +93,17 @@ export default function AISettings({ admin }: { admin: boolean }) {
   const cluster = useSignalValue(selectedCluster);
   const generation = useSignalValue(selectedClusterGeneration);
   const epoch = useSignalValue(clusterEpoch);
+  const session = useSyncExternalStore(
+    onAccessTokenChange,
+    sessionKey,
+    () => undefined,
+  );
   if (!isClient || (!user && (!attempted || loading)))
     return <p role="status">Loading AI settings…</p>;
   if (!user) return <Alert>Sign in to view AI settings.</Alert>;
   const administrator = !!user.roles?.includes("admin");
   const scope = JSON.stringify([
+    session,
     user.provider,
     user.id,
     user.roles,
@@ -128,12 +156,17 @@ export default function AISettings({ admin }: { admin: boolean }) {
 function Workspace({ admin }: { admin: boolean }) {
   const tabs = admin ? adminTabs : personalTabs;
   const [tab, setTab] = useState(0);
+  const [pick, setPick] = useState<Choice>(emptyChoice);
+  const [usageUnknown, setUsageUnknown] = useState(false);
+  const [opening, setOpening] = useState(0);
+  const [conflict, setConflict] = useState(false);
   const [selection, setSelection] = useState("");
   const [result, setResult] = useState<Settings | string | null>(null);
   const [recovery, setRecovery] = useState<"hidden" | "available" | "open">(
     "hidden",
   );
   const reload = () => {
+    setOpening(0);
     setRecovery("hidden");
     setSelection("");
     setResult(null);
@@ -191,8 +224,62 @@ function Workspace({ admin }: { admin: boolean }) {
     );
   const props = { settings: result, reload, admin };
   const name = tabs[tab];
+  const setup = setupFor(result, pick);
+  const sharedModels = result.models.filter(
+    (m) => !result.connections.some((c) => !c.shared && c.id === m.routeId),
+  );
+  function discard() {
+    return (
+      !document.querySelector("#ai-panel form[data-edited]") ||
+      window.confirm("Discard your unsaved changes?")
+    );
+  }
+  function go(title: string) {
+    const next = tabs.indexOf(title);
+    if (next < 0 || !discard()) return;
+    setOpening(title === "Cluster grants" ? (i) => i + 1 : 0);
+    setConflict(false);
+    setTab(next);
+    requestAnimationFrame(() => {
+      const panel = document.getElementById("ai-panel");
+      panel?.focus({ preventScroll: true });
+      panel?.scrollIntoView?.({ block: "start" });
+    });
+  }
+  const choiceKey = JSON.stringify([
+    setup.route?.id,
+    setup.route?.revision,
+    setup.model,
+    setup.assignment?.id,
+    result.policies?.revision,
+  ]);
   return (
     <section className="min-w-0 wrap-anywhere rounded-xl border border-border-subtle bg-surface text-sm text-text-primary">
+      {admin && (
+        <SetupChecklist
+          key={choiceKey}
+          setup={setup}
+          pick={(c) => {
+            if (discard()) {
+              setPick(c);
+              setOpening(0);
+              setTab(adminTabs.indexOf("Routing"));
+            }
+          }}
+          go={go}
+        />
+      )}
+      {usageUnknown && (
+        <Alert variant="warning">
+          The model passed the test, but the provider did not report usage. The
+          full test reservation may count toward your budget.
+        </Alert>
+      )}
+      {conflict && (
+        <Alert variant="warning">
+          Policy changed. Review current grants before trying again.
+        </Alert>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3 sm:px-5">
         <div
           role="tablist"
@@ -209,7 +296,13 @@ function Workspace({ admin }: { admin: boolean }) {
               aria-controls="ai-panel"
               tabIndex={i === tab ? 0 : -1}
               className={`cursor-pointer border-b-2 py-3 font-medium ${i === tab ? "border-accent text-accent" : "border-transparent text-text-secondary hover:text-text-primary"}`}
-              onClick={() => setTab(i)}
+              onClick={() => {
+                if (tab !== i && discard()) {
+                  setOpening(0);
+                  setTab(i);
+                  setConflict(false);
+                }
+              }}
               onKeyDown={(e) => {
                 const next = (
                   {
@@ -221,6 +314,8 @@ function Workspace({ admin }: { admin: boolean }) {
                 )[e.key];
                 if (next === undefined) return;
                 e.preventDefault();
+                if (!discard()) return;
+                setOpening(0);
                 setTab(next);
                 document.getElementById(`ai-tab-${next}`)?.focus();
               }}
@@ -229,17 +324,82 @@ function Workspace({ admin }: { admin: boolean }) {
             </button>
           ))}
         </div>
-        <Button variant="ghost" size="sm" className="my-1" onClick={reload}>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="my-1"
+          onClick={() => {
+            if (discard()) {
+              setConflict(false);
+              reload();
+            }
+          }}
+        >
           Refresh
         </Button>
       </div>
       <div
         role="tabpanel"
         id="ai-panel"
+        tabIndex={-1}
+        onChangeCapture={(e) => {
+          const form = (e.target as Element).closest("form");
+          if (form) form.dataset.edited = "true";
+        }}
         aria-labelledby={`ai-tab-${tab}`}
-        className="flex min-w-0 flex-col gap-4 p-3 sm:p-5"
+        className="flex min-w-0 scroll-mt-32 flex-col gap-4 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent sm:scroll-mt-16 sm:p-5"
       >
-        {name === "Connections" && <Connections {...props} />}
+        {name === "Connections" && (
+          <>
+            {!admin && (
+              <section className="space-y-2 rounded-lg border border-border-subtle p-3">
+                <h2 className={heading}>Shared access</h2>
+                {result.modelError || result.incomplete ? (
+                  <p>
+                    Access information is incomplete. Refresh to check again.
+                  </p>
+                ) : sharedModels.length ? (
+                  <>
+                    <p>
+                      No personal key is needed for models shared with you.
+                      Review your access before starting an investigation.
+                    </p>
+                    <ul>
+                      {sharedModels.map((m) => (
+                        <li key={m.grantId + (m.assignmentId ?? "")}>
+                          {m.model} · {m.agentId} v{m.agentRev}
+                        </li>
+                      ))}
+                    </ul>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => go("Preferences")}
+                    >
+                      Review model access
+                    </Button>
+                    <a
+                      href="/ai"
+                      className="ml-3 inline-block py-2 font-medium text-accent hover:underline"
+                    >
+                      Open AI workspace
+                    </a>
+                    <p className={hint}>
+                      Choose a listed agent and model in the workspace before
+                      previewing a request.
+                    </p>
+                  </>
+                ) : (
+                  <p>
+                    No shared models are available for your account on this
+                    cluster. Ask an administrator to check your cluster grant.
+                  </p>
+                )}
+              </section>
+            )}
+            <Connections {...props} />
+          </>
+        )}
         {admin && name === "Tools" && (
           <ToolRegistry policies={result.policies} />
         )}
@@ -259,16 +419,57 @@ function Workspace({ admin }: { admin: boolean }) {
           </>
         )}
         {name === "Routing" && (
-          <Routing
-            settings={result}
-            grants={() => setTab(adminTabs.indexOf("Cluster grants"))}
-          />
+          <>
+            <ModelSetup
+              key={JSON.stringify([
+                setup.route?.id,
+                setup.route?.revision,
+                setup.assignment?.id,
+                setup.policy?.revision,
+              ])}
+              setup={setup}
+              pick={setPick}
+              go={go}
+              refresh={(usageKnown) => {
+                setUsageUnknown(!usageKnown);
+                reload();
+              }}
+            />
+            <Routing settings={result} grants={() => go("Cluster grants")} />
+          </>
         )}
         {name === "Cluster grants" && result.policies && (
-          <Grants settings={result} policy={result.policies} reload={reload} />
+          <Grants
+            key={choiceKey + opening}
+            settings={result}
+            policy={result.policies}
+            reload={reload}
+            onSaved={(saved) =>
+              setPick({
+                ...saved,
+                limit:
+                  saved.routeId === setup.choice.routeId &&
+                  saved.rev === setup.choice.rev &&
+                  saved.model === setup.model
+                    ? setup.limit
+                    : undefined,
+              })
+            }
+            setup={{
+              routeId: setup.choice.routeId,
+              rev: setup.choice.rev,
+              assignmentId: setup.assignment?.id,
+              model: setup.model,
+              open: opening > 0,
+              agentId: setup.assignment?.agentId,
+            }}
+            onAgents={() => go("Agents")}
+            onConflict={() => setConflict(true)}
+          />
         )}
         {name === "Budgets" && result.policies && (
           <Budgets
+            limit={setup.limit}
             budgets={result.budgets}
             policy={result.policies}
             reload={reload}
@@ -405,7 +606,19 @@ function Preferences({
               Select model
             </Button>
             {model && selection === index && (
-              <span role="status">Selected {model.model}</span>
+              <>
+                <span role="status">Selected {model.model}</span>
+                <a
+                  href="/ai"
+                  className="font-medium text-accent hover:underline"
+                >
+                  Open AI workspace
+                </a>
+                <p className={hint}>
+                  Choose {model.agentId} v{model.agentRev} and {model.model}{" "}
+                  again in the workspace.
+                </p>
+              </>
             )}
           </div>
         </>
@@ -676,10 +889,12 @@ function field(form: FormData, key: string) {
 }
 
 function Budgets({
+  limit,
   budgets,
   policy,
   reload,
 }: {
+  limit?: number;
   budgets: Settings["budgets"];
   policy: PolicySet;
   reload: () => void;
@@ -692,7 +907,12 @@ function Budgets({
     const end = new Date(field(form, "endsAt"));
     if (!(start < end && end.getTime() > Date.now()))
       return setError("Choose an end time after the start and in the future.");
-    const costMicros = field(form, "costMicros");
+    const amount = field(form, "amount");
+    const costMicros = amount
+      ? currencyMicros(amount)
+      : field(form, "costMicros");
+    if (amount && (!costMicros || field(form, "costMicros")))
+      return setError("Enter one cost limit with up to six decimal places.");
     const currency = field(form, "currency").toUpperCase();
     if (Boolean(currency) !== Boolean(costMicros))
       return setError(
@@ -732,13 +952,58 @@ function Budgets({
             </span>
             <span className={hint}>
               {b.calls} calls · {b.tokens} tokens · {b.bytes} bytes
-              {b.currency && ` · ${b.costMicros} millionths of ${b.currency}`}
+              {b.currency &&
+                b.costMicros &&
+                ` · ${showMoney(b.costMicros)} ${b.currency}`}
             </span>
           </div>
         ))}
       </div>
       <form onSubmit={save} className="space-y-4">
         <h3 className="font-medium">New budget window</h3>
+        <p className={hint}>
+          Each request uses a call. Tokens cover both question and response.
+          Bytes cover the outgoing request. All matching limits must have room
+          for the full reservation, even for a short question.
+        </p>
+        <p className={hint}>
+          {limit
+            ? "Allow at least " +
+              limit.toLocaleString() +
+              " tokens per investigation request."
+            : "Choose a model to check its token requirement. Example limits are provisional."}{" "}
+          Built-in agents can reserve up to 1 MiB per request. These limits are
+          shared by everyone on this cluster.
+        </p>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={(e) => {
+            const form = e.currentTarget.form;
+            if (!form) return;
+            const now = Date.now();
+            const example = {
+              startsAt: localDate(new Date(now).toISOString()),
+              endsAt: localDate(new Date(now + 86400000).toISOString()),
+              calls: "5",
+              tokens: String((limit || 200000) * 4 + 544),
+              bytes: "4195328",
+            };
+            for (const [key, value] of Object.entries(example)) {
+              const el = form.elements.namedItem(key);
+              if (el instanceof HTMLInputElement && !el.value) el.value = value;
+            }
+            form.dataset.edited = "true";
+          }}
+        >
+          Fill in example limits
+        </Button>
+        <p className={hint}>
+          Fills empty fields for 24 hours and five calls. Review before
+          creating. A new window cannot relax another active limit.
+        </p>
         <fieldset disabled={busy} className={grid}>
           <label className={label}>
             Starts (local time)
@@ -772,13 +1037,12 @@ function Budgets({
             </label>
           ))}
           <label className={label}>
-            Cost limit (millionths, optional)
+            Cost limit (optional)
             <input
               className={input}
-              name="costMicros"
-              inputMode="numeric"
-              pattern="0|[1-9][0-9]*"
-              maxLength={19}
+              name="amount"
+              inputMode="decimal"
+              placeholder="5.00"
             />
           </label>
           <label className={label}>
@@ -791,6 +1055,23 @@ function Budgets({
               maxLength={3}
             />
           </label>
+          <p className={hint}>
+            Leave cost and currency blank if pricing is unknown. A cost limit
+            blocks unpriced requests. Call, token and byte limits still apply.
+          </p>
+          <details>
+            <summary className="cursor-pointer">Advanced cost entry</summary>
+            <label className={label}>
+              Cost limit (millionths, optional)
+              <input
+                className={input}
+                name="costMicros"
+                inputMode="numeric"
+                pattern="0|[1-9][0-9]*"
+                maxLength={19}
+              />
+            </label>
+          </details>
         </fieldset>
         {error && <Alert>{error}</Alert>}
         <Button type="submit" loading={busy}>
@@ -817,18 +1098,44 @@ function Grants({
   settings,
   policy,
   reload,
+  onSaved,
+  setup,
+  onAgents,
+  onConflict,
 }: {
   settings: Settings;
   policy: PolicySet;
   reload: () => void;
+  onSaved: (pick: SetupPick) => void;
+  setup?: GrantSelection;
+  onAgents?: () => void;
+  onConflict?: () => void;
 }) {
   const { busy, error, run, setError } = useEditorRequest();
   const [selected, setSelected] = useState<Grant[]>([]);
   const [remove, setRemove] = useState<Grant[] | "all">();
-  const [edit, setEdit] = useState<Grant | null>();
+  const destination = settings.connections.find(
+    (c) => c.id === setup?.routeId && c.hasCredential,
+  );
+  const existing = policy.grants.find(
+    (g) => g.routeId === destination?.id && g.routeRev === destination.revision,
+  );
+  const [edit, setEdit] = useState<Grant | null | undefined>(
+    setup?.open && destination && !existing && policy.grants.length < 64
+      ? null
+      : undefined,
+  );
   const [append, setAppend] = useState(false);
-  const save = (grants: Grant[]) =>
-    void run((signal) => replaceGrants(policy, grants, signal), reload);
+  const save = (grants: Grant[], pick?: SetupPick) =>
+    void run(async (signal) => {
+      try {
+        await replaceGrants(policy, grants, signal);
+        if (pick && !signal.aborted) onSaved(pick);
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 409)) throw e;
+        if (!signal.aborted) onConflict?.();
+      }
+    }, reload);
   function open(grant: Grant | null, add = false) {
     setError("");
     setAppend(add);
@@ -838,6 +1145,8 @@ function Grants({
     return (
       <GrantForm
         settings={settings}
+        setup={setup}
+        onAgents={onAgents}
         editing={edit}
         append={append}
         busy={busy}
@@ -847,11 +1156,12 @@ function Grants({
           setEdit(undefined);
           setError("");
         }}
-        save={(g) =>
+        save={(g, pick) =>
           save(
             edit
               ? policy.grants.map((old) => (old === edit ? g : old))
               : [...policy.grants, g],
+            pick,
           )
         }
       />
@@ -900,7 +1210,16 @@ function Grants({
       {!policy.grants.length && (
         <p className={hint}>No export grants for this cluster registration.</p>
       )}
-      {policy.grants.map((g) => {
+      {existing && setup?.open && (
+        <p className={hint} role="status">
+          This connection revision already has a grant. Review its rules before
+          adding an assignment or changing access for everyone.
+        </p>
+      )}
+      {(existing && setup?.open
+        ? [existing, ...policy.grants.filter((g) => g !== existing)]
+        : policy.grants
+      ).map((g) => {
         const route = settings.connections.find(
           (c) => c.id === g.routeId && c.revision === g.routeRev,
         );
@@ -1178,17 +1497,21 @@ function RollbackSources({
 
 interface GrantFormProps {
   settings: Settings;
+  setup?: GrantSelection;
+  onAgents?: () => void;
   editing: Grant | null;
   append: boolean;
   busy: boolean;
   error: string;
   setError: (message: string) => void;
   cancel: () => void;
-  save: (grant: Grant) => void;
+  save: (grant: Grant, pick?: SetupPick) => void;
 }
 
 function GrantForm({
   settings,
+  setup,
+  onAgents,
   editing,
   append,
   busy,
@@ -1198,7 +1521,13 @@ function GrantForm({
   save,
 }: GrantFormProps) {
   const rule = editing?.rules.find((r) => r.effect === "allow");
-  const [routeId, setRoute] = useState(editing?.routeId ?? "");
+  const saved = settings.connections.filter((c) => c.hasCredential);
+  const [routeId, setRoute] = useState(
+    editing?.routeId ??
+      setup?.routeId ??
+      (saved.length === 1 ? saved[0].id : ""),
+  );
+  const [advanced, setAdvanced] = useState(false);
   const [agentId, setAgent] = useState("");
   const [rollback, setRollback] = useState(false);
   const [source, setSource] = useState<AgentRevision>();
@@ -1324,18 +1653,59 @@ function GrantForm({
       });
     }
   }
+  const guided = editing && !append ? guidedEdit(editing, agents) : undefined;
+  const canGuide =
+    (!editing || append || !!guided) &&
+    !personal &&
+    (!routeId ||
+      (connection?.hasCredential && connection.revision === routeRev));
+  if (canGuide && !advanced && (setup?.open || hasGuidedAgent(settings.agents)))
+    return (
+      <GrantSetup
+        key={routeId}
+        settings={settings}
+        setup={setup}
+        agents={agents}
+        routeId={routeId}
+        onRoute={setRoute}
+        onAgents={onAgents}
+        appendTo={append && editing ? editing : undefined}
+        edit={guided}
+        onAdvanced={() => setAdvanced(true)}
+        busy={busy}
+        error={error}
+        cancel={cancel}
+        save={save}
+      />
+    );
   return (
     <form className="space-y-4" autoComplete="off" onSubmit={submit}>
       <h2 className={heading}>
         {append ? "Add assignment" : editing ? "Edit grant" : "Add grant"} ·{" "}
         {settings.policies?.clusterId}
       </h2>
+      {canGuide && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={hint}>
+            Advanced · Manual policy, staging and rollback
+          </span>
+          {!hasGuidedAgent(settings.agents) && onAgents && (
+            <Button variant="secondary" size="sm" onClick={onAgents}>
+              Open Agents to publish a compatible agent
+            </Button>
+          )}
+        </div>
+      )}
       {editing ? (
         <p className={hint}>
           Route {routeId} v{routeRev}.{" "}
           {append
             ? "The new assignment inherits this route’s existing rules."
-            : "Changes affect every assignment on this route. Only the first allow rule changes. Other rules remain in effect."}
+            : "Changes affect every assignment on this route. Only the first allow rule changes. Other rules remain in effect."}{" "}
+          Assignments affected ·{" "}
+          {editing.assignments
+            ?.map((a) => `${a.agentId} v${a.agentRev} · ${a.model}`)
+            .join(", ") ?? `${editing.agentId} · ${editing.model}`}
         </p>
       ) : (
         <>
@@ -1435,7 +1805,9 @@ function GrantForm({
               className={input}
               name="model"
               required
-              defaultValue={config?.model}
+              defaultValue={
+                config?.model || (setup?.routeId === routeId ? setup.model : "")
+              }
               readOnly={!!config?.model}
               disabled={rollback && !source}
               list="ai-models"

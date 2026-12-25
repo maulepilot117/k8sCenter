@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
+	"encoding/pem"
 	"io"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -107,19 +112,85 @@ func configureInvestigationProviders(i *ai.Investigations, router *ai.Router, pa
 	if err != nil {
 		return err
 	}
-	i.Prepare = func(r ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
+	resolve := func(r ai.Route) (provider.Dependencies, error) {
 		dep, ok := pins[investigationPin{r.ID, r.Revision, r.Model}]
 		if ok {
 			if dep.Route.Kind != r.Kind || dep.Route.Origin != r.Origin || dep.Route.FixedPath != r.FixedPath || dep.Route.TrustRef != r.TrustRef {
-				return nil, contract.ErrInvalidConnection
+				return provider.Dependencies{}, contract.ErrInvalidConnection
 			}
 		} else {
 			// Only the direct API-key clouds accept an empty identity.
 			dep.Binder = router
 		}
-		// Always carry the live resolved route, including its private connection.
-		dep.Route, dep.Decision, dep.Maximum, dep.Model, dep.Timeout = r, d, max, m, 2*time.Minute
+		dep.Route = r
+		return dep, nil
+	}
+	// Use the same immutable installation bindings as Prepare. Constructing
+	// an adapter validates routing and protocol requirements without I/O.
+	i.CheckBinding = func(r ai.Route, s contract.Scope, key []byte) bool {
+		dep, err := resolve(r)
+		if err != nil {
+			return false
+		}
+		dep.Decision = contract.Decision{Allowed: true, Scope: s}
+		dep.Model = ai.Model{ID: r.Model}
+		dep.Maximum = contract.Usage{BytesKnown: true, Bytes: 1, InputKnown: true, InputTokens: 1, OutputKnown: true, OutputTokens: 1}
+		dep.Timeout = time.Second
+		if _, err = provider.New(r.Kind, dep); err != nil {
+			return false
+		}
+		return validInvestigationCredential(dep, key)
+	}
+	i.Prepare = func(r ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
+		dep, err := resolve(r)
+		if err != nil {
+			return nil, err
+		}
+		dep.Decision, dep.Maximum, dep.Model, dep.Timeout = d, max, m, 2*time.Minute
 		return provider.PrepareTransfer(dep, q, "investigation")
 	}
 	return nil
+}
+
+// Validate local credential format and gateway pins only. Issuer and vendor
+// acceptance require a separately authorized connection to those services.
+func validInvestigationCredential(dep provider.Dependencies, key []byte) bool {
+	if dep.GatewayBinder != nil && (sha256.Sum256(key) != dep.Gateway.CredentialSHA256 || dep.Gateway.Auth == "none" && !bytes.Equal(key, []byte("no-auth"))) {
+		return false
+	}
+	switch dep.Route.Kind {
+	case "azure-openai":
+		if dep.Identity.Principal != "" {
+			return bytes.HasPrefix(key, []byte("entra:")) && len(key) > len("entra:")
+		}
+		var ok bool
+		key, ok = bytes.CutPrefix(key, []byte("api-key:"))
+		if !ok {
+			return false
+		}
+	case "bedrock":
+		var source struct {
+			ID     string `json:"accessKeyId"`
+			Secret string `json:"secretAccessKey"`
+		}
+		return json.Unmarshal(key, &source, json.RejectUnknownMembers(true)) == nil && source.ID != "" && source.Secret != "" && !strings.ContainsAny(source.ID+source.Secret, " \r\n\t")
+	case "vertex-ai":
+		raw, err := base64.StdEncoding.Strict().AppendDecode(nil, key)
+		defer clear(raw)
+		if err != nil {
+			return false
+		}
+		block, rest := pem.Decode(bytes.TrimSpace(raw))
+		if block == nil {
+			return false
+		}
+		defer clear(block.Bytes)
+		return len(rest) == 0 && (block.Type == "PRIVATE KEY" || block.Type == "RSA PRIVATE KEY")
+	}
+	for _, ch := range key {
+		if ch < 33 || ch > 126 {
+			return false
+		}
+	}
+	return len(key) > 0
 }
