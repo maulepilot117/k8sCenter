@@ -22,7 +22,11 @@ func (s *Server) registerAIAgents(admin chi.Router) {
 		admin.Get("/ai/admin/tools"+path, aiAdmission(4, 60, s.handleAITools))
 	}
 	for _, op := range []string{"draft", "clone", "test", "publish", "disable", "rollback"} {
-		admin.Post("/ai/admin/agents/{id}/"+op, aiAdmission(1, 30, s.handleAIAgentMutation(op)))
+		handle := s.handleAIAgentMutation(op)
+		if op == "test" {
+			handle = s.aiWork(handle)
+		}
+		admin.Post("/ai/admin/agents/{id}/"+op, aiAdmission(1, 30, handle))
 	}
 }
 

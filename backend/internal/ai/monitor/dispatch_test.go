@@ -63,6 +63,12 @@ func (p *monitorTransfer) RoundTrip(req *http.Request) (*http.Response, error) {
 // Use the real queue, grants, approvals, dispatcher, budgets and projection.
 // Only Kubernetes, the owner lookup, agent catalog and provider are simulated.
 func TestAIMonitorDispatch(t *testing.T) {
+	for _, source := range []string{"alert", "scheduled"} {
+		t.Run(source, func(t *testing.T) { testMonitorDispatch(t, source) })
+	}
+}
+
+func testMonitorDispatch(t *testing.T, source string) {
 	ctx := t.Context()
 	must := func(err error) {
 		t.Helper()
@@ -94,10 +100,17 @@ func TestAIMonitorDispatch(t *testing.T) {
 	}}
 	rule := contract.Policy{Effect: "allow", Groups: []string{"ops"}, Namespaces: []string{"prod"}, Targets: []string{c.Target, "apps/v1/deployments/prod/unrelated/u"},
 		Fields: c.Fields, Tools: []string{"metadata"}, Profile: "restricted", ExpiresAt: now.Add(time.Hour)}
+	if source == "scheduled" {
+		c.Source, c.Fields = source, []string{"output", "status"}
+		c.Collection = &contract.CollectionRule{Mode: source, IntervalSeconds: 60, MaxSeconds: 10}
+		rule.Fields, rule.Tools, rule.Profile = c.Fields, []string{"deployment-status"}, "balanced"
+		f.agent.Config.Fields, f.agent.Config.Profile = c.Fields, rule.Profile
+		f.agent.Config.Tools = []contract.ToolRef{{ID: "deployment-status", Version: 1}}
+	}
 	p.Grants = []contract.ExportGrant{{ID: c.GrantID, RouteID: conn.ID, RouteRev: 1, AgentID: f.agent.ID, AgentRev: 1, Model: "model", Rules: []contract.Policy{rule}}}
 	must(s.PutPolicies(ctx, "admin", p))
 	a := monitorApproval{ID: c.IdentityID, OwnerID: "owner", OwnerUsername: "alice", ClusterID: "local", Generation: "local", BindingID: p.BindingID,
-		GrantID: c.GrantID, RouteID: conn.ID, RouteRev: 1, Source: c.Source, Target: c.Target, Unattended: true, Budget: c.Budget, ExpiresAt: now.Add(time.Hour)}
+		GrantID: c.GrantID, RouteID: conn.ID, RouteRev: 1, Source: c.Source, Collection: c.Collection, Target: c.Target, Unattended: true, Budget: c.Budget, ExpiresAt: now.Add(time.Hour)}
 	path := filepath.Join(t.TempDir(), "approval.json")
 	owner := &auth.User{ID: "owner", Provider: "local", KubernetesUsername: "alice", KubernetesGroups: []string{"ops"}}
 	service := &ai.Service{Store: s, Clients: monitorDispatchFixture{f}, Router: &ai.Router{Policies: s, Store: s, Destinations: &ai.DestinationPolicy{}},
@@ -118,6 +131,13 @@ func TestAIMonitorDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a.ID = tc.name
+			cfg := c
+			cfg.IdentityID = a.ID
+			cfg.Unattended = tc.name != "reviewed"
+			expected := Prompt(contract.Monitor{Config: cfg})
+			if cfg.Collection != nil {
+				expected += " Replicas 4, ready 2."
+			}
 			f.delegate = "kubecenter-monitor:" + tc.name
 			data, err := json.Marshal([]monitorApproval{a})
 			if err != nil {
@@ -146,11 +166,8 @@ func TestAIMonitorDispatch(t *testing.T) {
 			if tc.name == "revoked" {
 				transfer.before = func() { f.denied = f.delegate }
 			}
-			cfg := c
-			cfg.IdentityID = a.ID
-			cfg.Unattended = tc.name != "reviewed"
 			send := NewDispatch(service, s, func(route ai.Route, decision contract.Decision, req contract.Request, max contract.Usage, model ai.Model) (ai.PreparedTransfer, error) {
-				want := contract.Message{Role: "user", Content: Prompt(contract.Monitor{Config: cfg})}
+				want := contract.Message{Role: "user", Content: expected}
 				if max != c.Budget || req.MaxOutputTokens != c.Budget.OutputTokens || len(req.Tools)+len(req.ResponseSchema) != 0 ||
 					!slices.Equal(req.Messages, []contract.Message{want}) || !slices.Equal(req.EvidenceIDs, []string{"monitor-event"}) {
 					t.Fatal("unexpected outbound request")
@@ -166,7 +183,26 @@ func TestAIMonitorDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal("activate", err)
 			}
-			id, err := mgr.Trigger(ctx, m.ID, Trigger{EventID: "canary", Source: "alert", TargetUID: "u", ObservedAt: now, RuleRevision: m.Revision, Origin: "alertmanager", Transition: "firing"})
+			var id string
+			if cfg.Collection == nil {
+				id, err = mgr.Trigger(ctx, m.ID, Trigger{EventID: "canary", Source: "alert", TargetUID: "u", ObservedAt: now, RuleRevision: m.Revision, Origin: "alertmanager", Transition: "firing"})
+			} else {
+				if _, err := db.Pool.Exec(ctx, "UPDATE ai_monitor_windows SET activated_at=$2,next_at=$2 WHERE monitor_id=$1", m.ID, now.Add(-time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				scheduler := Scheduler{Service: mgr, Store: s, Paused: func() bool { return false },
+					Read: func(context.Context, contract.Monitor, contract.Decision, time.Time, time.Time) (contract.CollectionResult, error) {
+						return readStatus([]byte(`{"status":{"replicas":4,"readyReplicas":2}}`))
+					}}
+				if err := scheduler.Tick(ctx, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				ids, err := s.MonitorRunIDs(ctx, m.ID, m.Revision)
+				if err != nil || len(ids) != 1 {
+					t.Fatalf("scheduled jobs %v: %v", ids, err)
+				}
+				id = ids[0]
+			}
 			if err != nil {
 				t.Fatal("trigger", err)
 			}
@@ -197,7 +233,7 @@ func TestAIMonitorDispatch(t *testing.T) {
 				t.Fatalf("transfers %d, dispatch %v", transfer.sends, err)
 			}
 			if transfer.sends == 1 {
-				want := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":%q}]}],"generationConfig":{"maxOutputTokens":128}}`, Prompt(m))
+				want := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":%q}]}],"generationConfig":{"maxOutputTokens":128}}`, expected)
 				if transfer.body != want {
 					t.Fatal("unexpected provider payload")
 				}

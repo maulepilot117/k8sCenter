@@ -11,6 +11,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/ai/monitor"
 	"github.com/kubecenter/kubecenter/internal/auth"
+	db "github.com/kubecenter/kubecenter/internal/store"
 )
 
 type monitorRouteStore struct {
@@ -34,6 +35,10 @@ func (s *monitorRouteStore) MonitorRunIDs(context.Context, string, int64) ([]str
 }
 func (s *monitorRouteStore) MonitorRun(context.Context, string) (contract.MonitorRun, error) {
 	return s.run, nil
+}
+func (s *monitorRouteStore) FindingMonitor(_ context.Context, _, _, _ string) (string, error) {
+	// Even a successful lookup never grants an administrator owner access.
+	return s.m.ID, nil
 }
 func (s *monitorRouteStore) ReviewMonitor(context.Context, string, string, int64) error {
 	s.run.Approved = true
@@ -100,6 +105,11 @@ func TestAIMonitorRoutes(t *testing.T) {
 	}
 	private(request(admin, "GET", path, "", 200))
 	run := path + "/runs/" + store.run.JobID
+	finding := "/api/v1/ai/findings/" + store.run.JobID
+	private(request(admin, "GET", finding, "", 404))
+	if body := request(user, "GET", finding, "", 200); !strings.Contains(body, c.Target) || strings.Contains(body, "monitor:private") {
+		t.Fatal("missing target or exposed delegation")
+	}
 	request(admin, "GET", run, "", 404)
 	request(user, "POST", run+"/approve", `{"revision":2}`, 200)
 	for _, e := range audit.events[len(audit.events)-2:] {
@@ -108,13 +118,31 @@ func TestAIMonitorRoutes(t *testing.T) {
 		}
 	}
 	audit.fail = "outcome"
+	private(request(user, "GET", finding, "", 503))
 	private(request(user, "GET", path, "", 503))
 	audit.fail = ""
+	overview := func() string {
+		view := operationView{AIOverview: db.AIOverview{ClusterID: "local", Generation: "v1",
+			Monitors:  []db.OverviewMonitor{{ID: store.m.ID, Revision: 2, State: "active", CollectionStatus: &contract.CollectionStatus{Result: "held"}}},
+			Findings:  []db.OverviewFinding{{ID: store.run.JobID, MonitorID: store.m.ID, Revision: 2}},
+			Approvals: []db.OverviewApproval{{ID: store.run.JobID, Kind: "monitor", MonitorID: store.m.ID, Revision: 2}},
+			Jobs:      []db.OverviewJob{{ID: store.run.JobID, MonitorID: store.m.ID, Revision: 2, State: "queued"}}, Backlog: 1}}
+		srv.restrictMonitorActivity(t.Context(), user, &view)
+		b, _ := json.Marshal(view)
+		return string(b)
+	}
+	if body := overview(); strings.Count(body, store.run.JobID) != 3 || !strings.Contains(body, "collectionStatus") {
+		t.Fatal("missing authorized activity", body)
+	}
 	allowed = false
+	if body := overview(); strings.Contains(body, store.run.JobID) || strings.Contains(body, "collectionStatus") || !strings.Contains(body, `"backlog":0`) {
+		t.Fatal("revoked activity", body)
+	}
 	private(request(user, "GET", path, "", 200))
 	if store.m.State != "suspended" {
 		t.Error("revocation did not suspend active monitor")
 	}
 	request(user, "GET", run, "", 404)
+	private(request(user, "GET", finding, "", 404))
 	private(request(user, "POST", path+"/disable", `{"revision":3}`, 200))
 }

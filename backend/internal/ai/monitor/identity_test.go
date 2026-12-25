@@ -228,6 +228,12 @@ func TestMonitorAuthorityLive(t *testing.T) {
 	changed.Config.Source = "rollout"
 	reject(changed)
 	changed = m
+	changed.Config.Delivery = contract.DeliveryRule{Incident: true}
+	reject(changed)
+	changed = m
+	changed.Config.Collection = &contract.CollectionRule{Mode: "scheduled", IntervalSeconds: 300, MaxSeconds: 10}
+	reject(changed)
+	changed = m
 	changed.Config.Fields = []string{"metadata", "output", "logs"}
 	reject(changed)
 	raw, err := os.ReadFile(path)

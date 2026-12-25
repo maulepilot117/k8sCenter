@@ -14,6 +14,16 @@ func BuiltinAgent(id string) (AgentRevision, bool) {
 		c.Description = "Correlate deployment status, events and dependencies."
 		c.Instructions = "Explain likely causes using authorized evidence. Distinguish observations from hypotheses and identify missing sources."
 		c.Tools = []ToolRef{{"deployment-status", 1}, {"events", 1}, {"dependency-graph", 1}}
+	case "networking":
+		c.Name = "Networking"
+		c.Description = "Inspect Service configuration, EndpointSlice readiness and NetworkPolicy rules."
+		c.Instructions = "Use connectivity on a Service or EndpointSlice and network-policy on a NetworkPolicy. Cite only observed counts. A single slice or policy cannot establish reachability or effective access. Identify missing evidence."
+		c.Tools = []ToolRef{{"connectivity", 1}, {"network-policy", 1}}
+	case "storage":
+		c.Name = "Storage"
+		c.Description = "Compare requested and bound PersistentVolumeClaim capacity."
+		c.Instructions = "Use volume on a PersistentVolumeClaim. Explain binding phase and compare requested bytes with reported capacity when available. Do not infer usage, free space or underlying volume health."
+		c.Tools = []ToolRef{{"volume", 1}}
 	case "deployment":
 		c.Name = "Deployment"
 		c.Description = "Draft a Deployment and its optional ClusterIP Service for human review."

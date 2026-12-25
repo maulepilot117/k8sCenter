@@ -159,7 +159,7 @@ func (s *AIStore) enqueueJob(ctx context.Context, j contract.Job, admit *threadA
 				return err
 			}
 		}
-		if err := lockQueue(ctx, tx); err != nil {
+		if err := lockAdmission(ctx, tx); err != nil {
 			return err
 		}
 		var now time.Time
@@ -297,7 +297,7 @@ func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, all
 		var room bool
 		err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM ai_jobs WHERE status='running'
 			AND ($1='shared' OR pool=$1) AND lease_until>clock_timestamp()) < capacity
-			FROM ai_pool_slots WHERE pool=$1`, pool).Scan(&room)
+			FROM ai_pool_slots WHERE pool=$1 AND EXISTS(SELECT FROM ai_pause WHERE singleton AND NOT paused)`, pool).Scan(&room)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

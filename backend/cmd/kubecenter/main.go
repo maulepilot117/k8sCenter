@@ -218,6 +218,7 @@ func main() {
 	var dbPool *pgxpool.Pool
 	var aiService *ai.Service
 	var monitors *monitor.MonitorService
+	var monitorNotifier atomic.Pointer[notifications.NotificationService]
 	var aiStore *appstore.AIStore
 	var aiPool *pgxpool.Pool
 	var clusterMetricsStore *appstore.ClusterMetricsStore
@@ -512,6 +513,7 @@ func main() {
 		collector := native.Collector{Clients: clusterRouter, Authorize: aiService.AuthorizeCollection}
 		aiService.Agents.Tools = collector.Tools()
 		scheduler := ai.NewScheduler(aiStore, ai.DefaultPressurePolicy())
+		aiService.Pause = ai.NewPauseController(ctx, aiStore, scheduler)
 		aiService.Operations = aiOperations(aiStore, aiPool, scheduler, cfg.AI.WorkerEnabled)
 		if cfg.AI.WorkerEnabled {
 			engine := ai.NewInvestigations(aiService, aiStore)
@@ -526,10 +528,19 @@ func main() {
 				var worker server.WorkerDispatch = engine
 				if path := os.Getenv("KUBECENTER_AI_MONITOR_IDENTITIES_FILE"); path != "" {
 					owner := server.NewMonitorOwner(userStore, passkeyService, settingsService, logger)
+					paused := func() bool { return aiService.Pause.Paused() || scheduler.Pressure().Paused }
 					monitors = &monitor.MonitorService{
+						Pause: aiService.Pause,
 						Store: aiStore, Authority: monitor.NewAuthority(aiService, path, owner),
 						Send: monitor.NewDispatch(aiService, aiStore, engine.Prepare),
+						// Worker claims already consume the scheduler's gradual recovery permits.
+						Paused:  func() bool { p := scheduler.Pressure(); return aiService.Pause.Paused() || p.Paused && !p.Recovering },
+						Deliver: monitor.NewDelivery(aiStore, monitorNotifier.Load, cfg.Incidents.RetentionDays),
 					}
+					collection := &monitor.Scheduler{Service: monitors, Store: aiStore, Read: monitor.NewCollection(monitors, clusterRouter), Paused: paused}
+					go recoverutil.Safe(logger, "AI monitor collection", func() {
+						collection.RunCollection(ctx, func() { logger.Warn("AI monitor window unavailable") })
+					})
 					worker = monitor.WorkerBridge{Monitors: monitors, Interactive: engine}
 				}
 				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, worker, scheduler)
@@ -1063,6 +1074,7 @@ func main() {
 			emailSender = alertNotifier
 		}
 		notifService = notifications.NewService(notifStore, hub, emailSender, fcmClient, logger)
+		monitorNotifier.Store(notifService)
 		notifService.Start(ctx)
 
 		notifCenterHandler = &notifications.Handler{

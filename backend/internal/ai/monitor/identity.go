@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -26,21 +27,34 @@ import (
 // The operator mounts a JSON array in the backend only. A delegate is a
 // fixed impersonated User, never a bearer token or an arbitrary subject.
 type monitorApproval struct {
-	ID            string         `json:"id"`
-	OwnerID       string         `json:"ownerId"`
-	OwnerUsername string         `json:"ownerUsername"`
-	ClusterID     string         `json:"clusterId"`
-	Generation    string         `json:"generation"`
-	BindingID     string         `json:"bindingId"`
-	GrantID       string         `json:"grantId"`
-	AssignmentID  string         `json:"assignmentId,omitempty"`
-	RouteID       string         `json:"routeId"`
-	RouteRev      int64          `json:"routeRev"`
-	Source        string         `json:"source"`
-	Target        string         `json:"target"`
-	Budget        contract.Usage `json:"budget"`
-	Unattended    bool           `json:"unattended"`
-	ExpiresAt     time.Time      `json:"expiresAt"`
+	ID            string                   `json:"id"`
+	OwnerID       string                   `json:"ownerId"`
+	OwnerUsername string                   `json:"ownerUsername"`
+	ClusterID     string                   `json:"clusterId"`
+	Generation    string                   `json:"generation"`
+	BindingID     string                   `json:"bindingId"`
+	GrantID       string                   `json:"grantId"`
+	AssignmentID  string                   `json:"assignmentId,omitempty"`
+	RouteID       string                   `json:"routeId"`
+	RouteRev      int64                    `json:"routeRev"`
+	Source        string                   `json:"source"`
+	Target        string                   `json:"target"`
+	Budget        contract.Usage           `json:"budget"`
+	Unattended    bool                     `json:"unattended"`
+	ExpiresAt     time.Time                `json:"expiresAt"`
+	Collection    *contract.CollectionRule `json:"collection,omitempty"`
+	Delivery      contract.DeliveryRule    `json:"delivery,omitzero"`
+}
+
+func monitorTool(source string) (string, string) {
+	switch source {
+	case "continuous":
+		return "logs", "logs"
+	case "scheduled":
+		return "deployment-status", "status"
+	default:
+		return "metadata", "metadata"
+	}
 }
 
 func readMonitorApproval(path string, m contract.Monitor) (monitorApproval, error) {
@@ -67,9 +81,13 @@ func readMonitorApproval(path string, m contract.Monitor) (monitorApproval, erro
 	seen := map[string]bool{}
 	for _, a := range approvals {
 		_, _, _, uid, kind := ai.NativeTarget(a.Target)
+		_, field := monitorTool(a.Source)
+		config := contract.MonitorConfig{Target: a.Target, Source: a.Source, Collection: a.Collection, Budget: a.Budget, Fields: []string{field, "output"}}
+		slices.Sort(config.Fields)
 		if len(validation.IsDNS1123Label(a.ID)) != 0 || seen[a.ID] || !canonical(a.GrantID) || !canonical(a.RouteID) || a.RouteRev < 1 ||
 			a.AssignmentID != "" && !canonical(a.AssignmentID) || a.ExpiresAt.IsZero() || !a.Budget.ValidMaximum() || !a.Budget.CostKnown ||
-			kind == "" || uid == "absent" || a.Source == "rollout" && kind != "Deployment" || !slices.Contains([]string{"alert", "rollout", "diagnostic"}, a.Source) ||
+			kind == "" || uid == "absent" || a.Source == "rollout" && kind != "Deployment" || !ValidCollection(config) ||
+			!a.Delivery.Valid() || a.Delivery.RecipientID != "" && a.Delivery.RecipientID != a.OwnerID ||
 			strings.HasPrefix(a.OwnerUsername, "kubecenter-monitor:") {
 			return zero, deny
 		}
@@ -90,7 +108,7 @@ func readMonitorApproval(path string, m contract.Monitor) (monitorApproval, erro
 	if !selected.ExpiresAt.After(time.Now()) || selected.ClusterID != m.ClusterID || selected.OwnerID != m.OwnerID ||
 		selected.Source != c.Source || selected.Target != c.Target || selected.GrantID != c.GrantID || selected.AssignmentID != c.AssignmentID ||
 		c.Unattended && !selected.Unattended || c.Budget != selected.Budget ||
-		!slices.Equal(c.Fields, []string{"metadata", "output"}) {
+		!ValidCollection(c) || !reflect.DeepEqual(c.Collection, selected.Collection) || c.Delivery != selected.Delivery {
 		return zero, deny
 	}
 	return selected, nil
@@ -111,6 +129,7 @@ func (s monitorPolicyStore) Policies(ctx context.Context, cluster string) (contr
 		return contract.PolicySet{}, contract.ErrDispatchDenied
 	}
 	_, ns, _, _, _ := ai.NativeTarget(a.Target)
+	tool, field := monitorTool(a.Source)
 	for _, g := range p.Grants {
 		if g.ID != a.GrantID || g.RouteID != a.RouteID || g.RouteRev != a.RouteRev {
 			continue
@@ -119,14 +138,15 @@ func (s monitorPolicyStore) Policies(ctx context.Context, cluster string) (contr
 			if r.Effect != "allow" {
 				continue
 			}
-			if !slices.Contains(r.Namespaces, ns) || !slices.Contains(r.Targets, a.Target) || !slices.Contains(r.Tools, "metadata") ||
-				!slices.Contains(r.Fields, "metadata") || !slices.Contains(r.Fields, "output") {
+			if !slices.Contains(r.Namespaces, ns) || !slices.Contains(r.Targets, a.Target) || !slices.Contains(r.Tools, tool) ||
+				!slices.Contains(r.Fields, field) || !slices.Contains(r.Fields, "output") {
 				break
 			}
 			r.Targets = []string{a.Target}
 			r.Namespaces = []string{ns}
-			r.Tools = []string{"metadata"}
-			r.Fields = []string{"metadata", "output"}
+			r.Tools = []string{tool}
+			r.Fields = []string{field, "output"}
+			slices.Sort(r.Fields)
 			g.Rules = slices.Clone(g.Rules)
 			g.Rules[i] = r
 			p.Grants = []contract.ExportGrant{g}
@@ -146,13 +166,19 @@ func checkMonitorTarget(ctx context.Context, clients k8s.ClusterClients, a monit
 		if err != nil || c == nil {
 			return deny
 		}
-		review, err := c.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authz.SelfSubjectAccessReview{
-			Spec: authz.SelfSubjectAccessReviewSpec{ResourceAttributes: &authz.ResourceAttributes{
-				Verb: "get", Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Namespace: ns, Name: name,
-			}},
-		}, metav1.CreateOptions{})
-		if err != nil || review == nil || !review.Status.Allowed || review.Status.Denied || review.Status.EvaluationError != "" {
-			return deny
+		subs := []string{""}
+		if a.Source == "continuous" {
+			subs = append(subs, "log")
+		}
+		for _, sub := range subs {
+			review, err := c.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authz.SelfSubjectAccessReview{
+				Spec: authz.SelfSubjectAccessReviewSpec{ResourceAttributes: &authz.ResourceAttributes{
+					Verb: "get", Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Namespace: ns, Name: name, Subresource: sub,
+				}},
+			}, metav1.CreateOptions{})
+			if err != nil || review == nil || !review.Status.Allowed || review.Status.Denied || review.Status.EvaluationError != "" {
+				return deny
+			}
 		}
 	}
 	// Eligible already read the pinned UID as the owner. The delegated user
@@ -204,7 +230,9 @@ func NewAuthority(service *ai.Service, path string, owner func(context.Context, 
 		scoped := *service
 		scoped.Store = monitorPolicyStore{service.Store, a}
 		d, err := scoped.Eligible(ctx, &current, a.ClusterID, a.GrantID, a.AssignmentID)
-		if err != nil || !d.Allowed || d.Level < 1 || !slices.Equal(d.Scope.Tools, []string{"metadata"}) ||
+		tool, _ := monitorTool(a.Source)
+		if err != nil || !d.Allowed || d.Level < 1 || !slices.Equal(d.Scope.Tools, []string{tool}) ||
+			a.Source == "continuous" && (d.Scope.Profile != "extended" && (d.Scope.Profile != "balanced" || a.Collection.MaxBytes > 16<<10)) ||
 			!slices.Equal(d.Scope.Fields, m.Config.Fields) || !slices.Equal(d.Scope.Targets, []string{a.Target}) ||
 			checkMonitorTarget(ctx, service.Clients, a, &current) != nil {
 			return nil, zero, deny
@@ -230,7 +258,7 @@ func NewAuthority(service *ai.Service, path string, owner func(context.Context, 
 			return nil, zero, deny
 		}
 		live, err := readMonitorApproval(path, m)
-		if err != nil || live != a || ctx.Err() != nil || !d.Scope.ExpiresAt.After(time.Now()) {
+		if err != nil || !reflect.DeepEqual(live, a) || ctx.Err() != nil || !d.Scope.ExpiresAt.After(time.Now()) {
 			return nil, zero, deny
 		}
 		return &current, d, nil

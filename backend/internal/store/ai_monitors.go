@@ -65,6 +65,9 @@ func (s *AIStore) PutMonitor(ctx context.Context, m contract.Monitor) error {
 		if tag.RowsAffected() != 1 {
 			return contract.ErrConflict
 		}
+		if err := recordSchedule(ctx, tx, m); err != nil {
+			return err
+		}
 		// Old approvals and pending runs cannot cross a policy edit, disable,
 		// suspension or change of owner. Live workers fence dispatch separately.
 		if m.Revision > 1 {
@@ -123,6 +126,7 @@ type runContent struct {
 	EventID, Source string
 	ObservedAt      time.Time
 	Prompt, Finding string
+	Collection      *contract.CollectionResult `json:",omitempty"`
 }
 
 func sealRun(ring aiKeyring, b RecordBinding, content runContent) ([]byte, int, error) {
@@ -148,7 +152,7 @@ func (s *AIStore) AdmitMonitor(ctx context.Context, r contract.MonitorRun, coold
 		if err != nil {
 			return err
 		}
-		if err := lockQueue(ctx, tx); err != nil {
+		if err := lockAdmission(ctx, tx); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `SELECT FROM ai_monitors WHERE id=$1 AND revision=$2 AND state='active'
@@ -212,7 +216,7 @@ func (s *AIStore) AdmitMonitor(ctx context.Context, r contract.MonitorRun, coold
 			return err
 		}
 		c, v, err = sealRun(ring, RecordBinding{j.Scope.ActorID, j.ID, "ai_monitor_runs", r.Revision},
-			runContent{r.EventID, r.Source, r.ObservedAt, r.Prompt, ""})
+			runContent{EventID: r.EventID, Source: r.Source, ObservedAt: r.ObservedAt, Prompt: r.Prompt, Collection: r.Collection})
 		if err != nil {
 			return err
 		}
@@ -305,6 +309,7 @@ func (s *AIStore) MonitorRun(ctx context.Context, job string) (contract.MonitorR
 	r.JobID, r.Scope, r.ExpiresAt = job, j.Scope, j.Deadline
 	r.EventID, r.Source, r.ObservedAt = content.EventID, content.Source, content.ObservedAt
 	r.Prompt, r.Finding = content.Prompt, content.Finding
+	r.Collection = content.Collection
 	return r, nil
 }
 

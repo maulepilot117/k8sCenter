@@ -17,7 +17,9 @@ import { Tabs } from "@/components/ui/Tabs.tsx";
 import { apiGet } from "@/lib/api.ts";
 import type { AlertEvent } from "@/lib/k8s-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
+import { OperationsLink } from "@/src/components/ai/OperationsLink.tsx";
 import { LOCAL_CLUSTER_ID, selectedCluster } from "@/src/lib/cluster.ts";
+import { localOperationsPin } from "@/src/lib/operations-link.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
@@ -327,6 +329,15 @@ function AlertTable({
                             .join(", ")}
                         />
                       </dl>
+                      {alert.id && (
+                        <OperationsLink
+                          pin={localOperationsPin}
+                          scope={{
+                            alert: alert.id,
+                            namespace: alert.namespace || undefined,
+                          }}
+                        />
+                      )}
                     </td>
                   </tr>
                 )}
