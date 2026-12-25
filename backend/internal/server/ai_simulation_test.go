@@ -101,14 +101,30 @@ func TestAISimulationRoutes(t *testing.T) {
 	if trial.Rule.Name != "web" || trial.Rule.UID != "uid1" || trial.Rule.IdentityID != "oncall" || trial.Verdict.Outcome != "eligible" || trial.Verdict.TargetReplicas != 4 || len(trial.Verdict.Checks) == 0 || !strings.Contains(raw, db.id) || strings.Contains(raw, pin.SessionID) {
 		t.Fatal(raw)
 	}
-	last := audit.events[len(audit.events)-1]
-	log, _ := json.Marshal(audit.events)
-	if last.OperationID != db.id || last.Action != "remediation.simulate" || last.Outcome != "success" || strings.Contains(string(log), "uid1") || strings.Contains(string(log), "cpuPercent") {
-		t.Fatal(last)
+	assertAudit := func(wantTool string) {
+		t.Helper()
+		if len(audit.events) == 0 {
+			t.Fatalf("missing audit event for %s", wantTool)
+		}
+		last := audit.events[len(audit.events)-1]
+		if last.OperationID != db.id || last.Action != "remediation.simulate" || last.Outcome != "success" || last.Tool != wantTool {
+			t.Fatalf("expected successful %s audit for %s, got %+v", wantTool, db.id, last)
+		}
 	}
+	assertAudit("simulation.eligible")
 	post(admin, strings.Replace(body, `"controller":"none"`, `"controller":"hpa"`, 1), 200)
 	if len(db.trials) != 2 || db.trials[1].Verdict.Outcome != "blocked" {
 		t.Fatal("unsafe trial not logged")
+	}
+	assertAudit("simulation.blocked")
+	post(admin, strings.Replace(body, `"health":"degraded"`, `"health":"healthy"`, 1), 200)
+	if len(db.trials) != 3 || db.trials[2].Verdict.Outcome != "no-op" {
+		t.Fatal("healthy trial not logged as no-op")
+	}
+	assertAudit("simulation.no-op")
+	log, _ := json.Marshal(audit.events)
+	if strings.Contains(string(log), "uid1") || strings.Contains(string(log), "cpuPercent") {
+		t.Fatal("simulation observation leaked into audit")
 	}
 	allowed = false
 	post(admin, body, 404)
