@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
@@ -24,6 +25,13 @@ func agentRunKey(q contract.Scope) ([]byte, []byte) {
 // SetAgentRun creates exactly one generation, or advances the current one.
 // Delayed handoffs cannot restore a stale pin, extend a deadline or raise a ceiling.
 func (s *AIStore) SetAgentRun(ctx context.Context, q contract.Scope, previous string, end time.Time, level int) error {
+	return setAgentRun(ctx, s.db.Pool, q, previous, end, level)
+}
+
+// Both standalone pins and transactional handoffs enforce the same ceilings.
+func setAgentRun(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, q contract.Scope, previous string, end time.Time, level int) error {
 	if !validBudgetID(q.AgentPin) || !validJobText(q.ActorID) || !validJobText(q.InvestigationID) || previous == q.AgentPin || level < 1 || level > 3 || end.After(q.ExpiresAt) {
 		return contract.ErrDispatchDenied
 	}
@@ -40,7 +48,7 @@ func (s *AIStore) SetAgentRun(ctx context.Context, q contract.Scope, previous st
  WHERE run_key=$1 AND pin=$8 AND deadline>=$6 AND max_level>=$7 AND $6>clock_timestamp()`
 		args = append(args, previous)
 	}
-	tag, err := s.db.Pool.Exec(ctx, query, args...)
+	tag, err := db.Exec(ctx, query, args...)
 	if err != nil {
 		return err
 	}

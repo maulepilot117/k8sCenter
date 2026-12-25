@@ -8,6 +8,68 @@ import (
 	"github.com/go-ldap/ldap/v3"
 )
 
+func TestLDAPInvestigationUserFilter(t *testing.T) {
+	const dn = "cn=bob,ou=users,dc=org"
+	const name = "bob*(ops)"
+	p := NewLDAPProvider(LDAPProviderConfig{
+		ID: "corp", UserBaseDN: "ou=users,dc=org", UserFilter: "(&(uid={0})(enabled=TRUE))",
+	}, testLogger())
+	entry := ldap.NewEntry(dn, map[string][]string{"uid": {name}})
+	other := ldap.NewEntry("cn=other,ou=users,dc=org", map[string][]string{"uid": {name}})
+	for _, tc := range []struct {
+		label  string
+		result ldap.SearchResult
+		want   error
+	}{
+		{"eligible", ldap.SearchResult{Entries: []*ldap.Entry{entry}}, nil},
+		{"excluded", ldap.SearchResult{}, ErrInvalidCredentials},
+		{"wrong DN", ldap.SearchResult{Entries: []*ldap.Entry{other}}, ErrInvalidCredentials},
+		{"ambiguous", ldap.SearchResult{Entries: []*ldap.Entry{entry, other}}, ErrInvalidCredentials},
+		{"partial", ldap.SearchResult{Entries: []*ldap.Entry{entry}, Referrals: []string{"ldap://other"}}, ErrLDAPTransient},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			user, err := p.lookupUser(func(q *ldap.SearchRequest) (*ldap.SearchResult, error) {
+				if q.BaseDN != "ou=users,dc=org" || q.Scope != ldap.ScopeWholeSubtree || q.SizeLimit != 2 ||
+					q.Filter != `(&(uid=bob\2a\28ops\29)(enabled=TRUE))` {
+					t.Errorf("wrong AI search: %s %d %s", q.BaseDN, q.Scope, q.Filter)
+				}
+				return &tc.result, nil
+			}, dn, name)
+			if !errors.Is(err, tc.want) || (user == nil) != (tc.want != nil) {
+				t.Errorf("lookup: user=%v err=%v", user, err)
+			}
+		})
+	}
+	// Ordinary refresh and password verification still look up the DN.
+	if _, err := p.lookupUser(func(q *ldap.SearchRequest) (*ldap.SearchResult, error) {
+		if q.BaseDN != dn || q.Scope != ldap.ScopeBaseObject || q.Filter != "(objectClass=*)" {
+			t.Errorf("changed non-AI lookup: %s %d %s", q.BaseDN, q.Scope, q.Filter)
+		}
+		return &ldap.SearchResult{Entries: []*ldap.Entry{entry}}, nil
+	}, dn, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLDAPInvestigationMembership(t *testing.T) {
+	entry := ldap.NewEntry("cn=alice", map[string][]string{"memberof": {`CN=No\, Export,OU=groups`}})
+	g, err := (&LDAPProvider{}).checkedGroups(nil, entry, entry.DN, true)
+	if err != nil || len(g) != 1 || g[0] != "No, Export" {
+		t.Error("lost deny group", g, err)
+	}
+	p := &LDAPProvider{config: LDAPProviderConfig{GroupBaseDN: "dc=example", GroupFilter: "(member={0})", GroupNameAttr: "cn"}}
+	for _, entry := range []*ldap.Entry{
+		ldap.NewEntry("cn=alice", nil),
+		ldap.NewEntry("cn=alice", map[string][]string{"memberOf": {"cn=dev", "invalid"}}),
+		ldap.NewEntry("cn=alice", map[string][]string{"memberOf;range=0-1499": {"cn=dev"}}),
+	} {
+		groups, err := p.checkedGroups(func(*ldap.SearchRequest) (*ldap.SearchResult, error) { return nil, errors.New("directory unavailable") }, entry, entry.DN, true)
+		if !errors.Is(err, ErrLDAPTransient) || len(groups) != 0 {
+			t.Fatal("incomplete group lookup accepted")
+		}
+	}
+}
+
 // TestClassifyLDAPError pins the error classification contract that
 // drives the refresh handler's fail-closed vs fail-open-with-grace
 // decision. The full LDAPProvider.Revalidate path requires a live

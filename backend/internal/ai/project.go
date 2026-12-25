@@ -103,7 +103,7 @@ func Project(d contract.Decision, s Source) (Evidence, error) {
 func projectContent(s Source) ([]byte, error) {
 	switch s.Kind {
 	case "object", "event", "metrics", "check", "graph", "diff", "logs":
-		if s.Verb != "get" || !slices.Contains(s.Scope.Targets, s.Target) {
+		if (s.Verb != "get" && !(s.Kind == "event" && s.Verb == "list")) || !slices.Contains(s.Scope.Targets, s.Target) {
 			return nil, errProjection
 		}
 		if s.Kind != "logs" {

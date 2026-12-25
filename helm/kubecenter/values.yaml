@@ -74,6 +74,9 @@ backend:
 ai:
   enabled: false
   profile: homelab  # homelab | standard | enterprise
+  # Zero chooses 256 MiB on Homelab and no content ceiling on larger profiles.
+  # Only retained encrypted content counts. Audit records remain independent.
+  contentQuotaMiB: 0
   keySecret: ""        # keys.json (backend only)
   # Both restrictions require destinationsSecret. Set it without restrictions
   # to approve private endpoints alongside public providers.

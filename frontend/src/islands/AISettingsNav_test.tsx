@@ -19,6 +19,8 @@ test("AI settings links follow role changes in navigation and search", () => {
       buildSearchIndex(admin, enabled).map((item) => item.href);
     expect(hrefs(true, false)).not.toContain("/settings/ai");
     expect(hrefs(true, false)).not.toContain("/settings/ai-preferences");
+    expect(hrefs(true, false)).not.toContain("/ai");
+    expect(hrefs(false)).toContain("/ai");
     expect(hrefs(false)).toContain("/settings/ai-preferences");
     expect(hrefs(false)).not.toContain("/settings/ai");
     expect(hrefs(true)).toContain("/settings/ai");
@@ -35,6 +37,7 @@ test("AI settings links follow role changes in navigation and search", () => {
     });
     expect(body().queryByRole("link", { name: "AI Settings" })).toBeNull();
     expect(body().queryByRole("link", { name: "AI Preferences" })).toBeNull();
+    expect(body().queryByRole("link", { name: "AI workspace" })).toBeNull();
     act(() => {
       auth.user.value = { ...user, aiEnabled: true };
     });
@@ -46,11 +49,15 @@ test("AI settings links follow role changes in navigation and search", () => {
     });
     expect(body().queryByRole("link", { name: "AI Settings" })).toBeNull();
     expect(
+      body().getByRole("link", { name: "AI workspace" }).getAttribute("href"),
+    ).toBe("/ai");
+    expect(
       body().getByRole("link", { name: "AI Preferences" }).getAttribute("href"),
     ).toBe("/settings/ai-preferences");
     act(() => {
       auth.user.value = null;
     });
+    expect(body().queryByRole("link", { name: "AI workspace" })).toBeNull();
     expect(body().queryByRole("link", { name: "AI Preferences" })).toBeNull();
   } finally {
     view.unmount();

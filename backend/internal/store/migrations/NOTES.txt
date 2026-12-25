@@ -1507,3 +1507,71 @@ with the startup schema. From backend/ run
 Unset the variable. Verify a single clean version 51 row in schema_migrations.
 The command refuses rollback while either new audit action remains in history.
 On refusal retain schema 52 and allow normal retention to run.
+
+000053_ai_threads
+
+Private snapshots expire 720 hours after creation. Maintenance purges up
+to 500 expired rows per pass and rotates unexpired snapshots in the shared
+job batch. Keep old keys until rotation completes. Database backups have
+their own retention period. After restoring a backup, purge expired rows
+before enabling AI again.
+
+For operational rollback disable AI and retain schema 53 and the keyring.
+For an offline rollback stop all writers and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL to the target database URL
+with the startup schema. From backend/ run
+
+    go run ./cmd/rollback-ai-policy -from 53
+
+Unset the variable. Verify a single clean version 52 row in schema_migrations.
+The command refuses rollback while any threads or incompatible audit actions
+remain. On refusal retain schema 53 and allow normal retention to run.
+
+000054_ai_plans and 000055_ai_approvals
+
+Migration 54 stores encrypted previews and ordered item operation IDs.
+Migration 55 binds new approvals to the selected registration and stores
+receipt IDs and returned object UIDs. Older rows without registration
+pins remain inaccessible. Erasing an expired preview does not undo an
+approval, forget a consumed ID or remove a Kubernetes object.
+
+To suspend execution, disable AI and keep the schema and keyring.
+For an offline downgrade stop all writers and back up PostgreSQL as for
+000045. Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 55
+
+Verify a clean version 54 before optionally running the command with
+-from 54 to reach version 53. Unset the variable. Each step refuses to
+discard incompatible history, including audit events. Retain the schema
+if refused. Never delete approval or receipt history to force rollback.
+
+000056_ai_content_quota
+
+The upgrade locks the four content tables for a one-time count. Reserve a
+maintenance window for large installations. The shared counter covers
+encrypted threads, previews, job inputs and events, including evidence and
+up to nine bytes per envelope for key rotation. It excludes audit, policy,
+credentials, agent configuration and operation metadata. Monitor database
+disk use separately. Future content tables must join the same counter.
+Renumber the planned AI extensions migration to 000057 or later.
+
+The Homelab default is 268435456 bytes. A zero limit tracks usage without
+enforcement for profiles without a cap. Lowering the limit below current use
+preserves records and refuses growth until sufficient space is released.
+Maintenance erases terminal job inputs and events 720 hours after job
+creation, up to 100 jobs and 500 events per pass. It keeps consent, replay
+and operation identities. Audit retention remains independent.
+When quota blocks a worker save, the previous encrypted snapshot stays
+intact. The same transaction marks the thread quota_refused and fails
+the job under its live lease. A settled transfer remains charged.
+
+For operational rollback disable AI and keep schema 56 and the keyring.
+For offline rollback stop writers and back up PostgreSQL as for 000045.
+Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 56
+
+Unset the variable and verify a single clean version 55 row. The command
+refuses to discard a changed quota setting, a terminal thread quota marker
+or a job identity whose encrypted input expired. Retain schema 56 on refusal.

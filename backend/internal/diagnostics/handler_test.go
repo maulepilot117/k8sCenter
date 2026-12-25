@@ -195,6 +195,27 @@ func TestDiagnostics_LocalUnchanged(t *testing.T) {
 	}
 }
 
+func TestDiagnostics_RemoteTargetIdentity(t *testing.T) {
+	local := &countingLister{pods: []*corev1.Pod{testPod(false)}}
+	h := newDiagHandler(local)
+	pod := testPod(true)
+	pod.UID = "remote-uid"
+	h.Clients = &fakeClients{cs: kfake.NewSimpleClientset(pod)}
+	w := callDiag(t, h, "remote-1", diagPaths["resource"])
+	var resp struct {
+		Data struct {
+			Target SourceRef `json:"target"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	want := SourceRef{ClusterID: "remote-1", Kind: "Pod", Version: "v1", Resource: "pods", Namespace: "team-a", Name: "web", UID: "remote-uid"}
+	if resp.Data.Target != want || local.calls.Load() != 0 {
+		t.Fatalf("target = %+v, local reads = %d", resp.Data.Target, local.calls.Load())
+	}
+}
+
 // failingChecks returns the rule names of the failing checks in a resource
 // diagnostics response.
 func failingChecks(t *testing.T, body []byte) []string {

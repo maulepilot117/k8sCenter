@@ -10,7 +10,10 @@ export function settingsForRole(
   aiEnabled: boolean,
 ): DomainSection {
   if (!aiEnabled) return SETTINGS_SECTION;
-  const items = [{ label: "AI Preferences", href: "/settings/ai-preferences" }];
+  const items = [
+    { label: "AI workspace", href: "/ai" },
+    { label: "AI Preferences", href: "/settings/ai-preferences" },
+  ];
   if (admin) items.push({ label: "AI Settings", href: "/settings/ai" });
   return {
     ...SETTINGS_SECTION,

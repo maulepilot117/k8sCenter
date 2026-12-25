@@ -1,7 +1,13 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { setAccessToken } from "@/lib/api.ts";
 import type { Capability, ReasonCode } from "@/lib/capability-types.ts";
-import { LOCAL_CLUSTER_ID, switchCluster } from "@/src/lib/cluster.ts";
+import type { ValidateDocument } from "@/lib/yaml-apply.ts";
+import { investigationEvent } from "@/src/lib/ai-context.ts";
+import {
+  currentTarget,
+  LOCAL_CLUSTER_ID,
+  switchCluster,
+} from "@/src/lib/cluster.ts";
 import { act, render, setupDom } from "@/src/test-utils/render.tsx";
 
 /**
@@ -75,7 +81,13 @@ function row(operation: string, reasonCode: ReasonCode): Capability {
  * Routes each request by URL. Validate echoes the X-Cluster-ID it was sent to,
  * which is exactly what the backend does with the resolved target.
  */
-function stubFetch(applyReason: ReasonCode = "ok", applyWarnings?: string[]) {
+function stubFetch(
+  applyReason: ReasonCode = "ok",
+  applyWarnings?: string[],
+  documents: ValidateDocument[] = [
+    { index: 0, kind: "ConfigMap", name: "cm", valid: true },
+  ],
+) {
   calls = [];
   originalFetch = globalThis.fetch;
   globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
@@ -98,7 +110,7 @@ function stubFetch(applyReason: ReasonCode = "ok", applyWarnings?: string[]) {
       data = { id, name: `name-of-${id}` };
     } else if (url.startsWith("/api/v1/yaml/validate")) {
       data = {
-        documents: [{ index: 0, kind: "ConfigMap", name: "cm", valid: true }],
+        documents,
         valid: true,
         targetCluster: clusterHeader,
         targetGeneration: clusterHeader === LOCAL_CLUSTER_ID ? "local" : "gen",
@@ -238,6 +250,80 @@ test("Apply stays disabled until a preview pins a target, and editing unpins it"
   expect(button(root, "Apply").disabled).toBe(true);
   expect(root.textContent).not.toContain("Applies to");
   expect(root.textContent).not.toContain("all valid");
+});
+
+test("AI review requires a live, validated target and an edit unpins it", async () => {
+  const { useAuth } = await import("@/lib/auth.ts");
+  const auth = useAuth();
+  const before = auth.user.value;
+  const original = currentTarget();
+  const label = "Review change with AI";
+  const opened: unknown[] = [];
+  const capture = (e: Event) => {
+    opened.push((e as CustomEvent).detail);
+  };
+  window.addEventListener(investigationEvent, capture);
+  try {
+    switchCluster(LOCAL_CLUSTER_ID, "local");
+    auth.user.value = {
+      id: "alice",
+      username: "alice",
+      provider: "local",
+      kubernetesUsername: "alice",
+      kubernetesGroups: [],
+      roles: [],
+      aiEnabled: true,
+    };
+    const doc = {
+      index: 0,
+      kind: "Deployment",
+      name: "web",
+      valid: true,
+      live: {
+        apiVersion: "apps/v1",
+        resource: "deployments",
+        namespace: "default",
+        uid: "existing-uid",
+      },
+    };
+    stubFetch("ok", undefined, [doc]);
+    const root = await mount();
+    await type(root, "kind: Deployment\n# private draft");
+    expect(root.textContent).not.toContain(label);
+    await click(button(root, "Validate"));
+    expect(button(root, label).disabled).toBe(false);
+    await click(button(root, label));
+    expect(opened).toEqual([
+      {
+        intent: "review-change",
+        target: {
+          clusterId: "local",
+          generation: "local",
+          group: "apps",
+          version: "v1",
+          resource: "deployments",
+          namespace: "default",
+          name: "web",
+          uid: "existing-uid",
+        },
+      },
+    ]);
+    act(() => switchCluster("remote", "new-generation"));
+    expect(button(root, label).disabled).toBe(true);
+    act(() => switchCluster("local", "local"));
+    await type(root, "kind: Deployment\n# edited");
+    expect(root.textContent).not.toContain(label);
+    doc.live.apiVersion = "example.com/v1";
+    await click(button(root, "Validate"));
+    expect(button(root, label).disabled).toBe(true);
+    expect(calls.some((c) => c.url.includes("/ai/"))).toBe(false);
+  } finally {
+    window.removeEventListener(investigationEvent, capture);
+    mounted?.unmount();
+    mounted = null;
+    auth.user.value = before;
+    switchCluster(original.clusterId, original.generation);
+  }
 });
 
 test("after a switch the page names both clusters and Apply stays pinned", async () => {

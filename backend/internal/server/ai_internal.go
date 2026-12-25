@@ -48,12 +48,12 @@ type workerAPI struct {
 
 // NewAIWorkerServer owns its own listener and handler. Never register this
 // handler on the public router, even behind an administrator middleware.
-func NewAIWorkerServer(store workerQueue, cert tls.Certificate, roots *x509.CertPool, pools []string, transfers WorkerDispatch) (*http.Server, error) {
-	if store == nil || roots == nil || len(cert.Certificate) == 0 || cert.PrivateKey == nil || len(pools) == 0 {
+func NewAIWorkerServer(store workerQueue, cert tls.Certificate, roots *x509.CertPool, pools []string, transfers WorkerDispatch, scheduler *ai.Scheduler) (*http.Server, error) {
+	if store == nil || scheduler == nil || roots == nil || len(cert.Certificate) == 0 || cert.PrivateKey == nil || len(pools) == 0 {
 		return nil, errors.New("incomplete AI worker configuration")
 	}
 	api := &workerAPI{
-		store: store, scheduler: ai.NewScheduler(store, ai.DefaultPressurePolicy()), pools: slices.Clone(pools),
+		store: store, scheduler: scheduler, pools: slices.Clone(pools),
 		transfers: transfers, inflight: make(chan struct{}, 16), dispatching: make(chan struct{}, 16),
 	}
 	// Ephemeral signing key. A restart invalidates every outstanding grant.
@@ -127,7 +127,11 @@ func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Long provider calls cannot exhaust the slots needed for lease renewal.
 	slots := a.inflight
 	dispatch := r.URL.Path == "/worker/v1/dispatch"
-	if dispatch {
+	_, investigations := a.transfers.(interface {
+		Next(context.Context, contract.Lease) (string, error)
+	})
+	long := dispatch || investigations && r.URL.Path == "/worker/v1/next"
+	if long {
 		slots = a.dispatching
 	}
 	select {
@@ -171,7 +175,7 @@ func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timeout := 4 * time.Second
-	if dispatch {
+	if long {
 		timeout = 125 * time.Second
 		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + time.Second)); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -243,6 +247,12 @@ func (a *workerAPI) handle(ctx context.Context, path string, r contract.WorkerRe
 			break
 		}
 		out.Action = "wait"
+		if engine, ok := a.transfers.(interface {
+			Next(context.Context, contract.Lease) (string, error)
+		}); ok {
+			out.Action, err = engine.Next(ctx, l)
+			break
+		}
 		if a.transfers != nil {
 			var ready bool
 			ready, err = a.transfers.Ready(ctx, l)

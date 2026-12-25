@@ -9,6 +9,7 @@ import {
   readyAccessToken,
   refreshSession,
 } from "@/lib/api.ts";
+import { useAuth } from "@/lib/auth.ts";
 import {
   isReplayedLine,
   logLineTimestamp,
@@ -17,13 +18,23 @@ import {
   streamAuthFrame,
   streamErrorMessage,
 } from "@/lib/stream-state.ts";
+import { AskAI } from "@/src/components/ai/AskAI.tsx";
 import { SessionClusterBadge } from "@/src/components/SessionClusterBadge.tsx";
+import {
+  logSelectionUnavailable,
+  logWindow,
+  makeTarget,
+  maxSelectedLines,
+  unavailableLogMessage,
+} from "@/src/lib/ai-context.ts";
 import { type ClusterTarget, currentTarget } from "@/src/lib/cluster.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
+import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
 interface LogViewerProps {
+  podUID?: string;
   namespace: string;
   pod: string;
   containers: string[];
@@ -80,12 +91,14 @@ const EMPTY_TAB: TabState = {
 };
 
 export default function LogViewer({
+  podUID,
   namespace,
   pod,
   containers,
   initContainers = [],
 }: LogViewerProps) {
   const isClient = useIsClient();
+  const aiEnabled = useSignalValue(useAuth().user)?.aiEnabled;
   const [activeTab, setActiveTab] = useState(0);
   const [mode, setMode, modeRef] = useStateRef<"follow" | "snapshot">("follow");
   const [search, setSearch] = useState("");
@@ -605,9 +618,45 @@ export default function LogViewer({
     () => filterLines(splitLines, search),
     [splitLines, search],
   );
+  const selectionReason =
+    containers.length !== 1 || activeTab !== 0 || splitView
+      ? "Only the current logs of a single application container can be reviewed."
+      : previous
+        ? "Switch to the current container to review logs."
+        : search.trim()
+          ? "Clear the log filter before selecting consecutive lines."
+          : undefined;
+  const selectable = !!(aiEnabled && podUID && !selectionReason);
+  const [windowRange, setWindowRange] =
+    useState<ReturnType<typeof logWindow>>(null);
+  const unavailableWindow =
+    windowRange && logSelectionUnavailable(windowRange.since, activeLines);
+  const linesRef = useLatest(activeLines);
+  useEffect(() => {
+    setWindowRange(null);
+    if (!selectable) return;
+    function readSelection() {
+      const pre = preRefs.current[0];
+      const selection = document.getSelection();
+      if (!pre || !selection?.rangeCount || selection.isCollapsed) return;
+      const r = selection.getRangeAt(0);
+      if (!pre.contains(r.commonAncestorContainer)) {
+        setWindowRange(null);
+        return;
+      }
+      const start = lineIndex(pre, r.startContainer, r.startOffset, false);
+      const end = lineIndex(pre, r.endContainer, r.endOffset, true);
+      setWindowRange(logWindow(linesRef.current, start, end));
+    }
+    document.addEventListener("selectionchange", readSelection);
+    return () => document.removeEventListener("selectionchange", readSelection);
+  }, [selectable]);
+  const podTarget =
+    pinRef.current &&
+    makeTarget(pinRef.current, "pods", namespace, pod, podUID);
   const activeHtml = useMemo(
-    () => logPanelHtml(activeFiltered, search, loading),
-    [activeFiltered, search, loading],
+    () => logPanelHtml(activeFiltered, search, loading, selectable),
+    [activeFiltered, search, loading, selectable],
   );
   const splitHtml = useMemo(
     () => logPanelHtml(splitFiltered, search, loading),
@@ -835,6 +884,41 @@ export default function LogViewer({
       {/* Error */}
       {currentState.error && <ErrorBanner message={currentState.error} />}
 
+      {aiEnabled && podTarget && (
+        <div className="flex flex-wrap items-center gap-2">
+          <AskAI
+            intent="explain-selection"
+            target={
+              selectable && windowRange && !unavailableWindow
+                ? { ...podTarget, ...windowRange }
+                : null
+            }
+            disabledReason={
+              selectionReason ||
+              (unavailableWindow
+                ? unavailableLogMessage
+                : !windowRange
+                  ? `Select up to ${maxSelectedLines} consecutive timestamped lines from the last hour.`
+                  : undefined)
+            }
+          />
+          {selectable && windowRange && (
+            <>
+              <span className="font-mono text-xs text-text-secondary wrap-anywhere">
+                {windowRange.since} – {windowRange.until}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setWindowRange(null)}
+              >
+                Clear selection
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Log output */}
       {splitView ? (
         <div className="grid grid-cols-2 gap-2">
@@ -883,11 +967,46 @@ function filterLines(lines: LogLine[], search: string): LogLine[] {
   return lines.filter((line) => line.raw.toLowerCase().includes(q));
 }
 
+// Range boundaries can be inside colored text, between siblings, or on
+// the newline separating two spans. Only the numeric row index is read.
+function lineIndex(
+  pre: HTMLPreElement,
+  node: Node,
+  offset: number,
+  end: boolean,
+) {
+  let leaf: Node | null = node;
+  if (node === pre) leaf = pre.childNodes.item(end ? offset - 1 : offset);
+  if (leaf?.nodeType === Node.TEXT_NODE && leaf.parentNode === pre)
+    leaf = end ? leaf.previousSibling : leaf.nextSibling;
+  const el = leaf instanceof Element ? leaf : leaf?.parentElement;
+  const line = el?.closest<HTMLElement>("[data-log-line]");
+  if (!line || line.parentElement !== pre) return -1;
+  const index = Number(line.dataset.logLine);
+  // A drag may terminate at the first column of the following row or
+  // begin after the last character of the previous row, even inside ANSI spans.
+  if (leaf === node) {
+    const length = node instanceof Text ? node.length : node.childNodes.length;
+    if (offset === (end ? 0 : length)) {
+      let cursor: Node | null = node;
+      while (
+        cursor &&
+        cursor !== line &&
+        !(end ? cursor.previousSibling : cursor.nextSibling)
+      )
+        cursor = cursor.parentNode;
+      if (cursor === line) return index + (end ? -1 : 1);
+    }
+  }
+  return index;
+}
+
 /** Log content using pre-cached HTML + search highlighting on raw text. */
 function logPanelHtml(
   filteredLines: LogLine[],
   search: string,
   loading: boolean,
+  selectable = false,
 ): string {
   if (filteredLines.length === 0) {
     if (loading) return "Loading logs...";
@@ -897,6 +1016,10 @@ function logPanelHtml(
   const q = search.trim().toLowerCase();
 
   if (!q) {
+    if (selectable)
+      return filteredLines
+        .map((l, i) => `<span data-log-line="${i}">${l.html}</span>`)
+        .join("\n");
     // Fast path: no search, just join pre-computed HTML
     return filteredLines.map((l) => l.html).join("\n");
   }

@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -248,6 +249,9 @@ func (d *Dispatcher) watchDispatch(ctx context.Context, cancel context.CancelFun
 	}
 }
 
+// Only a failed reservation proves that a budget error preceded provider I/O.
+var errBudgetAdmission = fmt.Errorf("before dispatch: %w", contract.ErrBudgetExceeded)
+
 func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.Request, emit func(contract.Delta) error) (actual contract.Usage, err error) {
 	if d == nil || d.Store == nil || emit == nil {
 		return contract.Usage{}, contract.ErrDispatchUnavailable
@@ -293,6 +297,9 @@ func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.
 	}
 	a := contract.DispatchAttempt{Consent: c, AttemptID: attemptID, Digest: p.Digest(), Maximum: d.Maximum}
 	if err := d.Store.BeginDispatch(ctx, lease, a); err != nil {
+		if c.Purpose == "investigation" && c.Scope.AgentPin != "" && errors.Is(err, contract.ErrBudgetExceeded) {
+			return contract.Usage{}, errBudgetAdmission
+		}
 		return contract.Usage{}, dispatchError(err)
 	}
 	outcome := "denied"

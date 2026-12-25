@@ -481,9 +481,158 @@ remains eligible. After five healthy samples, allow one background-capable
 claim per fresh sample. Restore ordinary capacity after ten. These are
 provisional thresholds pending the ARM64 acceptance run.
 
+## Workload previews
+
+`POST /api/v1/ai/plans` accepts a JSON body with a fresh UUID
+`operationId`, a `grantId`, the `assignmentId` for a shared assignment,
+the selected registration `generation` and a `yaml` string (1 MiB maximum).
+The authenticated user and selected cluster determine the identity. The
+endpoint makes no inference request. It cannot execute or approve a plan.
+
+An administrator must set a `workload` object on the export grant through
+the policy API. For example, this grant fragment allows one named workload
+and an optional matching Service in the same namespace.
+
+```json
+{
+  "workload": {
+    "namespace": "team", "deployment": "web", "service": "entry",
+    "serviceAccount": "runner", "images": ["example/web:1"],
+    "maxReplicas": 2, "maxCpuMillis": 200, "maxMemoryBytes": 134217728,
+    "ports": [80, 8080]
+  }
+}
+```
+
+Bind a published Deployment revision to the destination. The effective
+policy must allow level 2 or 3 and exact targets. For a create, use
+`apps/v1/deployments/team/web/absent` and optionally
+`core/v1/services/team/entry/absent`. For updates replace `absent` with
+each live UID. Absence grants no investigation read access. Grants with
+the graph field and dependency-graph tool can include same-namespace
+ReplicaSet and Pod pins for bounded controller counts during updates.
+Unverified relationships remain unknown.
+
+Submit one apps/v1 Deployment with a single container, explicit replicas,
+CPU and memory requests and limits, the specified service account and
+`automountServiceAccountToken: false`. Set the Deployment matchLabels
+and template labels to exactly `app.kubernetes.io/name: web` for this
+example. An optional v1 ClusterIP Service uses the same selector and TCP
+ports targeting declared container ports. Owner references, external
+management markers, Secret references, arbitrary environment settings,
+mounts, privilege increases and additional resources are unsupported.
+
+The server checks discovery and reads as the caller. Each item shows
+the exact proposed create or version-pinned update, validated dry-run
+state without bookkeeping or status, a JSON merge diff, ownership and
+risks. Admission may reject or mutate the object. Without permission for
+the requested verb, the result is advisory and cannot be approved.
+Reusing the same operation ID revalidates the request and returns the
+original preview only if the pins and material result still match.
+Server-allocated ClusterIPs on create can vary and are never reserved.
+
+Migration `000054_ai_plans` stores the encrypted snapshot and ordered
+operation IDs. Previews expire after five minutes or sooner if the grant
+expires. Maintenance clears expired payloads and retains replay receipts
+and audit metadata. For operational rollback disable AI and retain the
+database and keyring. Downgrade refuses to discard plan or agent history.
+
+## Approving a workload
+
+Choose **Review workload** in the AI workspace, YAML editor or Deployment
+wizard. The review editor uses a separate copy. It never sends changes
+back to the ordinary Apply action. Generation uses a local template with
+the first allowed image and port. A matching wizard draft with the default
+selector adopts the required labels and service account, disables token
+mounting and fills missing resource values. Check those edits before
+previewing. Neither action sends a prompt to a provider.
+
+`GET /api/v1/ai/workloads` lists permitted Deployment targets for the
+selected cluster, including authorized creates. Discovery checks at most
+32 eligible assignments in ten seconds. An incomplete list is flagged.
+An empty list grants no access. A Service is offered only when its own
+target is authorized. Discovery does not confer write permission.
+
+Open `/ai#plan-{id}` in the original session to review a pending preview.
+`GET /api/v1/ai/plans/{id}` rechecks access, including Kubernetes reads.
+**Edit draft** retires the old preview before opening the editor, using
+the same `POST /api/v1/ai/plans/{id}/reject` request as **Reject** with
+the displayed plan's digest. Rejection and approval lock the same plan.
+Rejection skips pending items without creating an approval. Closing a
+review leaves it pending until rejection, approval or expiry. If the
+server cannot confirm retirement, check the operation before starting over.
+
+Level 3 requires an explicit workload grant, a live sign-in, Kubernetes
+permissions and PostgreSQL change receipts. AI stays off by default.
+Use level 2 when the cluster cannot enforce required final-state controls.
+An admission change can only be detected after a write has happened.
+
+Only the initiating human in the same session and cluster may submit
+`POST /api/v1/ai/plans/{id}/approve`. Send the exact lowercase preview
+`digest` and a fresh UUIDv4 `operationId` in JSON. Save the ID first.
+Do not send a replacement manifest. The response returns the operation
+ID on success. A consumed approval cannot be used again. On
+`execution_stopped`, a timeout or a lost response, check the operation
+before making another decision.
+
+The browser records `#operation-{operationId}.{planId}` in the address
+before submitting. Reloading this URL opens a read-only result view.
+The fragment holds only identifiers. It grants no access and includes
+no draft, credentials or session information. If the request was
+interrupted, the operation may still be unavailable. Check the selected
+cluster and reload the result before considering another change.
+
+`GET /api/v1/ai/operations/{operationId}` returns the owner's ordered
+results for the same cluster registration. Match each item to the preview
+by its own operation ID. A started item has a change receipt with that ID.
+The audit actions are `plan.approve` for the approval and `plan.execute`
+for each attempted item. An operation can be partially applied.
+
+* `pending` and `running` indicate an unfinished operation.
+* `succeeded` confirms the returned object matched the preview. It does
+  not establish rollout health.
+* `diverged` means Kubernetes accepted a material difference. Inspect
+  the live object before preparing a new preview.
+* `failed` indicates a rejection or preflight failure. Later objects
+  are `skipped`.
+* `uncertain` means the server cannot prove the outcome. Reconciliation
+  is read-only and requires a matching receipt and live object identity.
+  A matching name alone cannot establish a successful create.
+
+No automatic retry, resume or rollback occurs. Once the encrypted preview
+expires, status remains available but fresh admission comparisons stop.
+
+### Checking a rollout
+
+`GET /api/v1/ai/operations/{operationId}/verify` takes a read-only
+snapshot with a five-second deadline. The review polls every four seconds
+for up to two minutes, then marks unresolved health unknown and labels
+terminal findings as last observed. A successful
+write needs a matching receipt, object identity and admitted configuration.
+Deployment health also requires access to status, the current observed
+generation and all requested replicas updated and available. Service
+verification checks configuration only. It cannot prove endpoint readiness.
+Investigate partial writes, drift and unknown results before making another
+change. Reverting requires a new preview and approval.
+
+The three reads use the `eligibility.check` audit action with tools
+`workload-preview`, `plan.read` and `operation.verify`. Rejection uses
+`plan.preview` with tool `reject`. This flow adds no database migration.
+Disable AI to withdraw the review controls and keep existing receipts.
+
+For a live integration test, set `KUBECENTER_AI_TEST_KUBECONFIG` to an
+isolated local kind cluster named `byoai19-*` or `byoai20-*` and run
+`go test ./internal/ai/change -run '^TestAIRealAdmission$' -count=1 -v`
+from `backend/`. The test creates and removes a temporary namespace.
+To include PostgreSQL receipts, set `KUBECENTER_TEST_DATABASE_URL` to
+a disposable `postgresql://` database named `pr19api` or `pr20api` on 127.0.0.1 with
+an explicit port and `?sslmode=disable`. The test runs migrations there.
+
 ## Agent registry
 
 General Assistant (`general`) and SRE (`sre`) start at revision 1, level 1.
+Deployment (`deployment`) starts at revision 1, level 2. An explicit
+level 3 grant can make a preview eligible for a separate approval.
 Their fixed templates have no implicit routes, cluster permissions or model
 sessions. Cloning creates a draft with a new UUID. A clone of a built-in
 needs explicit selectors and a destination before publication.
@@ -494,6 +643,35 @@ specific version. Lists take `limit` (1–100, default 25) and `offset`.
 The latest draft can differ from `activeRev`. A zero active revision means
 there is no enabled publication. The tool catalog lists reviewed schemas.
 Until a native collector is registered its calls and model proposals fail closed.
+
+Native read tools accept only a single `target` from the approved scope,
+including namespace, resource name and UID. They use the authenticated
+identity on the selected cluster. No native tool executes a model response
+or sends data to a provider. Investigation orchestration is separate.
+
+Each collection has a 1 MiB response budget across Kubernetes reads,
+including related objects and identity rechecks. Oversized responses
+are rejected before Kubernetes object decoding. Projected evidence and
+log excerpts have separate, smaller limits. A graph or diagnostic cannot
+use a related read that finished after the approved time window. A log
+truncation marker is eligible only if receipt falls within that window.
+
+| Tool | Observation and limits |
+| --- | --- |
+| `deployment-status`, `metadata` | Projected Deployment health counters or permitted object identity |
+| `rollout` | Deployment rollout check for the current generation. Paused or unobserved progress is unknown. |
+| `events` v2 | Latest matching event summary from up to 32 events filtered by involved UID. Requires list access to events in that namespace. |
+| `dependency-graph`, `checks` | Verified Deployment, ReplicaSet and Pod relationships or a prioritized diagnostic result. Discovery uses at most eight related reads and cannot establish an absence of dependencies. |
+| `metrics` | CPU and memory totals from the named PodMetrics resource for the current pod lifetime and time window |
+| `logs` | One regular container, timestamped pod log subresource, last hour by default. At 200 lines, the profile byte ceiling (16 or 64 KiB) or an incomplete final line the excerpt is withheld. |
+
+The original get-only `events` v1 stays unbound, including in the SRE seed.
+For event listing, explicitly select v2 in a new agent revision.
+These tools do not use Loki, accept query expressions or capture incidents.
+Missing access never selects another cluster or a more privileged client.
+Treat every projected observation as untrusted data. A truncated graph or
+inconclusive check cannot establish that a change is safe. The catalog's
+`sanitized-diff` entry remains unbound until change analysis.
 
 POST to `/api/v1/ai/admin/agents/{id}/{action}` with a fresh UUID in
 `operationId` and the last observed head in `expectedRev` (zero for creation).
@@ -568,13 +746,152 @@ PostgreSQL records the active agent for each investigation. A second pin
 cannot reset the budget, and switching back requires fresh consent. Treat
 an interrupted run as closed to new pins. Start a new investigation to retry.
 
+## Private investigations
+
+Enable AI and its private worker listener. Configure a shared connection,
+import a verified streaming model report and grant an agent access to the
+selected cluster. Include `prompt`, `instructions`, `output` and the fields
+needed by the selected tools. Configure a budget that can reserve the
+verified context window and the encoded request bytes. The provider must
+report usage for exact settlement. No browser token enters a job.
+
+The backend loads optional installation approvals once at startup from
+`KUBECENTER_AI_INVESTIGATION_BINDINGS_FILE`. Mount a protected JSON file
+with a `routes` array of 1–256 entries (256 KiB total). A malformed file
+disables investigations. Without a file, only direct API-key adapters
+that need no separate identity approval can send. For example, replace
+the placeholders below with the approved LiteLLM route and a hex digest
+of its virtual key. Keep the credential itself in the connection.
+
+```json
+{
+  "routes": [{
+    "routeId": "<connection UUID>",
+    "revision": 1,
+    "model": "review",
+    "kind": "litellm",
+    "endpoint": "https://gateway.example.com/v1",
+    "credentialSHA256": "<64 hex characters>",
+    "auth": "virtual",
+    "tenant": "operations"
+  }]
+}
+```
+
+Use the auth modes and approved endpoints in **Private models and gateways**.
+OpenRouter also requires `upstream`. Gateway approvals support `responseModel`,
+`responseProvider` and `localOnly` as appropriate. For cloud identities
+use the same route ID, revision, model, kind and endpoint, with `principal`
+and the provider's `region`, `project` or `tenant` instead of gateway fields.
+Rotate the connection revision whenever an approval changes.
+
+### Authenticated API
+
+All paths below are relative to `/api/v1/ai`. Supply the selected cluster
+and a fresh operation UUID for each mutation with a JSON body. Treat
+messages, excerpts and model output as untrusted text. Never render as HTML.
+
+| Method and path | Behavior |
+| --- | --- |
+| POST `/investigations` | Send `operationId`, `grantId`, `message`, optional `assignmentId`, `temporary`, and optional `tool` with an exact `target` pin. Returns a new ID. |
+| GET `/investigations/{id}` | Read state, messages and evidence. At `awaiting_consent`, inspect the projected preview, scope, strict mode, job ID and digest before approving. |
+| GET `/investigations/{id}/evidence` | Read the authorized observations. |
+| GET `/investigations/{id}/events?after=N` | Follow an answer as authenticated NDJSON. Resume from the last complete line with the matching `X-AI-Cursor` header. |
+| POST `/investigations/{id}/messages` | Send `operationId`, the `jobId` from the reviewed detail, and a follow-up `message`, optionally with a tool and target. To resume a paused read after membership recovers, send `operationId`, `jobId` and `resume: true`. A missing or stale job ID returns 409 on a live thread. Review the new destination before retrying after a handoff. |
+| POST `/investigations/{id}/handoffs` | Choose a new grant or assignment with a fresh question. Only newly requested evidence accompanies the new question. Approval must be renewed. |
+| GET `/investigations` | List currently accessible private history for the owner and cluster. |
+| POST `/investigations/search` | Submit `query` in the request body to search authorized messages. |
+| DELETE `/investigations/{id}` | Reauthorize every source, stop any live run and remove the owner's history. |
+
+Contextual starts add `intent`, the cluster registration `generation`, a
+`tool` and an exact `target` such as `apps/v1/deployments/dev/web/<uid>`.
+Each start creates a separate investigation and requires fresh consent.
+Send only a question and references. The backend re-reads the resource
+with the caller's permissions on the selected cluster. A stale registration
+or a replacement object invalidates the request.
+
+| Intent | Required access and evidence |
+| --- | --- |
+| `investigate` | For a Deployment or Pod, use SRE with `dependency-graph` and the `graph` field. If the grant also permits `deployment-status` and the `status` field, the first Deployment preview includes a separate health observation. Related reads are limited to authorized pins in the same namespace. A partial graph cannot prove a dependency is absent. Other supported resources require an agent with `metadata`. |
+| `explain-selection` | Use a balanced or extended agent with the `logs` tool and field on a single-container Pod. Supply inclusive RFC 3339 timestamps `since` and `until` within the last hour, with up to nine fractional digits. The backend filters timestamped lines before projection, including all lines sharing either endpoint. It withholds malformed or truncated excerpts and any selection missing either endpoint. |
+| `review-change` | For a Deployment or Service, use an agent with effective level 2 or 3 and `metadata`. A Deployment also supports `deployment-status` with the `status` field. This action reads the live object only. Keep draft YAML local. |
+
+Authorized detail includes `intent` and the root `target` for the current
+contextual job. For selected logs, `scope.since` and `scope.until` show
+the exact observation interval. `scope.expiresAt` bounds the live run.
+Follow-ups stay within the same selection. Handoffs clear the context.
+
+If a verified Deployment has no projectable status counters, the preview
+marks its status incomplete and preserves the authorized graph. A missing
+counter does not establish that the rollout succeeded or failed.
+
+Select at most 199 consecutive lines. The collector reads from the start
+of the first selected second, so newer lines can bring even a small
+selection to the 200-line or byte limit. Hitting either limit or losing
+an endpoint pauses the job without releasing a log excerpt. A job with
+`reason: "selection_unavailable"` and `canFollowUp: false` has no preview
+to approve. Select fewer or newer lines and start a fresh investigation.
+
+The worker advances a single agent from queued through collecting, consent
+and running. A turn may request more approved reads or complete. The
+backend checks its live lease, exact agent revision, remaining calls,
+original deadline, membership, source access and model capabilities.
+Default consent permits in-scope follow-ups while valid. Strict mode
+requires another preview. Truncated answers are withheld. A lost send
+outcome stays uncertain and cannot be retried automatically.
+
+Private snapshots use authenticated encryption with a fixed 30-day expiry
+and a background purge. Each owner can retain 100 threads. The backend
+allows 32 live runs and 1 MiB per snapshot. All history reads, searches
+and deletions require current access to every contributing source from
+launch. Unavailable or replaced sources hide the thread, even from admins.
+Temporary chats are excluded from history and search. Their conversation
+payloads live only in process memory until stop, sign-out, expiry or
+restart. Job references, approval and audit metadata remain subject to
+their own retention rules. Restart never restores an agent's execution
+authority. OIDC membership requires sign-in within the last access-token
+lifetime. LDAP requires a fresh directory lookup under the configured
+user base. The login filter must match exactly one entry when its
+`{0}` placeholder receives the escaped Kubernetes username. If users log
+in with an alias, make sure the filter also accepts the mapped username.
+The returned DN and mapped username must still match the session.
+
+Private history is bound to the original actor and Kubernetes username.
+Changing the mapping hides prior conversations. Do not reassign both
+the same LDAP DN and mapped username under the same provider to another
+person. With equivalent source access, the application cannot distinguish
+the new owner from the previous one.
+
+### Following an investigation
+
+Start at `after=0`. Each newline commits one JSON event with `jobId`,
+`sequence`, `cursor` and `kind`. A `state`, `consent` or `terminal` frame carries
+`payload.state`. A `citation` frame references collected sources by `evidenceIds`.
+Read the authorized detail for current consent options and source contents.
+A `delta` carries `payload.text` from a screened assistant message. The
+provider response must finish, pass screening and settle before text is
+released. Delivery uses UTF-8 chunks of at most 16 KiB each.
+
+The server admits up to 16 concurrent readers per replica. Each segment
+lasts up to 14 seconds. Disconnecting releases the reader and leaves the
+job alone. Ignore incomplete final lines and repeated sequences. Reconnect
+with the last contiguous sequence and its opaque cursor until HTTP 204
+confirms that the reader has caught up at a pause or terminal state.
+An approved turn or follow-up can continue the same job. Handoff starts a
+new job and sequence. The initiating session owns the live stream.
+
+Every frame requires current access to all contributing sources. A scope
+change can close a response mid-stream. A hidden investigation returns 404.
+On a gap or HTTP 409 `cursor_expired`, discard the partial display and
+reload authorized detail. The browser helper `followAI` reports that fresh
+snapshot in `AICursorExpired.detail`. Snapshots saved before event indexing
+remain available through detail only. No inference is replayed.
+
 ## Consent and dispatch
 
-AI is off by default. The catalog alone cannot create a transfer. Until the
-investigation service supplies an owned action and a live source authorizer,
-approval and probe requests fail closed and workers cannot contact a model.
-The integration test uses the registered General Assistant, a synthetic
-action and a recording transport.
+AI is off by default. Only backend-owned investigation actions can send
+after preview and approval. Synthetic probes still require their own
+registered action. The lifecycle test uses a recording gateway transport.
 
 The authenticated API accepts these POST requests under `/api/v1/ai`.
 Use a new UUID for each operation and repeat it only for identical retries.

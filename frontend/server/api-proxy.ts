@@ -130,6 +130,12 @@ export async function handleApiProxy(
   const backendPath = pathname.startsWith("/api/")
     ? pathname.slice("/api/".length)
     : "";
+  const method = (req.method ?? "GET").toUpperCase();
+  const aiEvents =
+    method === "GET" &&
+    /^v1\/ai\/investigations\/[^/]+\/events$/.test(backendPath);
+  // Cover proxy-generated errors as well as private backend responses.
+  if (aiEvents) res.setHeader("Cache-Control", "private, no-store");
 
   // Validate path to prevent SSRF -- only allow v1/ prefixed paths, no traversal.
   if (!isValidBackendPath(backendPath)) {
@@ -166,8 +172,18 @@ export async function handleApiProxy(
   // HTML page).
   const manualRedirect = isOIDCRedirectPath(backendPath);
 
-  const method = (req.method ?? "GET").toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
+  const deadline = AbortSignal.timeout(timeoutMs);
+  // A dropped subscription should release the backend reader immediately,
+  // even while waiting for headers. The investigation itself keeps running.
+  const disconnect = aiEvents ? new AbortController() : undefined;
+  if (disconnect) {
+    const cursor = req.headers["x-ai-cursor"];
+    if (typeof cursor === "string") headers.set("x-ai-cursor", cursor);
+    res.once("close", () => {
+      if (!res.writableFinished) disconnect.abort();
+    });
+  }
 
   try {
     const backendRes = await fetch(target, {
@@ -188,13 +204,17 @@ export async function handleApiProxy(
       // server, accepts it and behaves identically, so a Bun-only test can
       // never see its absence; the stubbed-fetch test pins it instead.
       ...(hasBody ? { duplex: "half" as const } : {}),
-      redirect: manualRedirect ? "manual" : "follow",
-      signal: AbortSignal.timeout(timeoutMs),
+      // Keep the opaque resume cursor on the intended endpoint.
+      redirect: aiEvents ? "error" : manualRedirect ? "manual" : "follow",
+      signal: disconnect
+        ? AbortSignal.any([deadline, disconnect.signal])
+        : deadline,
     });
 
     res.statusCode = backendRes.status;
     for (const [name, value] of backendRes.headers) {
       const lower = name.toLowerCase();
+      if (aiEvents && lower === "cache-control") continue;
       if (lower === "set-cookie" || HOP_BY_HOP_HEADERS.includes(lower)) {
         continue;
       }
@@ -226,6 +246,7 @@ export async function handleApiProxy(
       res.on("error", reject);
     });
   } catch (err) {
+    if (disconnect?.signal.aborted) return;
     // Don't expose the internal backend URL in logs or responses.
     const isTimeout =
       err instanceof DOMException && err.name === "TimeoutError";
@@ -233,9 +254,11 @@ export async function handleApiProxy(
       "Proxy error:",
       isTimeout
         ? "backend timeout"
-        : err instanceof Error
-          ? err.message
-          : "unknown error",
+        : aiEvents
+          ? "AI event stream unavailable"
+          : err instanceof Error
+            ? err.message
+            : "unknown error",
     );
 
     if (res.headersSent) {

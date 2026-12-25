@@ -103,7 +103,7 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 	}
 	c := a.Config
 	if builtin, ok := contract.BuiltinAgent(a.ID); ok {
-		// Only the two fixed seed revisions inherit selectors from an explicit
+		// Only fixed seed revisions inherit selectors from an explicit
 		// export grant. Their empty selectors are never accepted for custom agents.
 		c = builtin.Config
 	} else if r.ValidateConfig(c) != nil || c.ClusterID != s.ClusterID || c.BindingID != s.BindingID || c.RouteID != s.RouteID || c.RouteRev != s.RouteRev || c.Model != s.Model ||
@@ -285,6 +285,14 @@ func (run *AgentRun) checkedDecision(ctx context.Context) (contract.Decision, co
 // context from scratch. Prior evidence references, memory and approvals are
 // intentionally absent. A stale handle cannot switch or spend again.
 func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract.Scope) (*AgentRun, error) {
+	return run.handoff(ctx, user, next, run.check, run.registry.Store.(AgentRunStore).SetAgentRun)
+}
+
+// Commit the next generation before retiring the live handle. Investigations
+// use a transaction that also replaces the queue slot and history snapshot.
+func (run *AgentRun) handoff(ctx context.Context, user *auth.User, next contract.Scope,
+	check func(context.Context, contract.Scope) (contract.Decision, error),
+	commit func(context.Context, contract.Scope, string, time.Time, int) error) (*AgentRun, error) {
 	l := run.limit
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -300,7 +308,7 @@ func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract
 	// admission. Narrow it before any of those steps, not just for tools.
 	next.MaxBytes = min(next.MaxBytes, l.maxBytes)
 	next.AgentPin = ""
-	fresh, err := run.registry.newAgentRun(ctx, next, run.check)
+	fresh, err := run.registry.newAgentRun(ctx, next, check)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +323,7 @@ func (run *AgentRun) Handoff(ctx context.Context, user *auth.User, next contract
 	}
 	deadline = deadline.UTC().Truncate(time.Microsecond)
 	level := min(l.level, fresh.limit.level)
-	if err = run.registry.Store.(AgentRunStore).SetAgentRun(ctx, fresh.scope, s.AgentPin, deadline, level); err != nil {
+	if err = commit(ctx, fresh.scope, s.AgentPin, deadline, level); err != nil {
 		return nil, err
 	}
 	l.deadline = deadline
@@ -377,16 +385,12 @@ func (run *AgentRun) Call(ctx context.Context, ref ToolRef, target string) (Evid
 		return Evidence{}, err
 	}
 	d.Level = min(l.level, d.Level)
-	d.Scope.MaxBytes = min(l.maxBytes-l.bytes, tool.MaxBytes)
-	if tool.Kind == "object" {
-		d.Scope.Fields = []string{tool.Field}
-	}
 	l.calls++
 	source, err := tool.Collect(ctx, cloneScope(d.Scope), target)
 	if err != nil || source.Target != target || source.Kind != tool.Kind || int64(len(source.Raw)) > tool.MaxBytes {
 		return Evidence{}, contract.ErrDispatchDenied
 	}
-	e, err := Project(d, source)
+	e, err := ProjectTool(d, tool, source, l.maxBytes-l.bytes)
 	if err != nil {
 		return Evidence{}, err
 	}
@@ -400,6 +404,8 @@ func (run *AgentRun) Call(ctx context.Context, ref ToolRef, target string) (Evid
 		return Evidence{}, err
 	}
 	l.bytes += int64(len(e.Sanitized))
-	run.evidenceIDs = append(run.evidenceIDs, e.ID)
+	if e.Available {
+		run.evidenceIDs = append(run.evidenceIDs, e.ID)
+	}
 	return e, nil
 }

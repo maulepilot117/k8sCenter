@@ -1,6 +1,13 @@
 import type { AgentRevision, Connection, Tool } from "@/lib/ai-editors.ts";
-import { ApiError, apiGet, apiPost, apiPut } from "@/lib/api.ts";
+import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
 import { currentTarget } from "@/lib/cluster.ts";
+import { uuidv4 } from "@/lib/uuid.ts";
+import {
+  type AIContext,
+  type AIIntent,
+  contextRequest,
+  normalizeContext,
+} from "@/src/lib/ai-context.ts";
 
 export interface PolicyRule {
   effect: "allow" | "deny";
@@ -30,10 +37,27 @@ export interface Grant {
   routeRev: number;
   rules: PolicyRule[];
   assignments?: Assignment[];
+  workload?: {
+    namespace: string;
+    deployment: string;
+    service?: string;
+    serviceAccount: string;
+    images: string[];
+    maxReplicas: number;
+    maxCpuMillis: number;
+    maxMemoryBytes: number;
+    ports: number[];
+  };
   // Older grants pin a single model and revision directly.
   agentId?: string;
   agentRev?: number;
   model?: string;
+}
+
+export function builtinAgentName(id: string) {
+  if (id === "general") return "General";
+  if (id === "sre") return "SRE";
+  if (id === "deployment") return "Deployment";
 }
 
 export interface PolicySet {
@@ -96,7 +120,7 @@ export interface Usage {
   unknownCostAttempts: number;
 }
 
-interface EligibleModel {
+export interface EligibleModel {
   grantId: string;
   assignmentId?: string;
   routeId: string;
@@ -128,6 +152,239 @@ interface Preferences {
   gatewayOnly: boolean;
   models: EligibleModel[];
   incomplete: boolean;
+}
+
+export interface ThreadSummary {
+  id: string;
+  agentId: string;
+  agentRev: number;
+  state: string;
+}
+export interface ThreadScope {
+  clusterId: string;
+  generation: string;
+  namespaces: string[];
+  targets: string[];
+  tools: string[];
+  fields: string[];
+  profile: string;
+  model: string;
+  routeId: string;
+  routeRev: number;
+  expiresAt: string;
+  since: string;
+  until: string;
+  maxBytes: number;
+}
+interface Message {
+  role: string;
+  content: string;
+}
+export interface Investigation extends ThreadSummary {
+  reason?: "selection_unavailable";
+  intent?: AIIntent;
+  target?: string;
+  jobId: string;
+  level?: number;
+  temporary: boolean;
+  canFollowUp: boolean;
+  messages?: Message[];
+  scope: ThreadScope;
+  evidence?: {
+    id: string;
+    kind: string;
+    target: string;
+    text: string;
+    observedAt: string;
+    truncated: boolean;
+    incomplete: boolean;
+  }[];
+  digest?: string;
+  strict?: boolean;
+  preview?: { messages: Message[]; tools?: unknown[]; maxOutputTokens: number };
+}
+
+export function validThread(id: string) {
+  return (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) &&
+    id !== "00000000-0000-0000-0000-000000000000"
+  );
+}
+
+export interface WorkloadChoice {
+  grantId: string;
+  assignmentId?: string;
+  level: number;
+  model: string;
+  workload: NonNullable<Grant["workload"]>;
+}
+
+export interface AIPlanItem {
+  operationId: string;
+  verb: "create" | "update";
+  target: string;
+  uid?: string;
+  resourceVersion?: string;
+  expectedAbsence: boolean;
+  ownership: string;
+  request: Record<string, unknown>;
+  dryRun?: Record<string, unknown>;
+  diff: Record<string, unknown>;
+  risks: string[];
+}
+
+export interface AIPlan {
+  id: string;
+  operationId: string;
+  revision: number;
+  digest: string;
+  clusterId: string;
+  generation: string;
+  agentId: string;
+  agentRev: number;
+  policyRev: number;
+  createdAt: string;
+  expiresAt: string;
+  advisory: boolean;
+  approvalEligible: boolean;
+  items: AIPlanItem[];
+  observations: string[];
+  predictions: string[];
+}
+
+export interface AIOperation {
+  operationId: string;
+  planId: string;
+  clusterId: string;
+  generation: string;
+  items: { operationId: string; status: string; receiptId?: string }[];
+}
+
+export interface AIVerification {
+  operationId: string;
+  items: {
+    operationId: string;
+    status: string;
+    observedGeneration?: number;
+    generation?: number;
+    availableReplicas?: number;
+    desiredReplicas?: number;
+  }[];
+}
+
+// Manifest bytes are accepted only by preview. Approval is bound to a
+// server-held snapshot and one operation ID, even across token refresh.
+export function changeAPI(clusterId: string, signal: AbortSignal) {
+  const opts = { clusterId, signal };
+  const path = (kind: "plans" | "operations", id: string) => {
+    if (!validThread(id)) throw new Error("Invalid change ID");
+    return `/v1/ai/${kind}/${id}`;
+  };
+  return {
+    choices: async () =>
+      (
+        await apiGet<{
+          generation: string;
+          choices: WorkloadChoice[];
+          incomplete: boolean;
+        }>("/v1/ai/workloads", opts)
+      ).data,
+    preview: async (choice: WorkloadChoice, generation: string, yaml: string) =>
+      (
+        await apiPost<AIPlan>(
+          "/v1/ai/plans",
+          {
+            operationId: uuidv4(),
+            grantId: choice.grantId,
+            assignmentId: choice.assignmentId,
+            generation,
+            yaml,
+          },
+          opts,
+        )
+      ).data,
+    read: async (id: string) =>
+      (await apiGet<AIPlan>(path("plans", id), opts)).data,
+    approve: async (id: string, digest: string, operationId: string) =>
+      (
+        await apiPost<{ operationId: string }>(
+          `${path("plans", id)}/approve`,
+          { digest, operationId },
+          opts,
+        )
+      ).data,
+    reject: async (id: string, digest: string) =>
+      (await apiPost(`${path("plans", id)}/reject`, { digest }, opts)).data,
+    operation: async (id: string) =>
+      (await apiGet<AIOperation>(path("operations", id), opts)).data,
+    verify: async (id: string) =>
+      (await apiGet<AIVerification>(`${path("operations", id)}/verify`, opts))
+        .data,
+  };
+}
+
+export function investigationAPI(clusterId: string, signal: AbortSignal) {
+  const opts = { clusterId, signal };
+  const root = "/v1/ai/investigations";
+  function thread(id: string) {
+    if (!validThread(id)) throw new Error("Invalid investigation");
+    return `${root}/${id}`;
+  }
+  const write = async <T>(path: string, body: object) =>
+    (
+      await apiPost<T>(
+        path,
+        { ...body, operationId: crypto.randomUUID() },
+        opts,
+      )
+    ).data;
+  return {
+    models: async () =>
+      (await apiGet<Preferences>("/v1/ai/me/settings", opts)).data,
+    detail: async (id: string) =>
+      (await apiGet<Investigation>(thread(id), opts)).data,
+    history: async (query: string) =>
+      (
+        await (query
+          ? apiPost<ThreadSummary[]>(`${root}/search`, { query }, opts)
+          : apiGet<ThreadSummary[]>(root, opts))
+      ).data ?? [],
+    start: (
+      model: EligibleModel,
+      message: string,
+      temporary: boolean,
+      context?: AIContext,
+    ) => {
+      const pin = currentTarget();
+      const checked =
+        context && normalizeContext(context.target, context.intent, pin);
+      const request = checked && contextRequest(checked, model);
+      if (context && (!request || pin.clusterId !== clusterId))
+        throw new ApiError(409, 409, "Investigation context changed");
+      return write<{ id: string }>(root, {
+        grantId: model.grantId,
+        assignmentId: model.assignmentId,
+        message,
+        temporary,
+        ...request,
+      });
+    },
+    message: (view: Investigation, message: string, pod?: string) =>
+      write(`${thread(view.id)}/messages`, {
+        jobId: view.jobId,
+        message,
+        ...(pod ? { tool: "logs", target: pod } : {}),
+      }),
+    resume: (view: Investigation) =>
+      write(`${thread(view.id)}/messages`, { jobId: view.jobId, resume: true }),
+    approve: (view: Investigation) =>
+      write(`${thread(view.id)}/consents`, {
+        jobId: view.jobId,
+        digest: view.digest,
+      }),
+    stop: (id: string) => write(`${thread(id)}/stop`, {}),
+    remove: (id: string) => apiDelete(thread(id), opts),
+  };
 }
 
 interface Retention {

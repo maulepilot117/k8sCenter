@@ -21,7 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kubecenter/kubecenter/internal/ai"
-	"github.com/kubecenter/kubecenter/internal/ai/provider"
+	"github.com/kubecenter/kubecenter/internal/ai/native"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -216,10 +216,13 @@ func main() {
 	var dbPing func(context.Context) error
 	var dbPool *pgxpool.Pool
 	var aiService *ai.Service
+	var aiStore *appstore.AIStore
+	var aiPool *pgxpool.Pool
 	var clusterMetricsStore *appstore.ClusterMetricsStore
 	var clusterLogsStore *appstore.ClusterLogsStore
 	if cfg.Database.URL != "" {
-		db, err := appstore.New(ctx, cfg.Database.URL, int32(cfg.Database.MaxConns), int32(cfg.Database.MinConns), logger)
+		ordinaryMax, aiMax := aiPoolSizes(cfg)
+		db, err := appstore.New(ctx, cfg.Database.URL, ordinaryMax, int32(cfg.Database.MinConns), logger)
 		if err != nil {
 			logger.Error("failed to connect to database, falling back to slog audit", "error", err)
 			auditLogger = audit.NewSlogLogger(logger)
@@ -232,17 +235,15 @@ func main() {
 			// Initialize settings, user, and cluster stores
 			dbPing = db.Ping
 			dbPool = db.Pool
-			aiStore := initAIStore(db, cfg)
-			var transfers *provider.Coordinator
+			aiStore, aiPool = openAIStore(ctx, db, cfg, aiMax)
+			if aiPool != nil {
+				defer aiPool.Close()
+			}
 			rotateAI := aiStore != nil && cfg.AI.KeyFile != ""
 			if aiStore != nil {
 				if router := initAIRouter(aiStore, cfg.AI, k8sClient.BaseConfig().Host); router != nil {
 					aiService = &ai.Service{Store: aiStore, Audit: aiStore, Usage: aiStore, Router: router}
 					aiService.Agents = &ai.Registry{Store: aiStore, Tools: ai.NativeTools(), Validate: aiService.ValidateAgentPublication}
-					// A catalog entry never creates an investigation action.
-					// Keep dispatch closed without an owned, authorized source.
-					transfers = &provider.Coordinator{Service: aiService, Store: aiStore}
-					aiService.Transfers = transfers
 				}
 			} else {
 				// Expiry is independent of provider access and key availability.
@@ -296,6 +297,15 @@ func main() {
 						next := time.Minute
 						recoverutil.Tick(ctx, logger, "AI record maintenance", func(ctx context.Context) {
 							behind := maintainAI(ctx, logger, aiStore, rotateAI)
+							if err := aiStore.PurgeThreads(ctx); err != nil {
+								logger.Warn("AI history purge failed")
+							}
+							if err := aiStore.PurgePlans(ctx); err != nil {
+								logger.Warn("AI preview purge failed")
+							}
+							if err := aiStore.PurgeJobContent(ctx); err != nil {
+								logger.Warn("AI job content purge failed")
+							}
 							if !cfg.AI.Enabled && !behind {
 								next = time.Hour
 							}
@@ -309,10 +319,6 @@ func main() {
 
 			// Close database on shutdown
 			defer db.Close()
-			if aiService != nil && cfg.AI.WorkerEnabled {
-				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, transfers)
-				defer stopWorkers()
-			}
 		}
 	} else {
 		auditLogger = audit.NewSlogLogger(logger)
@@ -497,6 +503,37 @@ func main() {
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
 	if aiService != nil {
 		aiService.Clients = clusterRouter
+		aiService.Session = server.NewAISessionResolver(sessions, authRegistry, userStore, passkeyService, settingsService, logger)
+		collector := native.Collector{Clients: clusterRouter, Authorize: aiService.AuthorizeCollection}
+		aiService.Agents.Tools = collector.Tools()
+		scheduler := ai.NewScheduler(aiStore, ai.DefaultPressurePolicy())
+		aiService.Operations = aiOperations(aiStore, aiPool, scheduler, cfg.AI.WorkerEnabled)
+		if cfg.AI.WorkerEnabled {
+			engine := ai.NewInvestigations(aiService, aiStore)
+			engine.Session = aiService.Session
+			if err := configureInvestigationProviders(engine, aiService.Router, os.Getenv("KUBECENTER_AI_INVESTIGATION_BINDINGS_FILE")); err != nil {
+				logger.Error("AI investigation bindings invalid, investigations unavailable")
+			} else {
+				aiService.Investigations = engine
+				aiService.Transfers = engine
+				observer := ai.NewPressureObserver(scheduler, aiPool.Ping, baseCS.CoreV1().Nodes())
+				go recoverutil.Safe(logger, "AI pressure observer", func() { observer.Run(ctx) })
+				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, engine, scheduler)
+				defer stopWorkers()
+				go recoverutil.Safe(logger, "AI investigation expiry", func() {
+					ticker := time.NewTicker(time.Second)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case now := <-ticker.C:
+							engine.Sweep(ctx, now)
+						}
+					}
+				})
+			}
+		}
 	} else if cfg.AI.Enabled {
 		logger.Warn("AI unavailable: verify PostgreSQL, dedicated AI key source and destination policy")
 	}

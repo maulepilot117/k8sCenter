@@ -60,6 +60,21 @@ func wantClaim(t *testing.T, scheduler *Scheduler, pool, want string) {
 }
 
 func TestAIPressure(t *testing.T) {
+	t.Run("observer", testPressureObserver)
+	t.Run("monitor failures", testPressureFailures)
+	t.Run("database window", testPressureDBWindow)
+	t.Run("pre-outage samples cannot restart dispatch", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := NewScheduler(schedulerQueue{}, DefaultPressurePolicy())
+			s.Observe(PressureSample{ObservedAt: time.Now(), Unavailable: true})
+			for i := 4; i >= 0; i-- {
+				p := healthyPressure()
+				p.ObservedAt = p.ObservedAt.Add(-time.Duration(i) * 15 * time.Second)
+				s.Observe(p)
+			}
+			wantClaim(t, s, "background", "")
+		})
+	})
 	for name, overload := range map[string]func(*PressureSample){
 		"CPU":      func(p *PressureSample) { p.CPUBusy = 85.1 },
 		"memory":   func(p *PressureSample) { p.MemoryAvailable = 14.9 },

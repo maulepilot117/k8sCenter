@@ -24,6 +24,7 @@ export default function TopBarV2() {
   const user = useSignalValue(userSignal);
   const namespace = useSignalValue(selectedNamespace);
   const isClient = useIsClient();
+  const aiEnabled = isClient && user?.aiEnabled === true;
   const [showUserMenu, setShowUserMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -148,7 +149,9 @@ export default function TopBarV2() {
             <circle cx="9" cy="9" r="6" />
             <path d="M13.5 13.5L17 17" />
           </svg>
-          <span>Search</span>
+          <span className={aiEnabled ? "max-sm:hidden" : undefined}>
+            Search
+          </span>
           <span
             className="max-md:hidden"
             style={{
@@ -165,12 +168,41 @@ export default function TopBarV2() {
         </button>
       </div>
 
-      {/* Right section: elevated window + theme + notifications + user */}
+      {/* Right section: elevated window + assistant + theme + notifications + user */}
       <div className="flex shrink-0 items-center gap-2 max-md:contents">
         {/* Open step-up window, when there is one */}
         <div className="max-md:order-1">
           <ElevatedIndicator />
         </div>
+
+        {aiEnabled && (
+          <button
+            type="button"
+            aria-label="AI assistant"
+            aria-keyshortcuts="Control+Shift+A Meta+Shift+A"
+            aria-haspopup="dialog"
+            title="AI assistant (Ctrl/⌘ + Shift + A)"
+            className="flex size-9 cursor-pointer items-center justify-center rounded-[9px] border border-border-subtle bg-elevated text-text-secondary hover:text-accent"
+            onClick={() =>
+              window.dispatchEvent(new CustomEvent("kc:ai-assistant"))
+            }
+          >
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 4H6a3 3 0 0 0-3 3v14l5-4h10a3 3 0 0 0 3-3v-3" />
+              <path d="M18 2q.5 3.5 4 4-3.5.5-4 4-.5-3.5-4-4 3.5-.5 4-4ZM7 10h4m-4 3h8" />
+            </svg>
+          </button>
+        )}
 
         {/* Light / dark */}
         <ThemeToggle />
@@ -180,6 +212,7 @@ export default function TopBarV2() {
 
         {/* Divider */}
         <div
+          className={aiEnabled ? "max-sm:hidden" : undefined}
           style={{
             width: "1px",
             height: "20px",

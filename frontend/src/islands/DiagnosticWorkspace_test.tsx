@@ -3,10 +3,8 @@ import { setAccessToken } from "@/lib/api.ts";
 import { act, fireEvent, render, setupDom } from "@/src/test-utils/render.tsx";
 
 /**
- * The diagnostics API refuses a remote cluster selection with 501
- * unsupported_platform (#532): the target, its pods and the blast radius are
- * resolved from the local cluster's informers. The workspace must say so
- * plainly rather than show the refusal as an error.
+ * Remote live diagnostics are independent of local-only incident capture.
+ * Older servers may still return a typed unsupported_platform refusal.
  *
  * The island only runs its mount effect when `IS_BROWSER` is true, which the
  * harness sets for this file and puts back afterwards.
@@ -17,7 +15,7 @@ setupDom({ browser: true });
 const { default: DiagnosticWorkspace } = await import(
   "./DiagnosticWorkspace.tsx"
 );
-const { fetchCurrentUser, logout } = await import("@/lib/auth.ts");
+const { fetchCurrentUser, logout, useAuth } = await import("@/lib/auth.ts");
 
 /**
  * Signs a user in, as the top bar's /auth/me load does: the capture button
@@ -177,6 +175,56 @@ test("a local result offers capture to an incident beside Re-scan", async () => 
   expect(capture?.getAttribute("aria-disabled")).toBe("false");
   const banner = capture?.parentElement?.parentElement;
   expect(banner?.textContent).toContain("Re-scan");
+});
+
+test("remote diagnostics pin the observed resource and never offer local capture after a switch", async () => {
+  const { switchCluster, currentTarget } = await import("@/src/lib/cluster.ts");
+  const original = currentTarget();
+  const auth = useAuth();
+  try {
+    switchCluster("remote-1", "gen-1");
+    await signIn();
+    const root = await mount(200, {
+      data: {
+        target: {
+          clusterId: "remote-1",
+          kind: "Pod",
+          name: "web",
+          namespace: "team-a",
+          resource: "pods",
+          version: "v1",
+          uid: "remote-uid",
+        },
+        results: [],
+        blastRadius: { directlyAffected: [], potentiallyAffected: [] },
+      },
+    });
+    expect(root.textContent).toContain("Pod/web in team-a");
+    expect(
+      root
+        .querySelector('[data-testid="capture-to-incident"]')
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(root.textContent).not.toContain("Investigate with SRE");
+    const user = auth.user.value;
+    if (!user) throw new Error("sign-in failed");
+    act(() => {
+      auth.user.value = { ...user, aiEnabled: true };
+    });
+    expect(root.textContent).toContain("Investigate with SRE");
+    act(() => {
+      switchCluster("local", "local");
+    });
+    expect(root.textContent).not.toContain("Investigate with SRE");
+    expect(
+      root.querySelectorAll('[data-testid="capture-to-incident"]'),
+    ).toHaveLength(0);
+    expect(root.textContent).not.toContain("Pod/web in team-a");
+  } finally {
+    act(() => {
+      switchCluster(original.clusterId, original.generation);
+    });
+  }
 });
 
 test("each picker field is named by its visible label", () => {

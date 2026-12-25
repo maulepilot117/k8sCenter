@@ -329,6 +329,32 @@ type diffBody struct {
 
 // --- Tests --------------------------------------------------------------
 
+func TestHandleValidate_LiveTarget(t *testing.T) {
+	obj := widget("gizmo", "default")
+	obj.SetUID("remote-uid")
+	fx := newFixture(t, nil, []runtime.Object{obj})
+	draft := strings.Replace(widgetYAML, "namespace: team-a", "uid: draft-uid", 1)
+	draft += "---\n" + strings.Replace(draft, "name: gizmo", "name: new", 1)
+	w := serve(fx.handler.HandleValidate, newRequest(http.MethodPost, "/yaml/validate", remoteClusterID, draft))
+	body := decodeData[struct {
+		Documents []struct {
+			Live map[string]string `json:"live"`
+		} `json:"documents"`
+		Valid bool `json:"valid"`
+	}](t, w)
+	if !body.Valid || len(body.Documents) != 2 {
+		t.Fatalf("validate = %s", w.Body.String())
+	}
+	live := body.Documents[0].Live
+	if len(live) != 4 || live["uid"] != "remote-uid" || live["resource"] != "widgets" || live["apiVersion"] != "example.com/v1" || live["namespace"] != "default" {
+		t.Fatalf("live target = %+v", live)
+	}
+	if body.Documents[1].Live != nil {
+		t.Fatalf("new resource used a draft identity: %+v", body.Documents[1].Live)
+	}
+	fx.local.assertUntouched(t)
+}
+
 func TestHandleValidate_RemoteUsesTargetMapper(t *testing.T) {
 	fx := newFixture(t, nil, nil)
 

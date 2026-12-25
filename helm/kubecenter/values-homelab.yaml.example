@@ -18,6 +18,13 @@
 
 replicaCount: 1
 
+# Keep AI off until the launch checks in docs/runbooks/byoai.md pass.
+# Homelab shares one job slot and queues at most 20 jobs. Audit is separate.
+ai:
+  enabled: false
+  profile: homelab
+  contentQuotaMiB: 256
+
 backend:
   image:
     repository: ghcr.io/maulepilot117/k8scenter-backend

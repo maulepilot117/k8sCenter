@@ -192,6 +192,15 @@ export async function logout(): Promise<void> {
     // Best-effort — clear local state regardless
   }
   setAccessToken(null);
+  // Other tabs may still be displaying private data without making requests.
+  // Never broadcast an identity, token or any content from this session.
+  try {
+    const channel = new window.BroadcastChannel("kc:sign-out");
+    channel.postMessage(null);
+    channel.close();
+  } catch {
+    // Restricted browser contexts must still complete local sign-out.
+  }
   userSignal.value = null;
   rbacSignal.value = null;
   scopeSignal.value = null;

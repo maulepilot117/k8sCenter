@@ -517,3 +517,84 @@ func TestAIConsentMigration(t *testing.T) {
 		t.Fatalf("approval lost after restarts: %v", err)
 	}
 }
+
+func TestAIPlansMigration(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	ctx := t.Context()
+	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
+	if err := m.Migrate(53); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO ai_budgets(id,starts_at,ends_at,calls,bytes,tokens) VALUES(gen_random_uuid(),now(),now()+interval '1 day',1,100,20)"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(version uint) {
+		t.Helper()
+		if v, dirty, err := m.Version(); err != nil || v != version || dirty {
+			t.Fatalf("expected clean %d, got %d dirty=%t: %v", version, v, dirty, err)
+		}
+		for _, table := range []string{"ai_plans", "ai_plan_items", "ai_approvals"} {
+			if columnExists(t, pool, table, "id") != (version == 54) {
+				t.Fatalf("unexpected %s at %d", table, version)
+			}
+		}
+		var existing, deployment bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_budgets WHERE calls=1),
+			EXISTS(SELECT FROM ai_agents WHERE id='deployment' AND active=1)`).Scan(&existing, &deployment); err != nil || !existing || deployment != (version == 54) {
+			t.Fatalf("existing=%t deployment=%t at %d: %v", existing, deployment, version, err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := m.Migrate(54); err != nil {
+			t.Fatal(err)
+		}
+		check(54)
+		if i == 0 {
+			if err := RollbackAIPlansMigration(ctx, url); err != nil {
+				t.Fatal(err)
+			}
+			check(53)
+		}
+	}
+	insert := `INSERT INTO ai_plans(id,operation_id,owner_id,revision,digest,created_at,expires_at,approval_eligible,ciphertext,key_version)
+	VALUES (gen_random_uuid(),gen_random_uuid(),'owner',1,decode(repeat('ab',32),'hex'),now(),now()+$1::interval,true,'opaque',1)`
+	if _, err := pool.Exec(ctx, insert, "6 minutes"); !isPgError(err, "23514") {
+		t.Fatalf("missing expiry bound: %v", err)
+	}
+	if _, err := pool.Exec(ctx, insert, "5 minutes"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE ai_plans SET owner_id='other'"); !isPgError(err, "P0001") {
+		t.Fatalf("mutable plan: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO ai_plan_items(plan_id,position) SELECT id,1 FROM ai_plans"); !isPgError(err, "23502") {
+		t.Fatalf("missing item operation: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO ai_plan_items(plan_id,position,operation_id) SELECT id,3,gen_random_uuid() FROM ai_plans"); !isPgError(err, "23514") {
+		t.Fatalf("missing item bound: %v", err)
+	}
+	approve := `INSERT INTO ai_approvals(plan_id,plan_revision,approver_id,operation_id,digest)
+	SELECT id,revision,owner_id,gen_random_uuid(),digest FROM ai_plans`
+	if _, err := pool.Exec(ctx, strings.Replace(approve, "owner_id", "'other'", 1)); !isPgError(err, "23503") {
+		t.Fatalf("cross-owner approval: %v", err)
+	}
+	if _, err := pool.Exec(ctx, approve); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, approve); !isPgError(err, "23505") {
+		t.Fatalf("duplicate approval: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM ai_approvals"); !isPgError(err, "P0001") {
+		t.Fatalf("consumption could be undone: %v", err)
+	}
+	if _, err := pool.Exec(ctx, strings.ReplaceAll(insert, "now()", "(now()-interval '10 minutes')"), "5 minutes"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, approve+" WHERE expires_at<now()"); !isPgError(err, "P0001") {
+		t.Fatalf("expired approval: %v", err)
+	}
+	if err := RollbackAIPlansMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatalf("retained plan guard: %v", err)
+	}
+	check(54)
+}

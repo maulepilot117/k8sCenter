@@ -129,6 +129,10 @@ spec:
             {{- $slots := include "kubecenter.aiSlots" . | fromYaml }}
             - name: KUBECENTER_AI_ENABLED
               value: "true"
+            - name: KUBECENTER_AI_PROFILE
+              value: {{ $ai.profile | quote }}
+            - name: KUBECENTER_AI_CONTENTQUOTAMIB
+              value: {{ $ai.contentQuotaMiB | default 0 | int | quote }}
             - name: KUBECENTER_AI_KEYFILE
               value: /etc/kubecenter/ai-key/keys.json
             - name: KUBECENTER_AI_GATEWAYONLY

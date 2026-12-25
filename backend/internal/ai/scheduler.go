@@ -16,10 +16,12 @@ type schedulerStore interface {
 // PressureSample uses percentages from 0 to 100. Report the oldest input's
 // observation time and set Unavailable if any required metric is missing.
 type PressureSample struct {
-	ObservedAt                       time.Time
-	CPUBusy, MemoryAvailable, IOWait float64
-	DBP95                            time.Duration
-	KubernetesPressure, Unavailable  bool
+	ObservedAt                                           time.Time
+	CPUBusy, MemoryAvailable, IOWait                     float64
+	DBP95                                                time.Duration
+	KubernetesPressure, Unavailable                      bool
+	ProcessCPU                                           float64
+	ProcessRSSBytes, ProcessReadBytes, ProcessWriteBytes uint64
 }
 
 type PressurePolicy struct {
@@ -44,6 +46,8 @@ type Scheduler struct {
 	policy         PressurePolicy
 	mu             sync.Mutex
 	last           time.Time
+	lastWorkerAt   time.Time
+	latest         PressureSample
 	high, healthy  int
 	paused, permit bool
 }
@@ -74,10 +78,22 @@ func (s *Scheduler) Observe(sample PressureSample) {
 	defer s.mu.Unlock()
 
 	now, p := time.Now(), s.policy
-	if p.SampleInterval == 0 || sample.KubernetesPressure || sample.Unavailable || sample.ObservedAt.IsZero() ||
-		sample.ObservedAt.After(now) || now.Sub(sample.ObservedAt) > p.MaxAge ||
+	stale := sample.ObservedAt.IsZero() || sample.ObservedAt.After(now) || now.Sub(sample.ObservedAt) > p.MaxAge
+	if p.SampleInterval == 0 || stale || sample.Unavailable ||
 		!pressurePercent(sample.CPUBusy) || !pressurePercent(sample.MemoryAvailable) ||
-		!pressurePercent(sample.IOWait) || sample.DBP95 < 0 {
+		!pressurePercent(sample.IOWait) || !pressurePercent(sample.ProcessCPU) || sample.DBP95 < 0 {
+		// Keep invalid values (including NaNs) out of the Operations response.
+		sample = PressureSample{ObservedAt: sample.ObservedAt, Unavailable: true, KubernetesPressure: sample.KubernetesPressure}
+	}
+	if sample.KubernetesPressure || sample.Unavailable {
+		s.latest = sample
+		// Late healthy observations from before a failure cannot count
+		// towards recovery, even before the first successful sample.
+		if stale {
+			s.last = now
+		} else if sample.ObservedAt.After(s.last) {
+			s.last = sample.ObservedAt
+		}
 		s.pause()
 		return
 	}
@@ -87,7 +103,7 @@ func (s *Scheduler) Observe(sample PressureSample) {
 	if sample.ObservedAt.Sub(s.last) < p.SampleInterval {
 		return
 	}
-	s.last = sample.ObservedAt
+	s.last, s.latest = sample.ObservedAt, sample
 	if sample.CPUBusy > p.MaxCPUBusy || sample.MemoryAvailable < p.MinMemoryAvailable ||
 		sample.IOWait > p.MaxIOWait || sample.DBP95 > p.MaxDBP95 {
 		s.high++
@@ -108,6 +124,33 @@ func (s *Scheduler) Observe(sample PressureSample) {
 	}
 }
 
+// Pressure returns only aggregate telemetry, without consuming a recovery
+// permit or making any calls to the cluster or database.
+func (s *Scheduler) Pressure() PressureStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.latest
+	age := time.Since(p.ObservedAt)
+	stale := p.ObservedAt.IsZero() || age < 0 || age > s.policy.MaxAge
+	return PressureStatus{
+		LastWorkerAt:       s.lastWorkerAt,
+		ObservedAt:         p.ObservedAt.UTC(),
+		Stale:              stale,
+		Unavailable:        p.Unavailable || p.ObservedAt.IsZero(),
+		KubernetesPressure: p.KubernetesPressure,
+		Paused:             stale || s.paused,
+		Recovering:         !stale && s.paused && s.healthy >= s.policy.ResumeAfter && s.policy.ResumeAfter > 0,
+		CPUBusy:            p.CPUBusy,
+		MemoryAvailable:    p.MemoryAvailable,
+		IOWait:             p.IOWait,
+		DBP95Ms:            float64(p.DBP95) / float64(time.Millisecond),
+		ProcessCPU:         p.ProcessCPU,
+		ProcessRSSBytes:    p.ProcessRSSBytes,
+		ProcessReadBytes:   p.ProcessReadBytes,
+		ProcessWriteBytes:  p.ProcessWriteBytes,
+	}
+}
+
 func (s *Scheduler) allowBackground() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -124,6 +167,9 @@ func (s *Scheduler) allowBackground() bool {
 
 // Claim lets the store check pressure after waiting for the queue lock.
 func (s *Scheduler) Claim(ctx context.Context, workerID, pool string) (contract.Lease, error) {
+	s.mu.Lock()
+	s.lastWorkerAt = time.Now().UTC()
+	s.mu.Unlock()
 	return s.store.ClaimScheduled(ctx, workerID, pool, s.allowBackground)
 }
 

@@ -39,11 +39,7 @@ type Handler struct {
 
 // diagnosticsResponse is the combined diagnostics + blast radius response.
 type diagnosticsResponse struct {
-	Target struct {
-		Kind      string `json:"kind"`
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-	} `json:"target"`
+	Target      SourceRef    `json:"target"`
 	Results     []resultWire `json:"results"`
 	BlastRadius *BlastResult `json:"blastRadius"`
 }
@@ -366,12 +362,10 @@ func (h *Handler) HandleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := diagnosticsResponse{
+		Target:      sourceRef(clusterID, target),
 		Results:     resultsWire(checks),
 		BlastRadius: blast,
 	}
-	resp.Target.Kind = kind
-	resp.Target.Name = name
-	resp.Target.Namespace = namespace
 
 	httputil.WriteData(w, resp)
 }

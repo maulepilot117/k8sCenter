@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/config"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 	"github.com/kubecenter/kubecenter/internal/server"
@@ -36,7 +37,7 @@ func workerPools(c *config.Config) []string {
 
 // Start separately from the public listener. A missing Secret, pool change
 // that still needs draining, or unavailable private port affects only AI.
-func startWorkerAPI(parent context.Context, log *slog.Logger, cfg *config.Config, s *store.AIStore, transfers server.WorkerDispatch) func() {
+func startWorkerAPI(parent context.Context, log *slog.Logger, cfg *config.Config, s *store.AIStore, transfers server.WorkerDispatch, scheduler *ai.Scheduler) func() {
 	pools := workerPools(cfg)
 	if len(pools) == 0 {
 		log.Warn("AI worker listener disabled by invalid pool or port configuration")
@@ -48,7 +49,7 @@ func startWorkerAPI(parent context.Context, log *slog.Logger, cfg *config.Config
 		defer close(done)
 		recoverutil.Safe(log, "AI worker listener", func() {
 			for ctx.Err() == nil {
-				err := serveWorkers(ctx, s, cfg.AI, pools, transfers)
+				err := serveWorkers(ctx, s, cfg.AI, pools, transfers, scheduler)
 				if ctx.Err() != nil || errors.Is(err, http.ErrServerClosed) {
 					return
 				}
@@ -64,7 +65,7 @@ func startWorkerAPI(parent context.Context, log *slog.Logger, cfg *config.Config
 	return func() { cancel(); <-done }
 }
 
-func serveWorkers(ctx context.Context, s *store.AIStore, cfg config.AIConfig, pools []string, transfers server.WorkerDispatch) error {
+func serveWorkers(ctx context.Context, s *store.AIStore, cfg config.AIConfig, pools []string, transfers server.WorkerDispatch, scheduler *ai.Scheduler) error {
 	cert, err := tls.LoadX509KeyPair(workerTLSDir+"tls.crt", workerTLSDir+"tls.key")
 	if err != nil {
 		return err
@@ -77,7 +78,7 @@ func serveWorkers(ctx context.Context, s *store.AIStore, cfg config.AIConfig, po
 	if !roots.AppendCertsFromPEM(ca) {
 		return errors.New("invalid AI worker CA")
 	}
-	srv, err := server.NewAIWorkerServer(s, cert, roots, pools, transfers)
+	srv, err := server.NewAIWorkerServer(s, cert, roots, pools, transfers, scheduler)
 	if err != nil {
 		return err
 	}

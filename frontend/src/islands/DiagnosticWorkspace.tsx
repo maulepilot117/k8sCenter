@@ -3,6 +3,7 @@ import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import { ApiError, apiGet } from "@/lib/api.ts";
+import { AskAI } from "@/src/components/ai/AskAI.tsx";
 import type { AffectedResource } from "@/src/islands/BlastRadiusPanel.tsx";
 import BlastRadiusPanel from "@/src/islands/BlastRadiusPanel.tsx";
 import CaptureToIncidentButton, {
@@ -10,14 +11,26 @@ import CaptureToIncidentButton, {
 } from "@/src/islands/CaptureToIncidentButton.tsx";
 import type { DiagnosticResult } from "@/src/islands/DiagnosticChecklist.tsx";
 import DiagnosticChecklist from "@/src/islands/DiagnosticChecklist.tsx";
-import { selectedCluster } from "@/src/lib/cluster.ts";
+import { makeTarget } from "@/src/lib/ai-context.ts";
+import {
+  type ClusterTarget,
+  clusterEpoch,
+  currentTarget,
+} from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 interface DiagnosticResponse {
-  target: { kind: string; name: string; namespace: string };
+  target: {
+    kind: string;
+    name: string;
+    namespace: string;
+    clusterId?: string;
+    resource?: string;
+    uid?: string;
+  };
   results: DiagnosticResult[];
   blastRadius: {
     directlyAffected: AffectedResource[];
@@ -67,10 +80,7 @@ export default function DiagnosticWorkspace() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The backend refuses diagnostics under a remote cluster selection with
-  // reason unsupported_platform (#532): the target, its pods and the blast
-  // radius come from the local cluster's informers. That is a fixed fact
-  // about the feature, not a failure, so it is not shown as an error.
+  // Older servers may still refuse live remote diagnostics.
   const [remoteUnsupported, setRemoteUnsupported] = useState(false);
 
   const [results, setResults] = useState<DiagnosticResult[]>([]);
@@ -84,19 +94,19 @@ export default function DiagnosticWorkspace() {
   const [truncationErrors, setTruncationErrors] = useState<
     Record<string, string>
   >({});
-  const [hasData, setHasData] = useState(false);
   // The resource the displayed results are for. The picker fields can change
   // after a run (the user typing, or the namespace following the top bar), so
   // the results' heading, Re-scan and Capture to incident read this, never
   // the live fields.
-  const [shown, setShown] = useState<{
-    namespace: string;
-    kind: string;
-    name: string;
-  }>({ namespace: "", kind: "", name: "" });
+  const epoch = useSignalValue(clusterEpoch);
+  const [shown, setShown] = useState<
+    (DiagnosticResponse["target"] & { pin: ClusterTarget }) | null
+  >(null);
+  const hasData = shown !== null && shown.pin.epoch === epoch;
 
   const fetchDiagnostics = useCallback(
     async (ns: string, k: string, n: string) => {
+      const pin = currentTarget();
       setLoading(true);
       setError(null);
       setRemoteUnsupported(false);
@@ -104,18 +114,20 @@ export default function DiagnosticWorkspace() {
       setTruncationErrors({});
       try {
         const resp = await apiGet<DiagnosticResponse>(
-          `/v1/diagnostics/${ns}/${k}/${n}`,
+          `/v1/diagnostics/${encodeURIComponent(ns)}/${encodeURIComponent(k)}/${encodeURIComponent(n)}`,
+          { clusterId: pin.clusterId },
         );
+        if (clusterEpoch.peek() !== pin.epoch) return;
         const data = resp.data;
         setResults(data.results);
         setDirectlyAffected(data.blastRadius.directlyAffected);
         setPotentiallyAffected(data.blastRadius.potentiallyAffected);
         setTruncated(data.blastRadius.truncated === true);
         setTruncationErrors(data.blastRadius.errors ?? {});
-        setShown({ namespace: ns, kind: k, name: n });
-        setHasData(true);
+        setShown({ ...data.target, pin });
       } catch (err) {
-        setHasData(false);
+        if (clusterEpoch.peek() !== pin.epoch) return;
+        setShown(null);
         if (err instanceof ApiError && err.reason === "unsupported_platform") {
           setRemoteUnsupported(true);
           return;
@@ -180,7 +192,16 @@ export default function DiagnosticWorkspace() {
     fetchDiagnostics(namespace, kind, name);
   };
 
-  const clusterId = useSignalValue(selectedCluster);
+  const aiTarget =
+    hasData && shown.resource && shown.clusterId === shown.pin.clusterId
+      ? makeTarget(
+          shown.pin,
+          shown.resource,
+          shown.namespace,
+          shown.name,
+          shown.uid,
+        )
+      : null;
   const criticalCount = results.filter(
     (r) => r.status === "fail" && r.severity === "critical",
   ).length;
@@ -276,10 +297,8 @@ export default function DiagnosticWorkspace() {
       {remoteUnsupported && (
         <div data-diagnostics-state="remote-unsupported">
           <Alert variant="info">
-            Resource diagnostics are not available for remote clusters. The
-            checks and the blast radius are built from the local cluster's live
-            resource cache, which remote clusters do not have. Switch to the
-            local cluster to investigate this resource.
+            Resource diagnostics are not available for remote clusters on this
+            server.
           </Alert>
         </div>
       )}
@@ -292,7 +311,7 @@ export default function DiagnosticWorkspace() {
         <>
           {/* Status Banner */}
           <div
-            className={`flex items-center justify-between rounded-lg border px-4 py-3 ${tone.banner}`}
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3 ${tone.banner}`}
           >
             <div className="flex items-center gap-3">
               <span className={`text-sm font-medium ${tone.text}`}>
@@ -310,9 +329,9 @@ export default function DiagnosticWorkspace() {
                 {shown.kind}/{shown.name} in {shown.namespace}
               </span>
             </div>
+            <AskAI target={aiTarget} intent="investigate" />
             <CaptureToIncidentButton
-              className="ml-auto mr-2"
-              clusterId={clusterId}
+              clusterId={shown.pin.clusterId}
               namespace={shown.namespace}
               kind={shown.kind}
               name={shown.name}
