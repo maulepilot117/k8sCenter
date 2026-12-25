@@ -38,7 +38,7 @@ type Repository interface {
 	AdmitMonitor(context.Context, contract.MonitorRun, int) (string, error)
 	ReviewMonitor(context.Context, string, string, int64) error
 	CompleteMonitor(context.Context, contract.Lease, string, string) error
-	CheckLease(context.Context, contract.Lease) error
+	BeginMonitorDispatch(context.Context, contract.Lease) error
 }
 
 type MonitorService struct {
@@ -50,7 +50,9 @@ type MonitorService struct {
 var eventID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 
 func validConfig(c contract.MonitorConfig) bool {
-	if c.IdentityID == "" || c.GrantID == "" || len(strings.Split(c.Target, "/")) != 6 ||
+	target := strings.Split(c.Target, "/")
+	if c.IdentityID == "" || c.GrantID == "" || len(target) != 6 ||
+		c.Source == "rollout" && target[2] != "deployments" ||
 		!slices.Contains([]string{"alert", "rollout", "diagnostic"}, c.Source) ||
 		!slices.Contains([]string{"info", "warning", "critical"}, c.Severity) ||
 		!slices.Equal(c.Fields, []string{"metadata", "output"}) ||
@@ -175,7 +177,7 @@ func (s *MonitorService) Approve(ctx context.Context, u *auth.User, cluster, id,
 // Dispatch is invoked only from the mTLS lease channel. The admission check
 // is repeated by the dispatcher immediately before each provider transfer.
 func (s *MonitorService) Dispatch(ctx context.Context, l contract.Lease) error {
-	if err := s.Store.CheckLease(ctx, l); err != nil {
+	if err := s.Store.BeginMonitorDispatch(ctx, l); err != nil {
 		return err
 	}
 	r, err := s.Store.MonitorRun(ctx, l.JobID)

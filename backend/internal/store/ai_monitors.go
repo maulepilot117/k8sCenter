@@ -308,6 +308,26 @@ func (s *AIStore) MonitorRun(ctx context.Context, job string) (contract.MonitorR
 	return r, nil
 }
 
+// BeginMonitorDispatch admits one handler per lease epoch. Duplicate worker
+// requests must not run even the error-finalization path of the winner.
+func (s *AIStore) BeginMonitorDispatch(ctx context.Context, l contract.Lease) error {
+	return s.queueTx(ctx, func(tx pgx.Tx) error {
+		if err := lockLease(ctx, tx, l); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE ai_monitor_runs SET dispatch_epoch=$3
+			WHERE job_id=$1 AND dispatch_epoch<$3
+			AND EXISTS (SELECT FROM ai_jobs WHERE `+liveJob+` AND attempt_id IS NULL)`, l.JobID, l.WorkerID, l.Epoch)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return contract.ErrLeaseLost
+		}
+		return nil
+	})
+}
+
 // CompleteMonitor publishes a finding and releases its lease atomically.
 // A stale definition or refused save must never leave a successful provider
 // transfer eligible for another worker. Roll back only the rejected publication,
@@ -348,7 +368,9 @@ func (s *AIStore) CompleteMonitor(ctx context.Context, l contract.Lease, status,
 		}
 		// Quota updates may wait for other writers. Fence after the wait.
 		tag, err := tx.Exec(ctx, `UPDATE ai_jobs SET status=$4,worker_id=NULL,lease_until=NULL WHERE `+liveJob+`
-			AND (attempt_id IS NULL OR $4='uncertain')
+			AND (attempt_id IS NULL OR ($4='uncertain' AND EXISTS (
+				SELECT FROM ai_dispatches d WHERE d.attempt_id=ai_jobs.attempt_id
+				AND d.epoch=$3 AND d.outcome='uncertain')))
 			AND EXISTS (SELECT FROM ai_monitor_runs WHERE job_id=$1)`, l.JobID, l.WorkerID, l.Epoch, status)
 		if err != nil {
 			return err

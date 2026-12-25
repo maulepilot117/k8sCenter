@@ -69,7 +69,7 @@ func readMonitorApproval(path string, m contract.Monitor) (monitorApproval, erro
 		_, _, _, uid, kind := ai.NativeTarget(a.Target)
 		if len(validation.IsDNS1123Label(a.ID)) != 0 || seen[a.ID] || !canonical(a.GrantID) || !canonical(a.RouteID) || a.RouteRev < 1 ||
 			a.AssignmentID != "" && !canonical(a.AssignmentID) || a.ExpiresAt.IsZero() || !a.Budget.ValidMaximum() || !a.Budget.CostKnown ||
-			kind == "" || uid == "absent" || !slices.Contains([]string{"alert", "rollout", "diagnostic"}, a.Source) ||
+			kind == "" || uid == "absent" || a.Source == "rollout" && kind != "Deployment" || !slices.Contains([]string{"alert", "rollout", "diagnostic"}, a.Source) ||
 			strings.HasPrefix(a.OwnerUsername, "kubecenter-monitor:") {
 			return zero, deny
 		}

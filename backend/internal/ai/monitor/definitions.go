@@ -135,5 +135,11 @@ func (s *MonitorService) Run(ctx context.Context, u *auth.User, cluster, id, job
 	if r.Held && !r.Approved && !r.ExpiresAt.After(time.Now()) {
 		return contract.MonitorRun{}, contract.ErrNoJob
 	}
+	// Authorization and decryption may outlast a disable or reassignment.
+	// The old encrypted run is still valid historical data in either case.
+	current, err := s.Get(ctx, u, cluster, id)
+	if err != nil || current.State != "active" || current.OwnerID != u.ID || current.Revision != r.Revision {
+		return contract.MonitorRun{}, contract.ErrNoJob
+	}
 	return r, nil
 }

@@ -44,6 +44,7 @@ CREATE INDEX ai_monitor_suppressed ON ai_monitor_events(created_at) WHERE job_id
 -- routing record after erasing private event details and findings.
 CREATE TABLE ai_monitor_runs (
     job_id UUID PRIMARY KEY REFERENCES ai_monitor_events(job_id),
+    dispatch_epoch BIGINT NOT NULL DEFAULT 0 CHECK (dispatch_epoch >= 0),
     monitor_id UUID NOT NULL REFERENCES ai_monitors(id),
     revision BIGINT NOT NULL CHECK (revision > 0),
     held BOOLEAN NOT NULL,

@@ -70,6 +70,10 @@ func NewDispatch(service *ai.Service, db dispatchStore, prepare func(ai.Route, c
 		}}
 		d := ai.Dispatcher{Store: db, Service: &scoped, Purpose: "monitor", ConsentID: r.JobID, Maximum: c.Budget, PreviewedAt: time.Now(),
 			Authorize: func(ctx context.Context, request contract.Request) (*auth.User, time.Time, error) {
+				fresh, err := db.InvestigationModel(ctx, s.RouteID, s.RouteRev, s.Model)
+				if err != nil || !reflect.DeepEqual(fresh, model) {
+					return nil, time.Time{}, contract.ErrDispatchDenied
+				}
 				u, live, err := recheck(ctx)
 				if err != nil {
 					return nil, time.Time{}, err
@@ -83,10 +87,6 @@ func NewDispatch(service *ai.Service, db dispatchStore, prepare func(ai.Route, c
 				}
 				if live.Strict && !r.Approved {
 					return nil, time.Time{}, contract.ErrConsentRequired
-				}
-				fresh, err := db.InvestigationModel(ctx, s.RouteID, s.RouteRev, s.Model)
-				if err != nil || !reflect.DeepEqual(fresh, model) {
-					return nil, time.Time{}, contract.ErrDispatchDenied
 				}
 				return u, r.ExpiresAt, nil
 			},

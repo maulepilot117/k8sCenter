@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -109,6 +110,8 @@ func TestAIMonitorDispatch(t *testing.T) {
 	}{
 		{"reviewed", []string{"Check the deployment."}, "Check the deployment."},
 		{"unattended", []string{"Inspect status."}, "Inspect status."},
+		{"duplicate", []string{"Inspect status."}, "Inspect status."},
+		{"withdrawn", nil, ""},
 		{"oversize", []string{strings.Repeat("x", 8193)}, ""},
 		{"sensitive", []string{"Authorization: Bea", "rer sentinel-do-not-send"}, ""},
 		{"revoked", nil, ""},
@@ -124,6 +127,22 @@ func TestAIMonitorDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			transfer := &monitorTransfer{text: tc.text}
+			reads := 0
+			if tc.name == "withdrawn" {
+				// After binding, the authority reads the owner UID first.
+				// Withdraw during the dispatcher's independent eligibility read.
+				transfer.before = func() {
+					f.onOwnerRead = func() {
+						reads++
+						if reads == 2 {
+							if err := os.Remove(path); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				}
+				defer func() { f.onOwnerRead = nil }()
+			}
 			if tc.name == "revoked" {
 				transfer.before = func() { f.denied = f.delegate }
 			}
@@ -160,8 +179,21 @@ func TestAIMonitorDispatch(t *testing.T) {
 			if err != nil || lease.JobID != id {
 				t.Fatal("claim", err)
 			}
+			if tc.name == "duplicate" {
+				// Interleave the duplicate while the first call has a reserved attempt.
+				transfer.before = func() {
+					transfer.before = nil
+					if err := mgr.Dispatch(ctx, lease); !errors.Is(err, contract.ErrLeaseLost) {
+						t.Errorf("duplicate dispatch: %v", err)
+					}
+				}
+			}
 			err = mgr.Dispatch(ctx, lease)
-			if (err == nil) != (tc.want != "") || transfer.sends != 1 && tc.name != "revoked" || tc.name == "revoked" && (transfer.sends != 0 || f.denied == "") {
+			wantSends := 1
+			if tc.name == "revoked" || tc.name == "withdrawn" {
+				wantSends = 0
+			}
+			if (err == nil) != (tc.want != "") || transfer.sends != wantSends || tc.name == "revoked" && f.denied == "" || tc.name == "withdrawn" && reads < 2 {
 				t.Fatalf("transfers %d, dispatch %v", transfer.sends, err)
 			}
 			if transfer.sends == 1 {

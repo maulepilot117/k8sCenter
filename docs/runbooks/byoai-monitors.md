@@ -111,7 +111,9 @@ existing ID for the same revision. The owner can use `GET /monitors`,
 latest 20 runs of an active revision and read individual results.
 The inbox is private to the owner. No external notification is sent.
 
-Strict policy or either `unattended` flag set to false holds the job locally.
+The backend rejects an unattended configuration unless the operator also
+allows it. Strict policy or a monitor configured with `unattended` set to
+false holds the job locally.
 Review the prompt and deadline, then send `POST /monitors/{id}/runs/{job}/approve`
 with `{"revision":2}` as owner. Expired approvals cannot release work.
 Interactive approvals cannot authorize monitor transfers. Approval and

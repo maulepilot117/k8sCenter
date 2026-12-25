@@ -90,6 +90,12 @@ func TestAIMonitorAuthority(t *testing.T) {
 		return m
 	}
 	m := create()
+	invalid := c
+	invalid.Source = "rollout"
+	invalid.Target = "core/v1/pods/dev/web/abc"
+	if _, err := service.Create(ctx, owner, "local", invalid); !errors.Is(err, contract.ErrInvalidJob) {
+		t.Error("rollout preview accepted Pod", err)
+	}
 	e := Trigger{EventID: "one", Source: "alert", TargetUID: "abc", ObservedAt: now, RuleRevision: m.Revision, Origin: "alertmanager", Transition: "firing"}
 	var job string
 	for range 100 {
@@ -170,6 +176,20 @@ func TestAIMonitorAuthority(t *testing.T) {
 	must(service.Dispatch(ctx, lease))
 	if transfers != 1 || service.Dispatch(ctx, lease) == nil || transfers != 1 {
 		t.Fatal("replay")
+	}
+	if run, err := service.Run(ctx, owner, "local", m.ID, id); err != nil || run.Finding != "summary" {
+		t.Fatal("missing owner finding", err)
+	}
+	live := service.Authority
+	service.Authority = func(ctx context.Context, snapshot contract.Monitor) (*auth.User, contract.Decision, error) {
+		u, d, err := live(ctx, snapshot)
+		snapshot.OwnerID, snapshot.State = "replacement", "draft"
+		snapshot.Revision++
+		must(s.PutMonitor(ctx, snapshot))
+		return u, d, err
+	}
+	if run, err := service.Run(ctx, owner, "local", m.ID, id); !errors.Is(err, contract.ErrNoJob) || run.Finding != "" {
+		t.Fatal("former owner read finding across reassignment", err)
 	}
 }
 

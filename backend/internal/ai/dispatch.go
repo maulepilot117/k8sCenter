@@ -365,6 +365,23 @@ func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.
 			if blocked == nil {
 				blocked = recheck(streamCtx)
 			}
+			if blocked == nil && c.Purpose == "monitor" {
+				// Eligibility and route resolution can block after the first
+				// owner/delegation snapshot. Refresh those pins at the one-shot
+				// transport gate, then fence the revision and lease again.
+				user, end, err := d.Authorize(streamCtx, q)
+				switch {
+				case err != nil:
+					blocked = dispatchError(err)
+				case user == nil || user.ID != c.Scope.ActorID || user.SessionID != c.Scope.SessionID || end.Before(deadline):
+					blocked = contract.ErrDispatchDenied
+				default:
+					blocked = d.Store.CheckDispatch(streamCtx, lease, a)
+					if blocked != nil {
+						blocked = dispatchError(blocked)
+					}
+				}
+			}
 			if blocked == nil {
 				blocked = checkCtx.Err()
 			}

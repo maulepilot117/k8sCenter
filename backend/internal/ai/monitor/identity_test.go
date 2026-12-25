@@ -29,13 +29,14 @@ type monitorFixture struct {
 	ai.PolicyStore
 	ai.AgentStore
 	ai.ConnectionStore
-	policy     contract.PolicySet
-	agent      contract.AgentRevision
-	connection contract.Connection
-	t          *testing.T
-	denied     string
-	delegate   string
-	replaced   string
+	policy      contract.PolicySet
+	agent       contract.AgentRevision
+	connection  contract.Connection
+	t           *testing.T
+	denied      string
+	delegate    string
+	replaced    string
+	onOwnerRead func()
 }
 
 func (f *monitorFixture) Policies(context.Context, string) (contract.PolicySet, error) {
@@ -76,7 +77,14 @@ func (f *monitorFixture) DynamicClientForCluster(_ context.Context, cluster, use
 		uid = "other"
 	}
 	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"namespace": "prod", "name": "web", "uid": uid}}}
-	return dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), obj), nil
+	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), obj)
+	if user == "alice" && f.onOwnerRead != nil {
+		client.PrependReactor("get", "deployments", func(ktest.Action) (bool, runtime.Object, error) {
+			f.onOwnerRead()
+			return false, nil, nil
+		})
+	}
+	return client, nil
 }
 
 func TestMonitorAuthorityLive(t *testing.T) {

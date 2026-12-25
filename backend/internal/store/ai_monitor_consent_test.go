@@ -78,6 +78,9 @@ func testMonitorConsent(t *testing.T, reviewed bool) {
 	if err := s.CheckDispatch(ctx, l, a); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.CompleteMonitor(ctx, l, "uncertain", ""); !errors.Is(err, contract.ErrLeaseLost) {
+		t.Fatalf("closed unsettled attempt: %v", err)
+	}
 	if err := s.EndDispatch(ctx, l, a, a.Maximum, "success"); err != nil {
 		t.Fatal(err)
 	}
