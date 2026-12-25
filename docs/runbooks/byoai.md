@@ -59,11 +59,66 @@ upgrades for a window when the backend can be briefly unavailable.
   Check usage before starting another investigation. Never truncate
   accounting tables.
 
+## Set up a shared model
+
+With AI enabled, select the intended cluster and open **Settings → AI Settings**.
+Expand **AI setup**. A saved shared connection stays on the server. You can
+reuse it without entering the key again or enabling personal credentials.
+
+1. Choose **Find models → Fetch models** in Routing. This contacts the
+   provider for a catalog with the saved credential. It sends no prompt.
+   Select the exact approved model. Unsaved choices last only on this page.
+2. Choose **Set limits**. Check existing windows before creating a budget.
+   The example fills empty fields for five calls over 24 hours. Review the
+   values before saving. All applicable windows must cover a reservation.
+   Creating a second budget cannot relax a tighter limit.
+3. Choose **Choose access**. For a first investigation, keep **Read-only
+   investigation**, **Only me**, strict consent and the 30-day expiry.
+   Browse namespaces and check one Deployment. A guided save checks the
+   current UID and your read access directly with Kubernetes. Reselect the
+   resource if its identity changes. Review who can send which
+   fields and save the grant. Existing grants can have multiple assignments.
+   Review the effect on other assignments before changing shared rules.
+4. Choose **Verify model**. Reuse verified observations when available.
+   **Review test** shows the fixed synthetic prompt, destination and limits.
+   **Approve and run once** may incur a provider charge. Only an administrator
+   covered by the grant can approve. Cancel or let the confirmation expire
+   to skip the call. If the result is uncertain, check usage and audit
+   records before retrying. Missing usage can retain the full reservation.
+5. Choose **Check access**. This checks your current eligibility, model,
+   interactive or shared worker and available budget without sending a prompt.
+   The model picker checks up to 32 assignments and 128 target reads. Choose
+   a listed assignment if yours falls outside those limits. When the budget
+   fits the smallest request but falls below the agent's byte limit, check
+   the actual transfer size in the preview before approving. Open the selected
+   Deployment, choose **Investigate with SRE** and verify the agent and
+   model match your selection. Review the proposed transfer before allowing
+   it. **Review change with AI** uses live state and a description of the
+   proposed change. It excludes draft YAML and grants no apply permission.
+
+| Connection | Model selection and verification |
+| --- | --- |
+| Anthropic, Gemini | Fetch the catalog. The test needs usable limits for the selected model. Import a report if metadata is insufficient. |
+| OpenAI | Fetch up to 400 model IDs and import a verified report. If the list is partial, enter the exact approved ID manually. |
+| Azure OpenAI, Bedrock, Vertex AI, LiteLLM, OpenRouter, Ollama, LM Studio, vLLM, custom compatible endpoints | Enter the approved model or deployment ID manually and import a verified report. |
+
+An installation operator can [import verified model observations](../../backend/internal/ai/README.md#import-verified-model-observations)
+for the exact connection revision. A streaming test does not verify tool
+support. For log troubleshooting, stage a compatible custom agent revision
+in advanced grant editing, verify tool support and publish it in **Agents**.
+Select an authorized single-container Pod and review log disclosure.
+
+People using a shared model can open **AI Preferences → Connections** to
+see shared access and open the AI workspace. Select the granted model there.
+Personal keys are optional and require a connection that allows them.
+
 ## Read Operations
 
 Administrators can refresh **AI Settings → Operations**. The audited
 `GET /api/v1/ai/admin/operations` snapshot reports installation totals and
-local backend measurements. A recent poll can come from any worker pool.
+local backend measurements. A recent poll in `lastWorkerAt` can come from any
+worker pool. Setup requires a shared or interactive poll within the last
+minute in `lastInteractiveWorkerAt`.
 Check individual worker deployments and leases before diagnosing a missing
 worker. A busy worker can renew without polling. Provider counts include
 failures and uncertain outcomes among the last 100 dispatch outcomes within

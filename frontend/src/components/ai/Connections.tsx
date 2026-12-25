@@ -105,12 +105,14 @@ export function Connections({ settings, reload, admin }: Props) {
             ? admin
               ? "Replace shared connection"
               : "Rotate personal key"
-            : "Add connection"}
+            : admin
+              ? "Add connection"
+              : "Add personal key"}
         </h2>
         {edit && (
           <Alert variant="warning">
             {admin
-              ? "Replacing this connection invalidates its grants and removes all dependent personal keys. Re-enter a key or explicitly clear it."
+              ? "Replacing this connection invalidates its grants and verified model reports and removes all dependent personal keys. Re-enter a key or explicitly clear it."
               : "Rotating your key invalidates grants for the previous revision."}
           </Alert>
         )}
@@ -251,23 +253,25 @@ export function Connections({ settings, reload, admin }: Props) {
               : "Use your own key with a destination approved by your administrator."}
           </p>
         </div>
-        <Button
-          disabled={busy || !canAdd || !!revoke}
-          onClick={() => {
-            setError("");
-            setTested(undefined);
-            setEdit(null);
-          }}
-        >
-          Add connection
-        </Button>
+        {canAdd && (
+          <Button
+            disabled={busy || !!revoke}
+            onClick={() => {
+              setError("");
+              setTested(undefined);
+              setEdit(null);
+            }}
+          >
+            {admin ? "Add connection" : "Add personal key"}
+          </Button>
+        )}
       </div>
       {feedback}
       {!rows.length && (
         <p className="rounded-lg border border-dashed border-border-primary px-4 py-6 text-center text-sm text-text-secondary">
           {canAdd
             ? "No connections yet."
-            : "No approved gateways for personal keys."}
+            : "Personal keys are off for all connections. An administrator can enable Allow personal keys in AI Settings. Shared access works separately."}
         </p>
       )}
       {rows.map((c) => (

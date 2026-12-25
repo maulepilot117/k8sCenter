@@ -49,46 +49,28 @@ func (s *Service) PersonalSettings(ctx context.Context, u *auth.User, cluster st
 	if p.ClusterID != cluster || p.BindingID == "" || !ValidPolicies(p) {
 		return zero, contract.ErrConflict
 	}
-	// Keep a single page load bounded even with 64 grants x 64 assignments.
-	checks, reads := 32, 128
-	subject := contract.Scope{ActorID: u.ID, Groups: u.KubernetesGroups}
-grants:
-	for _, g := range p.Grants {
-		first := slices.IndexFunc(g.Rules, func(r contract.Policy) bool { return r.Effect == "allow" })
-		if first < 0 || !matchesSubject(g.Rules[first], subject) {
+	choices, incomplete := personalCandidates(p, contract.Scope{ActorID: u.ID, Groups: u.KubernetesGroups})
+	out.Incomplete = incomplete
+	for _, choice := range choices {
+		d, err := s.Eligible(ctx, u, cluster, choice.grant, choice.assignment)
+		if errors.Is(err, contract.ErrDispatchDenied) {
 			continue
 		}
-		choices := g.Assignments
-		if choices == nil {
-			choices = []contract.Assignment{{}}
+		if err != nil {
+			return zero, err
 		}
-		for _, a := range choices {
-			if checks == 0 || reads < len(g.Rules[first].Targets) {
-				out.Incomplete = true
-				break grants
-			}
-			checks--
-			reads -= len(g.Rules[first].Targets)
-			d, err := s.Eligible(ctx, u, cluster, g.ID, a.ID)
-			if errors.Is(err, contract.ErrDispatchDenied) {
-				continue
-			}
-			if err != nil {
-				return zero, err
-			}
-			if !d.Allowed {
-				continue
-			}
-			q := d.Scope
-			if q.BindingID != p.BindingID || q.Generation != p.Generation || q.PolicyRev != p.Revision {
-				return zero, contract.ErrConflict
-			}
-			out.Models = append(out.Models, ModelChoice{
-				GrantID: g.ID, AssignmentID: q.AssignmentID, RouteID: q.RouteID, RouteRev: q.RouteRev,
-				Model: q.Model, AgentID: q.AgentID, AgentRev: q.AgentRev, Profile: q.Profile,
-				Fields: q.Fields, Tools: append([]string{}, q.Tools...), Strict: d.Strict, Level: d.Level, ExpiresAt: q.ExpiresAt.UTC(),
-			})
+		if !d.Allowed {
+			continue
 		}
+		q := d.Scope
+		if q.BindingID != p.BindingID || q.Generation != p.Generation || q.PolicyRev != p.Revision {
+			return zero, contract.ErrConflict
+		}
+		out.Models = append(out.Models, ModelChoice{
+			GrantID: choice.grant, AssignmentID: q.AssignmentID, RouteID: q.RouteID, RouteRev: q.RouteRev,
+			Model: q.Model, AgentID: q.AgentID, AgentRev: q.AgentRev, Profile: q.Profile,
+			Fields: q.Fields, Tools: append([]string{}, q.Tools...), Strict: d.Strict, Level: d.Level, ExpiresAt: q.ExpiresAt.UTC(),
+		})
 	}
 	// Never combine entries across a concurrent policy replacement.
 	if len(out.Models) > 0 {
@@ -103,6 +85,40 @@ grants:
 		out.Models = slices.DeleteFunc(out.Models, func(c ModelChoice) bool { return !c.ExpiresAt.After(now) })
 	}
 	return out, nil
+}
+
+type personalCandidate struct{ grant, assignment string }
+
+// Bound the picker and readiness to the same ordered set, without repeating
+// the live authorization reads for every unrelated assignment during setup.
+func personalCandidates(p contract.PolicySet, subject contract.Scope) ([]personalCandidate, bool) {
+	checks, reads := 32, 128
+	var candidates []personalCandidate
+	for _, g := range p.Grants {
+		first := slices.IndexFunc(g.Rules, func(r contract.Policy) bool { return r.Effect == "allow" })
+		if first < 0 || !matchesSubject(g.Rules[first], subject) {
+			continue
+		}
+		choices := g.Assignments
+		if choices == nil {
+			choices = []contract.Assignment{{}}
+		}
+		for _, a := range choices {
+			if checks == 0 || reads < len(g.Rules[first].Targets) {
+				return candidates, true
+			}
+			checks--
+			reads -= len(g.Rules[first].Targets)
+			candidates = append(candidates, personalCandidate{g.ID, a.ID})
+		}
+	}
+	return candidates, false
+}
+
+// InPersonalCatalog checks only the picker limits for an already eligible scope.
+func InPersonalCatalog(p contract.PolicySet, q contract.Scope, grantID string) bool {
+	candidates, _ := personalCandidates(p, q)
+	return slices.Contains(candidates, personalCandidate{grantID, q.AssignmentID})
 }
 
 // TestPersonalConnection is a local configuration check. Connections joins

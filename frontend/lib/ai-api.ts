@@ -536,10 +536,11 @@ export function replaceGrants(
   policy: PolicySet,
   grants: Grant[],
   signal: AbortSignal,
+  guidedGrant?: string,
 ) {
   return apiPut<PolicySet>(
     "/v1/ai/admin/policies",
-    { ...policy, grants, operationId: uuidv4() },
+    { ...policy, grants, operationId: uuidv4(), guidedGrant },
     { signal, clusterId: policy.clusterId },
   );
 }
@@ -720,6 +721,7 @@ export interface OperationsSnapshot {
   pressure: {
     observedAt?: string;
     lastWorkerAt: string;
+    lastInteractiveWorkerAt?: string;
     stale: boolean;
     unavailable: boolean;
     kubernetesPressure: boolean;

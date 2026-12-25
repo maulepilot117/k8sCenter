@@ -117,21 +117,15 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	}
 	r.pending = nil
 	m, err := i.Model(ctx, q.RouteID, q.RouteRev, q.Model)
-	if err != nil || m.Model != q.Model || m.RouteRev != q.RouteRev || m.RouteID != q.RouteID || m.ContextLimit == nil || *m.ContextLimit < 2 || m.Streaming == nil || !*m.Streaming {
+	if err != nil {
 		return contract.ErrDispatchDenied
 	}
-	r.model = Model{ID: m.Model, ContextLimit: m.ContextLimit, Streaming: m.Streaming, Tools: m.Tools, UsageSupport: m.UsageSupport, StructuredOutput: m.StructuredOutput}
-	output := min(int64(1024), *m.ContextLimit/2)
-	maximum := contract.Usage{Bytes: q.MaxBytes, BytesKnown: true, InputTokens: *m.ContextLimit - output, InputKnown: true, OutputTokens: output, OutputKnown: true}
-	req := contract.Request{Scope: q, MaxOutputTokens: output}
-	if !safeText([]byte(cfg.Instructions)) {
-		return contract.ErrDispatchDenied
+	model, maximum, req, err := investigationEnvelope(q, m, cfg.Instructions)
+	if err != nil {
+		return err
 	}
-	req.Messages = []contract.Message{{Role: "system", Content: cfg.Instructions}}
+	r.model = model
 	req.Messages = append(req.Messages, r.h.Messages[r.firstMessage:]...)
-	// Each user prompt is also a projected source. Use a fresh opaque reference
-	// for this action, never the owner, session, grant or investigation ID.
-	req.EvidenceIDs = []string{uuid.NewString()}
 	if r.memory != nil {
 		text, err := i.memoryObservation(ctx, u, q, *r.memory, r.h.Level)
 		if err != nil {
@@ -174,6 +168,19 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 		r.consent = contract.Consent{}
 	}
 	return nil
+}
+
+// Share the mandatory framing and token reservation with offline setup checks.
+func investigationEnvelope(q contract.Scope, m contract.ModelSnapshot, instructions string) (Model, contract.Usage, contract.Request, error) {
+	if m.Model != q.Model || m.RouteRev != q.RouteRev || m.RouteID != q.RouteID || m.ContextLimit == nil || *m.ContextLimit < 2 || m.Streaming == nil || !*m.Streaming || !safeText([]byte(instructions)) {
+		return Model{}, contract.Usage{}, contract.Request{}, contract.ErrDispatchDenied
+	}
+	model := Model{ID: m.Model, ContextLimit: m.ContextLimit, Streaming: m.Streaming, Tools: m.Tools, UsageSupport: m.UsageSupport, StructuredOutput: m.StructuredOutput}
+	output := min(int64(1024), *m.ContextLimit/2)
+	maximum := contract.Usage{Bytes: q.MaxBytes, BytesKnown: true, InputTokens: *m.ContextLimit - output, InputKnown: true, OutputTokens: output, OutputKnown: true}
+	// Each prompt needs a fresh opaque source reference, never an identity or grant ID.
+	req := contract.Request{Scope: q, MaxOutputTokens: output, Messages: []contract.Message{{Role: "system", Content: instructions}}, EvidenceIDs: []string{uuid.NewString()}}
+	return model, maximum, req, nil
 }
 
 // Advance accepts only backend-generated collection tickets. A worker can

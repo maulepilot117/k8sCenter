@@ -64,6 +64,8 @@ export interface AgentConfig {
   maxBytes: number;
 }
 export interface AgentRevision {
+  // Only supplied on catalog heads with a newer draft.
+  publication?: AgentRevision;
   id: string;
   revision: number;
   activeRev: number;
@@ -159,6 +161,8 @@ export function connectionPayload(
 // The server or transport error may contain echoed inputs. Do not display it.
 export function editorError(error: unknown) {
   if (error instanceof ApiError) {
+    if (error.reason === "grant_target_changed")
+      return "A selected resource changed or is no longer readable. Check your access and reselect the resource in the shared grant.";
     if (error.reason === "budget_exceeded")
       return "AI budget exhausted. Check the current limits and renewal date.";
     switch (error.status) {

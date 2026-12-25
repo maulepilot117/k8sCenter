@@ -480,3 +480,104 @@ test("a double-clicked confirm sends one restart request", async () => {
   await flush();
   expect(held).toHaveLength(1);
 });
+
+test("change review pins the live Deployment and excludes an edited YAML draft", async () => {
+  enterBrowser();
+  setAccessToken("test-token");
+  const { useAuth } = await import("@/lib/auth.ts");
+  const { currentTarget, switchCluster } = await import("@/src/lib/cluster.ts");
+  const { investigationEvent, contextRequest } = await import(
+    "@/src/lib/ai-context.ts"
+  );
+  const auth = useAuth();
+  const original = auth.user.value;
+  const cluster = currentTarget();
+  const opened: import("@/src/lib/ai-context.ts").AIContext[] = [];
+  const capture = (e: Event) => {
+    opened.push((e as CustomEvent).detail);
+  };
+  window.addEventListener(investigationEvent, capture);
+  try {
+    switchCluster("local", "local");
+    location.hash = "#yaml";
+    const requests: string[] = [];
+    stubFetch((url) => {
+      requests.push(url);
+      return url.includes("/v1/resources/deployments/default/web")
+        ? DEPLOYMENT
+        : [];
+    });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = host;
+    const user = {
+      id: "alice",
+      username: "alice",
+      provider: "local",
+      kubernetesUsername: "alice",
+      kubernetesGroups: [],
+      roles: [],
+      aiEnabled: false,
+    };
+    auth.user.value = user;
+    mount(root, <ResourceDetail {...PROPS} />);
+    await flush();
+    const label = "Review change with AI";
+    expect(root.textContent).not.toContain(label);
+    act(() => {
+      auth.user.value = { ...user, aiEnabled: true };
+    });
+    expect(button(root, "Investigate with SRE").disabled).toBe(false);
+    act(() => button(root, "Edit").click());
+    await flush();
+    const editor = root.querySelector(
+      "[data-testid=yaml]",
+    ) as HTMLTextAreaElement;
+    act(() => {
+      editor.value += "\n# private draft";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => button(root, label).click());
+    expect(opened).toEqual([
+      {
+        intent: "review-change",
+        target: {
+          clusterId: "local",
+          generation: "local",
+          group: "apps",
+          version: "v1",
+          resource: "deployments",
+          namespace: "default",
+          name: "web",
+          uid: "uid-1",
+        },
+      },
+    ]);
+    const model = {
+      level: 1,
+      profile: "restricted",
+      agentId: "deployment",
+      tools: ["deployment-status"],
+      fields: ["prompt", "instructions", "output", "status"],
+    };
+    expect(contextRequest(opened[0], model)).toBeNull();
+    expect(contextRequest(opened[0], { ...model, level: 2 })).toEqual({
+      intent: "review-change",
+      target: "apps/v1/deployments/default/web/uid-1",
+      generation: "local",
+      tool: "deployment-status",
+    });
+    expect(
+      requests.some(
+        (url) => url.includes("/ai/") || url.includes("/yaml/apply"),
+      ),
+    ).toBe(false);
+    act(() => switchCluster("remote", "replacement"));
+    expect(root.textContent).not.toContain(label);
+  } finally {
+    window.removeEventListener(investigationEvent, capture);
+    if (host) unmount(host);
+    auth.user.value = original;
+    switchCluster(cluster.clusterId, cluster.generation);
+  }
+});

@@ -42,15 +42,16 @@ func DefaultPressurePolicy() PressurePolicy {
 // Scheduler is shared by the workers polling one backend. The store owns
 // priority and the cross-replica slot limits.
 type Scheduler struct {
-	Pause          *PauseController
-	store          schedulerStore
-	policy         PressurePolicy
-	mu             sync.Mutex
-	last           time.Time
-	lastWorkerAt   time.Time
-	latest         PressureSample
-	high, healthy  int
-	paused, permit bool
+	Pause                   *PauseController
+	store                   schedulerStore
+	policy                  PressurePolicy
+	mu                      sync.Mutex
+	last                    time.Time
+	lastWorkerAt            time.Time
+	lastInteractiveWorkerAt time.Time
+	latest                  PressureSample
+	high, healthy           int
+	paused, permit          bool
 }
 
 // NewScheduler accepts a complete policy. Invalid policies disable
@@ -134,21 +135,22 @@ func (s *Scheduler) Pressure() PressureStatus {
 	age := time.Since(p.ObservedAt)
 	stale := p.ObservedAt.IsZero() || age < 0 || age > s.policy.MaxAge
 	return PressureStatus{
-		LastWorkerAt:       s.lastWorkerAt,
-		ObservedAt:         p.ObservedAt.UTC(),
-		Stale:              stale,
-		Unavailable:        p.Unavailable || p.ObservedAt.IsZero(),
-		KubernetesPressure: p.KubernetesPressure,
-		Paused:             stale || s.paused,
-		Recovering:         !stale && s.paused && s.healthy >= s.policy.ResumeAfter && s.policy.ResumeAfter > 0,
-		CPUBusy:            p.CPUBusy,
-		MemoryAvailable:    p.MemoryAvailable,
-		IOWait:             p.IOWait,
-		DBP95Ms:            float64(p.DBP95) / float64(time.Millisecond),
-		ProcessCPU:         p.ProcessCPU,
-		ProcessRSSBytes:    p.ProcessRSSBytes,
-		ProcessReadBytes:   p.ProcessReadBytes,
-		ProcessWriteBytes:  p.ProcessWriteBytes,
+		LastWorkerAt:            s.lastWorkerAt,
+		LastInteractiveWorkerAt: s.lastInteractiveWorkerAt,
+		ObservedAt:              p.ObservedAt.UTC(),
+		Stale:                   stale,
+		Unavailable:             p.Unavailable || p.ObservedAt.IsZero(),
+		KubernetesPressure:      p.KubernetesPressure,
+		Paused:                  stale || s.paused,
+		Recovering:              !stale && s.paused && s.healthy >= s.policy.ResumeAfter && s.policy.ResumeAfter > 0,
+		CPUBusy:                 p.CPUBusy,
+		MemoryAvailable:         p.MemoryAvailable,
+		IOWait:                  p.IOWait,
+		DBP95Ms:                 float64(p.DBP95) / float64(time.Millisecond),
+		ProcessCPU:              p.ProcessCPU,
+		ProcessRSSBytes:         p.ProcessRSSBytes,
+		ProcessReadBytes:        p.ProcessReadBytes,
+		ProcessWriteBytes:       p.ProcessWriteBytes,
 	}
 }
 
@@ -170,6 +172,9 @@ func (s *Scheduler) allowBackground() bool {
 func (s *Scheduler) Claim(ctx context.Context, workerID, pool string) (contract.Lease, error) {
 	s.mu.Lock()
 	s.lastWorkerAt = time.Now().UTC()
+	if pool == "interactive" || pool == "shared" {
+		s.lastInteractiveWorkerAt = s.lastWorkerAt
+	}
 	s.mu.Unlock()
 	if s.Pause.Paused() {
 		return contract.Lease{}, contract.ErrNoJob

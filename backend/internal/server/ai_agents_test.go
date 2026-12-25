@@ -78,6 +78,43 @@ func (m *agentAPIStore) CompleteAgentTest(_ context.Context, actor, id string, f
 	return nil
 }
 
+type publicationStore struct {
+	ai.AgentStore
+	ids    []string
+	active []contract.AgentRevision
+}
+
+func (m *publicationStore) ActiveAgents(_ context.Context, ids []string) ([]contract.AgentRevision, error) {
+	m.ids = append(m.ids, ids...)
+	return m.active, nil
+}
+
+func TestAgentCatalogPublications(t *testing.T) {
+	store := &publicationStore{active: []contract.AgentRevision{
+		{ID: "current", Revision: 2, ActiveRev: 2, State: "published"},
+		{ID: "republished", Revision: 4, ActiveRev: 4, State: "published"},
+		{ID: "disabled", Revision: 2, ActiveRev: 0, State: "published"},
+	}}
+	rows, err := agentCatalog(t.Context(), store, []contract.AgentRevision{
+		{ID: "current", Revision: 3, ActiveRev: 2, State: "draft"},
+		{ID: "republished", Revision: 3, ActiveRev: 2, State: "draft"},
+		{ID: "disabled", Revision: 3, ActiveRev: 2, State: "draft"},
+		{ID: "new", Revision: 1, State: "draft"},
+		{ID: "sre", Revision: 1, ActiveRev: 1, State: "published"},
+	})
+	if err != nil || !slices.Equal(store.ids, []string{"current", "republished", "disabled"}) {
+		t.Fatalf("requested publications %v: %v", store.ids, err)
+	}
+	if len(rows) != 5 || rows[0].Revision != 3 || rows[0].Publication == nil || rows[0].Publication.Revision != 2 {
+		t.Fatalf("missing head or publication: %+v", rows)
+	}
+	for _, row := range rows[1:] {
+		if row.Publication != nil {
+			t.Errorf("unexpected publication for %s", row.ID)
+		}
+	}
+}
+
 func TestAIAgentAdministration(t *testing.T) {
 	svc, clients := aiFixture(t)
 	seed, _ := contract.BuiltinAgent("general")

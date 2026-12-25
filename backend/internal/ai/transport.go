@@ -357,7 +357,7 @@ func (b *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		len(req.Trailer) > 0 || len(req.TransferEncoding) > 0 {
 		return reject()
 	}
-	if b.cloudKind != "" && req.Method != http.MethodPost || b.method != "" && req.Method != b.method {
+	if b.method != "" && req.Method != b.method || b.method == "" && b.cloudKind != "" && req.Method != http.MethodPost {
 		return reject()
 	}
 	for name := range req.Header {
