@@ -306,6 +306,9 @@ func main() {
 							if err := aiStore.PurgeKnowledge(ctx); err != nil {
 								logger.Warn("AI knowledge purge failed")
 							}
+							if err := aiStore.PurgeWorkflows(ctx); err != nil {
+								logger.Warn("AI workflow cleanup failed")
+							}
 							if err := aiStore.PurgePlans(ctx); err != nil {
 								logger.Warn("AI preview purge failed")
 							}

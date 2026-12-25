@@ -1684,3 +1684,22 @@ as for 000045 before running from backend/
 Unset the variable and verify one clean version 61 row. Rollback refuses
 while any review (including disabled and quarantined reviews), credential,
 preview or MCP audit history remains. Keep version 62 on refusal.
+
+000063 Reviewed workflows
+
+Revisions belong to their cluster registration. Removing it deletes the
+definitions and private runs. Run metadata is kept for up to 30 days.
+Access to encrypted results ends 30 minutes after start. A bounded sweep
+clears expired ciphertext and removes old history. Cancellation or failure
+clears the results immediately. Credential rotation shares its batch with
+workflow results. Verify no ai_workflow_runs rows use the retiring key_version
+before removing an online key. Retain keys needed for backups.
+
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 63
+
+Unset the variable and verify one clean version 62 row. Rollback refuses
+while any workflow revision (including superseded or disabled revisions),
+run or workflow audit event remains. Keep version 63 on refusal.

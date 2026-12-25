@@ -133,6 +133,9 @@ func TestAIMCPRegistry(t *testing.T) {
 		t.Fatal("history", err)
 	}
 	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	if err := RollbackAIWorkflowsMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
 	if err := RollbackAIMCPMigration(ctx, url); !isPgError(err, "P0001") {
 		t.Fatal("lost reviews", err)
 	}

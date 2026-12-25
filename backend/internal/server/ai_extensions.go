@@ -27,10 +27,9 @@ import (
 
 // Remote tools have their own approval boundary. They are never registered as
 // native collectors or available to a model, monitor or background worker.
-func (s *Server) registerMCP(ar, admin chi.Router) {
+func (s *Server) registerMCP(ar, admin chi.Router, slots chan struct{}) {
 	const registry = "/ai/admin/tools/mcp"
 	const tools = "/ai/tools/mcp"
-	slots := make(chan struct{}, 1)
 	handle := func(op string, management bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			u, ok := httputil.RequireUser(w, r)
@@ -42,16 +41,7 @@ func (s *Server) registerMCP(ar, admin chi.Router) {
 				aiUnavailable(w)
 				return
 			}
-			if op == "invoke" {
-				select {
-				case slots <- struct{}{}:
-					defer func() { <-slots }()
-				default:
-					httputil.WriteErrorWithReason(w, 429, "Remote tool busy", "ai_rate_limited", nil)
-					return
-				}
-			}
-			x := mcpRequest{svc: s.AI, repo: repo, actor: u, admin: management}
+			x := mcpRequest{svc: s.AI, repo: repo, actor: u, admin: management, slots: slots}
 			x.family = func() bool { return s.knowledgeSession(u) }
 			x.serve(w, r, op)
 		}
@@ -67,6 +57,7 @@ func (s *Server) registerMCP(ar, admin chi.Router) {
 }
 
 type mcpRequest struct {
+	slots  chan struct{}
 	svc    *ai.Service
 	repo   mcp.Store
 	actor  *auth.User
@@ -93,6 +84,18 @@ func (x *mcpRequest) live(ctx context.Context) bool {
 }
 
 var errRemoteMCP = errors.New("remote call failed")
+var errRemoteBusy = errors.New("remote tool busy")
+
+// Validate ownership, arguments and approval before taking the shared
+// network slot. A busy response leaves the nonce unspent.
+func (x *mcpRequest) reserveRemote() bool {
+	select {
+	case x.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
 
 func (x *mcpRequest) serve(w http.ResponseWriter, r *http.Request, op string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -152,6 +155,10 @@ func (x *mcpRequest) serve(w http.ResponseWriter, r *http.Request, op string) {
 
 func writeMCPError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errRemoteBusy):
+		httputil.WriteErrorWithReason(w, 429, "Remote tool busy", "ai_rate_limited", nil)
+	case errors.Is(err, errWorkflowBudget):
+		httputil.WriteErrorWithReason(w, 422, "Insufficient time for this step. Cancel and start a new run.", "workflow_budget", nil)
 	case errors.Is(err, errAIInvalid):
 		httputil.WriteErrorWithReason(w, 400, "Invalid tool request", "invalid_request", nil)
 	case errors.Is(err, errAIDenied), errors.Is(err, contract.ErrDispatchDenied):
@@ -348,22 +355,42 @@ func (x *mcpRequest) transfer(w http.ResponseWriter, r *http.Request, op string,
 	if approval.Digest != digest {
 		return nil, contract.ErrConflict
 	}
+	if !x.reserveRemote() {
+		return nil, errRemoteBusy
+	}
+	defer func() { <-x.slots }()
 	if err = x.repo.ConsumeMCP(ctx, a, tool.ID, approval.Nonce, digest); err != nil {
 		return nil, err
 	}
+	return x.dispatchMCP(ctx, tool, canonical, dispatch, nil)
+}
+
+// Direct and workflow calls share the same destination evidence, credential
+// checks and quarantine path. Workflow dispatch also fences every transfer
+// (including the check on the verified TLS connection) against its lease.
+func (x *mcpRequest) dispatchMCP(ctx context.Context, tool mcp.Tool, canonical json.RawMessage, dispatch contract.AuditEntry, lease func(context.Context) error) (mcp.Evidence, error) {
+	a := x.scope
 	// A request attempt alone cannot prove consent. Persist a distinct allow
 	// attempt under the same operation before even reading the credential.
 	// Keep the reviewed origin and a path-safe identity after registry deletion.
 	endpoint, err := url.Parse(tool.Endpoint)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || tool.Reviewer == "" {
-		return nil, errAIDenied
+		return mcp.Evidence{}, errAIDenied
 	}
 	dispatch.ApproverID = tool.Reviewer
 	dispatch.RouteID = fmt.Sprintf("https://%s/sha256/%x", endpoint.Host, sha256.Sum256([]byte(tool.Endpoint)))
 	dispatch.Verdict = "allow"
 	var out mcp.Evidence
 	err = ai.RunAudited(ctx, x.svc.Audit, dispatch, func(*contract.AuditEntry) error {
-		a.Authorize = x.authorize
+		a.Authorize = func(check context.Context) (string, error) {
+			token, err := x.authorize(check)
+			if err == nil && lease != nil {
+				if err = lease(check); err != nil {
+					return "", err
+				}
+			}
+			return token, err
+		}
 		a.Quarantine = x.quarantine
 		var callErr error
 		out, callErr = mcp.NewClient(x.svc.Router.Destinations).Invoke(ctx, a, tool, canonical)
@@ -373,7 +400,7 @@ func (x *mcpRequest) transfer(w http.ResponseWriter, r *http.Request, op string,
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return mcp.Evidence{}, err
 	}
 	return out, nil
 }

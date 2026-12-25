@@ -23,6 +23,7 @@ const (
 	mcpRegistry mcpMode = iota
 	mcpTransfer
 	mcpSeal
+	mcpSealTransfer
 	mcpQuarantine
 )
 
@@ -35,15 +36,15 @@ func (s *AIStore) mcpTx(ctx context.Context, a mcp.Scope, mode mcpMode, fn func(
 	}
 	err := s.queueTx(ctx, func(tx pgx.Tx) error {
 		var ring aiKeyring
-		switch mode {
-		case mcpTransfer:
-			if err := lockAdmission(ctx, tx); err != nil {
-				return err
-			}
-		case mcpSeal:
+		if mode == mcpSeal || mode == mcpSealTransfer {
 			var err error
 			ring, err = s.lockGrantKeys(ctx, tx)
 			if err != nil {
+				return err
+			}
+		}
+		if mode == mcpTransfer || mode == mcpSealTransfer {
+			if err := lockAdmission(ctx, tx); err != nil {
 				return err
 			}
 		}
@@ -95,13 +96,23 @@ const mcpPermission = `t.state='active' AND $3=ANY(t.server_actors) AND $3=ANY(t
 // The admin history path is list-only. Every lookup by ID requires a live
 // grant at both levels, even if the requesting user is also an administrator.
 func readMCP(ctx context.Context, tx pgx.Tx, a mcp.Scope, id string, admin bool, offset int) ([]mcp.Tool, error) {
+	var ids []string
+	if id != "" {
+		ids = []string{id}
+	}
+	return readMCPByIDs(ctx, tx, a, ids, admin, offset)
+}
+
+// A workflow references at most twenty distinct reviews. Fetch all of
+// them in a single snapshot without walking pages of unrelated grants.
+func readMCPByIDs(ctx context.Context, tx pgx.Tx, a mcp.Scope, ids []string, admin bool, offset int) ([]mcp.Tool, error) {
 	rows, err := tx.Query(ctx, `SELECT t.id::text,t.endpoint,t.server_name,t.server_version,t.server_actors,t.tool_actors,
    t.server_review,t.tool_review,t.definition,t.name,t.protocol,t.digest,t.reviewer,t.reviewed_at,
    t.state,coalesce(t.changed_by,''),t.changed_at,coalesce(c.version,0)
    FROM ai_mcp_tools t LEFT JOIN ai_mcp_credentials c ON c.tool_id=t.id AND c.actor_id=$3
    WHERE t.binding_id=$1 AND t.generation=$2 AND ($4 OR (`+mcpPermission+`))
-   AND ($5::text='' OR t.id::text=$5) ORDER BY t.reviewed_at DESC,t.id LIMIT 25 OFFSET $6`,
-		a.BindingID, a.Generation, a.ActorID, admin, id, offset)
+   AND ($5::text[] IS NULL OR t.id::text=ANY($5)) ORDER BY t.reviewed_at DESC,t.id LIMIT 25 OFFSET $6`,
+		a.BindingID, a.Generation, a.ActorID, admin, ids, offset)
 	if err != nil {
 		return nil, err
 	}

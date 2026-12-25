@@ -13,6 +13,7 @@ import {
 } from "@/src/components/ai/Conversation.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
 import { RemoteTools } from "@/src/components/ai/RemoteTools.tsx";
+import { Workflows } from "@/src/components/ai/Workflows.tsx";
 import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
 import {
   agentName,
@@ -110,6 +111,7 @@ function Workspace({ scope }: { scope: PinnedScope }) {
             }}
           />
           <RemoteTools scope={scope} />
+          <Workflows scope={scope} />
           <WorkloadReview workspace />
         </div>
         <button

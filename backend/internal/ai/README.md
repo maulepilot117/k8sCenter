@@ -16,6 +16,18 @@ include the current policy's `bindingId` and `generation`. Disable with
 `/{id}/preview` and `/{id}/invoke` with explicit single-use consent.
 Audit entries use the `mcp.` prefix and exclude credentials and payloads.
 
+Migration 63 adds [declarative workflows](../../../docs/runbooks/byoai-workflows.md).
+The `workflow` package compiles a versioned list of approved reads and
+validates the typed input and output of each step. No native collector
+or agent may invoke a workflow. Under `/api/v1/ai`, administrators POST
+`{bindingId, generation, definition}` to `/admin/workflows/test` for a
+synthetic run or `/admin/workflows` for publication. Users start an active
+revision via `POST /workflows/{id}/{version}/start`. Run history and detail
+are available under `/workflow-runs`. Each control or preview POST to
+`/workflow-runs/{run}/{action}` requires the current epoch. Invocation
+also requires explicit consent, nonce and digest. The server derives the
+arguments from the pinned definition and encrypted prior outputs.
+
 Administrators read `GET /api/v1/ai/admin/policies` for the selected cluster and
 send the complete replacement to `PUT /api/v1/ai/admin/policies`. Keep the returned
 `clusterId`, `generation`, `bindingId` and `revision`. A conflict requires a fresh

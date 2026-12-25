@@ -36,6 +36,7 @@ import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
 import { Connections } from "@/src/components/ai/Connections.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
 import { ToolRegistry } from "@/src/components/ai/ToolRegistry.tsx";
+import { WorkflowEditor } from "@/src/components/ai/WorkflowEditor.tsx";
 import { useAIScope } from "@/src/lib/ai-session.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
@@ -51,6 +52,7 @@ const adminTabs = [
   "Connections",
   "Agents",
   "Tools",
+  "Workflows",
   "Routing",
   "Cluster grants",
   "Budgets",
@@ -215,6 +217,9 @@ function Workspace({ admin }: { admin: boolean }) {
         {name === "Connections" && <Connections {...props} />}
         {admin && name === "Tools" && (
           <ToolRegistry policies={result.policies} />
+        )}
+        {admin && name === "Workflows" && (
+          <WorkflowEditor policies={result.policies} />
         )}
         {name === "Agents" && (
           <>
