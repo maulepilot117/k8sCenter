@@ -38,6 +38,8 @@ type AuditEntry struct {
 
 func ValidAuditAction(action string) bool {
 	switch action {
+	case "mcp.review", "mcp.read", "mcp.disable", "mcp.credential", "mcp.preview", "mcp.invoke", "mcp.quarantine":
+		return true
 	case "knowledge.read", "knowledge.write":
 		return true
 	case "operations.pause", "operations.resume", "monitor.write", "monitor.read", "monitor.trigger", "monitor.approve":

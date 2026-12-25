@@ -35,6 +35,7 @@ import { AgentEditor } from "@/src/components/ai/AgentEditor.tsx";
 import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
 import { Connections } from "@/src/components/ai/Connections.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
+import { ToolRegistry } from "@/src/components/ai/ToolRegistry.tsx";
 import { useAIScope } from "@/src/lib/ai-session.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
@@ -49,6 +50,7 @@ const row =
 const adminTabs = [
   "Connections",
   "Agents",
+  "Tools",
   "Routing",
   "Cluster grants",
   "Budgets",
@@ -211,6 +213,9 @@ function Workspace({ admin }: { admin: boolean }) {
         className="flex min-w-0 flex-col gap-4 p-3 sm:p-5"
       >
         {name === "Connections" && <Connections {...props} />}
+        {admin && name === "Tools" && (
+          <ToolRegistry policies={result.policies} />
+        )}
         {name === "Agents" && (
           <>
             {result.agents.some((a) => a.id === "cost-optimization") && (

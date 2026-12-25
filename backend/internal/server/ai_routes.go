@@ -59,6 +59,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	admin.Get("/ai/admin/budgets", aiAdmission(4, 60, s.handleAIBudgets))
 	admin.Post("/ai/admin/budgets", aiAdmission(1, 30, s.handleAIBudgets))
 	s.registerAIAgents(admin)
+	s.registerMCP(ar, admin)
 	s.registerAIConnections(admin, "/ai/admin/connections", true)
 	s.registerAIConnections(ar, "/ai/me/connections", false)
 	admin.Get("/ai/admin/policies", s.handleAIPolicies)

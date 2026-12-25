@@ -7,6 +7,15 @@ for rotation or `KUBECENTER_AI_ENCRYPTIONKEY` for a single version 1 key.
 To disable AI, turn the flag off and keep the schema. See the
 [migration notes](../store/migrations/NOTES.txt) for an offline downgrade.
 
+Migration 62 adds [reviewed remote MCP reads](../../../docs/runbooks/byoai-mcp.md).
+The separate registry keeps remote calls out of native tool collection.
+Use `/api/v1/ai/admin/tools/mcp` for history and approval. The review must
+include the current policy's `bindingId` and `generation`. Disable with
+`POST /api/v1/ai/admin/tools/mcp/{id}/disable`. Authorized users list
+`/api/v1/ai/tools/mcp`, set or delete `/{id}/credential`, then POST to
+`/{id}/preview` and `/{id}/invoke` with explicit single-use consent.
+Audit entries use the `mcp.` prefix and exclude credentials and payloads.
+
 Administrators read `GET /api/v1/ai/admin/policies` for the selected cluster and
 send the complete replacement to `PUT /api/v1/ai/admin/policies`. Keep the returned
 `clusterId`, `generation`, `bindingId` and `revision`. A conflict requires a fresh

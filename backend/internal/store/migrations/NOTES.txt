@@ -1665,3 +1665,22 @@ Unset the variable and verify one clean version 60 row. The rollback refuses
 while any annotated content remains, including unpurged tombstones, or any
 new specialist has run or changed. Keep schema 61 and its matching binary on
 refusal. An older binary cannot decrypt annotated bodies.
+
+000062 Reviewed remote MCP tools
+
+Review history belongs to one registration. Removing the registration
+deletes its reviews, credentials and pending previews. Disabling or
+quarantining a tool retains its review and clears all of its credentials
+and previews. A new review requires new credentials. The credential
+rotation worker shares its batch limit across AI connections and MCP.
+Verify no ai_mcp_credentials rows use the retiring key_version before
+retiring an online key. Keep all keys needed by retained backups.
+
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 62
+
+Unset the variable and verify one clean version 61 row. Rollback refuses
+while any review (including disabled and quarantined reviews), credential,
+preview or MCP audit history remains. Keep version 62 on refusal.

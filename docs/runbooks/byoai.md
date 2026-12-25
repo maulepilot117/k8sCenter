@@ -162,6 +162,11 @@ gradually. The corresponding API uses `GET /api/v1/ai/operations`,
 with an empty JSON object to `/api/v1/ai/admin/pause` or
 `/api/v1/ai/admin/resume`.
 
+### Remote tools
+
+Follow the [remote MCP tool pilot](byoai-mcp.md) for registration, personal
+credentials, single-use approval, quarantine and recovery.
+
 ### Credentialed integrations
 
 Obtain explicit spend approval for dedicated test accounts. Follow the
@@ -215,8 +220,11 @@ cross-compilation provide no hardware measurements.
    ordinary activity and zero new provider calls. Reconcile uncertain
    changes individually. Never automatically undo workloads.
 4. Prefer a forward repair. Only on a restored, isolated copy at clean
-   migration 61 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
-   and run `go run ./cmd/rollback-ai-policy -from 61` from `backend`.
+   migration 62 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
+   and run `go run ./cmd/rollback-ai-policy -from 62` from `backend`.
+   The downgrade to 61 refuses any MCP review, credential, preview or MCP
+   audit record, even a registry read. Preserve these records. Only continue
+   with `-from 61` after verifying a clean version 61 on the isolated copy.
    The downgrade to 60 refuses retained annotations and specialists with
    changes or dependencies. Keep the current backend to read or rotate
    annotated shares. A further downgrade to 59 refuses retained knowledge, tombstones and knowledge

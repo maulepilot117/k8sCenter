@@ -49,6 +49,9 @@ func TestAIPauseTransfer(t *testing.T) {
 		t.Fatal(audit, err)
 	}
 	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	if err := RollbackAIMCPMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
 	if err := RollbackAIAnalysisMigration(ctx, url); err != nil {
 		t.Fatal(err)
 	}

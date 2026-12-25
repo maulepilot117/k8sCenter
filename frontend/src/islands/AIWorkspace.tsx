@@ -12,6 +12,7 @@ import {
   iconButton,
 } from "@/src/components/ai/Conversation.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
+import { RemoteTools } from "@/src/components/ai/RemoteTools.tsx";
 import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
 import {
   agentName,
@@ -108,6 +109,7 @@ function Workspace({ scope }: { scope: PinnedScope }) {
               setMemoryId(item);
             }}
           />
+          <RemoteTools scope={scope} />
           <WorkloadReview workspace />
         </div>
         <button

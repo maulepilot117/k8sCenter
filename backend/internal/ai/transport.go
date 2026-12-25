@@ -336,6 +336,7 @@ func BindTransferCheck(ctx context.Context, tr http.RoundTripper) error {
 // Each approved provider attempt gets a single-use transport. Reject 3xx
 // before http.Client can interpret Location or forward credentials.
 type boundTransport struct {
+	mcp       bool
 	method    string
 	endpoint  url.URL
 	cloudKind string
@@ -361,7 +362,15 @@ func (b *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	for name := range req.Header {
 		switch name {
-		case "Accept", "Authorization", "Content-Type", "User-Agent", "X-Api-Key":
+		case "Accept", "Authorization", "Content-Type", "User-Agent":
+		case "X-Api-Key":
+			if b.mcp {
+				return reject()
+			}
+		case "Mcp-Protocol-Version", "Mcp-Method", "Mcp-Name":
+			if !b.mcp {
+				return reject()
+			}
 		case "Anthropic-Version":
 			if b.cloudKind != "anthropic" {
 				return reject()
