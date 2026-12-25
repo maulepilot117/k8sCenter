@@ -169,7 +169,9 @@ credentials, single-use approval, quarantine and recovery.
 Use the [workflow guide](byoai-workflows.md) to publish a typed adapter,
 chain reviewed reads and control each step under a shared time budget.
 The optional [Deployment simulator](byoai-remediation.md) replays recorded
-observations. Autonomous execution remains unavailable.
+observations. The [remediation canary](byoai-remediation.md#remediation-canary)
+is locked on installed systems pending independent approval. Turning on the
+canary request alone grants no write access.
 
 ### Credentialed integrations
 

@@ -1,6 +1,6 @@
 # Replay a Deployment scale-up
 
-**Execution is unavailable.** This simulator checks a hypothetical rule
+**Installed execution is locked.** This simulator checks a hypothetical rule
 against manually entered observations. It cannot approve, queue or send a
 replica change. It makes no inference request and creates no background
 collector. An eligible trial is evidence for review only.
@@ -92,7 +92,60 @@ target. The rule author cannot approve their own evidence.
    operator's approval. Confirm that no trial is replayed automatically.
 5. **Decision.** Record approval or rejection, unresolved risks, stop
    authority and the recovery owner. Missing evidence, an unreachable
-   recipient or uncertain recovery blocks progression. A future canary
-   still requires a separate default-off execution switch, an expiring
-   authorization, effective level 4, fresh checks, a single disposable
-   target and a tested stop on uncertainty. This release grants none of them.
+   recipient or uncertain recovery blocks progression.
+
+## Remediation canary
+
+Independent operational review is pending. Leave `ai.remediationCanary`
+at its default of `false`. With AI enabled, requesting the canary through
+Helm or `KUBECENTER_AI_REMEDIATIONCANARY=true` on the backend lets an
+administrator see **Locked** under **AI Operations**. The backend has no
+installed source of approved permits or trusted triggers. Ordinary monitor
+identities retain their read ceiling. No UI or API can arm the canary,
+promote a simulation, or turn a monitor event into a write.
+
+### Isolated qualification
+
+The launch suite runs `TestAILaunchClusters/TestAICanaryScale` in a fresh
+namespace on the first of two disposable kind clusters. Approval, level-4
+authority, the event, degraded service metrics and the alert recipient are
+test fixtures. The Deployment, delegated Kubernetes request, rollout,
+PostgreSQL audit and change receipt are real. The fixture scales one
+Deployment from one replica to two, checks the observed generation and
+availability, and rejects a second trigger. The browser test uses a
+simulated API. Neither test supplies operator approval or proves delivery
+to a real on-call recipient.
+
+The canary requires a separate expiring rule, independent reviewer,
+effective level 4 on both checks, active pinned monitor and exclusive
+control of one disposable target. It reads current ownership and rollout
+state and tests the UID, resource version and replica count in the scale
+patch. A separate HPA can still appear between the last ownership read
+and the patch. Exclude other writers and controllers for the entire trial.
+The only allowed action is a single bounded scale-up. Any uncertain
+response, changed access, unexpected impact or missed health deadline
+stops the trial. Success also exhausts the permit.
+
+### Stop and reconcile
+
+1. For a running or ready trial, an unrestricted administrator can use
+   **Stop canary** even during global pause. The installation-wide
+   `POST /api/v1/ai/admin/remediation/stop` takes an empty JSON object.
+   Stop cancels pending work. A submitted change can still complete.
+   **Resume AI** cannot rearm a stopped canary.
+2. If confirmation or notification fails, keep AI paused and inspect the
+   target directly. Correlate the operation ID with the change receipt,
+   `plan.execute` audit entries for `remediation.canary` and any
+   `operations.pause` entry for `remediation.stop`. A stop before dispatch
+   can have an operation ID without a receipt. A successful patch receipt
+   alone does not establish health.
+3. Check UID, generation, replicas, ownership and readiness. Do not retry
+   or automatically reverse a write. Record the outcome with the recovery
+   owner. Disable the request before restart. Require a new independent
+   review for every further trial.
+
+Before a separate rollout, demonstrate durable single-use authorization
+and revocation across restarts and replicas, trusted event and metric
+sources, exclusive ownership, live alert delivery and operator recovery.
+The isolated service's in-memory stop applies to that service instance.
+The receipt protects against reuse of the same operation ID.

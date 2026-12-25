@@ -1,4 +1,4 @@
-// Package remediation replays recorded observations without executing changes.
+// Package remediation separates read-only simulation from a one-shot scale canary.
 package remediation
 
 import (

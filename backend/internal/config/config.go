@@ -41,6 +41,7 @@ type Config struct {
 // KUBECENTER_AI_ENABLED defaults to false. Missing
 // dependencies disable only AI, so recovery and cluster management still work.
 type AIConfig struct {
+	RemediationCanary bool   `koanf:"remediationcanary"` // Requires a separate reviewed canary binding.
 	Simulation        bool   `koanf:"simulation"` // Enables manual replays only.
 	ContentQuotaMiB   int    `koanf:"contentquotamib"`
 	Profile           string `koanf:"profile"`

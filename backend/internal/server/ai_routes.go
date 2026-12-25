@@ -53,6 +53,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/me/connections/{id}/test", aiAdmission(1, 30, s.aiWork(s.handleAIConnectionTest)))
 	admin := ar.With(middleware.RequireAdmin)
 	admin.Post("/ai/admin/pause", aiAdmission(1, 5, s.handleAIPause(true)))
+	admin.Post("/ai/admin/remediation/stop", aiAdmission(2, 8, s.handleAICanaryStop))
 	admin.Post("/ai/admin/resume", aiAdmission(1, 5, s.handleAIPause(false)))
 	s.registerAIMonitors(ar, admin)
 	admin.Post("/ai/admin/monitors/{id}/simulate", aiAdmission(2, 12, s.aiWork(s.handleAISimulation)))

@@ -29,6 +29,7 @@
         "keySecret": { "$ref": "#/definitions/aiSecretName" },
         "gatewayOnly": { "type": "boolean" },
         "simulation": { "type": "boolean" },
+        "remediationCanary": { "type": "boolean" },
         "privateOnly": { "type": "boolean" },
         "destinationsSecret": { "$ref": "#/definitions/aiSecretName" },
         "monitorIdentitiesSecret": { "$ref": "#/definitions/aiSecretName" },

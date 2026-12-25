@@ -701,7 +701,15 @@ export interface MonitorFinding {
   approved: boolean;
 }
 
+export interface CanaryStatus {
+  requested: boolean;
+  state: "locked" | "ready" | "running" | "stopped";
+  reason?: string;
+  operationId?: string;
+}
+
 export interface OperationsSnapshot {
+  canary?: CanaryStatus;
   simulation?: boolean;
   activityLimited?: boolean;
   clusterId: string;
@@ -812,6 +820,9 @@ export function operationsAPI(clusterId: string, signal: AbortSignal) {
   return {
     snapshot: async () =>
       (await apiGet<OperationsSnapshot>("/v1/ai/operations", opts)).data,
+    stopCanary: async () =>
+      (await apiPost<CanaryStatus>("/v1/ai/admin/remediation/stop", {}, opts))
+        .data,
     pause: async (paused: boolean) =>
       (
         await apiPost<{

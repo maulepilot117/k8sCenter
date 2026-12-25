@@ -105,6 +105,156 @@ test("AI Operations is gated in the navigation", () => {
       ),
     ).toBe(enabled);
 });
+test("remediation canary is optional and visible only to admins after opt-in", async () => {
+  const canary = { requested: true, state: "running" };
+  const auth = useAuth();
+  const user = auth.user.value;
+  if (!user) throw new Error("Missing test user");
+  for (const { data, roles } of [
+    { data: overview, roles: user.roles },
+    { data: { ...overview, admin: false, canary }, roles: user.roles },
+    {
+      data: { ...overview, canary: { ...canary, requested: false } },
+      roles: user.roles,
+    },
+    { data: { ...overview, canary }, roles: [] },
+  ]) {
+    auth.user.value = { ...user, roles };
+    globalThis.fetch = (async () => json(data)) as unknown as typeof fetch;
+    const view = render(<AIOperations />);
+    await settle();
+    expect(body().queryByText("Remediation canary")).toBeNull();
+    expect(body().queryByText("Stop canary")).toBeNull();
+    view.unmount();
+  }
+});
+
+test("locked canary explains the independent review requirement without controls or extra reads", async () => {
+  globalThis.fetch = (async (input: string, init: RequestInit) => {
+    calls.push({ path: input, method: init.method ?? "GET", body: init.body });
+    return json({
+      ...overview,
+      canary: { requested: true, state: "locked", reason: "awaiting_review" },
+    });
+  }) as unknown as typeof fetch;
+  render(<AIOperations />);
+  await settle();
+  expect(
+    body().getByRole("heading", { name: "Remediation canary" }),
+  ).toBeTruthy();
+  expect(body().getByText("Locked")).toBeTruthy();
+  expect(body().getByText(/Awaiting independent safety review/)).toBeTruthy();
+  expect(body().queryByRole("button", { name: /canary/i })).toBeNull();
+  expect(calls.map((c) => c.path)).toEqual(["/api/v1/ai/operations"]);
+});
+
+test("Stop stays available during a paused refresh and a late snapshot cannot undo it", async () => {
+  const pending = Promise.withResolvers<Response>();
+  const running = {
+    ...overview,
+    paused: true,
+    canary: { requested: true, state: "running" },
+  };
+  globalThis.fetch = (async (input: string, init: RequestInit) => {
+    calls.push({ path: input, method: init.method ?? "GET", body: init.body });
+    if (input.endsWith("/operations"))
+      return calls.length === 1 ? json(running) : pending.promise;
+    const headers = new Headers(init.headers);
+    if (
+      headers.get("X-Requested-With") !== "XMLHttpRequest" ||
+      headers.get("X-Cluster-ID") !== "local"
+    )
+      return json({}, 403);
+    return json({
+      requested: true,
+      state: "stopped",
+      reason: "operator_stop",
+      operationId: id,
+    });
+  }) as unknown as typeof fetch;
+  render(<AIOperations />);
+  await settle();
+  expect(body().getByText("Running")).toBeTruthy();
+  fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  fireEvent.click(body().getByRole("button", { name: "Stop canary" }));
+  await settle();
+  expect(calls.at(-1)).toEqual({
+    method: "POST",
+    path: "/api/v1/ai/admin/remediation/stop",
+    body: "{}",
+  });
+  expect(body().getByText("Stopped")).toBeTruthy();
+  pending.resolve(json(running));
+  await settle();
+  expect(body().getByText(/Stopped by an operator/)).toBeTruthy();
+  expect(body().getByText(id)).toBeTruthy();
+  expect(body().queryByRole("button", { name: /canary/i })).toBeNull();
+  expect(body().getByRole("button", { name: "Resume AI" })).toBeTruthy();
+});
+
+test("a late Stop response cannot replace a fresh lock or expose a previous receipt", async () => {
+  const pending = Promise.withResolvers<Response>();
+  let posts = 0;
+  globalThis.fetch = (async (input: string) => {
+    if (input.endsWith("/operations"))
+      return json({
+        ...overview,
+        canary: { requested: true, state: posts ? "locked" : "ready" },
+      });
+    posts++;
+    return pending.promise;
+  }) as unknown as typeof fetch;
+  render(<AIOperations />);
+  await settle();
+  const stop = body().getByRole("button", { name: "Stop canary" });
+  fireEvent.click(stop);
+  fireEvent.click(stop);
+  fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  await settle();
+  expect(posts).toBe(1);
+  expect(body().getByText("Locked")).toBeTruthy();
+  pending.resolve(json({ requested: true, state: "stopped", operationId: id }));
+  await settle();
+  expect(body().queryByText(id)).toBeNull();
+  expect(body().getByText("Locked")).toBeTruthy();
+});
+
+test("failed or unconfirmed Stop leaves the ready canary stoppable and discards a late result after switching", async () => {
+  const pending = Promise.withResolvers<Response>();
+  let posts = 0;
+  globalThis.fetch = (async (input: string, init: RequestInit) => {
+    if (input.endsWith("/operations")) {
+      const cluster = new Headers(init.headers).get("X-Cluster-ID");
+      return cluster === "local"
+        ? json({ ...overview, canary: { requested: true, state: "ready" } })
+        : json({ ...overview, clusterId: cluster, generation: "new" });
+    }
+    posts++;
+    if (posts === 1) return json({}, 503);
+    if (posts === 2) return json({ requested: true, state: "running" });
+    return pending.promise;
+  }) as unknown as typeof fetch;
+  render(<AIOperations />);
+  await settle();
+  expect(body().getByText("Ready")).toBeTruthy();
+  for (const pass of [1, 2]) {
+    fireEvent.click(body().getByRole("button", { name: "Stop canary" }));
+    await settle();
+    expect(posts).toBe(pass);
+    expect(body().getByRole("alert").textContent).toContain(
+      "Could not confirm the stop.",
+    );
+  }
+  fireEvent.click(body().getByRole("button", { name: "Stop canary" }));
+  await settle();
+  expect(posts).toBe(3);
+  act(() => switchCluster("different", "new"));
+  pending.resolve(json({ requested: true, state: "stopped", operationId: id }));
+  await settle();
+  expect(body().queryByText(id)).toBeNull();
+  expect(body().queryByText("Remediation canary")).toBeNull();
+});
+
 test("monitor requires bounded collection and review of the returned revision", async () => {
   render(<AIOperations />);
   await settle();

@@ -127,6 +127,7 @@ func TestAILaunchClusters(t *testing.T) {
 	}
 	// Keep admission on the validated endpoint even if a kubeconfig changes.
 	t.Run("TestAIRealAdmission", func(t *testing.T) { runRealAdmission(t, first) })
+	t.Run("TestAICanaryScale", func(t *testing.T) { runScaleCanary(t, first, namespace) })
 }
 
 func launchIsolation(t *testing.T, ctx context.Context, targets launchTarget, id, namespace, pin, name string, allowed bool) {

@@ -23,6 +23,7 @@ type overviewReader interface {
 }
 
 type operationView struct {
+	Canary *canaryView `json:"canary,omitempty"`
 	store.AIOverview
 	Admin      bool                   `json:"admin"`
 	Monitoring bool                   `json:"monitoring"`
@@ -71,6 +72,9 @@ func (s *Server) handleAIOverview(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	out := operationView{Admin: auth.IsAdmin(u), Monitoring: s.Monitors != nil}
 	out.Simulation = out.Admin && out.Monitoring && s.Config.AI.Simulation
+	if out.Admin && u.Scope == "" && s.Config.AI.RemediationCanary {
+		out.Canary = &canaryView{Requested: true, Status: s.Monitors.CanaryStatus()}
+	}
 	err := s.aiAuditedRead(ctx, u.ID, cluster, "operations.read", "", func() error {
 		var err error
 		out.AIOverview, err = repo.Overview(ctx, u.ID, u.SessionID, cluster)
