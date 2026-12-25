@@ -1575,3 +1575,22 @@ Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
 Unset the variable and verify a single clean version 55 row. The command
 refuses to discard a changed quota setting, a terminal thread quota marker
 or a job identity whose encrypted input expired. Retain schema 56 on refusal.
+
+000057 AI event monitors
+
+Each cluster admits up to 256 encrypted definitions, one per delegation.
+Disabled definitions retain their slot. Edit or reassign a definition to
+change delegations and review the draft before activation. Event details
+and findings share the installation content quota and 30-day job retention.
+Rotation covers both tables. Preserve the external keyring until rotation
+is complete. Monitor consent is strict and limited to one per job.
+
+For operational rollback disable AI and retain schema 57 and the keyring.
+For offline rollback stop writers and back up PostgreSQL as for 000045.
+Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 57
+
+Unset the variable and verify a single clean version 56 row. Rollback
+refuses to discard monitor definitions, runs, consent or audit history.
+Keep schema 57 on refusal.

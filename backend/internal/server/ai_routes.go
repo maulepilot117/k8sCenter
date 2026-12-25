@@ -49,6 +49,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Get("/ai/me/settings", aiAdmission(1, 5, s.handleAISettings))
 	ar.Post("/ai/me/connections/{id}/test", aiAdmission(1, 30, s.handleAIConnectionTest))
 	admin := ar.With(middleware.RequireAdmin)
+	s.registerAIMonitors(ar, admin)
 	admin.Get("/ai/admin/models", aiAdmission(4, 60, s.handleAIModels))
 	admin.Get("/ai/admin/budgets", aiAdmission(4, 60, s.handleAIBudgets))
 	admin.Post("/ai/admin/budgets", aiAdmission(1, 30, s.handleAIBudgets))
@@ -204,6 +205,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			entry.OperationID = string(p.OperationID)
 		case *aiAgentRequest:
 			entry.OperationID = string(p.OperationID)
+		case *monitorRevision:
+			if job := chi.URLParam(r, "job"); action == "monitor.approve" && validConnectionID(job) {
+				entry.OperationID = job
+			}
 		}
 	}
 	var data any
@@ -257,6 +262,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	case connection && errors.Is(err, contract.ErrConflict):
 		httputil.WriteErrorWithReason(w, 409, "AI connection changed", "connection_conflict", nil)
 	case errors.Is(err, contract.ErrConflict):
+		if strings.HasPrefix(action, "monitor.") {
+			httputil.WriteErrorWithReason(w, 409, "Monitor or event changed", "monitor_conflict", nil)
+			return
+		}
 		if action == "plan.preview" || action == "plan.approve" {
 			httputil.WriteErrorWithReason(w, 409, "AI plan or target changed", "plan_conflict", nil)
 			return

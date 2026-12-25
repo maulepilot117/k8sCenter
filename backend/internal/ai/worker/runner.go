@@ -115,6 +115,9 @@ func runJob(parent context.Context, client Client, initial *contract.WorkerGrant
 	switch action {
 	case "investigate":
 		return investigationLoop(ctx, client, current.Load)
+	case "monitor":
+		// The backend seals the finding and closes this lease atomically.
+		return client.Dispatch(ctx, *current.Load())
 	case "parked":
 		return nil
 	case "dispatch":

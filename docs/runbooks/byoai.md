@@ -6,6 +6,8 @@ Use a clean checkout and collect all results against the same full commit.
 
 ## Prepare an installation
 
+For the optional event-driven pilot, see [Monitor identities and events](byoai-monitors.md).
+
 Start with the [Homelab example](../../helm/kubecenter/values-homelab.yaml.example).
 
 ```yaml

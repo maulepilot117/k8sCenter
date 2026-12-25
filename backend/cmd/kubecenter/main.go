@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/monitor"
 	"github.com/kubecenter/kubecenter/internal/ai/native"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
@@ -216,6 +217,7 @@ func main() {
 	var dbPing func(context.Context) error
 	var dbPool *pgxpool.Pool
 	var aiService *ai.Service
+	var monitors *monitor.MonitorService
 	var aiStore *appstore.AIStore
 	var aiPool *pgxpool.Pool
 	var clusterMetricsStore *appstore.ClusterMetricsStore
@@ -305,6 +307,9 @@ func main() {
 							}
 							if err := aiStore.PurgeJobContent(ctx); err != nil {
 								logger.Warn("AI job content purge failed")
+							}
+							if err := aiStore.PurgeMonitors(ctx); err != nil {
+								logger.Warn("AI monitor purge failed")
 							}
 							if !cfg.AI.Enabled && !behind {
 								next = time.Hour
@@ -518,7 +523,16 @@ func main() {
 				aiService.Transfers = engine
 				observer := ai.NewPressureObserver(scheduler, aiPool.Ping, baseCS.CoreV1().Nodes())
 				go recoverutil.Safe(logger, "AI pressure observer", func() { observer.Run(ctx) })
-				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, engine, scheduler)
+				var worker server.WorkerDispatch = engine
+				if path := os.Getenv("KUBECENTER_AI_MONITOR_IDENTITIES_FILE"); path != "" {
+					owner := server.NewMonitorOwner(userStore, passkeyService, settingsService, logger)
+					monitors = &monitor.MonitorService{
+						Store: aiStore, Authority: monitor.NewAuthority(aiService, path, owner),
+						Send: monitor.NewDispatch(aiService, aiStore, engine.Prepare),
+					}
+					worker = monitor.WorkerBridge{Monitors: monitors, Interactive: engine}
+				}
+				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, worker, scheduler)
 				defer stopWorkers()
 				go recoverutil.Safe(logger, "AI investigation expiry", func() {
 					ticker := time.NewTicker(time.Second)
@@ -1375,6 +1389,7 @@ func main() {
 	// Create HTTP server
 	srv := server.New(server.Deps{
 		AI:                     aiService,
+		Monitors:               monitors,
 		Config:                 cfg,
 		K8sClient:              k8sClient,
 		Informers:              informerMgr,

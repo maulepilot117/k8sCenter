@@ -51,6 +51,18 @@ def check_profile(values, slots, replicas, upgrade=False):
     path = "/etc/kubecenter/ai-destinations"
     mounts = {"/etc/kubecenter/ai-key", "/etc/kubecenter/ai-tls"}
     volumes = {v["name"]: v for v in pod["volumes"]}
+    identities = values.get("ai.monitorIdentitiesSecret")
+    if identities:
+        directory = "/etc/kubecenter/ai-monitors"
+        assert env.pop("KUBECENTER_AI_MONITOR_IDENTITIES_FILE") == directory + "/identities.json"
+        mounts.add(directory)
+        assert volumes["ai-monitors"]["secret"] == {
+            "secretName": identities, "optional": True, "defaultMode": 0o440,
+            "items": [{"key": "identities.json", "path": "identities.json"}]}
+        assert all(identities not in str(doc) for key, doc in docs.items()
+                   if key != ("Deployment", name + "-backend"))
+    else:
+        assert "ai-monitors" not in volumes
     if destinations:
         assert env.pop("KUBECENTER_AI_DESTINATIONSFILE") == path + "/destinations.json"
         mounts.add(path)
@@ -145,6 +157,8 @@ check_disabled(render({**home, "ai.enabled": "false"}, upgrade=True))
 restricted = {**home, "ai.gatewayOnly": "true", "ai.privateOnly": "true", "ai.destinationsSecret": "ai-routes"}
 check_disabled(render({**restricted, "ai.enabled": "false"}))
 check_profile(restricted, {"shared": 1}, {"shared": 1})
+check_profile({**restricted, "ai.monitorIdentitiesSecret": "monitor-delegations"}, {"shared": 1}, {"shared": 1})
+check_disabled(render({**restricted, "ai.monitorIdentitiesSecret": "monitor-delegations", "ai.enabled": "false"}))
 check_profile({**home, "ai.destinationsSecret": "ai-routes"}, {"shared": 1}, {"shared": 1})
 check_profile(home, {"shared": 1}, {"shared": 1})
 check_profile({**home, "ai.contentQuotaMiB": 256}, {"shared": 1}, {"shared": 1})
@@ -183,6 +197,7 @@ for values, key, override, error in [
     (home, "ai.gatewayOnly", "true", "destinationsSecret"),
     (home, "ai.privateOnly", "true", "destinationsSecret"),
     (home, "ai.destinationsSecret", "ai-shared", "distinct"),
+    (home, "ai.monitorIdentitiesSecret", "ai-shared", "distinct"),
     (home, "ai.destinationsSecret", "BAD/SECRET", "ai"),
     (home, "ai.caSecret", "BAD/SECRET", "ai"),
     (home, "ai.profile", "small", "profile"),

@@ -83,6 +83,7 @@ ai:
   gatewayOnly: false   # Allow approved LiteLLM or OpenRouter gateways only
   privateOnly: false   # Require approved private addresses
   destinationsSecret: ""  # destinations.json (backend only)
+  monitorIdentitiesSecret: ""  # identities.json for opt-in event monitors (backend only)
   caSecret: ""         # ca.crt (trust bundle only)
   serverTLSSecret: ""  # tls.crt / tls.key
   clientTLSSecrets:    # tls.crt / tls.key per pool

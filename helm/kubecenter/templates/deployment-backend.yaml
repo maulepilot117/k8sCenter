@@ -52,6 +52,16 @@ spec:
             items:
               - key: keys.json
                 path: keys.json
+        {{- with $ai.monitorIdentitiesSecret }}
+        - name: ai-monitors
+          secret:
+            secretName: {{ . | quote }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: identities.json
+                path: identities.json
+        {{- end }}
         {{- with $ai.destinationsSecret }}
         - name: ai-destinations
           secret:
@@ -117,6 +127,11 @@ spec:
               mountPath: /etc/kubecenter/ai-destinations
               readOnly: true
             {{- end }}
+            {{- if $ai.monitorIdentitiesSecret }}
+            - name: ai-monitors
+              mountPath: /etc/kubecenter/ai-monitors
+              readOnly: true
+            {{- end }}
             - name: ai-tls
               mountPath: /etc/kubecenter/ai-tls
               readOnly: true
@@ -142,6 +157,10 @@ spec:
             {{- if $ai.destinationsSecret }}
             - name: KUBECENTER_AI_DESTINATIONSFILE
               value: /etc/kubecenter/ai-destinations/destinations.json
+            {{- end }}
+            {{- if $ai.monitorIdentitiesSecret }}
+            - name: KUBECENTER_AI_MONITOR_IDENTITIES_FILE
+              value: /etc/kubecenter/ai-monitors/identities.json
             {{- end }}
             - name: KUBECENTER_AI_WORKERENABLED
               value: "true"
