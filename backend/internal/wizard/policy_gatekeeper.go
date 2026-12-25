@@ -109,7 +109,7 @@ func (p *PolicyWizardInput) buildConstraint(kind string) map[string]any {
 		"spec": map[string]any{
 			"enforcementAction": p.Action,
 			"match": map[string]any{
-				"kinds": p.gatekeeperMatchKinds(),
+				"kinds": p.kindsByAPIGroup(),
 			},
 		},
 	}
@@ -126,10 +126,11 @@ func (p *PolicyWizardInput) buildConstraint(kind string) map[string]any {
 	return constraint
 }
 
-// gatekeeperMatchKinds builds the match.kinds array for a Constraint.
+// kindsByAPIGroup builds the match.kinds array for a Constraint; the Kyverno
+// generator derives its resource rules from it.
 // Kinds from different API groups are separated into distinct entries
 // so that each entry has the correct apiGroup (e.g. "" for Pod, "apps" for Deployment).
-func (p *PolicyWizardInput) gatekeeperMatchKinds() []map[string]any {
+func (p *PolicyWizardInput) kindsByAPIGroup() []map[string]any {
 	grouped := map[string][]string{}
 	for _, kind := range p.TargetKinds {
 		var group string

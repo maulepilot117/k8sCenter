@@ -231,6 +231,7 @@ test("policy: choosing a template and continuing reaches configure, then review 
   await press("Continue");
 
   expect(body().getByText("Policy name")).toBeTruthy();
+  expect(body().getByText(/needs Kyverno 1\.17 or newer/)).toBeTruthy();
   const nameInput = body().getByPlaceholderText("disallow-privileged");
   type(nameInput, "my-policy");
   await press("Continue");
