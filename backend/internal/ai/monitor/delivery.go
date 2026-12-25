@@ -31,7 +31,7 @@ func NewDelivery(store monitorDeliveryStore, notifier func() *notifications.Noti
 			(rule.RecipientID != "" && rule.RecipientID != m.OwnerID) {
 			return contract.ErrDispatchDenied
 		}
-		authorize := func() (*auth.User, error) {
+		authorize := func(ctx context.Context) (*auth.User, error) {
 			u, d, err := check(ctx)
 			if err != nil || u == nil || u.ID != m.OwnerID || u.Provider != "local" || u.Scope != "" || u.KubernetesUsername == "" ||
 				!d.Allowed || d.Level < 1 || d.Scope.ActorID != u.ID || d.Scope.ClusterID != m.ClusterID || ctx.Err() != nil {
@@ -39,24 +39,34 @@ func NewDelivery(store monitorDeliveryStore, notifier func() *notifications.Noti
 			}
 			return u, nil
 		}
-		owner, err := authorize()
+		owner, err := authorize(ctx)
 		if err != nil {
 			return err
 		}
+		username := owner.KubernetesUsername
 		id, err := store.CreateMonitorIncident(ctx, m, r.JobID, retentionDays)
 		if err != nil || id == uuid.Nil || rule.ChannelID == "" {
 			return err
 		}
 
 		// A grant can be revoked while the incident transaction is waiting.
-		recipient, err := authorize()
-		if err != nil || owner.KubernetesUsername != recipient.KubernetesUsername {
-			return contract.ErrDispatchDenied
+		authorizePush := func(ctx context.Context) error {
+			recipient, err := authorize(ctx)
+			if err != nil || recipient.KubernetesUsername != username {
+				return contract.ErrDispatchDenied
+			}
+			return nil
+		}
+		if err := authorizePush(ctx); err != nil {
+			return err
 		}
 		if notifier == nil {
 			return contract.ErrDispatchUnavailable
 		}
-		if err := notifier().NotifyMonitorIncident(ctx, rule.ChannelID, recipient.ID, recipient.KubernetesUsername, id); err != nil {
+		if err := notifier().NotifyMonitorIncident(ctx, rule.ChannelID, m.OwnerID, username, id, authorizePush); err != nil {
+			if err == contract.ErrDispatchDenied {
+				return err
+			}
 			return contract.ErrDispatchUnavailable
 		}
 		return nil

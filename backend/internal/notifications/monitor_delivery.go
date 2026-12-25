@@ -11,15 +11,15 @@ import (
 
 // NotifyMonitorIncident has no free-form payload, feed entry, rules, digest,
 // broadcasts or fallback channels. Only the operator-pinned device is eligible.
-func (s *NotificationService) NotifyMonitorIncident(ctx context.Context, device, owner, username string, incident uuid.UUID) error {
+func (s *NotificationService) NotifyMonitorIncident(ctx context.Context, device, owner, username string, incident uuid.UUID, authorize func(context.Context) error) error {
 	if s == nil || s.store == nil || s.fcm == nil {
 		return errors.New("monitor push unavailable")
 	}
-	return s.store.monitorPush(ctx, device, owner, username, incident, s.fcm.SendToToken)
+	return s.store.monitorPush(ctx, device, owner, username, incident, authorize, s.fcm.SendToToken)
 }
 
-func (s *Store) monitorPush(ctx context.Context, device, owner, username string, incident uuid.UUID, send func(context.Context, string, Notification) error) error {
-	if device == "" || owner == "" || username == "" || incident == uuid.Nil {
+func (s *Store) monitorPush(ctx context.Context, device, owner, username string, incident uuid.UUID, authorize func(context.Context) error, send func(context.Context, string, Notification) error) error {
+	if device == "" || owner == "" || username == "" || incident == uuid.Nil || authorize == nil {
 		return ErrNotFound
 	}
 	// Hold just this registration against transfer/deletion through the bounded
@@ -34,6 +34,13 @@ func (s *Store) monitorPush(ctx context.Context, device, owner, username string,
 			return ErrNotFound
 		}
 		n := Notification{Title: "Monitor incident opened", Message: "/observability/incidents/" + incident.String(), SuppressResourceFields: true}
+		// The registration lock may have waited through a revocation.
+		if err := authorize(ctx); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := send(ctx, token, n); err != nil {
 			// FCM errors may include remote response bodies.
 			return errors.New("monitor push failed")
