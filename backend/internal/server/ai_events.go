@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/ai/knowledge"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
@@ -151,4 +152,40 @@ func streamAIEvents(w http.ResponseWriter, r *http.Request, next answerNext) {
 		sent = true
 		after, cursor = frame.Sequence, frame.Cursor
 	}
+}
+
+type shareSnapshot struct {
+	item  knowledge.Memory
+	after int64
+}
+
+// Each request returns at most one authorized snapshot. Even an up-to-date
+// subscriber must pass the full access check before learning the revision.
+// Private answer cursors and investigation events are never used here.
+func resumeShare(r *http.Request, k *knowledge.Knowledge, u *auth.User, investigation, item string) (any, error) {
+	after, err := strconv.ParseInt(strings.TrimPrefix(r.URL.RawQuery, "after="), 10, 64)
+	if err != nil || after < 0 || r.URL.RawQuery != "after="+strconv.FormatInt(after, 10) || len(r.Header.Values("X-AI-Cursor")) != 0 {
+		return nil, contract.ErrInvalidJob
+	}
+	m, err := k.Resume(r.Context(), u, item)
+	if err != nil {
+		return nil, err
+	}
+	if m.Kind != "share" || len(m.SourceIDs) != 1 || m.SourceIDs[0] != investigation {
+		return nil, contract.ErrNoJob
+	}
+	if after > m.Revision {
+		return nil, contract.ErrConflict
+	}
+	return shareSnapshot{item: m, after: after}, nil
+}
+
+func writeShareSnapshot(w http.ResponseWriter, snapshot shareSnapshot) {
+	if snapshot.after == snapshot.item.Revision {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("X-Accel-Buffering", "no")
+	_ = json.NewEncoder(w).Encode(snapshot.item)
 }

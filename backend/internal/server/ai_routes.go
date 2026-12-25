@@ -25,6 +25,7 @@ import (
 // Admins GET /admin/policies for the selected cluster and PUT the replacement
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
+	s.registerAIKnowledge(ar)
 	ar.Get("/ai/operations", aiAdmission(2, 8, s.handleAIOverview))
 	ar.Get("/ai/findings/{id}", aiAdmission(4, 16, s.handleAIFinding))
 	ar.Post("/ai/plans", aiAdmission(1, 5, s.aiWork(s.handleAIPlan)))

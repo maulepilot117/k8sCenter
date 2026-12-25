@@ -132,6 +132,14 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	// Each user prompt is also a projected source. Use a fresh opaque reference
 	// for this action, never the owner, session, grant or investigation ID.
 	req.EvidenceIDs = []string{uuid.NewString()}
+	if r.memory != nil {
+		text, err := i.memoryObservation(ctx, u, q, *r.memory, r.h.Level)
+		if err != nil {
+			return err
+		}
+		req.Messages = append(req.Messages, contract.Message{Role: "user", Content: text})
+		req.EvidenceIDs = append(req.EvidenceIDs, uuid.NewString())
+	}
 	for _, e := range r.h.Evidence[r.firstEvidence:] {
 		if !contract.SameScope(q, e.Scope) {
 			return contract.ErrDispatchDenied

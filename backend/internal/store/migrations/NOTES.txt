@@ -1627,3 +1627,26 @@ from backend/
 Unset the variable and verify one clean version 58 row. Downgrade refuses
 an active or missing pause row and retained pause or resume audit history.
 Keep schema 59 on refusal. Use 000060 or later for the next extension.
+
+000060 Saved AI knowledge and investigation shares
+
+Explicitly saved items default to 90 days. Forgetting an item or explicitly
+deleting its source thread immediately hides it. Natural private thread
+expiry leaves its saved scope intact. Maintenance removes tombstones,
+expired records and their encrypted payloads in batches and releases quota.
+Mandatory audit metadata follows its independent retention policy. Database
+backups and WAL archives retain earlier copies until their separate retention
+windows end. Apply the backup expiry policy and reconcile deletions before
+resuming service from a restore. Retire old online keys only
+after the rotation worker finishes and both ai_knowledge and
+ai_knowledge_content have no rows at the retiring key_version, including
+expired records awaiting cleanup. Keep the keys required by retained backups.
+
+For offline rollback stop writers and back up PostgreSQL as for 000045.
+Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 60
+
+Unset the variable and verify one clean version 59 row. Rollback refuses
+if any knowledge, including unpurged tombstones, or related audit events
+remain. Keep schema 60 on refusal.

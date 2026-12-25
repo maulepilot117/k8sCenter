@@ -31,6 +31,7 @@ type ThreadStore interface {
 }
 
 type InvestigationInput struct {
+	MemoryID     string                     `json:"memoryId,omitempty"`
 	JobID        string                     `json:"jobId,omitempty"`
 	Resume       bool                       `json:"resume,omitempty"`
 	OperationID  contract.PolicyOperationID `json:"operationId"`
@@ -111,7 +112,8 @@ type sourceGrant struct {
 	Scope contract.Scope
 }
 type history struct {
-	Reason             string `json:",omitempty"`
+	memory             *memoryPin // RAM only, never part of a persisted thread
+	Reason             string     `json:",omitempty"`
 	ID, JobID, State   string
 	KubernetesUsername string
 	Temporary          bool
@@ -123,6 +125,7 @@ type history struct {
 	Answers            answerLog
 }
 type investigation struct {
+	memory                              *memoryPin // immutable while registered, even after history is cleared
 	lifetime                            context.Context
 	cancel                              context.CancelFunc
 	mu                                  sync.Mutex
@@ -292,7 +295,7 @@ func (i *Investigations) check(grant string) func(context.Context, contract.Scop
 }
 
 func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string, in InvestigationInput) (string, error) {
-	if in.Resume {
+	if in.Resume || in.MemoryID != "" && (!in.Temporary || !validUUID(in.MemoryID)) {
 		return "", contract.ErrInvalidJob
 	}
 	id := uuid.NewString()
@@ -305,6 +308,17 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 	}
 	r := &investigation{id: id, owner: q.ActorID, session: q.SessionID, cluster: cluster,
 		h: history{ID: id, Temporary: in.Temporary, KubernetesUsername: u.KubernetesUsername}}
+	if in.MemoryID != "" {
+		m, err := i.modelMemory(ctx, u, q, memoryPin{id: in.MemoryID})
+		if err != nil {
+			return "", err
+		}
+		r.memory = &memoryPin{id: m.ID, revision: m.Revision, sources: slices.Clone(m.SourceIDs)}
+		r.h.memory = r.memory
+		if m.ValidUntil.Before(q.Until) {
+			q.ExpiresAt, q.Until = m.ValidUntil, m.ValidUntil
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	i.mu.Lock()
@@ -414,7 +428,7 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 }
 
 func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput, handoff bool) error {
-	if in.contextual() {
+	if in.contextual() || in.MemoryID != "" {
 		return contract.ErrDispatchDenied
 	}
 	r := i.lookup(id)
@@ -423,7 +437,7 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.run == nil || r.lifetime.Err() != nil || !r.parked || r.h.Reason == selectionUnavailable || !time.Now().Before(r.deadline) {
+	if r.run == nil || r.lifetime.Err() != nil || !r.parked || r.h.Reason == selectionUnavailable || !time.Now().Before(r.deadline) || handoff && r.memory != nil {
 		return contract.ErrConflict
 	}
 	// A handoff keeps the thread ID but changes its destination and consent.

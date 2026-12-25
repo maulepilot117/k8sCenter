@@ -222,10 +222,12 @@ a version number with a different secret.
    would keep the old file.
 3. Increase `active` and replace the file again. The backend reloads it per
    operation and re-encrypts up to 32 grants, 32 credentials, 32 agent revisions
-   and 32 combined jobs and events per rotation batch. Writes and
+   and 32 combined jobs, events, threads, plans, monitors, runs and saved
+   knowledge items per rotation batch. Writes and
    rotation lock the same version row. A stale writer cannot move the version
    backwards. PostgreSQL stores the version number and ciphertext only.
-4. Check the write version and all five ciphertext tables on the primary.
+4. Check the write version and ciphertext tables on the primary. Wait for
+   cleanup of expired and deleted records that still use the retiring key.
    For example, when activating version 2, the first query must return 2 and
    the remaining queries must show no other versions. Confirm reads succeed before
    retiring the old key from the mount. Keep recovery keys for backups that
@@ -238,12 +240,18 @@ SELECT key_version, count(*) FROM ai_credentials GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_jobs GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_job_events GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_agent_revisions WHERE key_version IS NOT NULL GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_threads GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_plans WHERE key_version IS NOT NULL GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_monitors GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_monitor_runs WHERE key_version IS NOT NULL GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_knowledge GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_knowledge_content GROUP BY key_version;
 ```
 
 New records bind the owner, row, purpose, revision and key version inside the
 encrypted envelope. Older grants lack the encrypted owner. Their first rewrap
 checks the original binding, route, row and revision, then binds the owner from
-the policy row. After upgrading, keep schema 51 when disabling AI. Backends
+the policy row. After upgrading, keep the current schema when disabling AI. Backends
 before schema 46 cannot read new envelopes, even with key version 1.
 
 ## Audit and retention
@@ -745,6 +753,11 @@ The backend checks access again before releasing evidence or sending bytes.
 PostgreSQL records the active agent for each investigation. A second pin
 cannot reset the budget, and switching back requires fresh consent. Treat
 an interrupted run as closed to new pins. Start a new investigation to retry.
+
+## Saved knowledge and shared investigations
+
+See [Knowledge and sharing](../../../docs/runbooks/byoai-knowledge.md) for the
+authenticated memory API, temporary model use, deletion and restore procedure.
 
 ## Private investigations
 

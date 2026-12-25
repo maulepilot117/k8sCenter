@@ -7,6 +7,7 @@ Use a clean checkout and collect all results against the same full commit.
 ## Prepare an installation
 
 For the optional pilot, see [Monitor identities, events and collection](byoai-monitors.md).
+For opt-in memory, see [Knowledge and sharing](byoai-knowledge.md).
 
 Start with the [Homelab example](../../helm/kubecenter/values-homelab.yaml.example).
 
@@ -43,7 +44,7 @@ upgrades for a window when the backend can be briefly unavailable.
 - Set `ai.contentQuotaMiB` or `KUBECENTER_AI_CONTENTQUOTAMIB` in MiB.
   Zero selects 256 MiB on Homelab and unlimited on Standard and Enterprise.
   The installation shares a transactional limit for encrypted job inputs,
-  events, threads and plans, including key rotation headroom. Audit,
+  events, threads, plans and saved knowledge, including key rotation headroom. Audit,
   receipts, settings, agent definitions and credentials are outside it.
   Monitor physical disk, WAL, indexes and backups separately.
 - Growth beyond the limit fails with SQLSTATE `KC056`. Audited requests
@@ -214,10 +215,10 @@ cross-compilation provide no hardware measurements.
    ordinary activity and zero new provider calls. Reconcile uncertain
    changes individually. Never automatically undo workloads.
 4. Prefer a forward repair. Only on a restored, isolated copy at clean
-   migration 59 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
-   and run `go run ./cmd/rollback-ai-policy -from 59` from `backend`.
-   The downgrade refuses an active or missing pause row or retained
-   pause or resume audit records. Unset the variable after the drill.
+   migration 60 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
+   and run `go run ./cmd/rollback-ai-policy -from 60` from `backend`.
+   The downgrade to 59 refuses retained knowledge, tombstones and knowledge
+   audit records. Unset the variable after the drill.
    Preserve the guard and restore the tested backup if necessary.
 5. Attach the clean revision, environment, profile, migration head, build
    results, provider coverage, measured ratios, gaps and pilot and rollback

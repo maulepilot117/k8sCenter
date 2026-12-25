@@ -25,7 +25,7 @@ func validAgentIdentity(id string) bool {
 
 func allowedField(profile, field string) bool {
 	switch field {
-	case "metadata", "status", "event", "metrics", "check", "graph", "prompt", "paste", "instructions", "tool", "error", "output", "attachment":
+	case "metadata", "status", "event", "metrics", "check", "graph", "prompt", "paste", "instructions", "tool", "error", "output", "attachment", "memory":
 		return true
 	case "logs", "workload", "diff":
 		return profile != "restricted"

@@ -1,0 +1,106 @@
+# Knowledge and sharing
+
+AI is off by default. Saving an item is an explicit action. No background
+process learns from conversation history. Use the signed-in web session,
+the selected cluster and the normal API mutation headers. Paths below are
+relative to `/api/v1/ai`.
+
+## Save and inspect
+
+Send a `POST /memory` request with a reviewed item. For example, a personal
+preference only needs these fields.
+
+```json
+{"kind":"preference","content":"Use compact tables for comparisons."}
+```
+
+- A `preference` is private. It cannot include sources or an audience.
+- A `runbook` contains user-authored guidance. A `fact` must reference at
+  least one investigation. Include all contributing investigation IDs in
+  `sourceIds` when saving derived text. The server expands every referenced
+  thread into its contributing grants and evidence checks. Free text alone
+  cannot establish provenance. Never paste restricted evidence into guidance.
+- Use `audience.users` for account IDs and `audience.groups` for current
+  Kubernetes groups. An empty audience keeps the item private. A reader
+  must be the owner or match a user or group and pass every source check.
+  The audience is limited to 32 entries. Up to eight investigations and
+  64 grant snapshots can contribute. Text is screened and limited to 8 KiB.
+
+| Operation | Request |
+| --- | --- |
+| List accessible items | `GET /memory` |
+| Search | `POST /memory/search` with `{"query":"rollout","page":0}` |
+| Inspect or export | `GET /memory/{item}` or `GET /memory/{item}/export` |
+| Correct | `PATCH /memory/{item}` with the full input and current `revision` |
+| Forget | `DELETE /memory/{item}` with `{"revision":1}` |
+| Find records you own | `GET /memory/owned`, then `GET /memory/owned?after={lastId}` |
+
+List checks the first 50 candidates. Search checks a zero-based page of
+50 ordered by latest expiry and ID. Advance the page even if access checks
+or keyword filtering removed all matches. There is no total count.
+Concurrent changes can shift pages. The separate owner inventory uses ID
+order and returns only the identifiers and revisions needed to delete or
+revoke items, even after losing access to source content. Use a fresh
+inventory after a conflict. Corrections replace the prior text, keep the
+original sources and observation time, and increment the revision. An
+expiry may be shortened with an RFC 3339 `expiresAt` value.
+
+## Share a reviewed summary
+
+Use `POST /investigations/{id}/shares` with a nonempty audience and your
+reviewed summary. The path identifies the owner’s saved investigation.
+
+```json
+{"audience":{"groups":["oncall"]},"content":"Review availability before the next rollout."}
+```
+
+Use `PATCH /investigations/{id}/shares/{item}` with the full new summary,
+audience and current revision to change an invitation. Revoke with
+`DELETE` on the same path and the current revision. A recipient can read
+the summary through the memory API. A share confers no access to private
+messages, credentials, instructions, approvals or the owner's session.
+
+For updates, request `GET /investigations/{id}/shares/{item}/events?after=0`.
+Save the returned revision and use it as the next `after`. Each request
+reauthorizes the entire summary. A newer revision returns one NDJSON
+snapshot. An unchanged revision returns 204. On 404, clear displayed and
+cached content and offer to regenerate using accessible evidence. A
+stale edit or a future revision returns 409. A changed registration, grant,
+route revision, resource UID or subresource permission can hide all of a
+mixed summary. Recreate a summary using newly authorized evidence.
+
+## Use an item in an investigation
+
+Include `"temporary":true` and a single `memoryId` in a new investigation.
+The effective grant must allow the `memory` field. For sourced items, the
+agent, assignment, route, model and profile must match and the new scope
+must cover every source. Review the exact transfer preview before giving
+consent. Memory is untrusted input. It grants no tools or privileges.
+Changing the item or handing off requires a new investigation. No
+temporary investigation is eligible as a saved source. There is no
+automatic retrieval, vector index or embedding transfer.
+
+## Retention, recovery and backups
+
+Migration 60 adds encrypted scope and content records. PostgreSQL keeps
+the identifiers, audience selectors, source references, expiry and key
+versions needed for discovery and cleanup. Restrict database access
+accordingly. Saved items expire after 90 days by default. A private thread's
+normal 30-day expiry leaves its explicitly saved snapshot in place. Explicit
+deletion of a live source hides dependent items. Forgetting hides the item
+immediately. Cleanup removes up to 100 expired or deleted items, including
+their content and index entries, each pass. Maintenance normally runs
+every minute with AI enabled and hourly when disabled and caught up.
+
+An authorized transfer already sent cannot be recalled. Deletion leaves
+mandatory audit metadata in place under its separate retention policy.
+Write outcomes record the item ID and revision for corrections without
+keeping replaced text. Review provider retention separately.
+
+Database backups, replicas and archived WAL have their own expiry
+schedules. Record the latest date on which a deleted item may be present
+in a recoverable copy. Keep recovery keys separate through that date.
+Before exposing a restored database, keep AI disabled, reconcile deletions
+and revoked shares since the restore point, run expiry cleanup and verify
+access with a separate account. See the [launch runbook](byoai.md) for
+rollback guards and the [key retirement checklist](../../backend/internal/ai/README.md).
