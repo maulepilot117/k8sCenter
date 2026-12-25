@@ -32,6 +32,7 @@
         "remediationCanary": { "type": "boolean" },
         "privateOnly": { "type": "boolean" },
         "destinationsSecret": { "$ref": "#/definitions/aiSecretName" },
+        "investigationBindingsSecret": { "$ref": "#/definitions/aiSecretName" },
         "monitorIdentitiesSecret": { "$ref": "#/definitions/aiSecretName" },
         "caSecret": { "$ref": "#/definitions/aiSecretName" },
         "serverTLSSecret": { "$ref": "#/definitions/aiSecretName" },

@@ -85,6 +85,7 @@ ai:
   remediationCanary: false  # Request only. Installed builds stay locked pending independent review.
   privateOnly: false   # Require approved private addresses
   destinationsSecret: ""  # destinations.json (backend only)
+  investigationBindingsSecret: ""  # bindings.json with approved provider routes (backend only)
   monitorIdentitiesSecret: ""  # identities.json for opt-in event monitors (backend only)
   caSecret: ""         # ca.crt (trust bundle only)
   serverTLSSecret: ""  # tls.crt / tls.key
