@@ -196,14 +196,14 @@ func TestCanaryTarget(t *testing.T) {
 				}
 				return nil
 			}
-			err = c.Scale(t.Context(), p, s, 2, fence)
+			err = c.Scale(t.Context(), p, s, 2, fence, fence)
 			if (err == nil) != (tc.name == "ok") || writes.Load() != tc.writes {
 				t.Fatalf("err=%v writes=%d", err, writes.Load())
 			}
 			if tc.name == "lost response" && c.Changes.(*canaryReceipts).observation.ErrorClass != changes.ErrorClassIndeterminate {
 				t.Fatal("receipt must record uncertainty for an unconfirmed write")
 			}
-			if tc.name == "ok" && (c.Scale(t.Context(), p, s, 2, fence) == nil || writes.Load() != 1) {
+			if tc.name == "ok" && (c.Scale(t.Context(), p, s, 2, fence, fence) == nil || writes.Load() != 1) {
 				t.Fatal("replayed")
 			}
 		})
@@ -266,10 +266,7 @@ func TestCanaryFence(t *testing.T) {
 			case "wrong delta":
 				dest = 3
 			}
-			err = c.Scale(t.Context(), p, s, dest, func(context.Context) error {
-				if name == "fence" {
-					return contract.ErrDispatchDenied
-				}
+			check := func(context.Context) error {
 				if name == "replaced during fence" {
 					router.generation = "changed"
 				}
@@ -279,6 +276,12 @@ func TestCanaryFence(t *testing.T) {
 					if _, err := router.typed.AutoscalingV2().HorizontalPodAutoscalers("team").Create(t.Context(), hpa, metav1.CreateOptions{}); err != nil {
 						t.Fatal(err)
 					}
+				}
+				return nil
+			}
+			err = c.Scale(t.Context(), p, s, dest, check, func(context.Context) error {
+				if name == "fence" {
+					return contract.ErrDispatchDenied
 				}
 				return nil
 			})

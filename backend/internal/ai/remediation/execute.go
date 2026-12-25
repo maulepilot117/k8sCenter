@@ -141,21 +141,31 @@ func (r *Remediator) runCanary(work context.Context, intent Status, observationI
 	// as verification. A lost or slow response never buys more time.
 	ctx, stop := context.WithTimeout(work, time.Duration(p.Rule.HealthDeadlineSeconds)*time.Second)
 	defer stop()
-	var claimed, passed atomic.Bool
-	fence := func(write context.Context) error {
-		if !claimed.CompareAndSwap(false, true) || canaryExpired(ctx) || !authorized(write) {
+	var claimed, passed, denied atomic.Bool
+	check := func(write context.Context) error {
+		if canaryExpired(ctx) || !authorized(write) {
+			denied.Store(true)
 			return errClosed
 		}
 		fresh := Evaluate(p.Rule, sample.Observation, time.Now())
 		if fresh.Outcome != "eligible" || fresh.TargetReplicas != verdict.TargetReplicas ||
 			r.Status().State != "running" || canaryExpired(ctx) || canaryExpired(write) {
+			denied.Store(true)
+			return errClosed
+		}
+		return nil
+	}
+	// The ownership reads can block. Only the dispatch fence consumes the
+	// one write claim, and it must repeat every live check after those reads.
+	fence := func(write context.Context) error {
+		if !claimed.CompareAndSwap(false, true) || denied.Load() || check(write) != nil {
 			return errClosed
 		}
 		passed.Store(true)
 		return nil
 	}
-	err = c.Target.Scale(ctx, p, sample, verdict.TargetReplicas, fence)
-	if claimed.Load() && !passed.Load() {
+	err = c.Target.Scale(ctx, p, sample, verdict.TargetReplicas, check, fence)
+	if denied.Load() {
 		return r.finishCanary(ctx, "access_changed")
 	}
 	if err != nil || !passed.Load() || canaryExpired(ctx) {

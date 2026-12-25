@@ -22,8 +22,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	ktest "k8s.io/client-go/testing"
 )
 
 // These synthetic authorities are restricted to the test binary. In
@@ -81,10 +84,25 @@ func canarySetup(t *testing.T, p remediation.Permit, target canaryTarget) (*moni
 }
 
 func TestAICanaryMonitor(t *testing.T) {
-	for _, name := range []string{"off", "stale event", "monitor replaced", "monitor revoked", "downgraded", "review revoked during fence", "strict consent", "quiet hours", "paused", "lost response"} {
+	for _, name := range []string{"off", "stale event", "monitor replaced", "monitor revoked", "downgraded", "review revoked during fence",
+		"review revoked during final HPA list", "strict consent", "quiet hours", "paused", "lost response"} {
 		t.Run(name, func(t *testing.T) {
 			target, p, _, writes := canaryFixture(t, "lost response")
 			svc, f, c := canarySetup(t, p, target)
+			livePermit := p
+			if name == "review revoked during final HPA list" {
+				c.Authorize = func(context.Context, string, string) (remediation.Permit, error) { return livePermit, nil }
+				lists := 0
+				typed := target.Clients.(*canaryRouter).typed.(*fake.Clientset)
+				typed.PrependReactor("list", "horizontalpodautoscalers", func(ktest.Action) (bool, runtime.Object, error) {
+					lists++
+					// Initial observation, receipt observation, then the final ownership read.
+					if lists == 3 {
+						livePermit.Approved = false
+					}
+					return false, nil, nil
+				})
+			}
 			if name == "review revoked during fence" {
 				checks := 0
 				authority := svc.Authority
@@ -136,6 +154,9 @@ func TestAICanaryMonitor(t *testing.T) {
 			}
 			if writes.Load() != want || svc.CanaryStatus().State != "stopped" || len(f.alerts) != 1 || f.alerts[0] != svc.CanaryStatus() {
 				t.Fatalf("writes=%d status=%+v", writes.Load(), svc.CanaryStatus())
+			}
+			if name == "review revoked during final HPA list" && (livePermit.Approved || svc.CanaryStatus().Reason != "access_changed") {
+				t.Fatalf("missed final revocation: approved=%t status=%+v", livePermit.Approved, svc.CanaryStatus())
 			}
 		})
 	}

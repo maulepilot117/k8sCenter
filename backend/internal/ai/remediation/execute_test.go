@@ -21,12 +21,15 @@ func (f *canaryTarget) Observe(context.Context, Permit, string) (Sample, error) 
 	return f.sample, nil
 }
 
-func (f *canaryTarget) Scale(ctx context.Context, p Permit, sample Sample, replicas int, fence func(context.Context) error) error {
-	if f.beforeFence != nil {
-		f.beforeFence()
-	}
+func (f *canaryTarget) Scale(ctx context.Context, p Permit, sample Sample, replicas int, check, fence func(context.Context) error) error {
 	if f.replay {
 		return nil
+	}
+	if err := check(ctx); err != nil {
+		return err
+	}
+	if f.beforeFence != nil {
+		f.beforeFence()
 	}
 	if err := fence(ctx); err != nil {
 		return err

@@ -141,9 +141,9 @@ func (c canaryTarget) Observe(ctx context.Context, p remediation.Permit, event s
 	return remediation.Sample{ObservationID: event, Observation: o, Generation: d.Generation}, nil
 }
 
-func (c canaryTarget) Scale(ctx context.Context, p remediation.Permit, s remediation.Sample, n int, fence func(context.Context) error) error {
+func (c canaryTarget) Scale(ctx context.Context, p remediation.Permit, s remediation.Sample, n int, check, fence func(context.Context) error) error {
 	id, err := uuid.Parse(p.OperationID)
-	if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 || id.String() != p.OperationID || fence == nil ||
+	if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 || id.String() != p.OperationID || check == nil || fence == nil ||
 		!p.Approved || !p.Disposable || p.Level != 4 || p.Rule.MaxAttempts != 1 || c.Changes == nil || !c.Changes.Available() {
 		return contract.ErrDispatchDenied
 	}
@@ -190,7 +190,7 @@ func (c canaryTarget) Scale(ctx context.Context, p remediation.Permit, s remedia
 			Group: "apps", Version: "v1", Resource: "deployments", Kind: "Deployment",
 			Name: p.Rule.Name, Namespace: p.Rule.Namespace, UID: p.Rule.UID, Action: changes.ActionConfigured,
 		}
-		if class := c.patchCanary(ctx, p, s, n, patch, fence); class != "" {
+		if class := c.patchCanary(ctx, p, s, n, patch, check, fence); class != "" {
 			obs.Action, obs.Error, obs.ErrorClass = changes.ActionFailed, "canary scale unconfirmed", class
 		}
 		stop := observe(obs)
@@ -207,7 +207,7 @@ func (c canaryTarget) Scale(ctx context.Context, p remediation.Permit, s remedia
 
 // patchCanary returns the receipt error class, empty on confirmed success.
 // Only an attempted PATCH can have an indeterminate outcome.
-func (c canaryTarget) patchCanary(ctx context.Context, p remediation.Permit, s remediation.Sample, n int, patch []byte, fence func(context.Context) error) string {
+func (c canaryTarget) patchCanary(ctx context.Context, p remediation.Permit, s remediation.Sample, n int, patch []byte, check, fence func(context.Context) error) string {
 	fresh, err := c.Observe(ctx, p, s.ObservationID)
 	if err != nil || !reflect.DeepEqual(s, fresh) {
 		return changes.ErrorClassConflict
@@ -217,7 +217,7 @@ func (c canaryTarget) patchCanary(ctx context.Context, p remediation.Permit, s r
 	if err != nil || dyn == nil {
 		return changes.ErrorClassOther
 	}
-	if fence(ctx) != nil {
+	if check(ctx) != nil {
 		return changes.ErrorClassForbidden
 	}
 	// A new HPA does not change the Deployment revision. Check ownership
@@ -231,6 +231,9 @@ func (c canaryTarget) patchCanary(ctx context.Context, p remediation.Permit, s r
 		return changes.ErrorClassConflict
 	}
 	resource := dyn.Resource(appsv1.SchemeGroupVersion.WithResource("deployments")).Namespace(p.Rule.Namespace)
+	if fence(ctx) != nil {
+		return changes.ErrorClassForbidden
+	}
 	out, err := resource.Patch(k8s.WithSingleWrite(ctx), p.Rule.Name, types.JSONPatchType, patch, metav1.PatchOptions{}, "scale")
 	if err != nil {
 		return changes.ClassifyAPIError(err)

@@ -847,7 +847,7 @@ function CanaryPanel({
             </p>
             {typeof operationId === "string" && validThread(operationId) && (
               <p>
-                Receipt ID <code>{operationId}</code>
+                Operation ID <code>{operationId}</code>
               </p>
             )}
             <p className={muted}>

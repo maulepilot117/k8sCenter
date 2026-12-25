@@ -62,7 +62,7 @@ test("remediation stays locked without review and Stop is available during globa
   ).toBeVisible();
   await stop.click();
   await expect(page.getByText("Stopped by an operator.")).toBeVisible();
-  await expect(page.getByText(operationId)).toBeVisible();
+  await expect(page.getByText(`Operation ID ${operationId}`)).toBeVisible();
   await expect(stop).toHaveCount(0);
   await page.reload();
   await expect(

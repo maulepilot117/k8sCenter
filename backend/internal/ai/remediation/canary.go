@@ -22,15 +22,16 @@ type Sample struct {
 }
 
 // Target applies at most one conditional scale change inside a fresh receipt.
-// Scale must call the authorization fence immediately before the mutation.
+// Scale must check authorization before the final ownership read and call
+// the single-use fence immediately before the mutation.
 // Healthy returns false without error only while a known rollout progresses.
 type Target interface {
 	Observe(context.Context, Permit, string) (Sample, error)
-	Scale(context.Context, Permit, Sample, int, func(context.Context) error) error
+	Scale(ctx context.Context, p Permit, sample Sample, replicas int, check, fence func(context.Context) error) error
 	Healthy(context.Context, Permit, Sample, int) (bool, error)
 }
 
-// Status contains only fixed codes and a receipt identifier.
+// Status contains only fixed codes and an operation identifier.
 type Status struct {
 	State       string `json:"state"`
 	Reason      string `json:"reason,omitempty"`
