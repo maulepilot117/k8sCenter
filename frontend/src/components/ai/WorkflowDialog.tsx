@@ -223,15 +223,7 @@ function Picker({ scope }: { scope: PinnedScope }) {
     void run(
       action,
       async (request) => {
-        let { epoch } = active;
-        if (invoking) {
-          // The server increments the epoch when claiming a step. Read it
-          // back so this control targets the current lease.
-          const current = await request<WorkflowRun>(path);
-          if (current.id !== active.id || current.next !== active.next)
-            throw new ApiError(409, 409);
-          epoch = current.epoch;
-        }
+        const { epoch } = active;
         if (action === "preview") {
           const response = await request<Preview>(`${path}/preview`, { epoch });
           if (!matches(response, active, reviewed))
@@ -253,16 +245,45 @@ function Picker({ scope }: { scope: PinnedScope }) {
                 consent: true,
               }
             : { epoch };
-        const updated = await request<WorkflowRun>(
-          `${path}/${action}`,
-          payload,
-        );
+        let updated: WorkflowRun;
+        try {
+          updated = await request<WorkflowRun>(`${path}/${action}`, payload);
+        } catch (err) {
+          // A claim increments the epoch. Retry the control once only
+          // if that same step is now running at the very next epoch.
+          if (
+            !invoking ||
+            (action !== "pause" && action !== "cancel") ||
+            !(err instanceof ApiError && err.status === 409)
+          )
+            throw err;
+          const current = await request<WorkflowRun>(path);
+          if (
+            current.id !== active.id ||
+            current.workflowId !== active.workflowId ||
+            current.version !== active.version ||
+            current.next !== active.next ||
+            current.state !== "running" ||
+            !Number.isSafeInteger(current.epoch) ||
+            current.epoch !== epoch + 1
+          )
+            throw err;
+          updated = await request<WorkflowRun>(`${path}/${action}`, {
+            epoch: current.epoch,
+          });
+        }
         if (action === "resume" && updated.next > 0)
           show(await request<WorkflowRun>(path), active);
         else show(updated, active);
       },
       (err) => {
-        if (err instanceof ApiError && err.status === 422) {
+        if (invoking) {
+          setActive(undefined);
+          clearError();
+          setNotice(
+            `Could not confirm the ${action} request. The step may still be running. Refresh history to check its status.`,
+          );
+        } else if (err instanceof ApiError && err.status === 422) {
           setActive(metadata(active));
           setInsufficient(true);
         } else setActive(undefined);

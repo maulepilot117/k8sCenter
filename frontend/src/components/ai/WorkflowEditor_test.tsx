@@ -338,43 +338,127 @@ test("session replacement clears the active run", async () => {
   act(() => session("new"));
   expect(body().queryByRole("dialog")).toBeNull();
 });
-test("pause a pending invocation using the claimed epoch before aborting the dispatch", async () => {
+const running = { ...run, state: "running", spent: 10, epoch: 2 };
+const runPath = `workflow-runs/${run.id}`;
+async function pendingStep() {
   await start();
   await click("Preview step");
-  let finish!: (response: Response) => void;
-  const events: string[] = [];
-  const running = { ...run, state: "running", spent: 10, epoch: 2 };
+  const pending = Promise.withResolvers<Response>();
+  const sent = Promise.withResolvers<AbortSignal>();
   respond = ({ path, signal }) => {
-    if (path.endsWith("/invoke")) {
-      if (!signal) throw new Error("Missing invocation signal");
-      signal.throwIfAborted();
-      signal.addEventListener("abort", () => events.push("abort"), {
-        once: true,
-      });
-      return new Promise((resolve) => {
-        finish = resolve;
-      });
-    }
-    if (path.endsWith("/pause")) {
-      events.push("pause");
-      return json({ ...running, state: "paused", epoch: 3 });
-    }
-    return json(running);
+    if (path !== `${runPath}/invoke` || !signal)
+      throw new Error("Expected invocation with a signal");
+    signal.throwIfAborted();
+    sent.resolve(signal);
+    return pending.promise;
   };
   await click("Send once");
+  return {
+    signal: await sent.promise,
+    finish: pending.resolve,
+    offset: calls.length,
+  };
+}
+test.each(["pause", "cancel"])(
+  "%s retries only the control when the step is claimed before it lands",
+  async (action) => {
+    const { signal, finish, offset } = await pendingStep();
+    const control = `${runPath}/${action}`;
+    const state = action === "pause" ? "paused" : "cancelled";
+    const accepted = Promise.withResolvers<Response>();
+    const aborted = new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    let attempts = 0;
+    respond = ({ path }) => {
+      if (path === runPath) return json(running);
+      if (++attempts === 1) return json({}, 409);
+      return accepted.promise;
+    };
+    if (action === "cancel") await click("Cancel run");
+    await click(action === "pause" ? "Pause run" : "Confirm cancel");
+    expect(calls.slice(offset).map(({ path, body }) => [path, body])).toEqual([
+      [control, { epoch: 1 }],
+      [runPath, undefined],
+      [control, { epoch: 2 }],
+    ]);
+    // Keep the control response pending to check the transport remains
+    // connected until the server actually confirms the intervention.
+    expect(signal.aborted).toBe(false);
+    await act(async () => {
+      accepted.resolve(json({ ...running, state, epoch: 3 }));
+      await aborted;
+    });
+    finish(json({ ...run, epoch: 3, next: 1, results: [result] }));
+    await settle();
+    expect(
+      body().getByRole("heading", { name: new RegExp(state) }),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain('"healthy": true');
+  },
+);
+test("pause can land before the claim without reading the run", async () => {
+  const { signal, finish, offset } = await pendingStep();
+  respond = () => json({ ...run, state: "paused", epoch: 2 });
   await click("Pause run");
-  expect(calls.at(-1)).toMatchObject({
-    path: `workflow-runs/${run.id}/pause`,
-    body: { epoch: 2 },
-  });
-  expect(events).toEqual(["pause", "abort"]);
-  finish(
-    json({ ...running, epoch: 3, next: 1, state: "ready", results: [result] }),
-  );
+  expect(calls.slice(offset)).toMatchObject([
+    { path: `${runPath}/pause`, body: { epoch: 1 } },
+  ]);
+  expect(signal.aborted).toBe(true);
+  finish(json({}, 409));
   await settle();
   expect(body().getByRole("button", { name: "Resume run" })).toBeTruthy();
+});
+test.each([
+  { id: crypto.randomUUID() },
+  { workflowId: "different" },
+  { version: 2 },
+  { next: 1 },
+  { epoch: 4 },
+  { state: "paused" },
+])("pause refuses a changed run after a conflict (%j)", async (change) => {
+  const { signal, finish, offset } = await pendingStep();
+  respond = ({ path }) =>
+    path === runPath ? json({ ...running, ...change }) : json({}, 409);
+  await click("Pause run");
+  expect(calls.slice(offset).map((call) => call.path)).toEqual([
+    `${runPath}/pause`,
+    runPath,
+  ]);
+  expect(signal.aborted).toBe(false);
+  expect(body().getByRole("alert").textContent).toMatch(
+    /may still be running.*history/i,
+  );
+  finish(json({ ...run, epoch: 3, next: 1, results: [result] }));
+  await settle();
   expect(document.body.textContent).not.toContain('"healthy": true');
 });
+const cancelPath = `${runPath}/cancel`;
+test.each([
+  { failure: "denied", expected: [cancelPath] },
+  { failure: "detail conflict", expected: [cancelPath, runPath] },
+  { failure: "retry conflict", expected: [cancelPath, runPath, cancelPath] },
+])(
+  "cancel stops after a failed control or conflicting detail (%j)",
+  async ({ failure, expected }) => {
+    const { signal, finish, offset } = await pendingStep();
+    respond = ({ path }) => {
+      if (failure === "denied") return json({}, 403);
+      if (path === runPath && failure === "retry conflict")
+        return json(running);
+      return json({}, 409);
+    };
+    await click("Cancel run");
+    await click("Confirm cancel");
+    expect(calls.slice(offset).map((call) => call.path)).toEqual([...expected]);
+    expect(signal.aborted).toBe(false);
+    expect(body().getByRole("alert").textContent).toMatch(
+      /may still be running.*history/i,
+    );
+    finish(json({}, 409));
+    await settle();
+  },
+);
 test("history hides output until a detail request and resumes with fresh mapped inputs", async () => {
   const paused = {
     ...run,
