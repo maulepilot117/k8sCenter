@@ -14,6 +14,10 @@ import WidgetParamDialog from "@/components/dashboard/WidgetParamDialog.tsx";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { Skeleton } from "@/components/ui/Skeleton.tsx";
+import {
+  OperationsLink,
+  useOperationsPin,
+} from "@/src/components/ai/OperationsLink.tsx";
 import { computed } from "@/src/lib/signals.ts";
 // Registers every shipped widget before first render.
 import "@/components/dashboard/widgets/index.ts";
@@ -239,6 +243,7 @@ function asRendered(config: DashboardLayoutConfig): DashboardLayoutConfig {
 }
 
 export default function DashboardV2() {
+  const operationsPin = useOperationsPin();
   const [timeRange, setTimeRange] = useState<TimeRange>("1h");
   /**
    * The open edit session, or null when not editing.
@@ -1005,6 +1010,7 @@ export default function DashboardV2() {
           >
             Cluster overview
           </h1>
+          <OperationsLink pin={operationsPin} scope={{}} />
           {headerReady ? (
             <div
               style={{

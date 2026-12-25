@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ const (
 
 type config struct {
 	Context, Allowlist, Fixture, Pin, Revision string
+	trialID                                    string
 }
 
 type manifest struct {
@@ -50,7 +52,7 @@ func (c config) verify(raw []byte) (manifest, error) {
 	var m manifest
 	if fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) != c.Pin || json.Unmarshal(raw, &m) != nil ||
 		m.Context != c.Context || m.Revision != c.Revision || !m.Disposable || !m.Synthetic ||
-		m.Profile != profile || m.Workload != "v1-15s" || m.Quota <= 0 || len(m.Images) == 0 {
+		m.Profile != profile || m.Workload != "v2-monitor-alert-15s" || m.Quota <= 0 || len(m.Images) == 0 {
 		return m, errors.New("missing or mismatched disposable target")
 	}
 	for _, d := range append([]string{m.Cluster, m.Requests, m.Caps, m.Dataset, m.Trace}, m.Images...) {
@@ -68,6 +70,7 @@ func (c config) request(client *http.Client, method, path string) ([]byte, error
 		return nil, errors.New("invalid adapter address")
 	}
 	req.Header.Set("X-Test-Context", c.Context)
+	req.Header.Set("X-Trial-ID", c.trialID)
 	req.Header.Set("X-Target-Pin", c.Pin)
 	resp, err := client.Do(req)
 	if err != nil {
@@ -111,13 +114,75 @@ func (o *operation) valid() bool {
 }
 
 type trial struct {
-	Started  time.Time        `json:"started"`
-	Seconds  int64            `json:"seconds"`
-	List     operation        `json:"list"`
-	Get      operation        `json:"get"`
-	Samples  int              `json:"samples"`
-	Peaks    map[string]int64 `json:"peaks"`
-	Workload map[string]int   `json:"workload"`
+	Started       time.Time        `json:"started"`
+	Seconds       int64            `json:"seconds"`
+	List          operation        `json:"list"`
+	Get           operation        `json:"get"`
+	Samples       int              `json:"samples"`
+	Peaks         map[string]int64 `json:"peaks"`
+	Workload      map[string]int   `json:"workload"`
+	MonitorAlerts *alertSummary    `json:"monitor_alerts,omitempty"`
+}
+
+type alertSummary struct {
+	VerifiedDeliveries int `json:"verified_deliveries"`
+	DistinctJobs       int `json:"distinct_jobs"`
+	cohort             string
+}
+
+type deliveryReceipt struct {
+	Delivery string  `json:"delivery"`
+	Cohort   string  `json:"cohort"`
+	Outcome  string  `json:"outcome"`
+	Job      *string `json:"job"`
+}
+
+type durableJob struct {
+	Cohort string `json:"cohort"`
+	Job    string `json:"job"`
+}
+
+// Compare HTTP delivery receipts with the adapter's independent durable run
+// observations. Only the verified counts leave the process.
+func (c config) alertEvidence(raw []byte, phase string) (*alertSummary, error) {
+	var evidence struct {
+		Trial      string            `json:"trial"`
+		Phase      string            `json:"phase"`
+		Cohort     string            `json:"cohort"`
+		Deliveries []deliveryReceipt `json:"deliveries"`
+		Jobs       []durableJob      `json:"jobs"`
+	}
+	if json.Unmarshal(raw, &evidence) != nil || evidence.Trial != c.trialID || evidence.Phase != phase ||
+		!digest.MatchString(evidence.Cohort) || len(evidence.Deliveries) != 100 || evidence.Jobs == nil {
+		return nil, errors.New("incomplete monitor alert evidence")
+	}
+	job := ""
+	outcome := "disabled"
+	switch phase {
+	case "on":
+		if len(evidence.Jobs) != 1 || evidence.Jobs[0].Cohort != evidence.Cohort || !digest.MatchString(evidence.Jobs[0].Job) {
+			return nil, fmt.Errorf("%w: monitor burst did not produce one matching job", gateFailure)
+		}
+		job = evidence.Jobs[0].Job
+		outcome = "admitted"
+	case "off":
+		if len(evidence.Jobs) != 0 {
+			return nil, fmt.Errorf("%w: baseline monitor activity", gateFailure)
+		}
+	default:
+		return nil, errors.New("unknown phase")
+	}
+	seen := make(map[string]bool)
+	for _, receipt := range evidence.Deliveries {
+		if !digest.MatchString(receipt.Delivery) || seen[receipt.Delivery] || receipt.Cohort != evidence.Cohort {
+			return nil, errors.New("missing or mismatched monitor delivery receipt")
+		}
+		if receipt.Outcome != outcome || receipt.Job == nil || *receipt.Job != job {
+			return nil, fmt.Errorf("%w: monitor delivery job mismatch", gateFailure)
+		}
+		seen[receipt.Delivery] = true
+	}
+	return &alertSummary{VerifiedDeliveries: len(seen), DistinctJobs: len(evidence.Jobs), cohort: evidence.Cohort}, nil
 }
 
 var metrics = []string{
@@ -227,7 +292,12 @@ func (c config) runLoadTrial(client *http.Client, phase string, t *trial, quota 
 		(phase == "on" && (t.Peaks["provider_calls"] == 0 || t.Peaks["worker_memory_bytes"] == 0)) {
 		return errors.New("missing service or provider activity")
 	}
-	return nil
+	raw, err := c.request(client, "GET", phase+"/monitor-alert-evidence")
+	if err != nil {
+		return err
+	}
+	t.MonitorAlerts, err = c.alertEvidence(raw, phase)
+	return err
 }
 
 type report struct {
@@ -251,6 +321,7 @@ func (c config) run(client *http.Client) (report, error) {
 		return r, errors.New("explicit allowlisted loopback fixture, pin and revision required")
 	}
 	r.Revision, r.Pin = c.Revision, c.Pin
+	c.trialID = rand.Text()
 	for _, phase := range []string{"off", "on"} {
 		b, err := c.request(client, "GET", "target")
 		if err != nil {
@@ -271,6 +342,9 @@ func (c config) run(client *http.Client) (report, error) {
 			}
 			return r, fmt.Errorf("%s: %w", phase, err)
 		}
+	}
+	if r.Off.MonitorAlerts.cohort != r.On.MonitorAlerts.cohort {
+		return r, errors.New("monitor alert workload identity changed between phases")
 	}
 	r.GetRatio = float64(r.On.Get.P95NS) / float64(r.Off.Get.P95NS)
 	r.ListRatio = float64(r.On.List.P95NS) / float64(r.Off.List.P95NS)

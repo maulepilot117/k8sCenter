@@ -62,7 +62,7 @@ func (c *Collector) Tools() []ai.Tool {
 			continue
 		}
 		switch t.ID {
-		case "deployment-status", "metadata", "events", "rollout", "checks", "dependency-graph", "metrics", "logs":
+		case "deployment-status", "metadata", "events", "rollout", "checks", "dependency-graph", "metrics", "logs", "connectivity", "network-policy", "volume":
 			tools[i].Collect = func(ctx context.Context, s contract.Scope, target string) (ai.Source, error) {
 				src, _, err := c.source(ctx, s, t, target)
 				return src, err
@@ -124,6 +124,12 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 		(t.ID == "logs" && s.Profile != "extended" && s.Profile != "balanced") {
 		return deny(contract.ErrDispatchDenied)
 	}
+	switch t.ID {
+	case "connectivity", "network-policy", "volume":
+		if p.uid == "absent" || ai.InfrastructureTool(p.kind) != t.ID {
+			return deny(contract.ErrDispatchDenied)
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(t.MaxSeconds)*time.Second)
 	defer cancel()
 	ref := ai.ToolRef{ID: t.ID, Version: t.Version}
@@ -157,6 +163,8 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 		src, err = statusSource(root, src, t.Field)
 	case "rollout":
 		src, err = rolloutSource(root, src)
+	case "connectivity", "network-policy", "volume":
+		src, err = infrastructureSource(root, src)
 	case "events":
 		src, err = eventSource(ctx, dyn, root, src)
 	case "checks", "dependency-graph":

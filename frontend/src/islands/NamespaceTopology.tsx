@@ -15,8 +15,13 @@ import { ApiError, apiGet } from "@/lib/api.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { withUniqueKeys } from "@/lib/unique-keys.ts";
+import { OperationsLink } from "@/src/components/ai/OperationsLink.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
+import {
+  localOperationsPin,
+  topologyScope,
+} from "@/src/lib/operations-link.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
@@ -1131,6 +1136,14 @@ export default function NamespaceTopology({
                 >
                   View details
                 </a>
+                <OperationsLink
+                  pin={localOperationsPin}
+                  scope={topologyScope(
+                    selected.kind,
+                    selected.namespace,
+                    selected.name,
+                  )}
+                />
                 {selected.kind === "Pod" && (
                   <a
                     href={`/observability/logs?namespace=${encodeURIComponent(

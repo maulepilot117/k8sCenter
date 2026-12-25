@@ -25,30 +25,35 @@ import (
 // Admins GET /admin/policies for the selected cluster and PUT the replacement
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
-	ar.Post("/ai/plans", aiAdmission(1, 5, s.handleAIPlan))
+	ar.Get("/ai/operations", aiAdmission(2, 8, s.handleAIOverview))
+	ar.Get("/ai/findings/{id}", aiAdmission(4, 16, s.handleAIFinding))
+	ar.Post("/ai/plans", aiAdmission(1, 5, s.aiWork(s.handleAIPlan)))
 	ar.Get("/ai/workloads", aiAdmission(2, 10, s.handleAIWorkloads))
 	ar.Get("/ai/plans/{id}", aiAdmission(4, 10, s.handleAIPlanRead))
 	ar.Post("/ai/plans/{id}/reject", aiAdmission(1, 5, s.handleAIPlanReject))
 	ar.Get("/ai/operations/{id}/verify", aiAdmission(3, 12, s.handleAIVerification))
-	ar.Post("/ai/plans/{id}/approve", aiAdmission(1, 5, s.handleAIPlanApproval))
+	ar.Post("/ai/plans/{id}/approve", aiAdmission(1, 5, s.aiWork(s.handleAIPlanApproval)))
 	ar.Get("/ai/operations/{id}", aiAdmission(4, 30, s.handleAIOperation))
-	ar.Post("/ai/investigations", aiAdmission(1, 5, s.handleInvestigation("create")))
-	ar.Post("/ai/investigations/{id}/messages", aiAdmission(2, 10, s.handleInvestigation("message")))
-	ar.Post("/ai/investigations/{id}/handoffs", aiAdmission(1, 5, s.handleInvestigation("handoff")))
+	ar.Post("/ai/investigations", aiAdmission(1, 5, s.aiWork(s.handleInvestigation("create"))))
+	ar.Post("/ai/investigations/{id}/messages", aiAdmission(2, 10, s.aiWork(s.handleInvestigation("message"))))
+	ar.Post("/ai/investigations/{id}/handoffs", aiAdmission(1, 5, s.aiWork(s.handleInvestigation("handoff"))))
 	ar.Get("/ai/investigations", aiAdmission(1, 5, s.handleInvestigation("list")))
 	ar.Post("/ai/investigations/search", aiAdmission(1, 5, s.handleInvestigation("search")))
 	ar.Get("/ai/investigations/{id}", aiAdmission(4, 30, s.handleInvestigation("detail")))
 	ar.Get("/ai/investigations/{id}/events", aiAdmission(8, 32, s.handleAIEvents()))
 	ar.Get("/ai/investigations/{id}/evidence", aiAdmission(4, 30, s.handleInvestigation("evidence")))
 	ar.Delete("/ai/investigations/{id}", aiAdmission(1, 5, s.handleInvestigation("delete")))
-	ar.Post("/ai/capabilities", aiAdmission(4, 60, s.handleAIEligibility))
-	ar.Post("/ai/investigations/{id}/consents", aiAdmission(4, 60, s.handleAIApproval("investigation")))
-	ar.Post("/ai/connections/{id}/probe", aiAdmission(1, 30, s.handleAIApproval("probe")))
+	ar.Post("/ai/capabilities", aiAdmission(4, 60, s.aiWork(s.handleAIEligibility)))
+	ar.Post("/ai/investigations/{id}/consents", aiAdmission(4, 60, s.aiWork(s.handleAIApproval("investigation"))))
+	ar.Post("/ai/connections/{id}/probe", aiAdmission(1, 30, s.aiWork(s.handleAIApproval("probe"))))
 	ar.Post("/ai/investigations/{id}/stop", aiAdmission(4, 60, s.handleAIStop))
 	ar.Get("/ai/me/usage", aiAdmission(4, 60, s.handleAIUsage))
 	ar.Get("/ai/me/settings", aiAdmission(1, 5, s.handleAISettings))
-	ar.Post("/ai/me/connections/{id}/test", aiAdmission(1, 30, s.handleAIConnectionTest))
+	ar.Post("/ai/me/connections/{id}/test", aiAdmission(1, 30, s.aiWork(s.handleAIConnectionTest)))
 	admin := ar.With(middleware.RequireAdmin)
+	admin.Post("/ai/admin/pause", aiAdmission(1, 5, s.handleAIPause(true)))
+	admin.Post("/ai/admin/resume", aiAdmission(1, 5, s.handleAIPause(false)))
+	s.registerAIMonitors(ar, admin)
 	admin.Get("/ai/admin/models", aiAdmission(4, 60, s.handleAIModels))
 	admin.Get("/ai/admin/budgets", aiAdmission(4, 60, s.handleAIBudgets))
 	admin.Post("/ai/admin/budgets", aiAdmission(1, 30, s.handleAIBudgets))
@@ -204,6 +209,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			entry.OperationID = string(p.OperationID)
 		case *aiAgentRequest:
 			entry.OperationID = string(p.OperationID)
+		case *monitorRevision:
+			if job := chi.URLParam(r, "job"); action == "monitor.approve" && validConnectionID(job) {
+				entry.OperationID = job
+			}
 		}
 	}
 	var data any
@@ -257,6 +266,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	case connection && errors.Is(err, contract.ErrConflict):
 		httputil.WriteErrorWithReason(w, 409, "AI connection changed", "connection_conflict", nil)
 	case errors.Is(err, contract.ErrConflict):
+		if strings.HasPrefix(action, "monitor.") {
+			httputil.WriteErrorWithReason(w, 409, "Monitor or event changed", "monitor_conflict", nil)
+			return
+		}
 		if action == "plan.preview" || action == "plan.approve" {
 			httputil.WriteErrorWithReason(w, 409, "AI plan or target changed", "plan_conflict", nil)
 			return

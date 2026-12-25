@@ -1575,3 +1575,55 @@ Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
 Unset the variable and verify a single clean version 55 row. The command
 refuses to discard a changed quota setting, a terminal thread quota marker
 or a job identity whose encrypted input expired. Retain schema 56 on refusal.
+
+000057 AI event monitors
+
+Each cluster admits up to 256 encrypted definitions, one per delegation.
+Disabled definitions retain their slot. Edit or reassign a definition to
+change delegations and review the draft before activation. Event details
+and findings share the installation content quota and 30-day job retention.
+Rotation covers both tables. Preserve the external keyring until rotation
+is complete. Monitor consent is strict and limited to one per job.
+
+For operational rollback disable AI and retain schema 57 and the keyring.
+For offline rollback stop writers and back up PostgreSQL as for 000045.
+Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 57
+
+Unset the variable and verify a single clean version 56 row. Rollback
+refuses to discard monitor definitions, runs, consent or audit history.
+Keep schema 57 on refusal.
+
+000058 AI timed collection, delivery and infrastructure specialists
+
+This adds revision-bound collection checkpoints, per-run incident receipts,
+mobile device owner IDs and the Networking and Storage seeds. Event monitors
+stay event-only. Existing devices require re-registration for monitor pushes.
+Prefer disabling monitoring and keeping schema 58 and the encryption keys.
+For offline rollback stop writers and back up PostgreSQL as for 000045.
+Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 58
+
+Unset the variable and verify a single clean version 57 row. Downgrade drops
+the device account binding. It refuses if a monitor ever opted into collection
+or delivery, checkpoints or receipts remain, or specialist revisions, state
+changes or runs would be lost. Keep schema 58 on refusal.
+
+000059 AI installation pause
+
+The single pause row starts unpaused. Pausing prevents new claims, cancels
+eligible work and retains uncertain outcomes. Resuming requires fresh
+pressure samples. Keep one backend and avoid overlapping upgrades. The
+AI-enabled Helm deployment uses Recreate, which interrupts backend traffic.
+
+Prefer forward repair. For an offline rollback stop writers and back up
+PostgreSQL as for 000045. Set KUBECENTER_ROLLBACK_DATABASE_URL and run
+from backend/
+
+    go run ./cmd/rollback-ai-policy -from 59
+
+Unset the variable and verify one clean version 58 row. Downgrade refuses
+an active or missing pause row and retained pause or resume audit history.
+Keep schema 59 on refusal. Use 000060 or later for the next extension.

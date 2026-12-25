@@ -72,7 +72,7 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	s.Groups = nil
 	q.Scope = s
 	if d.Authorize == nil || !validUUID(grantID) || !validScope(s, time.Now()) || !validIdentity(s.InvestigationID) || s.Since.IsZero() || s.Until.IsZero() ||
-		(d.Purpose != "investigation" && d.Purpose != "probe") || (d.Purpose == "probe" && !ValidProbeRequest(q)) {
+		(d.Purpose != "investigation" && d.Purpose != "probe" && d.Purpose != "monitor") || (d.Purpose == "probe" && !ValidProbeRequest(q)) {
 		return deny(contract.ErrDispatchDenied)
 	}
 	if !d.Maximum.ValidMaximum() || d.Maximum.Bytes > 1<<20 || d.Maximum.Bytes > s.MaxBytes || q.MaxOutputTokens <= 0 || q.MaxOutputTokens > d.Maximum.OutputTokens {
@@ -118,6 +118,10 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	if d.Purpose == "probe" && route.connection.Shared && !auth.IsAdmin(user) {
 		return deny(contract.ErrDispatchDenied)
 	}
+	if d.Purpose == "monitor" && (!route.connection.Shared || len(q.Tools) != 0 || len(q.ResponseSchema) != 0 ||
+		len(q.Messages) != 1 || q.Messages[0].Role != "user" || !slices.Equal(q.EvidenceIDs, []string{"monitor-event"})) {
+		return deny(contract.ErrDispatchDenied)
+	}
 	decision.Scope = cloneScope(q.Scope)
 	// Check the exact subset and declared schema versions after resolving
 	// fresh groups, including at the last preflight before network I/O.
@@ -154,7 +158,23 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	if err != nil || p == nil || p.Digest() == ([32]byte{}) {
 		return deny(contract.ErrDispatchDenied)
 	}
-	return p, decision.Strict, sessionEnd, nil
+	// Monitor policy can authorize unattended work. Each event still
+	// consumes exactly one digest-bound approval, including on redelivery.
+	return p, decision.Strict || d.Purpose == "monitor", sessionEnd, nil
+}
+
+// ApproveMonitor encodes the backend-owned event after the monitor's own
+// approval and authority checks. The immutable job ID fixes one consent key.
+func (d *Dispatcher) ApproveMonitor(ctx context.Context, jobID, grantID string, q contract.Request) error {
+	if d == nil || d.Purpose != "monitor" || d.ConsentID != jobID {
+		return contract.ErrDispatchDenied
+	}
+	p, _, _, err := d.prepareTransfer(ctx, grantID, q)
+	if err != nil {
+		return err
+	}
+	_, err = d.Approve(ctx, jobID, jobID, grantID, q, p.Digest())
+	return err
 }
 
 func (d *Dispatcher) Approve(ctx context.Context, id, jobID, grantID string, q contract.Request, expected [32]byte) (contract.Consent, error) {
@@ -344,6 +364,23 @@ func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.
 			blocked = checkCtx.Err()
 			if blocked == nil {
 				blocked = recheck(streamCtx)
+			}
+			if blocked == nil && c.Purpose == "monitor" {
+				// Eligibility and route resolution can block after the first
+				// owner/delegation snapshot. Refresh those pins at the one-shot
+				// transport gate, then fence the revision and lease again.
+				user, end, err := d.Authorize(streamCtx, q)
+				switch {
+				case err != nil:
+					blocked = dispatchError(err)
+				case user == nil || user.ID != c.Scope.ActorID || user.SessionID != c.Scope.SessionID || end.Before(deadline):
+					blocked = contract.ErrDispatchDenied
+				default:
+					blocked = d.Store.CheckDispatch(streamCtx, lease, a)
+					if blocked != nil {
+						blocked = dispatchError(blocked)
+					}
+				}
 			}
 			if blocked == nil {
 				blocked = checkCtx.Err()

@@ -25,6 +25,13 @@ func matchConsent(c, want contract.Consent) bool {
 		c.Purpose == want.Purpose && c.Strict == want.Strict && contract.SameScope(c.Scope, want.Scope)
 }
 
+func consentPool(purpose string) string {
+	if purpose == "monitor" {
+		return "background"
+	}
+	return "interactive"
+}
+
 // Recheck registration, policy, route revision and credential. The dispatcher
 // separately evaluates encrypted rules, agent and source permissions.
 func (s *AIStore) checkConsentGrant(ctx context.Context, tx pgx.Tx, c contract.Consent) error {
@@ -42,12 +49,26 @@ func (s *AIStore) checkConsentGrant(ctx context.Context, tx pgx.Tx, c contract.C
 	if p.Revision != q.PolicyRev {
 		return contract.ErrConsentRequired
 	}
+	if c.Purpose == "monitor" {
+		// Recheck the authoritative approval and revision even during a
+		// stalled transfer. A disabled or replaced monitor cannot resume.
+		tag, err := tx.Exec(ctx, `SELECT 1 FROM ai_monitor_runs r JOIN ai_monitors m ON m.id=r.monitor_id
+		    WHERE r.job_id=$1 AND r.revision=m.revision AND m.state='active' AND m.owner_id=$2
+		    AND m.cluster_id=$3 AND r.ciphertext IS NOT NULL AND (NOT r.held OR r.approved)`,
+			c.JobID, q.ActorID, q.ClusterID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return contract.ErrDispatchDenied
+		}
+	}
 	var live bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_export_grants g JOIN ai_policies p ON g.policy_id=p.id
 	    WHERE p.binding_id=$1 AND p.generation=$2 AND p.revision=$3 AND g.id=$4 AND g.route_id=$5
 	    AND g.route_revision=$6 AND g.expires_at>clock_timestamp())
-	    AND EXISTS(SELECT 1`+liveConnections+` AND c.id=$5::text::uuid AND c.revision=$6 AND (c.shared OR c.owner_id=$7)
-	    AND k.connection_id IS NOT NULL)`, q.BindingID, q.Generation, q.PolicyRev, c.GrantID, q.RouteID, q.RouteRev, q.ActorID).Scan(&live)
+	    AND EXISTS(SELECT 1`+liveConnections+` AND c.id=$5::text::uuid AND c.revision=$6 AND (c.shared OR (c.owner_id=$7 AND NOT $8::boolean))
+	    AND k.connection_id IS NOT NULL)`, q.BindingID, q.Generation, q.PolicyRev, c.GrantID, q.RouteID, q.RouteRev, q.ActorID, c.Purpose == "monitor").Scan(&live)
 	if err != nil {
 		return err
 	}
@@ -57,28 +78,38 @@ func (s *AIStore) checkConsentGrant(ctx context.Context, tx pgx.Tx, c contract.C
 	return nil
 }
 
-// SaveConsent references one immutable interactive job. Rewrapping that job
+// SaveConsent references one immutable job in its purpose's pool. Rewrapping that job
 // rotates the only encrypted copy without changing the scope fingerprint.
 func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 	q := c.Scope
 	if !validBudgetID(c.ID) || !validBudgetID(c.JobID) || !validBudgetID(c.GrantID) || !validJobText(q.InvestigationID) ||
-		c.Digest == ([32]byte{}) || q.MaxBytes <= 0 || c.Purpose != "probe" && c.Purpose != "investigation" || c.ExpiresAt.After(q.ExpiresAt) {
+		c.Digest == ([32]byte{}) || q.MaxBytes <= 0 || c.ExpiresAt.After(q.ExpiresAt) {
 		return contract.ErrDispatchDenied
 	}
+	switch c.Purpose {
+	case "probe", "investigation":
+	case "monitor":
+		if !c.Strict || c.ID != c.JobID {
+			return contract.ErrDispatchDenied
+		}
+	default:
+		return contract.ErrDispatchDenied
+	}
+	pool := consentPool(c.Purpose)
 	return s.queueTx(ctx, func(tx pgx.Tx) error {
 		var ciphertext []byte
 		var version int
 		var deadline time.Time
 		err := tx.QueryRow(ctx, `SELECT deadline,ciphertext,key_version FROM ai_jobs
-		    WHERE id=$1 AND owner_id=$2 AND pool='interactive' AND status IN ('queued','waiting','running')
-		    AND operation_id IS NULL AND deadline>clock_timestamp() FOR UPDATE`, c.JobID, q.ActorID).Scan(&deadline, &ciphertext, &version)
+		    WHERE id=$1 AND owner_id=$2 AND pool=$3 AND status IN ('queued','waiting','running')
+		    AND operation_id IS NULL AND deadline>clock_timestamp() FOR UPDATE`, c.JobID, q.ActorID, pool).Scan(&deadline, &ciphertext, &version)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return contract.ErrDispatchDenied
 		}
 		if err != nil {
 			return err
 		}
-		j, err := s.decodeJob(q.ActorID, c.JobID, "interactive", deadline, ciphertext, version)
+		j, err := s.decodeJob(q.ActorID, c.JobID, pool, deadline, ciphertext, version)
 		if err != nil {
 			return err
 		}
@@ -103,6 +134,11 @@ func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 			return err
 		}
 		if tag.RowsAffected() == 1 {
+			if c.Purpose == "monitor" {
+				// The active worker owns the lease. Only a reviewed held
+				// run may be woken by the separate monitor approval path.
+				return nil
+			}
 			// The job lock orders this against Finish(waiting) and claim.
 			// Remember only a fresh approval. A replay must never wake the
 			// job twice or cause a loop when the backend has no next step.
@@ -143,7 +179,7 @@ func (s *AIStore) loadConsent(ctx context.Context, db connectionReader, actor, i
 	var revision int64
 	err := db.QueryRow(ctx, `SELECT c.job_id::text,c.grant_id::text,c.policy_revision,c.purpose,c.strict,c.digest,c.expires_at,
 	    c.scope_hash,c.stop_key,j.deadline,j.ciphertext,j.key_version FROM ai_consents c JOIN ai_jobs j ON j.id=c.job_id
-	    WHERE c.id=$1 AND j.owner_id=$2 AND j.pool='interactive' AND c.expires_at>clock_timestamp()
+	    WHERE c.id=$1 AND j.owner_id=$2 AND j.pool=CASE WHEN c.purpose='monitor' THEN 'background' ELSE 'interactive' END AND c.expires_at>clock_timestamp()
 	    AND j.status IN ('queued','waiting','running') AND j.deadline>clock_timestamp() AND j.operation_id IS NULL
 	    AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=c.stop_key)`, id, actor).
 		Scan(&c.JobID, &c.GrantID, &revision, &c.Purpose, &c.Strict, &digest, &c.ExpiresAt, &hash, &key, &deadline, &ciphertext, &version)
@@ -153,7 +189,7 @@ func (s *AIStore) loadConsent(ctx context.Context, db connectionReader, actor, i
 	if err != nil {
 		return contract.Consent{}, err
 	}
-	j, err := s.decodeJob(actor, c.JobID, "interactive", deadline, ciphertext, version)
+	j, err := s.decodeJob(actor, c.JobID, consentPool(c.Purpose), deadline, ciphertext, version)
 	if err != nil {
 		return contract.Consent{}, err
 	}
@@ -250,11 +286,22 @@ func (s *AIStore) StopConsent(ctx context.Context, actor, session, cluster, inve
 	})
 }
 
-func dispatchAudit(a contract.DispatchAttempt, actual contract.Usage, outcome string) contract.AuditEntry {
+func dispatchAudit(ctx context.Context, tx pgx.Tx, a contract.DispatchAttempt, actual contract.Usage, outcome string) error {
 	q := a.Consent.Scope
 	e := contract.AuditEntry{AttemptID: a.AttemptID, OperationID: a.Consent.ID, ActorID: q.ActorID, ApproverID: q.ActorID, ClusterID: q.ClusterID,
 		BindingID: q.BindingID, Action: "dispatch", AgentID: q.AgentID, AgentRev: q.AgentRev, RouteID: q.RouteID, RouteRev: q.RouteRev,
 		Model: q.Model, PolicyRev: q.PolicyRev, Phase: "attempt", Verdict: "allow"}
+	if a.Consent.Purpose == "monitor" {
+		// Strict monitor consent is single-use even for unattended jobs.
+		// Only a reviewed hold has a human approver. Use the run and job
+		// owner so an edit or reassignment cannot change the outcome audit.
+		e.OperationID = a.Consent.JobID
+		if err := tx.QueryRow(ctx, `SELECT CASE WHEN r.approved THEN j.owner_id ELSE '' END
+			FROM ai_monitor_runs r JOIN ai_jobs j ON j.id=r.job_id WHERE r.job_id=$1`,
+			e.OperationID).Scan(&e.ApproverID); err != nil {
+			return err
+		}
+	}
 	if outcome != "" {
 		e.Phase = "outcome"
 		e.Outcome = outcome
@@ -264,7 +311,7 @@ func dispatchAudit(a contract.DispatchAttempt, actual contract.Usage, outcome st
 			e.Verdict = "deny"
 		}
 	}
-	return e
+	return recordAudit(ctx, tx, e)
 }
 
 // The job lock serializes admission across every approval for that job.
@@ -333,7 +380,7 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 		if !room || used && (c.Strict || c.Purpose == "probe") || !started && a.Digest != c.Digest {
 			return contract.ErrConsentRequired
 		}
-		if err = recordAudit(ctx, tx, dispatchAudit(a, contract.Usage{}, "")); err != nil {
+		if err = dispatchAudit(ctx, tx, a, contract.Usage{}, ""); err != nil {
 			return err
 		}
 		if err = reserveBudget(ctx, tx, a.AttemptID, q, a.Maximum); err != nil {
@@ -391,7 +438,7 @@ func (s *AIStore) checkAttempt(ctx context.Context, tx pgx.Tx, l contract.Lease,
 	if err != nil {
 		return false, err
 	}
-	job, err := s.decodeJob(c.Scope.ActorID, l.JobID, "interactive", deadline, ciphertext, version)
+	job, err := s.decodeJob(c.Scope.ActorID, l.JobID, consentPool(c.Purpose), deadline, ciphertext, version)
 	if err != nil {
 		return false, err
 	}
@@ -470,7 +517,7 @@ func (s *AIStore) EndDispatch(ctx context.Context, l contract.Lease, a contract.
 		if err = settleBudget(ctx, tx, a.AttemptID, actual, true); err != nil {
 			return err
 		}
-		if err = recordAudit(ctx, tx, dispatchAudit(a, actual, outcome)); err != nil {
+		if err = dispatchAudit(ctx, tx, a, actual, outcome); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE ai_dispatches SET completed_at=clock_timestamp(),outcome=$2 WHERE attempt_id=$1 AND outcome IS NULL`, a.AttemptID, outcome)

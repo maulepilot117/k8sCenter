@@ -26,6 +26,7 @@ type PolicyStore interface {
 }
 
 type Service struct {
+	Pause          *PauseController
 	Operations     func(context.Context) (Operations, error)
 	Session        func(context.Context, string, string) (*auth.User, time.Time, error)
 	Investigations *Investigations

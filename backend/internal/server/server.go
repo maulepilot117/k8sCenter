@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/monitor"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -54,6 +55,7 @@ type Server struct {
 	Router       *chi.Mux
 	Config       *config.Config
 	AI           *ai.Service
+	Monitors     *monitor.MonitorService
 	K8sClient    *k8s.ClientFactory
 	Informers    *k8s.InformerManager
 	Logger       *slog.Logger
@@ -252,6 +254,7 @@ type Deps struct {
 	RemoteComplianceRecorder *policy.RemoteComplianceRecorder
 	Config                   *config.Config
 	AI                       *ai.Service
+	Monitors                 *monitor.MonitorService
 	K8sClient                *k8s.ClientFactory
 	Informers                *k8s.InformerManager
 	Logger                   *slog.Logger
@@ -349,6 +352,7 @@ func New(deps Deps) *Server {
 		Router:               chi.NewRouter(),
 		Config:               deps.Config,
 		AI:                   deps.AI,
+		Monitors:             deps.Monitors,
 		K8sClient:            deps.K8sClient,
 		Informers:            deps.Informers,
 		Logger:               deps.Logger,

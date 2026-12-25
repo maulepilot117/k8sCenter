@@ -47,6 +47,9 @@ func NativeTools() []Tool {
 		{"metrics", "metrics", "metrics"},
 		{"logs", "logs", "logs"},
 		{"rollout", "check", "check"},
+		{"connectivity", "check", "check"},
+		{"network-policy", "check", "check"},
+		{"volume", "check", "check"},
 	} {
 		tools = append(tools, Tool{
 			ID: spec.id, Version: 1, Field: spec.field, Kind: spec.kind,
@@ -67,6 +70,20 @@ func NativeTools() []Tool {
 		}
 	}
 	return tools
+}
+
+// InfrastructureTool maps an already validated Kubernetes kind to its
+// single-object check. It does not imply permission to run the tool.
+func InfrastructureTool(kind string) string {
+	switch kind {
+	case "Service", "EndpointSlice":
+		return "connectivity"
+	case "NetworkPolicy":
+		return "network-policy"
+	case "PersistentVolumeClaim":
+		return "volume"
+	}
+	return ""
 }
 
 // NativeTarget uses the policy parser and the projection allowlist. A pin

@@ -1,5 +1,6 @@
 import type { EligibleModel } from "@/lib/ai-api.ts";
 import { currentTarget, UNKNOWN_GENERATION } from "@/lib/cluster.ts";
+import { apiResourceForKind } from "@/lib/constants.ts";
 import { laterThan, logLineTimestamp } from "@/lib/stream-state.ts";
 
 export type AIIntent = "investigate" | "explain-selection" | "review-change";
@@ -22,6 +23,9 @@ export interface AIContext {
 const groups = new Map([
   ["pods", "core"],
   ["services", "core"],
+  ["endpointslices", "discovery.k8s.io"],
+  ["networkpolicies", "networking.k8s.io"],
+  ["persistentvolumeclaims", "core"],
   ["configmaps", "core"],
   ["deployments", "apps"],
   ["replicasets", "apps"],
@@ -35,11 +39,13 @@ const groups = new Map([
 // arbitrary event detail into the panel, an API request, or browser history.
 export function makeTarget(
   pin: Registration,
-  resource: string,
+  kind: string,
   namespace: string,
   name: string,
   uid?: string,
 ): TargetRef | null {
+  if (typeof kind !== "string") return null;
+  const resource = apiResourceForKind(kind);
   const group = groups.get(resource);
   if (
     !group ||
@@ -189,6 +195,13 @@ export function usesGraph(resource: string) {
   return resource === "deployments" || resource === "pods";
 }
 
+const infrastructureTools = new Map([
+  ["services", "connectivity"],
+  ["endpointslices", "connectivity"],
+  ["networkpolicies", "network-policy"],
+  ["persistentvolumeclaims", "volume"],
+]);
+
 export function contextRequest(
   { target: t, intent }: AIContext,
   model: Pick<
@@ -219,6 +232,9 @@ export function contextRequest(
       ? { ...pin, tool: "dependency-graph" }
       : null;
   }
+  const tool = infrastructureTools.get(t.resource);
+  if (intent === "investigate" && tool && allows(tool, "check"))
+    return { ...pin, tool };
   if (intent === "review-change") {
     if (model.level < 2) return null;
     if (t.resource === "deployments" && allows("deployment-status", "status"))

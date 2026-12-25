@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/monitor"
 	"github.com/kubecenter/kubecenter/internal/ai/native"
 	"github.com/kubecenter/kubecenter/internal/alerting"
 	"github.com/kubecenter/kubecenter/internal/audit"
@@ -216,6 +217,8 @@ func main() {
 	var dbPing func(context.Context) error
 	var dbPool *pgxpool.Pool
 	var aiService *ai.Service
+	var monitors *monitor.MonitorService
+	var monitorNotifier atomic.Pointer[notifications.NotificationService]
 	var aiStore *appstore.AIStore
 	var aiPool *pgxpool.Pool
 	var clusterMetricsStore *appstore.ClusterMetricsStore
@@ -305,6 +308,9 @@ func main() {
 							}
 							if err := aiStore.PurgeJobContent(ctx); err != nil {
 								logger.Warn("AI job content purge failed")
+							}
+							if err := aiStore.PurgeMonitors(ctx); err != nil {
+								logger.Warn("AI monitor purge failed")
 							}
 							if !cfg.AI.Enabled && !behind {
 								next = time.Hour
@@ -507,6 +513,7 @@ func main() {
 		collector := native.Collector{Clients: clusterRouter, Authorize: aiService.AuthorizeCollection}
 		aiService.Agents.Tools = collector.Tools()
 		scheduler := ai.NewScheduler(aiStore, ai.DefaultPressurePolicy())
+		aiService.Pause = ai.NewPauseController(ctx, aiStore, scheduler)
 		aiService.Operations = aiOperations(aiStore, aiPool, scheduler, cfg.AI.WorkerEnabled)
 		if cfg.AI.WorkerEnabled {
 			engine := ai.NewInvestigations(aiService, aiStore)
@@ -518,7 +525,25 @@ func main() {
 				aiService.Transfers = engine
 				observer := ai.NewPressureObserver(scheduler, aiPool.Ping, baseCS.CoreV1().Nodes())
 				go recoverutil.Safe(logger, "AI pressure observer", func() { observer.Run(ctx) })
-				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, engine, scheduler)
+				var worker server.WorkerDispatch = engine
+				if path := os.Getenv("KUBECENTER_AI_MONITOR_IDENTITIES_FILE"); path != "" {
+					owner := server.NewMonitorOwner(userStore, passkeyService, settingsService, logger)
+					paused := func() bool { return aiService.Pause.Paused() || scheduler.Pressure().Paused }
+					monitors = &monitor.MonitorService{
+						Pause: aiService.Pause,
+						Store: aiStore, Authority: monitor.NewAuthority(aiService, path, owner),
+						Send: monitor.NewDispatch(aiService, aiStore, engine.Prepare),
+						// Worker claims already consume the scheduler's gradual recovery permits.
+						Paused:  func() bool { p := scheduler.Pressure(); return aiService.Pause.Paused() || p.Paused && !p.Recovering },
+						Deliver: monitor.NewDelivery(aiStore, monitorNotifier.Load, cfg.Incidents.RetentionDays),
+					}
+					collection := &monitor.Scheduler{Service: monitors, Store: aiStore, Read: monitor.NewCollection(monitors, clusterRouter), Paused: paused}
+					go recoverutil.Safe(logger, "AI monitor collection", func() {
+						collection.RunCollection(ctx, func() { logger.Warn("AI monitor window unavailable") })
+					})
+					worker = monitor.WorkerBridge{Monitors: monitors, Interactive: engine}
+				}
+				stopWorkers := startWorkerAPI(ctx, logger, cfg, aiStore, worker, scheduler)
 				defer stopWorkers()
 				go recoverutil.Safe(logger, "AI investigation expiry", func() {
 					ticker := time.NewTicker(time.Second)
@@ -1049,6 +1074,7 @@ func main() {
 			emailSender = alertNotifier
 		}
 		notifService = notifications.NewService(notifStore, hub, emailSender, fcmClient, logger)
+		monitorNotifier.Store(notifService)
 		notifService.Start(ctx)
 
 		notifCenterHandler = &notifications.Handler{
@@ -1375,6 +1401,7 @@ func main() {
 	// Create HTTP server
 	srv := server.New(server.Deps{
 		AI:                     aiService,
+		Monitors:               monitors,
 		Config:                 cfg,
 		K8sClient:              k8sClient,
 		Informers:              informerMgr,

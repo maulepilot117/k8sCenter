@@ -135,6 +135,10 @@ func projectSummary(s Source, in jsonObject) jsonObject {
 		out["type"], out["reason"] = in["type"], reason
 	case "check":
 		name, _ := in["name"].(string)
+		switch name {
+		case "connectivity", "network-policy", "volume":
+			return projectInfrastructure(s, name, in)
+		}
 		status, _ := in["status"].(string)
 		if !summaryIdentifier.MatchString(name) || !safeText([]byte(name)) ||
 			!slices.Contains([]string{"pass", "fail", "unknown"}, status) {
@@ -148,8 +152,61 @@ func projectSummary(s Source, in jsonObject) jsonObject {
 	return out
 }
 
+// No free-form strings from the API are valid in an infrastructure check.
+// Verify the tool grant and resource again at the projection boundary.
+func projectInfrastructure(s Source, name string, in jsonObject) jsonObject {
+	_, _, _, uid, kind := NativeTarget(s.Target)
+	if uid == "absent" || InfrastructureTool(kind) != name || !slices.Contains(s.Scope.Tools, name) {
+		return nil
+	}
+	var out jsonObject
+	switch kind {
+	case "Service":
+		t, _ := in["type"].(string)
+		out = projectCounts(in, "ports", "selectorKeys", "ingressPoints")
+		if len(out) != 3 || !slices.Contains([]string{"ClusterIP", "NodePort", "LoadBalancer", "ExternalName"}, t) {
+			return nil
+		}
+		out["type"] = t
+	case "EndpointSlice":
+		out = projectCounts(in, "endpoints", "ready", "unknown")
+		if len(out) != 3 || out["endpoints"].(int64) > 1000 || out["ready"].(int64) > out["endpoints"].(int64)-out["unknown"].(int64) {
+			return nil
+		}
+	case "NetworkPolicy":
+		out = projectCounts(in, "ingressRules", "egressRules")
+		ingress, iok := in["ingress"].(bool)
+		egress, eok := in["egress"].(bool)
+		if len(out) != 2 || !iok || !eok || !ingress && !egress ||
+			!ingress && out["ingressRules"] != int64(0) || !egress && out["egressRules"] != int64(0) {
+			return nil
+		}
+		out["ingress"], out["egress"] = ingress, egress
+	case "PersistentVolumeClaim":
+		phase, _ := in["phase"].(string)
+		out = projectCounts(in, "requestedBytes", "capacityBytes")
+		requested, _ := out["requestedBytes"].(int64)
+		capacity, present := out["capacityBytes"].(int64)
+		if requested == 0 || present && capacity == 0 || phase == "Bound" && !present ||
+			!slices.Contains([]string{"Bound", "Lost", "Pending"}, phase) {
+			return nil
+		}
+		out["phase"] = phase
+	default:
+		return nil
+	}
+	out["name"] = name
+	if len(out)+1 != len(in) {
+		return nil
+	}
+	return out
+}
+
 var projectedKinds = map[string]string{
-	"v1/pods": "Pod", "v1/services": "Service", "v1/configmaps": "ConfigMap",
+	"v1/persistentvolumeclaims":            "PersistentVolumeClaim",
+	"networking.k8s.io/v1/networkpolicies": "NetworkPolicy",
+	"discovery.k8s.io/v1/endpointslices":   "EndpointSlice",
+	"v1/pods":                              "Pod", "v1/services": "Service", "v1/configmaps": "ConfigMap",
 	"apps/v1/deployments": "Deployment", "apps/v1/replicasets": "ReplicaSet",
 	"apps/v1/statefulsets": "StatefulSet", "apps/v1/daemonsets": "DaemonSet",
 	"batch/v1/jobs": "Job", "batch/v1/cronjobs": "CronJob",

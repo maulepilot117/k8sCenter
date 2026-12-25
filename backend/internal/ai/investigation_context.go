@@ -50,6 +50,8 @@ func contextualScope(q contract.Scope, in InvestigationInput, level int, now tim
 					targets = append(targets, raw)
 				}
 			}
+		} else if in.Tool != "" && in.Tool == InfrastructureTool(kind) {
+			field = "check"
 		} else if in.Tool != "metadata" {
 			return deny()
 		}

@@ -1,5 +1,12 @@
 import type { AgentRevision, Connection, Tool } from "@/lib/ai-editors.ts";
-import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
+import {
+  ApiError,
+  api,
+  apiDelete,
+  apiGet,
+  apiPost,
+  apiPut,
+} from "@/lib/api.ts";
 import { currentTarget } from "@/lib/cluster.ts";
 import { uuidv4 } from "@/lib/uuid.ts";
 import {
@@ -58,6 +65,8 @@ export function builtinAgentName(id: string) {
   if (id === "general") return "General";
   if (id === "sre") return "SRE";
   if (id === "deployment") return "Deployment";
+  if (id === "networking") return "Networking";
+  if (id === "storage") return "Storage";
 }
 
 export interface PolicySet {
@@ -600,4 +609,183 @@ export function settingsError(error: unknown) {
   if (typeof navigator !== "undefined" && navigator.onLine === false)
     return "You are offline. Reconnect and try again.";
   return "AI settings are unavailable. Check your connection and try again.";
+}
+
+export interface MonitorConfig {
+  identityId: string;
+  grantId: string;
+  assignmentId: string;
+  target: string;
+  source: string;
+  severity: string;
+  fields: string[];
+  unattended: boolean;
+  cooldownSeconds: number;
+  queueSeconds: number;
+  maintenance: { startMinute: number; endMinute: number }[];
+  destinations: string[];
+  audience: string;
+  budget: {
+    bytes: number;
+    inputTokens: number;
+    outputTokens: number;
+    costMicros: number;
+    currency: string;
+    bytesKnown: boolean;
+    inputKnown: boolean;
+    outputKnown: boolean;
+    costKnown: boolean;
+  };
+  collection?: {
+    mode: string;
+    intervalSeconds: number;
+    maxSeconds: number;
+    windowSeconds?: number;
+    sampleEvery?: number;
+    maxLines?: number;
+    maxBytes?: number;
+  };
+  delivery?: { incident: boolean; channelId?: string; recipientId?: string };
+}
+
+interface MonitorStatus {
+  id: string;
+  state: string;
+  revision: number;
+  collectionStatus?: { result: string; nextAt: string; windowEnd?: string };
+}
+export interface MonitorView extends MonitorStatus {
+  ownerId: string;
+  clusterId: string;
+  runs?: string[] | null;
+  config?: MonitorConfig;
+  preview?: {
+    targets: string[];
+    agentId: string;
+    agentRev: number;
+    model: string;
+    routeId: string;
+    routeRev: number;
+    profile: string;
+    policyRev: number;
+    expiresAt: string;
+    requiresApproval: boolean;
+    prompt: string;
+    calls: number;
+  };
+}
+
+export interface MonitorFinding {
+  jobId: string;
+  monitorId: string;
+  revision: number;
+  generation: string;
+  target: string;
+  status: string;
+  source: string;
+  observedAt: string;
+  expiresAt: string;
+  prompt: string;
+  finding: string;
+  held: boolean;
+  approved: boolean;
+}
+
+export interface OperationsSnapshot {
+  activityLimited?: boolean;
+  clusterId: string;
+  generation: string;
+  admin: boolean;
+  paused: boolean;
+  monitoring: boolean;
+  pressure: {
+    observedAt?: string;
+    lastWorkerAt: string;
+    stale: boolean;
+    unavailable: boolean;
+    kubernetesPressure: boolean;
+    paused: boolean;
+    recovering: boolean;
+    cpuBusy: number;
+    memoryAvailable: number;
+    processRSSBytes: number;
+    ioWait: number;
+    dbP95Ms: number;
+  } | null;
+  usage: Usage | null;
+  backlog: number;
+  dropped: number;
+  jobs: { id: string; state: string; pool: string; expiresAt: string }[];
+  approvals: {
+    id: string;
+    monitorId?: string;
+    revision?: number;
+    expiresAt: string;
+    kind: "monitor" | "transfer" | "plan";
+  }[];
+  monitors: MonitorStatus[];
+  findings: {
+    id: string;
+    monitorId: string;
+    revision: number;
+    state: string;
+    observedAt: string;
+  }[];
+  providers: { routeId: string; state: string; observedAt: string }[];
+  submittedWrites: {
+    id: string;
+    planId?: string;
+    state: string;
+    submittedAt: string;
+  }[];
+  audit: { action: string; outcome: string; at: string }[];
+}
+
+export function operationsAPI(clusterId: string, signal: AbortSignal) {
+  const opts = { clusterId, signal };
+  const monitors = "/v1/ai/monitors";
+  function checked(id: string) {
+    if (!validThread(id)) throw new Error("Invalid AI identifier");
+    return id;
+  }
+  return {
+    snapshot: async () =>
+      (await apiGet<OperationsSnapshot>("/v1/ai/operations", opts)).data,
+    pause: async (paused: boolean) =>
+      (
+        await apiPost<{
+          paused: boolean;
+          canceled: number;
+          submittedWrites: OperationsSnapshot["submittedWrites"];
+        }>(paused ? "/v1/ai/admin/pause" : "/v1/ai/admin/resume", {}, opts)
+      ).data,
+    monitor: async (id: string) =>
+      (await apiGet<MonitorView>(`${monitors}/${checked(id)}`, opts)).data,
+    draft: async (config: MonitorConfig) =>
+      (await apiPost<MonitorView>(monitors, config, opts)).data,
+    activate: async ({ id, revision }: MonitorView) =>
+      (
+        await api<MonitorView>(`${monitors}/${checked(id)}`, {
+          ...opts,
+          method: "PATCH",
+          body: JSON.stringify({ action: "activate", revision }),
+        })
+      ).data,
+    disable: async ({ id, revision }: MonitorView) =>
+      apiPost(`${monitors}/${checked(id)}/disable`, { revision }, opts),
+    finding: async (id: string) =>
+      (await apiGet<MonitorFinding>(`/v1/ai/findings/${checked(id)}`, opts))
+        .data,
+    approve: async ({ jobId, monitorId, revision }: MonitorFinding) =>
+      apiPost(
+        monitors +
+          "/" +
+          checked(monitorId) +
+          "/runs/" +
+          checked(jobId) +
+          "/approve",
+        { revision },
+        opts,
+      ),
+  };
 }

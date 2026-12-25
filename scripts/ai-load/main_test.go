@@ -19,6 +19,7 @@ type simulatedFixture struct {
 	writes, duplicates, stops int
 	listLatency               time.Duration
 	noTraffic, shortBurst     bool
+	alertFault                string
 }
 
 func (s *simulatedFixture) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -30,6 +31,8 @@ func (s *simulatedFixture) RoundTrip(req *http.Request) (*http.Response, error) 
 	switch {
 	case path == "/v1/target":
 		body = s.target
+	case strings.HasSuffix(path, "/monitor-alert-evidence"):
+		body = s.alertEvidence(req)
 	case strings.HasSuffix(path, "/start"):
 	case strings.HasSuffix(path, "/stop"):
 		s.stops++
@@ -84,7 +87,7 @@ func TestAILoadRequiresCompletedWorkload(t *testing.T) {
 func synthetic() (config, *simulatedFixture) {
 	rev := strings.Repeat("a", 40)
 	digest := "sha256:" + strings.Repeat("b", 64)
-	body := fmt.Sprintf(`{"context":"scratch","disposable":true,"synthetic":true,"profile":"homelab-arm64-3x8gb","revision":"%s","cluster":"%s","images":["%s"],"requests":"%s","caps":"%s","dataset":"%s","trace":"%s","workload":"v1-15s","quota_bytes":200}`, rev, digest, digest, digest, digest, digest, digest)
+	body := fmt.Sprintf(`{"context":"scratch","disposable":true,"synthetic":true,"profile":"homelab-arm64-3x8gb","revision":"%s","cluster":"%s","images":["%s"],"requests":"%s","caps":"%s","dataset":"%s","trace":"%s","workload":"v2-monitor-alert-15s","quota_bytes":200}`, rev, digest, digest, digest, digest, digest, digest)
 	return config{Context: "scratch", Allowlist: "other,scratch", Fixture: "http://127.0.0.1:8080", Pin: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body))), Revision: rev}, &simulatedFixture{target: body, listLatency: 22 * time.Millisecond}
 }
 
@@ -155,4 +158,72 @@ func TestAILoadInvalidEvidence(t *testing.T) {
 	if zero.valid() {
 		t.Fatal("accepted zero baseline")
 	}
+}
+func TestAlertBurstNeedsObservedDedupEvidence(t *testing.T) {
+	for _, fault := range []string{"old-adapter", "stale", "short", "cross-event", "replayed-delivery", "unrelated-job", "two-jobs", "off-job", "unobserved", "unexpected-response", "different-phases"} {
+		t.Run(fault, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg, s := synthetic()
+				s.alertFault = fault
+				r, err := cfg.run(&http.Client{Transport: s})
+				if err == nil || r.Passed || s.stops == 0 {
+					t.Fatal("accepted incomplete or mismatched real trigger evidence")
+				}
+			})
+		})
+	}
+}
+
+func (s *simulatedFixture) alertEvidence(req *http.Request) string {
+	phase := strings.Split(req.URL.Path, "/")[2]
+	trial := req.Header.Get("X-Trial-ID")
+	hash := func(input string) string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(input))) }
+	cohort := hash(trial + "monitor/event")
+	job := ""
+	jobs := []durableJob{}
+	if phase == "on" {
+		if s.alertFault == "different-phases" {
+			cohort = hash("another monitor revision")
+		}
+		job = hash("admitted job")
+		jobs = append(jobs, durableJob{Cohort: cohort, Job: job})
+	}
+	outcome := "disabled"
+	if phase == "on" {
+		outcome = "admitted"
+	}
+	receipts := make([]deliveryReceipt, 100)
+	for i := range receipts {
+		receipts[i] = deliveryReceipt{Delivery: hash(fmt.Sprint(phase, i)), Cohort: cohort, Outcome: outcome, Job: &job}
+	}
+	switch s.alertFault {
+	case "unobserved":
+		receipts[0].Job = nil
+	case "unexpected-response":
+		receipts[0].Outcome = "timeout"
+	case "old-adapter":
+		return "{}"
+	case "stale":
+		trial = "previous run"
+	case "short":
+		receipts = receipts[:99]
+	case "cross-event":
+		receipts[1].Cohort = hash("other event")
+	case "replayed-delivery":
+		receipts[1] = receipts[0]
+	case "unrelated-job":
+		if phase == "on" {
+			jobs[0].Job = hash("other job")
+		}
+	case "two-jobs":
+		if phase == "on" {
+			jobs = append(jobs, durableJob{cohort, hash("duplicate job")})
+		}
+	case "off-job":
+		if phase == "off" {
+			jobs = append(jobs, durableJob{cohort, hash("baseline job")})
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{"trial": trial, "phase": phase, "cohort": cohort, "deliveries": receipts, "jobs": jobs})
+	return string(raw)
 }
