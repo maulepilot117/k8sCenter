@@ -4,6 +4,11 @@ import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import { age } from "@/lib/format.ts";
 import type { K8sEvent } from "@/lib/k8s-types.ts";
+import {
+  OperationsLink,
+  useOperationsPin,
+} from "@/src/components/ai/OperationsLink.tsx";
+import { eventScope } from "@/src/lib/operations-link.ts";
 
 /**
  * The ten most recent cluster events, newest first.
@@ -11,6 +16,7 @@ import type { K8sEvent } from "@/lib/k8s-types.ts";
  * Lifted from the pre-registry DashboardV2 card.
  */
 function RecentEvents() {
+  const operationsPin = useOperationsPin();
   // asEventList carries the island's Array.isArray guard: an endpoint
   // returning no body leaves `data` undefined rather than null, and the host's
   // gate only rejects null. Both it and formatEventLabel are unit-tested in
@@ -119,6 +125,10 @@ function RecentEvents() {
                     {resourceLabel ? " " : ""}
                     {evt.message}
                   </div>
+                  <OperationsLink
+                    pin={operationsPin}
+                    scope={eventScope(evt.involvedObject)}
+                  />
                   <div
                     style={{
                       fontSize: "11px",

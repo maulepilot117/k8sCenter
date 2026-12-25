@@ -28,17 +28,22 @@ import {
   CLUSTER_SCOPED_KINDS,
   RESOURCE_DETAIL_PATHS,
 } from "@/lib/constants.ts";
-import type { Deployment, K8sResource, Pod } from "@/lib/k8s-types.ts";
+import type { K8sEvent, K8sResource, Pod } from "@/lib/k8s-types.ts";
 import { canPerform as canPerformCheck } from "@/lib/permissions.ts";
 import {
   SAVED_VIEW_SORT_KEYS,
   type TableViewState,
 } from "@/lib/preference-types.ts";
 import { RESOURCE_COLUMNS, workloadState } from "@/lib/resource-columns.ts";
+import {
+  OperationsLink,
+  useOperationsPin,
+} from "@/src/components/ai/OperationsLink.tsx";
 import SavedViews from "@/src/islands/SavedViews.tsx";
 import { LOCAL_CLUSTER_ID, selectedCluster } from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
+import { eventScope } from "@/src/lib/operations-link.ts";
 import { getCount, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { batch } from "@/src/lib/signals.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
@@ -307,6 +312,7 @@ export default function ResourceTableIsland({
   hideHeader = false,
   createHref,
 }: ResourceTableIslandProps) {
+  const operationsPin = useOperationsPin();
   const [items, setItems] = useState<K8sResource[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -890,13 +896,24 @@ export default function ResourceTableIsland({
             ? col.render(resource)
             : String((resource as Record<string, unknown>)[col.key] ?? "");
         }
+        if (kind === "events") {
+          cells.object = (
+            <>
+              {cells.object}{" "}
+              <OperationsLink
+                pin={operationsPin}
+                scope={eventScope((resource as K8sEvent).involvedObject)}
+              />
+            </>
+          );
+        }
         return {
           id: resource.metadata.uid,
           cells,
           onClick: () => handleRowClick(resource),
         };
       }),
-    [displayed, columns, handleRowClick],
+    [displayed, columns, handleRowClick, kind, operationsPin],
   );
 
   const handleActionClickRef = useLatest(handleActionClick);

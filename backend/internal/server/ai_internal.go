@@ -225,6 +225,12 @@ func (a *workerAPI) handle(ctx context.Context, path string, r contract.WorkerRe
 	case "/worker/v1/renew":
 		l, err = a.store.Renew(ctx, l)
 	case "/worker/v1/next", "/worker/v1/dispatch":
+		var stop context.CancelFunc
+		ctx, stop, err = a.scheduler.Pause.Work(ctx)
+		if err != nil {
+			return out, http.StatusConflict
+		}
+		defer stop()
 		checkCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		err = a.store.CheckLease(checkCtx, l)
 		cancel()

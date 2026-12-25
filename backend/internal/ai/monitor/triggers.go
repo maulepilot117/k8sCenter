@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
@@ -42,6 +43,7 @@ type Repository interface {
 }
 
 type MonitorService struct {
+	Pause     *ai.PauseController
 	Store     Repository
 	Authority Authority
 	Send      DispatchFunc
@@ -142,6 +144,9 @@ func (s *MonitorService) live(ctx context.Context, m contract.Monitor) (*auth.Us
 }
 
 func (s *MonitorService) Trigger(ctx context.Context, id string, e Trigger) (string, error) {
+	if s.Pause.Paused() {
+		return "", contract.ErrDispatchDenied
+	}
 	m, err := s.Store.Monitor(ctx, id)
 	if err != nil {
 		return "", err

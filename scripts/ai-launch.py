@@ -31,6 +31,10 @@ TestAIAttemptBudget TestAIConsentRevalidation TestAIApprovalRace TestAIPlanRejec
 TestAIDispatchIntegration TestAIDispatchRevocation TestAITransferBoundary
 TestAIProjection TestAIProviderStream TestAIGatewayMatrix TestAICloudMatrix
 TestAIApprovedOnce TestAIVerifyRollout TestAILaunchClusters
+TestAIControlRoutes TestAIOperationsScope TestAIMonitorRoutes TestAIGlobalPause
+TestAIPauseTransfer TestAIPauseWrites TestAIPauseCollection TestAIPauseRecovery TestAIPauseRollback
+TestAIPauseUnavailable TestAIPauseBeforeDatabaseWait TestAIMonitorDeliveryStore
+TestAIMonitorBounds TestMonitorCollectionIntegration TestAIMonitorDispatch TestMonitorPush
 """.split()
 
 class Blocked(Exception):
@@ -153,7 +157,8 @@ def gates(env, report):
             testenv["KUBECENTER_TEST_DATABASE_URL"] = env["KUBECENTER_TEST_DATABASE_URL"].replace(
                 "/launch?", "/pr20api?")
         packages = ["./internal/ai/change"] if cluster else [
-            "./cmd/kubecenter", "./internal/ai/...", "./internal/server", "./internal/store"]
+            "./cmd/kubecenter", "./internal/ai/...", "./internal/server", "./internal/store",
+            "./internal/notifications"]
         lines = run("go", "test", "-json", "-count=1", "-run", "^(" + "|".join(names) + ")$",
                     *packages, cwd="backend", env=testenv, timeout=1200)
         for line in lines.splitlines():
@@ -170,7 +175,7 @@ def gates(env, report):
 
 def browser(env, report, tmp):
     specs = sorted(p.name for p in Path("e2e/tests").glob("ai-*.spec.ts"))
-    require({"ai-launch.spec.ts", "ai-settings.spec.ts", "ai-workspace.spec.ts",
+    require({"ai-launch.spec.ts", "ai-operations.spec.ts", "ai-settings.spec.ts", "ai-workspace.spec.ts",
              "ai-investigate.spec.ts", "ai-approval.spec.ts"} <= set(specs), "AI specs missing")
     server = tmp / ("server.exe" if os.name == "nt" else "server")
     run("go", "build", "-o", str(server), "./cmd/kubecenter", cwd="backend", env=env)
@@ -186,7 +191,7 @@ def browser(env, report, tmp):
                    KUBECENTER_AI_WORKERENABLED="false", KUBECENTER_AI_PROFILE="homelab",
                    KUBECENTER_DATABASE_MAXCONNS="9",
                    KUBECENTER_DATABASE_URL=env["KUBECENTER_DATABASE_URL"].replace("/browser?", "/enabled?"))
-    report["enabledPassesIncludingSetup"] = run_specs(enabled, report, ["ai-launch.spec.ts"],
+    report["enabledPassesIncludingSetup"] = run_specs(enabled, report, ["ai-launch.spec.ts", "ai-operations.spec.ts"],
                                                        "--grep", "AI Enabled")
 
 

@@ -312,7 +312,11 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 		i.mu.Unlock()
 		return "", contract.ErrQueueFull
 	}
-	r.lifetime, r.cancel = context.WithCancel(context.Background())
+	r.lifetime, r.cancel, err = i.svc.Pause.Work(context.Background())
+	if err != nil {
+		i.mu.Unlock()
+		return "", err
+	}
 	i.active[id] = r
 	i.mu.Unlock()
 	r.run, err = i.svc.Agents.Pin(ctx, q, i.check(in.GrantID))
@@ -419,7 +423,7 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.run == nil || !r.parked || r.h.Reason == selectionUnavailable || !time.Now().Before(r.deadline) {
+	if r.run == nil || r.lifetime.Err() != nil || !r.parked || r.h.Reason == selectionUnavailable || !time.Now().Before(r.deadline) {
 		return contract.ErrConflict
 	}
 	// A handoff keeps the thread ID but changes its destination and consent.
@@ -515,8 +519,14 @@ func (i *Investigations) Sweep(ctx context.Context, now time.Time) {
 		if !r.mu.TryLock() {
 			continue
 		}
-		if r.run != nil && !now.Before(r.deadline) {
+		if r.run != nil && (r.lifetime.Err() != nil || !now.Before(r.deadline)) {
 			state := "expired"
+			if r.lifetime.Err() != nil {
+				state = "canceled"
+				if r.h.State == "running" || r.h.State == "uncertain" {
+					state = "uncertain"
+				}
+			}
 			if r.h.State == "complete" {
 				state = "complete"
 			}

@@ -217,6 +217,7 @@ func (s *AIStore) ConsumeApproval(ctx context.Context, p contract.Plan, id uuid.
 
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_approvals(plan_id,plan_revision,approver_id,operation_id,digest,cluster_id,cluster_generation,binding_id)
 			SELECT id,revision,owner_id,$2,digest,$3,$4,$5 FROM ai_plans WHERE id=$1
+			AND EXISTS(SELECT FROM ai_pause WHERE singleton AND NOT paused FOR SHARE)
 			AND EXISTS(SELECT FROM ai_policies p JOIN ai_export_grants g ON g.policy_id=p.id
 				WHERE p.binding_id=$5 AND g.id=$6 AND g.route_id=$7 AND g.route_revision=$8 AND g.expires_at>clock_timestamp())
 			AND EXISTS(SELECT FROM ai_agents a JOIN ai_agent_revisions r ON r.agent_id=a.id
@@ -250,6 +251,7 @@ func (s *AIStore) SetApprovalItem(ctx context.Context, id uuid.UUID, item contra
 			object_uid=nullif($5,''),revision=i.revision+1,updated_at=clock_timestamp()
 		FROM ai_approvals a JOIN ai_plans p ON p.id=a.plan_id
 		WHERE a.operation_id=$1 AND a.cluster_id IS NOT NULL AND i.plan_id=a.plan_id AND i.operation_id=$2
+			AND ($3<>'running' OR EXISTS(SELECT FROM ai_pause WHERE singleton AND NOT paused FOR SHARE))
 			AND ((i.status='pending' AND ($3='failed' OR ($3='running' AND p.expires_at>clock_timestamp())))
 				OR (i.status='running' AND $3 IN ('succeeded','failed','uncertain','diverged')))
 			AND NOT EXISTS(SELECT FROM ai_plan_items prev WHERE prev.plan_id=i.plan_id AND prev.position<i.position AND prev.status<>'succeeded')

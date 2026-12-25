@@ -20,13 +20,13 @@ func (s *Server) registerAIMonitors(ar, admin chi.Router) {
 	ar.Post(path, aiAdmission(1, 5, s.handleAIMonitorWrite("create")))
 	ar.Patch(path+"/{id}", aiAdmission(2, 8, s.handleAIMonitorWrite("change")))
 	ar.Post(path+"/{id}/disable", aiAdmission(2, 8, s.handleAIMonitorWrite("disable")))
-	ar.Post(path+"/{id}/runs/{job}/approve", aiAdmission(2, 8, s.handleAIMonitorWrite("approve")))
+	ar.Post(path+"/{id}/runs/{job}/approve", aiAdmission(2, 8, s.aiWork(s.handleAIMonitorWrite("approve"))))
 	for _, suffix := range []string{"", "/{id}", "/{id}/runs/{job}"} {
 		ar.Get(path+suffix, aiAdmission(4, 16, s.handleAIMonitorRead))
 	}
 	// Only an authenticated installation administrator may submit a transition.
 	// Neither a public webhook nor the provider can create background work.
-	admin.Post("/ai/admin/monitors/{id}/events", aiAdmission(4, 16, s.handleAIMonitorWrite("trigger")))
+	admin.Post("/ai/admin/monitors/{id}/events", aiAdmission(4, 16, s.aiWork(s.handleAIMonitorWrite("trigger"))))
 }
 
 // Keep credentials, scope fingerprints, groups and private run content off
@@ -78,8 +78,7 @@ func (s *Server) handleAIMonitorRead(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			data = map[string]any{"jobId": job, "revision": run.Revision, "source": run.Source, "observedAt": run.ObservedAt,
-				"status": run.Status, "held": run.Held && !run.Approved, "approved": run.Approved, "expiresAt": run.ExpiresAt, "prompt": run.Prompt, "finding": run.Finding, "collection": run.Collection}
+			data = monitorRunView(run)
 		} else {
 			m, reveal, err := svc.InspectMonitor(ctx, u, cluster, id)
 			if err != nil {

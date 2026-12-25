@@ -12,6 +12,7 @@ export function settingsForRole(
   if (!aiEnabled) return SETTINGS_SECTION;
   const items = [
     { label: "AI workspace", href: "/ai" },
+    { label: "AI Operations", href: "/ai/operations" },
     { label: "AI Preferences", href: "/settings/ai-preferences" },
   ];
   if (admin) items.push({ label: "AI Settings", href: "/settings/ai" });

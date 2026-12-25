@@ -18,6 +18,11 @@ metadata:
     app.kubernetes.io/component: backend
 spec:
   replicas: {{ .Values.replicaCount }}
+  {{- if .Values.ai.enabled }}
+  {{- /* Pause cancels in-flight work in the single backend process. */}}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "kubecenter.selectorLabels" . | nindent 6 }}

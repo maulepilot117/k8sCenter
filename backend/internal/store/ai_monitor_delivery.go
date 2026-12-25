@@ -23,7 +23,9 @@ func (s *AIStore) CreateMonitorIncident(ctx context.Context, m contract.Monitor,
 	err := s.queueTx(ctx, func(tx pgx.Tx) error {
 		// Serialize against edits and disablement before taking a receipt.
 		tag, err := tx.Exec(ctx, `SELECT FROM ai_monitors WHERE id=$1 AND revision=$2 AND state='active'
-			AND cluster_id='local' AND owner_id=$3 FOR SHARE`, m.ID, m.Revision, m.OwnerID)
+			AND cluster_id='local' AND owner_id=$3
+			AND EXISTS(SELECT FROM ai_pause WHERE singleton AND NOT paused FOR SHARE)
+			FOR SHARE`, m.ID, m.Revision, m.OwnerID)
 		if err != nil {
 			return err
 		}

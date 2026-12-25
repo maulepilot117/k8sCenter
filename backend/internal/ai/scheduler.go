@@ -42,6 +42,7 @@ func DefaultPressurePolicy() PressurePolicy {
 // Scheduler is shared by the workers polling one backend. The store owns
 // priority and the cross-replica slot limits.
 type Scheduler struct {
+	Pause          *PauseController
 	store          schedulerStore
 	policy         PressurePolicy
 	mu             sync.Mutex
@@ -170,6 +171,9 @@ func (s *Scheduler) Claim(ctx context.Context, workerID, pool string) (contract.
 	s.mu.Lock()
 	s.lastWorkerAt = time.Now().UTC()
 	s.mu.Unlock()
+	if s.Pause.Paused() {
+		return contract.Lease{}, contract.ErrNoJob
+	}
 	return s.store.ClaimScheduled(ctx, workerID, pool, s.allowBackground)
 }
 

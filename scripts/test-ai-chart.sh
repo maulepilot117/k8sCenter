@@ -43,6 +43,7 @@ def check_profile(values, slots, replicas, upgrade=False):
     docs = render(values, upgrade)
     baseline = render({k: v for k, v in values.items() if not k.startswith("ai.")}, upgrade)
     backend = docs["Deployment", name + "-backend"]["spec"]
+    assert backend["strategy"] == {"type": "Recreate"}
     back_labels = backend["selector"]["matchLabels"]
     pod = backend["template"]["spec"]
     api, = pod["containers"]

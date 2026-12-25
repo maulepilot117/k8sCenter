@@ -6,7 +6,7 @@ Use a clean checkout and collect all results against the same full commit.
 
 ## Prepare an installation
 
-For the optional event-driven pilot, see [Monitor identities and events](byoai-monitors.md).
+For the optional pilot, see [Monitor identities, events and collection](byoai-monitors.md).
 
 Start with the [Homelab example](../../helm/kubecenter/values-homelab.yaml.example).
 
@@ -27,6 +27,9 @@ for PostgreSQL, the dedicated encryption key ring, route restrictions,
 mutual TLS, network policies and service identities. Review the Helm diff
 and apply upgrades manually. Keep the same profile and quota on every
 backend. Homelab has one shared slot and a queue limit of 20.
+Use a single backend with no overlap on replacement. The AI-enabled chart
+uses `Recreate` so one process can cancel all active requests. Schedule
+upgrades for a window when the backend can be briefly unavailable.
 
 - Back up the database and retain all key versions separately. Rehearse
   restoring both. Migration 000056 locks job, event, thread and plan tables
@@ -110,8 +113,53 @@ Browser outage states and administrative writes use simulated AI endpoints.
 Ordinary reads and the disabled backend are live in the disposable fixture.
 A second backend starts with AI enabled on an empty database and workers
 off. Check its real Operations endpoint, admin panel and viewer denial.
-Database tests exercise duplicate suppression for 100 synthetic alerts.
-Repeat with real monitors in the monitoring release.
+Database tests exercise duplicate suppression for 100 synthetic alerts,
+real monitor admission during a pause, device revocation and gradual
+recovery. The enabled browser pass checks global pause and resume, a
+second account's denial and ordinary Kubernetes reads during a pause.
+
+### Operate monitors
+
+1. Open **AI Operations** at `/ai/operations` for the selected registration.
+   Use **New monitor** with the identity, grant, target UID and budget
+   approved by the operator. Events are the default. An alert link can
+   prefill context. It cannot grant access or subscribe to an alert feed.
+2. Confirm the fields and destinations, preview the draft, check the
+   resolved agent, route, expiry and maintenance window, then activate.
+   Open a held transfer to review its exact prompt before approval. Each
+   run needs its own consent when review is required.
+3. Refresh to check recent activity. The overview is personal to this
+   account and cluster. Usage totals cover the account across clusters.
+   Administrator pressure readings describe the installation. A missing
+   provider observation means no recent result is available. The page
+   never probes a provider. Treat stale or missing input as unknown.
+4. Each refresh checks up to eight monitor revisions within three seconds.
+   Run metadata stays hidden if current authority cannot be confirmed.
+   Inspect an individual monitor to recheck it. The overview lists up to
+   20 recent findings and audit outcomes, 256 active jobs and the most
+   recent 100 canceled or expired jobs created within 24 hours, filtered
+   to this registration. Counts can be partial. Open a finding to start
+   a fresh investigation. Review the evidence and approve any changes
+   separately under your own account.
+
+### Emergency pause
+
+An installation administrator selects **Global pause** and confirms.
+The action covers every cluster and persists across restart. It interrupts
+in-flight requests before the database transaction finishes. Even a failed
+attempt can interrupt a request. Refresh to confirm durable state before
+retrying. Pause leaves ordinary management and read access available.
+It cannot recall a submitted write or provider transfer. The confirmation
+lists up to 50 operation IDs across the installation, prioritizing running
+and uncertain changes. Reconcile these with the initiating owners' receipts
+and the audit log. Treat unavailable receipts as unknown.
+
+Use **Resume AI** after remediation. Canceled jobs stay canceled.
+Background dispatch waits for fresh pressure measurements and ramps up
+gradually. The corresponding API uses `GET /api/v1/ai/operations`,
+`GET /api/v1/ai/findings/{jobId}` and authenticated admin POST requests
+with an empty JSON object to `/api/v1/ai/admin/pause` or
+`/api/v1/ai/admin/resume`.
 
 ### Credentialed integrations
 
@@ -132,6 +180,9 @@ blocks promotion even when a gateway works.
 
 ### Matched ARM64 trials
 
+Use the [v2 monitor alert workload](../../scripts/ai-load/README.md)
+with a newly reviewed manifest pin. Verify the 100 HTTP deliveries against
+the deployed event endpoint and the matching durable monitor job.
 Provision an authorized disposable three-node ARM64 environment and a
 separately reviewed local adapter as specified by the
 [fixture contract](../../scripts/ai-load/README.md). Pin hardware profile,
@@ -163,10 +214,10 @@ cross-compilation provide no hardware measurements.
    ordinary activity and zero new provider calls. Reconcile uncertain
    changes individually. Never automatically undo workloads.
 4. Prefer a forward repair. Only on a restored, isolated copy at clean
-   migration 56 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
-   and run `go run ./cmd/rollback-ai-policy -from 56` from `backend`.
-   The downgrade refuses a changed ceiling, erased job payloads or a
-   retained thread with a terminal quota marker.
+   migration 59 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
+   and run `go run ./cmd/rollback-ai-policy -from 59` from `backend`.
+   The downgrade refuses an active or missing pause row or retained
+   pause or resume audit records. Unset the variable after the drill.
    Preserve the guard and restore the tested backup if necessary.
 5. Attach the clean revision, environment, profile, migration head, build
    results, provider coverage, measured ratios, gaps and pilot and rollback
