@@ -52,6 +52,18 @@ def check_profile(values, slots, replicas, upgrade=False):
     path = "/etc/kubecenter/ai-destinations"
     mounts = {"/etc/kubecenter/ai-key", "/etc/kubecenter/ai-tls"}
     volumes = {v["name"]: v for v in pod["volumes"]}
+    bindings = values.get("ai.investigationBindingsSecret")
+    if bindings:
+        directory = "/etc/kubecenter/ai-bindings"
+        assert env.pop("KUBECENTER_AI_INVESTIGATION_BINDINGS_FILE") == directory + "/bindings.json"
+        mounts.add(directory)
+        assert volumes["ai-bindings"]["secret"] == {
+            "secretName": bindings, "optional": True, "defaultMode": 0o440,
+            "items": [{"key": "bindings.json", "path": "bindings.json"}]}
+        assert all(bindings not in str(doc) for key, doc in docs.items()
+                   if key != ("Deployment", name + "-backend"))
+    else:
+        assert "ai-bindings" not in volumes
     identities = values.get("ai.monitorIdentitiesSecret")
     if identities:
         directory = "/etc/kubecenter/ai-monitors"
@@ -167,6 +179,11 @@ check_disabled(render({**home, "ai.remediationCanary": "true", "ai.enabled": "fa
 check_profile({**restricted, "ai.monitorIdentitiesSecret": "monitor-delegations"}, {"shared": 1}, {"shared": 1})
 check_disabled(render({**restricted, "ai.monitorIdentitiesSecret": "monitor-delegations", "ai.enabled": "false"}))
 check_profile({**home, "ai.destinationsSecret": "ai-routes"}, {"shared": 1}, {"shared": 1})
+bound = {**home, "ai.destinationsSecret": "ai-routes", "ai.investigationBindingsSecret": "approved-providers"}
+check_profile(bound, {"shared": 1}, {"shared": 1}, upgrade=True)
+check_profile({**standard, "ai.investigationBindingsSecret": "approved-providers"},
+              {"interactive": 2, "background": 2}, {"interactive": 2, "background": 2})
+check_disabled(render({**bound, "ai.enabled": "false"}))
 check_profile(home, {"shared": 1}, {"shared": 1})
 check_profile({**home, "ai.contentQuotaMiB": 256}, {"shared": 1}, {"shared": 1})
 check_profile({**home, "backend.image.tag": "next"}, {"shared": 1}, {"shared": 1}, upgrade=True)
@@ -205,6 +222,9 @@ for values, key, override, error in [
     (home, "ai.privateOnly", "true", "destinationsSecret"),
     (home, "ai.destinationsSecret", "ai-shared", "distinct"),
     (home, "ai.monitorIdentitiesSecret", "ai-shared", "distinct"),
+    (bound, "ai.investigationBindingsSecret", "ai-routes", "distinct"),
+    (home, "ai.investigationBindingsSecret", "ai-shared", "distinct"),
+    (home, "ai.investigationBindingsSecret", "BAD/SECRET", "ai"),
     (home, "ai.destinationsSecret", "BAD/SECRET", "ai"),
     (home, "ai.caSecret", "BAD/SECRET", "ai"),
     (home, "ai.profile", "small", "profile"),

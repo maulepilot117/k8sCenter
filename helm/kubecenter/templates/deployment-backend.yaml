@@ -67,6 +67,16 @@ spec:
               - key: identities.json
                 path: identities.json
         {{- end }}
+        {{- with $ai.investigationBindingsSecret }}
+        - name: ai-bindings
+          secret:
+            secretName: {{ . | quote }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: bindings.json
+                path: bindings.json
+        {{- end }}
         {{- with $ai.destinationsSecret }}
         - name: ai-destinations
           secret:
@@ -127,6 +137,11 @@ spec:
             - name: ai-key
               mountPath: /etc/kubecenter/ai-key
               readOnly: true
+            {{- if $ai.investigationBindingsSecret }}
+            - name: ai-bindings
+              mountPath: /etc/kubecenter/ai-bindings
+              readOnly: true
+            {{- end }}
             {{- if $ai.destinationsSecret }}
             - name: ai-destinations
               mountPath: /etc/kubecenter/ai-destinations
@@ -163,6 +178,10 @@ spec:
               value: {{ $ai.remediationCanary | default false | quote }}
             - name: KUBECENTER_AI_PRIVATEONLY
               value: {{ $ai.privateOnly | default false | quote }}
+            {{- if $ai.investigationBindingsSecret }}
+            - name: KUBECENTER_AI_INVESTIGATION_BINDINGS_FILE
+              value: /etc/kubecenter/ai-bindings/bindings.json
+            {{- end }}
             {{- if $ai.destinationsSecret }}
             - name: KUBECENTER_AI_DESTINATIONSFILE
               value: /etc/kubecenter/ai-destinations/destinations.json

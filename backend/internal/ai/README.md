@@ -815,10 +815,17 @@ verified context window and the encoded request bytes. The provider must
 report usage for exact settlement. No browser token enters a job.
 
 The backend loads optional installation approvals once at startup from
-`KUBECENTER_AI_INVESTIGATION_BINDINGS_FILE`. Mount a protected JSON file
-with a `routes` array of 1–256 entries (256 KiB total). A malformed file
-disables investigations. Without a file, only direct API-key adapters
-that need no separate identity approval can send. For example, replace
+`KUBECENTER_AI_INVESTIGATION_BINDINGS_FILE`. With Helm, set
+`ai.investigationBindingsSecret` to the name of a separate existing Secret
+containing `bindings.json`. Only the backend mounts this file, read-only.
+Use a new Secret name or restart the backend when updating approvals.
+Keep private address and TLS approvals in `ai.destinationsSecret`.
+
+Supply a protected JSON file with a `routes` array of 1–256 entries
+(256 KiB total). A configured file that is missing, unreadable or malformed
+disables investigations and monitor workers. When the setting is empty,
+only direct API-key adapters that need no separate identity approval can
+send. For example, replace
 the placeholders below with the approved LiteLLM route and a hex digest
 of its virtual key. Keep the credential itself in the connection.
 

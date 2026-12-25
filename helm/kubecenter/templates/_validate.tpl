@@ -214,6 +214,9 @@ shape, origin on the RP ID). */}}
 {{- if $ai.monitorIdentitiesSecret -}}
 {{- $_ := set $refs "monitorIdentitiesSecret" $ai.monitorIdentitiesSecret -}}
 {{- end -}}
+{{- if $ai.investigationBindingsSecret -}}
+{{- $_ := set $refs "investigationBindingsSecret" $ai.investigationBindingsSecret -}}
+{{- end -}}
 {{- range $pool, $_ := include "kubecenter.aiSlots" . | fromYaml -}}
 {{- $_ := set $refs (printf "clientTLSSecrets.%s" $pool) (index $ai.clientTLSSecrets $pool) -}}
 {{- end -}}
