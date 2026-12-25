@@ -168,6 +168,8 @@ Follow the [remote MCP tool pilot](byoai-mcp.md) for registration, personal
 credentials, single-use approval, quarantine and recovery.
 Use the [workflow guide](byoai-workflows.md) to publish a typed adapter,
 chain reviewed reads and control each step under a shared time budget.
+The optional [Deployment simulator](byoai-remediation.md) replays recorded
+observations. Autonomous execution remains unavailable.
 
 ### Credentialed integrations
 
@@ -222,8 +224,10 @@ cross-compilation provide no hardware measurements.
    ordinary activity and zero new provider calls. Reconcile uncertain
    changes individually. Never automatically undo workloads.
 4. Prefer a forward repair. Only on a restored, isolated copy at clean
-   migration 63 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
-   and run `go run ./cmd/rollback-ai-policy -from 63` from `backend`.
+   migration 64 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
+   and run `go run ./cmd/rollback-ai-policy -from 64` from `backend`.
+   The downgrade to 63 refuses simulation records or simulation audit
+   history. Verify a clean version 63 before continuing with `-from 63`.
    The downgrade to 62 refuses workflow revisions, runs and workflow
    audit records. Verify a clean version 62 before continuing with `-from 62`.
    The downgrade to 61 refuses any MCP review, credential, preview or MCP

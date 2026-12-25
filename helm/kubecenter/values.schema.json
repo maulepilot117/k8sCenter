@@ -28,6 +28,7 @@
         "contentQuotaMiB": { "type": "integer", "minimum": 0, "maximum": 1048576 },
         "keySecret": { "$ref": "#/definitions/aiSecretName" },
         "gatewayOnly": { "type": "boolean" },
+        "simulation": { "type": "boolean" },
         "privateOnly": { "type": "boolean" },
         "destinationsSecret": { "$ref": "#/definitions/aiSecretName" },
         "monitorIdentitiesSecret": { "$ref": "#/definitions/aiSecretName" },

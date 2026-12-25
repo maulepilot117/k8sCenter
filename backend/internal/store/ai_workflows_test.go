@@ -161,6 +161,9 @@ func TestAIWorkflowRegistry(t *testing.T) {
 		t.Fatal("review history", rows, err)
 	}
 	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	if err := RollbackAISimulationMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
 	if err := RollbackAIWorkflowsMigration(ctx, url); !isPgError(err, "P0001") {
 		t.Fatal("lost workflow history", err)
 	}

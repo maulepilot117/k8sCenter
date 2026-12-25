@@ -78,6 +78,7 @@ def check_profile(values, slots, replicas, upgrade=False):
                    "KUBECENTER_AI_PROFILE": values.get("ai.profile", "homelab"),
                    "KUBECENTER_AI_CONTENTQUOTAMIB": str(values.get("ai.contentQuotaMiB", 0)),
                    "KUBECENTER_AI_GATEWAYONLY": values.get("ai.gatewayOnly", "false"),
+                   "KUBECENTER_AI_SIMULATION": values.get("ai.simulation", "false"),
                    "KUBECENTER_AI_PRIVATEONLY": values.get("ai.privateOnly", "false"),
                    "KUBECENTER_AI_KEYFILE": "/etc/kubecenter/ai-key/keys.json",
                    **{"KUBECENTER_AI_WORKER" + k.upper(): str(slots.get(k, 0))
@@ -158,6 +159,8 @@ check_disabled(render({**home, "ai.enabled": "false"}, upgrade=True))
 restricted = {**home, "ai.gatewayOnly": "true", "ai.privateOnly": "true", "ai.destinationsSecret": "ai-routes"}
 check_disabled(render({**restricted, "ai.enabled": "false"}))
 check_profile(restricted, {"shared": 1}, {"shared": 1})
+check_profile({**home, "ai.simulation": "true", "ai.monitorIdentitiesSecret": "delegations"}, {"shared": 1}, {"shared": 1})
+check_disabled(render({**home, "ai.simulation": "true", "ai.enabled": "false"}))
 check_profile({**restricted, "ai.monitorIdentitiesSecret": "monitor-delegations"}, {"shared": 1}, {"shared": 1})
 check_disabled(render({**restricted, "ai.monitorIdentitiesSecret": "monitor-delegations", "ai.enabled": "false"}))
 check_profile({**home, "ai.destinationsSecret": "ai-routes"}, {"shared": 1}, {"shared": 1})

@@ -23,6 +23,7 @@ import {
   MonitorReview,
   targetRef,
 } from "@/src/components/ai/MonitorEditor.tsx";
+import { RuleSimulator } from "@/src/components/ai/RuleSimulator.tsx";
 import { makeTarget, openInvestigation } from "@/src/lib/ai-context.ts";
 import {
   assistantError,
@@ -469,6 +470,19 @@ function Operations({
           )}
           {monitor?.state === "active" && (
             <>
+              {data.admin === true &&
+                data.simulation === true &&
+                data.monitoring &&
+                pause === false &&
+                !busy &&
+                monitor.ownerId === userId &&
+                monitor.config && (
+                  <RuleSimulator
+                    key={`${monitor.id}:${monitor.revision}`}
+                    scope={scope}
+                    monitor={monitor}
+                  />
+                )}
               {monitor.collectionStatus && (
                 <p className="mt-3">
                   Collection status ·{" "}

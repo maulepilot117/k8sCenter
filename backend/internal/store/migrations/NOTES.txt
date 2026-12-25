@@ -1703,3 +1703,22 @@ as for 000045 before running from backend/
 Unset the variable and verify one clean version 62 row. Rollback refuses
 while any workflow revision (including superseded or disabled revisions),
 run or workflow audit event remains. Keep version 63 on refusal.
+
+000064 Deployment simulation
+
+Each trial records an encrypted replay of operator-supplied observations,
+the pinned monitor and registration, the rule and the evaluated trace.
+The trial ID matches the audit operation ID. A trial never grants authority
+to act. Simulation maintenance deletes up to 256 trials per batch after 720
+hours from recording, independent of replay time. Rotation shares the job
+batch. Check ai_simulations.key_version before retiring an online key and
+retain the keys needed for backups.
+
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 64
+
+Unset the variable and verify one clean version 63 row. Rollback refuses
+while a trial or remediation.simulate audit event remains. Keep version 64
+on refusal.

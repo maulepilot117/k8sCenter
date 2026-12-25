@@ -133,6 +133,9 @@ func TestAIMCPRegistry(t *testing.T) {
 		t.Fatal("history", err)
 	}
 	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	if err := RollbackAISimulationMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
 	if err := RollbackAIWorkflowsMigration(ctx, url); err != nil {
 		t.Fatal(err)
 	}

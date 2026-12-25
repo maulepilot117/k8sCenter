@@ -469,6 +469,9 @@ func rewrapMonitors(ctx context.Context, tx pgx.Tx, ring aiKeyring, limit int) (
 			FROM ai_monitor_runs r JOIN ai_jobs j ON j.id=r.job_id WHERE r.key_version<$1
 			ORDER BY r.key_version,r.job_id LIMIT $2 FOR UPDATE OF r`,
 			"UPDATE ai_monitor_runs SET ciphertext=$2,key_version=$3 WHERE job_id=$1"},
+		{"ai_simulations", `SELECT owner_id,id::text,revision,key_version,ciphertext FROM ai_simulations
+			WHERE key_version<$1 ORDER BY key_version,id LIMIT $2 FOR UPDATE`,
+			"UPDATE ai_simulations SET ciphertext=$2,key_version=$3 WHERE id=$1"},
 	} {
 		if count == limit {
 			break

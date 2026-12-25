@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { SimulationResult } from "@/lib/ai-api.ts";
 import {
   act,
   body,
@@ -402,4 +403,233 @@ test("pressure reports dispatch state during high samples and limited recovery",
   expect(body().getByText("Recovering")).toBeTruthy();
   expect(body().getByText(/Background dispatch limited/)).toBeTruthy();
   expect(body().queryByText(/Background dispatch paused/)).toBeNull();
+});
+
+async function inspectForSimulation(
+  flags: { admin?: boolean; simulation?: boolean; paused?: boolean } = {
+    simulation: true,
+  },
+  monitor = { target, ownerId: "a", state: "active" },
+  respond?: (result: SimulationResult) => Response | Promise<Response>,
+) {
+  const status = { id, revision: 5, state: monitor.state };
+  globalThis.fetch = (async (input: string, init: RequestInit) => {
+    const path = input.split("/v1/ai/")[1];
+    const payload = JSON.parse(String(init.body ?? "null"));
+    calls.push({ path, method: init.method ?? "GET", body: payload });
+    if (path === "operations")
+      return json({ ...overview, ...flags, monitors: [status] });
+    if (path === `monitors/${id}`)
+      return json({
+        ...status,
+        clusterId: "local",
+        ownerId: monitor.ownerId,
+        config: monitor.target
+          ? {
+              target: monitor.target,
+              identityId: "oncall",
+              source: "rollout",
+              fields: [],
+              maintenance: [],
+              destinations: [],
+              budget: {},
+            }
+          : undefined,
+        preview: {
+          targets: [monitor.target],
+          calls: 1,
+          routeId: "route",
+          model: "demo",
+          prompt: "Preview",
+          requiresApproval: true,
+          expiresAt: finding.expiresAt,
+        },
+      });
+    if (path !== `admin/monitors/${id}/simulate`) return json({}, 404);
+    const result: SimulationResult = {
+      id: finding.monitorId,
+      trial: {
+        asOf: payload.asOf,
+        observation: payload.observation,
+        rule: {
+          ...payload.limits,
+          namespace: "dev",
+          name: "web",
+          uid: "abc",
+          identityId: "oncall",
+        },
+        verdict: {
+          outcome: "eligible",
+          targetReplicas: 4,
+          checks: [
+            { name: "Deployment UID matches", passed: true },
+            { name: "No active operations", passed: true },
+          ],
+        },
+      },
+    };
+    return respond ? respond(result) : json(result);
+  }) as unknown as typeof fetch;
+  render(<AIOperations />);
+  await settle();
+  expect(body().queryByText("Scale-up simulation")).toBeNull();
+  fireEvent.click(body().getByRole("button", { name: "Inspect monitor" }));
+  await settle();
+}
+
+for (const [reason, flags, override] of [
+  ["disabled", {}, {}],
+  ["non-admin", { simulation: true, admin: false }, {}],
+  ["paused", { simulation: true, paused: true }, {}],
+  ["redacted", { simulation: true }, { target: "" }],
+  ["another owner", { simulation: true }, { ownerId: "other" }],
+  ["a draft", { simulation: true }, { state: "draft" }],
+  ["a Pod", { simulation: true }, { target: "core/v1/pods/dev/web/abc" }],
+] as const)
+  test(`simulation is unavailable for ${reason}`, async () => {
+    await inspectForSimulation(flags, {
+      target,
+      state: "active",
+      ownerId: "a",
+      ...override,
+    });
+    expect(body().queryByText("Scale-up simulation")).toBeNull();
+    expect(calls.map((c) => c.method)).toEqual(["GET", "GET"]);
+  });
+
+test("simulation sends only structured replay inputs and displays the server checks until edited", async () => {
+  await inspectForSimulation();
+  fireEvent.click(body().getByText("Scale-up simulation"));
+  const form = body().getByRole("form", { name: "Scale-up simulation" });
+  expect(calls.map((c) => c.method)).toEqual(["GET", "GET"]);
+  fireEvent.change(body().getByLabelText("Replay at (UTC)"), {
+    target: { value: "2026-01-01T12:00" },
+  });
+  fireEvent.submit(form);
+  await settle();
+  expect(calls.slice(2)).toEqual([
+    {
+      method: "POST",
+      path: `admin/monitors/${id}/simulate`,
+      body: {
+        generation: "local",
+        revision: 5,
+        asOf: "2026-01-01T12:00:00.000Z",
+        limits: {
+          effect: "scale-up",
+          minReplicas: 1,
+          maxReplicas: 10,
+          delta: 1,
+          cpuThreshold: 80,
+          cooldownSeconds: 300,
+          maxAttempts: 3,
+          healthDeadlineSeconds: 60,
+          windowStart: expect.stringContaining("Z"),
+          windowEnd: expect.stringContaining("Z"),
+          expiresAt: expect.stringContaining("Z"),
+        },
+        observation: {
+          uid: "abc",
+          resourceVersion: "12345",
+          health: "degraded",
+          controller: "none",
+          observedAt: expect.stringContaining("Z"),
+          replicas: 3,
+          cpuPercent: 90,
+          attempts: 0,
+          activeOperations: 0,
+        },
+      },
+    },
+  ]);
+  expect(body().getByText(/Eligible in replay · 4 replicas/)).toBeTruthy();
+  expect(body().getByText("Deployment UID matches")).toBeTruthy();
+  expect(body().getByText("No active operations")).toBeTruthy();
+  fireEvent.change(body().getByLabelText("Health"), {
+    target: { value: "healthy" },
+  });
+  expect(body().queryByText(/Eligible in replay/)).toBeNull();
+  expect(body().queryByText("Deployment UID matches")).toBeNull();
+});
+
+test("simulation cannot show a late verdict after a scope change", async () => {
+  const pending = Promise.withResolvers<Response>();
+  let result: unknown;
+  await inspectForSimulation(undefined, undefined, (r) => {
+    result = r;
+    return pending.promise;
+  });
+  fireEvent.click(body().getByText("Scale-up simulation"));
+  const form = body().getByRole("form", { name: "Scale-up simulation" });
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await settle();
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+  act(() => switchCluster("different", "new"));
+  pending.resolve(json(result));
+  await settle();
+  expect(body().queryByText("Scale-up simulation")).toBeNull();
+  expect(body().queryByText("Deployment UID matches")).toBeNull();
+});
+
+test("simulation records missing CPU separately from zero and shows blocked and no-op traces", async () => {
+  await inspectForSimulation(undefined, undefined, (result) => {
+    const missing = result.trial.observation.cpuPercent === undefined;
+    result.trial.verdict = {
+      outcome: missing ? "blocked" : "no-op",
+      targetReplicas: 0,
+      checks: [
+        { name: "CPU reading valid", passed: !missing },
+        { name: "CPU at threshold", passed: false },
+      ],
+    };
+    return json(result);
+  });
+  fireEvent.click(body().getByText("Scale-up simulation"));
+  const form = body().getByRole("form", { name: "Scale-up simulation" });
+  for (const [value, verdict] of [
+    ["", "Blocked"],
+    ["0", "No-op"],
+  ]) {
+    fireEvent.change(body().getByLabelText("CPU (% of capacity)"), {
+      target: { value },
+    });
+    fireEvent.submit(form);
+    await settle();
+    expect(body().getByText(`${verdict} in replay`)).toBeTruthy();
+    expect(
+      body().getByText("CPU at threshold").parentElement?.textContent,
+    ).toContain("Fail");
+  }
+});
+
+test("simulation rejects future replay locally and clears results on a stale monitor response", async () => {
+  let attempt = 0;
+  await inspectForSimulation(undefined, undefined, (result) => {
+    if (++attempt === 1) result.trial.rule.uid = "different";
+    return attempt === 3 ? json({}, 409) : json(result);
+  });
+  fireEvent.click(body().getByText("Scale-up simulation"));
+  const form = body().getByRole("form", { name: "Scale-up simulation" });
+  const replay = body().getByLabelText("Replay at (UTC)") as HTMLInputElement;
+  const initial = replay.value;
+  fireEvent.change(replay, { target: { value: "2099-01-01T12:00" } });
+  fireEvent.submit(form);
+  await settle();
+  expect(body().getByRole("alert").textContent).toContain("past");
+  expect(calls.map((c) => c.method)).toEqual(["GET", "GET"]);
+  fireEvent.change(replay, { target: { value: initial } });
+  fireEvent.submit(form);
+  await settle();
+  expect(body().getByRole("alert").textContent).toContain("verify");
+  expect(body().queryByText(/Eligible in replay/)).toBeNull();
+  fireEvent.submit(form);
+  await settle();
+  expect(body().getByText(/Eligible in replay/)).toBeTruthy();
+  fireEvent.submit(form);
+  await settle();
+  expect(body().queryByText(/Eligible in replay/)).toBeNull();
+  expect(body().getByRole("alert").textContent).toContain(
+    "registration changed",
+  );
 });

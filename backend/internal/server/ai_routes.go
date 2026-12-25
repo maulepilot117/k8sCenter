@@ -55,6 +55,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	admin.Post("/ai/admin/pause", aiAdmission(1, 5, s.handleAIPause(true)))
 	admin.Post("/ai/admin/resume", aiAdmission(1, 5, s.handleAIPause(false)))
 	s.registerAIMonitors(ar, admin)
+	admin.Post("/ai/admin/monitors/{id}/simulate", aiAdmission(2, 12, s.aiWork(s.handleAISimulation)))
 	admin.Get("/ai/admin/models", aiAdmission(4, 60, s.handleAIModels))
 	admin.Get("/ai/admin/budgets", aiAdmission(4, 60, s.handleAIBudgets))
 	admin.Post("/ai/admin/budgets", aiAdmission(1, 30, s.handleAIBudgets))

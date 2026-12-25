@@ -318,7 +318,11 @@ func main() {
 							if err := aiStore.PurgeMonitors(ctx); err != nil {
 								logger.Warn("AI monitor purge failed")
 							}
-							if !cfg.AI.Enabled && !behind {
+							moreTrials, err := aiStore.PurgeSimulations(ctx)
+							if err != nil {
+								logger.Warn("AI simulation cleanup failed")
+							}
+							if !cfg.AI.Enabled && !behind && !moreTrials && err == nil {
 								next = time.Hour
 							}
 						})

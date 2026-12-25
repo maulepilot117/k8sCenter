@@ -28,6 +28,13 @@ are available under `/workflow-runs`. Each control or preview POST to
 also requires explicit consent, nonce and digest. The server derives the
 arguments from the pinned definition and encrypted prior outputs.
 
+Migration 64 adds [simulation-only scale-up trials](../../../docs/runbooks/byoai-remediation.md).
+When enabled, an administrator who owns an active Deployment monitor can
+POST `{generation, revision, limits, observation, asOf}` to
+`/api/v1/ai/admin/monitors/{id}/simulate`. The backend binds the monitor
+identity and target, evaluates the operator recording and returns
+`{id, trial}` with a predicate trace. This route has no execution mode.
+
 Administrators read `GET /api/v1/ai/admin/policies` for the selected cluster and
 send the complete replacement to `PUT /api/v1/ai/admin/policies`. Keep the returned
 `clusterId`, `generation`, `bindingId` and `revision`. A conflict requires a fresh
