@@ -46,6 +46,78 @@ func (s *AIStore) ApprovalPlan(ctx context.Context, owner, cluster, planID, dige
 }
 
 func (s *AIStore) readApprovalPlan(ctx context.Context, tx pgx.Tx, owner, cluster, planID, digest string) (contract.Plan, error) {
+	p, err := s.readLockedPlan(ctx, tx, owner, cluster, planID, digest == "")
+	if err != nil {
+		return contract.Plan{}, err
+	}
+	if p.Advisory || !p.ApprovalEligible || digest != "" && digest != p.Digest {
+		return contract.Plan{}, contract.ErrConflict
+	}
+	return p, nil
+}
+
+// ReviewPlan also accepts advisory previews. Callers must reauthorize access
+// to the saved scope and each source before disclosing the review.
+func (s *AIStore) ReviewPlan(ctx context.Context, owner, session, cluster, planID string) (contract.Plan, error) {
+	var p contract.Plan
+	err := s.queueTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		p, err = s.readLockedPlan(ctx, tx, owner, cluster, planID, false)
+		if err != nil {
+			return err
+		}
+		if session == "" || p.Scope.SessionID != session {
+			return contract.ErrConflict
+		}
+		return nil
+	})
+	if err != nil {
+		return contract.Plan{}, err
+	}
+	return p, nil
+}
+
+// RejectPlan takes the same plan lock as ConsumeApproval. No write grant is
+// needed to retire one's own preview, even if the policy has since changed.
+func (s *AIStore) RejectPlan(ctx context.Context, owner, session, cluster, planID, digest string) error {
+	return s.queueTx(ctx, func(tx pgx.Tx) error {
+		p, err := s.readLockedPlan(ctx, tx, owner, cluster, planID, false)
+		if err != nil {
+			return err
+		}
+		if session == "" || p.Scope.SessionID != session || digest != p.Digest {
+			return contract.ErrConflict
+		}
+		tag, err := tx.Exec(ctx, `UPDATE ai_plan_items SET status='skipped',revision=revision+1,updated_at=clock_timestamp()
+			WHERE plan_id=$1 AND status='pending'`, planID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != int64(len(p.Items)) {
+			return contract.ErrConflict
+		}
+		return nil
+	})
+}
+
+// Take a new snapshot after FOR UPDATE. An approval may have committed
+// while we waited, even if every item is still pending. Rejection leaves
+// skipped items without an approval. Only reconciliation reads consumed plans.
+func planState(ctx context.Context, tx pgx.Tx, planID string, reconcile bool) (time.Time, error) {
+	var now time.Time
+	var consumed, pending bool
+	err := tx.QueryRow(ctx, `SELECT clock_timestamp(),EXISTS(SELECT FROM ai_approvals WHERE plan_id=$1),
+		coalesce(bool_and(status='pending'),false) FROM ai_plan_items WHERE plan_id=$1`, planID).Scan(&now, &consumed, &pending)
+	if err != nil {
+		return now, err
+	}
+	if consumed != reconcile || !reconcile && !pending {
+		return now, contract.ErrConflict
+	}
+	return now, nil
+}
+
+func (s *AIStore) readLockedPlan(ctx context.Context, tx pgx.Tx, owner, cluster, planID string, reconcile bool) (contract.Plan, error) {
 	var zero, header contract.Plan
 	if !validBudgetID(planID) || owner == "" || cluster == "" {
 		return zero, contract.ErrConflict
@@ -53,23 +125,20 @@ func (s *AIStore) readApprovalPlan(ctx context.Context, tx pgx.Tx, owner, cluste
 	header.ID, header.Initiator = planID, owner
 	var c []byte
 	var version int
-	err := tx.QueryRow(ctx, `SELECT operation_id::text,revision,encode(digest,'hex'),created_at,expires_at,ciphertext,key_version
-		FROM ai_plans WHERE id=$1 AND owner_id=$2 AND approval_eligible AND ciphertext IS NOT NULL
-		FOR UPDATE`, planID, owner).Scan(&header.OperationID, &header.Revision, &header.Digest, &header.CreatedAt, &header.ExpiresAt, &c, &version)
+	err := tx.QueryRow(ctx, `SELECT operation_id::text,revision,encode(digest,'hex'),created_at,expires_at,ciphertext,key_version,approval_eligible
+		FROM ai_plans WHERE id=$1 AND owner_id=$2 AND ciphertext IS NOT NULL
+		FOR UPDATE`, planID, owner).Scan(&header.OperationID, &header.Revision, &header.Digest, &header.CreatedAt, &header.ExpiresAt, &c, &version, &header.ApprovalEligible)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return zero, contract.ErrConflict
 	}
 	if err != nil {
 		return zero, err
 	}
-	// Fresh snapshot after waiting for the plan lock. Another approver may
-	// have committed while we waited, or the preview may now be expired.
-	var now time.Time
-	var consumed bool
-	if err := tx.QueryRow(ctx, `SELECT clock_timestamp(),EXISTS(SELECT FROM ai_approvals WHERE plan_id=$1)`, planID).Scan(&now, &consumed); err != nil {
+	now, err := planState(ctx, tx, planID, reconcile)
+	if err != nil {
 		return zero, err
 	}
-	if !header.ExpiresAt.After(now) || consumed != (digest == "") || !consumed && digest != header.Digest {
+	if !header.ExpiresAt.After(now) {
 		return zero, contract.ErrConflict
 	}
 	data, err := s.Open(planBinding(header), c, version)
@@ -84,7 +153,7 @@ func (s *AIStore) readApprovalPlan(ctx context.Context, tx pgx.Tx, owner, cluste
 	saved.Scope.Groups = saved.Groups
 	p := saved.Plan
 	if p.ID != header.ID || p.OperationID != header.OperationID || p.Revision != header.Revision || p.Digest != header.Digest ||
-		p.Initiator != owner || p.Scope.ActorID != owner || p.Scope.ClusterID != cluster || p.Advisory || !p.ApprovalEligible ||
+		p.Initiator != owner || p.Scope.ActorID != owner || p.Scope.ClusterID != cluster || p.ApprovalEligible != header.ApprovalEligible ||
 		!p.CreatedAt.Truncate(time.Microsecond).Equal(header.CreatedAt) || !p.ExpiresAt.Truncate(time.Microsecond).Equal(header.ExpiresAt) ||
 		!contract.ValidBudgetScope(p.Scope, now) || len(p.Items) < 1 || len(p.Items) > 2 {
 		return zero, contract.ErrConflict

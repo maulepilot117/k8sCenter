@@ -11,6 +11,7 @@ import {
   Glyph,
   iconButton,
 } from "@/src/components/ai/Conversation.tsx";
+import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
 import {
   agentName,
   assistantError,
@@ -86,13 +87,14 @@ function Workspace({ scope }: { scope: PinnedScope }) {
   }, [scope.key]);
   return (
     <div className="flex h-[calc(100dvh-var(--topbar-height)-2*var(--content-padding,24px)-var(--fab-clearance))] min-h-[28rem] flex-col gap-4">
-      <header className="flex items-center justify-between gap-2">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="m-0 flex items-center gap-2.5 text-xl font-semibold tracking-tight text-text-primary">
           <span className="text-accent">
             <Glyph name="assistant" size={24} />
           </span>
           AI workspace
         </h1>
+        <WorkloadReview workspace />
         <button
           type="button"
           aria-label="Thread history"

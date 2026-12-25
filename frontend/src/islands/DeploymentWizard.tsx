@@ -11,6 +11,7 @@ import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import { useNamespaces } from "@/lib/hooks/use-namespaces.ts";
 import { DNS_LABEL_REGEX, MAX_REPLICAS } from "@/lib/wizard-constants.ts";
 import type { ProbeState } from "@/lib/wizard-types.ts";
+import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
 import { WizardReviewStep } from "@/src/components/wizard/WizardReviewStep.tsx";
 import WizardShell, { type WizardStep } from "@/src/islands/WizardShell.tsx";
 import {
@@ -306,6 +307,9 @@ export default function DeploymentWizard({
         />
       )}
 
+      {currentStep === 3 && !previewLoading && !previewError && (
+        <WorkloadReview wizard source={previewYaml} />
+      )}
       {currentStep === 3 && (
         <WizardReviewStep
           yaml={previewYaml}

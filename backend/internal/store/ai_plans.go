@@ -136,8 +136,8 @@ func (s *AIStore) replayPlan(ctx context.Context, tx pgx.Tx, p contract.Plan) (c
 		return zero, err
 	}
 	// SELECT expressions can be evaluated before FOR UPDATE acquires the row.
-	var now time.Time
-	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+	now, err := planState(ctx, tx, prior.ID, false)
+	if err != nil {
 		return zero, err
 	}
 	if !prior.ExpiresAt.After(now) || prior.Initiator != p.Initiator || prior.Revision != p.Revision {

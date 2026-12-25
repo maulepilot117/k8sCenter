@@ -50,7 +50,7 @@ func admissionClient(t *testing.T, userIdentity *auth.User) (kubernetes.Interfac
 	t.Helper()
 	path := os.Getenv("KUBECENTER_AI_TEST_KUBECONFIG")
 	if path == "" {
-		t.Skip("set KUBECENTER_AI_TEST_KUBECONFIG to a disposable kind-byoai19-* kubeconfig")
+		t.Skip("set KUBECENTER_AI_TEST_KUBECONFIG to a disposable kind-byoai19-* or kind-byoai20-* kubeconfig")
 	}
 	raw, err := clientcmd.LoadFromFile(path)
 	if err != nil {
@@ -58,10 +58,11 @@ func admissionClient(t *testing.T, userIdentity *auth.User) (kubernetes.Interfac
 	}
 	name := raw.CurrentContext
 	ctx, cluster, user := raw.Contexts[name], raw.Clusters[name], raw.AuthInfos[name]
-	if !strings.HasPrefix(name, "kind-byoai19-") || ctx == nil || ctx.Cluster != name || ctx.AuthInfo != name ||
+	disposable := strings.HasPrefix(name, "kind-byoai19-") || strings.HasPrefix(name, "kind-byoai20-")
+	if !disposable || ctx == nil || ctx.Cluster != name || ctx.AuthInfo != name ||
 		cluster == nil || user == nil || len(cluster.CertificateAuthorityData) == 0 ||
 		len(user.ClientCertificateData) == 0 || len(user.ClientKeyData) == 0 {
-		t.Fatal("expected a disposable kind-byoai19-* context with embedded certificates")
+		t.Fatal("expected a disposable kind-byoai19-* or kind-byoai20-* context with embedded certificates")
 	}
 	u, err := url.Parse(cluster.Server)
 	if err != nil || u.Scheme != "https" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil {
@@ -108,8 +109,8 @@ func TestAIRealAdmission(t *testing.T) {
 		// store.New runs migrations. Only allow the dedicated local test DB.
 		u, err := url.Parse(dsn)
 		if err != nil || u.Scheme != "postgresql" || u.Hostname() != "127.0.0.1" || u.Port() == "" ||
-			u.Path != "/pr19api" || u.RawQuery != "sslmode=disable" || u.User.Username() == "" {
-			t.Fatal("expected a local PostgreSQL URL for the disposable pr19api database")
+			(u.Path != "/pr19api" && u.Path != "/pr20api") || u.RawQuery != "sslmode=disable" || u.User.Username() == "" {
+			t.Fatal("expected a local PostgreSQL URL for the disposable pr19api or pr20api database")
 		}
 		connect, stop := context.WithTimeout(ctx, 10*time.Second)
 		db, err := store.New(connect, dsn, 2, 1, slog.Default())
@@ -193,6 +194,7 @@ func TestAIRealAdmission(t *testing.T) {
 			ActorID: user.ID, SessionID: user.SessionID, Groups: user.KubernetesGroups,
 			ClusterID: "staging", Generation: "gen", BindingID: uuid.NewString(), PolicyRev: 3,
 			AgentID: "deployment", AgentRev: 1, Namespaces: []string{ns.Name}, ExpiresAt: time.Now().UTC().Add(time.Hour),
+			Fields:  []string{"status"},
 			Targets: []string{"apps/v1/deployments/" + ns.Name + "/web/" + depPin, "core/v1/services/" + ns.Name + "/entry/" + svcPin},
 		}
 		scope := Scope{Decision: contract.Decision{Allowed: true, Level: 3, Scope: q}, Constraints: c, GrantID: uuid.NewString(), OperationID: uuid.NewString()}
@@ -223,7 +225,7 @@ func TestAIRealAdmission(t *testing.T) {
 		}
 		return &approvalFixture{scope: scope, plan: plan, receipts: make(map[uuid.UUID]*store.ChangeReceipt)}
 	}
-	approve := func(f *approvalFixture) {
+	approve := func(f *approvalFixture) *Executor {
 		t.Helper()
 		e := &Executor{Clients: k8s.SingleWriteClients{ClusterClients: clients}, Policy: f, Store: f, Changes: f, OperationID: uuid.New(), ClusterID: "staging",
 			Audit: func(_ context.Context, _ *auth.User, _ Plan, _ *contract.OperationItem, run func() error) error {
@@ -235,6 +237,7 @@ func TestAIRealAdmission(t *testing.T) {
 		if id, err := e.Approve(ctx, user, f.plan.ID, f.plan.Digest); err != nil || id == uuid.Nil {
 			t.Fatalf("%s approval: %v items=%+v", f.plan.Items[0].Verb, err, f.op.Items)
 		}
+		return e
 	}
 	create := preview("create", "absent", "absent")
 	if _, err := deployments.Get(ctx, "web", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
@@ -243,7 +246,7 @@ func TestAIRealAdmission(t *testing.T) {
 	if _, err := services.Get(ctx, "entry", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected absent Service after preview, got %v", err)
 	}
-	approve(create)
+	executor := approve(create)
 	// Let the controllers finish the initial status writes before pinning
 	// resourceVersions. A changed version correctly invalidates an approval.
 	var original *appsv1.Deployment
@@ -269,6 +272,19 @@ func TestAIRealAdmission(t *testing.T) {
 	}
 	if original.UID == "" || *original.Spec.Replicas != 2 || entry.UID == "" || entry.Spec.ClusterIP == "" || entry.Spec.Ports[0].Port != 80 {
 		t.Fatal("missing approved replicas, Service port or allocated identity")
+	}
+	// The writes succeeded, but the missing ServiceAccount blocks the rollout.
+	// A matching Service configuration says nothing about endpoint readiness.
+	verification, err := executor.VerifyRollout(ctx, user, create.op.ID)
+	if err != nil || verification.OperationID != create.op.ID || len(verification.Items) != 2 {
+		t.Fatalf("verify create: %v items=%+v", err, verification.Items)
+	}
+	deployment, service := verification.Items[0], verification.Items[1]
+	if deployment.Status != "failed" || deployment.Generation == nil || *deployment.Generation != original.Generation ||
+		deployment.ObservedGeneration == nil || *deployment.ObservedGeneration != original.Generation ||
+		deployment.DesiredReplicas == nil || *deployment.DesiredReplicas != 2 ||
+		deployment.AvailableReplicas == nil || *deployment.AvailableReplicas != 0 || service.Status != "healthy" {
+		t.Fatalf("expected failed Deployment and matching Service, got %+v", verification.Items)
 	}
 
 	spec["replicas"] = int64(1)

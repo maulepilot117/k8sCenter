@@ -35,26 +35,34 @@ type executionPolicy struct {
 }
 
 func (p executionPolicy) PlanDecision(ctx context.Context, u *auth.User, cluster, generation, grant, assignment string) (contract.Decision, contract.WorkloadConstraints, error) {
+	current, err := p.liveUser(ctx, u)
+	if err != nil {
+		return contract.Decision{}, contract.WorkloadConstraints{}, err
+	}
+	return p.server.AI.PlanDecision(ctx, current, cluster, generation, grant, assignment)
+}
+
+func (p executionPolicy) liveUser(ctx context.Context, u *auth.User) (*auth.User, error) {
+	if p.server.TokenValidator == nil || p.server.AI == nil || p.server.AI.Session == nil {
+		return nil, contract.ErrDispatchUnavailable
+	}
 	_, live, err := p.server.TokenValidator.Validate(ctx, p.token)
 	if errors.Is(err, auth.ErrSessionCheckUnavailable) {
-		return contract.Decision{}, contract.WorkloadConstraints{}, contract.ErrDispatchUnavailable
+		return nil, contract.ErrDispatchUnavailable
 	}
 	if err != nil || live == nil || u == nil || live.ID != u.ID || live.SessionID == "" || live.SessionID != u.SessionID || live.Scope != "" || live.KubernetesUsername != u.KubernetesUsername || !slices.Equal(live.KubernetesGroups, u.KubernetesGroups) {
-		return contract.Decision{}, contract.WorkloadConstraints{}, contract.ErrDispatchDenied
-	}
-	if p.server.AI.Session == nil {
-		return contract.Decision{}, contract.WorkloadConstraints{}, contract.ErrDispatchUnavailable
+		return nil, contract.ErrDispatchDenied
 	}
 	current, end, err := p.server.AI.Session(ctx, live.ID, live.SessionID)
 	if err != nil {
-		return contract.Decision{}, contract.WorkloadConstraints{}, err
+		return nil, err
 	}
 	if current == nil || !end.After(time.Now()) || current.ID != live.ID || current.SessionID != live.SessionID ||
 		current.SessionEpoch != live.SessionEpoch || current.Provider != live.Provider || current.Scope != "" ||
 		current.KubernetesUsername != live.KubernetesUsername || !slices.Equal(current.KubernetesGroups, live.KubernetesGroups) {
-		return contract.Decision{}, contract.WorkloadConstraints{}, contract.ErrDispatchDenied
+		return nil, contract.ErrDispatchDenied
 	}
-	return p.server.AI.PlanDecision(ctx, current, cluster, generation, grant, assignment)
+	return current, nil
 }
 
 func (s *Server) aiExecutor(r *http.Request, cluster string) (*change.Executor, error) {

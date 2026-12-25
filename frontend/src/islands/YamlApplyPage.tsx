@@ -28,6 +28,7 @@ import {
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { type ApplyResponse, useYamlApply } from "@/lib/yaml-apply.ts";
 import { AskAI } from "@/src/components/ai/AskAI.tsx";
+import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
 import { OwnershipSection } from "@/src/components/changes/OwnershipSection.tsx";
 import { RepairBanner } from "@/src/components/changes/RepairBanner.tsx";
 import { TrackedApplyPanel } from "@/src/components/changes/TrackedApplyPanel.tsx";
@@ -410,6 +411,10 @@ export default function YamlApplyPage() {
                 }
               />
             )}
+            <WorkloadReview
+              source={isEmpty ? "" : yamlText}
+              disabled={isWorking || !!stale}
+            />
             <Button size="sm" onClick={handleApply} disabled={applyDisabled}>
               {applyingNow ? "Applying…" : "Apply"}
             </Button>

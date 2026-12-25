@@ -25,6 +25,10 @@ import (
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/plans", aiAdmission(1, 5, s.handleAIPlan))
+	ar.Get("/ai/workloads", aiAdmission(2, 10, s.handleAIWorkloads))
+	ar.Get("/ai/plans/{id}", aiAdmission(4, 10, s.handleAIPlanRead))
+	ar.Post("/ai/plans/{id}/reject", aiAdmission(1, 5, s.handleAIPlanReject))
+	ar.Get("/ai/operations/{id}/verify", aiAdmission(3, 12, s.handleAIVerification))
 	ar.Post("/ai/plans/{id}/approve", aiAdmission(1, 5, s.handleAIPlanApproval))
 	ar.Get("/ai/operations/{id}", aiAdmission(4, 30, s.handleAIOperation))
 	ar.Post("/ai/investigations", aiAdmission(1, 5, s.handleInvestigation("create")))

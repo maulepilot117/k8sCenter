@@ -12,6 +12,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/changes"
 	"github.com/kubecenter/kubecenter/internal/store"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 )
 
@@ -108,25 +109,25 @@ func (e *Executor) Operation(ctx context.Context, u *auth.User, id string) (cont
 
 // The receipt must prove which mutation returned this UID. In particular,
 // observing a matching name, selector or spec after a timeout proves nothing.
-func (e *Executor) checkReceipt(ctx context.Context, p Plan, item Item, c contract.WorkloadConstraints, dyn dynamic.Interface, expectedUID string) (string, string) {
+func (e *Executor) verifiedReceipt(ctx context.Context, p Plan, item Item, expectedUID string) (string, *store.ReceiptObject) {
 	id, err := uuid.Parse(item.OperationID)
 	if err != nil {
-		return "uncertain", ""
+		return "uncertain", nil
 	}
 	r, err := e.Changes.Get(ctx, id)
 	if err != nil || r == nil || r.ID != id || r.OwnerID != p.Initiator || r.ClusterID != p.Scope.ClusterID || r.ClusterGeneration != p.Scope.Generation ||
 		r.ContentDigest != fmt.Sprintf("sha256:%x", sha256.Sum256(item.Request)) || r.DocumentCount != 1 || r.Force || r.RepairOf != nil {
-		return "uncertain", ""
+		return "uncertain", nil
 	}
 	if r.State == store.ReceiptApplying {
-		return "running", ""
+		return "running", nil
 	}
 	if len(r.Objects) != 1 {
-		return "uncertain", ""
+		return "uncertain", nil
 	}
 	obj, err := approvedRequest(item)
 	if err != nil {
-		return "uncertain", ""
+		return "uncertain", nil
 	}
 	gvr := approvalResource(obj)
 	ref := r.Objects[0]
@@ -135,14 +136,23 @@ func (e *Executor) checkReceipt(ctx context.Context, p Plan, item Item, c contra
 		action = changes.ActionCreated
 	}
 	if ref.Index != 0 || ref.Group != gvr.Group || ref.Version != gvr.Version || ref.Resource != gvr.Resource || ref.Kind != obj.GetKind() || ref.Namespace != obj.GetNamespace() || ref.Name != obj.GetName() {
-		return "uncertain", ""
+		return "uncertain", nil
 	}
 	if r.State == store.ReceiptFailed && ref.Action == changes.ActionFailed && ref.ErrorClass != "" && ref.ErrorClass != changes.ErrorClassIndeterminate && expectedUID == "" {
-		return "failed", ""
+		return "failed", nil
 	}
 	if r.State != store.ReceiptApplied || ref.Action != action || ref.UID == "" || expectedUID != "" && expectedUID != ref.UID || !item.ExpectedAbsence && ref.UID != item.UID {
-		return "uncertain", ""
+		return "uncertain", nil
 	}
+	return "succeeded", &ref
+}
+
+func (e *Executor) checkReceipt(ctx context.Context, p Plan, item Item, c contract.WorkloadConstraints, dyn dynamic.Interface, expectedUID string) (string, string) {
+	status, ref := e.verifiedReceipt(ctx, p, item, expectedUID)
+	if ref == nil {
+		return status, ""
+	}
+	gvr := schema.GroupVersionResource{Group: ref.Group, Version: ref.Version, Resource: ref.Resource}
 	live, err := dyn.Resource(gvr).Namespace(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
 	if err != nil || live == nil || string(live.GetUID()) != ref.UID {
 		return "uncertain", ""

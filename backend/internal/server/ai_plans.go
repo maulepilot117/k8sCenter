@@ -72,10 +72,14 @@ func (s *Server) handleAIPlan(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		e.Verdict = "allow"
-		// Never serialize the internal grant, session, or raw policy selectors.
-		return map[string]any{"id": p.ID, "operationId": p.OperationID, "revision": p.Revision, "digest": p.Digest,
-			"clusterId": p.Scope.ClusterID, "generation": p.Scope.Generation, "agentId": p.Scope.AgentID, "agentRev": p.Scope.AgentRev,
-			"policyRev": p.Scope.PolicyRev, "createdAt": p.CreatedAt, "expiresAt": p.ExpiresAt, "advisory": p.Advisory,
-			"approvalEligible": p.ApprovalEligible, "items": p.Items, "observations": p.Observations, "predictions": p.Predictions}, nil
+		return aiPlanResponse(p), nil
 	})
+}
+
+// Never serialize the internal grant, session, or raw policy selectors.
+func aiPlanResponse(p contract.Plan) map[string]any {
+	return map[string]any{"id": p.ID, "operationId": p.OperationID, "revision": p.Revision, "digest": p.Digest,
+		"clusterId": p.Scope.ClusterID, "generation": p.Scope.Generation, "agentId": p.Scope.AgentID, "agentRev": p.Scope.AgentRev,
+		"policyRev": p.Scope.PolicyRev, "createdAt": p.CreatedAt, "expiresAt": p.ExpiresAt, "advisory": p.Advisory,
+		"approvalEligible": p.ApprovalEligible, "items": p.Items, "observations": p.Observations, "predictions": p.Predictions}
 }

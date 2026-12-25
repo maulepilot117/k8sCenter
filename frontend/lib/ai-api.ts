@@ -1,6 +1,7 @@
 import type { AgentRevision, Connection, Tool } from "@/lib/ai-editors.ts";
 import { ApiError, apiDelete, apiGet, apiPost, apiPut } from "@/lib/api.ts";
 import { currentTarget } from "@/lib/cluster.ts";
+import { uuidv4 } from "@/lib/uuid.ts";
 import {
   type AIContext,
   type AIIntent,
@@ -208,6 +209,118 @@ export function validThread(id: string) {
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) &&
     id !== "00000000-0000-0000-0000-000000000000"
   );
+}
+
+export interface WorkloadChoice {
+  grantId: string;
+  assignmentId?: string;
+  level: number;
+  model: string;
+  workload: NonNullable<Grant["workload"]>;
+}
+
+export interface AIPlanItem {
+  operationId: string;
+  verb: "create" | "update";
+  target: string;
+  uid?: string;
+  resourceVersion?: string;
+  expectedAbsence: boolean;
+  ownership: string;
+  request: Record<string, unknown>;
+  dryRun?: Record<string, unknown>;
+  diff: Record<string, unknown>;
+  risks: string[];
+}
+
+export interface AIPlan {
+  id: string;
+  operationId: string;
+  revision: number;
+  digest: string;
+  clusterId: string;
+  generation: string;
+  agentId: string;
+  agentRev: number;
+  policyRev: number;
+  createdAt: string;
+  expiresAt: string;
+  advisory: boolean;
+  approvalEligible: boolean;
+  items: AIPlanItem[];
+  observations: string[];
+  predictions: string[];
+}
+
+export interface AIOperation {
+  operationId: string;
+  planId: string;
+  clusterId: string;
+  generation: string;
+  items: { operationId: string; status: string; receiptId?: string }[];
+}
+
+export interface AIVerification {
+  operationId: string;
+  items: {
+    operationId: string;
+    status: string;
+    observedGeneration?: number;
+    generation?: number;
+    availableReplicas?: number;
+    desiredReplicas?: number;
+  }[];
+}
+
+// Manifest bytes are accepted only by preview. Approval is bound to a
+// server-held snapshot and one operation ID, even across token refresh.
+export function changeAPI(clusterId: string, signal: AbortSignal) {
+  const opts = { clusterId, signal };
+  const path = (kind: "plans" | "operations", id: string) => {
+    if (!validThread(id)) throw new Error("Invalid change ID");
+    return `/v1/ai/${kind}/${id}`;
+  };
+  return {
+    choices: async () =>
+      (
+        await apiGet<{
+          generation: string;
+          choices: WorkloadChoice[];
+          incomplete: boolean;
+        }>("/v1/ai/workloads", opts)
+      ).data,
+    preview: async (choice: WorkloadChoice, generation: string, yaml: string) =>
+      (
+        await apiPost<AIPlan>(
+          "/v1/ai/plans",
+          {
+            operationId: uuidv4(),
+            grantId: choice.grantId,
+            assignmentId: choice.assignmentId,
+            generation,
+            yaml,
+          },
+          opts,
+        )
+      ).data,
+    read: async (id: string) =>
+      (await apiGet<AIPlan>(path("plans", id), opts)).data,
+    approve: async (id: string, digest: string, operationId: string) =>
+      (
+        await apiPost<{ operationId: string }>(
+          `${path("plans", id)}/approve`,
+          { digest, operationId },
+          opts,
+        )
+      ).data,
+    reject: async (id: string, digest: string) =>
+      (await apiPost(`${path("plans", id)}/reject`, { digest }, opts)).data,
+    operation: async (id: string) =>
+      (await apiGet<AIOperation>(path("operations", id), opts)).data,
+    verify: async (id: string) =>
+      (await apiGet<AIVerification>(`${path("operations", id)}/verify`, opts))
+        .data,
+  };
 }
 
 export function investigationAPI(clusterId: string, signal: AbortSignal) {

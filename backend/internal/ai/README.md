@@ -539,6 +539,29 @@ database and keyring. Downgrade refuses to discard plan or agent history.
 
 ## Approving a workload
 
+Choose **Review workload** in the AI workspace, YAML editor or Deployment
+wizard. The review editor uses a separate copy. It never sends changes
+back to the ordinary Apply action. Generation uses a local template with
+the first allowed image and port. A matching wizard draft with the default
+selector adopts the required labels and service account, disables token
+mounting and fills missing resource values. Check those edits before
+previewing. Neither action sends a prompt to a provider.
+
+`GET /api/v1/ai/workloads` lists permitted Deployment targets for the
+selected cluster, including authorized creates. Discovery checks at most
+32 eligible assignments in ten seconds. An incomplete list is flagged.
+An empty list grants no access. A Service is offered only when its own
+target is authorized. Discovery does not confer write permission.
+
+Open `/ai#plan-{id}` in the original session to review a pending preview.
+`GET /api/v1/ai/plans/{id}` rechecks access, including Kubernetes reads.
+**Edit draft** retires the old preview before opening the editor, using
+the same `POST /api/v1/ai/plans/{id}/reject` request as **Reject** with
+the displayed plan's digest. Rejection and approval lock the same plan.
+Rejection skips pending items without creating an approval. Closing a
+review leaves it pending until rejection, approval or expiry. If the
+server cannot confirm retirement, check the operation before starting over.
+
 Level 3 requires an explicit workload grant, a live sign-in, Kubernetes
 permissions and PostgreSQL change receipts. AI stays off by default.
 Use level 2 when the cluster cannot enforce required final-state controls.
@@ -571,12 +594,30 @@ for each attempted item. An operation can be partially applied.
 
 No automatic retry, resume or rollback occurs. Once the encrypted preview
 expires, status remains available but fresh admission comparisons stop.
+
+### Checking a rollout
+
+`GET /api/v1/ai/operations/{operationId}/verify` takes a read-only
+snapshot with a five-second deadline. The review polls every four seconds
+for up to two minutes, then marks unresolved health unknown. A successful
+write needs a matching receipt, object identity and admitted configuration.
+Deployment health also requires access to status, the current observed
+generation and all requested replicas updated and available. Service
+verification checks configuration only. It cannot prove endpoint readiness.
+Investigate partial writes, drift and unknown results before making another
+change. Reverting requires a new preview and approval.
+
+The three reads use the `eligibility.check` audit action with tools
+`workload-preview`, `plan.read` and `operation.verify`. Rejection uses
+`plan.preview` with tool `reject`. This flow adds no database migration.
+Disable AI to withdraw the review controls and keep existing receipts.
+
 For a live integration test, set `KUBECENTER_AI_TEST_KUBECONFIG` to an
-isolated local kind cluster named `byoai19-*` and run
+isolated local kind cluster named `byoai19-*` or `byoai20-*` and run
 `go test ./internal/ai/change -run '^TestAIRealAdmission$' -count=1 -v`
 from `backend/`. The test creates and removes a temporary namespace.
 To include PostgreSQL receipts, set `KUBECENTER_TEST_DATABASE_URL` to
-a disposable `postgresql://` database named `pr19api` on 127.0.0.1 with
+a disposable `postgresql://` database named `pr19api` or `pr20api` on 127.0.0.1 with
 an explicit port and `?sslmode=disable`. The test runs migrations there.
 
 ## Agent registry
