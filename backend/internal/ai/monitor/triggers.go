@@ -7,11 +7,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/ai/remediation"
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
 
@@ -43,6 +45,9 @@ type Repository interface {
 }
 
 type MonitorService struct {
+	// Only a separately reviewed trigger source can use this binding.
+	// Trigger and its HTTP event adapter remain read-only.
+	canary    atomic.Pointer[remediation.Remediator]
 	Pause     *ai.PauseController
 	Store     Repository
 	Authority Authority

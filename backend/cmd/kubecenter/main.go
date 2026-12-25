@@ -303,6 +303,12 @@ func main() {
 							if err := aiStore.PurgeThreads(ctx); err != nil {
 								logger.Warn("AI history purge failed")
 							}
+							if err := aiStore.PurgeKnowledge(ctx); err != nil {
+								logger.Warn("AI knowledge purge failed")
+							}
+							if err := aiStore.PurgeWorkflows(ctx); err != nil {
+								logger.Warn("AI workflow cleanup failed")
+							}
 							if err := aiStore.PurgePlans(ctx); err != nil {
 								logger.Warn("AI preview purge failed")
 							}
@@ -312,7 +318,11 @@ func main() {
 							if err := aiStore.PurgeMonitors(ctx); err != nil {
 								logger.Warn("AI monitor purge failed")
 							}
-							if !cfg.AI.Enabled && !behind {
+							moreTrials, err := aiStore.PurgeSimulations(ctx)
+							if err != nil {
+								logger.Warn("AI simulation cleanup failed")
+							}
+							if !cfg.AI.Enabled && !behind && !moreTrials && err == nil {
 								next = time.Hour
 							}
 						})

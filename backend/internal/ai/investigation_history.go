@@ -95,6 +95,18 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 			return nil, time.Time{}, contract.ErrDispatchDenied
 		}
 	}
+	if h.memory != nil {
+		if !h.Temporary || len(h.Sources) != 1 {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		m, err := i.modelMemory(ctx, u, first, *h.memory)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		if m.ValidUntil.Before(validUntil) {
+			validUntil = m.ValidUntil
+		}
+	}
 	fresh, end, err := i.live(ctx, first.ActorID, sid)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -273,5 +285,9 @@ func (i *Investigations) Delete(ctx context.Context, u *auth.User, cluster, id s
 			return err
 		}
 	}
-	return i.store.DeleteThread(ctx, u.ID, cluster, id, rev)
+	if err := i.store.DeleteThread(ctx, u.ID, cluster, id, rev); err != nil {
+		return err
+	}
+	i.invalidateMemory(ctx, id)
+	return nil
 }

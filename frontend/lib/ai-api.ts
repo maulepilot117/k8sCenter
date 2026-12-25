@@ -67,6 +67,9 @@ export function builtinAgentName(id: string) {
   if (id === "deployment") return "Deployment";
   if (id === "networking") return "Networking";
   if (id === "storage") return "Storage";
+  if (id === "security") return "Security";
+  if (id === "compliance") return "Compliance";
+  if (id === "cost-optimization") return "Cost Optimization";
 }
 
 export interface PolicySet {
@@ -340,13 +343,7 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
     return `${root}/${id}`;
   }
   const write = async <T>(path: string, body: object) =>
-    (
-      await apiPost<T>(
-        path,
-        { ...body, operationId: crypto.randomUUID() },
-        opts,
-      )
-    ).data;
+    (await apiPost<T>(path, { ...body, operationId: uuidv4() }, opts)).data;
   return {
     models: async () =>
       (await apiGet<Preferences>("/v1/ai/me/settings", opts)).data,
@@ -363,7 +360,19 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
       message: string,
       temporary: boolean,
       context?: AIContext,
+      memoryId?: string,
     ) => {
+      if (
+        memoryId !== undefined &&
+        (!temporary ||
+          !validThread(memoryId) ||
+          !model.fields?.includes("memory"))
+      )
+        throw new ApiError(
+          403,
+          403,
+          "Memory requires an eligible temporary investigation",
+        );
       const pin = currentTarget();
       const checked =
         context && normalizeContext(context.target, context.intent, pin);
@@ -375,6 +384,7 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
         assignmentId: model.assignmentId,
         message,
         temporary,
+        ...(memoryId ? { memoryId } : {}),
         ...request,
       });
     },
@@ -529,7 +539,7 @@ export function replaceGrants(
 ) {
   return apiPut<PolicySet>(
     "/v1/ai/admin/policies",
-    { ...policy, grants, operationId: crypto.randomUUID() },
+    { ...policy, grants, operationId: uuidv4() },
     { signal, clusterId: policy.clusterId },
   );
 }
@@ -691,7 +701,16 @@ export interface MonitorFinding {
   approved: boolean;
 }
 
+export interface CanaryStatus {
+  requested: boolean;
+  state: "locked" | "ready" | "running" | "stopped";
+  reason?: string;
+  operationId?: string;
+}
+
 export interface OperationsSnapshot {
+  canary?: CanaryStatus;
+  simulation?: boolean;
   activityLimited?: boolean;
   clusterId: string;
   generation: string;
@@ -741,6 +760,56 @@ export interface OperationsSnapshot {
   audit: { action: string; outcome: string; at: string }[];
 }
 
+export interface SimulationRequest {
+  generation: string;
+  revision: number;
+  asOf: string;
+  limits: {
+    effect: "scale-up";
+    minReplicas: number;
+    maxReplicas: number;
+    delta: number;
+    cpuThreshold: number;
+    cooldownSeconds: number;
+    maxAttempts: number;
+    healthDeadlineSeconds: number;
+    windowStart: string;
+    windowEnd: string;
+    expiresAt: string;
+  };
+  observation: {
+    uid: string;
+    resourceVersion: string;
+    health: string;
+    controller: string;
+    observedAt: string;
+    replicas: number;
+    cpuPercent?: number | null;
+    attempts: number;
+    activeOperations: number;
+    lastAttemptAt?: string | null;
+  };
+}
+
+export interface SimulationResult {
+  id: string;
+  trial: {
+    asOf: string;
+    rule: SimulationRequest["limits"] & {
+      namespace: string;
+      name: string;
+      uid: string;
+      identityId: string;
+    };
+    observation: SimulationRequest["observation"];
+    verdict: {
+      outcome: "eligible" | "blocked" | "no-op";
+      targetReplicas: number;
+      checks: { name: string; passed: boolean }[];
+    };
+  };
+}
+
 export function operationsAPI(clusterId: string, signal: AbortSignal) {
   const opts = { clusterId, signal };
   const monitors = "/v1/ai/monitors";
@@ -751,6 +820,9 @@ export function operationsAPI(clusterId: string, signal: AbortSignal) {
   return {
     snapshot: async () =>
       (await apiGet<OperationsSnapshot>("/v1/ai/operations", opts)).data,
+    stopCanary: async () =>
+      (await apiPost<CanaryStatus>("/v1/ai/admin/remediation/stop", {}, opts))
+        .data,
     pause: async (paused: boolean) =>
       (
         await apiPost<{
@@ -761,6 +833,14 @@ export function operationsAPI(clusterId: string, signal: AbortSignal) {
       ).data,
     monitor: async (id: string) =>
       (await apiGet<MonitorView>(`${monitors}/${checked(id)}`, opts)).data,
+    simulate: async (id: string, input: SimulationRequest) =>
+      (
+        await apiPost<SimulationResult>(
+          `/v1/ai/admin/monitors/${checked(id)}/simulate`,
+          input,
+          opts,
+        )
+      ).data,
     draft: async (config: MonitorConfig) =>
       (await apiPost<MonitorView>(monitors, config, opts)).data,
     activate: async ({ id, revision }: MonitorView) =>

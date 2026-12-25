@@ -471,6 +471,7 @@ func TestGetTrivyWorkloadVulnDetails_MultipleImages(t *testing.T) {
 				"kind":       "VulnerabilityReport",
 				"metadata": map[string]interface{}{
 					"name":      "deploy-app-" + container,
+					"uid":       "report-" + container,
 					"namespace": "default",
 					"labels": map[string]interface{}{
 						"trivy-operator.resource.kind":      "Deployment",
@@ -519,6 +520,9 @@ func TestGetTrivyWorkloadVulnDetails_MultipleImages(t *testing.T) {
 	byContainer := map[string]ImageVulnDetail{}
 	for _, img := range detail.Images {
 		byContainer[img.Container] = img
+		if img.ReportName != "deploy-app-"+img.Container || img.ReportUID != "report-"+img.Container {
+			t.Fatalf("wrong report link for %q", img.Container)
+		}
 	}
 	main, ok := byContainer["main"]
 	if !ok {

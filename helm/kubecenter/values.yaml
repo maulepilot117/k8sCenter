@@ -81,6 +81,8 @@ ai:
   # Both restrictions require destinationsSecret. Set it without restrictions
   # to approve private endpoints alongside public providers.
   gatewayOnly: false   # Allow approved LiteLLM or OpenRouter gateways only
+  simulation: false    # Manual Deployment replays only. Never enables writes.
+  remediationCanary: false  # Request only. Installed builds stay locked pending independent review.
   privateOnly: false   # Require approved private addresses
   destinationsSecret: ""  # destinations.json (backend only)
   monitorIdentitiesSecret: ""  # identities.json for opt-in event monitors (backend only)

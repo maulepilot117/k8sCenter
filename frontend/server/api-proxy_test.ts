@@ -125,6 +125,31 @@ function rawRequest(
 
 // --- forward-header allowlist ---
 
+test("AI retry keys reach only memory and share creates", async () => {
+  const seen: unknown[] = [];
+  const backend = await startStubBackend((req, res) => {
+    seen.push(req.headers["idempotency-key"]);
+    res.end("ok");
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+  const key = `${Date.now()}.${crypto.randomUUID()}`;
+  for (const [method, path] of [
+    ["POST", "memory"],
+    ["POST", "investigations/test/shares"],
+    ["GET", "memory"],
+    ["POST", "investigations"],
+  ]) {
+    const res = await fetch(`${proxy.url}/api/v1/ai/${path}`, {
+      method,
+      headers: { "Idempotency-Key": key },
+    });
+    expect(await res.text()).toBe("ok");
+  }
+  expect(seen).toEqual([key, key, undefined, undefined]);
+});
+
 test("a header outside the forward allowlist is not sent to the backend", async () => {
   let seenHeaders: IncomingHttpHeaders = {};
   const backend = await startStubBackend((req, res) => {

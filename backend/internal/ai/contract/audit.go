@@ -38,6 +38,14 @@ type AuditEntry struct {
 
 func ValidAuditAction(action string) bool {
 	switch action {
+	case "remediation.simulate":
+		return true
+	case "workflow.read", "workflow.publish", "workflow.test", "workflow.disable", "workflow.start", "workflow.control", "workflow.preview", "workflow.invoke":
+		return true
+	case "mcp.review", "mcp.read", "mcp.disable", "mcp.credential", "mcp.preview", "mcp.invoke", "mcp.quarantine":
+		return true
+	case "knowledge.read", "knowledge.write":
+		return true
 	case "operations.pause", "operations.resume", "monitor.write", "monitor.read", "monitor.trigger", "monitor.approve":
 		return true
 	case "dispatch", "policy.replace", "eligibility.check", "retention.update", "plan.preview", "plan.approve", "plan.execute",

@@ -35,6 +35,24 @@ TestAIControlRoutes TestAIOperationsScope TestAIMonitorRoutes TestAIGlobalPause
 TestAIPauseTransfer TestAIPauseWrites TestAIPauseCollection TestAIPauseRecovery TestAIPauseRollback
 TestAIPauseUnavailable TestAIPauseBeforeDatabaseWait TestAIMonitorDeliveryStore
 TestAIMonitorBounds TestMonitorCollectionIntegration TestAIMonitorDispatch TestMonitorPush
+TestAIMixedSources TestAIKnowledgeInvestigation TestAIKnowledgeRoutes TestAIShareSnapshot
+TestAIKnowledgeMigration TestAIKnowledgeDeletionRace TestAIKnowledgeSourceRace
+TestEarlierGrantExpiresDuringAuthorization TestVisibleFencesBatchAfterLastGrant TestAIKnowledgeCandidateBound
+TestVisibleFencesPolicyChange TestAIShareRetry TestAIKnowledgePublication
+TestAIKnowledgeRegistrationDeletion TestKnowledgeCorrectionRequiresOriginalEvidence
+TestAITeamTimeline TestAIKnowledgeAnnotations TestAIAnalysisEvidence
+TestAIAnalysisMigration TestAIAnalysisSpecialists
+TestAIPinnedSchema TestAIMCPRoutes TestAIMCPMigration TestAIMCPRegistry
+TestAIMCPCredential TestAIMCPPreview TestAIMCPPause TestAIMCPInFlightQuarantine TestAIMCPTransport
+TestAIMCPActorFailureIsolation TestAIMCPSessionFence TestAIMCPReviewBoundary TestAIMCPClosedSchemas
+TestAIMCPDispatchAudit TestAIMCPAuditRetention TestAIMCPEvidenceContract
+TestAIMCPLogin TestAIExtensionRegistration TestAIExtensionRecovery
+TestAIStepAuthority TestAIWorkflowRoutes TestAIWorkflowLease TestAIWorkflowMigration
+TestAIWorkflowRegistry TestAIWorkflowResults TestAIRemoteSlot
+TestAISimulateOnly TestAISimulationRoutes TestAISimulationStore TestAISimulationMigration
+TestAISimulationConfig TestAISimulationPurge
+TestAIStopOnUncertainty TestAICanaryConfig TestAICanaryRoutes TestAICanaryMonitor
+TestCanaryTarget TestCanaryFence TestCanaryHealth TestCanaryObservation
 """.split()
 
 class Blocked(Exception):
@@ -157,7 +175,7 @@ def gates(env, report):
             testenv["KUBECENTER_TEST_DATABASE_URL"] = env["KUBECENTER_TEST_DATABASE_URL"].replace(
                 "/launch?", "/pr20api?")
         packages = ["./internal/ai/change"] if cluster else [
-            "./cmd/kubecenter", "./internal/ai/...", "./internal/server", "./internal/store",
+            "./cmd/kubecenter", "./internal/config", "./internal/ai/...", "./internal/server", "./internal/store",
             "./internal/notifications"]
         lines = run("go", "test", "-json", "-count=1", "-run", "^(" + "|".join(names) + ")$",
                     *packages, cwd="backend", env=testenv, timeout=1200)
@@ -166,7 +184,7 @@ def gates(env, report):
             require(event["Action"] != "skip", "required Go gate skipped")
             if event["Action"] == "pass" and "Test" in event:
                 passed.add(event["Test"])
-    expected = set(REQUIRED) | {"TestAILaunchClusters/TestAIRealAdmission"}
+    expected = set(REQUIRED) | {"TestAILaunchClusters/TestAIRealAdmission", "TestAILaunchClusters/TestAICanaryScale"}
     require(expected <= passed, "required Go gate missing")
     report["gates"] = sorted(expected)
     report["recordingProvider"] = "matched consent digest, transfer observed, revoked transfer denied"
@@ -176,7 +194,9 @@ def gates(env, report):
 def browser(env, report, tmp):
     specs = sorted(p.name for p in Path("e2e/tests").glob("ai-*.spec.ts"))
     require({"ai-launch.spec.ts", "ai-operations.spec.ts", "ai-settings.spec.ts", "ai-workspace.spec.ts",
-             "ai-investigate.spec.ts", "ai-approval.spec.ts"} <= set(specs), "AI specs missing")
+             "ai-investigate.spec.ts", "ai-approval.spec.ts", "ai-collaboration.spec.ts",
+             "ai-tools.spec.ts", "ai-workflows.spec.ts", "ai-simulation.spec.ts",
+             "ai-remediation.spec.ts"} <= set(specs), "AI specs missing")
     server = tmp / ("server.exe" if os.name == "nt" else "server")
     run("go", "build", "-o", str(server), "./cmd/kubecenter", cwd="backend", env=env)
     run("bun", "run", "build", cwd="frontend", env=env)

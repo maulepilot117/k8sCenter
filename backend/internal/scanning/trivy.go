@@ -267,6 +267,8 @@ func GetTrivyWorkloadVulnDetails(
 		})
 
 		detail.Images = append(detail.Images, ImageVulnDetail{
+			ReportName:      obj.GetName(),
+			ReportUID:       string(obj.GetUID()),
 			Name:            image,
 			Container:       container,
 			Vulnerabilities: cves,

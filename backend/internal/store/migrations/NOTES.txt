@@ -1627,3 +1627,98 @@ from backend/
 Unset the variable and verify one clean version 58 row. Downgrade refuses
 an active or missing pause row and retained pause or resume audit history.
 Keep schema 59 on refusal. Use 000060 or later for the next extension.
+
+000060 Saved AI knowledge and investigation shares
+
+Explicitly saved items default to 90 days. Forgetting an item or explicitly
+deleting its source thread immediately hides it. Natural private thread
+expiry leaves its saved scope intact. Maintenance removes tombstones,
+expired records and their encrypted payloads in batches and releases quota.
+Mandatory audit metadata follows its independent retention policy. Database
+backups and WAL archives retain earlier copies until their separate retention
+windows end. Apply the backup expiry policy and reconcile deletions before
+resuming service from a restore. Retire old online keys only
+after the rotation worker finishes and both ai_knowledge and
+ai_knowledge_content have no rows at the retiring key_version, including
+expired records awaiting cleanup. Keep the keys required by retained backups.
+
+For offline rollback stop writers and back up PostgreSQL as for 000045.
+Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 60
+
+Unset the variable and verify one clean version 59 row. Rollback refuses
+if any knowledge, including unpurged tombstones, or related audit events
+remain. Keep schema 60 on refusal.
+
+000061 AI analysis and collaboration
+
+Adds Security, Compliance and Cost Optimization read-only specialists and
+marks encrypted knowledge bodies containing annotations. The seeds grant
+no access on their own. No background scanning or inference is started.
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 61
+
+Unset the variable and verify one clean version 60 row. The rollback refuses
+while any annotated content remains, including unpurged tombstones, or any
+new specialist has run or changed. Keep schema 61 and its matching binary on
+refusal. An older binary cannot decrypt annotated bodies.
+
+000062 Reviewed remote MCP tools
+
+Review history belongs to one registration. Removing the registration
+deletes its reviews, credentials and pending previews. Disabling or
+quarantining a tool retains its review and clears all of its credentials
+and previews. A new review requires new credentials. The credential
+rotation worker shares its batch limit across AI connections and MCP.
+Verify no ai_mcp_credentials rows use the retiring key_version before
+retiring an online key. Keep all keys needed by retained backups.
+
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 62
+
+Unset the variable and verify one clean version 61 row. Rollback refuses
+while any review (including disabled and quarantined reviews), credential,
+preview or MCP audit history remains. Keep version 62 on refusal.
+
+000063 Reviewed workflows
+
+Revisions belong to their cluster registration. Removing it deletes the
+definitions and private runs. Run metadata is kept for up to 30 days.
+Access to encrypted results ends 30 minutes after start. A bounded sweep
+clears expired ciphertext and removes old history. Cancellation or failure
+clears the results immediately. Credential rotation shares its batch with
+workflow results. Verify no ai_workflow_runs rows use the retiring key_version
+before removing an online key. Retain keys needed for backups.
+
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 63
+
+Unset the variable and verify one clean version 62 row. Rollback refuses
+while any workflow revision (including superseded or disabled revisions),
+run or workflow audit event remains. Keep version 63 on refusal.
+
+000064 Deployment simulation
+
+Each trial records an encrypted replay of operator-supplied observations,
+the pinned monitor and registration, the rule and the evaluated trace.
+The trial ID matches the audit operation ID. A trial never grants authority
+to act. Simulation maintenance deletes up to 256 trials per batch after 720
+hours from recording, independent of replay time. Rotation shares the job
+batch. Check ai_simulations.key_version before retiring an online key and
+retain the keys needed for backups.
+
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 64
+
+Unset the variable and verify one clean version 63 row. Rollback refuses
+while a trial or remediation.simulate audit event remains. Keep version 64
+on refusal.

@@ -25,7 +25,7 @@ func validAgentIdentity(id string) bool {
 
 func allowedField(profile, field string) bool {
 	switch field {
-	case "metadata", "status", "event", "metrics", "check", "graph", "prompt", "paste", "instructions", "tool", "error", "output", "attachment":
+	case "metadata", "status", "event", "metrics", "check", "graph", "prompt", "paste", "instructions", "tool", "error", "output", "attachment", "memory":
 		return true
 	case "logs", "workload", "diff":
 		return profile != "restricted"
@@ -356,7 +356,7 @@ func (run *AgentRun) Call(ctx context.Context, ref ToolRef, target string) (Evid
 		return Evidence{}, contract.ErrBudgetExceeded
 	}
 	tool, ok := run.registry.catalogTool(ref)
-	if !ok || tool.Collect == nil {
+	if !ok || tool.Collect == nil || IsAnalysisTool(ref.ID) && !AnalysisTarget(ref.ID, target) {
 		return Evidence{}, contract.ErrDispatchDenied
 	}
 	ctx, stop := context.WithDeadline(ctx, l.deadline)

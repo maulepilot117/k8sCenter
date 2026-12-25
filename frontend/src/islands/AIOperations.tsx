@@ -7,6 +7,7 @@ import {
 } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import {
+  type CanaryStatus,
   type MonitorFinding,
   type MonitorView,
   type OperationsSnapshot,
@@ -23,6 +24,7 @@ import {
   MonitorReview,
   targetRef,
 } from "@/src/components/ai/MonitorEditor.tsx";
+import { RuleSimulator } from "@/src/components/ai/RuleSimulator.tsx";
 import { makeTarget, openInvestigation } from "@/src/lib/ai-context.ts";
 import {
   assistantError,
@@ -102,6 +104,7 @@ export default function AIOperations() {
       key={scope.key}
       scope={scope}
       userId={user.id}
+      administrator={user.roles?.includes("admin") === true}
       filter={selection.filter}
       findingId={selection.finding}
     />
@@ -123,15 +126,22 @@ function failure(e: unknown) {
 function Operations({
   scope,
   userId,
+  administrator,
   filter,
   findingId,
 }: {
   scope: PinnedScope;
   userId: string;
+  administrator: boolean;
   filter?: MonitorFilter;
   findingId: string;
 }) {
   const [data, setData] = useState<OperationsSnapshot>();
+  // Stop stays reachable while the rest of the page refreshes. A read
+  // started before Stop was confirmed cannot supersede that confirmation.
+  const [canary, setCanary] = useState<CanaryStatus>();
+  const [canaryStale, setCanaryStale] = useState(false);
+  const canaryRevision = useRef(0);
   const [updated, setUpdated] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -180,10 +190,35 @@ function Operations({
       setData(undefined);
       setMonitor(undefined);
       setFinding(undefined);
-      const next = await api.snapshot();
-      signal.throwIfAborted();
-      if (next.clusterId !== clusterId || next.generation !== generation)
-        throw new ApiError(409, 409, "Cluster changed");
+      const revision = canaryRevision.current;
+      let next: OperationsSnapshot;
+      try {
+        next = await api.snapshot();
+        signal.throwIfAborted();
+        if (next.clusterId !== clusterId || next.generation !== generation)
+          throw new ApiError(409, 409, "Cluster changed");
+      } catch (e) {
+        if (!signal.aborted) {
+          // A transient overview failure must not abort a pending Stop.
+          // Keep only the emergency action, never cached receipt details.
+          if (
+            (e instanceof ApiError && (e.status === 429 || e.status >= 500)) ||
+            e instanceof TypeError
+          ) {
+            setCanaryStale(true);
+            setCanary((current) =>
+              current?.state === "ready" || current?.state === "running"
+                ? current
+                : undefined,
+            );
+          } else setCanary(undefined);
+        }
+        throw e;
+      }
+      setCanaryStale(false);
+      if (next.admin !== true || next.canary?.requested !== true)
+        setCanary(undefined);
+      else if (revision === canaryRevision.current) setCanary(next.canary);
       setData(next);
       setUpdated(new Date().toLocaleTimeString());
     },
@@ -347,6 +382,21 @@ function Operations({
           )}
         </div>
       </header>
+      {administrator && canary && (
+        <CanaryPanel
+          scope={scope}
+          status={canary}
+          stale={canaryStale}
+          onStopped={(stopped) => {
+            canaryRevision.current++;
+            setCanary((current) =>
+              current?.state === "ready" || current?.state === "running"
+                ? stopped
+                : current,
+            );
+          }}
+        />
+      )}
       {confirm && (
         <div className={panel}>
           <p className="mb-3">
@@ -469,6 +519,19 @@ function Operations({
           )}
           {monitor?.state === "active" && (
             <>
+              {data.admin === true &&
+                data.simulation === true &&
+                data.monitoring &&
+                pause === false &&
+                !busy &&
+                monitor.ownerId === userId &&
+                monitor.config && (
+                  <RuleSimulator
+                    key={`${monitor.id}:${monitor.revision}`}
+                    scope={scope}
+                    monitor={monitor}
+                  />
+                )}
               {monitor.collectionStatus && (
                 <p className="mt-3">
                   Collection status ·{" "}
@@ -700,6 +763,135 @@ function Operations({
         </>
       )}
     </div>
+  );
+}
+
+const canaryStates = new Map([
+  ["locked", "Locked"],
+  ["ready", "Ready"],
+  ["running", "Running"],
+  ["stopped", "Stopped"],
+]);
+const canaryReasons = new Map([
+  ["awaiting_review", "Awaiting independent safety review."],
+  ["operator_stop", "Stopped by an operator."],
+  ["limit_reached", "The one-attempt limit was reached."],
+  [
+    "uncertain",
+    "The outcome is uncertain. Check the target before taking further action.",
+  ],
+  ["health_failed", "The target did not pass health verification."],
+  ["impact", "Unexpected impact detected."],
+  ["access_changed", "Access changed."],
+  ["unavailable", "A required service was unavailable."],
+  ["unsafe", "Safety checks failed."],
+]);
+
+function CanaryPanel({
+  scope,
+  status,
+  stale,
+  onStopped,
+}: {
+  scope: PinnedScope;
+  status: CanaryStatus;
+  stale: boolean;
+  onStopped: (status: CanaryStatus) => void;
+}) {
+  const [stopping, setStopping] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function stopCanary() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const off = watchScope(scope.key, controller);
+    setFailed(false);
+    setStopping(true);
+    try {
+      const signal = AbortSignal.any([
+        controller.signal,
+        AbortSignal.timeout(15000),
+      ]);
+      const next = await operationsAPI(scope.clusterId, signal).stopCanary();
+      signal.throwIfAborted();
+      if (next?.requested !== true || next.state !== "stopped") {
+        setFailed(true);
+        return;
+      }
+      onStopped(next);
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (!controller.signal.aborted) setStopping(false);
+      request.current = null;
+      off();
+    }
+  }
+
+  const { state, reason, operationId } = status;
+  const active = state === "ready" || state === "running";
+  return (
+    <Section
+      title="Remediation canary"
+      action={
+        active && (
+          <Button
+            variant="danger"
+            loading={stopping}
+            onClick={() => void stopCanary()}
+          >
+            {stopping ? "Stopping…" : "Stop canary"}
+          </Button>
+        )
+      }
+    >
+      <div role="status">
+        <p>
+          <strong>
+            {active && stale
+              ? "Current status unavailable"
+              : (canaryStates.get(state) ?? "Unavailable")}
+          </strong>{" "}
+          · Installation-wide
+        </p>
+        {state === "locked" && (
+          <p>
+            {canaryReasons.get(reason ?? "awaiting_review") ??
+              "Independent safety review is required."}
+          </p>
+        )}
+        {state === "stopped" && (
+          <>
+            <p>
+              {canaryReasons.get(reason ?? "") ?? "Stop reason unavailable."}
+            </p>
+            {typeof operationId === "string" && validThread(operationId) && (
+              <p>
+                Operation ID <code>{operationId}</code>
+              </p>
+            )}
+            <p className={muted}>
+              A new canary requires fresh independent review.
+            </p>
+          </>
+        )}
+      </div>
+      {active && (
+        <p className={muted}>
+          One scale attempt on one disposable target. Stop permanently revokes
+          this approval. A submitted change may still complete.
+        </p>
+      )}
+      {active && failed && (
+        <p className="mt-2 text-warning" role="alert">
+          Could not confirm the stop. Refresh to check the status or try Stop
+          again.
+        </p>
+      )}
+    </Section>
   );
 }
 

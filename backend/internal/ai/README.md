@@ -7,6 +7,34 @@ for rotation or `KUBECENTER_AI_ENCRYPTIONKEY` for a single version 1 key.
 To disable AI, turn the flag off and keep the schema. See the
 [migration notes](../store/migrations/NOTES.txt) for an offline downgrade.
 
+Migration 62 adds [reviewed remote MCP reads](../../../docs/runbooks/byoai-mcp.md).
+The separate registry keeps remote calls out of native tool collection.
+Use `/api/v1/ai/admin/tools/mcp` for history and approval. The review must
+include the current policy's `bindingId` and `generation`. Disable with
+`POST /api/v1/ai/admin/tools/mcp/{id}/disable`. Authorized users list
+`/api/v1/ai/tools/mcp`, set or delete `/{id}/credential`, then POST to
+`/{id}/preview` and `/{id}/invoke` with explicit single-use consent.
+Audit entries use the `mcp.` prefix and exclude credentials and payloads.
+
+Migration 63 adds [declarative workflows](../../../docs/runbooks/byoai-workflows.md).
+The `workflow` package compiles a versioned list of approved reads and
+validates the typed input and output of each step. No native collector
+or agent may invoke a workflow. Under `/api/v1/ai`, administrators POST
+`{bindingId, generation, definition}` to `/admin/workflows/test` for a
+synthetic run or `/admin/workflows` for publication. Users start an active
+revision via `POST /workflows/{id}/{version}/start`. Run history and detail
+are available under `/workflow-runs`. Each control or preview POST to
+`/workflow-runs/{run}/{action}` requires the current epoch. Invocation
+also requires explicit consent, nonce and digest. The server derives the
+arguments from the pinned definition and encrypted prior outputs.
+
+Migration 64 adds [simulation-only scale-up trials](../../../docs/runbooks/byoai-remediation.md).
+When enabled, an administrator who owns an active Deployment monitor can
+POST `{generation, revision, limits, observation, asOf}` to
+`/api/v1/ai/admin/monitors/{id}/simulate`. The backend binds the monitor
+identity and target, evaluates the operator recording and returns
+`{id, trial}` with a predicate trace. This route has no execution mode.
+
 Administrators read `GET /api/v1/ai/admin/policies` for the selected cluster and
 send the complete replacement to `PUT /api/v1/ai/admin/policies`. Keep the returned
 `clusterId`, `generation`, `bindingId` and `revision`. A conflict requires a fresh
@@ -222,10 +250,12 @@ a version number with a different secret.
    would keep the old file.
 3. Increase `active` and replace the file again. The backend reloads it per
    operation and re-encrypts up to 32 grants, 32 credentials, 32 agent revisions
-   and 32 combined jobs and events per rotation batch. Writes and
+   and 32 combined jobs, events, threads, plans, monitors, runs and saved
+   knowledge items per rotation batch. Writes and
    rotation lock the same version row. A stale writer cannot move the version
    backwards. PostgreSQL stores the version number and ciphertext only.
-4. Check the write version and all five ciphertext tables on the primary.
+4. Check the write version and ciphertext tables on the primary. Wait for
+   cleanup of expired and deleted records that still use the retiring key.
    For example, when activating version 2, the first query must return 2 and
    the remaining queries must show no other versions. Confirm reads succeed before
    retiring the old key from the mount. Keep recovery keys for backups that
@@ -238,12 +268,18 @@ SELECT key_version, count(*) FROM ai_credentials GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_jobs GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_job_events GROUP BY key_version;
 SELECT key_version, count(*) FROM ai_agent_revisions WHERE key_version IS NOT NULL GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_threads GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_plans WHERE key_version IS NOT NULL GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_monitors GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_monitor_runs WHERE key_version IS NOT NULL GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_knowledge GROUP BY key_version;
+SELECT key_version, count(*) FROM ai_knowledge_content GROUP BY key_version;
 ```
 
 New records bind the owner, row, purpose, revision and key version inside the
 encrypted envelope. Older grants lack the encrypted owner. Their first rewrap
 checks the original binding, route, row and revision, then binds the owner from
-the policy row. After upgrading, keep schema 51 when disabling AI. Backends
+the policy row. After upgrading, keep the current schema when disabling AI. Backends
 before schema 46 cannot read new envelopes, even with key version 1.
 
 ## Audit and retention
@@ -745,6 +781,29 @@ The backend checks access again before releasing evidence or sending bytes.
 PostgreSQL records the active agent for each investigation. A second pin
 cannot reset the budget, and switching back requires fresh consent. Treat
 an interrupted run as closed to new pins. Start a new investigation to retry.
+
+## Saved knowledge and shared investigations
+
+See [Knowledge and sharing](../../../docs/runbooks/byoai-knowledge.md) for the
+authenticated memory API, temporary model use, deletion and restore procedure.
+
+Migration 61 adds Security, Compliance and Cost Optimization to the same
+worker pool. Use a scoped grant with the `check` field, the exact target
+including UID and one of these version 1 tools. Opening the panel sends
+no model request. Verify the projection and consent before transfer.
+
+| Tool | Evidence and limits |
+| --- | --- |
+| `findings` | Severity counts from a readable Trivy VulnerabilityReport. No scans start. |
+| `helm-summary` | Flux HelmRelease status or counts from a Helm-managed Deployment. No Helm storage Secrets or values. |
+| `backup` | Velero Backup status. Verify volume coverage and restore separately. |
+| `change-history` | Apply and update counts and latest timestamp from managed fields. Use audit logs for historical attribution. |
+| `resource-requests` | CPU and memory requests for app containers, with missing values identified. Pricing is unavailable. |
+
+Private notes, raw reports and change receipts are excluded. Each tool
+performs a fresh authorized read of the target. The optional metrics
+tool requires a separate `metrics` grant. Correct or revoke annotated
+shares and let cleanup finish before attempting an isolated downgrade.
 
 ## Private investigations
 

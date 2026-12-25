@@ -50,6 +50,11 @@ func NativeTools() []Tool {
 		{"connectivity", "check", "check"},
 		{"network-policy", "check", "check"},
 		{"volume", "check", "check"},
+		{"findings", "check", "check"},
+		{"helm-summary", "check", "check"},
+		{"backup", "check", "check"},
+		{"change-history", "check", "check"},
+		{"resource-requests", "check", "check"},
 	} {
 		tools = append(tools, Tool{
 			ID: spec.id, Version: 1, Field: spec.field, Kind: spec.kind,
@@ -93,7 +98,12 @@ func NativeTarget(raw string) (schema.GroupVersionResource, string, string, stri
 	if !ok {
 		return schema.GroupVersionResource{}, "", "", "", ""
 	}
-	return t.gvr, t.namespace, t.name, t.uid, projectedKinds[t.gvr.GroupVersion().String()+"/"+t.gvr.Resource]
+	key := t.gvr.GroupVersion().String() + "/" + t.gvr.Resource
+	kind := projectedKinds[key]
+	if kind == "" {
+		kind = analysisKinds[key]
+	}
+	return t.gvr, t.namespace, t.name, t.uid, kind
 }
 
 // NativeArgs accepts exactly the reviewed input schema, including rejecting
@@ -137,6 +147,14 @@ func ProjectTool(d contract.Decision, t Tool, src Source, remaining int64) (Evid
 		return Evidence{}, contract.ErrDispatchDenied
 	}
 	original := d.Scope
+	if t.Kind == "check" {
+		// A multi-tool grant cannot substitute another summary for this call.
+		if name, _ := decodeStructured(src.Raw)["name"].(string); IsAnalysisTool(name) || IsAnalysisTool(t.ID) {
+			if name != t.ID || !src.Complete || src.Truncated {
+				return Evidence{}, contract.ErrDispatchDenied
+			}
+		}
+	}
 	cap := min(remaining, t.MaxBytes)
 	if d.Scope.MaxBytes > 0 {
 		cap = min(cap, d.Scope.MaxBytes)

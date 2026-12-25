@@ -190,6 +190,21 @@ func TestAIApprovalValidation(t *testing.T) {
 			}
 		}
 		url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+		if err := RollbackAISimulationMigration(ctx, url); err != nil {
+			t.Fatal(err)
+		}
+		if err := RollbackAIWorkflowsMigration(ctx, url); err != nil {
+			t.Fatal(err)
+		}
+		if err := RollbackAIMCPMigration(ctx, url); err != nil {
+			t.Fatal(err)
+		}
+		if err := RollbackAIAnalysisMigration(ctx, url); err != nil {
+			t.Fatal(err)
+		}
+		if err := RollbackAIKnowledgeMigration(ctx, url); err != nil {
+			t.Fatal(err)
+		}
 		if err := RollbackAIPauseMigration(ctx, url); err != nil {
 			t.Fatal(err)
 		}
@@ -265,9 +280,24 @@ func TestAIApprovalMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		db.Close()
-		if v, dirty, err := m.Version(); err != nil || dirty || v != 59 {
+		if v, dirty, err := m.Version(); err != nil || dirty || v != 64 {
 			t.Fatalf("startup left version %d dirty=%v: %v", v, dirty, err)
 		}
+	}
+	if err := RollbackAISimulationMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIWorkflowsMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIMCPMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIAnalysisMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIKnowledgeMigration(ctx, url); err != nil {
+		t.Fatal(err)
 	}
 	if err := RollbackAIPauseMigration(ctx, url); err != nil {
 		t.Fatal(err)

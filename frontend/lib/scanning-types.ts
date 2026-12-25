@@ -65,6 +65,8 @@ export interface CVEDetail {
 
 /** Detailed vulnerabilities for a single container image. */
 export interface ImageVulnDetail {
+  reportName?: string;
+  reportUid?: string;
   name: string;
   container: string;
   vulnerabilities: CVEDetail[];

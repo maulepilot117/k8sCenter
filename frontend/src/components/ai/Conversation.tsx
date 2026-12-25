@@ -3,7 +3,9 @@ import { Button } from "@/components/ui/Button.tsx";
 import type { Investigation, ThreadSummary } from "@/lib/ai-api.ts";
 import {
   type AIContext,
+  analysisActions,
   contextRequest,
+  isAnalysis,
   questionFor,
   unavailableLogMessage,
   usesGraph,
@@ -178,13 +180,15 @@ function ContextPreview({
     >
       <div className="flex items-center gap-2 font-medium text-accent">
         <Glyph name="assistant" size={20} />
-        {logs
-          ? "Explain selected logs"
-          : review
-            ? "Review a change"
-            : graph
-              ? "Investigate with SRE"
-              : "Investigate resource"}
+        {isAnalysis(intent)
+          ? analysisActions[intent].label
+          : logs
+            ? "Explain selected logs"
+            : review
+              ? "Review a change"
+              : graph
+                ? "Investigate with SRE"
+                : "Investigate resource"}
       </div>
       <div className="space-y-2 rounded-lg border border-border-subtle bg-surface p-4 wrap-anywhere">
         <h3 className="m-0 text-base font-semibold text-text-primary">
@@ -203,13 +207,15 @@ function ContextPreview({
         )}
       </div>
       <p className="text-text-secondary">
-        {logs
-          ? "The server will fetch current container logs between these timestamps, including both endpoints. Lines with matching timestamps may be included."
-          : review
-            ? "Describe the change in your own words. Only the live resource and your question are reviewed. Your YAML draft stays out of this request."
-            : graph
-              ? "The server will fetch permitted dependencies and, when authorized, Deployment status. Missing sources can leave gaps in the graph."
-              : "The server will fetch permitted metadata for this resource."}
+        {isAnalysis(intent)
+          ? "Only the selected live resource and your question are in scope. Private notes, saved reports and prior approvals stay out of this request."
+          : logs
+            ? "The server will fetch current container logs between these timestamps, including both endpoints. Lines with matching timestamps may be included."
+            : review
+              ? "Describe the change in your own words. Only the live resource and your question are reviewed. Your YAML draft stays out of this request."
+              : graph
+                ? "The server will fetch permitted dependencies and, when authorized, Deployment status. Missing sources can leave gaps in the graph."
+                : "The server will fetch permitted metadata for this resource."}
       </p>
       {eligible ? (
         <p className="text-text-secondary">
@@ -236,6 +242,7 @@ function ContextPreview({
 }
 
 export interface ConversationProps {
+  memoryId?: string;
   context?: AIContext;
   investigationId?: string;
   mode: "panel" | "full";
@@ -246,6 +253,7 @@ export interface ConversationProps {
   onNew: () => void;
 }
 export function Conversation({
+  memoryId,
   context,
   investigationId: id,
   mode,
@@ -265,13 +273,15 @@ export function Conversation({
     execute,
     incomplete,
   } = useInvestigation(scope, id, onCreated);
-  const models = context
-    ? available.filter((m) => contextRequest(context, m))
-    : available;
+  const models = memoryId
+    ? available.filter((m) => m.fields?.includes("memory"))
+    : context
+      ? available.filter((m) => contextRequest(context, m))
+      : available;
   const [draft, setDraft] = useState(() =>
     context ? questionFor(context) : "",
   );
-  const [temporary, setTemporary] = useState(false);
+  const [temporary, setTemporary] = useState(!!memoryId);
   const [choice, setChoice] = useState(0);
   const [pod, setPod] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
@@ -316,7 +326,14 @@ export function Conversation({
     const ok = await execute(
       id
         ? { kind: "message", message: draft, pod }
-        : { kind: "create", message: draft, model, temporary, context },
+        : {
+            kind: "create",
+            message: draft,
+            model,
+            temporary,
+            context,
+            memoryId,
+          },
       view,
     );
     if (ok) {
@@ -472,6 +489,26 @@ export function Conversation({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
       >
         <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-5 p-4 sm:p-5">
+          {memoryId && (
+            <div className="flex items-center justify-between gap-3 rounded-lg bg-accent-dim px-3 py-2 text-sm">
+              <span>
+                Memory · {memoryId.slice(0, 8)} · Temporary chat
+                <span className="block text-xs text-text-secondary">
+                  {model || loading
+                    ? "Review the transfer before sending data to the model."
+                    : "No model has a memory grant on this cluster."}
+                </span>
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={loading}
+                onClick={onNew}
+              >
+                Remove memory
+              </Button>
+            </div>
+          )}
           {error ? (
             <div role="alert" className="space-y-3 text-sm">
               <p>{error}</p>
@@ -654,7 +691,7 @@ export function Conversation({
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    disabled={loading}
+                    disabled={loading || !!memoryId}
                     checked={temporary}
                     onChange={(e) => setTemporary(e.target.checked)}
                   />{" "}

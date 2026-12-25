@@ -38,7 +38,14 @@ func contextualScope(q contract.Scope, in InvestigationInput, level int, now tim
 	field := "metadata"
 	switch in.Intent {
 	case "investigate":
-		if kind == "Deployment" || kind == "Pod" {
+		if IsAnalysisTool(in.Tool) {
+			if !AnalysisTarget(in.Tool, in.Target) {
+				return deny()
+			}
+			field = "check"
+		} else if kind == "Pod" && q.AgentID == "cost-optimization" && in.Tool == "metrics" {
+			field = "metrics"
+		} else if kind == "Deployment" || kind == "Pod" {
 			if q.AgentID != "sre" || in.Tool != "dependency-graph" {
 				return deny()
 			}

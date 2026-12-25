@@ -49,6 +49,21 @@ func TestAIPauseTransfer(t *testing.T) {
 		t.Fatal(audit, err)
 	}
 	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	if err := RollbackAISimulationMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIWorkflowsMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIMCPMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIAnalysisMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIKnowledgeMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
 	if err := RollbackAIPauseMigration(ctx, url); !isPgError(err, "P0001") {
 		t.Fatal("dropped pause history", err)
 	}

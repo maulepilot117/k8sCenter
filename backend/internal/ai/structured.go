@@ -135,6 +135,9 @@ func projectSummary(s Source, in jsonObject) jsonObject {
 		out["type"], out["reason"] = in["type"], reason
 	case "check":
 		name, _ := in["name"].(string)
+		if IsAnalysisTool(name) {
+			return projectAnalysis(s, name, in)
+		}
 		switch name {
 		case "connectivity", "network-policy", "volume":
 			return projectInfrastructure(s, name, in)

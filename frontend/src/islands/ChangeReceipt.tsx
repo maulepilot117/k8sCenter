@@ -27,6 +27,7 @@ import type {
   ReceiptObjectView,
   VerificationView,
 } from "@/lib/change-types.ts";
+import { AnalysisPicker } from "@/src/components/ai/AnalysisPicker.tsx";
 import { ChangeStateBadges } from "@/src/components/changes/ChangeStateBadges.tsx";
 import { OwnershipList } from "@/src/components/changes/OwnershipList.tsx";
 
@@ -540,35 +541,56 @@ function ObjectsSection({ receipt: rec }: { receipt: ReceiptDetail }) {
         Objects
       </h2>
       {rec.objects.length > 0 ? (
-        <div className="overflow-x-auto rounded-lg border border-border-subtle bg-surface">
-          <table className="w-full border-collapse text-left text-sm">
-            <caption className="sr-only">Objects in this change</caption>
-            <thead>
-              <tr className="text-xs text-text-muted">
-                <th scope="col" className="px-3 py-2 font-medium">
-                  #
-                </th>
-                <th scope="col" className="px-3 py-2 font-medium">
-                  Kind
-                </th>
-                <th scope="col" className="px-3 py-2 font-medium">
-                  Namespace
-                </th>
-                <th scope="col" className="px-3 py-2 font-medium">
-                  Name
-                </th>
-                <th scope="col" className="px-3 py-2 font-medium">
-                  Result
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rec.objects.map((o) => (
-                <ObjectRow key={o.index} o={o} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <AnalysisPicker
+            intent="change-history"
+            generation={rec.clusterGeneration}
+            sources={rec.objects.flatMap((o) =>
+              o.redacted || !o.namespace || !o.name || !o.resource || !o.uid
+                ? []
+                : [
+                    {
+                      clusterId: rec.clusterId,
+                      resource: o.resource,
+                      group: o.group ?? "",
+                      version: o.version,
+                      namespace: o.namespace,
+                      name: o.name,
+                      uid: o.uid,
+                    },
+                  ],
+            )}
+          />
+          <div className="overflow-x-auto rounded-lg border border-border-subtle bg-surface">
+            <table className="w-full border-collapse text-left text-sm">
+              <caption className="sr-only">Objects in this change</caption>
+              <thead>
+                <tr className="text-xs text-text-muted">
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    #
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    Kind
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    Namespace
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    Name
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-medium">
+                    Result
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {rec.objects.map((o) => (
+                  <ObjectRow key={o.index} o={o} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       ) : (
         <p className="m-0 text-sm text-text-muted">
           No object outcome was recorded.

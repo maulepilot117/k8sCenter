@@ -157,6 +157,10 @@ spec:
               value: /etc/kubecenter/ai-key/keys.json
             - name: KUBECENTER_AI_GATEWAYONLY
               value: {{ $ai.gatewayOnly | default false | quote }}
+            - name: KUBECENTER_AI_SIMULATION
+              value: {{ $ai.simulation | default false | quote }}
+            - name: KUBECENTER_AI_REMEDIATIONCANARY
+              value: {{ $ai.remediationCanary | default false | quote }}
             - name: KUBECENTER_AI_PRIVATEONLY
               value: {{ $ai.privateOnly | default false | quote }}
             {{- if $ai.destinationsSecret }}

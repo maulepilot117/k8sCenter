@@ -25,6 +25,7 @@ import (
 // Admins GET /admin/policies for the selected cluster and PUT the replacement
 // with the same registration and revision. An empty grants array revokes all.
 func (s *Server) registerAIRoutes(ar chi.Router) {
+	s.registerAIKnowledge(ar)
 	ar.Get("/ai/operations", aiAdmission(2, 8, s.handleAIOverview))
 	ar.Get("/ai/findings/{id}", aiAdmission(4, 16, s.handleAIFinding))
 	ar.Post("/ai/plans", aiAdmission(1, 5, s.aiWork(s.handleAIPlan)))
@@ -52,12 +53,17 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/me/connections/{id}/test", aiAdmission(1, 30, s.aiWork(s.handleAIConnectionTest)))
 	admin := ar.With(middleware.RequireAdmin)
 	admin.Post("/ai/admin/pause", aiAdmission(1, 5, s.handleAIPause(true)))
+	admin.Post("/ai/admin/remediation/stop", aiAdmission(2, 8, s.handleAICanaryStop))
 	admin.Post("/ai/admin/resume", aiAdmission(1, 5, s.handleAIPause(false)))
 	s.registerAIMonitors(ar, admin)
+	admin.Post("/ai/admin/monitors/{id}/simulate", aiAdmission(2, 12, s.aiWork(s.handleAISimulation)))
 	admin.Get("/ai/admin/models", aiAdmission(4, 60, s.handleAIModels))
 	admin.Get("/ai/admin/budgets", aiAdmission(4, 60, s.handleAIBudgets))
 	admin.Post("/ai/admin/budgets", aiAdmission(1, 30, s.handleAIBudgets))
 	s.registerAIAgents(admin)
+	remoteSlots := make(chan struct{}, 1)
+	s.registerMCP(ar, admin, remoteSlots)
+	s.registerAIWorkflows(ar, admin, remoteSlots)
 	s.registerAIConnections(admin, "/ai/admin/connections", true)
 	s.registerAIConnections(ar, "/ai/me/connections", false)
 	admin.Get("/ai/admin/policies", s.handleAIPolicies)

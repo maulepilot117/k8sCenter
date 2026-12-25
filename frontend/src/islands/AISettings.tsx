@@ -22,17 +22,22 @@ import {
   connectionLabel,
   useEditorRequest,
 } from "@/lib/ai-editors.ts";
-import { apiGet } from "@/lib/api.ts";
+import { ApiError, apiGet } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
   clusterEpoch,
   selectedCluster,
   selectedClusterGeneration,
 } from "@/lib/cluster.ts";
+import { uuidv4 } from "@/lib/uuid.ts";
 import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { AgentEditor } from "@/src/components/ai/AgentEditor.tsx";
 import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
 import { Connections } from "@/src/components/ai/Connections.tsx";
+import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
+import { ToolRegistry } from "@/src/components/ai/ToolRegistry.tsx";
+import { WorkflowEditor } from "@/src/components/ai/WorkflowEditor.tsx";
+import { useAIScope } from "@/src/lib/ai-session.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
@@ -46,6 +51,8 @@ const row =
 const adminTabs = [
   "Connections",
   "Agents",
+  "Tools",
+  "Workflows",
   "Routing",
   "Cluster grants",
   "Budgets",
@@ -123,7 +130,11 @@ function Workspace({ admin }: { admin: boolean }) {
   const [tab, setTab] = useState(0);
   const [selection, setSelection] = useState("");
   const [result, setResult] = useState<Settings | string | null>(null);
+  const [recovery, setRecovery] = useState<"hidden" | "available" | "open">(
+    "hidden",
+  );
   const reload = () => {
+    setRecovery("hidden");
     setSelection("");
     setResult(null);
   };
@@ -136,7 +147,11 @@ function Workspace({ admin }: { admin: boolean }) {
         if (!signal.aborted) setResult(data);
       },
       (error) => {
-        if (!signal.aborted) setResult(settingsError(error));
+        if (!signal.aborted) {
+          if (admin && error instanceof ApiError && error.status >= 500)
+            setRecovery("available");
+          setResult(settingsError(error));
+        }
         controller.abort();
       },
     );
@@ -150,12 +165,29 @@ function Workspace({ admin }: { admin: boolean }) {
     );
   if (typeof result === "string")
     return (
-      <div className="flex flex-col items-start gap-3" role="alert">
-        <Alert>{result}</Alert>
-        <Button variant="secondary" onClick={reload}>
-          Try again
-        </Button>
-      </div>
+      <>
+        <div className="flex flex-col items-start gap-3" role="alert">
+          <Alert>{result}</Alert>
+          <Button variant="secondary" onClick={reload}>
+            Try again
+          </Button>
+          {recovery === "available" && (
+            <Button variant="secondary" onClick={() => setRecovery("open")}>
+              Show disable controls
+            </Button>
+          )}
+        </div>
+        {admin && recovery === "open" && (
+          <div className="mt-4 space-y-6">
+            <p className={hint}>
+              You can disable existing tools and workflows while settings are
+              unavailable.
+            </p>
+            <ToolRegistry policies={null} />
+            <WorkflowEditor policies={null} />
+          </div>
+        )}
+      </>
     );
   const props = { settings: result, reload, admin };
   const name = tabs[tab];
@@ -208,7 +240,24 @@ function Workspace({ admin }: { admin: boolean }) {
         className="flex min-w-0 flex-col gap-4 p-3 sm:p-5"
       >
         {name === "Connections" && <Connections {...props} />}
-        {name === "Agents" && <AgentEditor {...props} />}
+        {admin && name === "Tools" && (
+          <ToolRegistry policies={result.policies} />
+        )}
+        {admin && name === "Workflows" && (
+          <WorkflowEditor policies={result.policies} />
+        )}
+        {name === "Agents" && (
+          <>
+            {result.agents.some((a) => a.id === "cost-optimization") && (
+              <Alert variant="info">
+                Security and Compliance inspect authorized evidence. Cost
+                Optimization reviews resource requests. Without pricing data it
+                cannot estimate savings.
+              </Alert>
+            )}
+            <AgentEditor {...props} />
+          </>
+        )}
         {name === "Routing" && (
           <Routing
             settings={result}
@@ -270,11 +319,17 @@ function Preferences({
   invalidate: (message: string, fatal: boolean) => void;
 }) {
   const [index, setIndex] = useState(selection);
+  const memoryScope = useAIScope();
   const { busy, run } = useEditorRequest();
   const model = index === "" ? undefined : settings.models[Number(index)];
   return (
     <>
-      <h2 className={heading}>Model access</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className={heading}>Model access</h2>
+        {memoryScope && (
+          <MemoryPanel scope={memoryScope} key={memoryScope.key} />
+        )}
+      </div>
       {settings.incomplete && (
         <Alert variant="warning">
           The access check is incomplete. Refresh to check available models
@@ -644,7 +699,7 @@ function Budgets({
         "Enter both a currency and a cost limit, or leave both empty.",
       );
     const window = {
-      id: crypto.randomUUID(),
+      id: uuidv4(),
       startsAt: start.toISOString(),
       endsAt: end.toISOString(),
       calls: field(form, "calls"),
@@ -1193,7 +1248,7 @@ function GrantForm({
         return setError("Choose a valid route and an agent revision.");
     }
     const assignment = {
-      id: crypto.randomUUID(),
+      id: uuidv4(),
       agentId,
       agentRev: next ?? 0,
       model: config?.model || field(form, "model"),
@@ -1261,7 +1316,7 @@ function GrantForm({
       });
     } else {
       save({
-        id: crypto.randomUUID(),
+        id: uuidv4(),
         routeId: id,
         routeRev: rev,
         rules: [allow],

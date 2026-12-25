@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 
-export async function mockAIWorkspace(page: Page) {
+export async function mockAIWorkspace(page: Page, initialUser = "alice") {
   const id = randomUUID();
   const firstJob = randomUUID();
   const digest = "a".repeat(64);
@@ -61,7 +61,7 @@ export async function mockAIWorkspace(page: Page) {
     stopped: false,
     deleted: false,
   };
-  let username = "alice";
+  let username = initialUser;
   const messages: { role: string; content: string }[] = [];
   const frames: object[] = [];
   let state = "";

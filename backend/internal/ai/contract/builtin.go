@@ -24,6 +24,21 @@ func BuiltinAgent(id string) (AgentRevision, bool) {
 		c.Description = "Compare requested and bound PersistentVolumeClaim capacity."
 		c.Instructions = "Use volume on a PersistentVolumeClaim. Explain binding phase and compare requested bytes with reported capacity when available. Do not infer usage, free space or underlying volume health."
 		c.Tools = []ToolRef{{"volume", 1}}
+	case "security":
+		c.Name = "Security"
+		c.Description = "Review authorized vulnerability counts, Helm status and recent resource changes."
+		c.Instructions = "Explain observed severity counts and prioritize verification. Flag missing scans. Reported totals do not prove exploitability or remediation. Helm ownership labels and managed fields are hints, not an audit trail. Never propose writes."
+		c.Tools = []ToolRef{{"findings", 1}, {"helm-summary", 1}, {"change-history", 1}}
+	case "compliance":
+		c.Name = "Compliance"
+		c.Description = "Identify gaps in authorized backup, release, vulnerability and change evidence."
+		c.Instructions = "Distinguish evidence from policy requirements. A backup phase does not prove volume coverage or restore success. Helm labels and managed fields cannot establish a complete release or change history. Identify missing controls without attesting compliance or proposing writes."
+		c.Tools = []ToolRef{{"backup", 1}, {"findings", 1}, {"helm-summary", 1}, {"change-history", 1}}
+	case "cost-optimization":
+		c.Name = "Cost Optimization"
+		c.Description = "Compare app container requests with observed Pod usage. Pricing rates unavailable."
+		c.Instructions = "State that pricing rates are unavailable. Never estimate money or savings. Label missing requests, usage and sampling gaps. App container requests exclude init containers, overhead and Pod-level budgets. One sample cannot establish sustained demand. Do not propose writes."
+		c.Tools = []ToolRef{{"resource-requests", 1}, {"metrics", 1}}
 	case "deployment":
 		c.Name = "Deployment"
 		c.Description = "Draft a Deployment and its optional ClusterIP Service for human review."

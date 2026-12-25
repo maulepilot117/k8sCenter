@@ -379,6 +379,20 @@ func (s *AIStore) RewrapCredentials(ctx context.Context, limit int) (int, error)
 			}
 			count++
 		}
+		if remaining := limit - count; remaining > 0 {
+			n, err := rewrapMCP(ctx, tx, ring, remaining)
+			if err != nil {
+				return err
+			}
+			count += n
+		}
+		if remaining := limit - count; remaining > 0 {
+			n, err := rewrapWorkflowResults(ctx, tx, ring, remaining)
+			if err != nil {
+				return err
+			}
+			count += n
+		}
 		return nil
 	})
 	if err != nil {

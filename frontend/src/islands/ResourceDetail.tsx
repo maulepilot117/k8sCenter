@@ -1174,7 +1174,21 @@ export default function ResourceDetail({
           Investigate
         </a>
       )}
-      <AskAI target={aiTarget} intent="investigate" />
+      <AskAI
+        target={aiTarget}
+        intent={
+          aiTarget?.resource === "backups"
+            ? "backup"
+            : aiTarget?.resource === "helmreleases"
+              ? "helm-summary"
+              : aiTarget?.resource === "vulnerabilityreports"
+                ? "findings"
+                : "investigate"
+        }
+      />
+      {aiTarget?.resource === "pods" && (
+        <AskAI target={aiTarget} intent="resource-requests" />
+      )}
       {/* Pin control — only for kinds the preferences API can store. It
             rejects anything without a registered adapter, so elsewhere this
             would be a button that can only ever fail. */}
