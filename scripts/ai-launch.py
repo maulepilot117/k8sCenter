@@ -23,7 +23,7 @@ TestAICapacity TestAIWorkerConfig TestAIWorkerIsolation TestAIRouteBoundaries
 TestAIAgentCeiling TestAIAuditBoundary TestAIBoundRoute TestAIConnectionOwnership
 TestAIEventCursor TestAIExportGuard TestAIGrantGeneration TestAIInvestigationLifecycle
 TestAIPreviewAdmission TestAIScopedEvidence TestAIContentQuotaExpiryWithoutWorkers
-TestAIContentQuotaAdmission TestAIContentQuotaThreadUpdates
+TestAIContentQuotaAdmission TestAIContentQuotaThreadUpdates TestAIContentQuotaCleanupLock
 TestAIAuditMandatory TestAIAuditFailedOutcome TestAILaunchOperations
 TestAIPressure TestAILaunchBurst TestAILeaseRace TestAIConsentLeaseLoss
 TestAIContentQuotaRace TestAIContentQuotaEmergencyControls TestAIContentQuotaMigration
@@ -135,7 +135,7 @@ def provision(tmp, env, cleanup):
             time.sleep(1)
     else:
         raise Blocked("test database did not become ready")
-    for db in ("pr20api", "launch", "browser"):
+    for db in ("pr20api", "launch", "browser", "enabled"):
         run("docker", "exec", container, "createdb", "-U", "postgres", db, env=env)
     base = f"postgresql://postgres:{password}@{address}"
     env.update(KUBECENTER_TEST_REQUIRE_DATABASE="1",
@@ -178,13 +178,26 @@ def browser(env, report, tmp):
     env.update(CI="true", BASE_URL="http://localhost:8000", PLAYWRIGHT_HTML_OPEN="never",
                E2E_BACKEND_COMMAND=f'"{server}" --config ""', KUBECENTER_AI_ENABLED="false",
                KUBECENTER_TRIVY_ENABLED="false")
+    report["browserPassesIncludingSetup"] = run_specs(env, report, specs)
+    report["browserSpecs"] = specs
+    step(report, "enabled backend with no workers or provider credentials")
+    enabled = dict(env, E2E_AI_ENABLED="1", KUBECENTER_AI_ENABLED="true",
+                   KUBECENTER_AI_ENCRYPTIONKEY=secrets.token_hex(32),
+                   KUBECENTER_AI_WORKERENABLED="false", KUBECENTER_AI_PROFILE="homelab",
+                   KUBECENTER_DATABASE_MAXCONNS="9",
+                   KUBECENTER_DATABASE_URL=env["KUBECENTER_DATABASE_URL"].replace("/browser?", "/enabled?"))
+    report["enabledPassesIncludingSetup"] = run_specs(enabled, report, ["ai-launch.spec.ts"],
+                                                       "--grep", "AI Enabled")
+
+
+def run_specs(env, report, specs, *options):
     state = Path("e2e/playwright/.auth/admin.json")
     require(not state.is_symlink(), "unexpected browser state path")
     previous = state.read_bytes() if state.exists() else None
     try:
         result = capture("node", "node_modules/@playwright/test/cli.js", "test",
                          *["tests/" + spec for spec in specs], "--project=chromium", "--reporter=json",
-                         "--workers=1", "--retries=0", cwd="e2e", env=env)
+                         "--workers=1", "--retries=0", *options, cwd="e2e", env=env)
     finally:
         if previous is None:
             state.unlink(missing_ok=True)
@@ -205,8 +218,7 @@ def browser(env, report, tmp):
                    all(r["status"] == "passed" for r in t["results"]) for t in spec["tests"]):
                 files.add(Path(suite["file"]).name)
     require(files == set(specs), "missing or skipped browser specs")
-    report["browserSpecs"] = specs
-    report["browserPassesIncludingSetup"] = results["stats"]["expected"]
+    return results["stats"]["expected"]
 
 
 def ci_environment():

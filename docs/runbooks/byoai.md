@@ -48,7 +48,10 @@ backend. Homelab has one shared slot and a queue limit of 20.
   expires overdue jobs even without workers. After 30 days from creation it
   removes terminal job content in batches of up to 100 jobs and 500 events
   per sweep, retaining replay and consent identities. Check usage again
-  before resubmitting. Never truncate accounting tables.
+  before resubmitting. An investigation that hits the cap while saving
+  evidence or a reply stops. A provider call may already have been billed.
+  Check usage before starting another investigation. Never truncate
+  accounting tables.
 
 ## Read Operations
 
@@ -103,6 +106,8 @@ and runs every AI Chromium spec without retries. It exercises overlapping
 resource names across two clusters and checks denial before collection.
 Browser outage states and administrative writes use simulated AI endpoints.
 Ordinary reads and the disabled backend are live in the disposable fixture.
+A second backend starts with AI enabled on an empty database and workers
+off. Check its real Operations endpoint, admin panel and viewer denial.
 Database tests exercise duplicate suppression for 100 synthetic alerts.
 Repeat with real monitors in the monitoring release.
 
@@ -158,7 +163,8 @@ cross-compilation provide no hardware measurements.
 4. Prefer a forward repair. Only on a restored, isolated copy at clean
    migration 56 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
    and run `go run ./cmd/rollback-ai-policy -from 56` from `backend`.
-   The downgrade refuses a changed ceiling or erased job payloads.
+   The downgrade refuses a changed ceiling, erased job payloads or a
+   retained thread with a terminal quota marker.
    Preserve the guard and restore the tested backup if necessary.
 5. Attach the clean revision, environment, profile, migration head, build
    results, provider coverage, measured ratios, gaps and pilot and rollback

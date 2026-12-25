@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -41,15 +42,21 @@ func IsAIContentQuota(err error) bool {
 // replay, consent and operation identities. Bound both jobs and events per
 // pass. A job with remaining events stays on the partial expiry index.
 func (s *AIStore) PurgeJobContent(ctx context.Context) error {
-	return s.queueTx(ctx, func(tx pgx.Tx) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.queueTx(ctx, func(tx pgx.Tx) error {
 		// Maintenance also runs with AI disabled. Without claims or new
 		// admissions, overdue jobs would otherwise never become terminal.
 		if err := lockQueue(ctx, tx); err != nil {
 			return err
 		}
-		if err := expireJobs(ctx, tx); err != nil {
-			return err
-		}
+		return expireJobs(ctx, tx)
+	}); err != nil {
+		return err
+	}
+	// Terminal jobs cannot be claimed again. Release the queue lock before
+	// deleting content, which may wait on the installation quota counter.
+	return s.queueTx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id::text FROM ai_jobs
 			WHERE ciphertext IS NOT NULL AND status IN ('completed','failed','expired','uncertain','canceled')
 			AND created_at <= statement_timestamp() - interval '720 hours'

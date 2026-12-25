@@ -28,7 +28,8 @@ func (s *AIStore) SaveThread(ctx context.Context, t contract.Thread, l contract.
 	if worker && t.Revision == 0 || attempt != "" && (!worker || !validBudgetID(attempt)) {
 		return contract.ErrLeaseLost
 	}
-	return s.queueTx(ctx, func(tx pgx.Tx) error {
+	refused := false
+	err := s.queueTx(ctx, func(tx pgx.Tx) error {
 		// Serializes creation counts across replicas and fences stale keys.
 		ring, err := s.lockGrantKeys(ctx, tx)
 		if err != nil {
@@ -46,7 +47,35 @@ func (s *AIStore) SaveThread(ctx context.Context, t contract.Thread, l contract.
 				return contract.ErrLeaseLost
 			}
 		}
-		if err := saveThreadTx(ctx, tx, ring, t); err != nil {
+		if !worker || attempt != "" {
+			err = saveThreadTx(ctx, tx, ring, t)
+		} else {
+			// A trigger refusal aborts the statement. Roll it back to a
+			// savepoint, retaining the outer job lock and ownership checks.
+			err = pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error { return saveThreadTx(ctx, inner, ring, t) })
+			if IsAIContentQuota(err) {
+				tag, err := tx.Exec(ctx, `UPDATE ai_threads SET quota_refused=true
+					WHERE id=$1 AND owner_id=$2 AND cluster_id=$3 AND revision=$4 AND expires_at>clock_timestamp()`, t.ID, t.OwnerID, t.ClusterID, t.Revision)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return contract.ErrConflict
+				}
+				// Never change an in-flight reservation or enable a replay.
+				tag, err = tx.Exec(ctx, `UPDATE ai_jobs SET status='failed',worker_id=NULL,lease_until=NULL
+					WHERE `+liveJob+` AND attempt_id IS NULL AND operation_id IS NULL`, l.JobID, l.WorkerID, l.Epoch)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return contract.ErrLeaseLost
+				}
+				refused = true
+				return nil
+			}
+		}
+		if err != nil {
 			return err
 		}
 		if worker {
@@ -63,6 +92,10 @@ func (s *AIStore) SaveThread(ctx context.Context, t contract.Thread, l contract.
 		}
 		return nil
 	})
+	if err == nil && refused {
+		return contract.ErrThreadQuota
+	}
+	return err
 }
 
 // saveThreadTx requires the keyring lock before any job or snapshot locks.
@@ -82,7 +115,7 @@ func saveThreadTx(ctx context.Context, tx pgx.Tx, ring aiKeyring, t contract.Thr
 		}
 	} else {
 		err := tx.QueryRow(ctx, `SELECT expires_at FROM ai_threads WHERE id=$1 AND owner_id=$2 AND cluster_id=$3
-                AND revision=$4 AND expires_at>clock_timestamp() FOR UPDATE`, t.ID, t.OwnerID, t.ClusterID, t.Revision).Scan(&t.ExpiresAt)
+                AND revision=$4 AND NOT quota_refused AND expires_at>clock_timestamp() FOR UPDATE`, t.ID, t.OwnerID, t.ClusterID, t.Revision).Scan(&t.ExpiresAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return contract.ErrConflict
 		}
@@ -125,8 +158,8 @@ func (s *AIStore) LoadThread(ctx context.Context, owner, cluster, id string) (co
 	t := contract.Thread{ID: id, OwnerID: owner, ClusterID: cluster}
 	var c []byte
 	var v int
-	err := s.db.Pool.QueryRow(ctx, `SELECT revision,expires_at,ciphertext,key_version FROM ai_threads
-        WHERE id=$1 AND owner_id=$2 AND cluster_id=$3 AND expires_at>clock_timestamp()`, id, owner, cluster).Scan(&t.Revision, &t.ExpiresAt, &c, &v)
+	err := s.db.Pool.QueryRow(ctx, `SELECT revision,expires_at,ciphertext,key_version,quota_refused FROM ai_threads
+        WHERE id=$1 AND owner_id=$2 AND cluster_id=$3 AND expires_at>clock_timestamp()`, id, owner, cluster).Scan(&t.Revision, &t.ExpiresAt, &c, &v, &t.QuotaRefused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return contract.Thread{}, contract.ErrNoJob
 	}

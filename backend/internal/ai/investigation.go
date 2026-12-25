@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -198,6 +199,11 @@ func (i *Investigations) save(ctx context.Context, r *investigation, l contract.
 	if err = i.store.SaveThread(ctx, t, l, ""); err == nil {
 		r.rev++
 		r.h.Answers = h.Answers
+	} else if errors.Is(err, contract.ErrThreadQuota) {
+		// The store fenced the lease and kept only the previous snapshot.
+		// Discard any unsaved data before another reader acquires the run.
+		i.retire(r)
+		return contract.ErrLeaseLost
 	}
 	return err
 }

@@ -69,6 +69,8 @@ const states: Record<string, string> = {
   denied: "Request denied or answer withheld",
   expired: "Expired",
   uncertain: "Delivery uncertain. Check usage before sending another request.",
+  quota:
+    "AI content quota reached. The latest update could not be saved. Check usage before sending another request.",
   canceled: "Canceled",
   paused: "Paused. Verify your access before resuming.",
   awaiting_consent: "Awaiting consent",

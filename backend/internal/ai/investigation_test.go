@@ -478,6 +478,56 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		}
 	}
 	i = normal
+	// Preserve the last committed snapshot when a worker cannot retain new
+	// evidence or an already paid answer. No worker may send the job again.
+	for _, paid := range []bool{false, true} {
+		beforeCalls, beforeReads := rec.calls, reads
+		var run string
+		if paid {
+			run, _ = start(false)
+			approve(run)
+		} else {
+			run, err = i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[0].ID, Message: "Check status", Tool: "deployment-status", Target: target})
+			must(err)
+		}
+		lease := claim()
+		used, limit, err := s.AIContentUsage(ctx)
+		must(err)
+		// Enough for the collecting/running state change alone.
+		must(s.ConfigureAIContentQuota(ctx, used+96))
+		if paid {
+			err = i.Dispatch(ctx, lease)
+		} else {
+			_, err = i.Next(ctx, lease)
+		}
+		must(s.ConfigureAIContentQuota(ctx, limit))
+		if !errors.Is(err, contract.ErrLeaseLost) || reads <= beforeReads {
+			t.Fatalf("quota did not fence worker after collection (paid=%t): %v", paid, err)
+		}
+		if err := i.Dispatch(ctx, lease); err == nil {
+			t.Fatal("quota allowed replay")
+		}
+		want := 0
+		if paid {
+			want = 1
+		}
+		var completed int
+		must(db.Pool.QueryRow(ctx, `SELECT count(*) FROM ai_dispatches d JOIN ai_consents c ON c.id=d.consent_id
+			JOIN ai_reservations r USING(attempt_id) WHERE c.job_id=$1 AND d.outcome='success' AND r.settled_at IS NOT NULL`, lease.JobID).Scan(&completed))
+		if rec.calls-beforeCalls != want || completed != want {
+			t.Fatalf("calls %d settled %d want %d", rec.calls-beforeCalls, completed, want)
+		}
+		v, err := i.Detail(ctx, u, "local", run)
+		must(err)
+		if v.State != "quota" || v.Preview != nil || *v.CanFollowUp || len(v.Messages) != 1 {
+			t.Fatalf("quota verdict %s", v.State)
+		}
+		var status string
+		must(db.Pool.QueryRow(ctx, "SELECT status FROM ai_jobs WHERE id=$1", lease.JobID).Scan(&status))
+		if status != "failed" {
+			t.Fatal(status)
+		}
+	}
 	for _, change := range []string{"groups", "username", "epoch"} {
 		run, err := i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[0].ID, Message: "Check status", Tool: "deployment-status", Target: target})
 		must(err)

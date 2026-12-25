@@ -1,7 +1,43 @@
 import { expect, test } from "../fixtures/ai.ts";
-import { getAuthHeaders } from "../helpers.ts";
+import { bearerHeaders, getAuthHeaders } from "../helpers.ts";
 
 test.setTimeout(90_000);
+
+// The launch harness starts a second backend on an empty database. Bypass
+// the fixture's AI routes for this snapshot and use both real identities.
+if (process.env.E2E_AI_ENABLED === "1") {
+  test("AI Enabled reports capacity while the worker is disabled", async ({
+    page,
+    ai,
+  }) => {
+    const path = "/api/v1/ai/admin/operations";
+    const headers = await getAuthHeaders(page);
+    const response = await page.request.get(path, { headers });
+    expect(response.status()).toBe(200);
+    expect(response.headers()["cache-control"]).toBe("no-store");
+    expect((await response.json()).data).toMatchObject({
+      poolMax: 3,
+      workerEnabled: false,
+      workerRecent: false,
+      limitBytes: 268435456,
+      retainedBytes: 0,
+      queued: 0,
+      running: 0,
+      pressure: { stale: true, paused: true },
+    });
+    const viewer = await ai.viewer.page.request.get(path, {
+      headers: bearerHeaders(ai.viewer.token),
+    });
+    expect(viewer.status()).toBe(403);
+    await page.route(`**${path}`, (route) => route.continue());
+    await page.getByRole("tab", { name: "Operations" }).click();
+    await expect(page.getByRole("tabpanel")).toContainText("Worker disabled");
+    const list = await page.request.get("/api/v1/resources/namespaces", {
+      headers,
+    });
+    expect(list.ok()).toBeTruthy();
+  });
+}
 
 // The shared AI fixture creates two real users and watches both contexts for
 // page errors. Only the AI-on endpoints are synthetic. APIRequestContext

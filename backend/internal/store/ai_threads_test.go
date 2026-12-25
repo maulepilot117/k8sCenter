@@ -41,7 +41,13 @@ func TestAIThreadsMigration(t *testing.T) {
 	if v, dirty, err := m.Version(); err != nil || dirty || v != 53 {
 		t.Fatalf("refused rollback version %d dirty %t: %v", v, dirty, err)
 	}
-	if _, err := s.LoadThread(ctx, row.OwnerID, row.ClusterID, row.ID); err != nil {
+	// Version 53 predates the quota marker read by LoadThread.
+	var c []byte
+	var version int
+	if err := pool.QueryRow(ctx, "SELECT revision,expires_at,ciphertext,key_version FROM ai_threads WHERE id=$1", row.ID).Scan(&row.Revision, &row.ExpiresAt, &c, &version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(threadBinding(row), c, version); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteThread(ctx, row.OwnerID, row.ClusterID, row.ID, 1); err != nil {

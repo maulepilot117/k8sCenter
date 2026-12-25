@@ -1562,6 +1562,9 @@ preserves records and refuses growth until sufficient space is released.
 Maintenance erases terminal job inputs and events 720 hours after job
 creation, up to 100 jobs and 500 events per pass. It keeps consent, replay
 and operation identities. Audit retention remains independent.
+When quota blocks a worker save, the previous encrypted snapshot stays
+intact. The same transaction marks the thread quota_refused and fails
+the job under its live lease. A settled transfer remains charged.
 
 For operational rollback disable AI and keep schema 56 and the keyring.
 For offline rollback stop writers and back up PostgreSQL as for 000045.
@@ -1570,5 +1573,5 @@ Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
     go run ./cmd/rollback-ai-policy -from 56
 
 Unset the variable and verify a single clean version 55 row. The command
-refuses to discard a changed quota setting or break any job identity whose
-encrypted input has expired. Retain schema 56 on refusal.
+refuses to discard a changed quota setting, a terminal thread quota marker
+or a job identity whose encrypted input expired. Retain schema 56 on refusal.

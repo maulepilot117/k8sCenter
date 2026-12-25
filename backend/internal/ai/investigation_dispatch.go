@@ -210,8 +210,10 @@ func (i *Investigations) Advance(ctx context.Context, l contract.Lease, e contra
 		r.h.State = "awaiting_consent"
 	}
 	if saveErr := i.save(ctx, r, l); saveErr != nil {
-		r.clearPreview()
-		r.h.State = "uncertain"
+		if r.run != nil {
+			r.clearPreview()
+			r.h.State = "uncertain"
+		}
 		return saveErr
 	}
 	return err
@@ -391,7 +393,9 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.h.State = "complete"
 	}
 	if err := i.save(ctx, r, l); err != nil {
-		i.retire(r)
+		if r.run != nil {
+			i.retire(r)
+		}
 		return err
 	}
 	return nil

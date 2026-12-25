@@ -4,6 +4,9 @@
 LOCK TABLE ai_jobs, ai_job_events, ai_threads, ai_plans
     IN SHARE ROW EXCLUSIVE MODE;
 
+-- Persist an aborted worker save without growing the last encrypted snapshot.
+ALTER TABLE ai_threads ADD COLUMN quota_refused boolean NOT NULL DEFAULT false;
+
 -- Preserve job identity, consent references and replay protection when
 -- maintenance erases an expired terminal input. Live jobs require both fields.
 ALTER TABLE ai_jobs

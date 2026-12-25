@@ -156,6 +156,9 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 			return missing()
 		}
 		rev = t.Revision
+		if t.QuotaRefused {
+			h.State = "quota"
+		}
 		switch h.State {
 		case "running":
 			h.State = "uncertain"

@@ -67,6 +67,13 @@ func TestAIContentQuotaMigration(t *testing.T) {
 			t.Fatalf("version %d dirty %t: %v", v, dirty, err)
 		}
 	}
+	if _, err := pool.Exec(ctx, "UPDATE ai_threads SET quota_refused=true"); err != nil {
+		t.Fatal(err)
+	}
+	guarded()
+	if _, err := pool.Exec(ctx, "UPDATE ai_threads SET quota_refused=false"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.ConfigureAIContentQuota(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +128,61 @@ func TestAIContentQuotaExpiryWithoutWorkers(t *testing.T) {
 		t.Fatalf("expired %d uncertain %d queued %d: %v", expired, uncertain, queued, err)
 	}
 	assertAIContentUsage(t, s, 13, 256<<20)
+}
+
+func TestAIContentQuotaCleanupLock(t *testing.T) {
+	ctx, s := t.Context(), aiQueueFixture(t)
+	if _, err := s.Enqueue(ctx, aiQueueJob("interactive")); err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Claim(ctx, "worker", "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Pool.Exec(ctx, `INSERT INTO ai_jobs(id,owner_id,pool,status,created_at,deadline,ciphertext,key_version)
+		VALUES(gen_random_uuid(),'owner','interactive','completed',now()-interval '721 hours',now()-interval '720 hours','data',1)`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM ai_content_quota FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.PurgeJobContent(ctx) }()
+	// Wait until cleanup is blocked specifically by our transaction.
+	poll, stop := context.WithTimeout(ctx, 4*time.Second)
+	defer stop()
+	for {
+		var blocked bool
+		if err := s.db.Pool.QueryRow(poll, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("cleanup did not reach quota update: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	renew, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if _, err := s.Renew(renew, l); err != nil {
+		t.Fatalf("quota blocked renewal: %v", err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected bounded cleanup, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("unbounded cleanup")
+	}
 }
 
 func TestAIContentQuotaAdmission(t *testing.T) {
