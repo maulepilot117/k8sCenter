@@ -6,7 +6,7 @@ import {
   type Health,
   type NavItem,
 } from "@/lib/constants.ts";
-import { navCollapsed, settingsForRole, toggleNav } from "@/lib/nav.ts";
+import { aiSectionForRole, navCollapsed, toggleNav } from "@/lib/nav.ts";
 import PinnedResources from "@/src/islands/PinnedResources.tsx";
 import { formatCount, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
@@ -76,8 +76,8 @@ export default function SecondaryNav({ currentPath }: SecondaryNavProps) {
   const admin = isClient && !!user?.roles?.includes("admin");
   const aiEnabled = isClient && user?.aiEnabled === true;
   const domain =
-    domainId === "settings"
-      ? settingsForRole(admin, aiEnabled)
+    domainId === "ai"
+      ? aiSectionForRole(admin, aiEnabled)
       : domainById(domainId);
 
   // Keep the grid column width in sync with the collapse state.
@@ -122,7 +122,9 @@ export default function SecondaryNav({ currentPath }: SecondaryNavProps) {
   const totalItems = domain.groups.reduce((sum, g) => sum + g.items.length, 0);
 
   const isActive = (it: NavItem) =>
-    currentPath === it.href || currentPath.startsWith(`${it.href}/`);
+    currentPath === it.href ||
+    currentPath === `${it.href}/` ||
+    (it.href !== "/ai" && currentPath.startsWith(`${it.href}/`));
 
   return (
     <nav

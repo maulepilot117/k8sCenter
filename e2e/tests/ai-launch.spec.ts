@@ -57,7 +57,7 @@ test("AI Launch keeps ordinary reads available through worker, provider and audi
   expect(me.ok()).toBeTruthy();
   expect((await me.json()).data.user.aiEnabled).toBeFalsy();
   await expect(
-    page.getByRole("link", { name: "AI workspace", exact: true }),
+    page.getByRole("link", { name: "AI", exact: true }),
   ).toHaveCount(0);
   let disableRequests = 0,
     duplicateWrites = 0,

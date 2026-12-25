@@ -1,4 +1,5 @@
 import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
+import { useAuth } from "@/lib/auth.ts";
 import type { DomainSection } from "@/lib/constants.ts";
 
 import {
@@ -6,8 +7,10 @@ import {
   getActiveDomain,
   SETTINGS_SECTION,
 } from "@/lib/constants.ts";
+import { aiSectionForRole } from "@/lib/nav.ts";
 import { Logo } from "@/src/components/ui/Logo.tsx";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
+import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 /**
  * The rail's root <nav> styling, shared by the SSR placeholder and the client
@@ -27,6 +30,12 @@ const RAIL_NAV_STYLE = {
 
 /** SVG icon contents keyed by icon name. viewBox is 0 0 20 20. */
 const ICONS: Record<string, ReactNode> = {
+  sparkles: (
+    <>
+      <path d="M8 3.5C9 9 10 10 15.5 11C10 12 9 13 8 18.5C7 13 6 12 .5 11C6 10 7 9 8 3.5Z" />
+      <path d="M15.5 1.5v5m-2.5-2.5h5M16.5 14.5v3m-1.5-1.5h3" />
+    </>
+  ),
   grid: (
     <>
       <rect x="3" y="3" width="6" height="6" rx="1" />
@@ -265,6 +274,15 @@ export default function IconRail({ currentPath }: IconRailProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [tooltipPos, setTooltipPos] = useState({ top: 0, left: 0 });
   const isClient = useIsClient();
+  const user = useSignalValue(useAuth().user);
+  const ai = aiSectionForRole(
+    !!user?.roles?.includes("admin"),
+    user?.aiEnabled === true,
+  );
+  // Keep AI directly below Overview, visible even on short screens.
+  const sections = ai
+    ? [DOMAIN_SECTIONS[0], ai, ...DOMAIN_SECTIONS.slice(1)]
+    : DOMAIN_SECTIONS;
   const activeDomain = getActiveDomain(currentPath);
 
   const onHover = (id: string, pos: { top: number; left: number }) => {
@@ -308,7 +326,7 @@ export default function IconRail({ currentPath }: IconRailProps) {
           overflowY: "auto",
         }}
       >
-        {DOMAIN_SECTIONS.map((section) => (
+        {sections.map((section) => (
           <RailIcon
             key={section.id}
             section={section}

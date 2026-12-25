@@ -6,10 +6,14 @@ import {
   useState,
 } from "react";
 import { useAuth } from "@/lib/auth.ts";
-import { DOMAIN_SECTIONS, flattenGroups } from "@/lib/constants.ts";
+import {
+  DOMAIN_SECTIONS,
+  flattenGroups,
+  SETTINGS_SECTION,
+} from "@/lib/constants.ts";
 import type { SearchItem } from "@/lib/fuzzy-search.ts";
 import { fuzzySearch } from "@/lib/fuzzy-search.ts";
-import { settingsForRole } from "@/lib/nav.ts";
+import { aiSectionForRole } from "@/lib/nav.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
@@ -42,8 +46,25 @@ export function buildSearchIndex(
     }
   }
 
+  const ai = aiSectionForRole(admin, aiEnabled);
+  if (ai) {
+    for (const tab of flattenGroups(ai)) {
+      items.push({
+        id: `nav-ai-${tab.label}`,
+        type: "navigation",
+        label:
+          tab.label === "AI Settings"
+            ? tab.label
+            : `AI ${tab.label.replace(/^My /, "")}`,
+        detail: `AI > ${tab.label}`,
+        href: tab.href,
+        icon: ai.icon,
+      });
+    }
+  }
+
   // Settings section
-  for (const tab of flattenGroups(settingsForRole(admin, aiEnabled))) {
+  for (const tab of flattenGroups(SETTINGS_SECTION)) {
     items.push({
       id: `nav-settings-${tab.label}`,
       type: "navigation",

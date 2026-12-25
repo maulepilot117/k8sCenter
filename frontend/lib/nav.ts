@@ -1,24 +1,43 @@
 // Shared signal for the collapsible secondary nav panel.
 // Mirrors the pattern used by lib/namespace.ts (selectedNamespace).
-import { type DomainSection, SETTINGS_SECTION } from "@/lib/constants.ts";
+import type { DomainSection } from "@/lib/constants.ts";
 import { signal } from "@/src/lib/signals.ts";
 
 /** Keep the sidebar and search results in sync without changing the shared
  * section object when the signed-in account changes. */
-export function settingsForRole(
+export function aiSectionForRole(
   admin: boolean,
   aiEnabled: boolean,
-): DomainSection {
-  if (!aiEnabled) return SETTINGS_SECTION;
-  const items = [
-    { label: "AI workspace", href: "/ai" },
-    { label: "AI Operations", href: "/ai/operations" },
-    { label: "AI Preferences", href: "/settings/ai-preferences" },
+): DomainSection | undefined {
+  if (!aiEnabled) return undefined;
+  const configuration = [
+    { label: "My Preferences", href: "/settings/ai-preferences" },
   ];
-  if (admin) items.push({ label: "AI Settings", href: "/settings/ai" });
+  if (admin) configuration.push({ label: "AI Settings", href: "/settings/ai" });
   return {
-    ...SETTINGS_SECTION,
-    groups: [...(SETTINGS_SECTION.groups ?? []), { header: "AI", items }],
+    id: "ai",
+    label: "AI",
+    icon: "sparkles",
+    href: "/ai",
+    groups: [
+      {
+        header: "Workspace",
+        items: [
+          { label: "Workspace", href: "/ai" },
+          { label: "Investigations", href: "/ai/investigations" },
+        ],
+      },
+      {
+        header: "Operations",
+        items: [
+          { label: "Operations", href: "/ai/operations" },
+          { label: "Monitors", href: "/ai/monitors" },
+          { label: "Workflows", href: "/ai/workflows" },
+          { label: "Approvals", href: "/ai/approvals" },
+        ],
+      },
+      { header: "Configuration", items: configuration },
+    ],
   };
 }
 

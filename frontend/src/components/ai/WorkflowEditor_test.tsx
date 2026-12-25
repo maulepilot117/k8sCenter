@@ -131,6 +131,9 @@ beforeEach(() => {
     throw new Error(path);
   };
   globalThis.fetch = (async (input: string, init: RequestInit) => {
+    // Cluster changes can schedule an unrelated sidebar read in the shared
+    // test process. Keep every workflow request in the control sequence.
+    if (/^\/api\/v1\/resources\/counts(?:\?|$)/.test(input)) return json({});
     const call = {
       path: String(input).split("/api/v1/ai/")[1],
       body: init.body ? JSON.parse(String(init.body)) : undefined,

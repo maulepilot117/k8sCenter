@@ -15,7 +15,6 @@ setupDom({ browser: true });
 const { useAuth } = await import("@/lib/auth.ts");
 const { setAccessToken } = await import("@/lib/api.ts");
 const { currentTarget, switchCluster } = await import("@/lib/cluster.ts");
-const { settingsForRole } = await import("@/lib/nav.ts");
 const { default: AIOperations } = await import("./AIOperations.tsx");
 const id = "f3715ce5-ddfa-4fd3-a8f2-51c4f23ebeb8";
 const target = "apps/v1/deployments/dev/web/abc";
@@ -97,14 +96,45 @@ afterEach(() => {
   });
   history.replaceState(null, "", "/");
 });
-test("AI Operations is gated in the navigation", () => {
-  for (const enabled of [true, false])
-    expect(
-      JSON.stringify(settingsForRole(false, enabled)).includes(
-        "/ai/operations",
-      ),
-    ).toBe(enabled);
+test("Operations keeps both queues and the installation overview", async () => {
+  render(<AIOperations />);
+  await settle();
+  for (const name of [
+    "AI Operations",
+    "Monitors",
+    "Findings",
+    "Approvals",
+    "Audit activity",
+  ])
+    expect(body().getByRole("heading", { name })).toBeTruthy();
 });
+
+test("Monitors opens the editor alongside findings without unrelated activity", async () => {
+  render(<AIOperations view="monitors" />);
+  await settle();
+  expect(body().getByRole("heading", { name: "AI Monitors" })).toBeTruthy();
+  expect(body().getByRole("heading", { name: "Findings" })).toBeTruthy();
+  expect(body().queryByText("Approvals")).toBeNull();
+  expect(body().queryByText("Audit activity")).toBeNull();
+  expect(body().queryByText("Global pause")).toBeNull();
+  fireEvent.click(body().getByRole("button", { name: "New monitor" }));
+  expect(body().getByRole("form", { name: "New monitor" })).toBeTruthy();
+  expect(calls.map((call) => call.path)).toEqual(["operations"]);
+});
+test("Approvals rejects monitor editor links before reading cluster data", async () => {
+  history.replaceState(
+    null,
+    "",
+    "/ai/approvals?clusterId=local&generation=local&namespace=dev",
+  );
+  render(<AIOperations view="approvals" />);
+  await settle();
+  expect(
+    body().getByRole("alert").querySelector("a")?.getAttribute("href"),
+  ).toBe("/ai/approvals");
+  expect(calls).toHaveLength(0);
+});
+
 test("remediation canary is optional and visible only to admins after opt-in", async () => {
   const canary = { requested: true, state: "running" };
   const auth = useAuth();
@@ -505,6 +535,40 @@ function mockHeldTransfer(getRevision: () => number) {
     return regular(input, init);
   }) as unknown as typeof fetch;
 }
+test("Approvals links to workspace reviews and opens monitor consent in place", async () => {
+  mockHeldTransfer(() => 5);
+  const regular = globalThis.fetch;
+  globalThis.fetch = (async (input: string, init: RequestInit) =>
+    input.endsWith("/operations")
+      ? json({
+          ...overview,
+          admin: false,
+          approvals: [
+            { id, kind: "monitor", expiresAt: finding.expiresAt },
+            {
+              id: finding.monitorId,
+              kind: "plan",
+              expiresAt: finding.expiresAt,
+            },
+          ],
+        })
+      : regular(input, init)) as unknown as typeof fetch;
+  render(<AIOperations view="approvals" />);
+  await settle();
+  expect(body().getByRole("heading", { name: "AI Approvals" })).toBeTruthy();
+  expect(body().queryByText("New monitor")).toBeNull();
+  expect(body().queryByText("Audit activity")).toBeNull();
+  expect(
+    body().getByRole("link", { name: "Review plan" }).getAttribute("href"),
+  ).toBe(`/ai#plan-${finding.monitorId}`);
+  fireEvent.click(body().getByRole("button", { name: "Review transfer" }));
+  await settle();
+  expect(body().getByText(finding.prompt)).toBeTruthy();
+  expect(
+    body().getByRole("button", { name: "Approve this transfer" }),
+  ).toBeTruthy();
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+});
 test("held transfer needs current owner, matching revision and exact route before approval", async () => {
   history.replaceState(null, "", `/ai/operations?finding=${id}`);
   let revision = 6;

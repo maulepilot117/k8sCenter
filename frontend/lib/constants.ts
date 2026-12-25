@@ -782,6 +782,8 @@ export function getActiveDomain(path: string): string | null {
   if (lister) return lister.id;
 
   // Explicit overrides for routes that don't share a domain's prefix.
+  // Keep the original AI configuration URLs working under the AI rail.
+  if (/^\/(?:ai|settings\/ai(?:-preferences)?)(?:\/|$)/.test(path)) return "ai";
   if (path === "/cluster/nodes" || path.startsWith("/cluster/nodes/")) {
     return "nodes";
   }
