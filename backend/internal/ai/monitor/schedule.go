@@ -39,6 +39,11 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) (err error) {
 	if s.Paused() {
 		return nil
 	}
+	ctx, stop, err := s.Service.Pause.Work(ctx)
+	if err != nil {
+		return nil
+	}
+	defer stop()
 	now = now.UTC()
 	started := time.Now()
 	w, err := s.Store.ClaimCollection(ctx, now)

@@ -152,7 +152,7 @@ func (s *AIStore) AdmitMonitor(ctx context.Context, r contract.MonitorRun, coold
 		if err != nil {
 			return err
 		}
-		if err := lockQueue(ctx, tx); err != nil {
+		if err := lockAdmission(ctx, tx); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `SELECT FROM ai_monitors WHERE id=$1 AND revision=$2 AND state='active'

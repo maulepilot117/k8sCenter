@@ -31,6 +31,15 @@ func TestAIMonitorDeliveryStore(t *testing.T) {
 	if err := s.CompleteMonitor(ctx, l, "completed", "private finding"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.SetAIPaused(ctx, "admin", "local", true); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := s.CreateMonitorIncident(ctx, m, r.JobID, 30); err != contract.ErrDispatchDenied || id != uuid.Nil {
+		t.Fatal("issued an incident while paused", id, err)
+	}
+	if _, err := s.SetAIPaused(ctx, "admin", "local", false); err != nil {
+		t.Fatal(err)
+	}
 	remote := m
 	remote.ClusterID = "remote"
 	if id, err := s.CreateMonitorIncident(ctx, remote, r.JobID, 30); err == nil || id != uuid.Nil {

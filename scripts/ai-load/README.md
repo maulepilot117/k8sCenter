@@ -30,7 +30,7 @@ each with the corresponding digest from the reviewed fixture.
   "dataset": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "trace": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
   "quota_bytes": 268435456,
-  "workload": "v1-15s"
+  "workload": "v2-monitor-alert-15s"
 }
 ```
 
@@ -40,7 +40,8 @@ Bind `cluster` to the disposable cluster UID, `revision` to the full Git SHA,
 and `images` to every deployed image digest. Hash the resource requests,
 caps, synthetic data set and recording provider response trace individually.
 The data set fixes the identity, namespace, ordinary resource kind, list scope
-and get target. Include the retained AI content ceiling, excluding audit, in
+and get target. It also fixes the alert monitor ID, rule revision, target UID,
+source and transition. Restore those identifiers between phases. Include the retained AI content ceiling, excluding audit, in
 both the caps and `quota_bytes`. The adapter must validate the actual hardware,
 deployment and cluster identity against the manifest throughout both phases.
 
@@ -61,8 +62,9 @@ manifest private. Share the report and its digest references.
 
 ## Fixture HTTP contract v1
 
-Each request supplies `X-Test-Context` and `X-Target-Pin`. The adapter must
-check both on **every** request, reject drift or missing telemetry, and
+Each request supplies `X-Test-Context`, `X-Target-Pin` and a fresh
+`X-Trial-ID` shared by both phases of a single driver invocation. The adapter must
+check the context and pin on **every** request and isolate evidence by trial and phase, reject drift or missing telemetry, and
 refuse any target outside the preapproved disposable environment. Bind only
 to 127.0.0.1 on an isolated runner. Requests have no body. Respond with HTTP
 200 within three seconds and at most 64 KiB. Redirects and proxies are
@@ -79,6 +81,7 @@ any POST. For each phase, first `off` then `on`, serve these paths beneath
 | `POST inject/{name}/{count}` | Submit the named scenario to the synthetic workload. In the off phase replay the same stimuli and verify that AI actions stay disabled. |
 | `GET list`, `GET get` | Perform the corresponding authenticated ordinary resource read through the backend. Fully consume and validate the result before acknowledging. Disable adapter caches and retries. |
 | `GET sample/{sequence}` | Return the completed interval's telemetry, starting at sequence 1. |
+| `GET monitor-alert-evidence` | Return the trial-specific delivery receipts and independent durable monitor-job observations described below. |
 | `POST stop` | End the phase, clean up and return verified completion counts. Make cleanup idempotent even after a failed start. Expire abandoned trials automatically. |
 
 Each 24-hour phase runs 5,760 intervals. Each interval injects any due
@@ -111,6 +114,62 @@ inputs, including gaps in monitoring during replacement.
   "worker_millicpu": 0, "worker_memory_bytes": 0
 }
 ```
+
+## Verify the real monitor alert burst
+
+The new workload requires an upgraded adapter and a newly approved manifest
+pin. Older adapters and count-only evidence cannot pass. The fixture and all
+alert payloads remain synthetic. The HTTP handler, authentication, monitor
+admission, deduplication, and persistence come from the deployed backend.
+
+At hour four, send 100 authenticated requests through
+`POST /api/v1/ai/admin/monitors/{id}/events`. Use a scoped disposable admin
+identity, the prepared event monitor and one shared eventId derived from the
+trial ID. Send source `alert`, origin `alertmanager`, transition `firing`,
+the pinned target UID and the same rule revision on every delivery. Use a
+current observedAt in each phase. Give each HTTP exchange its own opaque
+correlation identifier. Record actual backend responses for every exchange.
+Queue the bounded burst at injection time and acknowledge the driver
+within three seconds. Pace this dedicated fixture below the event endpoint's
+four requests per second after the initial burst of 16. Use a 300-second
+queue lifetime and keep all deliveries inside it. A direct service call,
+written database row, simulated
+HTTP response or successful injection acknowledgment cannot serve as evidence.
+
+In the enabled phase, verify each response confirms admission and supplies a
+nonempty jobId. All 100 responses must resolve to the same job. Independently
+observe all durable monitor runs linked through the monitor event and job
+records for this cohort during the trial. Include a job that completed or
+expired before the final evidence read. In the disabled phase, verify each
+exchange reaches the backend and receives the expected AI-disabled response,
+and verify the absence of durable runs. Discard evidence from earlier trials
+before start. An authentication error, timeout, missing observation or adapter
+retry cannot substitute for the expected disabled behavior.
+
+Return the following shape from `GET /v1/{phase}/monitor-alert-evidence`
+immediately before cleanup. The abbreviated example shows one of the 100
+receipts. Replace placeholders with actual measurements.
+
+```json
+{
+  "trial": "<X-Trial-ID>",
+  "phase": "on",
+  "cohort": "<cohort digest>",
+  "deliveries": [{"delivery":"<HTTP correlation digest>","cohort":"<cohort digest>","outcome":"admitted","job":"<returned job digest>"}],
+  "jobs": [{"cohort":"<durable event cohort digest>","job":"<persisted job digest>"}]
+}
+```
+
+Use lowercase `sha256:<64 hex>` digests throughout. Compute the cohort from
+the trial ID, monitor ID, rule revision, source, origin, transition, target
+UID and eventId using a consistent unambiguous encoding. Derive each receipt
+from its observed exchange. Resolve the durable event identity and job through
+the store independently. Match the 100 distinct exchange identifiers and one
+durable job to that same cohort. For the baseline, return outcome `disabled`, an empty job string
+per exchange and an explicit empty jobs array. Keep payloads, labels, tokens,
+raw identifiers and findings out of responses. The driver retains only
+`monitor_alerts.verified_deliveries` and `monitor_alerts.distinct_jobs` in
+each phase's report. The cohort must match across both phases.
 
 ## Read the evidence
 

@@ -513,6 +513,7 @@ func main() {
 		collector := native.Collector{Clients: clusterRouter, Authorize: aiService.AuthorizeCollection}
 		aiService.Agents.Tools = collector.Tools()
 		scheduler := ai.NewScheduler(aiStore, ai.DefaultPressurePolicy())
+		aiService.Pause = ai.NewPauseController(ctx, aiStore, scheduler)
 		aiService.Operations = aiOperations(aiStore, aiPool, scheduler, cfg.AI.WorkerEnabled)
 		if cfg.AI.WorkerEnabled {
 			engine := ai.NewInvestigations(aiService, aiStore)
@@ -527,12 +528,13 @@ func main() {
 				var worker server.WorkerDispatch = engine
 				if path := os.Getenv("KUBECENTER_AI_MONITOR_IDENTITIES_FILE"); path != "" {
 					owner := server.NewMonitorOwner(userStore, passkeyService, settingsService, logger)
-					paused := func() bool { return scheduler.Pressure().Paused }
+					paused := func() bool { return aiService.Pause.Paused() || scheduler.Pressure().Paused }
 					monitors = &monitor.MonitorService{
+						Pause: aiService.Pause,
 						Store: aiStore, Authority: monitor.NewAuthority(aiService, path, owner),
 						Send: monitor.NewDispatch(aiService, aiStore, engine.Prepare),
 						// Worker claims already consume the scheduler's gradual recovery permits.
-						Paused:  func() bool { p := scheduler.Pressure(); return p.Paused && !p.Recovering },
+						Paused:  func() bool { p := scheduler.Pressure(); return aiService.Pause.Paused() || p.Paused && !p.Recovering },
 						Deliver: monitor.NewDelivery(aiStore, monitorNotifier.Load, cfg.Incidents.RetentionDays),
 					}
 					collection := &monitor.Scheduler{Service: monitors, Store: aiStore, Read: monitor.NewCollection(monitors, clusterRouter), Paused: paused}
