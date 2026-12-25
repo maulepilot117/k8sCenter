@@ -75,7 +75,7 @@ For the direct Anthropic integration use [List Models](https://platform.claude.c
 
 ## Delivery and acceptance
 
-Use the existing Astro/Preact and Go stack. Keep the existing advanced APIs compatible. The builder may choose component boundaries, endpoint names and visual details.
+Use the existing Astro/React and Go stack. Keep the existing advanced APIs compatible. The builder may choose component boundaries, endpoint names and visual details.
 
 1. Checklist, plain-language shared versus personal access, and navigation to existing tabs. Show unresolved prerequisites honestly from day one.
 2. Guided grants, audience and resource selection, presets, conflict review and budgets.
