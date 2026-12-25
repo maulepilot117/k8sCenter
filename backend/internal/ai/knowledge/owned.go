@@ -21,7 +21,7 @@ func (k *Knowledge) Owned(ctx context.Context, actor *auth.User, after string) (
 	if after != "" && !canonicalID(after) {
 		return nil, contract.ErrInvalidJob
 	}
-	u, _, _, err := k.principal(ctx, actor)
+	u, _, err := k.principal(ctx, actor)
 	if err != nil {
 		return nil, err
 	}

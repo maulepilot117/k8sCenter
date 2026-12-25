@@ -14,6 +14,7 @@ import (
 const investigation = "ea670715-3eb1-49f4-babd-99d55fb89531"
 
 type fixture struct {
+	policyRev     int64
 	record        Memory
 	groups        []string
 	revoked       string
@@ -21,16 +22,16 @@ type fixture struct {
 	loads, writes int
 }
 
-func (f *fixture) Principal(_ context.Context, u *auth.User, _ string) (*auth.User, string, string, error) {
+func (f *fixture) Principal(_ context.Context, u *auth.User, _ string) (*auth.User, Registration, error) {
 	if f.inactive {
-		return nil, "", "", contract.ErrNoJob
+		return nil, Registration{}, contract.ErrNoJob
 	}
 	live := *u
 	live.KubernetesGroups = f.groups
-	return &live, "gen", "binding", nil
+	return &live, Registration{Generation: "gen", BindingID: "binding", PolicyRev: max(f.policyRev, 1)}, nil
 }
 func (f *fixture) Capture(_ context.Context, u *auth.User, cluster, id string) ([]Source, error) {
-	s := contract.Scope{ActorID: u.ID, InvestigationID: id, ClusterID: cluster, Generation: "gen", BindingID: "binding"}
+	s := contract.Scope{ActorID: u.ID, InvestigationID: id, ClusterID: cluster, Generation: "gen", BindingID: "binding", PolicyRev: 1}
 	return []Source{{Grant: "one", Scope: s}, {Grant: "two", Scope: s}}, nil
 }
 func (f *fixture) AuthorizeSource(_ context.Context, _ *auth.User, s Source) (time.Time, error) {
@@ -352,6 +353,32 @@ func TestEarlierGrantExpiresDuringAuthorization(t *testing.T) {
 type lateDeletion struct {
 	*searchStore
 	snapshots int
+}
+
+type policySwap struct{ *searchStore }
+
+func (s *policySwap) AuthorizeSource(ctx context.Context, u *auth.User, src Source) (time.Time, error) {
+	if src.Grant == "last" {
+		s.policyRev++
+	}
+	return s.fixture.AuthorizeSource(ctx, u, src)
+}
+
+func TestVisibleFencesPolicyChange(t *testing.T) {
+	s := &policySwap{&searchStore{fixture: &fixture{policyRev: 1}}}
+	k := &Knowledge{Cluster: "east", Store: s, Authority: s}
+	u := &auth.User{ID: "owner"}
+	first, err := k.Save(t.Context(), u, "", Input{Kind: "fact", Content: "Observed", SourceIDs: []string{investigation}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.second = first
+	s.second.ID = "198a5189-349d-4ca0-9ce6-6593fc4bc47a"
+	s.second.Sources = []Source{{Grant: "last", Scope: first.Sources[0].Scope}}
+	hits, err := k.Visible(t.Context(), u, []Memory{first, s.second})
+	if s.policyRev != 2 || len(hits) != 0 || err != nil {
+		t.Fatalf("policy=%d visible=%d err=%v", s.policyRev, len(hits), err)
+	}
 }
 
 func (s *lateDeletion) AuthorizeSource(ctx context.Context, u *auth.User, src Source) (time.Time, error) {

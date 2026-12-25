@@ -45,6 +45,25 @@ inventory after a conflict. Corrections replace the prior text, keep the
 original sources and observation time, and increment the revision. An
 expiry may be shortened with an RFC 3339 `expiresAt` value.
 
+## Retry a create safely
+
+Send an `Idempotency-Key` header on every `POST /investigations/{id}/shares`
+and on `POST /memory` whenever the audience is nonempty. The header is
+optional for private creates. Generate the key once per new item, using
+Unix time in milliseconds, a dot and a lowercase UUIDv4. In a browser use
+`Date.now() + "." + crypto.randomUUID()`. Keep the key with the pending
+request. The server accepts keys up to one hour old and allows one
+minute of forward clock skew.
+
+If the response is lost, repeat the same request with the original key,
+account and cluster. A successful retry returns the same item after fresh
+authorization. A different payload, a correction or a revoked item can
+produce a conflict. On conflict, loss of access or key expiry, check
+`GET /memory/owned` before creating a new item. A new key creates a
+separate item with independent access. Publication and its successful
+audit outcome commit together. The audit record prevents an old retry
+from restoring a revoked item even after cleanup.
+
 ## Share a reviewed summary
 
 Use `POST /investigations/{id}/shares` with a nonempty audience and your

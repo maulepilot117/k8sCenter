@@ -26,19 +26,19 @@ func (i *Investigations) Knowledge(cluster string) *knowledge.Knowledge {
 
 func (i *Investigations) SafeContent(text string) bool { return safeText([]byte(text)) }
 
-func (i *Investigations) Principal(ctx context.Context, actor *auth.User, cluster string) (*auth.User, string, string, error) {
+func (i *Investigations) Principal(ctx context.Context, actor *auth.User, cluster string) (*auth.User, knowledge.Registration, error) {
 	if actor == nil || actor.Scope != "" || actor.ID == "" || actor.SessionID == "" || actor.KubernetesUsername == "" || cluster == "" {
-		return nil, "", "", contract.ErrNoJob
+		return nil, knowledge.Registration{}, contract.ErrNoJob
 	}
 	u, _, err := i.live(ctx, actor.ID, actor.SessionID)
 	if err != nil || actor.Provider != u.Provider || actor.SessionEpoch != u.SessionEpoch || actor.KubernetesUsername != u.KubernetesUsername || !slices.Equal(actor.KubernetesGroups, u.KubernetesGroups) || i.svc == nil || i.svc.Store == nil {
-		return nil, "", "", contract.ErrNoJob
+		return nil, knowledge.Registration{}, contract.ErrNoJob
 	}
 	p, err := i.svc.Store.Policies(ctx, cluster)
 	if err != nil || p.ClusterID != cluster || p.Generation == "" || p.BindingID == "" {
-		return nil, "", "", contract.ErrNoJob
+		return nil, knowledge.Registration{}, contract.ErrNoJob
 	}
-	return u, p.Generation, p.BindingID, nil
+	return u, knowledge.Registration{Generation: p.Generation, BindingID: p.BindingID, PolicyRev: p.Revision}, nil
 }
 
 // Capture only server-issued lineage. Expand all handoffs, including grants

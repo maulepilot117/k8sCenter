@@ -9,6 +9,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -160,6 +161,20 @@ func (s *AIStore) LoadKnowledge(ctx context.Context, m knowledge.Memory) (knowle
 }
 
 func (s *AIStore) PutKnowledge(ctx context.Context, m knowledge.Memory) (knowledge.Memory, error) {
+	return s.putKnowledge(ctx, m, nil)
+}
+
+func (s *AIStore) PublishKnowledge(ctx context.Context, m knowledge.Memory, e contract.AuditEntry, recorder knowledge.Recorder) (knowledge.Memory, error) {
+	// Only this exact recorder can commit an outcome on our transaction.
+	if recorder != s || e.Action != "knowledge.write" || e.Phase != "outcome" || e.Outcome != "success" || e.Verdict != "allow" ||
+		e.ActorID != m.OwnerID || e.ClusterID != m.ClusterID || e.Target != m.ID+"/"+strconv.FormatInt(m.Revision+1, 10) ||
+		m.Revision == 0 && e.OperationID != m.ID {
+		return knowledge.Memory{}, contract.ErrInvalidJob
+	}
+	return s.putKnowledge(ctx, m, &e)
+}
+
+func (s *AIStore) putKnowledge(ctx context.Context, m knowledge.Memory, outcome *contract.AuditEntry) (knowledge.Memory, error) {
 	if !validBudgetID(m.ID) || !validJobText(m.OwnerID) || !validJobText(m.ClusterID) || m.Revision < 0 || m.Revision == math.MaxInt64 ||
 		m.ObservedAt.IsZero() || len(m.Content) == 0 || len(m.Content) > 8192 || len(m.SourceIDs) > 8 || len(m.Sources) > 64 ||
 		len(m.Audience.Users)+len(m.Audience.Groups) > 32 {
@@ -176,6 +191,20 @@ func (s *AIStore) PutKnowledge(ctx context.Context, m knowledge.Memory) (knowled
 			return err
 		}
 		if m.Revision == 0 {
+			if outcome != nil {
+				// Serialize retries under the same writer lock. The indexed audit
+				// record survives tombstone purge for at least a day, longer
+				// than the one-hour validity of a client retry key.
+				var used bool
+				err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_audit_events
+				    WHERE operation_id=$1 AND action='knowledge.write' AND phase='outcome' AND outcome='success')`, outcome.OperationID).Scan(&used)
+				if err != nil {
+					return err
+				}
+				if used {
+					return contract.ErrConflict
+				}
+			}
 			// Lock every live source until commit. An explicit concurrent delete
 			// either wins first or tombstones the new share in its own transaction.
 			for _, id := range m.SourceIDs {
@@ -217,7 +246,13 @@ func (s *AIStore) PutKnowledge(ctx context.Context, m knowledge.Memory) (knowled
 		}
 		m.Revision++
 		m.KeyVersion = ring.Active
-		return ring.writeKnowledge(ctx, tx, m, m.Revision == 1)
+		if err := ring.writeKnowledge(ctx, tx, m, m.Revision == 1); err != nil {
+			return err
+		}
+		if outcome != nil {
+			return recordAudit(ctx, tx, *outcome)
+		}
+		return nil
 	})
 	if err != nil {
 		return knowledge.Memory{}, err

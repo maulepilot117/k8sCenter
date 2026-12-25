@@ -21,7 +21,7 @@ func (k *Knowledge) forget(ctx context.Context, u *auth.User, id string, revisio
 	if !canonicalID(id) || revision <= 0 {
 		return contract.ErrInvalidJob
 	}
-	live, _, _, err := k.principal(ctx, u)
+	live, _, err := k.principal(ctx, u)
 	if err != nil {
 		return err
 	}

@@ -22,6 +22,43 @@ func knowledgeFixture() knowledge.Memory {
 	}
 }
 
+func TestAIKnowledgePublication(t *testing.T) {
+	s, ctx := aiQueueFixture(t), t.Context()
+	m := knowledgeFixture()
+	e := contract.AuditEntry{AttemptID: uuid.NewString(), OperationID: m.ID, ActorID: m.OwnerID, ClusterID: m.ClusterID, Action: "knowledge.write", Phase: "attempt"}
+	if err := s.Record(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	e.Phase, e.Verdict, e.Outcome, e.Target = "outcome", "allow", "success", m.ID+"/1"
+	// The missing parent forces PostgreSQL to reject the outcome, after
+	// insert of both encrypted rows. Neither row may survive the rollback.
+	bad := e
+	bad.AttemptID = uuid.NewString()
+	if _, err := s.PublishKnowledge(ctx, m, bad, s); !isPgError(err, "23503") {
+		t.Fatalf("wanted the audit foreign key violation, got %v", err)
+	}
+	if _, err := s.KnowledgeMeta(ctx, m.ClusterID, m.ID); !errors.Is(err, contract.ErrNoJob) {
+		t.Fatalf("publication without an outcome: %v", err)
+	}
+	if _, err := s.PublishKnowledge(ctx, m, e, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteKnowledge(ctx, m.ClusterID, m.OwnerID, m.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PurgeKnowledge(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.AttemptID, e.Phase, e.Outcome, e.Target = uuid.NewString(), "attempt", "", ""
+	if err := s.Record(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	e.Phase, e.Outcome, e.Target = "outcome", "success", m.ID+"/1"
+	if _, err := s.PublishKnowledge(ctx, m, e, s); !errors.Is(err, contract.ErrConflict) {
+		t.Fatalf("replay after purge: %v", err)
+	}
+}
+
 func TestAIKnowledgeMigration(t *testing.T) {
 	m, pool := migrationScratchDB(t)
 	ctx := t.Context()

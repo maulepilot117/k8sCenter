@@ -57,15 +57,36 @@ func validScope(kind string, a Audience, ids []string) bool {
 	return false
 }
 
-func (k *Knowledge) principal(ctx context.Context, actor *auth.User) (*auth.User, string, string, error) {
+func (k *Knowledge) principal(ctx context.Context, actor *auth.User) (*auth.User, Registration, error) {
 	if k == nil || k.Authority == nil || k.Store == nil || k.Cluster == "" || actor == nil || actor.ID == "" || ctx.Err() != nil {
-		return nil, "", "", contract.ErrNoJob
+		return nil, Registration{}, contract.ErrNoJob
 	}
-	u, gen, binding, err := k.Authority.Principal(ctx, actor, k.Cluster)
-	if err != nil || u == nil || u.ID != actor.ID || gen == "" || binding == "" || len(u.KubernetesGroups) > 256 {
-		return nil, "", "", contract.ErrNoJob
+	u, reg, err := k.Authority.Principal(ctx, actor, k.Cluster)
+	if err != nil || u == nil || u.ID != actor.ID || reg.Generation == "" || reg.BindingID == "" || len(u.KubernetesGroups) > 256 {
+		return nil, Registration{}, contract.ErrNoJob
 	}
-	return u, gen, binding, nil
+	return u, reg, nil
+}
+
+func (m Memory) currentPolicy(rev int64) bool {
+	for _, src := range m.Sources {
+		if rev < 1 || src.Scope.PolicyRev != rev {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchesCreate checks a retry against an authorized item. A later correction
+// never matches, even when the replacement text is identical.
+func (m Memory) MatchesCreate(owner string, in Input) bool {
+	expiry := in.ExpiresAt.UTC().Truncate(time.Microsecond)
+	if expiry.IsZero() {
+		expiry = m.ObservedAt.Add(retention)
+	}
+	return m.OwnerID == owner && m.Revision == 1 && m.Kind == in.Kind && m.Content == in.Content &&
+		slices.Equal(m.SourceIDs, in.SourceIDs) && slices.Equal(m.Audience.Users, in.Audience.Users) &&
+		slices.Equal(m.Audience.Groups, in.Audience.Groups) && expiry.Equal(m.ExpiresAt)
 }
 
 func (m Memory) includes(u *auth.User) bool {
@@ -83,8 +104,8 @@ func (m Memory) includes(u *auth.User) bool {
 // The only lineage edges are to investigations. Capture expands every step at
 // save time. Check both directions so a missing or unrelated root fails closed.
 func (k *Knowledge) authorize(ctx context.Context, actor *auth.User, m *Memory) error {
-	u, gen, binding, err := k.principal(ctx, actor)
-	if err != nil || m.OwnerID == "" || m.ClusterID != k.Cluster || m.Generation != gen || m.BindingID != binding ||
+	u, reg, err := k.principal(ctx, actor)
+	if err != nil || m.OwnerID == "" || m.ClusterID != k.Cluster || m.Generation != reg.Generation || m.BindingID != reg.BindingID ||
 		!validScope(m.Kind, m.Audience, m.SourceIDs) || !m.includes(u) || len(m.Sources) > maxSources ||
 		m.ObservedAt.IsZero() || !m.ExpiresAt.After(time.Now()) {
 		return contract.ErrNoJob
@@ -93,7 +114,7 @@ func (k *Knowledge) authorize(ctx context.Context, actor *auth.User, m *Memory) 
 	seen := make(map[string]bool)
 	for _, src := range m.Sources {
 		s := src.Scope
-		if src.Grant == "" || s.ActorID != m.OwnerID || s.ClusterID != m.ClusterID || s.Generation != gen || s.BindingID != binding ||
+		if src.Grant == "" || s.ActorID != m.OwnerID || s.ClusterID != m.ClusterID || s.Generation != reg.Generation || s.BindingID != reg.BindingID ||
 			!slices.Contains(m.SourceIDs, s.InvestigationID) {
 			return contract.ErrNoJob
 		}
@@ -109,8 +130,8 @@ func (k *Knowledge) authorize(ctx context.Context, actor *auth.User, m *Memory) 
 	if len(m.Sources) > 0 {
 		// Source checks can involve remote calls. Discard decisions made using
 		// a principal or cluster registration that changed during those calls.
-		live, currentGen, currentBinding, err := k.principal(ctx, actor)
-		if err != nil || gen != currentGen || binding != currentBinding || live.KubernetesUsername != u.KubernetesUsername ||
+		live, current, err := k.principal(ctx, actor)
+		if err != nil || current != reg || !m.currentPolicy(current.PolicyRev) || live.KubernetesUsername != u.KubernetesUsername ||
 			!slices.Equal(live.KubernetesGroups, u.KubernetesGroups) || !m.includes(live) {
 			return contract.ErrNoJob
 		}
@@ -198,7 +219,7 @@ func (k *Knowledge) Search(ctx context.Context, actor *auth.User, query string) 
 
 // Page the candidates, never exposing the IDs or scores of rejected items.
 func (k *Knowledge) SearchPage(ctx context.Context, actor *auth.User, query string, page uint16) ([]Memory, error) {
-	u, _, _, err := k.principal(ctx, actor)
+	u, _, err := k.principal(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +253,7 @@ func (k *Knowledge) Visible(ctx context.Context, actor *auth.User, items []Memor
 	if len(items) > maxCandidates {
 		return nil, contract.ErrInvalidJob
 	}
-	u, gen, binding, err := k.principal(ctx, actor)
+	u, reg, err := k.principal(ctx, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -246,14 +267,14 @@ func (k *Knowledge) Visible(ctx context.Context, actor *auth.User, items []Memor
 		if err != nil {
 			return nil, err
 		}
-		if meta.Revision == item.Revision && meta.Generation == gen && meta.BindingID == binding && meta.includes(u) {
+		if meta.Revision == item.Revision && meta.Generation == reg.Generation && meta.BindingID == reg.BindingID && meta.includes(u) {
 			meta.Content = item.Content
 			pending = append(pending, meta)
 			ids = append(ids, meta.ID)
 		}
 	}
-	live, currentGen, currentBinding, err := k.principal(ctx, actor)
-	if err != nil || gen != currentGen || binding != currentBinding || live.KubernetesUsername != u.KubernetesUsername || !slices.Equal(live.KubernetesGroups, u.KubernetesGroups) {
+	live, final, err := k.principal(ctx, actor)
+	if err != nil || reg.Generation != final.Generation || reg.BindingID != final.BindingID || live.KubernetesUsername != u.KubernetesUsername || !slices.Equal(live.KubernetesGroups, u.KubernetesGroups) {
 		return nil, contract.ErrNoJob
 	}
 	if ctx.Err() != nil {
@@ -269,7 +290,7 @@ func (k *Knowledge) Visible(ctx context.Context, actor *auth.User, items []Memor
 	visible := make([]Memory, 0, len(pending))
 	now := time.Now()
 	for _, m := range pending {
-		if current[m.ID] == m.Revision && m.ValidUntil.After(now) && m.ExpiresAt.After(now) && m.includes(live) {
+		if current[m.ID] == m.Revision && m.currentPolicy(final.PolicyRev) && m.ValidUntil.After(now) && m.ExpiresAt.After(now) && m.includes(live) {
 			visible = append(visible, m)
 		}
 	}
@@ -280,7 +301,7 @@ func (k *Knowledge) Visible(ctx context.Context, actor *auth.User, items []Memor
 }
 
 func (k *Knowledge) Save(ctx context.Context, actor *auth.User, id string, in Input) (Memory, error) {
-	u, gen, binding, err := k.principal(ctx, actor)
+	u, reg, err := k.principal(ctx, actor)
 	if err != nil {
 		return Memory{}, err
 	}
@@ -291,7 +312,7 @@ func (k *Knowledge) Save(ctx context.Context, actor *auth.User, id string, in In
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	var m Memory
 	if id == "" {
-		m = Memory{ID: uuid.NewString(), Kind: in.Kind, OwnerID: u.ID, ClusterID: k.Cluster, Generation: gen, BindingID: binding, ObservedAt: now, ExpiresAt: now.Add(retention), SourceIDs: in.SourceIDs}
+		m = Memory{ID: uuid.NewString(), Kind: in.Kind, OwnerID: u.ID, ClusterID: k.Cluster, Generation: reg.Generation, BindingID: reg.BindingID, ObservedAt: now, ExpiresAt: now.Add(retention), SourceIDs: in.SourceIDs}
 		for _, root := range in.SourceIDs {
 			sources, err := k.Authority.Capture(ctx, u, k.Cluster, root)
 			if err != nil || len(sources) == 0 || len(sources) > maxSources-len(m.Sources) {

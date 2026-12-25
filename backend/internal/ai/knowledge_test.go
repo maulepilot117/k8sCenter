@@ -17,7 +17,7 @@ func TestAIKnowledgePrincipal(t *testing.T) {
 	}}
 	stale := *u
 	stale.KubernetesGroups = []string{"admin"}
-	if _, _, _, err := i.Principal(t.Context(), &stale, "local"); err == nil {
+	if _, _, err := i.Principal(t.Context(), &stale, "local"); err == nil {
 		t.Fatal("accepted an obsolete group set")
 	}
 	if i.SafeContent("Authorization: Bearer abc") {

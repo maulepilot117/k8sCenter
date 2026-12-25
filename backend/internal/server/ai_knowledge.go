@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/ai/knowledge"
@@ -70,6 +72,64 @@ func (s *Server) handleKnowledge(op string) http.HandlerFunc {
 	}
 }
 
+// knowledgeWrite is local to one request. Attempts and unsuccessful outcomes
+// use RunAudited normally. A publication records success in the transaction
+// that makes it visible, even if the client disconnects before receiving it.
+type knowledgeWrite struct {
+	knowledge.Store
+	audit     ai.Recorder
+	attempt   contract.AuditEntry
+	published bool
+}
+
+func (p *knowledgeWrite) Record(ctx context.Context, e contract.AuditEntry) error {
+	if p.audit == nil {
+		return ai.ErrAuditUnavailable
+	}
+	if e.Phase == "attempt" {
+		p.attempt = e
+	} else if p.published {
+		return nil
+	}
+	return p.audit.Record(ctx, e)
+}
+
+func (p *knowledgeWrite) PutKnowledge(ctx context.Context, m knowledge.Memory) (knowledge.Memory, error) {
+	pub, ok := p.Store.(knowledge.Publisher)
+	if !ok {
+		return knowledge.Memory{}, ai.ErrAuditUnavailable
+	}
+	e := p.attempt
+	if m.Revision == 0 {
+		m.ID = e.OperationID
+	}
+	e.Target = m.ID + "/" + strconv.FormatInt(m.Revision+1, 10)
+	e.Phase, e.Verdict, e.Outcome = "outcome", "allow", "success"
+	saved, err := pub.PublishKnowledge(ctx, m, e, p.audit)
+	p.published = err == nil
+	return saved, err
+}
+
+// Bind a browser-generated nonce to the account and cluster. Reject expired
+// keys well before a successful operation can disappear from the audit log.
+func knowledgeOperation(r *http.Request, actor, cluster string) string {
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 {
+		return ""
+	}
+	stamp, nonce, ok := strings.Cut(keys[0], ".")
+	if !ok || len(stamp) != 13 || len(nonce) != 36 {
+		return ""
+	}
+	ms, err := strconv.ParseInt(stamp, 10, 64)
+	id, parseErr := uuid.Parse(nonce)
+	age := time.Since(time.UnixMilli(ms))
+	if err != nil || parseErr != nil || id.Version() != 4 || id.String() != nonce || age > time.Hour || age < -time.Minute {
+		return ""
+	}
+	return uuid.NewHash(sha256.New(), uuid.NameSpaceURL, []byte("knowledge\x00"+actor+"\x00"+cluster+"\x00"+keys[0]), 8).String()
+}
+
 func (s *Server) serveKnowledge(w http.ResponseWriter, r *http.Request, u *auth.User, k *knowledge.Knowledge, op string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -81,12 +141,22 @@ func (s *Server) serveKnowledge(w http.ResponseWriter, r *http.Request, u *auth.
 	}
 	var data any
 	entry := contract.AuditEntry{ActorID: u.ID, ClusterID: k.Cluster, Action: action}
-	err := ai.RunAudited(r.Context(), s.AI.Audit, entry, func(e *contract.AuditEntry) error {
+	var recorder ai.Recorder = s.AI.Audit
+	if op == "save" || op == "invite" || op == "correct" || op == "updateShare" {
+		if op == "save" || op == "invite" {
+			entry.OperationID = knowledgeOperation(r, u.ID, k.Cluster)
+		}
+		p := &knowledgeWrite{Store: k.Store, audit: recorder}
+		local := *k
+		local.Store, recorder = p, p
+		k = &local
+	}
+	err := ai.RunAudited(r.Context(), recorder, entry, func(e *contract.AuditEntry) error {
 		if !s.knowledgeSession(u) {
 			return contract.ErrNoJob
 		}
 		var err error
-		data, err = knowledgeRequest(w, r, k, u, op)
+		data, err = knowledgeRequest(w, r, k, u, op, entry.OperationID)
 		if err == nil {
 			e.Verdict = "allow"
 			// Trace corrections without retaining replaced text in the audit log.
@@ -138,7 +208,7 @@ func (s *Server) serveKnowledge(w http.ResponseWriter, r *http.Request, u *auth.
 	}
 }
 
-func knowledgeRequest(w http.ResponseWriter, r *http.Request, k *knowledge.Knowledge, u *auth.User, op string) (any, error) {
+func knowledgeRequest(w http.ResponseWriter, r *http.Request, k *knowledge.Knowledge, u *auth.User, op, operation string) (any, error) {
 	ctx := r.Context()
 	item, investigation := chi.URLParam(r, "item"), chi.URLParam(r, "id")
 	if item != "" && !validConnectionID(item) || investigation != "" && !validConnectionID(investigation) {
@@ -196,6 +266,23 @@ func knowledgeRequest(w http.ResponseWriter, r *http.Request, k *knowledge.Knowl
 		}
 		if item == "" && in.Revision != 0 || item != "" && in.Revision < 1 {
 			return nil, contract.ErrInvalidJob
+		}
+		if item == "" && operation == "" && (len(r.Header.Values("Idempotency-Key")) != 0 || len(in.Audience.Users)+len(in.Audience.Groups) != 0) {
+			return nil, contract.ErrInvalidJob
+		}
+		if operation != "" {
+			// Reauthorize before returning any prior result. A changed request
+			// or a later correction must never be treated as an update.
+			prior, err := k.Read(ctx, u, operation)
+			if err == nil {
+				if !prior.MatchesCreate(u.ID, in) {
+					return nil, contract.ErrConflict
+				}
+				return prior, nil
+			}
+			if !errors.Is(err, contract.ErrNoJob) {
+				return nil, err
+			}
 		}
 		return k.Save(ctx, u, item, in)
 	default:

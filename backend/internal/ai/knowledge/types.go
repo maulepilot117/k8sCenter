@@ -63,9 +63,23 @@ type Store interface {
 	PurgeKnowledge(ctx context.Context) error
 }
 
+type Registration struct {
+	Generation, BindingID string
+	PolicyRev             int64
+}
+
+type Recorder interface {
+	Record(context.Context, contract.AuditEntry) error
+}
+
+// Publisher commits a saved item and its successful audit outcome together.
+type Publisher interface {
+	PublishKnowledge(context.Context, Memory, contract.AuditEntry, Recorder) (Memory, error)
+}
+
 type Authority interface {
 	SafeContent(text string) bool
-	Principal(ctx context.Context, actor *auth.User, cluster string) (live *auth.User, generation, binding string, err error)
+	Principal(ctx context.Context, actor *auth.User, cluster string) (*auth.User, Registration, error)
 	Capture(ctx context.Context, actor *auth.User, cluster, investigationID string) ([]Source, error)
 	AuthorizeSource(ctx context.Context, actor *auth.User, src Source) (time.Time, error)
 }

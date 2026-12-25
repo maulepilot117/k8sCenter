@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,8 +21,30 @@ import (
 type knowledgeHTTPStore struct {
 	ai.ThreadStore
 	knowledge.Store
-	item knowledge.Memory
-	full bool
+	item      knowledge.Memory
+	full      bool
+	published string
+}
+
+func (db *knowledgeHTTPStore) PublishKnowledge(ctx context.Context, m knowledge.Memory, e contract.AuditEntry, audit knowledge.Recorder) (knowledge.Memory, error) {
+	if m.Revision == 0 && db.published == m.ID {
+		return knowledge.Memory{}, contract.ErrConflict
+	}
+	tx := *db
+	saved, err := tx.PutKnowledge(ctx, m)
+	if err != nil {
+		return knowledge.Memory{}, err
+	}
+	if err := audit.Record(ctx, e); err != nil {
+		return knowledge.Memory{}, err
+	}
+	tx.published = m.ID
+	*db = tx
+	return saved, nil
+}
+
+func newKnowledgeKey() string {
+	return strconv.FormatInt(time.Now().UnixMilli(), 10) + "." + uuid.NewString()
 }
 
 func (db *knowledgeHTTPStore) PutKnowledge(_ context.Context, m knowledge.Memory) (knowledge.Memory, error) {
@@ -138,11 +161,11 @@ type shareHTTPAuthority struct {
 }
 
 func (a *shareHTTPAuthority) SafeContent(string) bool { return true }
-func (a *shareHTTPAuthority) Principal(_ context.Context, u *auth.User, _ string) (*auth.User, string, string, error) {
-	return u, "gen", "binding", nil
+func (a *shareHTTPAuthority) Principal(_ context.Context, u *auth.User, _ string) (*auth.User, knowledge.Registration, error) {
+	return u, knowledge.Registration{Generation: "gen", BindingID: "binding", PolicyRev: 1}, nil
 }
 func (a *shareHTTPAuthority) Capture(_ context.Context, u *auth.User, cluster, id string) ([]knowledge.Source, error) {
-	return []knowledge.Source{{Grant: "private-grant", Scope: contract.Scope{ActorID: u.ID, InvestigationID: id, Generation: "gen", ClusterID: cluster, BindingID: "binding"}}}, nil
+	return []knowledge.Source{{Grant: "private-grant", Scope: contract.Scope{ActorID: u.ID, InvestigationID: id, Generation: "gen", ClusterID: cluster, BindingID: "binding", PolicyRev: 1}}}, nil
 }
 func (a *shareHTTPAuthority) AuthorizeSource(context.Context, *auth.User, knowledge.Source) (time.Time, error) {
 	if a.revoked {
@@ -180,6 +203,9 @@ func TestAIShareSnapshot(t *testing.T) {
 		params.URLParams.Add("item", item)
 		ctx := context.WithValue(t.Context(), chi.RouteCtxKey, params)
 		r := httptest.NewRequestWithContext(ctx, method, "/"+query, strings.NewReader(body))
+		if op == "invite" {
+			r.Header.Set("Idempotency-Key", newKnowledgeKey())
+		}
 		w := httptest.NewRecorder()
 		s.serveKnowledge(w, r, u, k, op)
 		got := w.Body.String()
@@ -211,4 +237,69 @@ func TestAIShareSnapshot(t *testing.T) {
 	if db.item.ID != "" {
 		t.Fatal("share retained")
 	}
+}
+
+func TestAIShareRetry(t *testing.T) {
+	svc, _ := aiFixture(t)
+	s, owner, viewer := aiAuditServer(t, svc)
+	s.Sessions.Store(auth.RefreshSession{Token: owner.SessionID, UserID: owner.ID, SessionID: owner.SessionID, Provider: owner.Provider, ExpiresAt: time.Now().Add(time.Hour)})
+	db := &knowledgeHTTPStore{}
+	k := &knowledge.Knowledge{Store: db, Authority: &shareHTTPAuthority{}, Cluster: "local"}
+	parent := uuid.NewString()
+	key := newKnowledgeKey()
+	const body = `{"audience":{"groups":["ops"]},"content":"canary"}`
+	request := func(op, method, item, data, token string, want int) {
+		t.Helper()
+		params := chi.NewRouteContext()
+		if op != "save" {
+			params.URLParams.Add("id", parent)
+		}
+		params.URLParams.Add("item", item)
+		ctx := context.WithValue(t.Context(), chi.RouteCtxKey, params)
+		r := httptest.NewRequestWithContext(ctx, method, "/", strings.NewReader(data))
+		if token != "" {
+			r.Header.Set("Idempotency-Key", token)
+		}
+		w := httptest.NewRecorder()
+		s.serveKnowledge(w, r, owner, k, op)
+		if w.Code != want || w.Code != 200 && strings.Contains(w.Body.String(), "canary") {
+			t.Fatalf("%s: %d %s", op, w.Code, w.Body.String())
+		}
+	}
+	audit := svc.Audit.(*aiAuditFixture)
+	audit.fail = "outcome"
+	request("invite", "POST", "", body, key, 503)
+	if db.item.ID != "" {
+		t.Fatal("unaudited share became readable")
+	}
+	audit.fail = ""
+	request("invite", "POST", "", body, "", 400)
+	request("invite", "POST", "", body, uuid.NewString(), 400)
+	request("invite", "POST", "", body, strconv.FormatInt(time.Now().Add(-2*time.Hour).UnixMilli(), 10)+"."+uuid.NewString(), 400)
+	request("invite", "POST", "", body, key, 200)
+	item := db.item.ID
+	if n := len(audit.events); n < 2 || audit.events[n-2].OperationID != item || audit.events[n-2].Phase != "attempt" ||
+		audit.events[n-1].Target != item+"/1" || audit.events[n-1].Outcome != "success" {
+		t.Fatal("missing operation identity or duplicate outcome")
+	}
+	request("invite", "POST", "", body, key, 200)
+	request("invite", "POST", "", strings.Replace(body, "canary", "changed", 1), key, 409)
+	if db.item.ID != item || db.item.Revision != 1 {
+		t.Fatal("replay changed the item")
+	}
+	if _, err := k.Read(t.Context(), viewer, item); err != nil {
+		t.Fatal(err)
+	}
+	request("revoke", "DELETE", item, `{"revision":1}`, "", 200)
+	request("invite", "POST", "", body, key, 409)
+	if hits, err := k.Search(t.Context(), viewer, "canary"); len(hits) != 0 || err != nil || db.item.ID != "" {
+		t.Fatalf("share remained accessible after revoke, hits=%d err=%v", len(hits), err)
+	}
+	const shared = `{"kind":"runbook","audience":{"groups":["ops"]},"content":"canary"}`
+	request("save", "POST", "", shared, "", 400)
+	request("save", "POST", "", shared, key, 409)
+	token := newKnowledgeKey()
+	request("save", "POST", "", shared, token, 200)
+	request("save", "POST", "", shared, token, 200)
+	request("save", "POST", "", strings.Replace(shared, "ops", "admins", 1), token, 409)
 }
