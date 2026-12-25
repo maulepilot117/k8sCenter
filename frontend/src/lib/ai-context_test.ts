@@ -12,6 +12,47 @@ const pod = makeTarget(pin, "pods", "dev", "api", "uid1")!;
 const since = "2026-12-20T12:00:10.000000003Z";
 const until = "2026-12-20T12:00:10.000000009Z";
 
+test("specialist contexts only request a compatible authorized live read", () => {
+  const report = makeTarget(
+    pin,
+    "vulnerabilityreports",
+    "dev",
+    "web",
+    "report-uid",
+  )!;
+  expect(report?.version).toBe("v1alpha1");
+  const context = normalizeContext(report, "findings", pin)!;
+  const model = {
+    agentId: "security",
+    level: 1,
+    profile: "balanced",
+    fields: ["check"],
+    tools: ["findings"],
+  };
+  expect(contextRequest(context, model)).toEqual({
+    generation: pin.generation,
+    intent: "investigate",
+    tool: "findings",
+    target:
+      "aquasecurity.github.io/v1alpha1/vulnerabilityreports/dev/web/report-uid",
+  });
+  expect(contextRequest(context, { ...model, fields: [] })).toBeNull();
+  expect(contextRequest(context, { ...model, tools: ["metadata"] })).toBeNull();
+  expect(normalizeContext(report, "change-history", pin)).toBeNull();
+  expect(normalizeContext(report, "investigate", pin)).toBeNull();
+  expect(
+    normalizeContext(report, "findings", { ...pin, generation: "other" }),
+  ).toBeNull();
+  const cost = normalizeContext(pod, "resource-requests", pin)!;
+  expect(
+    contextRequest(cost, {
+      ...model,
+      agentId: "cost-optimization",
+      tools: ["resource-requests"],
+    })?.tool,
+  ).toBe("resource-requests");
+});
+
 test("a selection must still fit the live lookback and bounded tail", () => {
   const now = Date.parse(since) + 60_000;
   expect(logSelectionUnavailable(since, [], now)).toBe(false);

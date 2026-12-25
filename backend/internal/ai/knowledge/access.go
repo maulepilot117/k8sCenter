@@ -161,6 +161,12 @@ func (k *Knowledge) safe(text string) bool {
 }
 
 func (k *Knowledge) Read(ctx context.Context, actor *auth.User, id string) (Memory, error) {
+	m, err := k.readWithAnnotations(ctx, actor, id)
+	m.Annotations = nil
+	return m, err
+}
+
+func (k *Knowledge) readWithAnnotations(ctx context.Context, actor *auth.User, id string) (Memory, error) {
 	meta, err := k.metadata(ctx, actor, id)
 	if err != nil {
 		return Memory{}, err
@@ -345,6 +351,8 @@ func (k *Knowledge) Save(ctx context.Context, actor *auth.User, id string, in In
 		m.ExpiresAt = expiry
 	}
 	m.Audience, m.Content = in.Audience, in.Content
+	// Corrections establish a new snapshot, possibly with new readers.
+	m.Annotations = nil
 	if err := k.authorize(ctx, actor, &m); err != nil {
 		return Memory{}, err
 	}

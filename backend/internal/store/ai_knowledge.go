@@ -122,36 +122,76 @@ func (s *AIStore) KnowledgeMeta(ctx context.Context, cluster, id string) (knowle
 	    WHERE cluster_id=$1 AND id=$2 AND deleted_at IS NULL AND expires_at>clock_timestamp()`, cluster, id))
 }
 
+const knowledgeBodySQL = "SELECT ciphertext,key_version,annotated FROM ai_knowledge_content WHERE id=$1 AND key_version=$2"
+
+// Discussion stays inside the quota-charged encrypted body. The purpose
+// distinguishes it from plain memory so a stale reader cannot expose a
+// comment through an ordinary memory read or model dispatch.
+type knowledgeBody struct {
+	Content     string
+	Annotations []knowledge.Annotation
+}
+
+func bodyBinding(m knowledge.Memory, scope []byte, annotated bool) RecordBinding {
+	b := knowledgeBinding(m, scope)
+	if annotated {
+		b.Purpose += "/discussion"
+	}
+	return b
+}
+
+func (r aiKeyring) loadKnowledgeBody(row pgx.Row, m *knowledge.Memory) error {
+	var c []byte
+	var v int
+	var annotated bool
+	err := row.Scan(&c, &v, &annotated)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return contract.ErrNoJob
+	}
+	if err != nil {
+		return err
+	}
+	scope, err := encodeKnowledgeScope(*m)
+	if err != nil {
+		return err
+	}
+	raw, err := r.openKnowledge(bodyBinding(*m, scope, annotated), c, v)
+	if err != nil {
+		return err
+	}
+	defer clear(raw)
+	m.KeyVersion = v
+	if !annotated {
+		m.Content, m.Annotations = string(raw), nil
+		return nil
+	}
+	var b knowledgeBody
+	if m.Kind != "share" || json.Unmarshal(raw, &b) != nil || len(b.Annotations) == 0 || len(b.Annotations) > knowledge.MaxAnnotations {
+		return errAIRecord
+	}
+	m.Content, m.Annotations = b.Content, b.Annotations
+	return nil
+}
+
 func (s *AIStore) LoadKnowledge(ctx context.Context, m knowledge.Memory) (knowledge.Memory, error) {
-	scope, err := encodeKnowledgeScope(m)
+	ring, err := s.keyring()
 	if err != nil {
 		return knowledge.Memory{}, err
 	}
 	// Recheck under a share lock after external authorization. A concurrent
 	// tombstone or correction must either precede this read or wait for it.
 	err = s.queueTx(ctx, func(tx pgx.Tx) error {
-		var c []byte
-		var v int
-		err := tx.QueryRow(ctx, `SELECT b.ciphertext,b.key_version FROM ai_knowledge k
+		row := tx.QueryRow(ctx, `SELECT b.ciphertext,b.key_version,b.annotated FROM ai_knowledge k
 		    JOIN ai_knowledge_content b USING(id,key_version)
 		    WHERE k.cluster_id=$1 AND k.owner_id=$2 AND k.id=$3 AND k.revision=$4
 		    AND k.deleted_at IS NULL AND k.expires_at>clock_timestamp() FOR SHARE OF k,b`,
-			m.ClusterID, m.OwnerID, m.ID, m.Revision).Scan(&c, &v)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return contract.ErrNoJob
-		}
-		if err != nil {
+			m.ClusterID, m.OwnerID, m.ID, m.Revision)
+		if err := ring.loadKnowledgeBody(row, &m); err != nil {
 			return err
 		}
-		body, err := s.Open(knowledgeBinding(m, scope), c, v)
-		if err != nil {
-			return err
-		}
-		defer clear(body)
 		if !m.ExpiresAt.After(time.Now()) {
 			return contract.ErrNoJob
 		}
-		m.Content, m.KeyVersion = string(body), v
 		return nil
 	})
 	if err != nil {
@@ -166,8 +206,12 @@ func (s *AIStore) PutKnowledge(ctx context.Context, m knowledge.Memory) (knowled
 
 func (s *AIStore) PublishKnowledge(ctx context.Context, m knowledge.Memory, e contract.AuditEntry, recorder knowledge.Recorder) (knowledge.Memory, error) {
 	// Only this exact recorder can commit an outcome on our transaction.
+	author := m.OwnerID
+	if n := len(m.Annotations); n != 0 {
+		author = m.Annotations[n-1].AuthorID
+	}
 	if recorder != s || e.Action != "knowledge.write" || e.Phase != "outcome" || e.Outcome != "success" || e.Verdict != "allow" ||
-		e.ActorID != m.OwnerID || e.ClusterID != m.ClusterID || e.Target != m.ID+"/"+strconv.FormatInt(m.Revision+1, 10) ||
+		e.ActorID != author || e.ClusterID != m.ClusterID || e.Target != m.ID+"/"+strconv.FormatInt(m.Revision+1, 10) ||
 		m.Revision == 0 && e.OperationID != m.ID {
 		return knowledge.Memory{}, contract.ErrInvalidJob
 	}
@@ -175,6 +219,15 @@ func (s *AIStore) PublishKnowledge(ctx context.Context, m knowledge.Memory, e co
 }
 
 func (s *AIStore) putKnowledge(ctx context.Context, m knowledge.Memory, outcome *contract.AuditEntry) (knowledge.Memory, error) {
+	if n := len(m.Annotations); n > 0 {
+		if m.Kind != "share" || m.Revision < 1 || outcome == nil || n > knowledge.MaxAnnotations {
+			return knowledge.Memory{}, contract.ErrInvalidJob
+		}
+		note := m.Annotations[n-1]
+		if note.AuthorID == "" || note.CreatedAt.IsZero() || len(note.Content) == 0 || len(note.Content) > knowledge.MaxAnnotationBytes {
+			return knowledge.Memory{}, contract.ErrInvalidJob
+		}
+	}
 	if !validBudgetID(m.ID) || !validJobText(m.OwnerID) || !validJobText(m.ClusterID) || m.Revision < 0 || m.Revision == math.MaxInt64 ||
 		m.ObservedAt.IsZero() || len(m.Content) == 0 || len(m.Content) > 8192 || len(m.SourceIDs) > 8 || len(m.Sources) > 64 ||
 		len(m.Audience.Users)+len(m.Audience.Groups) > 32 {
@@ -233,8 +286,19 @@ func (s *AIStore) putKnowledge(ctx context.Context, m knowledge.Memory, outcome 
 			if m.ExpiresAt.After(old.ExpiresAt) {
 				return contract.ErrConflict
 			}
-			// Only audience, content and a shorter lifetime may change.
-			old.Audience, old.ExpiresAt = m.Audience, m.ExpiresAt
+			if n := len(m.Annotations); n != 0 {
+				// A reader may only append one comment to the exact reviewed
+				// snapshot. Never let a comment replace text or change access.
+				if err := ring.loadKnowledgeBody(tx.QueryRow(ctx, knowledgeBodySQL, old.ID, old.KeyVersion), &old); err != nil {
+					return err
+				}
+				if old.Content != m.Content || !slices.Equal(old.Annotations, m.Annotations[:n-1]) {
+					return contract.ErrConflict
+				}
+			} else {
+				// An owner correction resets discussion with the old audience.
+				old.Audience, old.ExpiresAt = m.Audience, m.ExpiresAt
+			}
 			before, err := encodeKnowledgeScope(old)
 			if err != nil {
 				return err
@@ -271,7 +335,18 @@ func (r aiKeyring) writeKnowledge(ctx context.Context, tx pgx.Tx, m knowledge.Me
 	if err != nil {
 		return err
 	}
-	body, _, err := r.seal(knowledgeBinding(m, scope), []byte(m.Content))
+	annotated := len(m.Annotations) > 0
+	var payload []byte
+	if annotated {
+		payload, err = json.Marshal(knowledgeBody{m.Content, m.Annotations})
+		if err != nil {
+			return err
+		}
+	} else {
+		payload = []byte(m.Content)
+	}
+	defer clear(payload)
+	body, _, err := r.seal(bodyBinding(m, scope, annotated), payload)
 	if err != nil {
 		return err
 	}
@@ -290,8 +365,8 @@ func (r aiKeyring) writeKnowledge(ctx context.Context, tx pgx.Tx, m knowledge.Me
 	if tag.RowsAffected() != 1 {
 		return contract.ErrConflict
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO ai_knowledge_content(id,ciphertext,key_version) VALUES($1,$2,$3)
-	    ON CONFLICT(id) DO UPDATE SET ciphertext=excluded.ciphertext,key_version=excluded.key_version`, m.ID, body, v)
+	_, err = tx.Exec(ctx, `INSERT INTO ai_knowledge_content(id,ciphertext,key_version,annotated) VALUES($1,$2,$3,$4)
+	    ON CONFLICT(id) DO UPDATE SET ciphertext=excluded.ciphertext,key_version=excluded.key_version,annotated=excluded.annotated`, m.ID, body, v, annotated)
 	return err
 }
 
@@ -329,20 +404,9 @@ func rewrapKnowledge(ctx context.Context, tx pgx.Tx, ring aiKeyring, limit int) 
 		if err != nil {
 			return 0, err
 		}
-		scope, err := encodeKnowledgeScope(m)
-		if err != nil {
+		if err := ring.loadKnowledgeBody(tx.QueryRow(ctx, knowledgeBodySQL, id, m.KeyVersion), &m); err != nil {
 			return 0, err
 		}
-		var c []byte
-		if err := tx.QueryRow(ctx, "SELECT ciphertext FROM ai_knowledge_content WHERE id=$1 AND key_version=$2", id, m.KeyVersion).Scan(&c); err != nil {
-			return 0, err
-		}
-		body, err := ring.openKnowledge(knowledgeBinding(m, scope), c, m.KeyVersion)
-		if err != nil {
-			return 0, err
-		}
-		m.Content = string(body)
-		clear(body)
 		if err := ring.writeKnowledge(ctx, tx, m, false); err != nil {
 			return 0, err
 		}

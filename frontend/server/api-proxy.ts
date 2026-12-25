@@ -163,6 +163,13 @@ export async function handleApiProxy(
       headers.set(name, value.join(", "));
     }
   }
+  const retryKey = req.headers["idempotency-key"];
+  const knowledgeCreate =
+    method === "POST" &&
+    (backendPath === "v1/ai/memory" ||
+      /^v1\/ai\/investigations\/[^/]+\/shares$/.test(backendPath));
+  if (knowledgeCreate && typeof retryKey === "string")
+    headers.set("idempotency-key", retryKey);
   const ip = clientIp(req);
   if (ip) headers.set("x-real-ip", ip);
 
@@ -204,8 +211,13 @@ export async function handleApiProxy(
       // server, accepts it and behaves identically, so a Bun-only test can
       // never see its absence; the stubbed-fetch test pins it instead.
       ...(hasBody ? { duplex: "half" as const } : {}),
-      // Keep the opaque resume cursor on the intended endpoint.
-      redirect: aiEvents ? "error" : manualRedirect ? "manual" : "follow",
+      // Keep cursors and retry keys on their intended endpoints.
+      redirect:
+        aiEvents || knowledgeCreate
+          ? "error"
+          : manualRedirect
+            ? "manual"
+            : "follow",
       signal: disconnect
         ? AbortSignal.any([deadline, disconnect.signal])
         : deadline,

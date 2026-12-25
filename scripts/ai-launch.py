@@ -39,6 +39,8 @@ TestAIMixedSources TestAIKnowledgeInvestigation TestAIKnowledgeRoutes TestAIShar
 TestAIKnowledgeMigration TestAIKnowledgeDeletionRace TestAIKnowledgeSourceRace
 TestEarlierGrantExpiresDuringAuthorization TestVisibleFencesBatchAfterLastGrant TestAIKnowledgeCandidateBound
 TestVisibleFencesPolicyChange TestAIShareRetry TestAIKnowledgePublication
+TestAITeamTimeline TestAIKnowledgeAnnotations TestAIAnalysisEvidence
+TestAIAnalysisMigration TestAIAnalysisSpecialists
 """.split()
 
 class Blocked(Exception):
@@ -180,7 +182,7 @@ def gates(env, report):
 def browser(env, report, tmp):
     specs = sorted(p.name for p in Path("e2e/tests").glob("ai-*.spec.ts"))
     require({"ai-launch.spec.ts", "ai-operations.spec.ts", "ai-settings.spec.ts", "ai-workspace.spec.ts",
-             "ai-investigate.spec.ts", "ai-approval.spec.ts"} <= set(specs), "AI specs missing")
+             "ai-investigate.spec.ts", "ai-approval.spec.ts", "ai-collaboration.spec.ts"} <= set(specs), "AI specs missing")
     server = tmp / ("server.exe" if os.name == "nt" else "server")
     run("go", "build", "-o", str(server), "./cmd/kubecenter", cwd="backend", env=env)
     run("bun", "run", "build", cwd="frontend", env=env)

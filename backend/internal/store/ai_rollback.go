@@ -36,6 +36,11 @@ func RollbackAIJobsMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 49, "migrations/000049_ai_jobs.down.sql")
 }
 
+// RollbackAIAnalysisMigration keeps annotated knowledge and specialist history intact.
+func RollbackAIAnalysisMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 61, "migrations/000061_ai_analysis.down.sql")
+}
+
 func RollbackAIAgentsMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 51, "migrations/000051_ai_agents.down.sql")
 }

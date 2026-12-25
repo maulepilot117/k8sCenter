@@ -11,6 +11,7 @@ import {
   Glyph,
   iconButton,
 } from "@/src/components/ai/Conversation.tsx";
+import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
 import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
 import {
   agentName,
@@ -49,7 +50,10 @@ function Workspace({ scope }: { scope: PinnedScope }) {
   const [revision, refresh] = useState(0);
   const [latest, setLatest] = useState<ThreadSummary>();
   const [mobileHistory, setHistory] = useState(false);
+  const [memoryId, setMemoryId] = useState<string>();
   const select = useCallback((id?: string) => {
+    setMemoryId(undefined);
+    setLatest(undefined);
     setId(id);
     setSerial((n) => n + 1);
     setHistory(false);
@@ -94,7 +98,18 @@ function Workspace({ scope }: { scope: PinnedScope }) {
           </span>
           AI workspace
         </h1>
-        <WorkloadReview workspace />
+        <div className="flex flex-wrap items-center gap-2">
+          <MemoryPanel
+            key={serial}
+            scope={scope}
+            thread={latest?.id === id ? id : undefined}
+            onUse={(item) => {
+              select();
+              setMemoryId(item);
+            }}
+          />
+          <WorkloadReview workspace />
+        </div>
         <button
           type="button"
           aria-label="Thread history"
@@ -130,6 +145,7 @@ function Workspace({ scope }: { scope: PinnedScope }) {
           key={serial}
           scope={scope}
           investigationId={id}
+          memoryId={memoryId}
           mode="full"
           onCreated={created}
           onSummary={setLatest}

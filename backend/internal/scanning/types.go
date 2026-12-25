@@ -69,6 +69,8 @@ type CVEDetail struct {
 
 // ImageVulnDetail holds detailed vulnerabilities for a single container image.
 type ImageVulnDetail struct {
+	ReportName      string      `json:"reportName,omitempty"`
+	ReportUID       string      `json:"reportUid,omitempty"`
 	Name            string      `json:"name"`      // image reference (repo:tag)
 	Container       string      `json:"container"` // container name in workload
 	Vulnerabilities []CVEDetail `json:"vulnerabilities"`

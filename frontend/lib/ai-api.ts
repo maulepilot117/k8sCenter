@@ -67,6 +67,9 @@ export function builtinAgentName(id: string) {
   if (id === "deployment") return "Deployment";
   if (id === "networking") return "Networking";
   if (id === "storage") return "Storage";
+  if (id === "security") return "Security";
+  if (id === "compliance") return "Compliance";
+  if (id === "cost-optimization") return "Cost Optimization";
 }
 
 export interface PolicySet {
@@ -340,13 +343,7 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
     return `${root}/${id}`;
   }
   const write = async <T>(path: string, body: object) =>
-    (
-      await apiPost<T>(
-        path,
-        { ...body, operationId: crypto.randomUUID() },
-        opts,
-      )
-    ).data;
+    (await apiPost<T>(path, { ...body, operationId: uuidv4() }, opts)).data;
   return {
     models: async () =>
       (await apiGet<Preferences>("/v1/ai/me/settings", opts)).data,
@@ -363,7 +360,19 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
       message: string,
       temporary: boolean,
       context?: AIContext,
+      memoryId?: string,
     ) => {
+      if (
+        memoryId !== undefined &&
+        (!temporary ||
+          !validThread(memoryId) ||
+          !model.fields?.includes("memory"))
+      )
+        throw new ApiError(
+          403,
+          403,
+          "Memory requires an eligible temporary investigation",
+        );
       const pin = currentTarget();
       const checked =
         context && normalizeContext(context.target, context.intent, pin);
@@ -375,6 +384,7 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
         assignmentId: model.assignmentId,
         message,
         temporary,
+        ...(memoryId ? { memoryId } : {}),
         ...request,
       });
     },
@@ -529,7 +539,7 @@ export function replaceGrants(
 ) {
   return apiPut<PolicySet>(
     "/v1/ai/admin/policies",
-    { ...policy, grants, operationId: crypto.randomUUID() },
+    { ...policy, grants, operationId: uuidv4() },
     { signal, clusterId: policy.clusterId },
   );
 }

@@ -3,7 +3,55 @@ import { currentTarget, UNKNOWN_GENERATION } from "@/lib/cluster.ts";
 import { apiResourceForKind } from "@/lib/constants.ts";
 import { laterThan, logLineTimestamp } from "@/lib/stream-state.ts";
 
-export type AIIntent = "investigate" | "explain-selection" | "review-change";
+// A specialist action selects one native read. Its wire intent remains
+// investigate, and the server independently enforces the grant and object UID.
+export const analysisActions = {
+  findings: {
+    label: "Review findings",
+    resources: ["vulnerabilityreports"],
+    question:
+      "Review the authorized vulnerability counts. Which risks need investigation first?",
+  },
+  "helm-summary": {
+    label: "Review Helm workload",
+    resources: ["deployments", "helmreleases"],
+    question:
+      "Review this Helm workload for readiness issues. Identify missing evidence before suggesting a change.",
+  },
+  backup: {
+    label: "Review backup",
+    resources: ["backups"],
+    question:
+      "Check this backup for incomplete coverage. Identify what still needs restore testing.",
+  },
+  "change-history": {
+    label: "Review changes",
+    resources: [
+      "deployments",
+      "replicasets",
+      "daemonsets",
+      "statefulsets",
+      "services",
+    ],
+    question:
+      "Review the live change metadata and explain which changes need verification.",
+  },
+  "resource-requests": {
+    label: "Review resource requests",
+    resources: ["pods"],
+    question:
+      "Review app container CPU and memory requests. Label missing usage and pricing data and avoid unsupported savings estimates.",
+  },
+};
+export type AnalysisAction = keyof typeof analysisActions;
+export type AIIntent =
+  | "investigate"
+  | "explain-selection"
+  | "review-change"
+  | AnalysisAction;
+export function isAnalysis(intent: AIIntent): intent is AnalysisAction {
+  return Object.hasOwn(analysisActions, intent);
+}
 type Registration = { clusterId: string; generation: string };
 export interface TargetRef extends Registration {
   group: string;
@@ -21,6 +69,9 @@ export interface AIContext {
 }
 
 const groups = new Map([
+  ["vulnerabilityreports", "aquasecurity.github.io"],
+  ["helmreleases", "helm.toolkit.fluxcd.io"],
+  ["backups", "velero.io"],
   ["pods", "core"],
   ["services", "core"],
   ["endpointslices", "discovery.k8s.io"],
@@ -62,7 +113,12 @@ export function makeTarget(
     clusterId: pin.clusterId,
     generation: pin.generation,
     group,
-    version: "v1",
+    version:
+      resource === "vulnerabilityreports"
+        ? "v1alpha1"
+        : resource === "helmreleases"
+          ? "v2"
+          : "v1",
     resource,
     namespace,
     name,
@@ -174,6 +230,18 @@ export function normalizeContext(
     return range ? { target: { ...target, ...range }, intent } : null;
   }
   if (source.since !== undefined || source.until !== undefined) return null;
+  if (isAnalysis(intent)) {
+    return target.uid !== "absent" &&
+      analysisActions[intent].resources.includes(target.resource)
+      ? { intent, target }
+      : null;
+  }
+  if (
+    ["vulnerabilityreports", "helmreleases", "backups"].includes(
+      target.resource,
+    )
+  )
+    return null;
   if (
     intent === "investigate" ||
     (intent === "review-change" &&
@@ -219,6 +287,15 @@ export function contextRequest(
       "/",
     ),
   };
+  if (isAnalysis(intent)) {
+    if (
+      t.uid === "absent" ||
+      !analysisActions[intent].resources.includes(t.resource) ||
+      !allows(intent, "check")
+    )
+      return null;
+    return { ...pin, intent: "investigate" as const, tool: intent };
+  }
   if (intent === "explain-selection") {
     return t.since &&
       t.until &&
@@ -244,6 +321,7 @@ export function contextRequest(
 }
 
 export function questionFor({ target, intent }: AIContext) {
+  if (isAnalysis(intent)) return analysisActions[intent].question;
   if (intent === "explain-selection")
     return "Explain these log lines. What should I check next?";
   if (intent === "review-change")

@@ -62,7 +62,8 @@ func (c *Collector) Tools() []ai.Tool {
 			continue
 		}
 		switch t.ID {
-		case "deployment-status", "metadata", "events", "rollout", "checks", "dependency-graph", "metrics", "logs", "connectivity", "network-policy", "volume":
+		case "deployment-status", "metadata", "events", "rollout", "checks", "dependency-graph", "metrics", "logs", "connectivity", "network-policy", "volume",
+			"findings", "helm-summary", "backup", "change-history", "resource-requests":
 			tools[i].Collect = func(ctx context.Context, s contract.Scope, target string) (ai.Source, error) {
 				src, _, err := c.source(ctx, s, t, target)
 				return src, err
@@ -119,7 +120,7 @@ func (c *Collector) authorize(ctx context.Context, s contract.Scope, ref ai.Tool
 func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw string) (ai.Source, contract.Decision, error) {
 	deny := func(err error) (ai.Source, contract.Decision, error) { return ai.Source{}, contract.Decision{}, err }
 	p, ok := parsePin(raw)
-	if !ok || s.ContextTarget != "" && raw != s.ContextTarget ||
+	if !ok || s.ContextTarget != "" && raw != s.ContextTarget || !ai.AnalysisTarget(t.ID, raw) ||
 		!slices.Contains(s.Tools, t.ID) || !slices.Contains(s.Fields, t.Field) || !slices.Contains(s.Targets, raw) || !slices.Contains(s.Namespaces, p.namespace) ||
 		(t.ID == "logs" && s.Profile != "extended" && s.Profile != "balanced") {
 		return deny(contract.ErrDispatchDenied)
@@ -165,6 +166,8 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 		src, err = rolloutSource(root, src)
 	case "connectivity", "network-policy", "volume":
 		src, err = infrastructureSource(root, src)
+	case "findings", "helm-summary", "backup", "change-history", "resource-requests":
+		src, err = analysisSource(root, src, t.ID)
 	case "events":
 		src, err = eventSource(ctx, dyn, root, src)
 	case "checks", "dependency-graph":

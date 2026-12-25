@@ -51,6 +51,7 @@ import type {
   VeleroStatus,
 } from "@/lib/velero-types.ts";
 import { getPhaseCategory } from "@/lib/velero-types.ts";
+import { AnalysisPicker } from "@/src/components/ai/AnalysisPicker.tsx";
 import VeleroBackupWizard from "@/src/islands/VeleroBackupWizard.tsx";
 import VeleroRestoreWizard from "@/src/islands/VeleroRestoreWizard.tsx";
 import VeleroScheduleWizard from "@/src/islands/VeleroScheduleWizard.tsx";
@@ -113,6 +114,7 @@ export default function VeleroDashboard({
   const isClient = useIsClient();
   const [status, setStatus] = useState<VeleroStatus | null>(null);
   const [backups, setBackups] = useState<Backup[]>([]);
+  const [backupEpoch, setBackupEpoch] = useState<number>();
   const [restores, setRestores] = useState<Restore[]>([]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [locations, setLocations] = useState<LocationsResponse | null>(null);
@@ -246,6 +248,7 @@ export default function VeleroDashboard({
   }, [initialTab, rubrik]);
 
   async function fetchData() {
+    const pin = clusterEpoch.peek();
     try {
       const [statusRes, backupsRes, restoresRes, schedulesRes, locationsRes] =
         await Promise.all([
@@ -257,6 +260,7 @@ export default function VeleroDashboard({
         ]);
       setStatus(statusRes.data);
       setBackups(Array.isArray(backupsRes.data) ? backupsRes.data : []);
+      setBackupEpoch(pin);
       setRestores(Array.isArray(restoresRes.data) ? restoresRes.data : []);
       setSchedules(Array.isArray(schedulesRes.data) ? schedulesRes.data : []);
       setLocations(locationsRes.data);
@@ -553,15 +557,30 @@ export default function VeleroDashboard({
                     objectNames={rubrikObjectNames}
                   />
                 ) : initialTab === "backups" ? (
-                  <BackupsResourceTable
-                    backups={veleroListed("backups") ? filteredBackups : []}
-                    deleting={deleting}
-                    onDelete={(ns, name) =>
-                      setPendingDelete({ kind: "backup", ns, name })
-                    }
-                    rubrik={filteredRubrik}
-                    onOpenRubrik={openRubrikPanel}
-                  />
+                  <>
+                    {veleroListed("backups") && epoch === backupEpoch && (
+                      <AnalysisPicker
+                        intent="backup"
+                        sources={filteredBackups.map((b) => ({
+                          clusterId: cluster,
+                          resource: "backups",
+                          group: "velero.io",
+                          namespace: b.namespace,
+                          name: b.name,
+                          uid: b.uid,
+                        }))}
+                      />
+                    )}
+                    <BackupsResourceTable
+                      backups={veleroListed("backups") ? filteredBackups : []}
+                      deleting={deleting}
+                      onDelete={(ns, name) =>
+                        setPendingDelete({ kind: "backup", ns, name })
+                      }
+                      rubrik={filteredRubrik}
+                      onOpenRubrik={openRubrikPanel}
+                    />
+                  </>
                 ) : (
                   <SchedulesResourceTable
                     schedules={

@@ -1650,3 +1650,18 @@ Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
 Unset the variable and verify one clean version 59 row. Rollback refuses
 if any knowledge, including unpurged tombstones, or related audit events
 remain. Keep schema 60 on refusal.
+
+000061 AI analysis and collaboration
+
+Adds Security, Compliance and Cost Optimization read-only specialists and
+marks encrypted knowledge bodies containing annotations. The seeds grant
+no access on their own. No background scanning or inference is started.
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 61
+
+Unset the variable and verify one clean version 60 row. The rollback refuses
+while any annotated content remains, including unpurged tombstones, or any
+new specialist has run or changed. Keep schema 61 and its matching binary on
+refusal. An older binary cannot decrypt annotated bodies.

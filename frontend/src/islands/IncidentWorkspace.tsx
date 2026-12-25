@@ -19,6 +19,7 @@ import {
   pageItems,
   sortTimeline,
 } from "@/lib/incident-types.ts";
+import { AnalysisPicker } from "@/src/components/ai/AnalysisPicker.tsx";
 import { CapturePanel } from "@/src/components/incidents/CapturePanel.tsx";
 import { ExportMenu } from "@/src/components/incidents/ExportMenu.tsx";
 import {
@@ -403,6 +404,25 @@ export default function IncidentWorkspace({ id }: { id: string }) {
             )}
             {items.length > 0 && (
               <div aria-busy={busy}>
+                <AnalysisPicker
+                  intent="change-history"
+                  sources={items.flatMap((item) =>
+                    item.withheld ||
+                    item.source.identityWeak ||
+                    item.source.clusterId !== inc.clusterId
+                      ? []
+                      : [
+                          {
+                            clusterId: inc.clusterId,
+                            resource: item.source.resource,
+                            name: item.source.name,
+                            namespace: item.source.namespace,
+                            uid: item.source.uid,
+                            group: item.source.apiGroup,
+                          },
+                        ],
+                  )}
+                />
                 <IncidentEvidenceTimeline items={items} />
               </div>
             )}

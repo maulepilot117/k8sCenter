@@ -33,6 +33,10 @@ type Source struct {
 type Check struct{ Kind, Target string }
 
 type Memory struct {
+	// Store loads comments only with the authorized body. They are exposed
+	// exclusively by the team timeline, never by a memory read or export.
+	Annotations []Annotation `json:"-"`
+
 	ValidUntil time.Time `json:"-"` // request-scoped, never persisted
 	ID         string    `json:"id"`
 	Kind       string    `json:"kind"`

@@ -21,14 +21,15 @@ func TestAISavePlan(t *testing.T) {
 		t.Fatalf("seed: %+v %v", a, err)
 	}
 	catalog, err := s.Agents(ctx, "", 10, 0)
-	if err != nil || len(catalog) != 5 {
+	if err != nil || len(catalog) != 8 {
 		t.Fatalf("deployment missing from agent catalog: %v", err)
 	}
 	levels := map[string]int{}
 	for _, agent := range catalog {
 		levels[agent.ID] = int(agent.Config.MaxLevel)
 	}
-	if !reflect.DeepEqual(levels, map[string]int{"general": 1, "sre": 1, "deployment": 2, "networking": 1, "storage": 1}) {
+	if !reflect.DeepEqual(levels, map[string]int{"general": 1, "sre": 1, "deployment": 2, "networking": 1, "storage": 1,
+		"security": 1, "compliance": 1, "cost-optimization": 1}) {
 		t.Fatalf("unexpected builtin authority: %v", levels)
 	}
 	if err := NewClusterStore(s.db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"); err != nil {

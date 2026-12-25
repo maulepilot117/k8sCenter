@@ -35,6 +35,10 @@ func (s *Server) registerAIKnowledge(ar chi.Router) {
 	ar.Patch(shares+"/{item}", aiAdmission(1, 5, s.aiWork(s.handleKnowledge("updateShare"))))
 	ar.Delete(shares+"/{item}", aiAdmission(1, 5, s.handleKnowledge("revoke")))
 	ar.Get(shares+"/{item}/events", aiAdmission(4, 16, s.handleKnowledge("resume")))
+	const team = "/ai/investigations/{id}"
+	ar.Get(team+"/timeline", aiAdmission(4, 16, s.handleKnowledge("timeline")))
+	ar.Post(team+"/annotations", aiAdmission(1, 5, s.aiWork(s.handleKnowledge("annotate"))))
+	ar.Post(team+"/exports", aiAdmission(1, 5, s.handleKnowledge("report")))
 }
 
 // Check the sign-in family before doing work and again after the durable
@@ -136,13 +140,16 @@ func (s *Server) serveKnowledge(w http.ResponseWriter, r *http.Request, u *auth.
 	r = r.WithContext(ctx)
 	action := "knowledge.read"
 	switch op {
-	case "save", "correct", "forget", "invite", "updateShare", "revoke":
+	case "save", "correct", "forget", "invite", "updateShare", "revoke", "annotate":
 		action = "knowledge.write"
 	}
 	var data any
 	entry := contract.AuditEntry{ActorID: u.ID, ClusterID: k.Cluster, Action: action}
+	if op == "annotate" || op == "report" || op == "timeline" {
+		entry.Tool = op
+	}
 	var recorder ai.Recorder = s.AI.Audit
-	if op == "save" || op == "invite" || op == "correct" || op == "updateShare" {
+	if op == "save" || op == "invite" || op == "correct" || op == "updateShare" || op == "annotate" {
 		if op == "save" || op == "invite" {
 			entry.OperationID = knowledgeOperation(r, u.ID, k.Cluster)
 		}
@@ -159,8 +166,11 @@ func (s *Server) serveKnowledge(w http.ResponseWriter, r *http.Request, u *auth.
 		data, err = knowledgeRequest(w, r, k, u, op, entry.OperationID)
 		if err == nil {
 			e.Verdict = "allow"
+			if timeline, ok := data.(knowledge.Timeline); ok {
+				e.Target = timeline.Share.ID + "/" + strconv.FormatInt(timeline.Share.Revision, 10)
+			}
 			// Trace corrections without retaining replaced text in the audit log.
-			if action == "knowledge.write" {
+			if action == "knowledge.write" && op != "annotate" {
 				e.Target = chi.URLParam(r, "item")
 				if saved, ok := data.(knowledge.Memory); ok {
 					e.Target = saved.ID + "/" + strconv.FormatInt(saved.Revision, 10)
@@ -175,6 +185,10 @@ func (s *Server) serveKnowledge(w http.ResponseWriter, r *http.Request, u *auth.
 	// outcome was being recorded. Never deliver a stale revision.
 	if err == nil {
 		switch v := data.(type) {
+		case knowledge.Timeline:
+			if !k.StillVisible(r.Context(), u, v.Share) {
+				err = contract.ErrNoJob
+			}
 		case shareSnapshot:
 			if !k.StillVisible(r.Context(), u, v.item) {
 				err = contract.ErrNoJob
@@ -214,10 +228,40 @@ func knowledgeRequest(w http.ResponseWriter, r *http.Request, k *knowledge.Knowl
 	if item != "" && !validConnectionID(item) || investigation != "" && !validConnectionID(investigation) {
 		return nil, contract.ErrInvalidJob
 	}
-	if op != "resume" && op != "owned" && r.URL.RawQuery != "" || r.Method == http.MethodGet && r.ContentLength != 0 {
+	if op != "resume" && op != "owned" && op != "timeline" && r.URL.RawQuery != "" || r.Method == http.MethodGet && r.ContentLength != 0 {
 		return nil, contract.ErrInvalidJob
 	}
 	switch op {
+	case "timeline":
+		share := r.URL.Query().Get("share")
+		if !validConnectionID(share) || r.URL.RawQuery != "share="+share {
+			return nil, contract.ErrInvalidJob
+		}
+		return k.Team(ctx, u, investigation, share, 0)
+	case "annotate":
+		var in struct {
+			ShareID  string `json:"shareId"`
+			Revision int64  `json:"revision"`
+			Content  string `json:"content"`
+		}
+		if !decodeAI(w, r, &in) || !validConnectionID(in.ShareID) || in.Revision < 1 {
+			return nil, contract.ErrInvalidJob
+		}
+		return k.Annotate(ctx, u, investigation, in.ShareID, in.Revision, in.Content)
+	case "report":
+		var in struct {
+			ShareID  string `json:"shareId"`
+			Revision int64  `json:"revision"`
+		}
+		if !decodeAI(w, r, &in) || !validConnectionID(in.ShareID) || in.Revision < 1 {
+			return nil, contract.ErrInvalidJob
+		}
+		t, err := k.Team(ctx, u, investigation, in.ShareID, in.Revision)
+		if err != nil {
+			return nil, err
+		}
+		t.Report = t.ReviewedReport()
+		return t, nil
 	case "owned":
 		after := r.URL.Query().Get("after")
 		if r.URL.RawQuery != "" && (r.URL.RawQuery != "after="+after || !validConnectionID(after)) {

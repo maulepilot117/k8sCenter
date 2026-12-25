@@ -88,6 +88,31 @@ stale edit or a future revision returns 409. A changed registration, grant,
 route revision, resource UID or subresource permission can hide all of a
 mixed summary. Recreate a summary using newly authorized evidence.
 
+## Work with an investigation team
+
+Open **AI workspace** and select an existing, saved investigation.
+Choose **Share investigation**, write the summary you want colleagues to
+see and enter account IDs or Kubernetes groups. The recipients open
+**Memory** and select the summary. An invitation conveys no approval rights.
+Only people who can still read every source can see the discussion.
+
+The evidence timeline shows authorized source references and comments.
+Use **Review report** to inspect the incident report before exporting it.
+Check the incident audience separately before attaching any download.
+Revocation cannot remove files that someone already downloaded.
+
+| Operation under `/investigations/{id}` | Request |
+| --- | --- |
+| Inspect evidence and comments | `GET /timeline?share={item}` |
+| Add a comment | `POST /annotations` with `{"shareId":"…","revision":1,"content":"Rollout confirmed"}` |
+| Generate the reviewed report | `POST /exports` with `{"shareId":"…","revision":2}` |
+
+A share holds up to 32 comments of 1,024 bytes each. A new comment
+advances the share revision. Reopen the timeline after a conflict.
+Correcting the summary or changing its audience clears the discussion.
+Comments stay out of regular memory exports and model requests. To
+withdraw the invitation, open it and choose **Revoke access**.
+
 ## Use an item in an investigation
 
 Include `"temporary":true` and a single `memoryId` in a new investigation.

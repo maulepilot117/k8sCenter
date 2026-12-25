@@ -74,12 +74,15 @@ func TestAIKnowledgeMigration(t *testing.T) {
 	if v, dirty, err := m.Version(); v != 59 || dirty || err != nil || columnExists(t, pool, "ai_knowledge", "id") {
 		t.Fatal(v, dirty, err)
 	}
-	if err := m.Migrate(60); err != nil {
+	if err := m.Migrate(61); err != nil {
 		t.Fatal(err)
 	}
 	s := NewAIStore(&DB{Pool: pool}, "local", testAIKey)
 	item, err := s.PutKnowledge(ctx, knowledgeFixture())
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RollbackAIAnalysisMigration(ctx, url); err != nil {
 		t.Fatal(err)
 	}
 	if err := RollbackAIKnowledgeMigration(ctx, url); !isPgError(err, "P0001") {

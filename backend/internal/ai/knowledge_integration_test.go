@@ -140,9 +140,19 @@ func TestAIKnowledgeInvestigation(t *testing.T) {
 	if _, err = i.Detail(ctx, viewer, "local", roots[0]); err == nil {
 		t.Fatal("shared private history")
 	}
+	share, err := k.Save(ctx, owner, "", knowledge.Input{Kind: "share", SourceIDs: roots[1:], Content: "Reviewed deployment", Audience: knowledge.Audience{Groups: []string{"oncall"}}})
+	must(err)
+	timeline, err := k.Team(ctx, viewer, roots[1], share.ID, share.Revision)
+	must(err)
+	if report := timeline.ReviewedReport(); !strings.Contains(report, share.Content) || strings.Contains(report, "private discussion") || strings.Contains(report, pref.Content) {
+		t.Fatal("report must include only reviewed material")
+	}
 	viewer.KubernetesGroups = nil
 	if _, err = k.Read(ctx, viewer, m.ID); err == nil {
 		t.Fatal("group revocation bypass")
+	}
+	if _, err = k.Team(ctx, viewer, roots[1], share.ID, share.Revision); err == nil {
+		t.Fatal("revoked viewer retained timeline")
 	}
 	viewer.KubernetesGroups = []string{"oncall"}
 	must(deployments.Delete(ctx, "second", metav1.DeleteOptions{}))
@@ -152,5 +162,9 @@ func TestAIKnowledgeInvestigation(t *testing.T) {
 	if _, err = k.Export(ctx, viewer, m.ID); err == nil {
 		t.Fatal("exported revoked content")
 	}
+	if _, err = k.Team(ctx, viewer, roots[1], share.ID, share.Revision); err == nil {
+		t.Fatal("report remained visible after source deletion")
+	}
+	must(k.ForgetBound(ctx, owner, share.ID, share.Revision, roots[1]))
 	must(k.Forget(ctx, owner, m.ID, m.Revision))
 }

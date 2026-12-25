@@ -2,6 +2,8 @@ import { Button } from "@/components/ui/Button.tsx";
 import { useAuth } from "@/lib/auth.ts";
 import {
   type AIIntent,
+  analysisActions,
+  isAnalysis,
   normalizeContext,
   openInvestigation,
   type TargetRef,
@@ -27,8 +29,9 @@ export function AskAI({ target, intent, disabledReason }: AskAIProps) {
   const context =
     target && normalizeContext(target, intent, { clusterId, generation });
   if (!target && !disabledReason) return null;
-  const label =
-    intent === "review-change"
+  const label = isAnalysis(intent)
+    ? analysisActions[intent].label
+    : intent === "review-change"
       ? "Review change with AI"
       : intent === "explain-selection"
         ? "Explain selection"

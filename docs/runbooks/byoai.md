@@ -215,9 +215,11 @@ cross-compilation provide no hardware measurements.
    ordinary activity and zero new provider calls. Reconcile uncertain
    changes individually. Never automatically undo workloads.
 4. Prefer a forward repair. Only on a restored, isolated copy at clean
-   migration 60 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
-   and run `go run ./cmd/rollback-ai-policy -from 60` from `backend`.
-   The downgrade to 59 refuses retained knowledge, tombstones and knowledge
+   migration 61 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
+   and run `go run ./cmd/rollback-ai-policy -from 61` from `backend`.
+   The downgrade to 60 refuses retained annotations and specialists with
+   changes or dependencies. Keep the current backend to read or rotate
+   annotated shares. A further downgrade to 59 refuses retained knowledge, tombstones and knowledge
    audit records. Unset the variable after the drill.
    Preserve the guard and restore the tested backup if necessary.
 5. Attach the clean revision, environment, profile, migration head, build

@@ -210,6 +210,7 @@ type Action =
   | { kind: "message"; message: string; pod?: string }
   | {
       kind: "create";
+      memoryId?: string;
       context?: AIContext;
       model: EligibleModel;
       message: string;
@@ -275,6 +276,7 @@ export function useInvestigation(
               action.message,
               action.temporary,
               action.context,
+              action.memoryId,
             );
             signal.throwIfAborted();
             if (!validThread(result.id))

@@ -759,6 +759,24 @@ an interrupted run as closed to new pins. Start a new investigation to retry.
 See [Knowledge and sharing](../../../docs/runbooks/byoai-knowledge.md) for the
 authenticated memory API, temporary model use, deletion and restore procedure.
 
+Migration 61 adds Security, Compliance and Cost Optimization to the same
+worker pool. Use a scoped grant with the `check` field, the exact target
+including UID and one of these version 1 tools. Opening the panel sends
+no model request. Verify the projection and consent before transfer.
+
+| Tool | Evidence and limits |
+| --- | --- |
+| `findings` | Severity counts from a readable Trivy VulnerabilityReport. No scans start. |
+| `helm-summary` | Flux HelmRelease status or counts from a Helm-managed Deployment. No Helm storage Secrets or values. |
+| `backup` | Velero Backup status. Verify volume coverage and restore separately. |
+| `change-history` | Apply and update counts and latest timestamp from managed fields. Use audit logs for historical attribution. |
+| `resource-requests` | CPU and memory requests for app containers, with missing values identified. Pricing is unavailable. |
+
+Private notes, raw reports and change receipts are excluded. Each tool
+performs a fresh authorized read of the target. The optional metrics
+tool requires a separate `metrics` grant. Correct or revoke annotated
+shares and let cleanup finish before attempting an isolated downgrade.
+
 ## Private investigations
 
 Enable AI and its private worker listener. Configure a shared connection,

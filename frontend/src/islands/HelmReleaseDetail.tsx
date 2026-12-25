@@ -7,6 +7,7 @@ import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable, { type Column } from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { ApiError, apiDelete, apiGet } from "@/lib/api.ts";
+import { type ClusterTarget, currentTarget } from "@/lib/cluster.ts";
 import {
   type HelmReleaseDetail as Detail,
   type HelmManagedBy,
@@ -18,6 +19,7 @@ import {
   helmStatusExplanation,
 } from "@/lib/helm-types.ts";
 import { resourceHref } from "@/lib/k8s-links.ts";
+import { HelmAnalysis } from "@/src/components/ai/AnalysisPicker.tsx";
 import { selectedCluster } from "@/src/lib/cluster.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useHelmProgress } from "@/src/lib/use-helm-progress.ts";
@@ -229,6 +231,7 @@ export default function HelmReleaseDetail({
   const isClient = useIsClient();
   const cluster = useSignalValue(selectedCluster);
   const [release, setRelease] = useState<Detail | null>(null);
+  const [releasePin, setReleasePin] = useState<ClusterTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<HelmSourceInfo | null>(null);
   const [reloads, setReloads] = useState(0);
@@ -248,8 +251,14 @@ export default function HelmReleaseDetail({
     apiGet<HelmSourceInfo>(`${path}/source`)
       .then((res) => !cancelled && setInfo(res.data))
       .catch(() => !cancelled && setInfo(null));
-    apiGet<Detail>(path)
-      .then((res) => !cancelled && setRelease(res.data))
+    const pin = currentTarget();
+    apiGet<Detail>(path, { clusterId: pin.clusterId })
+      .then((res) => {
+        if (!cancelled) {
+          setReleasePin(pin);
+          setRelease(res.data);
+        }
+      })
       .catch((err) => {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 404) {
@@ -362,6 +371,7 @@ export default function HelmReleaseDetail({
               </>
             }
           >
+            <HelmAnalysis release={release} pin={releasePin} />
             {writable && (
               <>
                 {canUpgrade && (
