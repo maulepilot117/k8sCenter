@@ -44,6 +44,7 @@ TestAIAnalysisMigration TestAIAnalysisSpecialists
 TestAIPinnedSchema TestAIMCPRoutes TestAIMCPMigration TestAIMCPRegistry
 TestAIMCPCredential TestAIMCPPreview TestAIMCPPause TestAIMCPInFlightQuarantine TestAIMCPTransport
 TestAIMCPActorFailureIsolation TestAIMCPSessionFence TestAIMCPReviewBoundary TestAIMCPClosedSchemas
+TestAIMCPDispatchAudit TestAIMCPAuditRetention TestAIMCPEvidenceContract
 """.split()
 
 class Blocked(Exception):

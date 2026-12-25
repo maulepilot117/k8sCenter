@@ -88,6 +88,13 @@ extra properties and nested structures are unsupported. Return matching
 
 ## Stop and recover
 
+- In the audit log, group `mcp.invoke` events by operation ID. The initial
+  attempt records the request. A separate attempt with an allow decision
+  must be durable before dispatch. It identifies the caller, reviewer,
+  tool, approval ID and destination. The route contains the HTTPS origin
+  and a SHA-256 fingerprint of the full normalized URL so the path stays
+  private. This evidence survives cluster removal until audit expiry.
+  An allow decision alone does not establish that a call completed.
 - Use **Revoke credential** to remove your local credential and previews.
   Revoke the bearer with the remote issuer separately. A global AI pause
   blocks new work and cancels in-flight work. It cannot recall bytes sent.

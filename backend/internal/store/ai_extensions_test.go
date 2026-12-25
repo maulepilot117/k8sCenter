@@ -306,6 +306,28 @@ func TestAIMCPPreview(t *testing.T) {
 	}
 }
 
+func TestAIMCPAuditRetention(t *testing.T) {
+	ctx := t.Context()
+	s, _, a, tool := mcpFixture(t)
+	grant := contract.AuditEntry{
+		Action: "mcp.invoke", Verdict: "allow", Phase: "attempt",
+		OperationID: uuid.NewString(), AttemptID: uuid.NewString(),
+		ActorID: a.ActorID, ApproverID: tool.Reviewer, ClusterID: a.ClusterID, BindingID: a.BindingID,
+		Tool: tool.Name, Target: tool.ID, RouteID: "https://server.invalid/sha256/" + strings.Repeat("c", 64),
+	}
+	if err := s.Record(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := s.db.Pool.Exec(ctx, "DELETE FROM clusters WHERE is_local"); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("remove registration", err)
+	}
+	history, err := s.ListAudit(ctx, contract.AuditFilter{OperationID: grant.OperationID})
+	if err != nil || len(history) != 1 || history[0].RouteID != grant.RouteID || history[0].ApproverID != tool.Reviewer ||
+		history[0].Target != tool.ID || history[0].Verdict != "allow" {
+		t.Fatal("lost dispatch authorization after cluster deletion", err)
+	}
+}
+
 func TestAIMCPInFlightQuarantine(t *testing.T) {
 	ctx := t.Context()
 	s, r, a, tool := mcpFixture(t)

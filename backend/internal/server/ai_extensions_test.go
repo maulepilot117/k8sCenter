@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -148,6 +149,103 @@ func TestAIMCPRoutes(t *testing.T) {
 	check(admin, "POST", review+"/"+repo.tool.ID+"/disable", "{}", 200)
 	if repo.tool.State != "disabled" {
 		t.Fatal("tool stayed active")
+	}
+}
+
+type mcpAuditLog struct {
+	ai.AuditStore
+	entries   []contract.AuditEntry
+	failAllow bool
+}
+
+func (a *mcpAuditLog) Record(_ context.Context, e contract.AuditEntry) error {
+	if a.failAllow && e.Verdict == "allow" && e.Phase == "attempt" {
+		return ai.ErrAuditUnavailable
+	}
+	a.entries = append(a.entries, e)
+	return nil
+}
+
+func TestAIMCPDispatchAudit(t *testing.T) {
+	svc, _ := aiFixture(t)
+	log := &mcpAuditLog{AuditStore: svc.Audit}
+	svc.Audit = log
+	repo := &mcpRepo{controlStore: &controlStore{PolicyStore: svc.Store}}
+	svc.Store = repo
+	svc.Router = &ai.Router{Destinations: &ai.DestinationPolicy{}}
+	svc.Pause = ai.NewPauseController(t.Context(), repo, nil)
+	srv, admin, user := aiAuditServer(t, svc)
+	users := map[string]*auth.User{admin.ID: admin, user.ID: user}
+	for _, u := range users {
+		srv.Sessions.Store(auth.RefreshSession{Token: u.SessionID, SessionID: u.SessionID, UserID: u.ID, Provider: u.Provider, ExpiresAt: time.Now().Add(time.Hour)})
+	}
+	svc.Session = func(_ context.Context, id, sid string) (*auth.User, time.Time, error) {
+		return users[id], time.Now().Add(time.Minute), nil
+	}
+	const endpoint = "https://example.com/private-path"
+	res := aiRequest(t, srv, admin, "POST", "/api/v1/ai/admin/tools/mcp", strings.Replace(mcpBody, "https://example.com/mcp", endpoint, 1))
+	if res.Code != 200 {
+		t.Fatal(res.Code)
+	}
+	base := "/api/v1/ai/tools/mcp/" + repo.tool.ID
+	repo.tool.CredentialVersion = 1
+	// Leave the bearer empty so even an authorized call stops before networking.
+	reads := 0
+	repo.afterRead = func() {
+		reads++
+		if len(log.entries) != 2 || log.entries[1].Verdict != "allow" || log.entries[1].Phase != "attempt" {
+			t.Error("credential read before durable authorization")
+		}
+	}
+	preview := func() string {
+		t.Helper()
+		if res := aiRequest(t, srv, user, "POST", base+"/preview", `{"arguments":{"minutes":23}}`); res.Code != 200 {
+			t.Fatal(res.Code)
+		}
+		return fmt.Sprintf(`{"nonce":%q,"digest":%q,"consent":true,"arguments":{"minutes":23}}`, repo.nonce, repo.digest)
+	}
+	invoke := func(body string, status int) {
+		t.Helper()
+		log.entries = nil
+		if res := aiRequest(t, srv, user, "POST", base+"/invoke", body); res.Code != status {
+			t.Fatalf("invoke status %d want %d", res.Code, status)
+		}
+		if status != 502 {
+			for _, e := range log.entries {
+				if e.Verdict == "allow" {
+					t.Fatal("unexpected authorization")
+				}
+			}
+		}
+	}
+	approval := preview()
+	invoke(strings.Replace(approval, "true", "false", 1), 400)
+	log.failAllow = true
+	invoke(approval, 503)
+	if reads != 0 || repo.nonce != "" {
+		t.Fatal("failed audit allowed dispatch or reuse")
+	}
+	log.failAllow = false
+	invoke(approval, 409)
+	approval = preview()
+	invoke(approval, 502)
+	if reads != 1 || len(log.entries) != 4 {
+		t.Fatalf("reads %d events %d", reads, len(log.entries))
+	}
+	outer, allow, outcome := log.entries[0], log.entries[1], log.entries[2]
+	route := fmt.Sprintf("https://example.com/sha256/%x", sha256.Sum256([]byte(endpoint)))
+	if allow.OperationID != outer.OperationID || allow.AttemptID == outer.AttemptID || allow.Action != "mcp.invoke" ||
+		allow.ActorID != user.ID || allow.ApproverID != admin.ID || allow.Target != repo.tool.ID || allow.Tool != "status" ||
+		allow.ClusterID != "local" || allow.BindingID != "binding" || allow.PolicyRev != outer.PolicyRev || allow.RouteID != route ||
+		outcome.AttemptID != allow.AttemptID || outcome.Outcome != "failure" {
+		t.Fatal("missing dispatch identity, destination or outcome")
+	}
+	if raw := fmt.Sprint(log.entries); strings.Contains(raw, "private-path") || strings.Contains(raw, "minutes") {
+		t.Fatal("audit leaked request details")
+	}
+	invoke(approval, 409)
+	if reads != 1 {
+		t.Fatal("replay reached the credential gate")
 	}
 }
 

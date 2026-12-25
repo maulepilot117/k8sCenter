@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -280,7 +281,7 @@ func (x *mcpRequest) run(w http.ResponseWriter, r *http.Request, op string, e *c
 		}
 		return ack, x.repo.SetMCPCredential(ctx, x.scope, x.id, in.Token)
 	}
-	return x.transfer(w, r, op, tool)
+	return x.transfer(w, r, op, tool, *e)
 }
 
 type mcpPreview struct {
@@ -294,7 +295,7 @@ type mcpPreview struct {
 
 // Validate the original bytes before canonicalizing. Only closed sets of
 // booleans and safe integers are allowed. No implicit evidence or prompts.
-func (x *mcpRequest) transfer(w http.ResponseWriter, r *http.Request, op string, tool mcp.Tool) (any, error) {
+func (x *mcpRequest) transfer(w http.ResponseWriter, r *http.Request, op string, tool mcp.Tool, dispatch contract.AuditEntry) (any, error) {
 	ctx := r.Context()
 	var body struct {
 		Arguments json.RawMessage `json:"arguments"`
@@ -350,11 +351,29 @@ func (x *mcpRequest) transfer(w http.ResponseWriter, r *http.Request, op string,
 	if err = x.repo.ConsumeMCP(ctx, a, tool.ID, approval.Nonce, digest); err != nil {
 		return nil, err
 	}
-	a.Authorize = x.authorize
-	a.Quarantine = x.quarantine
-	out, err := mcp.NewClient(x.svc.Router.Destinations).Invoke(ctx, a, tool, canonical)
+	// A request attempt alone cannot prove consent. Persist a distinct allow
+	// attempt under the same operation before even reading the credential.
+	// Keep the reviewed origin and a path-safe identity after registry deletion.
+	endpoint, err := url.Parse(tool.Endpoint)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || tool.Reviewer == "" {
+		return nil, errAIDenied
+	}
+	dispatch.ApproverID = tool.Reviewer
+	dispatch.RouteID = fmt.Sprintf("https://%s/sha256/%x", endpoint.Host, sha256.Sum256([]byte(tool.Endpoint)))
+	dispatch.Verdict = "allow"
+	var out mcp.Evidence
+	err = ai.RunAudited(ctx, x.svc.Audit, dispatch, func(*contract.AuditEntry) error {
+		a.Authorize = x.authorize
+		a.Quarantine = x.quarantine
+		var callErr error
+		out, callErr = mcp.NewClient(x.svc.Router.Destinations).Invoke(ctx, a, tool, canonical)
+		if callErr != nil {
+			return errRemoteMCP
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, errRemoteMCP
+		return nil, err
 	}
 	return out, nil
 }
