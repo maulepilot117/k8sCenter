@@ -71,6 +71,7 @@ const originalChannel = Object.getOwnPropertyDescriptor(
 );
 let invalidate: () => void;
 let health: string;
+let serviceDrift: boolean;
 const approve = () =>
   fireEvent.click(body().getByRole("button", { name: "Approve change" }));
 beforeEach(() => {
@@ -110,6 +111,7 @@ beforeEach(() => {
     },
   });
   health = "failed";
+  serviceDrift = false;
   calls.length = 0;
   globalThis.fetch = (async (input: string, init: RequestInit) => {
     const path = String(input).split("/api/v1/")[1];
@@ -138,14 +140,20 @@ beforeEach(() => {
             status: "succeeded",
             receiptId: deployment,
           },
-          { operationId: service, status: "skipped" },
+          {
+            operationId: service,
+            status: serviceDrift ? "succeeded" : "skipped",
+          },
         ],
       });
     if (path === `ai/operations/${operationId}/verify`)
       return json({
         operationId,
         items: [
-          { operationId: service, status: "skipped" },
+          {
+            operationId: service,
+            status: serviceDrift ? "drifted" : "skipped",
+          },
           {
             operationId: deployment,
             status: health,
@@ -445,9 +453,10 @@ test("rerendering the same preview keeps an in-flight approval bound to its scop
   expect(calls.filter((c) => c.payload)).toHaveLength(1);
 });
 
-test("a progressing rollout stops at the deadline, shows unknown and never replays approval", async () => {
+test("deadline marks only progressing rollout unknown, preserves Service drift and never replays approval", async () => {
   current = bundle;
   health = "progressing";
+  serviceDrift = true;
   jest.useFakeTimers();
   const { container } = render(
     <AIChangeReview
@@ -468,6 +477,8 @@ test("a progressing rollout stops at the deadline, shows unknown and never repla
     jest.advanceTimersByTime(120_000);
   });
   expect(container.textContent).toContain("Rollout unknown");
+  expect(container.textContent).toContain("Last observed");
+  expect(container.textContent).toContain("Service configuration drifted");
   const count = calls.length;
   await act(async () => {
     jest.advanceTimersByTime(120_000);
@@ -475,6 +486,34 @@ test("a progressing rollout stops at the deadline, shows unknown and never repla
   expect(calls).toHaveLength(count);
   expect(calls.filter((c) => c.payload)).toHaveLength(1);
 });
+
+test.each([true, false])(
+  "read-only operation recovery with matching plan %s",
+  async (matching) => {
+    operationId = plan.operationId;
+    const { container } = render(
+      <AIChangeReview
+        planID={matching ? plan.id : service}
+        recoverOperation={operationId}
+        onComplete={mock()}
+      />,
+    );
+    await settle();
+    expect(calls.map((c) => c.path).sort()).toEqual(
+      (matching
+        ? [
+            `ai/operations/${operationId}`,
+            `ai/operations/${operationId}/verify`,
+            `changes/${deployment}`,
+          ]
+        : [`ai/operations/${operationId}`]
+      ).sort(),
+    );
+    expect(calls.filter((c) => c.payload)).toHaveLength(0);
+    expect(container.textContent).not.toContain("Approve change");
+    expect(container.textContent?.includes("Rollout failed")).toBe(matching);
+  },
+);
 
 test("drifted rollout is terminal and never implicitly reverted", async () => {
   current = bundle;

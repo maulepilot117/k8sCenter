@@ -6,6 +6,7 @@ import {
   type AIPlanItem,
   type AIVerification,
   changeAPI,
+  validThread,
 } from "@/lib/ai-api.ts";
 import { ApiError } from "@/lib/api.ts";
 import { getReceipt } from "@/lib/change-api.ts";
@@ -25,6 +26,8 @@ import { useExpired } from "./ConsentReview.tsx";
 interface ReviewProps {
   planID: string;
   initialPlan?: AIPlan;
+  recoverOperation?: string;
+  onSubmitting?: (id?: string) => void;
   onComplete: (id: string) => void;
   onEdit?: (plan?: AIPlan) => void;
   onStartOver?: () => void;
@@ -55,6 +58,26 @@ export function AIChangeReview(props: ReviewProps): React.JSX.Element {
     return (
       <p role="status">The session or cluster changed. Start a new preview.</p>
     );
+  // A consumed plan cannot be reopened. The operation locator only allows
+  // authenticated result reads, never another approval or an editable draft.
+  if (props.recoverOperation)
+    return (
+      <section className="space-y-4 wrap-anywhere p-4 text-sm">
+        <h3 className="m-0 font-semibold">Change results</h3>
+        <p>
+          Cluster {pin.clusterId} · registration {pin.generation}
+        </p>
+        <Results
+          key={`${props.recoverOperation}.${props.planID}`}
+          id={props.recoverOperation}
+          planID={props.planID}
+          scope={pin}
+        />
+        <Button variant="secondary" onClick={props.onDismiss}>
+          Close
+        </Button>
+      </section>
+    );
   return <Review key={props.planID} {...props} scope={pin} />;
 }
 
@@ -67,6 +90,7 @@ function Review({
   onStartOver,
   onDismiss,
   onComplete,
+  onSubmitting,
   scope,
 }: ReviewProps & { scope: PinnedScope }) {
   const { clusterId, key } = scope;
@@ -183,7 +207,10 @@ function Review({
         return;
       }
       sent.current = true;
-      id = uuidv4();
+      const next = uuidv4();
+      // Write the opaque locator first, even if the approval response is lost.
+      onSubmitting?.(next);
+      id = next;
       const response = await api.approve(planID, plan.digest, id);
       if (signal.aborted) return;
       setOperationId(id);
@@ -195,16 +222,21 @@ function Review({
         setProblem(
           "Rejection was not confirmed. Check the original preview and any pending operation before editing.",
         );
-      } else if (error instanceof ApiError && error.reason === "plan_conflict")
+      } else if (
+        error instanceof ApiError &&
+        error.reason === "plan_conflict"
+      ) {
+        if (id) onSubmitting?.();
         setMessage(stale);
-      else if (
+      } else if (
         error instanceof ApiError &&
         [400, 401, 403, 404, 428, 429].includes(error.status)
-      )
+      ) {
+        if (id) onSubmitting?.();
         setProblem(
           "Approval unavailable. Check access or request limits, then reject the preview before editing.",
         );
-      else if (id) {
+      } else if (id) {
         // An interrupted response can hide a partial write. Read only the
         // operation we sent, even when the server didn't return its ID.
         setOperationId(id);
@@ -258,7 +290,8 @@ function Review({
             <Results
               plan={plan}
               id={operationId}
-              scopeKey={key}
+              scope={scope}
+              planID={planID}
               onConsumed={retire}
             />
           ) : (
@@ -423,22 +456,25 @@ function ObjectPreview({ item }: { item: AIPlanItem }) {
 
 function Results({
   plan,
+  planID,
   id,
-  scopeKey,
+  scope,
   onConsumed,
 }: {
-  plan: AIPlan;
+  plan?: AIPlan;
+  planID: string;
   id: string;
-  scopeKey: string;
-  onConsumed: () => void;
+  scope: PinnedScope;
+  onConsumed?: () => void;
 }) {
   const [operation, setOperation] = useState<AIOperation>();
   const [snapshot, setSnapshot] = useState<AIVerification>();
   const [unknown, setUnknown] = useState(false);
   useEffect(() => {
     const c = new AbortController();
-    const stop = watchScope(scopeKey, c);
-    const api = changeAPI(plan.clusterId, c.signal);
+    const stop = watchScope(scope.key, c);
+    const api = changeAPI(scope.clusterId, c.signal);
+    let expected: AIPlan | AIOperation | undefined = plan;
     let next: ReturnType<typeof setTimeout>;
     let confirmed = false;
     const deadline = setTimeout(() => {
@@ -454,18 +490,19 @@ function Results({
         if (c.signal.aborted) return;
         if (
           op.operationId !== id ||
-          op.planId !== plan.id ||
-          !matchesOperation(op, plan)
+          op.planId !== planID ||
+          !matchesOperation(op, scope, expected)
         )
           throw new Error();
         if (!confirmed) {
           confirmed = true;
-          onConsumed();
+          expected ??= op;
+          onConsumed?.();
         }
         setOperation(op);
         const live = await api.verify(id);
         if (c.signal.aborted) return;
-        if (live.operationId !== id || !matchesItems(live, plan))
+        if (live.operationId !== id || !matchesItems(live, op))
           throw new Error();
         setSnapshot(live);
         if (
@@ -486,8 +523,9 @@ function Results({
       clearTimeout(deadline);
       clearTimeout(next);
     };
-  }, [id, plan, scopeKey, onConsumed]);
+  }, [id, plan, planID, scope, onConsumed]);
 
+  const items = plan?.items ?? operation?.items ?? [];
   const changed =
     operation?.items.filter((item) =>
       ["succeeded", "diverged"].includes(item.status),
@@ -499,7 +537,7 @@ function Results({
       className="space-y-3"
     >
       <p className="text-xs text-text-secondary">Operation {id}</p>
-      {changed > 0 && changed < plan.items.length && (
+      {changed > 0 && changed < items.length && (
         <strong className="text-warning">Partial execution</strong>
       )}
       {unknown && (
@@ -508,20 +546,28 @@ function Results({
           deciding what to do next.
         </p>
       )}
-      {plan.items.map((item) => {
+      {items.map((item, index) => {
+        const target = plan?.items[index].target;
         const result = operation?.items.find(
           (i) => i.operationId === item.operationId,
         );
         const live = snapshot?.items.find(
           (i) => i.operationId === item.operationId,
         );
-        const status = unknown ? "unknown" : (live?.status ?? "checking");
+        const lastObserved =
+          unknown &&
+          live &&
+          ["healthy", "drifted", "failed", "skipped"].includes(live.status);
+        const status =
+          unknown && !lastObserved ? "unknown" : (live?.status ?? "checking");
         return (
           <article
             key={item.operationId}
             className="space-y-2 rounded-lg border border-border-subtle bg-base p-3"
           >
-            <h4 className="m-0 font-semibold">{item.target}</h4>
+            <h4 className="m-0 font-semibold">
+              {target ?? `Object ${index + 1}`}
+            </h4>
             <p className="m-0">
               Execution · {result?.status ?? (unknown ? "unknown" : "checking")}
             </p>
@@ -534,11 +580,14 @@ function Results({
                     : "text-text-secondary"
               }
             >
+              {lastObserved && "Last observed · "}
               {result?.status === "failed"
                 ? "Write failed"
-                : item.target.startsWith("core/v1/services/")
+                : target?.startsWith("core/v1/services/")
                   ? `Service configuration ${status}`
-                  : `Rollout ${status}`}
+                  : target || live?.generation !== undefined
+                    ? `Rollout ${status}`
+                    : `Verification ${status}`}
             </strong>
             {!unknown && live?.generation !== undefined && (
               <p className="m-0 text-xs text-text-secondary">
@@ -548,7 +597,7 @@ function Results({
               </p>
             )}
             {result?.receiptId === item.operationId && (
-              <Receipt id={item.operationId} plan={plan} scopeKey={scopeKey} />
+              <Receipt id={item.operationId} scope={scope} />
             )}
           </article>
         );
@@ -558,7 +607,10 @@ function Results({
   );
 }
 
-function matchesItems(response: AIOperation | AIVerification, plan: AIPlan) {
+function matchesItems(
+  response: AIOperation | AIVerification,
+  plan: AIPlan | AIOperation,
+) {
   return (
     response.items.length === plan.items.length &&
     plan.items.every((item) =>
@@ -566,34 +618,34 @@ function matchesItems(response: AIOperation | AIVerification, plan: AIPlan) {
     )
   );
 }
-function matchesOperation(op: AIOperation, plan: AIPlan) {
+function matchesOperation(
+  op: AIOperation,
+  scope: PinnedScope,
+  expected?: AIPlan | AIOperation,
+) {
   return (
-    op.clusterId === plan.clusterId &&
-    op.generation === plan.generation &&
-    matchesItems(op, plan)
+    op.clusterId === scope.clusterId &&
+    op.generation === scope.generation &&
+    op.items.length > 0 &&
+    op.items.length <= 2 &&
+    op.items.every((i) => validThread(i.operationId)) &&
+    new Set(op.items.map((i) => i.operationId)).size === op.items.length &&
+    (!expected || matchesItems(op, expected))
   );
 }
 
-function Receipt({
-  id,
-  plan,
-  scopeKey,
-}: {
-  id: string;
-  plan: AIPlan;
-  scopeKey: string;
-}) {
+function Receipt({ id, scope }: { id: string; scope: PinnedScope }) {
   const [receipt, setReceipt] = useState<ReceiptDetail>();
   useEffect(() => {
     const c = new AbortController();
-    const stop = watchScope(scopeKey, c);
+    const stop = watchScope(scope.key, c);
     getReceipt(id, c.signal)
       .then((r) => {
         if (
           !c.signal.aborted &&
           r.operationId === id &&
-          r.clusterId === plan.clusterId &&
-          r.clusterGeneration === plan.generation &&
+          r.clusterId === scope.clusterId &&
+          r.clusterGeneration === scope.generation &&
           !r.targetGenerationChanged &&
           r.documentCount === 1 &&
           r.summary.notRecorded === 0 &&
@@ -605,7 +657,7 @@ function Receipt({
         /* Keep the receipt link when details are unavailable. */
       });
     return stop;
-  }, [id, plan, scopeKey]);
+  }, [id, scope]);
   if (!receipt)
     return (
       <a className="block text-accent" href={receiptHref(id)}>

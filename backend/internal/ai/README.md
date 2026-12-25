@@ -575,6 +575,13 @@ ID on success. A consumed approval cannot be used again. On
 `execution_stopped`, a timeout or a lost response, check the operation
 before making another decision.
 
+The browser records `#operation-{operationId}.{planId}` in the address
+before submitting. Reloading this URL opens a read-only result view.
+The fragment holds only identifiers. It grants no access and includes
+no draft, credentials or session information. If the request was
+interrupted, the operation may still be unavailable. Check the selected
+cluster and reload the result before considering another change.
+
 `GET /api/v1/ai/operations/{operationId}` returns the owner's ordered
 results for the same cluster registration. Match each item to the preview
 by its own operation ID. A started item has a change receipt with that ID.
@@ -599,7 +606,8 @@ expires, status remains available but fresh admission comparisons stop.
 
 `GET /api/v1/ai/operations/{operationId}/verify` takes a read-only
 snapshot with a five-second deadline. The review polls every four seconds
-for up to two minutes, then marks unresolved health unknown. A successful
+for up to two minutes, then marks unresolved health unknown and labels
+terminal findings as last observed. A successful
 write needs a matching receipt, object identity and admitted configuration.
 Deployment health also requires access to status, the current observed
 generation and all requested replicas updated and available. Service

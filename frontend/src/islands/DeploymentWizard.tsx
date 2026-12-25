@@ -307,9 +307,15 @@ export default function DeploymentWizard({
         />
       )}
 
-      {currentStep === 3 && !previewLoading && !previewError && (
-        <WorkloadReview wizard source={previewYaml} />
-      )}
+      {/* Keep read-only operation recovery available after a wizard reload. */}
+      <WorkloadReview
+        wizard
+        source={
+          currentStep === 3 && !previewLoading && !previewError
+            ? previewYaml
+            : undefined
+        }
+      />
       {currentStep === 3 && (
         <WizardReviewStep
           yaml={previewYaml}

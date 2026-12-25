@@ -39,40 +39,85 @@ function Entry({
 }: EntryProps & { scope: PinnedScope }) {
   const [open, setOpen] = useState(false);
   const [linked, setLinked] = useState("");
+  const [operation, setOperation] = useState("");
+  const previous = useRef("");
   useEffect(() => {
-    if (!workspace) return;
     function follow() {
-      const id = window.location.hash.slice(6);
-      if (window.location.hash.startsWith("#plan-") && validThread(id)) {
-        setLinked(id);
-        setOpen(true);
-      }
+      const hash = window.location.hash;
+      if (workspace && validThread(hash.slice(1))) previous.current = hash;
+      const [op, plan, ...extra] = hash.slice("#operation-".length).split(".");
+      if (
+        hash.startsWith("#operation-") &&
+        !extra.length &&
+        validThread(op) &&
+        validThread(plan)
+      ) {
+        setOperation(op);
+        setLinked(plan);
+      } else if (
+        workspace &&
+        hash.startsWith("#plan-") &&
+        validThread(hash.slice(6))
+      ) {
+        setOperation("");
+        setLinked(hash.slice(6));
+      } else return;
+      setOpen(true);
     }
     follow();
     window.addEventListener("hashchange", follow);
-    return () => window.removeEventListener("hashchange", follow);
-  }, [workspace]);
+    const guard = new AbortController();
+    const detach = () => {
+      if (location.hash.startsWith("#operation-"))
+        history.replaceState(
+          history.state,
+          "",
+          location.pathname + location.search,
+        );
+    };
+    guard.signal.addEventListener("abort", detach);
+    const stop = watchScope(scope.key, guard);
+    return () => {
+      window.removeEventListener("hashchange", follow);
+      guard.signal.removeEventListener("abort", detach);
+      stop();
+    };
+  }, [workspace, scope.key]);
   const close = () => {
-    if (workspace && window.location.hash.startsWith("#plan-"))
-      history.replaceState(history.state, "", location.pathname);
+    if (workspace || location.hash.startsWith("#operation-"))
+      history.replaceState(
+        history.state,
+        "",
+        location.pathname + location.search + previous.current,
+      );
     setLinked("");
+    setOperation("");
     setOpen(false);
   };
   return (
     <>
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={disabled}
-        onClick={() => setOpen(true)}
-      >
-        Review workload
-      </Button>
+      {(!wizard || source !== undefined) && (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={disabled}
+          onClick={() => {
+            previous.current =
+              workspace && validThread(location.hash.slice(1))
+                ? location.hash
+                : "";
+            setOpen(true);
+          }}
+        >
+          Review workload
+        </Button>
+      )}
       {open && (
         <Composer
-          key={linked}
+          key={linked + operation}
           scope={scope}
           linked={linked}
+          operation={operation}
           source={source}
           workspace={workspace}
           wizard={wizard}
@@ -86,11 +131,17 @@ function Entry({
 function Composer({
   scope,
   linked,
+  operation,
   source,
   wizard,
   workspace,
   close,
-}: EntryProps & { scope: PinnedScope; linked: string; close: () => void }) {
+}: EntryProps & {
+  scope: PinnedScope;
+  linked: string;
+  operation: string;
+  close: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [yaml, setYaml] = useState(source ?? "");
   const [choices, setChoices] = useState<WorkloadChoice[]>();
@@ -160,13 +211,22 @@ function Composer({
     }
     return stop;
   }, [scope.key, scope.clusterId, scope.generation, id, attempt]);
-  function show(next: string) {
-    if (workspace)
+  function locate(next: string, op?: string) {
+    if (workspace || op || location.hash.startsWith("#operation-"))
       history.replaceState(
         history.state,
         "",
-        location.pathname + (next ? `#plan-${next}` : ""),
+        location.pathname +
+          location.search +
+          (op
+            ? `#operation-${op}.${next}`
+            : workspace && next
+              ? `#plan-${next}`
+              : ""),
       );
+  }
+  function show(next: string) {
+    locate(next);
     dialog.current?.scrollTo(0, 0);
     setId(next);
   }
@@ -234,6 +294,8 @@ function Composer({
           key={id}
           initialPlan={plan}
           planID={id}
+          recoverOperation={operation}
+          onSubmitting={(op) => locate(id, op)}
           onComplete={() => dialog.current?.scrollTo(0, 0)}
           onEdit={edit}
           onStartOver={() => {

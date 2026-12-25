@@ -10,6 +10,10 @@ test("AI Approval invalidates an edited preview in two tabs and reports failed r
 }) => {
   const grantId = randomUUID();
   const approved: string[] = [];
+  let release!: () => void;
+  const response = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let staleSubmits = 0,
     implicitRollbacks = 0;
   const plans = new Map<string, ReturnType<typeof plan>>();
@@ -118,9 +122,13 @@ test("AI Approval invalidates an edited preview in two tabs and reports failed r
         approved.push(id);
         operationId = r.postDataJSON().operationId;
         accepted = saved;
-        return ok({ operationId });
+        // Hold the response until a reload has interrupted this request.
+        await response;
+        return route.abort();
       }
       if (accepted && path.startsWith("/ai/operations/")) {
+        expect(r.method()).toBe("GET");
+        expect(r.headers()["x-cluster-id"]).toBe("local");
         const item = { operationId: accepted.items[0].operationId };
         if (path === "/ai/operations/" + operationId + "/verify")
           return ok({
@@ -160,6 +168,17 @@ test("AI Approval invalidates an edited preview in two tabs and reports failed r
   await page.goto("/ai");
   const button = (p: Page, name: string) =>
     p.getByRole("button", { name, exact: true });
+  const thread = randomUUID();
+  await button(page, "Review workload").waitFor();
+  await page.evaluate(
+    (id) => history.replaceState(history.state, "", "#" + id),
+    thread,
+  );
+  await button(page, "Review workload").click();
+  await button(page, "Generate Deployment").click();
+  await button(page, "Preview change").click();
+  await button(page, "Reject").click();
+  await expect.poll(() => new URL(page.url()).hash).toBe("#" + thread);
   await button(page, "Review workload").click();
   await button(page, "Generate Deployment").click();
   const editor = page.getByRole("textbox", { name: "Workload YAML" });
@@ -194,9 +213,18 @@ test("AI Approval invalidates an edited preview in two tabs and reports failed r
   const next = page.url().split("#plan-")[1];
   expect(old).not.toContain(next);
   await button(page, "Approve change").click();
+  try {
+    await expect.poll(() => approved).toEqual([next]);
+    expect(new URL(page.url()).hash).toBe(`#operation-${operationId}.${next}`);
+    await page.reload();
+  } finally {
+    release();
+  }
   await expect(
     page.getByText("Rollout failed", { exact: true }).first(),
   ).toBeVisible();
+  await expect(button(page, "Approve change")).toHaveCount(0);
+  await expect(button(page, "Reject")).toHaveCount(0);
   expect(approved).toEqual([next]);
   expect(
     accepted?.items[0].request.spec.template.spec.containers[0].image,
