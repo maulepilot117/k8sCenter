@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/config"
 )
@@ -135,7 +136,7 @@ func (q *workerQueueProbe) Finish(ctx context.Context, l contract.Lease, status 
 func TestAIWorkerIsolation(t *testing.T) {
 	roots, issue := workerPKI(t)
 	q := &workerQueueProbe{}
-	srv, err := NewAIWorkerServer(q, issue("backend.test", x509.ExtKeyUsageServerAuth), roots, []string{"shared"}, q)
+	srv, err := NewAIWorkerServer(q, issue("backend.test", x509.ExtKeyUsageServerAuth), roots, []string{"shared"}, q, ai.NewScheduler(q, ai.DefaultPressurePolicy()))
 	if err != nil {
 		t.Fatal(err)
 	}

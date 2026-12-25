@@ -63,6 +63,10 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
+              - 'scripts/ai-load/**'
+              - 'scripts/test-ai-launch.sh'
+              - 'scripts/ai-launch.py'
+              - 'scripts/test-ai-launch.py'
               - '.github/workflows/ci.yml'
             frontend:
               - 'frontend/**'
@@ -165,6 +169,14 @@ jobs:
         env:
           CHECK_CLUSTER_ROUTING_GATE: fail
         run: bash scripts/check-cluster-routing.sh
+
+      # The standalone load driver is outside the backend Go module.
+      - name: Check AI launch scripts
+        working-directory: ${{ github.workspace }}
+        run: |
+          bash -n scripts/test-ai-launch.sh
+          python3 -B scripts/test-ai-launch.py
+          go test -count=1 scripts/ai-load/main.go scripts/ai-load/main_test.go
 
       - name: Vet
         run: go vet ./...

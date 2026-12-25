@@ -62,6 +62,8 @@ def check_profile(values, slots, replicas, upgrade=False):
     else:
         assert "ai-destinations" not in volumes
     assert env == {"KUBECENTER_AI_ENABLED": "true", "KUBECENTER_AI_WORKERENABLED": "true",
+                   "KUBECENTER_AI_PROFILE": values.get("ai.profile", "homelab"),
+                   "KUBECENTER_AI_CONTENTQUOTAMIB": str(values.get("ai.contentQuotaMiB", 0)),
                    "KUBECENTER_AI_GATEWAYONLY": values.get("ai.gatewayOnly", "false"),
                    "KUBECENTER_AI_PRIVATEONLY": values.get("ai.privateOnly", "false"),
                    "KUBECENTER_AI_KEYFILE": "/etc/kubecenter/ai-key/keys.json",
@@ -145,6 +147,7 @@ check_disabled(render({**restricted, "ai.enabled": "false"}))
 check_profile(restricted, {"shared": 1}, {"shared": 1})
 check_profile({**home, "ai.destinationsSecret": "ai-routes"}, {"shared": 1}, {"shared": 1})
 check_profile(home, {"shared": 1}, {"shared": 1})
+check_profile({**home, "ai.contentQuotaMiB": 256}, {"shared": 1}, {"shared": 1})
 check_profile({**home, "backend.image.tag": "next"}, {"shared": 1}, {"shared": 1}, upgrade=True)
 check_profile(standard, {"interactive": 2, "background": 2}, {"interactive": 2, "background": 2})
 check_profile({**standard, "ai.slots.background": 3, "ai.replicas.interactive": 4,

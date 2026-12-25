@@ -15,6 +15,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
+	"github.com/kubecenter/kubecenter/internal/store"
 	"golang.org/x/time/rate"
 	kjson "sigs.k8s.io/json"
 )
@@ -58,6 +59,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	// RequireAdmin runs before admission so denied requests cannot drain write budgets.
 	admin.Put("/ai/admin/policies", aiAdmission(1, 30, s.handleAIPolicies))
 	admin.Get("/ai/admin/audit", s.handleAIAudit)
+	admin.Get("/ai/admin/operations", aiAdmission(2, 6, s.handleAIOperations))
 	admin.Get("/ai/admin/retention", s.handleAIRetention)
 	admin.Put("/ai/admin/retention", aiAdmission(1, 30, s.handleAIRetention))
 }
@@ -226,6 +228,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		httputil.WriteData(w, data)
 	case errors.Is(err, errAIExecutionStopped):
 		httputil.WriteErrorWithReason(w, 409, "Execution stopped. Check the operation before preparing a new preview.", "execution_stopped", map[string]any{"operationId": entry.OperationID})
+	case store.IsAIContentQuota(err):
+		httputil.WriteErrorWithReason(w, 507, "AI retained content limit reached", "ai_content_quota", nil)
 	case errors.Is(err, contract.ErrConnectionLimit):
 		httputil.WriteErrorWithReason(w, 429, "AI connection limit reached", "connection_limit", nil)
 	case errors.Is(err, contract.ErrConnectionNotFound):

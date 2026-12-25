@@ -1545,3 +1545,30 @@ Verify a clean version 54 before optionally running the command with
 -from 54 to reach version 53. Unset the variable. Each step refuses to
 discard incompatible history, including audit events. Retain the schema
 if refused. Never delete approval or receipt history to force rollback.
+
+000056_ai_content_quota
+
+The upgrade locks the four content tables for a one-time count. Reserve a
+maintenance window for large installations. The shared counter covers
+encrypted threads, previews, job inputs and events, including evidence and
+up to nine bytes per envelope for key rotation. It excludes audit, policy,
+credentials, agent configuration and operation metadata. Monitor database
+disk use separately. Future content tables must join the same counter.
+Renumber the planned AI extensions migration to 000057 or later.
+
+The Homelab default is 268435456 bytes. A zero limit tracks usage without
+enforcement for profiles without a cap. Lowering the limit below current use
+preserves records and refuses growth until sufficient space is released.
+Maintenance erases terminal job inputs and events 720 hours after job
+creation, up to 100 jobs and 500 events per pass. It keeps consent, replay
+and operation identities. Audit retention remains independent.
+
+For operational rollback disable AI and keep schema 56 and the keyring.
+For offline rollback stop writers and back up PostgreSQL as for 000045.
+Set KUBECENTER_ROLLBACK_DATABASE_URL and run from backend/
+
+    go run ./cmd/rollback-ai-policy -from 56
+
+Unset the variable and verify a single clean version 55 row. The command
+refuses to discard a changed quota setting or break any job identity whose
+encrypted input has expired. Retain schema 56 on refusal.

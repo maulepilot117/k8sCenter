@@ -31,6 +31,7 @@ import {
 } from "@/lib/cluster.ts";
 import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { AgentEditor } from "@/src/components/ai/AgentEditor.tsx";
+import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
 import { Connections } from "@/src/components/ai/Connections.tsx";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
@@ -49,6 +50,7 @@ const adminTabs = [
   "Cluster grants",
   "Budgets",
   "Retention",
+  "Operations",
   "Audit",
 ];
 const personalTabs = ["Connections", "Preferences", "Usage"];
@@ -227,6 +229,7 @@ function Workspace({ admin }: { admin: boolean }) {
           <Retention retention={result.retention} reload={reload} />
         )}
         {name === "Audit" && <Audit audit={result.audit} />}
+        {admin && name === "Operations" && <AIOperations />}
         {name === "Preferences" &&
           (result.modelError ? (
             <Alert variant="warning">{result.modelError}</Alert>

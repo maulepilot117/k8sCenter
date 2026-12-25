@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { expect, test as base } from "./base.ts";
-import { createSecondUser, PageErrorWatcher, type SecondUser } from "../helpers.ts";
+import {
+  createSecondUser,
+  E2E_PASSWORD,
+  E2E_USERNAME,
+  PageErrorWatcher,
+  postWithBackoff,
+  type SecondUser,
+} from "../helpers.ts";
 
 export const gateway = "https://gateway.example.test/v1";
 export const keys = {
@@ -277,6 +284,13 @@ export const test = base.extend<{ ai: AI }>({
     if (!baseURL || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) {
       throw new Error("Use a disposable local E2E instance for AI settings");
     }
+    // Boot rotates the refresh cookie to populate the in-memory token checked
+    // by the AI account guard. Each spec must own its session before navigation.
+    const login = await postWithBackoff(page, "/api/v1/auth/login", "AI admin login", {
+      headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+      data: { username: E2E_USERNAME, password: E2E_PASSWORD },
+    });
+    if (!login.ok()) throw new Error(`AI admin login failed (${login.status()})`);
     const ai = setupAISettingsFixture();
     await ai.installAIRoutes(page, "admin");
     await page.goto("/settings/ai");

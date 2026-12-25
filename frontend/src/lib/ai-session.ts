@@ -177,6 +177,8 @@ export function parseAnswer(text: string) {
 }
 export function assistantError(err: unknown) {
   if (err instanceof ApiError) {
+    if (err.reason === "ai_content_quota")
+      return "AI content quota reached. Free retained content or contact an administrator.";
     if (err.reason === "budget_exceeded")
       return "AI budget exhausted. Check usage before trying again.";
     switch (err.status) {

@@ -48,12 +48,12 @@ type workerAPI struct {
 
 // NewAIWorkerServer owns its own listener and handler. Never register this
 // handler on the public router, even behind an administrator middleware.
-func NewAIWorkerServer(store workerQueue, cert tls.Certificate, roots *x509.CertPool, pools []string, transfers WorkerDispatch) (*http.Server, error) {
-	if store == nil || roots == nil || len(cert.Certificate) == 0 || cert.PrivateKey == nil || len(pools) == 0 {
+func NewAIWorkerServer(store workerQueue, cert tls.Certificate, roots *x509.CertPool, pools []string, transfers WorkerDispatch, scheduler *ai.Scheduler) (*http.Server, error) {
+	if store == nil || scheduler == nil || roots == nil || len(cert.Certificate) == 0 || cert.PrivateKey == nil || len(pools) == 0 {
 		return nil, errors.New("incomplete AI worker configuration")
 	}
 	api := &workerAPI{
-		store: store, scheduler: ai.NewScheduler(store, ai.DefaultPressurePolicy()), pools: slices.Clone(pools),
+		store: store, scheduler: scheduler, pools: slices.Clone(pools),
 		transfers: transfers, inflight: make(chan struct{}, 16), dispatching: make(chan struct{}, 16),
 	}
 	// Ephemeral signing key. A restart invalidates every outstanding grant.

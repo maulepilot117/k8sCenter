@@ -46,11 +46,10 @@ func (c admissionClients) RESTConfigForCluster(ctx context.Context, id, username
 
 // Use only embedded kind credentials. Never load ambient config, execute
 // credential plugins or proxy these requests to a different host.
-func admissionClient(t *testing.T, userIdentity *auth.User) (kubernetes.Interface, admissionClients) {
+func admissionConfig(t *testing.T, path string) (string, *rest.Config) {
 	t.Helper()
-	path := os.Getenv("KUBECENTER_AI_TEST_KUBECONFIG")
 	if path == "" {
-		t.Skip("set KUBECENTER_AI_TEST_KUBECONFIG to a disposable kind-byoai19-* or kind-byoai20-* kubeconfig")
+		t.Fatal("an explicit disposable kind kubeconfig path is required")
 	}
 	raw, err := clientcmd.LoadFromFile(path)
 	if err != nil {
@@ -58,21 +57,26 @@ func admissionClient(t *testing.T, userIdentity *auth.User) (kubernetes.Interfac
 	}
 	name := raw.CurrentContext
 	ctx, cluster, user := raw.Contexts[name], raw.Clusters[name], raw.AuthInfos[name]
-	disposable := strings.HasPrefix(name, "kind-byoai19-") || strings.HasPrefix(name, "kind-byoai20-")
+	disposable := strings.HasPrefix(name, "kind-byoai19-") || strings.HasPrefix(name, "kind-byoai20-") || strings.HasPrefix(name, "kind-byoai21-")
 	if !disposable || ctx == nil || ctx.Cluster != name || ctx.AuthInfo != name ||
 		cluster == nil || user == nil || len(cluster.CertificateAuthorityData) == 0 ||
 		len(user.ClientCertificateData) == 0 || len(user.ClientKeyData) == 0 {
-		t.Fatal("expected a disposable kind-byoai19-* or kind-byoai20-* context with embedded certificates")
+		t.Fatal("expected a disposable BYOAI kind context with embedded certificates")
 	}
 	u, err := url.Parse(cluster.Server)
-	if err != nil || u.Scheme != "https" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil {
+	if err != nil || u.Scheme != "https" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		t.Fatal("expected a local kind API server")
 	}
-	cfg := &rest.Config{
+	return name, &rest.Config{
 		Host: cluster.Server, Timeout: 5 * time.Second,
 		TLSClientConfig: rest.TLSClientConfig{CAData: cluster.CertificateAuthorityData, CertData: user.ClientCertificateData, KeyData: user.ClientKeyData},
 		Proxy:           func(*http.Request) (*url.URL, error) { return nil, nil },
 	}
+}
+
+func admissionClient(t *testing.T, cfg *rest.Config, userIdentity *auth.User) (kubernetes.Interface, admissionClients) {
+	t.Helper()
 	httpClient := func(config *rest.Config) *http.Client {
 		client, err := rest.HTTPClientFor(config)
 		if err != nil {
@@ -100,8 +104,20 @@ func admissionClient(t *testing.T, userIdentity *auth.User) (kubernetes.Interfac
 }
 
 func TestAIRealAdmission(t *testing.T) {
+	path := os.Getenv("KUBECENTER_AI_TEST_KUBECONFIG")
+	if path == "" {
+		t.Skip("set KUBECENTER_AI_TEST_KUBECONFIG to a disposable BYOAI kind kubeconfig")
+	}
+	name, cfg := admissionConfig(t, path)
+	if strings.HasPrefix(name, "kind-byoai21-") {
+		launchContextPair(t, name, cfg)
+	}
+	runRealAdmission(t, cfg)
+}
+
+func runRealAdmission(t *testing.T, cfg *rest.Config) {
 	user := &auth.User{ID: "human", Username: "alice", SessionID: "session", KubernetesUsername: "alice", KubernetesGroups: []string{"team"}}
-	admin, clients := admissionClient(t, user)
+	admin, clients := admissionClient(t, cfg, user)
 	ctx, cancel := context.WithTimeout(auth.ContextWithUser(t.Context(), user), 45*time.Second)
 	defer cancel()
 	var receipts *changes.Service

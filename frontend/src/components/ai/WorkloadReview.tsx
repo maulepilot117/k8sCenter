@@ -260,13 +260,15 @@ function Composer({
       if (signal.aborted) return;
       const status = err instanceof ApiError ? err.status : 0;
       setError(
-        status === 400
-          ? "Check the manifest against the workload limits. Only one Deployment and its optional ClusterIP Service are supported."
-          : status === 403
-            ? "Your access no longer permits this preview."
-            : status === 409
-              ? "The target or policy changed. Reload the available workloads."
-              : "Preview unavailable. Check the cluster and try again.",
+        status === 507
+          ? "AI content quota reached. Free retained content or contact an administrator."
+          : status === 400
+            ? "Check the manifest against the workload limits. Only one Deployment and its optional ClusterIP Service are supported."
+            : status === 403
+              ? "Your access no longer permits this preview."
+              : status === 409
+                ? "The target or policy changed. Reload the available workloads."
+                : "Preview unavailable. Check the cluster and try again.",
       );
     } finally {
       if (!signal.aborted) setBusy(false);

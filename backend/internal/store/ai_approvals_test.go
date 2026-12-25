@@ -190,6 +190,9 @@ func TestAIApprovalValidation(t *testing.T) {
 			}
 		}
 		url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+		if err := RollbackAIContentQuotaMigration(ctx, url); err != nil {
+			t.Fatal(err)
+		}
 		if err := RollbackAIApprovalsMigration(ctx, url); !isPgError(err, "P0001") {
 			t.Fatalf("discarded execution history: %v", err)
 		}
@@ -253,9 +256,12 @@ func TestAIApprovalMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		db.Close()
-		if v, dirty, err := m.Version(); err != nil || dirty || v != 55 {
+		if v, dirty, err := m.Version(); err != nil || dirty || v != 56 {
 			t.Fatalf("startup left version %d dirty=%v: %v", v, dirty, err)
 		}
+	}
+	if err := RollbackAIContentQuotaMigration(ctx, url); err != nil {
+		t.Fatal(err)
 	}
 	for _, action := range []string{"plan.approve", "plan.execute"} {
 		if _, err := pool.Exec(ctx, "INSERT INTO ai_audit_events(actor_id,attempt_id,operation_id,action,phase) VALUES('actor',gen_random_uuid(),gen_random_uuid(),$1,'attempt')", action); err != nil {

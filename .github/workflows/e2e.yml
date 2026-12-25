@@ -262,21 +262,94 @@ jobs:
           path: e2e/test-results/
           retention-days: 7
 
-  # One check that is green only when every leg is, so a branch rule (or a
-  # human) has a single name to look at instead of four.
+  # The launch harness owns both kind clusters and its disposable PostgreSQL.
+  # Keep its mock provider and AI configuration separate from the ordinary suite.
+  ai-launch:
+    name: AI launch qualification
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: backend/go.sum
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+          version: v0.33.0
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: "v3.16.2"
+
+      - name: Prepare AI chart checks
+        run: |
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm dependency build helm/kubecenter
+          python3 -m pip install --target "$RUNNER_TEMP/ai-chart" PyYAML==6.0.3
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Install E2E dependencies and Chromium
+        working-directory: e2e
+        timeout-minutes: 8
+        run: |
+          npm ci
+          npx --no-install playwright install chromium
+
+      - name: Run AI launch qualification
+        id: launch
+        env:
+          AI_TEST_CONTEXT_ALLOWLIST: "kind-byoai21-ci,kind-byoai21-peer"
+          AI_EVIDENCE_DIR: ${{ runner.temp }}/byoai-evidence
+          PLAYWRIGHT_HTML_OPEN: never
+          PYTHONPATH: ${{ runner.temp }}/ai-chart
+        run: bash scripts/test-ai-launch.sh --mode ci
+
+      - name: Upload AI launch evidence
+        if: ${{ !cancelled() && steps.launch.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: byoai-evidence
+          path: ${{ runner.temp }}/byoai-evidence/*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # One check that is green only when every leg is.
   e2e:
     name: E2E
     if: always() && github.event_name != 'push'
-    needs: [suite]
+    needs: [suite, ai-launch]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Every E2E leg passed
         env:
-          RESULT: ${{ needs.suite.result }}
+          SUITE: ${{ needs.suite.result }}
+          LAUNCH: ${{ needs.ai-launch.result }}
         run: |
-          if [ "$RESULT" != "success" ]; then
-            echo "::error::One or more E2E legs did not pass (result: $RESULT)."
+          if [ "$SUITE" != "success" ] || [ "$LAUNCH" != "success" ]; then
+            echo "::error::One or more E2E legs did not pass (suite: $SUITE, AI launch: $LAUNCH)."
             exit 1
           fi
 

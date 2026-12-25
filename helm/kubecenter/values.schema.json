@@ -25,6 +25,7 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "profile": { "enum": ["homelab", "standard", "enterprise"] },
+        "contentQuotaMiB": { "type": "integer", "minimum": 0, "maximum": 1048576 },
         "keySecret": { "$ref": "#/definitions/aiSecretName" },
         "gatewayOnly": { "type": "boolean" },
         "privateOnly": { "type": "boolean" },

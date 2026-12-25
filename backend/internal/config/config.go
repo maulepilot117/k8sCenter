@@ -41,6 +41,8 @@ type Config struct {
 // KUBECENTER_AI_ENABLED defaults to false. Missing
 // dependencies disable only AI, so recovery and cluster management still work.
 type AIConfig struct {
+	ContentQuotaMiB   int    `koanf:"contentquotamib"`
+	Profile           string `koanf:"profile"`
 	WorkerEnabled     bool   `koanf:"workerenabled"`
 	WorkerShared      int    `koanf:"workershared"`
 	WorkerInteractive int    `koanf:"workerinteractive"`
