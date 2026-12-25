@@ -1126,11 +1126,11 @@ function Grants({
       : undefined,
   );
   const [append, setAppend] = useState(false);
-  const save = (grants: Grant[], pick?: SetupPick) =>
+  const save = (grants: Grant[], guided?: { id: string; pick: SetupPick }) =>
     void run(async (signal) => {
       try {
-        await replaceGrants(policy, grants, signal);
-        if (pick && !signal.aborted) onSaved(pick);
+        await replaceGrants(policy, grants, signal, guided?.id);
+        if (guided && !signal.aborted) onSaved(guided.pick);
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 409)) throw e;
         if (!signal.aborted) onConflict?.();
@@ -1161,7 +1161,7 @@ function Grants({
             edit
               ? policy.grants.map((old) => (old === edit ? g : old))
               : [...policy.grants, g],
-            pick,
+            pick && { id: g.id, pick },
           )
         }
       />
@@ -1653,19 +1653,27 @@ function GrantForm({
       });
     }
   }
-  const guided = editing && !append ? guidedEdit(editing, agents) : undefined;
+  // Advanced staging needs the head. Guided grants use the publication's
+  // own destination and capabilities, which may differ from a newer draft.
+  const publications = settings.agents.map((a) => a.publication ?? a);
+  const guidedAgents = publications.filter((a) =>
+    matchesDestination(a, settings.policies, routeId, routeRev),
+  );
+  const guided =
+    editing && !append ? guidedEdit(editing, guidedAgents) : undefined;
+  const hasGuided = hasGuidedAgent(publications);
   const canGuide =
     (!editing || append || !!guided) &&
     !personal &&
     (!routeId ||
       (connection?.hasCredential && connection.revision === routeRev));
-  if (canGuide && !advanced && (setup?.open || hasGuidedAgent(settings.agents)))
+  if (canGuide && !advanced && (setup?.open || hasGuided))
     return (
       <GrantSetup
         key={routeId}
         settings={settings}
         setup={setup}
-        agents={agents}
+        agents={guidedAgents}
         routeId={routeId}
         onRoute={setRoute}
         onAgents={onAgents}
@@ -1689,7 +1697,7 @@ function GrantForm({
           <span className={hint}>
             Advanced · Manual policy, staging and rollback
           </span>
-          {!hasGuidedAgent(settings.agents) && onAgents && (
+          {!hasGuided && onAgents && (
             <Button variant="secondary" size="sm" onClick={onAgents}>
               Open Agents to publish a compatible agent
             </Button>

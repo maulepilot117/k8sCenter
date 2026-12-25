@@ -93,6 +93,18 @@ func (s *AIStore) Agents(ctx context.Context, id string, limit int, offset int64
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (contract.AgentRevision, error) { return s.scanAgent(row) })
 }
 
+// ActiveAgents resolves the publications hidden by drafts in one catalog page.
+func (s *AIStore) ActiveAgents(ctx context.Context, ids []string) ([]contract.AgentRevision, error) {
+	if len(ids) < 1 || len(ids) > 100 {
+		return nil, contract.ErrInvalidAgent
+	}
+	rows, err := s.db.Pool.Query(ctx, agentColumns+"WHERE a.id=ANY($1) AND r.revision=a.active AND r.state='published'", ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (contract.AgentRevision, error) { return s.scanAgent(row) })
+}
+
 // PutPolicies locks the registration. ImportAIModel locks the connection
 // before upserting observations. Hold both locks through activation and read
 // the capabilities in a fresh READ COMMITTED snapshot after acquiring them.

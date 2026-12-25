@@ -51,6 +51,8 @@ for (const review of [false, true]) {
       };
       let verified = false;
       let tests = 0;
+      let inCatalog = false;
+      let bytes = "1";
       const budgets: unknown[] = [];
       const verify = "/ai/admin/models/verify";
       await page.route("**/api/v1/**", async (req) => {
@@ -65,7 +67,10 @@ for (const review of [false, true]) {
             paused: false,
             clusterId: "local",
             generation: "local",
-            pressure: { lastWorkerAt: new Date().toISOString() },
+            pressure: {
+              lastWorkerAt: new Date().toISOString(),
+              lastInteractiveWorkerAt: new Date().toISOString(),
+            },
           });
         if (!path.startsWith("/ai/admin/")) return req.fallback();
         const body = request.postDataJSON();
@@ -120,6 +125,8 @@ for (const review of [false, true]) {
           case "/ai/admin/models/readiness":
             return data({
               providerBound: true,
+              minimumBytes: 500,
+              inCatalog,
               level,
               model,
               agentId: selected.agentId,
@@ -128,7 +135,7 @@ for (const review of [false, true]) {
               tools: selected.tools,
               targets: ["apps/v1/deployments/dev/web/local-deploy-uid"],
               expiresAt: new Date(Date.now() + 60000).toISOString(),
-              capacity: { tokens: "8200", calls: "3", bytes: "2000000", requiresPrice: false },
+              capacity: { tokens: "8200", calls: "3", bytes, requiresPrice: false },
               byteCeiling: 1048576,
             });
           default:
@@ -173,8 +180,17 @@ for (const review of [false, true]) {
       await click("Approve and run once");
       await expect(page.getByText("Streaming verified", { exact: true })).toBeVisible();
       if (review) await expect(page.getByText(/provider did not report usage/)).toBeVisible();
+      const openDeployment = page.getByRole("button", { name: "Open deployment" });
       await click("Check access");
-      await expect(page.getByRole("button", { name: "Open deployment" })).toBeVisible();
+      await expect(page.getByText(/outside the model picker/)).toBeVisible();
+      await expect(openDeployment).toHaveCount(0);
+      inCatalog = true;
+      await click("Check access");
+      await expect(page.getByText(/remaining budget cannot cover/)).toBeVisible();
+      await expect(openDeployment).toHaveCount(0);
+      bytes = "2000000";
+      await click("Check access");
+      await expect(openDeployment).toBeVisible();
       expect(tests).toBe(1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
         true,

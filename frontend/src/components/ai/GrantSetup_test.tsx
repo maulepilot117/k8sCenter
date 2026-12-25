@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { Grant, PolicySet } from "@/lib/ai-api.ts";
+import type { AgentRevision } from "@/lib/ai-editors.ts";
 import {
   act,
   body,
@@ -48,7 +49,8 @@ function resource(name: string, uid = "uid-1") {
   };
 }
 let responses: Record<string, unknown>;
-let writes: PolicySet[];
+let writes: (PolicySet & { guidedGrant?: string })[];
+let writeURL: string;
 let conflict: boolean;
 beforeEach(() => {
   switchCluster("local", "local");
@@ -61,6 +63,7 @@ beforeEach(() => {
       ".c2ln",
   );
   writes = [];
+  writeURL = "";
   conflict = false;
   responses = {
     "ai/admin/policies": policy,
@@ -117,6 +120,7 @@ beforeEach(() => {
   globalThis.fetch = (async (url: string, options: RequestInit) => {
     const path = String(url).split("/api/v1/")[1].split("?")[0];
     if (path === "ai/admin/policies" && options.method === "PUT") {
+      writeURL = String(url);
       writes.push(JSON.parse(String(options.body)));
       if (conflict) return json({}, 409);
     }
@@ -193,6 +197,21 @@ test("read-only investigation pins current UIDs and exact accounts, never role n
   expect(days).toBeGreaterThan(29.9);
   expect(days).toBeLessThan(30.1);
 });
+test("a live pin denial keeps the guided form open after the cached resource check passed", async () => {
+  await open();
+  await browse();
+  check("Deployment prod/api");
+  responses["ai/admin/policies"] = Response.json(
+    { error: { reason: "grant_target_changed" } },
+    { status: 403 },
+  );
+  click("Save grant");
+  await settle();
+  expect(writeURL).toBe("/api/v1/ai/admin/policies");
+  expect(writes[0].guidedGrant).toBe(writes[0].grants[0].id);
+  expect(document.body.textContent).toContain("reselect the resource");
+  expect(body().queryByRole("button", { name: "Save grant" })).toBeTruthy();
+});
 test("log access requires explicit disclosure, a custom publication and a selected Pod", async () => {
   await open();
   change("Purpose", "logs");
@@ -218,6 +237,89 @@ test("log access requires explicit disclosure, a custom publication and a select
       },
     ],
   });
+});
+for (const mode of ["new", "edit"]) {
+  test(`logs grant (${mode}) uses the active publication behind a draft`, async () => {
+    const publication = (responses["ai/admin/agents"] as AgentRevision[])[2];
+    responses["ai/admin/agents"] = [
+      {
+        ...publication,
+        state: "draft",
+        revision: 5,
+        config: { ...publication.config, name: "Draft", routeId: "other" },
+        publication,
+      },
+    ];
+    if (mode === "edit") {
+      responses["ai/admin/policies"] = {
+        ...policy,
+        grants: [
+          {
+            ...prior,
+            assignments: [
+              { id: "a", agentId: "custom", agentRev: 4, model: "approved" },
+            ],
+            rules: [
+              {
+                ...prior.rules[1],
+                actorIds: [admin.id],
+                groups: [],
+                profile: "balanced",
+                fields: [...fields, "logs"],
+                tools: ["logs"],
+                targets: ["core/v1/pods/prod/api/uid-1"],
+              },
+            ],
+          },
+        ],
+      };
+      render(<AISettings admin />);
+      await settle();
+      fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+      click("Edit grant");
+      check(/Strict mode/);
+    } else {
+      await open();
+      change("Purpose", "logs");
+      await browse();
+      check("Pod prod/api");
+    }
+    const picker = body().getByLabelText("Published agent");
+    expect(picker.textContent).toContain("Log helper · v4");
+    expect(picker.textContent).not.toContain("Draft");
+    check(/I understand/);
+    click("Save grant");
+    await settle();
+    expect(writes[0]?.grants[0].assignments).toEqual([
+      {
+        id: mode === "edit" ? "a" : expect.any(String),
+        agentId: "custom",
+        agentRev: 4,
+        model: "approved",
+      },
+    ]);
+  });
+}
+test("Advanced still stages the next revision of a draft with an active publication", async () => {
+  const publication = (responses["ai/admin/agents"] as AgentRevision[])[2];
+  responses["ai/admin/agents"] = [
+    {
+      ...publication,
+      state: "draft",
+      revision: 5,
+      config: { ...publication.config, name: "Draft" },
+      publication,
+    },
+  ];
+  await open();
+  change("Purpose", "logs");
+  expect(body().getByLabelText("Published agent").textContent).not.toContain(
+    "Draft",
+  );
+  click("Advanced");
+  expect(body().getByLabelText("Agent revision").textContent).toContain(
+    "Draft · v6 (next publication)",
+  );
 });
 test("proposals allow status and level two only", async () => {
   await open();
@@ -346,6 +448,7 @@ test("a guided edit preserves audience, denies, assignment and precise expiry wh
   check(/Strict mode/);
   click("Save grant");
   await settle();
+  expect(writes[0].guidedGrant).toBe(prior.id);
   expect(writes[0]?.grants).toEqual([
     { ...prior, rules: [prior.rules[0], { ...prior.rules[1], strict: true }] },
   ]);
@@ -356,6 +459,7 @@ test("an added assignment inherits the original rules without merging or widenin
   change("Model", "other");
   click("Save assignment");
   await settle();
+  expect(writes[0].guidedGrant).toBe(prior.id);
   expect(writes[0]?.grants).toEqual([
     {
       ...prior,

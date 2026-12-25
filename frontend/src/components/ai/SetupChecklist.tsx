@@ -14,6 +14,8 @@ type Assessment = {
     requiresPrice: boolean;
   };
   providerBound: boolean;
+  minimumBytes: number;
+  inCatalog: boolean;
   byteCeiling: number;
   model: AISettings["capabilities"][number] | null;
   agentId: string;
@@ -28,6 +30,7 @@ type Assessment = {
 type Link = { href: string; label: string; name: string };
 interface Check {
   message: string;
+  sizePending?: boolean;
   links?: Link[];
   until?: number;
 }
@@ -49,13 +52,19 @@ function outcome(a: Setup, r: Assessment, o: OperationsSnapshot): Check {
     };
   if (o.paused !== false)
     return { message: "AI is paused or unavailable. Check Operations." };
+  if (!r.inCatalog)
+    return {
+      message:
+        "This assignment is outside the model picker’s lookup limit. Choose a listed assignment or narrow the grant targets.",
+    };
   const until = Math.min(
     Date.parse(r.expiresAt),
-    Date.parse(o.pressure?.lastWorkerAt ?? "") + 60000,
+    Date.parse(o.pressure?.lastInteractiveWorkerAt ?? "") + 60000,
   );
   if (!(until > Date.now()))
     return {
-      message: "No recent worker check-in. Check Operations and retry.",
+      message:
+        "No recent interactive or shared worker check-in. Check Operations and retry.",
     };
   const m = r.model;
   if (
@@ -78,29 +87,28 @@ function outcome(a: Setup, r: Assessment, o: OperationsSnapshot): Check {
         "Check the provider’s installation approval, endpoint and credentials before using this model.",
     };
   const c = r.capacity;
+  if (
+    !Number.isSafeInteger(r.minimumBytes) ||
+    r.minimumBytes < 1 ||
+    r.minimumBytes > r.byteCeiling
+  )
+    return {
+      message:
+        "Cannot fit the minimum request. Check the agent’s byte limit and model configuration.",
+    };
   if (c.requiresPrice)
     return {
       message:
         "A cost limit requires verified pricing. This request cannot guarantee a price.",
     };
-  const balance =
-    c.calls +
-    " calls, " +
-    c.tokens +
-    " tokens and " +
-    c.bytes +
-    " bytes available across applicable limits." +
-    (BigInt(c.bytes) < BigInt(r.byteCeiling)
-      ? " This is below the agent’s byte ceiling. Larger requests may be blocked."
-      : "");
+  const balance = `${c.calls} calls, ${c.tokens} tokens and ${c.bytes} bytes available across applicable limits.`;
   if (
     BigInt(c.calls) < 1n ||
     BigInt(c.tokens) < BigInt(m.contextLimit) ||
-    BigInt(c.bytes) < 1n
+    BigInt(c.bytes) < BigInt(r.minimumBytes)
   )
     return {
-      message:
-        "The remaining budget cannot cover the first reservation. " + balance,
+      message: `The remaining budget cannot cover the first reservation. Allow at least ${r.minimumBytes.toLocaleString()} bytes before adding evidence. ${balance}`,
     };
   if (
     !(r.level >= 1) ||
@@ -160,7 +168,11 @@ function outcome(a: Setup, r: Assessment, o: OperationsSnapshot): Check {
         : sre
           ? "Choose Investigate with SRE."
           : "Choose Review change with AI to review live state.";
-  return { message: "Ready for you. " + next + " " + balance, links, until };
+  const sizePending = BigInt(c.bytes) < BigInt(r.byteCeiling);
+  const status = sizePending
+    ? "Access confirmed. Check the transfer size in the preview. Your prompt and evidence may exceed the remaining budget."
+    : "Ready for you.";
+  return { message: `${status} ${next} ${balance}`, sizePending, links, until };
 }
 
 export function SetupChecklist({
@@ -258,7 +270,9 @@ export function SetupChecklist({
       !canCheck
         ? "Needs model and grant"
         : check?.links
-          ? "Ready for you"
+          ? check.sizePending
+            ? "Check preview size"
+            : "Ready for you"
           : "Check your access",
       "",
       busy ? "Checking…" : "Check access",

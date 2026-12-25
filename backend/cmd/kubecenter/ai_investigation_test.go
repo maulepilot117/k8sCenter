@@ -1,6 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,7 +14,23 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/ai/provider"
 )
+
+func TestInvestigationVertexCredential(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	dep := provider.Dependencies{Route: ai.Route{Kind: "vertex-ai"}}
+	for prefix, want := range map[string]bool{" \n": true, "unexpected\n": false} {
+		credential := base64.StdEncoding.AppendEncode(nil, append([]byte(prefix), block...))
+		if validInvestigationCredential(dep, credential) != want {
+			t.Errorf("unexpected readiness for PEM prefix %q", prefix)
+		}
+	}
+}
 
 func TestInvestigationBindings(t *testing.T) {
 	const id = "12345678-1234-1234-1234-123456789abc"

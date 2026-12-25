@@ -112,9 +112,6 @@ func TestCatalog(t *testing.T) {
 		{"anthropic", "api.anthropic.com/v1/models?limit=100", "api.anthropic.com/v1/models?after_id=model-1&limit=100", "X-Api-Key", "test-secret",
 			`{"data":[{"type":"model","id":"model-1","max_input_tokens":200000,"max_tokens":8192,"capabilities":{"code_execution":{"supported":true}}}],"has_more":true,"last_id":"model-1","next":"https://wrong.example"}`,
 			`{"data":[{"id":"model-2","max_input_tokens":null,"max_tokens":123}],"has_more":false}`, 8192},
-		{"openai", "api.openai.com/v1/models?limit=100", "api.openai.com/v1/models?after=model-1&limit=100", "Authorization", "Bearer test-secret",
-			`{"object":"list","data":[{"id":"model-1","max_input_tokens":200000,"max_tokens":8192}],"has_more":true,"last_id":"model-1"}`,
-			`{"data":[{"id":"model-2"}]}`, 0},
 		{"gemini", "generativelanguage.googleapis.com/v1beta/models?pageSize=100", "generativelanguage.googleapis.com/v1beta/models?pageSize=100&pageToken=a%2Bb%26c", "X-Goog-Api-Key", "test-secret",
 			`{"models":[{"name":"models/embedding","supportedGenerationMethods":["embedContent"]},{"name":"models/model-1","supportedGenerationMethods":["generateContent"],"inputTokenLimit":7000,"outputTokenLimit":8000}],"nextPageToken":"a+b&c"}`,
 			`{"models":[{"name":"models/model-2","supportedGenerationMethods":["generateContent"]}]}`, 7000},
@@ -151,6 +148,33 @@ func TestCatalog(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCatalogOpenAIList(t *testing.T) {
+	for _, count := range []int{101, 400, 401} {
+		list, err, calls := catalogFixture(t, "openai", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.Host+r.URL.RequestURI() != "api.openai.com/v1/models" || r.Header.Get("Authorization") != "Bearer test-secret" || r.Header.Get("Accept") != "application/json" {
+				t.Error("unexpected OpenAI catalog request")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"object":"list","data":[`)
+			for i := range count {
+				if i > 0 {
+					io.WriteString(w, ",")
+				}
+				fmt.Fprintf(w, `{"id":"model-%d","object":"model","max_input_tokens":200000,"max_tokens":8192}`, i)
+			}
+			io.WriteString(w, `]}`)
+		})
+		if err != nil || calls != 1 || list.Partial != (count > 400) || len(list.Models) != min(count, 400) || list.Manual {
+			t.Fatalf("%d models: got %d, partial=%v, calls=%d, err=%v", count, len(list.Models), list.Partial, calls, err)
+		}
+		for i, m := range list.Models {
+			if m.ID != fmt.Sprintf("model-%d", i) || m.ContextLimit != nil || m.Streaming != nil || m.Tools != nil || m.StructuredOutput != nil || m.UsageSupport != nil {
+				t.Fatalf("unexpected OpenAI candidate: %+v", m)
+			}
+		}
 	}
 }
 

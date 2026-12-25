@@ -101,9 +101,26 @@ func (s *Server) handleAISetupReadiness(w http.ResponseWriter, r *http.Request) 
 		if !q.ExpiresAt.After(time.Now()) || ctx.Err() != nil {
 			return nil, contract.ErrDispatchDenied
 		}
+		policy, err := s.AI.Store.Policies(ctx, q.ClusterID)
+		if err != nil {
+			return nil, err
+		}
+		if policy.ClusterID != q.ClusterID || policy.Generation != q.Generation || policy.BindingID != q.BindingID || policy.Revision != q.PolicyRev {
+			return nil, contract.ErrConflict
+		}
+		inCatalog := ai.InPersonalCatalog(policy, q, req.GrantID)
+		var minimumBytes int64
+		var bound bool
+		if svc := s.AI.Investigations; model != nil && svc != nil && inCatalog {
+			var route ai.Route
+			route, bound = svc.SetupBound(ctx, q)
+			if bound {
+				minimumBytes = svc.MinimumRequestBytes(route, d, *model, agent.Config)
+			}
+		}
 		e.BindingID, e.PolicyRev, e.Verdict = q.BindingID, q.PolicyRev, "allow"
-		bound := model != nil && s.AI.Investigations != nil && s.AI.Investigations.SetupBound(ctx, q)
 		return map[string]any{
+			"inCatalog": inCatalog, "minimumBytes": minimumBytes,
 			"capacity": cap, "byteCeiling": min(agent.Config.MaxBytes, 1<<20), "providerBound": bound,
 			"model": model, "agentId": q.AgentID, "agentRev": q.AgentRev, "level": d.Level, "expiresAt": q.ExpiresAt,
 			"tools": q.Tools, "fields": q.Fields, "targets": q.Targets, "logTargets": allowedLogs,

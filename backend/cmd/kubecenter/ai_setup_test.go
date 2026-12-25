@@ -51,8 +51,22 @@ func TestInvestigationSetupBound(t *testing.T) {
 	check := func(key string, want bool) {
 		t.Helper()
 		f.key = []byte(key)
-		if got := i.SetupBound(ctx, s); got != want {
+		route, got := i.SetupBound(ctx, s)
+		if got != want {
 			t.Fatalf("%s binding %v, want %v", f.row.Kind, got, want)
+		}
+		if got {
+			m := contract.ModelSnapshot{RouteID: s.RouteID, RouteRev: s.RouteRev, Model: s.Model, Streaming: new(true), ContextLimit: new(int64(8192))}
+			agent, _ := contract.BuiltinAgent("sre")
+			d := contract.Decision{Allowed: true, Scope: s}
+			size := i.MinimumRequestBytes(route, d, m, agent.Config)
+			if size <= int64(len(agent.Config.Instructions)) {
+				t.Fatalf("%s size %d ignores mandatory framing", route.Kind, size)
+			}
+			agent.Config.MaxBytes = size - 1
+			if i.MinimumRequestBytes(route, d, m, agent.Config) != 0 {
+				t.Fatal("request over agent limit accepted")
+			}
 		}
 		for _, ch := range f.key {
 			if ch != 0 {

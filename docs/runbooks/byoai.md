@@ -74,9 +74,10 @@ reuse it without entering the key again or enabling personal credentials.
    Creating a second budget cannot relax a tighter limit.
 3. Choose **Choose access**. For a first investigation, keep **Read-only
    investigation**, **Only me**, strict consent and the 30-day expiry.
-   Browse namespaces and check one Deployment. Review who can send which
-   fields and save the grant. If a workload is recreated, select it again
-   to approve the new UID. Existing grants can have multiple assignments.
+   Browse namespaces and check one Deployment. A guided save checks the
+   current UID and your read access directly with Kubernetes. Reselect the
+   resource if its identity changes. Review who can send which
+   fields and save the grant. Existing grants can have multiple assignments.
    Review the effect on other assignments before changing shared rules.
 4. Choose **Verify model**. Reuse verified observations when available.
    **Review test** shows the fixed synthetic prompt, destination and limits.
@@ -85,7 +86,11 @@ reuse it without entering the key again or enabling personal credentials.
    to skip the call. If the result is uncertain, check usage and audit
    records before retrying. Missing usage can retain the full reservation.
 5. Choose **Check access**. This checks your current eligibility, model,
-   worker and available budget without sending a prompt. Open the selected
+   interactive or shared worker and available budget without sending a prompt.
+   The model picker checks up to 32 assignments and 128 target reads. Choose
+   a listed assignment if yours falls outside those limits. When the budget
+   fits the smallest request but falls below the agent's byte limit, check
+   the actual transfer size in the preview before approving. Open the selected
    Deployment, choose **Investigate with SRE** and verify the agent and
    model match your selection. Review the proposed transfer before allowing
    it. **Review change with AI** uses live state and a description of the
@@ -94,7 +99,7 @@ reuse it without entering the key again or enabling personal credentials.
 | Connection | Model selection and verification |
 | --- | --- |
 | Anthropic, Gemini | Fetch the catalog. The test needs usable limits for the selected model. Import a report if metadata is insufficient. |
-| OpenAI | Fetch model IDs and import a verified report. |
+| OpenAI | Fetch up to 400 model IDs and import a verified report. If the list is partial, enter the exact approved ID manually. |
 | Azure OpenAI, Bedrock, Vertex AI, LiteLLM, OpenRouter, Ollama, LM Studio, vLLM, custom compatible endpoints | Enter the approved model or deployment ID manually and import a verified report. |
 
 An installation operator can [import verified model observations](../../backend/internal/ai/README.md#import-verified-model-observations)
@@ -111,7 +116,9 @@ Personal keys are optional and require a connection that allows them.
 
 Administrators can refresh **AI Settings → Operations**. The audited
 `GET /api/v1/ai/admin/operations` snapshot reports installation totals and
-local backend measurements. A recent poll can come from any worker pool.
+local backend measurements. A recent poll in `lastWorkerAt` can come from any
+worker pool. Setup requires a shared or interactive poll within the last
+minute in `lastInteractiveWorkerAt`.
 Check individual worker deployments and leases before diagnosing a missing
 worker. A busy worker can renew without polling. Provider counts include
 failures and uncertain outcomes among the last 100 dispatch outcomes within

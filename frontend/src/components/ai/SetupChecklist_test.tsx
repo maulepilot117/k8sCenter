@@ -188,12 +188,16 @@ test("an active grant requires server eligibility, fresh worker, and sufficient 
     },
   ];
   rows["admin/models"] = { capabilities: [snapshot] };
+  const pressure = {
+    lastWorkerAt: new Date().toISOString(),
+    lastInteractiveWorkerAt: "",
+  };
   rows.operations = {
     clusterId: "local",
     generation: "local",
     admin: true,
     paused: false,
-    pressure: { lastWorkerAt: new Date().toISOString() },
+    pressure,
   };
   const result = {
     model: snapshot,
@@ -205,6 +209,8 @@ test("an active grant requires server eligibility, fresh worker, and sufficient 
     fields: ["graph", "instructions", "prompt", "output"],
     targets: [pin],
     providerBound: true,
+    inCatalog: true,
+    minimumBytes: 500,
     byteCeiling: 1048576,
     capacity: {
       calls: "3",
@@ -218,10 +224,29 @@ test("an active grant requires server eligibility, fresh worker, and sufficient 
   await settle();
   click("Check access");
   await settle();
+  expect(body().getByText(/No recent interactive/)).toBeTruthy();
+  pressure.lastInteractiveWorkerAt = pressure.lastWorkerAt;
+  click("Check access");
+  await settle();
   expect(body().getByText(/remaining budget cannot cover/)).toBeTruthy();
   expect(body().queryByRole("button", { name: "Open deployment" })).toBeNull();
   result.capacity.tokens = "90000";
+  for (const bytes of ["1", "499"]) {
+    result.capacity.bytes = bytes;
+    click("Check access");
+    await settle();
+    expect(body().getByText(/remaining budget cannot cover/)).toBeTruthy();
+    expect(
+      body().queryByRole("button", { name: "Open deployment" }),
+    ).toBeNull();
+  }
+  result.inCatalog = false;
   result.capacity.bytes = "65536";
+  click("Check access");
+  await settle();
+  expect(body().getByText(/model picker/)).toBeTruthy();
+  expect(body().queryByRole("button", { name: "Open deployment" })).toBeNull();
+  result.inCatalog = true;
   result.providerBound = false;
   click("Check access");
   await settle();
@@ -230,6 +255,12 @@ test("an active grant requires server eligibility, fresh worker, and sufficient 
   click("Check access");
   await settle();
   expect(body().getByRole("button", { name: "Open deployment" })).toBeTruthy();
+  expect(body().getByText("Check preview size")).toBeTruthy();
+  expect(body().queryByText("Ready for you")).toBeNull();
+  result.capacity.bytes = "2000000";
+  click("Check access");
+  await settle();
+  expect(body().getByText("Ready for you")).toBeTruthy();
   expect(document.querySelector("details")?.open).toBe(true);
   rows["admin/models/readiness"] = { ...result, agentRev: 2 };
   click("Check access");

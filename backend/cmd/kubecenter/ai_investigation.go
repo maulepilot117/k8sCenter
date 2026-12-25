@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
-	"encoding/pem"
 	"io"
 	"net/url"
 	"os"
@@ -177,15 +176,7 @@ func validInvestigationCredential(dep provider.Dependencies, key []byte) bool {
 	case "vertex-ai":
 		raw, err := base64.StdEncoding.Strict().AppendDecode(nil, key)
 		defer clear(raw)
-		if err != nil {
-			return false
-		}
-		block, rest := pem.Decode(bytes.TrimSpace(raw))
-		if block == nil {
-			return false
-		}
-		defer clear(block.Bytes)
-		return len(rest) == 0 && (block.Type == "PRIVATE KEY" || block.Type == "RSA PRIVATE KEY")
+		return err == nil && provider.ValidVertexPEM(raw)
 	}
 	for _, ch := range key {
 		if ch < 33 || ch > 126 {

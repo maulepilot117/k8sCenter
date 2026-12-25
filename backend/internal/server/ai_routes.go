@@ -140,7 +140,7 @@ func decodeAI(w http.ResponseWriter, r *http.Request, v any) bool {
 		// Exact field names and duplicate checks prevent a later key from
 		// silently replacing a deny rule, including via a case variant.
 		strict, err := kjson.UnmarshalStrict(body, v)
-		_, policy := v.(*contract.PolicySet)
+		_, policy := v.(*aiPolicyWrite)
 		if err == nil && len(strict) == 0 && (!policy || validAIGrantFields(body)) {
 			return true
 		}
@@ -200,7 +200,7 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			entry.OperationID = string(p.OperationID)
 		case *aiExecutionRequest:
 			entry.OperationID = string(p.OperationID)
-		case *contract.PolicySet:
+		case *aiPolicyWrite:
 			entry.OperationID = string(p.OperationID)
 		case *sharedConnectionWrite:
 			entry.OperationID = string(p.OperationID)
@@ -270,6 +270,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		httputil.WriteErrorWithReason(w, 400, "Invalid AI request", "invalid_request", nil)
 	case errors.Is(err, errAIPolicy):
 		httputil.WriteErrorWithReason(w, 400, "Invalid export policy", "invalid_policy", nil)
+	case errors.Is(err, errProbeCatalog):
+		httputil.WriteErrorWithReason(w, 503, "Could not fetch the model catalog. Check the connection or enter an approved model ID.", "catalog_unavailable", nil)
+	case errors.Is(err, contract.ErrDispatchDenied) && action == "policy.replace":
+		httputil.WriteErrorWithReason(w, 403, "Review selected resources and read permissions", "grant_target_changed", nil)
 	case errors.Is(err, errAIDenied), errors.Is(err, contract.ErrDispatchDenied):
 		httputil.WriteErrorWithReason(w, 403, "AI export denied", "export_denied", nil)
 	case connection && errors.Is(err, contract.ErrConflict):
@@ -327,6 +331,13 @@ func (s *Server) handleAIEligibility(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// The guided selector is request-only. Distinguish omission (advanced
+// staging or revocation) from an explicit null or malformed selector.
+type aiPolicyWrite struct {
+	contract.PolicySet
+	GuidedGrant json.RawMessage `json:"guidedGrant,omitempty"`
+}
+
 func (s *Server) handleAIPolicies(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if r.Method == http.MethodGet {
@@ -341,13 +352,26 @@ func (s *Server) handleAIPolicies(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteData(w, p)
 		return
 	}
-	var p contract.PolicySet
-	s.aiAudited(w, r, "policy.replace", &p, func(u *auth.User, e *contract.AuditEntry) (any, error) {
+	var req aiPolicyWrite
+	s.aiAudited(w, r, "policy.replace", &req, func(u *auth.User, e *contract.AuditEntry) (any, error) {
+		if r.URL.RawQuery != "" {
+			return nil, errAIInvalid
+		}
+		p := req.PolicySet
 		if !ai.ValidPolicies(p) {
 			return nil, errAIPolicy
 		}
 		if p.ClusterID != e.ClusterID {
 			return nil, contract.ErrConflict
+		}
+		if req.GuidedGrant != nil {
+			var id string
+			if json.Unmarshal(req.GuidedGrant, &id) != nil || !validConnectionID(id) {
+				return nil, errAIInvalid
+			}
+			if err := s.AI.CheckGuidedGrant(ctx, u, p, id); err != nil {
+				return nil, err
+			}
 		}
 		if err := s.AI.Store.PutPolicies(ctx, u.ID, p); err != nil {
 			return nil, err

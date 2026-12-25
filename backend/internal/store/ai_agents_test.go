@@ -94,6 +94,10 @@ func TestAIAgentStore(t *testing.T) {
 	if err != nil || latest.ActiveRev != 1 || latest.Revision != 2 || latest.Config.Instructions != other.Config.Instructions {
 		t.Fatalf("draft changed current publication %+v %v", latest, err)
 	}
+	active, err := s.ActiveAgents(ctx, []string{a.ID})
+	if err != nil || len(active) != 1 || active[0].Revision != 1 || active[0].Config.Instructions != a.Config.Instructions {
+		t.Fatalf("active publication behind draft: %+v %v", active, err)
+	}
 	if old, err := s.SaveAgent(ctx, a, 0, q); err != nil || old.Revision != 1 {
 		t.Fatalf("retry %v", err)
 	}

@@ -17,21 +17,22 @@ import (
 // PressureStatus is safe for Operations. ProcessCPU is the backend's share
 // of host CPU capacity. Process IO counters are cumulative since startup.
 type PressureStatus struct {
-	LastWorkerAt       time.Time `json:"lastWorkerAt"`
-	ObservedAt         time.Time `json:"observedAt,omitzero"`
-	Stale              bool      `json:"stale"`
-	Unavailable        bool      `json:"unavailable"`
-	KubernetesPressure bool      `json:"kubernetesPressure"`
-	Paused             bool      `json:"paused"`
-	Recovering         bool      `json:"recovering"`
-	CPUBusy            float64   `json:"cpuBusy"`
-	MemoryAvailable    float64   `json:"memoryAvailable"`
-	IOWait             float64   `json:"ioWait"`
-	DBP95Ms            float64   `json:"dbP95Ms"`
-	ProcessCPU         float64   `json:"processCPU"`
-	ProcessRSSBytes    uint64    `json:"processRSSBytes"`
-	ProcessReadBytes   uint64    `json:"processReadBytes"`
-	ProcessWriteBytes  uint64    `json:"processWriteBytes"`
+	LastWorkerAt            time.Time `json:"lastWorkerAt"`
+	LastInteractiveWorkerAt time.Time `json:"lastInteractiveWorkerAt,omitzero"`
+	ObservedAt              time.Time `json:"observedAt,omitzero"`
+	Stale                   bool      `json:"stale"`
+	Unavailable             bool      `json:"unavailable"`
+	KubernetesPressure      bool      `json:"kubernetesPressure"`
+	Paused                  bool      `json:"paused"`
+	Recovering              bool      `json:"recovering"`
+	CPUBusy                 float64   `json:"cpuBusy"`
+	MemoryAvailable         float64   `json:"memoryAvailable"`
+	IOWait                  float64   `json:"ioWait"`
+	DBP95Ms                 float64   `json:"dbP95Ms"`
+	ProcessCPU              float64   `json:"processCPU"`
+	ProcessRSSBytes         uint64    `json:"processRSSBytes"`
+	ProcessReadBytes        uint64    `json:"processReadBytes"`
+	ProcessWriteBytes       uint64    `json:"processWriteBytes"`
 }
 
 type pressureNodes interface {

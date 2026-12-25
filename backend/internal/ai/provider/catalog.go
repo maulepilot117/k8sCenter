@@ -41,12 +41,13 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 	}
 	var endpoint, cursor string
 	size := strconv.Itoa(catalogPageSize)
-	query := url.Values{"limit": {size}}
+	var query url.Values
 	switch kind {
 	case "anthropic":
 		endpoint, cursor = "https://api.anthropic.com/v1/models", "after_id"
+		query = url.Values{"limit": {size}}
 	case "openai":
-		endpoint, cursor = "https://api.openai.com/v1/models", "after"
+		endpoint = "https://api.openai.com/v1/models"
 	case "gemini":
 		endpoint, cursor = "https://generativelanguage.googleapis.com/v1beta/models", "pageToken"
 		query = url.Values{"pageSize": {size}}
@@ -69,7 +70,10 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 		if err := ctx.Err(); err != nil {
 			return CatalogResult{}, err
 		}
-		target := endpoint + "?" + query.Encode()
+		target := endpoint
+		if len(query) > 0 {
+			target += "?" + query.Encode()
+		}
 		page, next, err := fetchCatalog(ctx, kind, target, bind)
 		if ctx.Err() != nil {
 			return CatalogResult{}, ctx.Err()
@@ -178,9 +182,32 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 		}
 		return page, data.Next, nil
 	}
-	// Only the first of these two APIs publishes token limits.
+	if kind == "openai" {
+		// https://developers.openai.com/api/reference/resources/models/methods/list
+		// One unpaginated list. Apply the same total candidate budget as
+		// the paginated providers, independent of the response byte bound.
+		var data struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(raw, &data) != nil || data.Data == nil {
+			return CatalogResult{}, "", errProvider
+		}
+		for _, m := range data.Data {
+			if len(page.Models) == catalogPageSize*catalogMaxPages {
+				page.Partial = true
+				break
+			}
+			if !catalogModelID.MatchString(m.ID) {
+				page.Partial = true
+				continue
+			}
+			page.Models = append(page.Models, ai.Model{ID: m.ID})
+		}
+		return page, "", nil
+	}
 	// https://platform.claude.com/docs/en/api/models/list
-	// https://developers.openai.com/api/reference/resources/models/methods/list
 	var data struct {
 		Data []struct {
 			ID     string `json:"id"`
@@ -200,7 +227,7 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 			continue
 		}
 		model := ai.Model{ID: m.ID}
-		if kind == "anthropic" && (m.Type == "" || m.Type == "model") {
+		if m.Type == "" || m.Type == "model" {
 			model.ContextLimit = catalogLimit(m.Input, m.Output)
 		}
 		page.Models = append(page.Models, model)

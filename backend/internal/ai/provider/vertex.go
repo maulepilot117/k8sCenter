@@ -3,6 +3,8 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/pem"
 	"net/http"
 
@@ -11,21 +13,55 @@ import (
 	"golang.org/x/oauth2/jwt"
 )
 
+// ValidVertexPEM checks the same local RSA key as the token exchange
+// without contacting the issuer.
+func ValidVertexPEM(key []byte) bool {
+	der := vertexKey(key)
+	defer clear(der)
+	return len(der) != 0
+}
+
+func vertexKey(key []byte) []byte {
+	// Accept just the RSA PEM. Never load a credentials document or its token URI.
+	key = bytes.TrimSpace(key)
+	if !bytes.HasPrefix(key, []byte("-----BEGIN ")) {
+		return nil
+	}
+	block, rest := pem.Decode(key)
+	if block == nil {
+		return nil
+	}
+	if len(rest) != 0 || len(block.Headers) != 0 || !bytes.HasPrefix(key, []byte("-----BEGIN "+block.Type+"-----")) {
+		clear(block.Bytes)
+		return nil
+	}
+	switch block.Type {
+	case "RSA PRIVATE KEY":
+		if _, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+			return block.Bytes
+		}
+	case "PRIVATE KEY":
+		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if _, ok := parsed.(*rsa.PrivateKey); err == nil && ok {
+			return block.Bytes
+		}
+	}
+	clear(block.Bytes)
+	return nil
+}
+
 func vertexToken(ctx context.Context, id ai.CloudIdentity, key []byte, client *http.Client) (string, error) {
 	if client == nil || client.Transport == nil || id.Principal == "" {
 		return "", ErrAuthentication
 	}
-	// Accept just the RSA PEM. Never load a credentials document or its token URI.
-	key = bytes.TrimSpace(key)
-	block, rest := pem.Decode(key)
-	if block == nil || !bytes.HasPrefix(key, []byte("-----BEGIN ")) || len(rest) != 0 ||
-		(block.Type != "PRIVATE KEY" && block.Type != "RSA PRIVATE KEY") {
+	der := vertexKey(key)
+	if len(der) == 0 {
 		return "", ErrAuthentication
 	}
-	defer clear(block.Bytes)
+	defer clear(der)
 	config := jwt.Config{
 		Email:      id.Principal,
-		PrivateKey: block.Bytes,
+		PrivateKey: der,
 		TokenURL:   "https://oauth2.googleapis.com/token",
 		Scopes:     []string{"https://www.googleapis.com/auth/cloud-platform"},
 	}

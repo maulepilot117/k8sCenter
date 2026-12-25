@@ -68,6 +68,46 @@ func agentPage(r *http.Request) (int64, int, int64, bool) {
 	return rev, limit, offset, limit > 0 && limit <= 100 && offset <= 1_000_000
 }
 
+type catalogAgent struct {
+	contract.AgentRevision
+	Publication *contract.AgentRevision `json:"publication,omitempty"`
+}
+
+// Keep the administration head for staging and resolve only publications
+// hidden by drafts. A concurrent disable or republish must not mix revisions.
+func agentCatalog(ctx context.Context, store ai.AgentStore, heads []contract.AgentRevision) ([]catalogAgent, error) {
+	out := make([]catalogAgent, len(heads))
+	var ids []string
+	byID := make(map[string]*catalogAgent)
+	for i, head := range heads {
+		out[i].AgentRevision = head
+		if head.State == "draft" && head.ActiveRev > 0 {
+			ids = append(ids, head.ID)
+			byID[head.ID] = &out[i]
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	reader, ok := store.(interface {
+		ActiveAgents(context.Context, []string) ([]contract.AgentRevision, error)
+	})
+	if !ok {
+		return nil, errors.New("agent publications unavailable")
+	}
+	active, err := reader.ActiveAgents(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range active {
+		if head := byID[a.ID]; head != nil && a.State == "published" && a.Revision == a.ActiveRev &&
+			a.Revision == head.ActiveRev && a.DisableEpoch == head.DisableEpoch {
+			head.Publication = &a
+		}
+	}
+	return out, nil
+}
+
 func (s *Server) handleAIAgentList(w http.ResponseWriter, r *http.Request) {
 	if !s.aiAvailable(w) {
 		return
@@ -94,6 +134,9 @@ func (s *Server) handleAIAgentList(w http.ResponseWriter, r *http.Request) {
 			err = contract.ErrAgentNotFound
 		}
 		data = rows
+		if err == nil && id == "" {
+			data, err = agentCatalog(r.Context(), store, rows)
+		}
 	}
 	if errors.Is(err, contract.ErrAgentNotFound) {
 		httputil.WriteErrorWithReason(w, 404, "AI agent revision not found", "agent_not_found", nil)
