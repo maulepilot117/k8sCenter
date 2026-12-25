@@ -22,6 +22,7 @@ type knowledgeHTTPStore struct {
 	ai.ThreadStore
 	knowledge.Store
 	item      knowledge.Memory
+	page      uint16
 	full      bool
 	published string
 }
@@ -62,7 +63,8 @@ func (db *knowledgeHTTPStore) PutKnowledge(_ context.Context, m knowledge.Memory
 func (db *knowledgeHTTPStore) OwnedKnowledgeIDs(context.Context, string, string, string) ([]string, error) {
 	return []string{db.item.ID}, nil
 }
-func (db *knowledgeHTTPStore) KnowledgeIDs(context.Context, string, string, []string, uint16) ([]string, error) {
+func (db *knowledgeHTTPStore) KnowledgeIDs(_ context.Context, _, _ string, _ []string, page uint16) ([]string, error) {
+	db.page = page
 	return []string{db.item.ID}, nil
 }
 func (db *knowledgeHTTPStore) CurrentKnowledge(context.Context, string, []string) (map[string]int64, error) {
@@ -134,6 +136,12 @@ func TestAIKnowledgeRoutes(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	if got := check(u, "POST", path+"/search", `{"query":"","page":2}`, 200); db.page != 2 || !strings.Contains(got, "canary text") {
+		t.Fatal("unfiltered page", db.page, got)
+	}
+	for _, invalid := range []string{`{"query":"","page":0}`, `{"query":" ","page":1}`, `{"page":1}`} {
+		check(admin, "POST", path+"/search", invalid, 400)
+	}
 	audit := svc.Audit.(*aiAuditFixture)
 	if b, _ := json.Marshal(audit.events); strings.Contains(string(b), "canary") || !strings.Contains(string(b), "knowledge.read") || !strings.Contains(string(b), "knowledge.write") {
 		t.Fatal("missing or unsafe audit")
@@ -158,6 +166,7 @@ func TestAIKnowledgeRoutes(t *testing.T) {
 
 type shareHTTPAuthority struct {
 	revoked bool
+	checks  []knowledge.Check
 }
 
 func (a *shareHTTPAuthority) SafeContent(string) bool { return true }
@@ -165,7 +174,7 @@ func (a *shareHTTPAuthority) Principal(_ context.Context, u *auth.User, _ string
 	return u, knowledge.Registration{Generation: "gen", BindingID: "binding", PolicyRev: 1}, nil
 }
 func (a *shareHTTPAuthority) Capture(_ context.Context, u *auth.User, cluster, id string) ([]knowledge.Source, error) {
-	return []knowledge.Source{{Grant: "private-grant", Scope: contract.Scope{ActorID: u.ID, InvestigationID: id, Generation: "gen", ClusterID: cluster, BindingID: "binding", PolicyRev: 1}}}, nil
+	return []knowledge.Source{{Grant: "private-grant", Checks: a.checks, Scope: contract.Scope{ActorID: u.ID, InvestigationID: id, Generation: "gen", ClusterID: cluster, BindingID: "binding", PolicyRev: 1}}}, nil
 }
 func (a *shareHTTPAuthority) AuthorizeSource(context.Context, *auth.User, knowledge.Source) (time.Time, error) {
 	if a.revoked {

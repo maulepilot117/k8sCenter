@@ -100,7 +100,12 @@ test("Remote tools require two reviews and explicit consent for the exact reques
     const prefix = "tools/mcp/" + id;
     if (path === prefix + "/credential") {
       saved = method === "POST";
-      if (saved) expect(req.postDataJSON()).toEqual({ endpoint, token });
+      if (saved)
+        expect(req.postDataJSON()).toEqual({
+          endpoint,
+          token,
+          credentialVersion: 0,
+        });
       else expect(method).toBe("DELETE");
       return send({ id });
     }

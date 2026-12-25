@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 
@@ -12,6 +13,18 @@ import (
 )
 
 var _ mcp.Store = (*AIStore)(nil)
+
+// ExtensionRegistration reads only the registration fence. Revoking access
+// must remain possible while an unrelated export grant cannot be decrypted.
+func (s *AIStore) ExtensionRegistration(ctx context.Context, cluster string) (contract.PolicySet, error) {
+	var p contract.PolicySet
+	err := pgx.BeginTxFunc(ctx, s.db.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		p, err = s.registration(ctx, tx, cluster, false)
+		return err
+	})
+	return p, err
+}
 
 func RollbackAIMCPMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 62, "migrations/000062_ai_extensions.down.sql")
@@ -78,6 +91,7 @@ func (s *AIStore) ReviewMCP(ctx context.Context, a mcp.Scope, t mcp.Tool) (mcp.T
 		return mcp.Tool{}, contract.ErrConflict
 	}
 	t.State, t.ChangedAt, t.ChangedBy, t.CredentialVersion = "active", nil, "", 0
+	t.CredentialRevision = 0
 	err := s.mcpTx(ctx, a, mcpRegistry, func(tx pgx.Tx, _ aiKeyring) error {
 		return tx.QueryRow(ctx, `INSERT INTO ai_mcp_tools(id,binding_id,generation,endpoint,server_name,server_version,
     server_actors,tool_actors,server_review,tool_review,definition,name,protocol,digest,reviewer)
@@ -92,6 +106,16 @@ func (s *AIStore) ReviewMCP(ctx context.Context, a mcp.Scope, t mcp.Tool) (mcp.T
 }
 
 const mcpPermission = `t.state='active' AND $3=ANY(t.server_actors) AND $3=ANY(t.tool_actors)`
+
+// A directory DN can be reassigned. Never authorize the next sign-in to use
+// the prior account's bearer, including through a workflow or a fresh preview.
+func mcpSessionHash(a mcp.Scope) []byte {
+	if !strings.HasPrefix(a.ActorID, "ldap:") {
+		return []byte{}
+	}
+	login := sha256.Sum256([]byte(a.SessionID))
+	return login[:]
+}
 
 // The admin history path is list-only. Every lookup by ID requires a live
 // grant at both levels, even if the requesting user is also an administrator.
@@ -108,11 +132,12 @@ func readMCP(ctx context.Context, tx pgx.Tx, a mcp.Scope, id string, admin bool,
 func readMCPByIDs(ctx context.Context, tx pgx.Tx, a mcp.Scope, ids []string, admin bool, offset int) ([]mcp.Tool, error) {
 	rows, err := tx.Query(ctx, `SELECT t.id::text,t.endpoint,t.server_name,t.server_version,t.server_actors,t.tool_actors,
    t.server_review,t.tool_review,t.definition,t.name,t.protocol,t.digest,t.reviewer,t.reviewed_at,
-   t.state,coalesce(t.changed_by,''),t.changed_at,coalesce(c.version,0)
-   FROM ai_mcp_tools t LEFT JOIN ai_mcp_credentials c ON c.tool_id=t.id AND c.actor_id=$3
+   t.state,coalesce(t.changed_by,''),t.changed_at,coalesce(c.version,0),coalesce(e.revision,0)
+   FROM ai_mcp_tools t LEFT JOIN ai_mcp_credentials c ON c.tool_id=t.id AND c.actor_id=$3 AND c.login_hash=$7
+   LEFT JOIN ai_mcp_credential_edits e ON e.tool_id=t.id AND e.actor_id=$3
    WHERE t.binding_id=$1 AND t.generation=$2 AND ($4 OR (`+mcpPermission+`))
    AND ($5::text[] IS NULL OR t.id::text=ANY($5)) ORDER BY t.reviewed_at DESC,t.id LIMIT 25 OFFSET $6`,
-		a.BindingID, a.Generation, a.ActorID, admin, ids, offset)
+		a.BindingID, a.Generation, a.ActorID, admin, ids, offset, mcpSessionHash(a))
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +145,7 @@ func readMCPByIDs(ctx context.Context, tx pgx.Tx, a mcp.Scope, ids []string, adm
 		var t mcp.Tool
 		err := row.Scan(&t.ID, &t.Endpoint, &t.ServerName, &t.ServerVersion, &t.ServerActors, &t.ToolActors,
 			&t.ServerReview, &t.ToolReview, &t.Definition, &t.Name, &t.Protocol, &t.Digest, &t.Reviewer, &t.ReviewedAt,
-			&t.State, &t.ChangedBy, &t.ChangedAt, &t.CredentialVersion)
+			&t.State, &t.ChangedBy, &t.ChangedAt, &t.CredentialVersion, &t.CredentialRevision)
 		return t, err
 	})
 }
@@ -139,6 +164,7 @@ func (s *AIStore) ListMCP(ctx context.Context, a mcp.Scope, admin bool, offset i
 		t := &tools[i]
 		if admin {
 			t.CredentialVersion = 0
+			t.CredentialRevision = 0
 		} else {
 			t.ServerActors, t.ToolActors = nil, nil
 			t.ServerReview, t.ToolReview, t.Reviewer = "", "", ""
@@ -198,8 +224,11 @@ func (s *AIStore) DisableMCP(ctx context.Context, a mcp.Scope, id string, quaran
 
 // PostgreSQL text disallows NUL. Include the exact audience, reviewed
 // capability and registration in addition to the immutable tool ID.
-func mcpBinding(a mcp.Scope, t mcp.Tool) RecordBinding {
+func mcpBinding(a mcp.Scope, t mcp.Tool, login []byte) RecordBinding {
 	row := strings.Join([]string{a.BindingID, a.Generation, t.ID, t.Endpoint, t.ServerName, t.ServerVersion, t.Protocol, t.Name, t.Digest}, "\x00")
+	if len(login) != 0 {
+		row += "\x00" + hex.EncodeToString(login)
+	}
 	return RecordBinding{a.ActorID, row, "ai_mcp_credentials", a.CredentialVersion}
 }
 
@@ -215,25 +244,30 @@ func (s *AIStore) SetMCPCredential(ctx context.Context, a mcp.Scope, id, token s
 		}
 		// A credential request started before revocation or rotation may
 		// not overwrite the newer state. Revocation always removes the key.
-		if token != "" && tool.CredentialVersion != a.CredentialVersion {
+		if token != "" && tool.CredentialRevision != a.CredentialVersion {
 			return contract.ErrConflict
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM ai_mcp_credentials WHERE tool_id=$1 AND actor_id=$2`, id, a.ActorID)
-		if err != nil || token == "" {
-			return err
-		}
-		err = tx.QueryRow(ctx, `SELECT nextval(pg_get_serial_sequence('ai_mcp_credentials','version'))`).Scan(&a.CredentialVersion)
 		if err != nil {
 			return err
 		}
+		// mcpTx holds the registration lock through this edit and any enrollment.
+		err = tx.QueryRow(ctx, `INSERT INTO ai_mcp_credential_edits(tool_id,actor_id,revision)
+    VALUES($1,$2,nextval(pg_get_serial_sequence('ai_mcp_credentials','version')))
+    ON CONFLICT (tool_id,actor_id) DO UPDATE SET revision=EXCLUDED.revision
+    RETURNING revision`, id, a.ActorID).Scan(&a.CredentialVersion)
+		if err != nil || token == "" {
+			return err
+		}
 		raw := []byte(token)
-		sealed, v, err := ring.seal(mcpBinding(a, tool), raw)
+		login := mcpSessionHash(a)
+		sealed, v, err := ring.seal(mcpBinding(a, tool, login), raw)
 		clear(raw)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO ai_mcp_credentials(tool_id,actor_id,version,ciphertext,key_version)
-    OVERRIDING SYSTEM VALUE VALUES ($1,$2,$3,$4,$5)`, id, a.ActorID, a.CredentialVersion, sealed, v)
+		_, err = tx.Exec(ctx, `INSERT INTO ai_mcp_credentials(tool_id,actor_id,version,ciphertext,key_version,login_hash)
+    OVERRIDING SYSTEM VALUE VALUES ($1,$2,$3,$4,$5,$6)`, id, a.ActorID, a.CredentialVersion, sealed, v, login)
 		return err
 	})
 }
@@ -251,7 +285,7 @@ func (s *AIStore) MCPCredential(ctx context.Context, a mcp.Scope, id string) (st
     WHERE tool_id=$1 AND actor_id=$2 AND version=$3`, id, a.ActorID, a.CredentialVersion).Scan(&ciphertext, &version); err != nil {
 			return err
 		}
-		raw, err = s.Open(mcpBinding(a, tool), ciphertext, version)
+		raw, err = s.Open(mcpBinding(a, tool, mcpSessionHash(a)), ciphertext, version)
 		return err
 	})
 	defer clear(raw)
@@ -264,7 +298,7 @@ func (s *AIStore) MCPCredential(ctx context.Context, a mcp.Scope, id string) (st
 // Share the existing key rotation lock and remaining connection batch budget.
 func rewrapMCP(ctx context.Context, tx pgx.Tx, ring aiKeyring, limit int) (int, error) {
 	rows, err := tx.Query(ctx, `SELECT t.binding_id::text,t.generation,t.id::text,t.endpoint,t.server_name,t.server_version,
-    t.protocol,t.name,t.digest,c.actor_id,c.version,c.key_version,c.ciphertext
+    t.protocol,t.name,t.digest,c.actor_id,c.version,c.key_version,c.ciphertext,c.login_hash
     FROM ai_mcp_credentials c JOIN ai_mcp_tools t ON t.id=c.tool_id
     WHERE c.key_version<$1 ORDER BY c.key_version,c.tool_id,c.actor_id LIMIT $2 FOR UPDATE OF c`, ring.Active, limit)
 	if err != nil {
@@ -275,18 +309,19 @@ func rewrapMCP(ctx context.Context, tx pgx.Tx, ring aiKeyring, limit int) (int, 
 		t          mcp.Tool
 		version    int
 		ciphertext []byte
+		login      []byte
 	}
 	batch, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (entry, error) {
 		var e entry
 		err := row.Scan(&e.a.BindingID, &e.a.Generation, &e.t.ID, &e.t.Endpoint, &e.t.ServerName, &e.t.ServerVersion,
-			&e.t.Protocol, &e.t.Name, &e.t.Digest, &e.a.ActorID, &e.a.CredentialVersion, &e.version, &e.ciphertext)
+			&e.t.Protocol, &e.t.Name, &e.t.Digest, &e.a.ActorID, &e.a.CredentialVersion, &e.version, &e.ciphertext, &e.login)
 		return e, err
 	})
 	if err != nil {
 		return 0, err
 	}
 	for _, e := range batch {
-		b := mcpBinding(e.a, e.t)
+		b := mcpBinding(e.a, e.t, e.login)
 		raw, err := Decrypt(e.ciphertext, ring.Keys[e.version])
 		if err != nil {
 			return 0, errAIRecord

@@ -240,6 +240,28 @@ test("test and publish the same pinned, typed definition, then reuse and disable
     true,
   );
 });
+test("reusing an older page uses the next version across all pages", async () => {
+  respond = ({ path }) => {
+    if (path.startsWith("admin/tools/mcp")) return json([tool]);
+    if (path === "admin/workflows?offset=25")
+      return json([{ ...revision, state: "superseded", nextVersion: 27 }]);
+    return json(
+      Array.from({ length: 25 }, (_, i) => ({
+        ...revision,
+        version: 26 - i,
+        nextVersion: 27,
+      })),
+    );
+  };
+  render(<WorkflowEditor policies={policies} />);
+  await settle();
+  await click("Next");
+  fireEvent.click(document.querySelector("summary") as HTMLElement);
+  await click("Reuse revision");
+  expect((body().getByLabelText("Version") as HTMLInputElement).value).toBe(
+    "27",
+  );
+});
 test("missing cluster registration blocks publication and registration changes clear drafts", async () => {
   respond = () => json([]);
   const view = render(<WorkflowEditor policies={policies} />);

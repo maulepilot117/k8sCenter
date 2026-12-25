@@ -229,12 +229,7 @@ function Registry({
                     setDisable(undefined);
                     setDraft({
                       id: r.id,
-                      version:
-                        Math.max(
-                          ...rows
-                            .filter((row) => row.id === r.id)
-                            .map((row) => row.version),
-                        ) + 1,
+                      version: r.nextVersion ?? r.version + 1,
                       actors: r.actors,
                       budget: r.budget,
                       steps: r.steps,

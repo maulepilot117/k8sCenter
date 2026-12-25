@@ -32,7 +32,7 @@ func TestAIAnalysisMigration(t *testing.T) {
 			}
 			continue
 		}
-		item, err := s.PutKnowledge(ctx, knowledgeFixture())
+		item, err := s.PutKnowledge(ctx, knowledgeFixture(t, s))
 		if err != nil {
 			t.Fatal(err)
 		}

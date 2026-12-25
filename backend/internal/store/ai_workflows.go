@@ -122,23 +122,30 @@ const workflowAllowed = `w.state='active' AND $3=ANY(w.actors) AND NOT EXISTS (
    SELECT FROM ai_mcp_tools t WHERE t.binding_id=w.binding_id AND t.generation=w.generation
    AND t.id=(step->>'toolId')::uuid AND t.digest=step->>'digest' AND ` + mcpPermission + `))`
 
-func scanWorkflow(row pgx.Row) (wf.Revision, error) {
+func scanWorkflow(row pgx.Row, extra ...any) (wf.Revision, error) {
 	var r wf.Revision
-	err := row.Scan(&r.ID, &r.Version, &r.Actors, &r.Budget, &r.Steps, &r.Reviewer, &r.State, &r.CreatedAt)
+	fields := []any{&r.ID, &r.Version, &r.Actors, &r.Budget, &r.Steps, &r.Reviewer, &r.State, &r.CreatedAt}
+	err := row.Scan(append(fields, extra...)...)
 	return r, err
 }
 
 func (s *AIStore) ListWorkflows(ctx context.Context, a wf.Scope, admin bool, offset int) ([]wf.Revision, error) {
 	var result []wf.Revision
 	err := s.mcpTx(ctx, a, mcpRegistry, func(tx pgx.Tx, _ aiKeyring) error {
-		rows, err := tx.Query(ctx, `SELECT `+workflowColumns+` FROM ai_workflows w
+		// A reused revision can be pages older than the latest publication.
+		rows, err := tx.Query(ctx, `SELECT `+workflowColumns+`,
+   CASE WHEN $4 THEN (SELECT max(v.version)::bigint + 1 FROM ai_workflows v
+      WHERE v.binding_id=$1 AND v.generation=$2 AND v.id=w.id) ELSE 0 END
+   FROM ai_workflows w
    WHERE w.binding_id=$1 AND w.generation=$2 AND ($4 OR (`+workflowAllowed+`))
    ORDER BY w.created_at DESC,w.id,w.version DESC LIMIT 25 OFFSET $5`, a.BindingID, a.Generation, a.ActorID, admin, offset)
 		if err != nil {
 			return err
 		}
 		result, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (wf.Revision, error) {
-			r, err := scanWorkflow(row)
+			var next int64
+			r, err := scanWorkflow(row, &next)
+			r.NextVersion = next
 			if !admin {
 				r.Actors = nil
 				r.Reviewer = ""

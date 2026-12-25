@@ -36,9 +36,10 @@ type Workflow struct {
 }
 type Revision struct {
 	Definition
-	State     string    `json:"state"` // active, disabled, superseded
-	Reviewer  string    `json:"reviewer"`
-	CreatedAt time.Time `json:"createdAt"`
+	NextVersion int64     `json:"nextVersion,omitempty"` // admin history only, across all pages
+	State       string    `json:"state"`                 // active, disabled, superseded
+	Reviewer    string    `json:"reviewer"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 type Result struct {
 	Step   string          `json:"step"`

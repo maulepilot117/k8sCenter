@@ -181,7 +181,11 @@ test("credential is write-only and revocation invalidates the outstanding previe
   await open();
   fill("Dedicated bearer token", token);
   await click("Save credential");
-  expect(calls[1]?.body).toEqual({ endpoint: tool.endpoint, token });
+  expect(calls[1]?.body).toEqual({
+    endpoint: tool.endpoint,
+    token,
+    credentialVersion: 0,
+  });
   expect(
     (body().getByLabelText("Dedicated bearer token") as HTMLInputElement).value,
   ).toBe("");
@@ -197,6 +201,37 @@ test("credential is write-only and revocation invalidates the outstanding previe
   expect(
     calls.filter((c) => JSON.stringify(c.body ?? {}).includes(token)),
   ).toHaveLength(1);
+});
+test("re-enrollment sends the revocation revision without enabling use", async () => {
+  respond = ({ path }) =>
+    path.endsWith("/credential")
+      ? json({}, 409)
+      : json([{ ...tool, credentialVersion: 0, credentialRevision: 17 }]);
+  await open();
+  fill("Dedicated bearer token", token);
+  await click("Save credential");
+  expect(calls[1]?.body).toEqual({
+    endpoint: tool.endpoint,
+    token,
+    credentialVersion: 17,
+  });
+});
+test("a stale replacement sends the displayed version and discards the draft on conflict", async () => {
+  respond = ({ path }) =>
+    path.endsWith("/credential")
+      ? json({}, 409)
+      : json([{ ...tool, credentialVersion: 42 }]);
+  await open();
+  fill("Dedicated bearer token", token);
+  await click("Replace credential");
+  expect(calls[1]?.body).toEqual({
+    endpoint: tool.endpoint,
+    token,
+    credentialVersion: 42,
+  });
+  expect(body().getByRole("alert").textContent).toContain("changed");
+  expect(body().queryByLabelText("Dedicated bearer token")).toBeNull();
+  expect(calls).toHaveLength(2);
 });
 test("session replacement clears previews and drafts for the same account", async () => {
   await review();

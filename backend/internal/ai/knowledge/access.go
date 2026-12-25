@@ -306,6 +306,53 @@ func (k *Knowledge) Visible(ctx context.Context, actor *auth.User, items []Memor
 	return visible, nil
 }
 
+func (k *Knowledge) captureSources(ctx context.Context, u *auth.User, roots []string) ([]Source, error) {
+	var all []Source
+	for _, root := range roots {
+		sources, err := k.Authority.Capture(ctx, u, k.Cluster, root)
+		if err != nil || len(sources) == 0 || len(sources) > maxSources-len(all) {
+			return nil, contract.ErrNoJob
+		}
+		for _, src := range sources {
+			if src.Scope.InvestigationID != root {
+				return nil, contract.ErrNoJob
+			}
+		}
+		all = append(all, sources...)
+	}
+	return all, nil
+}
+
+// A follow-up can add evidence (e.g. logs) under the same grant. The original
+// snapshot can outlive its thread, but new text needs the same live sources.
+func (k *Knowledge) checkCorrection(ctx context.Context, u *auth.User, m Memory, text string) error {
+	if len(m.SourceIDs) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithDeadline(ctx, m.ValidUntil)
+	defer cancel()
+	old, err := k.Store.LoadKnowledge(ctx, m)
+	if err != nil {
+		return err
+	}
+	if old.ID != m.ID || old.Revision != m.Revision || !m.ValidUntil.After(time.Now()) {
+		return contract.ErrNoJob
+	}
+	if old.Content == text {
+		return nil
+	}
+	current, err := k.captureSources(ctx, u, m.SourceIDs)
+	if err != nil {
+		return err
+	}
+	if !slices.EqualFunc(m.Sources, current, func(a, b Source) bool {
+		return a.Grant == b.Grant && contract.SameScope(a.Scope, b.Scope) && slices.Equal(a.Checks, b.Checks)
+	}) {
+		return contract.ErrConflict
+	}
+	return nil
+}
+
 func (k *Knowledge) Save(ctx context.Context, actor *auth.User, id string, in Input) (Memory, error) {
 	u, reg, err := k.principal(ctx, actor)
 	if err != nil {
@@ -319,17 +366,9 @@ func (k *Knowledge) Save(ctx context.Context, actor *auth.User, id string, in In
 	var m Memory
 	if id == "" {
 		m = Memory{ID: uuid.NewString(), Kind: in.Kind, OwnerID: u.ID, ClusterID: k.Cluster, Generation: reg.Generation, BindingID: reg.BindingID, ObservedAt: now, ExpiresAt: now.Add(retention), SourceIDs: in.SourceIDs}
-		for _, root := range in.SourceIDs {
-			sources, err := k.Authority.Capture(ctx, u, k.Cluster, root)
-			if err != nil || len(sources) == 0 || len(sources) > maxSources-len(m.Sources) {
-				return Memory{}, contract.ErrNoJob
-			}
-			for _, src := range sources {
-				if src.Scope.InvestigationID != root {
-					return Memory{}, contract.ErrNoJob
-				}
-			}
-			m.Sources = append(m.Sources, sources...)
+		m.Sources, err = k.captureSources(ctx, u, in.SourceIDs)
+		if err != nil {
+			return Memory{}, err
 		}
 	} else {
 		m, err = k.metadata(ctx, actor, id)
@@ -341,6 +380,9 @@ func (k *Knowledge) Save(ctx context.Context, actor *auth.User, id string, in In
 		}
 		if m.Kind != in.Kind || !slices.Equal(m.SourceIDs, in.SourceIDs) {
 			return Memory{}, contract.ErrInvalidJob
+		}
+		if err := k.checkCorrection(ctx, u, m, in.Content); err != nil {
+			return Memory{}, err
 		}
 	}
 	if !in.ExpiresAt.IsZero() {

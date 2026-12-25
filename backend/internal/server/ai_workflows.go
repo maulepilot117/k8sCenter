@@ -118,7 +118,7 @@ func (x *workflowRequest) serveWorkflow(w http.ResponseWriter, r *http.Request, 
 		writeMCPError(w, errAIInvalid)
 		return
 	}
-	p, err := x.svc.Store.Policies(ctx, cluster)
+	p, err := x.extensionPolicy(ctx, cluster, op == "list" || op == "history" || op == "disable" || op == "pause" || op == "cancel")
 	if err != nil || p.ClusterID != cluster || p.BindingID == "" || p.Generation == "" {
 		aiUnavailable(w)
 		return

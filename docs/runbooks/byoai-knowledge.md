@@ -29,14 +29,19 @@ preference only needs these fields.
 | Operation | Request |
 | --- | --- |
 | List accessible items | `GET /memory` |
+| Browse the next unfiltered page | `POST /memory/search` with `{"query":"","page":1}` |
 | Search | `POST /memory/search` with `{"query":"rollout","page":0}` |
 | Inspect or export | `GET /memory/{item}` or `GET /memory/{item}/export` |
 | Correct | `PATCH /memory/{item}` with the full input and current `revision` |
 | Forget | `DELETE /memory/{item}` with `{"revision":1}` |
 | Find records you own | `GET /memory/owned`, then `GET /memory/owned?after={lastId}` |
 
-List checks the first 50 candidates. Search checks a zero-based page of
-50 ordered by latest expiry and ID. Advance the page even if access checks
+Use **Previous** and **Next** with or without a search term. The API uses
+zero-based pages ordered by latest expiry and ID. Use `GET /memory` for the
+first unfiltered page. Later unfiltered pages require an explicit empty
+query and a positive page number. Missing and whitespace-only queries are
+invalid. Each page covers up to 50 candidates, or 8 for LDAP sign-ins
+to limit repeated directory lookups. Advance the page even if access checks
 or keyword filtering removed all matches. There is no total count.
 Concurrent changes can shift pages. The separate owner inventory uses ID
 order and returns only the identifiers and revisions needed to delete or
@@ -44,6 +49,13 @@ revoke items, even after losing access to source content. Use a fresh
 inventory after a conflict. Corrections replace the prior text, keep the
 original sources and observation time, and increment the revision. An
 expiry may be shortened with an RFC 3339 `expiresAt` value.
+
+When you edit sourced text, the server checks the current grants, scopes
+and evidence against the saved snapshot. If a follow-up added evidence
+such as pod logs, the edit returns 409. Review the updated investigation
+and save a new item. After natural thread expiry, you can still read,
+export and restrict the original snapshot while its saved grants remain
+valid, but you cannot change the text.
 
 ## Retry a create safely
 
@@ -127,12 +139,14 @@ automatic retrieval, vector index or embedding transfer.
 ## Retention, recovery and backups
 
 Migration 60 adds encrypted scope and content records. PostgreSQL keeps
-the identifiers, audience selectors, source references, expiry and key
-versions needed for discovery and cleanup. Restrict database access
+the identifiers, cluster binding, audience selectors, source references,
+expiry and key versions needed for discovery and cleanup. Restrict access
 accordingly. Saved items expire after 90 days by default. A private thread's
 normal 30-day expiry leaves its explicitly saved snapshot in place. Explicit
-deletion of a live source hides dependent items. Forgetting hides the item
-immediately. Cleanup removes up to 100 expired or deleted items, including
+deletion of a live source hides dependent items. Removing a remote cluster
+deletes its saved items and encrypted content in the same transaction,
+releasing their quota. Forgetting hides the item immediately.
+Cleanup removes up to 100 expired or deleted items, including
 their content and index entries, each pass. Maintenance normally runs
 every minute with AI enabled and hourly when disabled and caught up.
 

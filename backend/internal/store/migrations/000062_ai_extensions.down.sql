@@ -1,4 +1,4 @@
-LOCK TABLE ai_mcp_tools, ai_mcp_credentials, ai_mcp_previews, ai_audit_events IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE ai_mcp_tools, ai_mcp_credential_edits, ai_mcp_credentials, ai_mcp_previews, ai_audit_events IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
     IF EXISTS (SELECT FROM ai_mcp_tools)
@@ -8,7 +8,7 @@ BEGIN
         RAISE EXCEPTION 'Cannot discard reviewed tools, MCP credentials, previews or audit history';
     END IF;
 END $$;
-DROP TABLE ai_mcp_previews, ai_mcp_credentials, ai_mcp_tools;
+DROP TABLE ai_mcp_previews, ai_mcp_credentials, ai_mcp_credential_edits, ai_mcp_tools;
 
 ALTER TABLE ai_audit_events DROP CONSTRAINT ai_audit_events_action_check,
  ADD CONSTRAINT ai_audit_events_action_check CHECK (action IN (

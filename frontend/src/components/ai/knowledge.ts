@@ -75,7 +75,7 @@ export function knowledge(
   }
   return {
     list: async (query: string, page: number) => {
-      const rows = await (query
+      const rows = await (query || page > 0
         ? request<Memory[]>("memory/search", "POST", { query, page })
         : request<Memory[]>("memory"));
       return (rows ?? []).map((row) => check(row));

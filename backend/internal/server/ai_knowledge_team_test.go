@@ -23,7 +23,7 @@ func TestAITeamTimeline(t *testing.T) {
 		s.Sessions.Store(auth.RefreshSession{Token: u.SessionID, UserID: u.ID, SessionID: u.SessionID, Provider: u.Provider, ExpiresAt: time.Now().Add(time.Hour)})
 	}
 	db := &knowledgeHTTPStore{}
-	a := &shareHTTPAuthority{}
+	a := &shareHTTPAuthority{checks: []knowledge.Check{{Kind: "pod", Target: "app/web"}}}
 	k := &knowledge.Knowledge{Store: db, Authority: a, Cluster: "local"}
 	parent := uuid.NewString()
 	path := "/api/v1/ai/investigations/" + parent
@@ -60,7 +60,6 @@ func TestAITeamTimeline(t *testing.T) {
 		return got
 	}
 	check(owner, "invite", parent, `{"audience":{"groups":["ops"]},"content":"canary summary"}`, 200)
-	db.item.Sources[0].Checks = []knowledge.Check{{Kind: "pod", Target: "app/web"}}
 	timeline := check(viewer, "timeline", parent, "", 200)
 	if !strings.Contains(timeline, `"target":"app/web"`) || !strings.Contains(timeline, `"annotations":[]`) {
 		t.Fatal(timeline)

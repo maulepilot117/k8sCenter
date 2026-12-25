@@ -21,6 +21,7 @@ export interface Definition {
   steps: Step[];
 }
 export interface Revision extends Definition {
+  nextVersion?: number;
   state: "active" | "disabled" | "superseded";
   reviewer: string;
   createdAt: string;

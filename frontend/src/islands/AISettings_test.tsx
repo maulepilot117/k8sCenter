@@ -27,7 +27,7 @@ const admin = {
 const viewer = { ...admin, id: "b", roles: [] };
 function withSessionToken(user: typeof admin) {
   const payload = btoa(
-    JSON.stringify({ sub: user.id, provider: user.provider }),
+    JSON.stringify({ sub: user.id, provider: user.provider, sid: "settings" }),
   )
     .replaceAll("=", "")
     .replaceAll("+", "-")
@@ -100,6 +100,32 @@ afterEach(() => {
 
 const tab = (name: string) =>
   fireEvent.click(body().getByRole("tab", { name }));
+test("an unavailable policy leaves administrators a path to disable tools and workflows", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  switchCluster("local", "local");
+  useAuth().user.value = { ...withSessionToken(admin), aiEnabled: true };
+  data["admin/policies"] = unavailable(503);
+  render(<AISettings admin />);
+  await settle();
+  fireEvent.click(
+    body().getByRole("button", { name: "Show disable controls" }),
+  );
+  await settle();
+  expect(calls.some((c) => c.path === "admin/tools/mcp")).toBe(true);
+  expect(calls.some((c) => c.path === "admin/workflows")).toBe(true);
+  expect(
+    (body().getByRole("button", { name: "New workflow" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(
+    (
+      body().getByRole("button", {
+        name: "Review new tool",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+});
+
 test("AI Settings SSR does not request data and viewers never request admin settings", async () => {
   const { default: AISettings } = await import("./AISettings.tsx");
   expect(renderToString(<AISettings admin />)).not.toContain("approved-model");

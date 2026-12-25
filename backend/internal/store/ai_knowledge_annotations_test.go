@@ -14,7 +14,7 @@ import (
 
 func TestAIKnowledgeAnnotations(t *testing.T) {
 	s, ctx := aiQueueFixture(t), t.Context()
-	m := knowledgeFixture()
+	m := knowledgeFixture(t, s)
 	m.Kind = "share"
 	thread := contract.Thread{ID: uuid.NewString(), OwnerID: m.OwnerID, ClusterID: m.ClusterID, Data: []byte("{}")}
 	m.SourceIDs = []string{thread.ID}

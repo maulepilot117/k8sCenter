@@ -22,7 +22,7 @@ import {
   connectionLabel,
   useEditorRequest,
 } from "@/lib/ai-editors.ts";
-import { apiGet } from "@/lib/api.ts";
+import { ApiError, apiGet } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
   clusterEpoch,
@@ -130,7 +130,11 @@ function Workspace({ admin }: { admin: boolean }) {
   const [tab, setTab] = useState(0);
   const [selection, setSelection] = useState("");
   const [result, setResult] = useState<Settings | string | null>(null);
+  const [recovery, setRecovery] = useState<"hidden" | "available" | "open">(
+    "hidden",
+  );
   const reload = () => {
+    setRecovery("hidden");
     setSelection("");
     setResult(null);
   };
@@ -143,7 +147,11 @@ function Workspace({ admin }: { admin: boolean }) {
         if (!signal.aborted) setResult(data);
       },
       (error) => {
-        if (!signal.aborted) setResult(settingsError(error));
+        if (!signal.aborted) {
+          if (admin && error instanceof ApiError && error.status >= 500)
+            setRecovery("available");
+          setResult(settingsError(error));
+        }
         controller.abort();
       },
     );
@@ -157,12 +165,29 @@ function Workspace({ admin }: { admin: boolean }) {
     );
   if (typeof result === "string")
     return (
-      <div className="flex flex-col items-start gap-3" role="alert">
-        <Alert>{result}</Alert>
-        <Button variant="secondary" onClick={reload}>
-          Try again
-        </Button>
-      </div>
+      <>
+        <div className="flex flex-col items-start gap-3" role="alert">
+          <Alert>{result}</Alert>
+          <Button variant="secondary" onClick={reload}>
+            Try again
+          </Button>
+          {recovery === "available" && (
+            <Button variant="secondary" onClick={() => setRecovery("open")}>
+              Show disable controls
+            </Button>
+          )}
+        </div>
+        {admin && recovery === "open" && (
+          <div className="mt-4 space-y-6">
+            <p className={hint}>
+              You can disable existing tools and workflows while settings are
+              unavailable.
+            </p>
+            <ToolRegistry policies={null} />
+            <WorkflowEditor policies={null} />
+          </div>
+        )}
+      </>
     );
   const props = { settings: result, reload, admin };
   const name = tabs[tab];

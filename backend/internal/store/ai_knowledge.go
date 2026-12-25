@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,10 +49,16 @@ func knowledgeBinding(m knowledge.Memory, scope []byte) RecordBinding {
 // Candidate IDs stay internal. The caller must authorize all contributing
 // scopes before loading any body, including for keyword matches.
 func (s *AIStore) KnowledgeIDs(ctx context.Context, cluster, actor string, groups []string, page uint16) ([]string, error) {
+	// Directory membership resolution can open a fresh connection per
+	// source check. Bound each page without caching authorization decisions.
+	size := 50
+	if strings.HasPrefix(actor, "ldap:") {
+		size = 8
+	}
 	rows, err := s.db.Pool.Query(ctx, `SELECT id::text FROM ai_knowledge
 	    WHERE cluster_id=$1 AND deleted_at IS NULL AND expires_at>statement_timestamp()
 	    AND (owner_id=$2 OR $2=ANY(audience_users) OR audience_groups && $3::text[])
-	    ORDER BY expires_at DESC,id LIMIT 50 OFFSET $4`, cluster, actor, groups, int(page)*50)
+	    ORDER BY expires_at DESC,id LIMIT $4 OFFSET $5`, cluster, actor, groups, size, int(page)*size)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +80,7 @@ func (s *AIStore) OwnedKnowledgeIDs(ctx context.Context, cluster, owner, after s
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-const knowledgeFields = `id::text,owner_id,cluster_id,revision,expires_at,audience_users,audience_groups,source_ids,key_version,ciphertext`
+const knowledgeFields = `id::text,owner_id,cluster_id,binding_id::text,revision,expires_at,audience_users,audience_groups,source_ids,key_version,ciphertext`
 
 func (r aiKeyring) openKnowledge(b RecordBinding, c []byte, v int) ([]byte, error) {
 	raw, err := Decrypt(c, r.Keys[v])
@@ -87,7 +94,7 @@ func (r aiKeyring) openKnowledge(b RecordBinding, c []byte, v int) ([]byte, erro
 func (r aiKeyring) knowledgeMeta(row pgx.Row) (knowledge.Memory, error) {
 	var index knowledge.Memory
 	var c []byte
-	err := row.Scan(&index.ID, &index.OwnerID, &index.ClusterID, &index.Revision, &index.ExpiresAt, &index.Audience.Users, &index.Audience.Groups, &index.SourceIDs, &index.KeyVersion, &c)
+	err := row.Scan(&index.ID, &index.OwnerID, &index.ClusterID, &index.BindingID, &index.Revision, &index.ExpiresAt, &index.Audience.Users, &index.Audience.Groups, &index.SourceIDs, &index.KeyVersion, &c)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return knowledge.Memory{}, contract.ErrNoJob
 	}
@@ -104,7 +111,7 @@ func (r aiKeyring) knowledgeMeta(row pgx.Row) (knowledge.Memory, error) {
 		return knowledge.Memory{}, errAIRecord
 	}
 	m := scope.Memory
-	if m.ID != index.ID || m.OwnerID != index.OwnerID || m.ClusterID != index.ClusterID || m.Revision != index.Revision ||
+	if m.ID != index.ID || m.OwnerID != index.OwnerID || m.ClusterID != index.ClusterID || scope.Binding != index.BindingID || m.Revision != index.Revision ||
 		!m.ExpiresAt.Equal(index.ExpiresAt) || !slices.Equal(m.Audience.Users, index.Audience.Users) ||
 		!slices.Equal(m.Audience.Groups, index.Audience.Groups) || !slices.Equal(m.SourceIDs, index.SourceIDs) || m.Content != "" {
 		return knowledge.Memory{}, errAIRecord
@@ -183,9 +190,9 @@ func (s *AIStore) LoadKnowledge(ctx context.Context, m knowledge.Memory) (knowle
 	err = s.queueTx(ctx, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `SELECT b.ciphertext,b.key_version,b.annotated FROM ai_knowledge k
 		    JOIN ai_knowledge_content b USING(id,key_version)
-		    WHERE k.cluster_id=$1 AND k.owner_id=$2 AND k.id=$3 AND k.revision=$4
+		    WHERE k.cluster_id=$1 AND k.owner_id=$2 AND k.id=$3 AND k.revision=$4 AND k.binding_id=$5
 		    AND k.deleted_at IS NULL AND k.expires_at>clock_timestamp() FOR SHARE OF k,b`,
-			m.ClusterID, m.OwnerID, m.ID, m.Revision)
+			m.ClusterID, m.OwnerID, m.ID, m.Revision, m.BindingID)
 		if err := ring.loadKnowledgeBody(row, &m); err != nil {
 			return err
 		}
@@ -352,13 +359,14 @@ func (r aiKeyring) writeKnowledge(ctx context.Context, tx pgx.Tx, m knowledge.Me
 	}
 	query := `UPDATE ai_knowledge SET revision=$4,expires_at=$5,audience_users=coalesce($6::text[],'{}'),audience_groups=coalesce($7::text[],'{}'),
 	    source_ids=coalesce($8::text[],'{}'),ciphertext=$9,key_version=$10
-	    WHERE id=$1 AND owner_id=$2 AND cluster_id=$3 AND deleted_at IS NULL AND $5>clock_timestamp()`
+	    WHERE id=$1 AND owner_id=$2 AND cluster_id=$3 AND binding_id=$11 AND deleted_at IS NULL AND $5>clock_timestamp()`
 	if create {
-		query = `INSERT INTO ai_knowledge(id,owner_id,cluster_id,revision,expires_at,audience_users,audience_groups,source_ids,ciphertext,key_version)
-		    SELECT $1,$2,$3,$4,$5,coalesce($6::text[],'{}'),coalesce($7::text[],'{}'),coalesce($8::text[],'{}'),$9,$10
-		    WHERE $5::timestamptz>clock_timestamp() ON CONFLICT DO NOTHING`
+		query = `INSERT INTO ai_knowledge(id,owner_id,cluster_id,revision,expires_at,audience_users,audience_groups,source_ids,ciphertext,key_version,binding_id)
+		    SELECT $1,$2,$3,$4,$5,coalesce($6::text[],'{}'),coalesce($7::text[],'{}'),coalesce($8::text[],'{}'),$9,$10,ai_binding_id
+		    FROM clusters WHERE ai_binding_id=$11 AND (CASE WHEN is_local THEN 'local' ELSE id END)=$3
+		    AND $5::timestamptz>clock_timestamp() ON CONFLICT DO NOTHING`
 	}
-	tag, err := tx.Exec(ctx, query, m.ID, m.OwnerID, m.ClusterID, m.Revision, m.ExpiresAt, m.Audience.Users, m.Audience.Groups, m.SourceIDs, metadata, v)
+	tag, err := tx.Exec(ctx, query, m.ID, m.OwnerID, m.ClusterID, m.Revision, m.ExpiresAt, m.Audience.Users, m.Audience.Groups, m.SourceIDs, metadata, v, m.BindingID)
 	if err != nil {
 		return err
 	}

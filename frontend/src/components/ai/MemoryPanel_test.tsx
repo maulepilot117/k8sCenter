@@ -84,6 +84,25 @@ async function click(name: string | RegExp) {
   fireEvent.click(body().getByRole("button", { name }));
   await settle();
 }
+test("browse unfiltered memory across an empty page and return to the first page", async () => {
+  respond = (path) => json(path === "memory" ? [] : [item]);
+  render(<Harness />);
+  await click("Memory");
+  expect(body().getByText("Page 1")).toBeTruthy();
+  expect(body().getByText("No accessible items on this page.")).toBeTruthy();
+  await click("Next");
+  expect(calls.at(-1)).toMatchObject({
+    path: "memory/search",
+    method: "POST",
+    body: { query: "", page: 1 },
+  });
+  expect(body().getByText("Page 2")).toBeTruthy();
+  expect(body().getByText(item.content)).toBeTruthy();
+  await click("Previous");
+  expect(calls.at(-1)).toMatchObject({ path: "memory", method: "GET" });
+  expect(body().getByText("Page 1")).toBeTruthy();
+  expect(body().queryByText(item.content)).toBeNull();
+});
 test("HTTP homelab without randomUUID can save memory, start a temporary chat and replace grants", async () => {
   const descriptor = Object.getOwnPropertyDescriptor(crypto, "randomUUID");
   Object.defineProperty(crypto, "randomUUID", {

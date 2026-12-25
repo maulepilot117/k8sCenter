@@ -268,15 +268,21 @@ func knowledgeRequest(w http.ResponseWriter, r *http.Request, k *knowledge.Knowl
 			return nil, contract.ErrInvalidJob
 		}
 		return k.Owned(ctx, u, after)
-	case "list", "search":
+	case "list":
+		return k.SearchPage(ctx, u, "", 0)
+	case "search":
 		var body struct {
-			Query string `json:"query"`
-			Page  uint16 `json:"page"`
+			Query *string `json:"query"`
+			Page  uint16  `json:"page"`
 		}
-		if op == "search" && (!decodeAI(w, r, &body) || strings.TrimSpace(body.Query) == "" || len(body.Query) > 256) {
+		if !decodeAI(w, r, &body) || body.Query == nil || len(*body.Query) > 256 {
 			return nil, contract.ErrInvalidJob
 		}
-		return k.SearchPage(ctx, u, body.Query, body.Page)
+		query := *body.Query
+		if strings.TrimSpace(query) == "" && (query != "" || body.Page == 0) {
+			return nil, contract.ErrInvalidJob
+		}
+		return k.SearchPage(ctx, u, query, body.Page)
 	case "inspect":
 		return k.Read(ctx, u, item)
 	case "export":

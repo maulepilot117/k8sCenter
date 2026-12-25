@@ -140,6 +140,7 @@ function Operations({
   // Stop stays reachable while the rest of the page refreshes. A read
   // started before Stop was confirmed cannot supersede that confirmation.
   const [canary, setCanary] = useState<CanaryStatus>();
+  const [canaryStale, setCanaryStale] = useState(false);
   const canaryRevision = useRef(0);
   const [updated, setUpdated] = useState("");
   const [busy, setBusy] = useState(true);
@@ -197,9 +198,24 @@ function Operations({
         if (next.clusterId !== clusterId || next.generation !== generation)
           throw new ApiError(409, 409, "Cluster changed");
       } catch (e) {
-        if (!signal.aborted) setCanary(undefined);
+        if (!signal.aborted) {
+          // A transient overview failure must not abort a pending Stop.
+          // Keep only the emergency action, never cached receipt details.
+          if (
+            (e instanceof ApiError && (e.status === 429 || e.status >= 500)) ||
+            e instanceof TypeError
+          ) {
+            setCanaryStale(true);
+            setCanary((current) =>
+              current?.state === "ready" || current?.state === "running"
+                ? current
+                : undefined,
+            );
+          } else setCanary(undefined);
+        }
         throw e;
       }
+      setCanaryStale(false);
       if (next.admin !== true || next.canary?.requested !== true)
         setCanary(undefined);
       else if (revision === canaryRevision.current) setCanary(next.canary);
@@ -370,6 +386,7 @@ function Operations({
         <CanaryPanel
           scope={scope}
           status={canary}
+          stale={canaryStale}
           onStopped={(stopped) => {
             canaryRevision.current++;
             setCanary((current) =>
@@ -773,10 +790,12 @@ const canaryReasons = new Map([
 function CanaryPanel({
   scope,
   status,
+  stale,
   onStopped,
 }: {
   scope: PinnedScope;
   status: CanaryStatus;
+  stale: boolean;
   onStopped: (status: CanaryStatus) => void;
 }) {
   const [stopping, setStopping] = useState(false);
@@ -831,8 +850,12 @@ function CanaryPanel({
     >
       <div role="status">
         <p>
-          <strong>{canaryStates.get(state) ?? "Unavailable"}</strong> ·
-          Installation-wide
+          <strong>
+            {active && stale
+              ? "Current status unavailable"
+              : (canaryStates.get(state) ?? "Unavailable")}
+          </strong>{" "}
+          · Installation-wide
         </p>
         {state === "locked" && (
           <p>

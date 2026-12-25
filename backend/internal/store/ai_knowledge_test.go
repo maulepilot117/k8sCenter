@@ -13,18 +13,89 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/knowledge"
 )
 
-func knowledgeFixture() knowledge.Memory {
+func knowledgeFixture(t *testing.T, s *AIStore) knowledge.Memory {
+	t.Helper()
+	if err := NewClusterStore(s.db.Pool, "").EnsureLocal(t.Context(), "local", "in-cluster"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Policies(t.Context(), "local")
+	if err != nil {
+		t.Fatal(err)
+	}
 	return knowledge.Memory{
 		ID: uuid.NewString(), Kind: "runbook", OwnerID: "owner",
-		ClusterID: "local", Generation: "local", BindingID: uuid.NewString(),
+		ClusterID: p.ClusterID, Generation: p.Generation, BindingID: p.BindingID,
 		Audience: knowledge.Audience{Users: []string{"reader"}, Groups: []string{"ops"}},
 		Content:  "secret runbook", ObservedAt: time.Now(),
 	}
 }
 
+func remoteKnowledgeFixture(t *testing.T, s *AIStore) knowledge.Memory {
+	t.Helper()
+	m := knowledgeFixture(t, s)
+	if _, err := s.db.Pool.Exec(t.Context(), `INSERT INTO clusters(id,name,api_server_url,auth_data)
+		VALUES ('remote','remote','https://cluster.invalid','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Policies(t.Context(), "remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ClusterID, m.Generation, m.BindingID = p.ClusterID, p.Generation, p.BindingID
+	return m
+}
+
+func TestAIKnowledgeRegistrationDeletion(t *testing.T) {
+	s, ctx := aiQueueFixture(t), t.Context()
+	local, err := s.PutKnowledge(ctx, knowledgeFixture(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, _, err := s.AIContentUsage(ctx)
+	if err != nil || baseline == 0 {
+		t.Fatal("missing local quota charge", err)
+	}
+	remote, err := s.PutKnowledge(ctx, remoteKnowledgeFixture(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := NewClusterStore(s.db.Pool, "").Delete(ctx, remote.ClusterID); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := s.db.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM ai_knowledge WHERE id=$1)
+		+ (SELECT count(*) FROM ai_knowledge_content WHERE id=$1)`, remote.ID).Scan(&rows); err != nil || rows != 0 {
+		t.Fatal("orphaned records", rows, err)
+	}
+	if used, _, err := s.AIContentUsage(ctx); err != nil || used != baseline {
+		t.Fatal("orphaned quota", used, baseline, err)
+	}
+	if _, err := s.LoadKnowledge(ctx, local); err != nil {
+		t.Fatal("lost local record", err)
+	}
+	replacement := remoteKnowledgeFixture(t, s)
+	remote.Revision, remote.ID = 0, uuid.NewString()
+	if _, err := s.PutKnowledge(ctx, remote); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("deleted registration", err)
+	}
+	remote.BindingID = local.BindingID
+	if _, err := s.PutKnowledge(ctx, remote); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("wrong cluster binding", err)
+	}
+	if _, err := s.db.Pool.Exec(ctx, "UPDATE ai_knowledge SET binding_id=$1 WHERE id=$2", replacement.BindingID, local.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.KnowledgeMeta(ctx, local.ClusterID, local.ID); !errors.Is(err, errAIRecord) {
+		t.Fatal("accepted tampered registration", err)
+	}
+	if _, err := s.LoadKnowledge(ctx, local); !errors.Is(err, contract.ErrNoJob) {
+		t.Fatal("loaded body after binding changed", err)
+	}
+}
+
 func TestAIKnowledgePublication(t *testing.T) {
 	s, ctx := aiQueueFixture(t), t.Context()
-	m := knowledgeFixture()
+	m := knowledgeFixture(t, s)
 	e := contract.AuditEntry{AttemptID: uuid.NewString(), OperationID: m.ID, ActorID: m.OwnerID, ClusterID: m.ClusterID, Action: "knowledge.write", Phase: "attempt"}
 	if err := s.Record(ctx, e); err != nil {
 		t.Fatal(err)
@@ -78,7 +149,7 @@ func TestAIKnowledgeMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := NewAIStore(&DB{Pool: pool}, "local", testAIKey)
-	item, err := s.PutKnowledge(ctx, knowledgeFixture())
+	item, err := s.PutKnowledge(ctx, knowledgeFixture(t, s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +180,7 @@ func TestAIKnowledgeMigration(t *testing.T) {
 
 func TestAIKnowledgeStorage(t *testing.T) {
 	s, ctx := aiQueueFixture(t), t.Context()
-	m := knowledgeFixture()
+	m := knowledgeFixture(t, s)
 	if err := s.ConfigureAIContentQuota(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +275,7 @@ func TestAIKnowledgeDeletionRace(t *testing.T) {
 	}
 	defer other.Close()
 	writer := NewAIStore(&DB{Pool: other}, "local", testAIKey)
-	m, err := s.PutKnowledge(ctx, knowledgeFixture())
+	m, err := s.PutKnowledge(ctx, knowledgeFixture(t, s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +314,7 @@ func TestAIKnowledgeDeletionRace(t *testing.T) {
 
 func TestAIKnowledgeSourceDeletion(t *testing.T) {
 	s, ctx := aiQueueFixture(t), t.Context()
-	m := knowledgeFixture()
+	m := knowledgeFixture(t, s)
 	m.Kind = "share"
 	thread := contract.Thread{ID: uuid.NewString(), OwnerID: m.OwnerID, ClusterID: m.ClusterID, Data: []byte("{}")}
 	m.SourceIDs = []string{thread.ID}
@@ -284,8 +355,10 @@ func TestAIKnowledgeSourceDeletion(t *testing.T) {
 
 func TestAIKnowledgeCandidateBound(t *testing.T) {
 	s, ctx := aiQueueFixture(t), t.Context()
+	m := knowledgeFixture(t, s)
 	for range 51 {
-		if _, err := s.PutKnowledge(ctx, knowledgeFixture()); err != nil {
+		m.ID = uuid.NewString()
+		if _, err := s.PutKnowledge(ctx, m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -294,6 +367,19 @@ func TestAIKnowledgeCandidateBound(t *testing.T) {
 	}
 	if ids, err := s.KnowledgeIDs(ctx, "local", "reader", nil, 1); err != nil || len(ids) != 1 {
 		t.Fatal("second page", len(ids), err)
+	}
+	seen := make(map[string]bool)
+	for page := range uint16(7) {
+		ids, err := s.KnowledgeIDs(ctx, "local", "ldap:corp:cn=reader", []string{"ops"}, page)
+		if err != nil || len(ids) > 8 {
+			t.Fatal("unbounded directory lookups", len(ids), err)
+		}
+		for _, id := range ids {
+			seen[id] = true
+		}
+	}
+	if len(seen) != 51 {
+		t.Fatal("directory pages omitted a candidate", len(seen))
 	}
 	first, err := s.OwnedKnowledgeIDs(ctx, "local", "owner", "")
 	if err != nil || len(first) != 50 {
@@ -322,8 +408,9 @@ func TestAIKnowledgeSourceRace(t *testing.T) {
 	}
 	defer other.Close()
 	deleter := NewAIStore(&DB{Pool: other}, "local", testAIKey)
+	m := knowledgeFixture(t, s)
 	for range 20 {
-		m := knowledgeFixture()
+		m.ID = uuid.NewString()
 		thread := contract.Thread{ID: uuid.NewString(), OwnerID: m.OwnerID, ClusterID: m.ClusterID, Data: []byte("{}")}
 		if err := s.SaveThread(ctx, thread, contract.Lease{}, ""); err != nil {
 			t.Fatal(err)
@@ -356,8 +443,12 @@ func TestAIKnowledgeCurrent(t *testing.T) {
 	var requested []string
 	var corrected knowledge.Memory
 	for _, cluster := range []string{"local", "local", "local", "remote", "local"} {
-		m := knowledgeFixture()
-		m.ClusterID = cluster
+		var m knowledge.Memory
+		if cluster == "remote" {
+			m = remoteKnowledgeFixture(t, s)
+		} else {
+			m = knowledgeFixture(t, s)
+		}
 		saved, err := s.PutKnowledge(ctx, m)
 		if err != nil {
 			t.Fatal(err)

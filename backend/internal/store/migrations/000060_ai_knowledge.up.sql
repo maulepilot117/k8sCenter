@@ -4,6 +4,7 @@ CREATE TABLE ai_knowledge (
     id uuid PRIMARY KEY,
     owner_id text NOT NULL,
     cluster_id text NOT NULL,
+    binding_id uuid NOT NULL REFERENCES clusters(ai_binding_id) ON DELETE CASCADE,
     revision bigint NOT NULL CHECK (revision > 0),
     expires_at timestamptz NOT NULL,
     deleted_at timestamptz,
@@ -23,6 +24,7 @@ CREATE TRIGGER ai_charge AFTER INSERT OR UPDATE OF ciphertext,key_version OR DEL
 CREATE TRIGGER ai_charge AFTER INSERT OR UPDATE OF ciphertext,key_version OR DELETE ON ai_knowledge_content
     FOR EACH ROW EXECUTE FUNCTION ai_charge_content();
 
+CREATE INDEX ai_knowledge_binding ON ai_knowledge(binding_id);
 CREATE INDEX ai_knowledge_candidates ON ai_knowledge(cluster_id,expires_at DESC,id) WHERE deleted_at IS NULL;
 CREATE INDEX ai_knowledge_owned ON ai_knowledge(cluster_id,owner_id,id) WHERE deleted_at IS NULL;
 CREATE INDEX ai_knowledge_provenance ON ai_knowledge USING gin(source_ids) WHERE deleted_at IS NULL;

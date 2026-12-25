@@ -189,6 +189,14 @@ func TestAIMCPCredential(t *testing.T) {
 	}
 	fresh := a
 	fresh.CredentialVersion = 0
+	if err := r.SetMCPCredential(ctx, fresh, tool.ID, "stale-first-draft"); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("a stale first enrollment survived a save and revoke", err)
+	}
+	revoked, err := r.MCPTool(ctx, fresh, tool.ID)
+	if err != nil || revoked.CredentialVersion != 0 || revoked.CredentialRevision <= live.CredentialVersion {
+		t.Fatal("missing revocation revision", err)
+	}
+	fresh.CredentialVersion = revoked.CredentialRevision
 	if err := r.SetMCPCredential(ctx, fresh, tool.ID, mcpToken+"2"); err != nil {
 		t.Fatal(err)
 	}
@@ -218,6 +226,88 @@ func TestAIMCPCredential(t *testing.T) {
 	}
 	if token, err := rotated.MCPCredential(ctx, a, tool.ID); err == nil || token != "" {
 		t.Fatal("misbound token")
+	}
+}
+
+func TestAIExtensionRegistration(t *testing.T) {
+	ctx := t.Context()
+	s, r, a, tool := mcpFixture(t)
+	if err := r.SetMCPCredential(ctx, a, tool.ID, mcpToken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Pool.Exec(ctx, `INSERT INTO ai_policies(binding_id,generation,owner_id,revision) VALUES($1,'local','admin',1)`, a.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	offline := NewAIStore(s.db, "local", "")
+	if _, err := offline.Policies(ctx, "local"); err == nil {
+		t.Fatal("expected unusable key")
+	}
+	p, err := offline.ExtensionRegistration(ctx, "local")
+	if err != nil || p.Revision != 1 || p.BindingID != a.BindingID || p.Generation != a.Generation {
+		t.Fatal("registration lost", err)
+	}
+	if err := offline.SetMCPCredential(ctx, a, tool.ID, ""); err == nil {
+		t.Fatal("accepted stale policy revision")
+	}
+	a.PolicyRev = p.Revision
+	if err := offline.SetMCPCredential(ctx, a, tool.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := offline.DisableMCP(ctx, a, tool.ID, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAIMCPLogin(t *testing.T) {
+	ctx := t.Context()
+	s, r, a, tool := mcpFixture(t)
+	a.ActorID = "ldap:corp:cn=pilot,dc=example"
+	if _, err := s.db.Pool.Exec(ctx, "UPDATE ai_mcp_tools SET tool_actors=ARRAY[$1::text],server_actors=ARRAY[$1::text] WHERE id=$2", a.ActorID, tool.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetMCPCredential(ctx, a, tool.ID, mcpToken); err != nil {
+		t.Fatal(err)
+	}
+	current, err := r.MCPTool(ctx, a, tool.ID)
+	if err != nil || current.CredentialVersion <= 0 {
+		t.Fatal("current credential missing", err)
+	}
+	a.CredentialVersion = current.CredentialVersion
+	next := a
+	next.SessionID = uuid.NewString()
+	if token, err := r.MCPCredential(ctx, next, tool.ID); err == nil || token != "" {
+		t.Fatal("new directory login inherited a bearer")
+	}
+	if view, err := r.MCPTool(ctx, next, tool.ID); err != nil || view.CredentialVersion != 0 {
+		t.Fatal("credential visible to replacement login", err)
+	}
+	path := filepath.Join(t.TempDir(), "keys")
+	replaceAIRing(t, path, ringBoth)
+	rotated, err := NewAIStoreWithKeyFile(s.db, "local", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := rotated.RewrapCredentials(ctx, 2); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	replaceAIRing(t, path, ringTwo)
+	if token, err := rotated.MCPCredential(ctx, a, tool.ID); err != nil || token != mcpToken {
+		t.Fatal("original login lost access after rotation", err)
+	}
+	next.CredentialVersion = 0
+	if err := rotated.SetMCPCredential(ctx, next, tool.ID, "old-draft"); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("old draft replaced a different sign-in's credential", err)
+	}
+	view, err := rotated.MCPTool(ctx, next, tool.ID)
+	if err != nil || view.CredentialVersion != 0 || view.CredentialRevision <= 0 {
+		t.Fatal("missing edit revision", err)
+	}
+	next.CredentialVersion = view.CredentialRevision
+	if err := rotated.SetMCPCredential(ctx, next, tool.ID, "new-login-token"); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := rotated.MCPCredential(ctx, a, tool.ID); err == nil || token != "" {
+		t.Fatal("replaced token still accessible")
 	}
 }
 

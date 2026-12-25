@@ -111,7 +111,7 @@ func TestAIWorkflowRegistry(t *testing.T) {
 	if _, err := s.GetWorkflow(ctx, other, d.ID, d.Version); err == nil {
 		t.Fatal("granted to unlisted actor")
 	}
-	if rows, err := s.ListWorkflows(ctx, a, false, 0); err != nil || len(rows) != 1 || len(rows[0].Actors) != 0 || rows[0].Reviewer != "" {
+	if rows, err := s.ListWorkflows(ctx, a, false, 0); err != nil || len(rows) != 1 || len(rows[0].Actors) != 0 || rows[0].Reviewer != "" || rows[0].NextVersion != 0 {
 		t.Fatal("actor projection", err)
 	}
 	if rows, err := s.ListWorkflows(ctx, other, false, 0); err != nil || len(rows) != 0 {
@@ -159,6 +159,11 @@ func TestAIWorkflowRegistry(t *testing.T) {
 	rows, err := s.ListWorkflows(ctx, admin, true, 0)
 	if err != nil || len(rows) != 2 || rows[0].State != "disabled" || rows[1].State != "superseded" || rows[1].Reviewer != "admin" {
 		t.Fatal("review history", rows, err)
+	}
+	// Skip the disabled latest version just as a page boundary would.
+	older, err := s.ListWorkflows(ctx, admin, true, 1)
+	if err != nil || len(older) != 1 || older[0].Version != 1 || older[0].NextVersion != 3 {
+		t.Fatal("reuse version must include earlier pages", older, err)
 	}
 	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
 	if err := RollbackAISimulationMigration(ctx, url); err != nil {

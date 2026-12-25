@@ -24,11 +24,21 @@ CREATE TABLE ai_mcp_tools (
 CREATE UNIQUE INDEX ai_mcp_active ON ai_mcp_tools(binding_id,generation,endpoint,name) WHERE state='active';
 CREATE INDEX ai_mcp_history ON ai_mcp_tools(binding_id,generation,reviewed_at DESC,id);
 
+-- Keep a non-secret edit revision across revocation and sign-in changes.
+-- A draft opened before the first enrollment must not survive a save/revoke.
+CREATE TABLE ai_mcp_credential_edits (
+    tool_id uuid NOT NULL REFERENCES ai_mcp_tools(id) ON DELETE CASCADE,
+    actor_id text NOT NULL CHECK (actor_id <> ''),
+    revision bigint NOT NULL CHECK (revision > 0),
+    PRIMARY KEY (tool_id,actor_id)
+);
+
 -- A credential replacement deletes the old version and its pending consents.
 -- Sequence values remain unique across revocation and re-enrollment.
 CREATE TABLE ai_mcp_credentials (
     tool_id uuid NOT NULL REFERENCES ai_mcp_tools(id) ON DELETE CASCADE,
     actor_id text NOT NULL CHECK (actor_id <> ''),
+    login_hash bytea NOT NULL CHECK (octet_length(login_hash) = CASE WHEN actor_id LIKE 'ldap:%' THEN 32 ELSE 0 END),
     version bigint GENERATED ALWAYS AS IDENTITY,
     ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) > 0),
     key_version integer NOT NULL CHECK (key_version > 0),

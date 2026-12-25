@@ -400,32 +400,25 @@ function Library({
                 </div>
               )}
             </div>
-            {view.query ? (
-              <div className="flex items-center justify-between gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={busy || !view.page}
-                  onClick={() => void run(list(view.query, view.page - 1))}
-                >
-                  Previous
-                </Button>
-                <span className={caption}>Page {view.page + 1}</span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={busy || view.page === 65535}
-                  onClick={() => void run(list(view.query, view.page + 1))}
-                >
-                  Next
-                </Button>
-              </div>
-            ) : (
-              <p className={caption}>
-                Showing accessible items from the first 50 candidates. Search to
-                check more pages.
-              </p>
-            )}
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy || !view.page}
+                onClick={() => void run(list(view.query, view.page - 1))}
+              >
+                Previous
+              </Button>
+              <span className={caption}>Page {view.page + 1}</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy || view.page === 65535}
+                onClick={() => void run(list(view.query, view.page + 1))}
+              >
+                Next
+              </Button>
+            </div>
           </>
         )}
         {view.kind === "owned" && (

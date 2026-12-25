@@ -21,6 +21,7 @@ export interface RemoteTool {
   protocol: string;
   digest: string;
   credentialVersion?: number;
+  credentialRevision?: number;
   reviewedAt: string;
   reviewer?: string;
   serverActors?: string[];

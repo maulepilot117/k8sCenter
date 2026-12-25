@@ -124,6 +124,7 @@ function ToolPicker({ scope }: { scope: PinnedScope }) {
               tool.digest,
               tool.endpoint,
               tool.credentialVersion,
+              tool.credentialRevision,
             ])}
             tool={tool}
             list={list}
@@ -200,6 +201,8 @@ function ToolEditor({ tool, list }: { tool: RemoteTool; list: ToolList }) {
           await request(`${path}/credential`, "POST", {
             endpoint: tool.endpoint,
             token: value,
+            credentialVersion:
+              tool.credentialRevision ?? tool.credentialVersion ?? 0,
           });
       },
       { refresh: offset },

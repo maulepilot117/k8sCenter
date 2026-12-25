@@ -203,6 +203,63 @@ func TestKnowledgeCorrectionAndForget(t *testing.T) {
 	}
 }
 
+type followupAuthority struct {
+	*fixture
+	change  func(*Source)
+	expired bool
+}
+
+func (f *followupAuthority) Capture(ctx context.Context, u *auth.User, cluster, id string) ([]Source, error) {
+	if f.expired {
+		return nil, contract.ErrNoJob
+	}
+	sources, err := f.fixture.Capture(ctx, u, cluster, id)
+	if f.change != nil {
+		f.change(&sources[1])
+	}
+	return sources, err
+}
+
+func TestKnowledgeCorrectionRequiresOriginalEvidence(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []string{"share", "fact", "runbook"} {
+		t.Run(kind, func(t *testing.T) {
+			f := &followupAuthority{fixture: &fixture{}}
+			k := &Knowledge{Cluster: "east", Store: f, Authority: f}
+			owner, viewer := &auth.User{ID: "owner"}, &auth.User{ID: "member"}
+			in := Input{Kind: kind, Content: "Status reviewed", Audience: Audience{Users: []string{viewer.ID, "other"}}, SourceIDs: []string{investigation}}
+			m, err := k.Save(ctx, owner, "", in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.Revision, in.Content = m.Revision, "Includes log details"
+			for _, change := range []func(*Source){
+				func(s *Source) { s.Grant = "handoff" },
+				func(s *Source) { s.Scope.Targets = []string{"another-pod"} },
+				func(s *Source) { s.Checks = []Check{{Kind: "logs", Target: "pod"}} },
+			} {
+				f.change = change
+				if _, err := k.Save(ctx, owner, m.ID, in); !errors.Is(err, contract.ErrConflict) || f.writes != 1 {
+					t.Fatalf("saved new text under stale evidence: %v", err)
+				}
+			}
+			f.expired = true
+			if _, err := k.Save(ctx, owner, m.ID, in); err == nil || f.writes != 1 {
+				t.Fatal("edited after source expiry")
+			}
+			in.Content, in.Audience.Users = m.Content, []string{viewer.ID}
+			in.ExpiresAt = m.ExpiresAt.Add(-time.Hour)
+			if _, err := k.Save(ctx, owner, m.ID, in); err != nil {
+				t.Fatal("could not restrict original snapshot", err)
+			}
+			got, err := k.Export(ctx, viewer, m.ID)
+			if err != nil || got.Content != m.Content || !got.ExpiresAt.Equal(in.ExpiresAt) {
+				t.Fatal("original snapshot lost after source expiry", err)
+			}
+		})
+	}
+}
+
 func TestKnowledgeInvalidInputAndPrivateMemory(t *testing.T) {
 	ctx := t.Context()
 	f := &fixture{}

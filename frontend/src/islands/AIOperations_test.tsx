@@ -192,6 +192,56 @@ test("Stop stays available during a paused refresh and a late snapshot cannot un
   expect(body().getByRole("button", { name: "Resume AI" })).toBeTruthy();
 });
 
+test("a rate-limited overview refresh cannot abort a pending Stop", async () => {
+  const pending = Promise.withResolvers<Response>();
+  let stopping = false;
+  let signal: AbortSignal | null | undefined;
+  globalThis.fetch = (async (input: string, init: RequestInit) => {
+    if (input.endsWith("/operations"))
+      return stopping
+        ? json({}, 429)
+        : json({ ...overview, canary: { requested: true, state: "running" } });
+    signal = init.signal;
+    stopping = true;
+    return pending.promise;
+  }) as unknown as typeof fetch;
+  render(<AIOperations />);
+  await settle();
+  fireEvent.click(body().getByRole("button", { name: "Stop canary" }));
+  await settle();
+  fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  await settle();
+  expect(signal?.aborted).toBe(false);
+  pending.resolve(
+    json({ requested: true, state: "stopped", reason: "operator_stop" }),
+  );
+  await settle();
+  expect(body().getByText(/Stopped by an operator/)).toBeTruthy();
+});
+
+test("a transient overview outage preserves Stop until access is denied", async () => {
+  let status = 200;
+  const running = {
+    ...overview,
+    canary: { requested: true, state: "running" },
+  };
+  globalThis.fetch = (async () =>
+    json(status === 200 ? running : {}, status)) as unknown as typeof fetch;
+  render(<AIOperations />);
+  await settle();
+  expect(body().getByText("Running")).toBeTruthy();
+  status = 503;
+  fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  await settle();
+  expect(body().getByText(/Current status unavailable/)).toBeTruthy();
+  expect(body().queryByText("Running")).toBeNull();
+  expect(body().getByRole("button", { name: "Stop canary" })).toBeTruthy();
+  status = 403;
+  fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+  await settle();
+  expect(body().queryByText("Remediation canary")).toBeNull();
+});
+
 test("a late Stop response cannot replace a fresh lock or expose a previous receipt", async () => {
   const pending = Promise.withResolvers<Response>();
   let posts = 0;

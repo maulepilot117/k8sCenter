@@ -111,9 +111,23 @@ func TestAIMCPRoutes(t *testing.T) {
 		t.Fatal("missing review metadata")
 	}
 	base := "/api/v1/ai/tools/mcp/" + repo.tool.ID
-	cred := `{"endpoint":"https://example.com/mcp","token":"` + token + `"}`
+	cred := `{"endpoint":"https://example.com/mcp","token":"` + token + `","credentialVersion":0}`
 	check(user, "POST", base+"/credential", strings.Replace(cred, "example", "other", 1), 400)
+	check(user, "POST", base+"/credential", strings.Replace(cred, `,"credentialVersion":0`, "", 1), 400)
 	check(user, "POST", base+"/credential", cred, 200)
+	// Another tab rotates, then revokes, before the draft is submitted.
+	draft := strings.Replace(cred, `"credentialVersion":0`, `"credentialVersion":1`, 1)
+	repo.tool.CredentialVersion, repo.token = 2, "replacement"
+	check(user, "POST", base+"/credential", draft, 409)
+	if repo.token != "replacement" {
+		t.Fatal("stale draft replaced the rotated credential")
+	}
+	repo.tool.CredentialVersion, repo.token = 0, ""
+	check(user, "POST", base+"/credential", draft, 409)
+	if repo.token != "" {
+		t.Fatal("stale draft restored a revoked credential")
+	}
+	repo.tool.CredentialVersion, repo.token = 1, token
 	check(user, "POST", base+"/preview", `{"arguments":{"minutes":2,"minutes":3}}`, 400)
 	args := `{"arguments":{"minutes":2}}`
 	check(user, "POST", base+"/preview", args, 200)

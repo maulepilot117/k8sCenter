@@ -1,7 +1,10 @@
 # Review a remote MCP tool
 
 Use this pilot for a named user making a single read in **AI workspace → Remote tools**.
-Nothing runs on a schedule. Agents, chat, monitors and workflows cannot call these tools.
+Nothing runs on a schedule. Agents, chat and monitors cannot call these tools.
+With migration 63, [reviewed workflows](byoai-workflows.md) can pass mapped
+results between tools, including across destinations. Review each destination
+and its arguments before approving that step.
 No local process, stdio transport, prompt or resource retrieval is available.
 
 ## Before approval
@@ -56,6 +59,16 @@ An example accepted definition follows.
    token is encrypted at rest. k8sCenter cannot infer the actual scope of
    an arbitrary opaque value. Never reuse a platform, Kubernetes, provider
    or gateway credential. Interactive OAuth and JWT credentials are unsupported.
+   For LDAP users, MCP tokens are bound to the sign-in that saved them because directory
+   names can be reassigned. After signing in again, enroll a new token. Saving
+   it replaces the previous sign-in's credential and invalidates old previews.
+   Revoke the old token at the remote service when retiring an account.
+   If an approval or credential changes while the editor is open, refresh
+   the tool and review its current state before submitting again.
+   API clients must send the observed `credentialRevision` as the POST
+   field `credentialVersion`, using zero before first enrollment. A revision
+   can outlive revocation. Only a positive `credentialVersion` in the tool
+   response indicates a usable credential for this sign-in.
 2. Supply non-sensitive values. **Preview request** shows the destination,
    tool and arguments without contacting the service. **Send once** spends
    the approval, even on a failed dispatch. Previews expire after two

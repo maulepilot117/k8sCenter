@@ -97,6 +97,20 @@ func (x *mcpRequest) reserveRemote() bool {
 	}
 }
 
+// Protective controls need the live registration and revision, never the
+// grant contents. Keep full policy loading for commands that can grant or
+// exercise access, even if the store supports metadata-only reads.
+func (x *mcpRequest) extensionPolicy(ctx context.Context, cluster string, protective bool) (contract.PolicySet, error) {
+	if protective {
+		if repo, ok := x.svc.Store.(interface {
+			ExtensionRegistration(context.Context, string) (contract.PolicySet, error)
+		}); ok {
+			return repo.ExtensionRegistration(ctx, cluster)
+		}
+	}
+	return x.svc.Store.Policies(ctx, cluster)
+}
+
 func (x *mcpRequest) serve(w http.ResponseWriter, r *http.Request, op string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
@@ -116,7 +130,7 @@ func (x *mcpRequest) serve(w http.ResponseWriter, r *http.Request, op string) {
 			return
 		}
 	}
-	p, err := x.svc.Store.Policies(ctx, cluster)
+	p, err := x.extensionPolicy(ctx, cluster, op == "list" || op == "disable" || op == "credential" && r.Method == http.MethodDelete)
 	if err != nil || p.ClusterID != cluster || p.BindingID == "" || p.Generation == "" {
 		aiUnavailable(w)
 		return
@@ -277,12 +291,19 @@ func (x *mcpRequest) run(w http.ResponseWriter, r *http.Request, op string, e *c
 	x.scope.CredentialVersion = tool.CredentialVersion
 	if op == "credential" {
 		var in struct {
-			Endpoint string `json:"endpoint"`
-			Token    string `json:"token"`
+			Endpoint          string `json:"endpoint"`
+			Token             string `json:"token"`
+			CredentialVersion *int64 `json:"credentialVersion"`
 		}
-		if !decodeAI(w, r, &in) || in.Endpoint != tool.Endpoint || in.Token == x.actor.SessionID || mcp.ValidateToken(in.Token) != nil {
+		if !decodeAI(w, r, &in) || in.CredentialVersion == nil || *in.CredentialVersion < 0 ||
+			in.Endpoint != tool.Endpoint || in.Token == x.actor.SessionID || mcp.ValidateToken(in.Token) != nil {
 			return nil, errAIInvalid
 		}
+		// Reject stale editors here. The store rechecks this version under lock.
+		if *in.CredentialVersion != max(tool.CredentialRevision, tool.CredentialVersion) {
+			return nil, contract.ErrConflict
+		}
+		x.scope.CredentialVersion = *in.CredentialVersion
 		if !x.live(ctx) {
 			return nil, errAIDenied
 		}

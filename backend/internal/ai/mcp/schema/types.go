@@ -34,6 +34,8 @@ type Tool struct {
 	ChangedBy         string     `json:"changedBy,omitempty"`
 	ChangedAt         *time.Time `json:"changedAt,omitempty"`
 	CredentialVersion int64      `json:"credentialVersion,omitempty"`
+	// CredentialRevision fences edits even when no credential is usable.
+	CredentialRevision int64 `json:"credentialRevision,omitempty"`
 }
 
 type Scope struct {
