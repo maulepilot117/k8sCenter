@@ -85,6 +85,19 @@ const metadata = (r: WorkflowRun) => ({
     r.results?.map(({ step, toolId, digest }) => ({ step, toolId, digest })) ??
     null,
 });
+// The standalone page shares the dialog's review and consent flow. Discard
+// private results and pending previews on tab hide just as closing the dialog does.
+export function WorkflowPage({ scope }: { scope: PinnedScope }) {
+  const [hidden, setHidden] = useState(true);
+  useEffect(() => {
+    const update = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", update);
+    update();
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return hidden ? null : <Picker scope={scope} />;
+}
+
 function Picker({ scope }: { scope: PinnedScope }) {
   const { run, busy, error, clearError } = useWorkflowRequest(scope);
   const [rows, setRows] = useState<Revision[]>([]);

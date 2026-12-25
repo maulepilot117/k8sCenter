@@ -80,28 +80,36 @@ function readLink(scope: PinnedScope) {
   return { filter: namespace ? filter : undefined, finding };
 }
 
-export default function AIOperations() {
+const titles = {
+  operations: "AI Operations",
+  monitors: "AI Monitors",
+  approvals: "AI Approvals",
+};
+type View = keyof typeof titles;
+
+export default function AIOperations({ view = "operations" }: { view?: View }) {
   const scope = useAIScope({ reloadOnRestore: true });
   const user = useSignalValue(useAuth().user);
   const ready = useSignalValue(useAuth().loadAttempted);
   const client = useIsClient();
   if (!client || (!ready && !scope))
-    return <p role="status">Loading AI Operations…</p>;
+    return <p role="status">Loading {titles[view]}…</p>;
   if (!scope || !user)
     return <p role="status">AI is unavailable for this account or cluster.</p>;
   const selection = readLink(scope);
-  if (!selection)
+  if (!selection || (view === "approvals" && selection.filter))
     return (
       <p role="alert">
         This link does not match the current cluster registration or target.{" "}
-        <a className={link} href="/ai/operations">
-          View current operations
+        <a className={link} href={`/ai/${view}`}>
+          View current {view}
         </a>
       </p>
     );
   return (
     <Operations
-      key={scope.key}
+      key={`${scope.key}:${view}`}
+      view={view}
       scope={scope}
       userId={user.id}
       administrator={user.roles?.includes("admin") === true}
@@ -124,12 +132,14 @@ function failure(e: unknown) {
 }
 
 function Operations({
+  view,
   scope,
   userId,
   administrator,
   filter,
   findingId,
 }: {
+  view: View;
   scope: PinnedScope;
   userId: string;
   administrator: boolean;
@@ -330,7 +340,7 @@ function Operations({
   }
   function dismiss() {
     if (filter || findingId) {
-      window.location.assign("/ai/operations");
+      window.location.assign(`/ai/${view}`);
       return;
     }
     setEditing(false);
@@ -339,6 +349,7 @@ function Operations({
     setError("");
   }
   const inDetail = editing || !!monitor || !!finding;
+  const overview = view === "operations";
   const pause = data?.paused;
   return (
     <div className="space-y-4 wrap-anywhere text-sm text-text-primary">
@@ -348,7 +359,7 @@ function Operations({
             <span className="text-accent">
               <Glyph name="assistant" size={24} />
             </span>
-            AI Operations
+            {titles[view]}
           </h1>
           <p className={muted}>
             {clusterId} · Registration {generation}{" "}
@@ -359,7 +370,7 @@ function Operations({
           <a className={link} href="/ai">
             AI workspace
           </a>
-          {(filter || findingId) && (
+          {(!overview || filter || findingId) && (
             <a className={link} href="/ai/operations">
               All operations
             </a>
@@ -371,7 +382,7 @@ function Operations({
           >
             Refresh
           </Button>
-          {!filter && data?.admin && (
+          {overview && !filter && data?.admin && (
             <Button
               variant={pause ? "primary" : "danger"}
               disabled={busy}
@@ -382,7 +393,7 @@ function Operations({
           )}
         </div>
       </header>
-      {administrator && canary && (
+      {overview && administrator && canary && (
         <CanaryPanel
           scope={scope}
           status={canary}
@@ -423,7 +434,7 @@ function Operations({
           </Button>
         </div>
       )}
-      {busy && <p role="status">Updating AI Operations…</p>}
+      {busy && <p role="status">Updating {titles[view]}…</p>}
       {error && (
         <p className="rounded-lg bg-surface p-3 text-warning" role="alert">
           {error}
@@ -451,11 +462,14 @@ function Operations({
       )}
       {data?.activityLimited && (
         <p role="status">
-          Activity counts may be incomplete. Open a monitor to check current
-          access and runs.
+          Activity counts may be incomplete. Open a{" "}
+          <a className={link} href="/ai/monitors">
+            monitor
+          </a>{" "}
+          to check current access and runs.
         </p>
       )}
-      {data && !data.monitoring && (
+      {view !== "approvals" && data && !data.monitoring && (
         <p role="status">
           Monitoring unavailable. Check installation settings.
         </p>
@@ -594,172 +608,192 @@ function Operations({
       )}
       {data && !filter && !findingId && (
         <>
-          <Overview data={data} />
-          <div className="grid gap-4 xl:grid-cols-2">
-            <Section
-              title="Monitors"
-              empty={
-                data.monitoring && !data.monitors?.length
-                  ? "No monitors configured."
-                  : ""
-              }
-              action={
-                data.monitoring && (
-                  <Button
-                    size="sm"
-                    disabled={busy || inDetail}
-                    onClick={() => {
-                      setEditing(true);
-                      setError("");
-                      setNotice("");
-                    }}
-                  >
-                    New monitor
-                  </Button>
-                )
-              }
-            >
-              {data.monitors?.map((m) => (
-                <div key={m.id} className={row}>
-                  <div>
-                    <p>
-                      {m.state} · revision {m.revision}
-                    </p>
-                    <small>{m.id}</small>
-                    <p className={muted}>
-                      {m.collectionStatus
-                        ? `${m.collectionStatus.result || "No sample"} · Next ${when(m.collectionStatus.nextAt)}`
-                        : "No collection status"}
-                    </p>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy || inDetail}
-                    onClick={() =>
-                      void run(async (api, signal) => {
-                        const item = await api.monitor(m.id);
-                        signal.throwIfAborted();
-                        saveMonitor(item, m.id);
-                      })
-                    }
-                  >
-                    Inspect monitor
-                  </Button>
-                </div>
-              ))}
-            </Section>
-            <Section
-              title="Findings"
-              empty={
-                !data.findings?.length
-                  ? "No findings reported. Silence does not establish workload health."
-                  : ""
-              }
-            >
-              {data.findings?.map((f) => (
-                <div key={f.id} className={row}>
-                  <div>
-                    {f.state} · {when(f.observedAt)}
-                    <p className={muted}>
-                      Monitor {f.monitorId} · v{f.revision}
-                    </p>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy || inDetail}
-                    onClick={() =>
-                      void run((api, signal) => openFinding(api, signal, f.id))
-                    }
-                  >
-                    Open finding
-                  </Button>
-                </div>
-              ))}
-            </Section>
-            <Section
-              title="Approvals"
-              empty={!data.approvals?.length ? "No pending approvals." : ""}
-            >
-              {data.approvals?.map((a) => (
-                <div className={row} key={a.id}>
-                  <span>
-                    {a.kind} · Expires {when(a.expiresAt)}
-                  </span>
-                  {validThread(a.id) &&
-                    (a.kind === "monitor" ? (
+          {overview && <Overview data={data} />}
+          <div
+            className={
+              view === "approvals" ? undefined : "grid gap-4 xl:grid-cols-2"
+            }
+          >
+            {view !== "approvals" && (
+              <>
+                <Section
+                  title={overview ? "Monitors" : "Configured monitors"}
+                  empty={
+                    data.monitoring && !data.monitors?.length
+                      ? "No monitors configured."
+                      : ""
+                  }
+                  action={
+                    data.monitoring && (
                       <Button
                         size="sm"
+                        disabled={busy || inDetail}
+                        onClick={() => {
+                          setEditing(true);
+                          setError("");
+                          setNotice("");
+                        }}
+                      >
+                        New monitor
+                      </Button>
+                    )
+                  }
+                >
+                  {data.monitors?.map((m) => (
+                    <div key={m.id} className={row}>
+                      <div>
+                        <p>
+                          {m.state} · revision {m.revision}
+                        </p>
+                        <small>{m.id}</small>
+                        <p className={muted}>
+                          {m.collectionStatus
+                            ? `${m.collectionStatus.result || "No sample"} · Next ${when(m.collectionStatus.nextAt)}`
+                            : "No collection status"}
+                        </p>
+                      </div>
+                      <Button
                         variant="secondary"
+                        size="sm"
+                        disabled={busy || inDetail}
+                        onClick={() =>
+                          void run(async (api, signal) => {
+                            const item = await api.monitor(m.id);
+                            signal.throwIfAborted();
+                            saveMonitor(item, m.id);
+                          })
+                        }
+                      >
+                        Inspect monitor
+                      </Button>
+                    </div>
+                  ))}
+                </Section>
+                <Section
+                  title="Findings"
+                  empty={
+                    !data.findings?.length
+                      ? "No findings reported. Silence does not establish workload health."
+                      : ""
+                  }
+                >
+                  {data.findings?.map((f) => (
+                    <div key={f.id} className={row}>
+                      <div>
+                        {f.state} · {when(f.observedAt)}
+                        <p className={muted}>
+                          Monitor {f.monitorId} · v{f.revision}
+                        </p>
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         disabled={busy || inDetail}
                         onClick={() =>
                           void run((api, signal) =>
-                            openFinding(api, signal, a.id),
+                            openFinding(api, signal, f.id),
                           )
                         }
                       >
-                        Review transfer
+                        Open finding
                       </Button>
-                    ) : (
-                      <a
-                        className={link}
-                        href={`/ai#${a.kind === "plan" ? "plan-" : ""}${a.id}`}
-                      >
-                        Review {a.kind}
-                      </a>
-                    ))}
-                </div>
-              ))}
-            </Section>
-            <Section
-              title="Running and queued jobs"
-              empty={!data.jobs?.length ? "No active jobs." : ""}
-            >
-              {data.jobs?.map((j) => (
-                <div key={j.id} className={row}>
-                  <span>
-                    {j.pool} · {j.state}
-                    <br />
-                    <small>{j.id}</small>
-                  </span>
-                  <span>Expires {when(j.expiresAt)}</span>
-                </div>
-              ))}
-            </Section>
-            <Section title="Your submitted writes">
-              <Writes rows={data.submittedWrites} />
-            </Section>
-            <Section
-              title="Provider health"
-              empty={!data.providers?.length ? "No provider observations." : ""}
-            >
-              <p className={muted}>
-                Last dispatch outcome by route. No live probe.
-              </p>
-              {data.providers?.map((p) => (
-                <div className={row} key={p.routeId}>
-                  <span>{p.routeId}</span>
-                  <span>
-                    {p.state} · {when(p.observedAt)}
-                  </span>
-                </div>
-              ))}
-            </Section>
+                    </div>
+                  ))}
+                </Section>
+              </>
+            )}
+            {view !== "monitors" && (
+              <Section
+                title={overview ? "Approvals" : "Pending approvals"}
+                empty={!data.approvals?.length ? "No pending approvals." : ""}
+              >
+                {data.approvals?.map((a) => (
+                  <div className={row} key={a.id}>
+                    <span>
+                      {a.kind} · Expires {when(a.expiresAt)}
+                    </span>
+                    {validThread(a.id) &&
+                      (a.kind === "monitor" ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy || inDetail}
+                          onClick={() =>
+                            void run((api, signal) =>
+                              openFinding(api, signal, a.id),
+                            )
+                          }
+                        >
+                          Review transfer
+                        </Button>
+                      ) : (
+                        <a
+                          className={link}
+                          href={`/ai#${a.kind === "plan" ? "plan-" : ""}${a.id}`}
+                        >
+                          Review {a.kind}
+                        </a>
+                      ))}
+                  </div>
+                ))}
+              </Section>
+            )}
+            {overview && (
+              <>
+                <Section
+                  title="Running and queued jobs"
+                  empty={!data.jobs?.length ? "No active jobs." : ""}
+                >
+                  {data.jobs?.map((j) => (
+                    <div key={j.id} className={row}>
+                      <span>
+                        {j.pool} · {j.state}
+                        <br />
+                        <small>{j.id}</small>
+                      </span>
+                      <span>Expires {when(j.expiresAt)}</span>
+                    </div>
+                  ))}
+                </Section>
+                <Section title="Your submitted writes">
+                  <Writes rows={data.submittedWrites} />
+                </Section>
+                <Section
+                  title="Provider health"
+                  empty={
+                    !data.providers?.length ? "No provider observations." : ""
+                  }
+                >
+                  <p className={muted}>
+                    Last dispatch outcome by route. No live probe.
+                  </p>
+                  {data.providers?.map((p) => (
+                    <div className={row} key={p.routeId}>
+                      <span>{p.routeId}</span>
+                      <span>
+                        {p.state} · {when(p.observedAt)}
+                      </span>
+                    </div>
+                  ))}
+                </Section>
+              </>
+            )}
           </div>
-          <Section
-            title="Audit activity"
-            empty={!data.audit?.length ? "No recent activity." : ""}
-          >
-            {data.audit?.map((a) => (
-              <div key={a.at + a.action + a.outcome} className={row}>
-                <span>
-                  {a.action} · {a.outcome || "Pending"}
-                </span>
-                <span className={muted}>{when(a.at)}</span>
-              </div>
-            ))}
-          </Section>
+          {overview && (
+            <Section
+              title="Audit activity"
+              empty={!data.audit?.length ? "No recent activity." : ""}
+            >
+              {data.audit?.map((a) => (
+                <div key={a.at + a.action + a.outcome} className={row}>
+                  <span>
+                    {a.action} · {a.outcome || "Pending"}
+                  </span>
+                  <span className={muted}>{when(a.at)}</span>
+                </div>
+              ))}
+            </Section>
+          )}
         </>
       )}
     </div>

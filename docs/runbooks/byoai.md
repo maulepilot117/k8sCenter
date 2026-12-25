@@ -59,9 +59,23 @@ upgrades for a window when the backend can be briefly unavailable.
   Check usage before starting another investigation. Never truncate
   accounting tables.
 
+## Find AI in the navigation
+
+Select **AI** below **Overview** in the left rail to open **Workspace**.
+On a phone, open the navigation drawer first. Use the **AI assistant**
+button in the top bar to chat without leaving the current page.
+Disabling AI hides both the AI section and the assistant button.
+
+- **Workspace** starts a conversation. **Investigations** reopens saved threads.
+- **Operations** shows activity for the selected cluster. Use **Monitors**
+  for monitoring and findings, **Workflows** for approved workflows and run
+  history, and **Approvals** for pending requests.
+- **My Preferences** shows personal connections and shared access.
+  Administrators also see **AI Settings** for installation configuration.
+
 ## Set up a shared model
 
-With AI enabled, select the intended cluster and open **Settings → AI Settings**.
+With AI enabled, select the intended cluster and open **AI → AI Settings**.
 Expand **AI setup**. A saved shared connection stays on the server. You can
 reuse it without entering the key again or enabling personal credentials.
 
@@ -108,7 +122,7 @@ support. For log troubleshooting, stage a compatible custom agent revision
 in advanced grant editing, verify tool support and publish it in **Agents**.
 Select an authorized single-container Pod and review log disclosure.
 
-People using a shared model can open **AI Preferences → Connections** to
+People using a shared model can open **AI → My Preferences → Connections** to
 see shared access and open the AI workspace. Select the granted model there.
 Personal keys are optional and require a connection that allows them.
 
@@ -176,7 +190,7 @@ second account's denial and ordinary Kubernetes reads during a pause.
 
 ### Operate monitors
 
-1. Open **AI Operations** at `/ai/operations` for the selected registration.
+1. Open **AI → Operations** at `/ai/operations` for the selected registration.
    Use **New monitor** with the identity, grant, target UID and budget
    approved by the operator. Events are the default. An alert link can
    prefill context. It cannot grant access or subscribe to an alert feed.

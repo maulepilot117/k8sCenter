@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import {
   investigationAPI,
@@ -25,15 +32,65 @@ import {
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
-export default function AIWorkspace() {
+const WorkflowPage = lazy(async () => ({
+  default: (await import("@/src/components/ai/WorkflowDialog.tsx"))
+    .WorkflowPage,
+}));
+
+export default function AIWorkspace({
+  page = "workspace",
+}: {
+  page?: "workspace" | "investigations" | "workflows";
+}) {
   const scope = useAIScope({ reloadOnRestore: true });
   const ready = useSignalValue(useAuth().loadAttempted);
   const client = useIsClient();
   if (!client || (!ready && !scope))
-    return <p role="status">Loading workspace…</p>;
+    return <p role="status">Loading {page}…</p>;
   if (!scope)
     return <p role="status">AI is unavailable for this account or cluster.</p>;
-  return <Workspace key={scope.key} scope={scope} />;
+  if (page === "workspace") return <Workspace key={scope.key} scope={scope} />;
+  const history = page === "investigations";
+  return (
+    <div
+      key={scope.key}
+      className="space-y-4 wrap-anywhere text-sm text-text-primary"
+    >
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="m-0 flex items-center gap-2 text-xl font-semibold tracking-tight">
+            <span className="text-accent">
+              <Glyph name="assistant" size={24} />
+            </span>
+            {history ? "AI Investigations" : "AI Workflows"}
+          </h1>
+          <p className="text-text-secondary">
+            {scope.clusterId} · Registration {scope.generation}
+          </p>
+        </div>
+        {history ? (
+          <a
+            href="/ai"
+            className="inline-flex items-center gap-2 rounded-md bg-accent px-4 py-2 text-sm font-medium text-(--bg-base)"
+          >
+            <Glyph name="plus" />
+            New investigation
+          </a>
+        ) : (
+          <RemoteTools scope={scope} />
+        )}
+      </header>
+      <div className="rounded-xl border border-border-primary bg-surface">
+        {history ? (
+          <ThreadHistory scope={scope} />
+        ) : (
+          <Suspense fallback={<p role="status">Loading workflows…</p>}>
+            <WorkflowPage scope={scope} />
+          </Suspense>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function replaceThread(id?: string) {
@@ -170,7 +227,8 @@ function ThreadHistory({
   scope: PinnedScope;
   selected?: string;
   latest?: ThreadSummary;
-  select: (id?: string) => void;
+  // The workspace selects inline. Standalone history links back to /ai.
+  select?: (id?: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState({ query: "" });
@@ -224,7 +282,7 @@ function ThreadHistory({
       window.dispatchEvent(
         new CustomEvent("kc:ai-thread-deleted", { detail: id }),
       );
-      if (current.current === id) select();
+      if (current.current === id) select?.();
       setRows((rows) => rows.filter((row) => row.id !== id));
       setPending("");
     } catch (err) {
@@ -238,14 +296,16 @@ function ThreadHistory({
   return (
     <>
       <div className="space-y-3 p-3">
-        <Button
-          onClick={() => select()}
-          variant="secondary"
-          className="w-full gap-2"
-        >
-          <Glyph name="plus" />
-          New thread
-        </Button>
+        {select && (
+          <Button
+            onClick={() => select()}
+            variant="secondary"
+            className="w-full gap-2"
+          >
+            <Glyph name="plus" />
+            New thread
+          </Button>
+        )}
         <form
           className="flex items-center gap-2 rounded-lg border border-border-subtle bg-base px-2.5 focus-within:border-accent"
           onSubmit={(e) => {
@@ -319,26 +379,46 @@ function ThreadHistory({
             }
           >
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                className="min-w-0 flex-1 cursor-pointer py-2 text-left"
-                disabled={busy}
-                aria-current={row.id === selected ? "true" : undefined}
-                onClick={() => select(row.id)}
-              >
-                <span className="block truncate text-sm font-medium">
-                  {agentName(row.agentId)} ·{" "}
-                  <span className="font-mono text-xs">
-                    {row.id.slice(0, 8)}
+              {select ? (
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 cursor-pointer py-2 text-left"
+                  disabled={busy}
+                  aria-current={row.id === selected ? "true" : undefined}
+                  onClick={() => select(row.id)}
+                >
+                  <span className="block truncate text-sm font-medium">
+                    {agentName(row.agentId)} ·{" "}
+                    <span className="font-mono text-xs">
+                      {row.id.slice(0, 8)}
+                    </span>
                   </span>
-                </span>
-                <span className="text-xs text-text-secondary capitalize">
-                  {row.state.replaceAll("_", " ")}
-                </span>
-              </button>
+                  <span className="text-xs text-text-secondary capitalize">
+                    {row.state.replaceAll("_", " ")}
+                  </span>
+                </button>
+              ) : (
+                <a
+                  href={busy ? undefined : `/ai#${row.id}`}
+                  aria-disabled={busy || undefined}
+                  className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 py-2 text-sm hover:text-accent aria-disabled:pointer-events-none aria-disabled:opacity-60"
+                >
+                  <span className="min-w-0 truncate font-medium">
+                    {agentName(row.agentId)} · v{row.agentRev}
+                    <span className="ml-3 font-mono text-xs text-text-secondary">
+                      {row.id.slice(0, 8)}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-3 text-xs text-text-secondary capitalize">
+                    {row.state.replaceAll("_", " ")}
+                    <Glyph name="arrow" />
+                  </span>
+                </a>
+              )}
               <button
                 type="button"
                 aria-label={`Delete thread ${row.id.slice(0, 8)}`}
+                disabled={busy}
                 className={iconButton}
                 onClick={() => setPending(row.id)}
               >
