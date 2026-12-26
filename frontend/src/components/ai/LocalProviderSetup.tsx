@@ -21,9 +21,15 @@ export function localEndpointError(value: string) {
     url.hostname.endsWith(".localhost")
   )
     return "Use a host reachable from the cluster. A loopback address points to the backend pod.";
-  if (/\/(chat\/completions|models|api\/(chat|tags))\/?$/.test(url.pathname))
-    return "Enter the base URL without a model list or chat operation.";
   return "";
+}
+
+// An operator may have approved a proxy mounted at an operation-like path.
+export function localEndpointWarning(value: string) {
+  const path = value.trim().replace(/^https:\/\/[^/]+/i, "");
+  return /\/(chat\/completions|models|api\/(chat|tags))\/?$/.test(path)
+    ? "Check the base URL. Keep this suffix only if it is part of the approved proxy path. k8sCenter appends the operation."
+    : "";
 }
 
 export function modelIdError(kind: string | undefined, model: string) {

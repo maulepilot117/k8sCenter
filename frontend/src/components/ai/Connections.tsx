@@ -16,6 +16,7 @@ import {
   isLocalProvider,
   LocalProviderGuide,
   localEndpointError,
+  localEndpointWarning,
 } from "./LocalProviderSetup.tsx";
 
 interface Props {
@@ -31,6 +32,8 @@ export function Connections({ settings, reload, admin }: Props) {
   const [endpoint, setEndpoint] = useState("");
   const local = admin && isLocalProvider(kind);
   const endpointError = local ? localEndpointError(endpoint) : "";
+  const endpointWarning =
+    local && !endpointError ? localEndpointWarning(endpoint) : "";
   const [revoke, setRevoke] = useState<Connection>();
   const [tested, setTested] = useState<string>();
   const path = admin ? "/v1/ai/admin/connections" : "/v1/ai/me/connections";
@@ -167,17 +170,19 @@ export function Connections({ settings, reload, admin }: Props) {
                   onChange={(e) => setEndpoint(e.currentTarget.value)}
                   aria-invalid={!!endpointError}
                   aria-describedby={
-                    endpointError ? "local-url-error" : undefined
+                    endpointError || endpointWarning
+                      ? "local-url-feedback"
+                      : undefined
                   }
                 />
               </label>
-              {endpointError && (
+              {(endpointError || endpointWarning) && (
                 <p
-                  role="alert"
+                  role={endpointError ? "alert" : "status"}
                   className="text-sm text-text-secondary md:col-span-2"
-                  id="local-url-error"
+                  id="local-url-feedback"
                 >
-                  {endpointError}
+                  {endpointError || endpointWarning}
                 </p>
               )}
               {local && <LocalProviderGuide kind={kind} />}

@@ -41,6 +41,19 @@ test("Local model setup stays on the approved revision without provider requests
   await expect(page.getByLabel("Model report template")).toContainText('"connectionRevision": 3');
   await expect(page.getByLabel("Provider approval template")).toContainText('"model": "org/custom"');
   await expect(page.getByText(/import-ai-model/)).toBeVisible();
+  // Real text insertion exercises browser truncation, unlike a synthetic change event.
+  const manual = page.getByLabel("Enter model ID manually");
+  const tagged = "demo:" + "a".repeat(251);
+  await manual.focus();
+  await page.keyboard.insertText(tagged);
+  await expect(manual).toHaveValue(tagged);
+  await page.keyboard.insertText("b");
+  await expect(page.getByText(/at most 256 characters/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Use this model" })).toBeDisabled();
+  await manual.press("Backspace");
+  await page.getByRole("button", { name: "Use this model" }).click();
+  await expect(page.getByLabel("Model report template")).toContainText(`"model": "${tagged}"`);
+  await expect(page.getByLabel("Provider approval template")).toContainText(`"model": "${tagged}"`);
   expect(posts).toEqual([]);
 });
 for (const review of [false, true]) {

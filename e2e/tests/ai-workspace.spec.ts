@@ -75,6 +75,71 @@ test("an interrupted stream keeps the deadline and the delivery warning after cl
   expect(ai.writes).toHaveLength(2);
 });
 
+test("lost approval response after expiry warns about usage without resending", async ({ page }) => {
+  const ai = await mockAIWorkspace(page);
+  const now = Date.now();
+  await page.clock.install({ time: new Date(now - 1_000) });
+  await page.goto("/ai");
+  const message = page.getByRole("textbox", { name: "Message" });
+  await expect(message).toBeEnabled();
+  await page.clock.pauseAt(new Date(now + 5_000));
+  ai.scope.expiresAt = new Date(now + 10_000).toISOString();
+  await message.fill("approval-response-canary");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByRole("timer")).toHaveText("0:05 left");
+  const path = `**/ai/investigations/${ai.id}/consents`;
+  let posts = 0;
+  await page.route(path, async route => {
+    posts++;
+    await page.clock.fastForward(6_000);
+    await page.clock.resume();
+    await route.abort("connectionreset");
+  });
+  await page.getByRole("button", { name: "Allow" }).click();
+  await expect(page.getByRole("alert")).toContainText(/time limit.*Check usage/);
+  await expect(page.getByText(/approval-response-canary/)).toHaveCount(0);
+  expect(posts).toBe(1);
+});
+
+for (const status of [403, 502]) {
+  test(`follow-up POST ${status} distinguishes rejection from unknown delivery`, async ({ page }) => {
+    const ai = await mockAIWorkspace(page);
+    await page.goto("/ai");
+    const message = page.getByRole("textbox", { name: "Message" });
+    await message.fill("Check the pod");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByRole("button", { name: "Allow" }).click();
+    await expect(message).toBeEnabled();
+    await page.route(`**/ai/investigations/${ai.id}/messages`, route =>
+      route.fulfill({ status, json: { error: { code: status } } }),
+    );
+    await message.fill("Check again");
+    await page.getByRole("button", { name: "Send" }).click();
+    const alert = page.getByRole("alert");
+    if (status === 403) {
+      await expect(alert).toContainText("Access denied");
+      await expect(alert).not.toContainText("Check usage");
+    } else {
+      await expect(alert).toContainText("Check usage");
+      await expect(alert).not.toContainText("time limit");
+    }
+  });
+}
+
+test("missing temporary result before expiry keeps the usage warning", async ({ page }) => {
+  const ai = await mockAIWorkspace(page);
+  await page.goto("/ai");
+  await page.getByRole("checkbox", { name: "Temporary thread" }).check();
+  await page.getByRole("textbox", { name: "Message" }).fill("private-result-canary");
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.route(`**/ai/investigations/${ai.id}/events?*`, route =>
+    route.fulfill({ status: 404, json: { error: { code: 404 } } }),
+  );
+  await page.getByRole("button", { name: "Allow" }).click();
+  await expect(page.getByRole("alert")).toContainText("Check usage");
+  await expect(page.getByRole("alert")).not.toContainText("time limit");
+  await expect(page.getByText(/private-result-canary/)).toHaveCount(0);
+});
 test("temporary expiry clears the preview and returns to a blank workspace", async ({ page }) => {
   const ai = await mockAIWorkspace(page);
   const now = Date.now();

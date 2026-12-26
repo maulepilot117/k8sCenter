@@ -280,7 +280,8 @@ export function ModelSetup({
               className={input}
               disabled={busy}
               value={manual}
-              maxLength={192}
+              // Validate the entire local ID. Native truncation can silently change a tag.
+              maxLength={local ? undefined : 192}
               onChange={(e) => {
                 setManual(e.currentTarget.value);
                 setPreview(undefined);

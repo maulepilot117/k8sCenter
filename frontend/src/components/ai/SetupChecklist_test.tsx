@@ -118,6 +118,26 @@ test("private endpoints explain HTTPS and reject a loopback address before submi
   expect(body().queryByText(/destinations.json/)).toBeNull();
 });
 
+test("an approved Ollama proxy ending in /models can rotate its key", async () => {
+  const endpoint = "https://proxy.example/models";
+  rows["admin/connections"] = [
+    { ...route, kind: "ollama", endpoint, trustRef: "internal" },
+  ];
+  render(<AISettings admin />);
+  await settle();
+  click("Replace");
+  expect(body().getByText(/Check the base URL/)).toBeTruthy();
+  const save = body().getByRole("button", { name: "Save connection" });
+  expect(save.hasAttribute("disabled")).toBe(false);
+  fireEvent.change(body().getByLabelText("API key"), {
+    target: { value: "fixture-only" },
+  });
+  fireEvent.click(save);
+  await settle();
+  expect(
+    calls.find((c) => c.path === "admin/connections/abc")?.value,
+  ).toMatchObject({ endpoint, kind: "ollama", revision: 1 });
+});
 test("local routing lists only current verified reports and guides operator approval without outbound discovery", async () => {
   rows["admin/connections"] = [
     {

@@ -260,7 +260,8 @@ export function useInvestigation(
           throw new ApiError(403, 403, "Investigation scope changed");
         setView(v);
       };
-      let streamDeadline = Number.NaN;
+      let snapshot = reviewed;
+      let delivery: "idle" | "posting" | "streaming" = "idle";
       try {
         signal.throwIfAborted();
         if (!id) {
@@ -299,7 +300,6 @@ export function useInvestigation(
           }
           return true;
         }
-        let snapshot = reviewed;
         switch (action.kind) {
           case "open":
             snapshot = await api.detail(id);
@@ -309,10 +309,12 @@ export function useInvestigation(
             break;
           case "message":
             if (reviewed?.id !== id) return false;
+            delivery = "posting";
             await api.message(reviewed, action.message, action.pod);
             break;
           case "resume":
             if (reviewed?.id !== id) return false;
+            delivery = "posting";
             await api.resume(reviewed);
             break;
           case "approve":
@@ -323,6 +325,7 @@ export function useInvestigation(
               Date.parse(reviewed.scope.expiresAt) <= Date.now()
             )
               throw new ApiError(409, 409, "Preview expired");
+            delivery = "posting";
             await api.approve(reviewed);
             break;
           case "stop":
@@ -348,9 +351,7 @@ export function useInvestigation(
         }
         signal.throwIfAborted();
         setBusy("stream");
-        // A failed final read clears the view. Keep only its deadline for
-        // this request's error message, never the preview or partial text.
-        streamDeadline = Date.parse(snapshot?.scope.expiresAt ?? "");
+        delivery = "streaming";
         const start = position.current;
         // Opening a previously active thread can replay past turns. Never
         // append old text to a newer conversation. Detail replaces the replay.
@@ -385,12 +386,23 @@ export function useInvestigation(
         return true;
       } catch (e) {
         if (!signal.aborted) {
-          const message = assistantError(e);
-          setError(
-            streamDeadline <= Date.now()
-              ? `Investigation time limit reached. The final result is unconfirmed. Check usage before sending again. ${message}`
-              : message,
-          );
+          // A POST can reach the server even if its response never arrives.
+          // Once streaming, a failed read cannot rule out an earlier transfer.
+          const rejected =
+            e instanceof ApiError &&
+            e.status >= 400 &&
+            e.status < 500 &&
+            e.status !== 408;
+          let message = assistantError(e);
+          if (
+            delivery === "streaming" ||
+            (delivery === "posting" && !rejected)
+          ) {
+            message = `The final result is unconfirmed. Check usage before sending again. ${message}`;
+            if (Date.parse(snapshot?.scope.expiresAt ?? "") <= Date.now())
+              message = `Investigation time limit reached. ${message}`;
+          }
+          setError(message);
           if (id) setView(undefined);
         }
         return false;
