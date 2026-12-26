@@ -22,7 +22,7 @@ func consentKey(q contract.Scope) []byte {
 
 func matchConsent(c, want contract.Consent) bool {
 	return c.ID == want.ID && c.JobID == want.JobID && c.GrantID == want.GrantID && c.Digest == want.Digest &&
-		c.Purpose == want.Purpose && c.Strict == want.Strict && contract.SameScope(c.Scope, want.Scope)
+		c.Purpose == want.Purpose && c.Automatic == want.Automatic && c.Strict == want.Strict && contract.SameScope(c.Scope, want.Scope)
 }
 
 func consentPool(purpose string) string {
@@ -82,7 +82,7 @@ func (s *AIStore) checkConsentGrant(ctx context.Context, tx pgx.Tx, c contract.C
 // rotates the only encrypted copy without changing the scope fingerprint.
 func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 	q := c.Scope
-	if !validBudgetID(c.ID) || !validBudgetID(c.JobID) || !validBudgetID(c.GrantID) || !validJobText(q.InvestigationID) ||
+	if c.Automatic && c.Purpose != "investigation" || !validBudgetID(c.ID) || !validBudgetID(c.JobID) || !validBudgetID(c.GrantID) || !validJobText(q.InvestigationID) ||
 		c.Digest == ([32]byte{}) || q.MaxBytes <= 0 || c.ExpiresAt.After(q.ExpiresAt) {
 		return contract.ErrDispatchDenied
 	}
@@ -102,7 +102,7 @@ func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 		var deadline time.Time
 		err := tx.QueryRow(ctx, `SELECT deadline,ciphertext,key_version FROM ai_jobs
 		    WHERE id=$1 AND owner_id=$2 AND pool=$3 AND status IN ('queued','waiting','running')
-		    AND operation_id IS NULL AND deadline>clock_timestamp() FOR UPDATE`, c.JobID, q.ActorID, pool).Scan(&deadline, &ciphertext, &version)
+		    AND operation_id IS NULL AND deadline>clock_timestamp() AND (`+liveWait+`) FOR UPDATE`, c.JobID, q.ActorID, pool).Scan(&deadline, &ciphertext, &version)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return contract.ErrDispatchDenied
 		}
@@ -125,11 +125,11 @@ func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 		}
 		hash := sha256.Sum256(raw)
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_consents
-		    (id,job_id,grant_id,policy_revision,purpose,strict,digest,scope_hash,stop_key,expires_at)
-		    SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz
+		    (id,job_id,grant_id,policy_revision,purpose,strict,digest,scope_hash,stop_key,expires_at,automatic)
+		    SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz,$11
 		    WHERE $10>clock_timestamp() AND $10<=clock_timestamp()+interval '15 minutes'
 		    AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=$9)
-		    ON CONFLICT (id) DO NOTHING`, c.ID, c.JobID, c.GrantID, q.PolicyRev, c.Purpose, c.Strict, c.Digest[:], hash[:], consentKey(q), c.ExpiresAt)
+		    ON CONFLICT (id) DO NOTHING`, c.ID, c.JobID, c.GrantID, q.PolicyRev, c.Purpose, c.Strict, c.Digest[:], hash[:], consentKey(q), c.ExpiresAt, c.Automatic)
 		if err != nil {
 			return err
 		}
@@ -143,7 +143,7 @@ func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 			// Remember only a fresh approval. A replay must never wake the
 			// job twice or cause a loop when the backend has no next step.
 			tag, err = tx.Exec(ctx, `UPDATE ai_jobs SET consent_wake=$2
-				WHERE id=$1 AND attempt_id IS NULL`, c.JobID, c.ID)
+				WHERE id=$1 AND attempt_id IS NULL AND (`+liveWait+`)`, c.JobID, c.ID)
 			if err == nil && tag.RowsAffected() != 1 {
 				// Roll back the new approval. The caller may retry the same
 				// operation after the in-flight attempt has settled.
@@ -177,12 +177,12 @@ func (s *AIStore) loadConsent(ctx context.Context, db connectionReader, actor, i
 	var version int
 	var deadline time.Time
 	var revision int64
-	err := db.QueryRow(ctx, `SELECT c.job_id::text,c.grant_id::text,c.policy_revision,c.purpose,c.strict,c.digest,c.expires_at,
+	err := db.QueryRow(ctx, `SELECT c.job_id::text,c.grant_id::text,c.policy_revision,c.purpose,c.strict,c.automatic,c.digest,c.expires_at,
 	    c.scope_hash,c.stop_key,j.deadline,j.ciphertext,j.key_version FROM ai_consents c JOIN ai_jobs j ON j.id=c.job_id
 	    WHERE c.id=$1 AND j.owner_id=$2 AND j.pool=CASE WHEN c.purpose='monitor' THEN 'background' ELSE 'interactive' END AND c.expires_at>clock_timestamp()
-	    AND j.status IN ('queued','waiting','running') AND j.deadline>clock_timestamp() AND j.operation_id IS NULL
+	    AND j.status IN ('queued','waiting','running') AND j.deadline>clock_timestamp() AND j.operation_id IS NULL AND (`+liveWait+`)
 	    AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=c.stop_key)`, id, actor).
-		Scan(&c.JobID, &c.GrantID, &revision, &c.Purpose, &c.Strict, &digest, &c.ExpiresAt, &hash, &key, &deadline, &ciphertext, &version)
+		Scan(&c.JobID, &c.GrantID, &revision, &c.Purpose, &c.Strict, &c.Automatic, &digest, &c.ExpiresAt, &hash, &key, &deadline, &ciphertext, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return contract.Consent{}, contract.ErrConsentRequired
 	}
@@ -291,6 +291,9 @@ func dispatchAudit(ctx context.Context, tx pgx.Tx, a contract.DispatchAttempt, a
 	e := contract.AuditEntry{AttemptID: a.AttemptID, OperationID: a.Consent.ID, ActorID: q.ActorID, ApproverID: q.ActorID, ClusterID: q.ClusterID,
 		BindingID: q.BindingID, Action: "dispatch", AgentID: q.AgentID, AgentRev: q.AgentRev, RouteID: q.RouteID, RouteRev: q.RouteRev,
 		Model: q.Model, PolicyRev: q.PolicyRev, Phase: "attempt", Verdict: "allow"}
+	if a.Consent.Automatic {
+		e.ApproverID = ""
+	}
 	if a.Consent.Purpose == "monitor" {
 		// Strict monitor consent is single-use even for unattended jobs.
 		// Only a reviewed hold has a human approver. Use the run and job
@@ -429,9 +432,9 @@ func (s *AIStore) checkAttempt(ctx context.Context, tx pgx.Tx, l contract.Lease,
 	    AND d.attempt_id=$5 AND d.digest=$6 AND d.outcome IS NULL AND c.id=$7 AND c.digest=$8 AND c.grant_id=$9
 	    AND c.purpose=$10 AND c.strict=$11 AND c.expires_at=$12 AND r.settled_at IS NULL
 	    AND r.max_bytes=$13 AND r.max_input_tokens=$14 AND r.max_output_tokens=$15
-	    AND (r.max_cost_micros IS NOT NULL)=$16 AND coalesce(r.max_cost_micros,0)=$17 AND r.currency=$18`,
+	    AND (r.max_cost_micros IS NOT NULL)=$16 AND coalesce(r.max_cost_micros,0)=$17 AND r.currency=$18 AND c.automatic=$19`,
 		l.JobID, l.WorkerID, l.Epoch, c.Scope.ActorID, a.AttemptID, a.Digest[:], c.ID, c.Digest[:], c.GrantID, c.Purpose, c.Strict, c.ExpiresAt,
-		m.Bytes, m.InputTokens, m.OutputTokens, m.CostKnown, m.CostMicros, m.Currency).Scan(&live, &deadline, &ciphertext, &version)
+		m.Bytes, m.InputTokens, m.OutputTokens, m.CostKnown, m.CostMicros, m.Currency, c.Automatic).Scan(&live, &deadline, &ciphertext, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, contract.ErrConflict
 	}

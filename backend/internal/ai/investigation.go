@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,6 +32,7 @@ type ThreadStore interface {
 }
 
 type InvestigationInput struct {
+	PolicyRev    int64                      `json:"policyRev,omitempty"`
 	MemoryID     string                     `json:"memoryId,omitempty"`
 	JobID        string                     `json:"jobId,omitempty"`
 	Resume       bool                       `json:"resume,omitempty"`
@@ -48,23 +50,28 @@ type InvestigationInput struct {
 }
 
 type InvestigationView struct {
-	Reason      string              `json:"reason,omitempty"`
-	Intent      string              `json:"intent,omitempty"`
-	Target      string              `json:"target,omitempty"`
-	ID          string              `json:"id"`
-	JobID       string              `json:"jobId"`
-	State       string              `json:"state"`
-	Temporary   bool                `json:"temporary"`
-	AgentID     string              `json:"agentId"`
-	AgentRev    int64               `json:"agentRev"`
-	Messages    []contract.Message  `json:"messages,omitempty"`
-	Evidence    []Observation       `json:"evidence,omitempty"`
-	Digest      string              `json:"digest,omitempty"`
-	Preview     *contract.Request   `json:"preview,omitempty"`
-	Scope       *InvestigationScope `json:"scope,omitempty"`
-	Level       int                 `json:"level,omitempty"`
-	CanFollowUp *bool               `json:"canFollowUp,omitempty"`
-	Strict      bool                `json:"strict,omitempty"`
+	IdleExpiresAt     *time.Time          `json:"idleExpiresAt,omitempty"`
+	TimingV2          bool                `json:"timingV2,omitempty"`
+	ActiveDeadline    *time.Time          `json:"activeDeadline,omitempty"`
+	ApprovalExpiresAt *time.Time          `json:"approvalExpiresAt,omitempty"`
+	PausedSeconds     *int                `json:"pausedSeconds,omitempty"`
+	Reason            string              `json:"reason,omitempty"`
+	Intent            string              `json:"intent,omitempty"`
+	Target            string              `json:"target,omitempty"`
+	ID                string              `json:"id"`
+	JobID             string              `json:"jobId"`
+	State             string              `json:"state"`
+	Temporary         bool                `json:"temporary"`
+	AgentID           string              `json:"agentId"`
+	AgentRev          int64               `json:"agentRev"`
+	Messages          []contract.Message  `json:"messages,omitempty"`
+	Evidence          []Observation       `json:"evidence,omitempty"`
+	Digest            string              `json:"digest,omitempty"`
+	Preview           *contract.Request   `json:"preview,omitempty"`
+	Scope             *InvestigationScope `json:"scope,omitempty"`
+	Level             int                 `json:"level,omitempty"`
+	CanFollowUp       *bool               `json:"canFollowUp,omitempty"`
+	Strict            bool                `json:"strict,omitempty"`
 }
 
 // InvestigationScope is display-only. Keep session, actor, grant and agent
@@ -113,6 +120,7 @@ type sourceGrant struct {
 	Scope contract.Scope
 }
 type history struct {
+	TimingV2           bool
 	memory             *memoryPin // RAM only, never part of a persisted thread
 	Reason             string     `json:",omitempty"`
 	ID, JobID, State   string
@@ -125,7 +133,18 @@ type history struct {
 	Evidence           []contract.Evidence
 	Answers            answerLog
 }
+
+// A dispatch holds the run lock until the provider and accounting finish.
+// Readers may inspect only this last committed, immutable snapshot.
+type runningSnapshot struct {
+	h              history
+	rev            int64
+	activeDeadline *time.Time
+	deadline       time.Time
+}
+
 type investigation struct {
+	running                             atomic.Pointer[runningSnapshot]
 	memory                              *memoryPin // immutable while registered, even after history is cleared
 	lifetime                            context.Context
 	cancel                              context.CancelFunc
@@ -242,6 +261,12 @@ func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id s
 		return contract.Scope{}, contract.ErrDispatchDenied
 	}
 	q := d.Scope
+	// A replacement may reuse the same assignment ID while changing its
+	// destination or approval settings. Require a current picker snapshot
+	// before any workload shortcut can skip a transfer preview.
+	if (in.PolicyRev != 0 || d.AutoReadWorkload && in.Intent == "investigate") && (in.PolicyRev <= 0 || in.PolicyRev != q.PolicyRev) {
+		return contract.Scope{}, contract.ErrConflict
+	}
 	a, err := i.svc.Agents.Pinned(ctx, q.AgentID, q.AgentRev)
 	if err != nil {
 		return contract.Scope{}, err
@@ -250,7 +275,8 @@ func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id s
 	q.InvestigationID = id
 	q.MaxBytes = min(a.Config.MaxBytes, 1<<20)
 	q.Since = now.Add(-time.Hour)
-	q.Until = now.Add(time.Duration(a.Config.MaxSeconds) * time.Second)
+	// The job store accepts up to 24 hours. Session, grant and memory expiry always win.
+	q.Until = now.Add(24 * time.Hour)
 	for _, t := range []time.Time{end, q.ExpiresAt} {
 		if t.Before(q.Until) {
 			q.Until = t.UTC().Truncate(time.Microsecond)
@@ -262,7 +288,7 @@ func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id s
 		return contract.Scope{}, contract.ErrDispatchDenied
 	}
 	if in.contextual() {
-		return contextualScope(q, in, d.Level, now)
+		return contextualScope(q, in, d.Level, now, d.DefaultFor...)
 	}
 	return q, nil
 }
@@ -308,7 +334,7 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 		return "", err
 	}
 	r := &investigation{id: id, owner: q.ActorID, session: q.SessionID, cluster: cluster,
-		h: history{ID: id, Temporary: in.Temporary, KubernetesUsername: u.KubernetesUsername}}
+		h: history{TimingV2: true, ID: id, Temporary: in.Temporary, KubernetesUsername: u.KubernetesUsername}}
 	if in.MemoryID != "" {
 		m, err := i.modelMemory(ctx, u, q, memoryPin{id: in.MemoryID})
 		if err != nil {
@@ -334,7 +360,7 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 	}
 	i.active[id] = r
 	i.mu.Unlock()
-	r.run, err = i.svc.Agents.Pin(ctx, q, i.check(in.GrantID))
+	r.run, err = i.svc.Agents.pin(ctx, q, i.check(in.GrantID), true)
 	if err == nil {
 		err = i.queue(ctx, r, in, r.run.Scope(), "", r.run.limit.deadline, r.run.limit.level)
 	}
@@ -438,7 +464,7 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.run == nil || r.lifetime.Err() != nil || !r.parked || r.h.Reason == selectionUnavailable || !time.Now().Before(r.deadline) || handoff && r.memory != nil {
+	if r.run == nil || r.lifetime.Err() != nil || !r.parked || r.h.Reason == selectionUnavailable || !r.available(time.Now()) || handoff && r.memory != nil {
 		return contract.ErrConflict
 	}
 	// A handoff keeps the thread ID but changes its destination and consent.
@@ -471,9 +497,10 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 			return err
 		}
 		r.run = next
+		r.run.limit.resume(time.Now())
 		return nil
 	}
-	if in.GrantID != "" || in.AssignmentID != "" {
+	if in.GrantID != "" || in.AssignmentID != "" || in.PolicyRev != 0 {
 		return contract.ErrDispatchDenied
 	}
 	if !in.Resume {
@@ -481,7 +508,11 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 			return err
 		}
 	}
-	return i.queue(ctx, r, in, r.run.Scope(), "", r.deadline, r.run.limit.level)
+	if err := i.queue(ctx, r, in, r.run.Scope(), "", r.deadline, r.run.limit.level); err != nil {
+		return err
+	}
+	r.run.limit.resume(time.Now())
+	return nil
 }
 
 func (i *Investigations) end(ctx context.Context, r *investigation, state string) {
@@ -534,16 +565,29 @@ func (i *Investigations) Sweep(ctx context.Context, now time.Time) {
 		if !r.mu.TryLock() {
 			continue
 		}
-		if r.run != nil && (r.lifetime.Err() != nil || !now.Before(r.deadline)) {
+		if r.run != nil && (r.lifetime.Err() != nil || !r.available(now)) {
 			state := "expired"
 			if r.lifetime.Err() != nil {
 				state = "canceled"
-				if r.h.State == "running" || r.h.State == "uncertain" {
-					state = "uncertain"
-				}
+			} else if r.run.limit != nil && r.run.limit.pausedAt.IsZero() {
+				r.h.Reason = r.timeoutReason(now)
 			}
-			if r.h.State == "complete" {
+			// Expiry cannot turn a potentially billed dispatch into a known failure.
+			switch r.h.State {
+			case "running", "uncertain":
+				state = "uncertain"
+			case "complete":
 				state = "complete"
+			}
+			// A shorter active or approval limit can expire before a worker
+			// claims the job. Release its durable slot under the same scope
+			// fence as Stop. Retry transient failures on the next sweep.
+			if (r.h.State == "queued" || r.h.State == "awaiting_consent") && now.Before(r.deadline) {
+				err := i.store.StopConsent(ctx, r.owner, r.session, r.cluster, r.id, uuid.NewString())
+				if err != nil && !errors.Is(err, contract.ErrDispatchDenied) && !errors.Is(err, contract.ErrConflict) {
+					r.mu.Unlock()
+					continue
+				}
 			}
 			i.end(ctx, r, state)
 		}

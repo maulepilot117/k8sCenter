@@ -292,8 +292,8 @@ func (s *AIStore) waitingThread(ctx context.Context, tx pgx.Tx, j contract.Job, 
 		old.Scope.ClusterID != q.ClusterID || old.Scope.BindingID != q.BindingID || old.Scope.Generation != q.Generation {
 		return contract.ErrConflict
 	}
-	tag, err := tx.Exec(ctx, `UPDATE ai_jobs SET status='canceled',consent_wake=NULL
-        WHERE id=$1 AND deadline>clock_timestamp()`, a.previous)
+	tag, err := tx.Exec(ctx, `UPDATE ai_jobs SET status='canceled',consent_wake=NULL,waiting_since=NULL
+        WHERE id=$1 AND deadline>clock_timestamp() AND (`+liveWait+`)`, a.previous)
 	if err != nil {
 		return err
 	}

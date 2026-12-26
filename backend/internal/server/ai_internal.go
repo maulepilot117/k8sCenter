@@ -176,7 +176,7 @@ func (a *workerAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	timeout := 4 * time.Second
 	if long {
-		timeout = 125 * time.Second
+		timeout = contract.ConsentLifetime + 10*time.Second // allow settlement after the longest authorized transfer
 		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + time.Second)); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return

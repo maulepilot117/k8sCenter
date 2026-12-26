@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -21,9 +22,23 @@ import (
 
 var errDestination = errors.New("AI destination rejected")
 
+type ModelTimeouts struct {
+	Connect, FirstResponse, Idle time.Duration
+}
+
+type modelRequestKey struct{}
+
+// WithModelRequest selects the installation's timeouts for investigation
+// model calls. It carries no caller-supplied durations or authorization.
+func WithModelRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, modelRequestKey{}, true)
+}
+
 // DestinationPolicy is installation-owned and immutable after publication.
 // Internal keys include the complete normalized base path and port.
 type DestinationPolicy struct {
+	ModelTimeouts ModelTimeouts
+
 	PrivateOnly  bool
 	Internal     map[string]InternalService
 	BlockedIPs   []netip.Addr
@@ -253,8 +268,24 @@ func (p *DestinationPolicy) resolve(ctx context.Context, u *url.URL) ([]netip.Ad
 }
 
 func (p *DestinationPolicy) transport(ctx context.Context, endpoint, trustRef string) (http.RoundTripper, error) {
+	return p.newTransport(ctx, endpoint, trustRef, nil)
+}
+
+func (p *DestinationPolicy) newTransport(ctx context.Context, endpoint, trustRef string, model *ModelTimeouts) (http.RoundTripper, error) {
 	if err := p.Validate(endpoint, trustRef); err != nil {
 		return nil, err
+	}
+	connect, header := 10*time.Second, 30*time.Second
+	if model != nil {
+		if model.Connect <= 0 || model.FirstResponse <= 0 || model.Idle <= 0 {
+			return nil, errDestination
+		}
+		// Bound preflight DNS independently from the pinned dial. The
+		// verified socket's deadline covers headers AND the first body byte.
+		connect, header = model.Connect, 0
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, connect)
+		defer cancel()
 	}
 	u, _ := url.Parse(endpoint)
 	ips, err := p.resolve(ctx, u)
@@ -272,14 +303,14 @@ func (p *DestinationPolicy) transport(ctx context.Context, endpoint, trustRef st
 	}
 	dial := p.dial
 	if dial == nil {
-		dial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		dial = (&net.Dialer{Timeout: connect}).DialContext
 	}
 	tr := &http.Transport{
 		DisableKeepAlives:      true,
 		DisableCompression:     true,
 		TLSClientConfig:        cfg,
-		TLSHandshakeTimeout:    10 * time.Second,
-		ResponseHeaderTimeout:  30 * time.Second,
+		TLSHandshakeTimeout:    connect,
+		ResponseHeaderTimeout:  header,
 		MaxResponseHeaderBytes: 64 << 10,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if network != "tcp" || addr != net.JoinHostPort(u.Hostname(), port) {
@@ -292,7 +323,7 @@ func (p *DestinationPolicy) transport(ctx context.Context, endpoint, trustRef st
 			return dial(ctx, "tcp", net.JoinHostPort(pinned.String(), port))
 		},
 	}
-	return &boundTransport{endpoint: *u, transport: tr}, nil
+	return &boundTransport{endpoint: *u, transport: tr, model: model}, nil
 }
 
 // BindTransferCheck runs the final authorization on the verified TLS
@@ -313,16 +344,27 @@ func BindTransferCheck(ctx context.Context, tr http.RoundTripper) error {
 	// net/http may detach its dial context. Keep the original attempt's
 	// cancellation and deadline for both the pinned dial and the final gate.
 	t.DialTLSContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-		raw, err := t.DialContext(ctx, network, addr)
+		dialCtx := ctx
+		if b.model != nil {
+			// One budget for DNS revalidation, TCP and TLS combined.
+			var cancel context.CancelFunc
+			dialCtx, cancel = context.WithTimeout(ctx, b.model.Connect)
+			defer cancel()
+		}
+		raw, err := t.DialContext(dialCtx, network, addr)
 		if err != nil {
 			return nil, err
 		}
 		conn := tls.Client(raw, t.TLSClientConfig)
-		handshake, cancel := context.WithTimeout(ctx, t.TLSHandshakeTimeout)
+		handshake, cancel := context.WithTimeout(dialCtx, t.TLSHandshakeTimeout)
 		err = conn.HandshakeContext(handshake)
 		cancel()
 		if err == nil {
 			err = BeforeTransfer(ctx)
+		}
+		if err == nil && b.model != nil {
+			err = conn.SetDeadline(time.Now().Add(b.model.FirstResponse))
+			b.conn = conn
 		}
 		if err != nil {
 			raw.Close()
@@ -336,6 +378,8 @@ func BindTransferCheck(ctx context.Context, tr http.RoundTripper) error {
 // Each approved provider attempt gets a single-use transport. Reject 3xx
 // before http.Client can interpret Location or forward credentials.
 type boundTransport struct {
+	model     *ModelTimeouts
+	conn      net.Conn // One verified socket, published before RoundTrip returns a response.
 	mcp       bool
 	method    string
 	endpoint  url.URL
@@ -358,6 +402,9 @@ func (b *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return reject()
 	}
 	if b.method != "" && req.Method != b.method || b.method == "" && b.cloudKind != "" && req.Method != http.MethodPost {
+		return reject()
+	}
+	if b.model != nil && b.transport.DialTLSContext == nil {
 		return reject()
 	}
 	for name := range req.Header {
@@ -403,5 +450,24 @@ func (b *boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body.Close()
 		return nil, errDestination
 	}
+	if b.model != nil {
+		resp.Body = &modelResponse{ReadCloser: resp.Body, conn: b.conn, idle: b.model.Idle}
+	}
 	return resp, nil
+}
+
+// Use the single-use socket's native deadline. No timer goroutine can outlive
+// the response, and a partial frame counts as progress even before decoding.
+type modelResponse struct {
+	io.ReadCloser
+	conn net.Conn
+	idle time.Duration
+}
+
+func (r *modelResponse) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 && err == nil {
+		err = r.conn.SetReadDeadline(time.Now().Add(r.idle))
+	}
+	return n, err
 }

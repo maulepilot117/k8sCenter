@@ -651,3 +651,149 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		t.Fatal("event survived revocation during final membership lookup", err, refreshes)
 	}
 }
+
+func TestAIWorkloadAutomaticConsent(t *testing.T) {
+	ctx := t.Context()
+	db := transferDatabase(t)
+	s := store.NewAIStore(db, "local", strings.Repeat("k", 32))
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	u := &auth.User{ID: uuid.NewString(), SessionID: uuid.NewString(), KubernetesUsername: "alice"}
+	must(store.NewClusterStore(db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"))
+	c, err := s.SaveConnection(ctx, "admin", contract.Connection{Shared: true, Kind: "litellm", Endpoint: "https://gateway.example"}, []byte("fixture"))
+	must(err)
+	p, err := s.Policies(ctx, "local")
+	must(err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const target = "apps/v1/deployments/dev/web/id"
+	rule := contract.Policy{Effect: "allow", ActorIDs: []string{u.ID}, Profile: "restricted", Namespaces: []string{"dev"}, Targets: []string{target}, Fields: []string{"prompt", "instructions", "output", "status", "graph"}, Tools: []string{"deployment-status", "dependency-graph"}, ExpiresAt: now.Add(time.Hour)}
+	rule.MaxLevel = new(1)
+	rule.Strict = true
+	grant := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.ID, RouteRev: c.Revision, Rules: []contract.Policy{rule}}
+	for _, agent := range []string{"sre", "general"} {
+		grant.Assignments = append(grant.Assignments, contract.Assignment{ID: uuid.NewString(), AgentID: agent, AgentRev: 1, Model: "review", Rules: []contract.Policy{rule}})
+	}
+	grant.Assignments[0].DefaultFor = []string{"workload"}
+	grant.Assignments[0].AutoReadWorkload = true
+	p.Grants = []contract.ExportGrant{grant}
+	if !ai.ValidPolicies(p) {
+		t.Fatal("invalid workload fixture")
+	}
+	must(s.PutPolicies(ctx, "admin", p))
+	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), ActorID: u.ID, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Calls: 10, Bytes: 8 << 20, Tokens: 100000}))
+	obj := new(unstructured.Unstructured)
+	const deployment = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"dev","name":"web","uid":"id"},"status":{"readyReplicas":2}}`
+	must(obj.UnmarshalJSON([]byte(deployment)))
+	dyn := fake.NewSimpleDynamicClient(runtime.NewScheme(), obj)
+	reg := &ai.Registry{Store: s, Tools: ai.NativeTools()}
+	reads := 0
+	rec := &transferRecorder{}
+	reg.Tools[0].Collect = func(_ context.Context, q contract.Scope, target string) (ai.Source, error) {
+		reads++
+		return ai.Source{Scope: q, Target: target, Kind: "object", Verb: "get", ObservedAt: time.Now(), Complete: true, Raw: []byte(deployment)}, nil
+	}
+	svc := &ai.Service{Store: s, Agents: reg, Clients: transferCluster{dyn: dyn}, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}}
+	i := ai.NewInvestigations(svc, s)
+	i.Session = func(_ context.Context, id, sid string) (*auth.User, time.Time, error) {
+		if id != u.ID || sid != u.SessionID {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		return u, now.Add(time.Hour), nil
+	}
+	i.Prepare = func(route ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
+		return provider.PrepareTransfer(provider.Dependencies{GatewayBinder: rec, Gateway: ai.GatewayPolicy{Kind: c.Kind, RouteID: c.ID, Revision: c.Revision, Endpoint: c.Endpoint, Model: m.ID, Tenant: "ops", Auth: "virtual", CredentialSHA256: sha256.Sum256([]byte("synthetic"))}, Model: m, Maximum: max, Timeout: 5 * time.Second, Route: route, Decision: d}, q, "investigation")
+	}
+	i.Model = func(context.Context, string, int64, string) (contract.ModelSnapshot, error) {
+		return contract.ModelSnapshot{RouteID: c.ID, RouteRev: c.Revision, Model: "review", ContextLimit: new(int64(4096)), Streaming: new(true), Tools: new(true)}, nil
+	}
+	index := slices.IndexFunc(reg.Tools, func(tool ai.Tool) bool { return tool.ID == "dependency-graph" })
+	reg.Tools[index].Collect = func(_ context.Context, q contract.Scope, pin string) (ai.Source, error) {
+		return ai.Source{Scope: q, Target: pin, Kind: "graph", Verb: "get", ObservedAt: time.Now(), Complete: true, Raw: []byte(`{"target":"apps/v1/deployments/dev/web/id","nodeCount":1,"edgeCount":0}`)}, nil
+	}
+	p, err = s.Policies(ctx, "local")
+	must(err)
+	in := ai.InvestigationInput{GrantID: grant.ID, AssignmentID: grant.Assignments[0].ID, Generation: p.Generation, Message: "Check this deployment", Tool: "dependency-graph", Target: target, Intent: "investigate"}
+	if _, err = i.Start(ctx, u, "local", in); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("accepted missing policy revision", err)
+	}
+	in.PolicyRev = p.Revision
+	id, err := i.Start(ctx, u, "local", in)
+	must(err)
+	l, err := s.Claim(ctx, uuid.NewString(), "shared")
+	must(err)
+	if action, err := i.Next(ctx, l); err != nil || action != "investigate" || rec.calls != 0 {
+		t.Fatal("expected automatic consent", action, err)
+	}
+	// Simulate a detail request racing a slow provider while Dispatch owns
+	// the run lock. Do not expose the preview or any uncommitted response.
+	prepare := i.Prepare
+	checked := false
+	i.Prepare = func(route ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
+		if !checked {
+			checked = true
+			read, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			active, e := i.Detail(read, u, "local", id)
+			if e != nil || active.State != "running" || active.Preview != nil || len(active.Messages) != 1 {
+				t.Fatal("blocked detail during dispatch", active.State, e)
+			}
+		}
+		return prepare(route, d, q, max, m)
+	}
+	must(i.Dispatch(ctx, l))
+	if !checked {
+		t.Fatal("dispatch never prepared")
+	}
+	i.Prepare = prepare
+	if action, err := i.Next(ctx, l); err != nil || action != "parked" {
+		t.Fatal(action, err)
+	}
+	v, err := i.Detail(ctx, u, "local", id)
+	must(err)
+	if v.State != "complete" || rec.calls != 1 || v.Preview != nil || !v.TimingV2 || v.IdleExpiresAt == nil || v.ActiveDeadline != nil {
+		t.Fatal("unexpected auto-read result", v.State, rec.calls)
+	}
+	var n int
+	must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_consents c JOIN ai_dispatches d ON d.consent_id=c.id WHERE c.job_id=$1 AND c.strict AND d.outcome='success'", l.JobID).Scan(&n))
+	if n != 1 {
+		t.Fatal("missing digest-bound accounting")
+	}
+	must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_audit_events e JOIN ai_consents c ON c.id::text=e.operation_id::text WHERE c.job_id=$1 AND c.automatic AND e.action='dispatch' AND coalesce(e.approver_id,'')='' AND e.actor_id=$2", l.JobID, u.ID).Scan(&n))
+	if n != 2 {
+		t.Fatal("automatic dispatch attributed to a human approver", n)
+	}
+	must(i.Stop(ctx, u, "local", id, uuid.NewString()))
+	in.Intent, in.Tool, in.Target, in.Generation = "", "", "", ""
+	id, err = i.Start(ctx, u, "local", in)
+	must(err)
+	l, err = s.Claim(ctx, uuid.NewString(), "shared")
+	must(err)
+	if action, err := i.Next(ctx, l); err != nil || action != "parked" {
+		t.Fatal("ordinary chat bypassed consent", action, err)
+	}
+	v, err = i.Detail(ctx, u, "local", id)
+	must(err)
+	if v.State != "awaiting_consent" || v.Preview == nil || !v.Strict || v.ApprovalExpiresAt == nil || rec.calls != 1 {
+		t.Fatal("missing ordinary approval", v.State)
+	}
+	preview, err := i.Preview(ctx, u, "local", v.JobID)
+	must(err)
+	digest, err := hex.DecodeString(v.Digest)
+	must(err)
+	approved, err := i.Approve(ctx, u, preview, uuid.NewString(), [32]byte(digest))
+	must(err)
+	// No worker ever claimed this approval. Sweep must release the durable
+	// slot and tell the caller the run expired before the hour-long session.
+	i.Sweep(ctx, approved.ExpiresAt.Add(time.Second))
+	v, err = i.Detail(ctx, u, "local", id)
+	must(err)
+	var status string
+	must(db.Pool.QueryRow(ctx, "SELECT status FROM ai_jobs WHERE id=$1", l.JobID).Scan(&status))
+	if status != "canceled" || v.State != "expired" || v.Reason == "active_timeout" {
+		t.Fatal("unclaimed approval leaked", status, v.State, v.Reason)
+	}
+}

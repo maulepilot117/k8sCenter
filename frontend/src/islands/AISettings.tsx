@@ -37,6 +37,7 @@ import {
 } from "@/lib/cluster.ts";
 import { uuidv4 } from "@/lib/uuid.ts";
 import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
+import { AgentDefaults } from "@/src/components/ai/AgentDefaults.tsx";
 import { AgentEditor } from "@/src/components/ai/AgentEditor.tsx";
 import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
 import { Connections } from "@/src/components/ai/Connections.tsx";
@@ -45,7 +46,9 @@ import {
   GrantSetup,
   guidedEdit,
   hasGuidedAgent,
+  replaceSharedRule,
   type SetupPick,
+  WorkloadApprovalReset,
 } from "@/src/components/ai/GrantSetup.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
 import { ModelSetup } from "@/src/components/ai/ModelSetup.tsx";
@@ -367,7 +370,7 @@ function Workspace({ admin }: { admin: boolean }) {
                     <ul>
                       {sharedModels.map((m) => (
                         <li key={m.grantId + (m.assignmentId ?? "")}>
-                          {m.model} · {m.agentId} v{m.agentRev}
+                          {m.model} · {m.agentName || m.agentId} v{m.agentRev}
                         </li>
                       ))}
                     </ul>
@@ -556,8 +559,8 @@ function Preferences({
               <option value="">Choose a model</option>
               {settings.models.map((m, i) => (
                 <option key={m.grantId + (m.assignmentId ?? "")} value={i}>
-                  {m.model} · {m.agentId} v{m.agentRev} · {m.routeId} v
-                  {m.routeRev}
+                  {m.model} · {m.agentName || m.agentId} v{m.agentRev} ·{" "}
+                  {m.routeId} v{m.routeRev}
                 </option>
               ))}
             </select>
@@ -566,9 +569,11 @@ function Preferences({
             <div className="space-y-2 border-y border-border-subtle py-3">
               <p>
                 {model.profile} profile · Level {model.level} ·{" "}
-                {model.strict
-                  ? "Strict mode, approve every request"
-                  : "Investigation consent"}
+                {model.autoReadWorkload
+                  ? "Workload shortcut without approval. Other uses follow grant approval settings."
+                  : model.strict
+                    ? "Strict mode, approve every request"
+                    : "Investigation consent"}
               </p>
               <p className={hint}>
                 Fields · {model.fields?.join(", ") || "None"}
@@ -615,8 +620,8 @@ function Preferences({
                   Open AI workspace
                 </a>
                 <p className={hint}>
-                  Choose {model.agentId} v{model.agentRev} and {model.model}{" "}
-                  again in the workspace.
+                  Choose {model.agentName || model.agentId} v{model.agentRev}{" "}
+                  and {model.model} again in the workspace.
                 </p>
               </>
             )}
@@ -1210,6 +1215,13 @@ function Grants({
       {!policy.grants.length && (
         <p className={hint}>No export grants for this cluster registration.</p>
       )}
+      <AgentDefaults
+        key={policy.revision}
+        settings={settings}
+        policy={policy}
+        busy={busy}
+        save={save}
+      />
       {existing && setup?.open && (
         <p className={hint} role="status">
           This connection revision already has a grant. Review its rules before
@@ -1286,7 +1298,18 @@ function Grants({
             {choices.map((choice) => (
               <div key={choice.id}>
                 <span>
-                  {choice.model} → {choice.agentId} v{choice.agentRev}
+                  {choice.model} →{" "}
+                  {settings.agents
+                    .map((a) => a.publication ?? a)
+                    .find(
+                      (a) =>
+                        a.id === choice.agentId &&
+                        a.revision === choice.agentRev,
+                    )?.config.name ?? choice.agentId}{" "}
+                  v{choice.agentRev}
+                  {"autoReadWorkload" in choice &&
+                    choice.autoReadWorkload &&
+                    " · Workload shortcut without approval"}
                 </span>
                 {choice.rules?.map((rule) => (
                   <p className={hint} key={JSON.stringify(rule)}>
@@ -1639,10 +1662,7 @@ function GrantForm({
           : new Date(expires).toISOString(),
     };
     if (editing) {
-      save({
-        ...editing,
-        rules: editing.rules.map((r) => (r === rule ? allow : r)),
-      });
+      save(replaceSharedRule(editing, rule, allow));
     } else {
       save({
         id: uuidv4(),
@@ -1704,6 +1724,7 @@ function GrantForm({
           )}
         </div>
       )}
+      {editing && !append && <WorkloadApprovalReset grant={editing} />}
       {editing ? (
         <p className={hint}>
           Route {routeId} v{routeRev}.{" "}

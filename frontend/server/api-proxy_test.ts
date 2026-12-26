@@ -390,6 +390,33 @@ test("PROXY_TIMEOUT_MS default matches the spec exactly", () => {
   expect(PROXY_TIMEOUT_MS).toBe(30_000);
 });
 
+test("only the private settings GET receives contextual resource pins", async () => {
+  const seen: IncomingHttpHeaders[] = [];
+  const backend = await startStubBackend((req, res) => {
+    seen.push(req.headers);
+    res.setHeader("Cache-Control", "public");
+    res.end("ok");
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+  const headers = {
+    "X-AI-Target": "apps/v1/deployments/dev/web/uid",
+    "X-AI-Generation": "local",
+  };
+  const endpoint = `${proxy.url}/api/v1/ai/me/settings`;
+  const response = await fetch(endpoint, { headers });
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  await fetch(endpoint, { headers, method: "POST" });
+  await fetch(`${proxy.url}/api/v1/ai/me/usage`, { headers });
+  expect(seen).toHaveLength(3);
+  for (const [name, value] of Object.entries(headers)) {
+    expect(seen[0][name.toLowerCase()]).toBe(value);
+    expect(seen[1][name.toLowerCase()]).toBeUndefined();
+    expect(seen[2][name.toLowerCase()]).toBeUndefined();
+  }
+});
+
 // --- resumable AI answer streams ---
 
 const eventsPath = "/api/v1/ai/investigations/job-1/events?after=7";

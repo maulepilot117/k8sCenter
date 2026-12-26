@@ -236,6 +236,9 @@ func validAssignments(g contract.ExportGrant) bool {
 	ids := make(map[string]bool)
 	seen := make(map[binding]bool)
 	for _, a := range g.Assignments {
+		if a.AutoReadWorkload && !allowsAutomaticWorkload(g, a) {
+			return false
+		}
 		key := binding{a.AgentID, a.AgentRev, a.Model}
 		if !validUUID(a.ID) || ids[a.ID] || seen[key] ||
 			!validIdentity(a.AgentID) || a.AgentRev < 1 || !validIdentity(a.Model) || !validRules(a.Rules) {
@@ -281,6 +284,7 @@ func ValidPolicies(p contract.PolicySet) bool {
 	}
 	seen := make(map[destination]bool)
 	ids := make(map[string]bool)
+	defaults := make(map[string]bool)
 	for _, g := range p.Grants {
 		dest := destination{g.RouteID, g.RouteRev}
 		if !validUUID(g.ID) || ids[g.ID] || seen[dest] || g.Workload != nil && !ValidWorkloadConstraints(*g.Workload) ||
@@ -288,6 +292,14 @@ func ValidPolicies(p contract.PolicySet) bool {
 			return false
 		}
 		seen[dest], ids[g.ID] = true, true
+		for _, assignment := range g.Assignments {
+			for _, purpose := range assignment.DefaultFor {
+				if defaults[purpose] || !supportsDefault(g, assignment, purpose, nil) {
+					return false
+				}
+				defaults[purpose] = true
+			}
+		}
 	}
 	return true
 }
@@ -457,6 +469,7 @@ func (a *Service) grantDecision(ctx context.Context, u *auth.User, cluster, id, 
 		}
 		// A broad installation grant may cover several agents. Narrow the
 		// implicit eligibility scope before processing denies or issuing reads.
+		var agentName string
 		if a.Agents != nil {
 			agent, err := a.Agents.Pinned(ctx, s.AgentID, s.AgentRev)
 			if err != nil && !errors.Is(err, contract.ErrAgentNotFound) {
@@ -467,6 +480,7 @@ func (a *Service) grantDecision(ctx context.Context, u *auth.User, cluster, id, 
 			}
 			c := agent.Config
 			if _, builtin := contract.BuiltinAgent(agent.ID); !builtin {
+				agentName = c.Name
 				s.Namespaces = intersect(s.Namespaces, c.Namespaces)
 				s.Fields = intersect(s.Fields, c.Fields)
 			}
@@ -485,7 +499,13 @@ func (a *Service) grantDecision(ctx context.Context, u *auth.User, cluster, id, 
 				return true
 			})
 		}
-		return Decide(s, rules), g.Workload, nil
+		d := Decide(s, rules)
+		if d.Allowed {
+			d.AutoReadWorkload = assignment.AutoReadWorkload && allowsAutomaticWorkload(g, assignment)
+			d.DefaultFor = slices.Clone(assignment.DefaultFor)
+			d.AgentName = agentName
+		}
+		return d, g.Workload, nil
 	}
 	return denied(), nil, nil
 }

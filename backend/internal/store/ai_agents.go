@@ -65,6 +65,15 @@ func (s *AIStore) scanAgent(row pgx.Row) (contract.AgentRevision, error) {
 		saved.State != a.State || saved.OperationID != a.OperationID || saved.Revision != a.Revision || saved.DisableEpoch != a.DisableEpoch {
 		return zero, errAIRecord
 	}
+	// A rollback can persist an encrypted copy of the old built-in seed.
+	// Normalize only that exact seed. Never trust a changed selector or tool.
+	if seed, ok := contract.BuiltinAgent(saved.ID); ok && saved.OwnerID == "system" && saved.Config.MaxSeconds == 120 {
+		legacy := seed.Config
+		legacy.MaxSeconds = 120
+		if reflect.DeepEqual(saved.Config, legacy) {
+			saved.Config = seed.Config
+		}
+	}
 	saved.ActiveRev, saved.CreatedAt = a.ActiveRev, a.CreatedAt
 	return saved, nil
 }

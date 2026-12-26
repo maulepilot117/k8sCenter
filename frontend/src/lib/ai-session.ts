@@ -205,6 +205,15 @@ export function agentName(id: string) {
   return builtinAgentName(id) ?? id;
 }
 
+// Approval is bound to both the reviewed preview and the authorization.
+// Active time is paused here, even if an earlier deadline has passed.
+export function approvalDeadline(scopeExpiry: string, previewExpiry?: string) {
+  const scope = Date.parse(scopeExpiry);
+  return previewExpiry === undefined
+    ? scope
+    : Math.min(scope, Date.parse(previewExpiry));
+}
+
 type Action =
   | { kind: "open" | "approve" | "stop" | "resume" }
   | { kind: "message"; message: string; pod?: string }
@@ -223,6 +232,7 @@ export function useInvestigation(
   pin: PinnedScope,
   id: string | undefined,
   onCreated: (id: string, temporary: boolean) => void,
+  context?: AIContext,
 ) {
   const { key, clusterId, generation } = pin;
   const [view, setView] = useState<Investigation>();
@@ -232,6 +242,7 @@ export function useInvestigation(
   const [error, setError] = useState("");
   const [live, setLive] = useState("");
   const [phase, setPhase] = useState("");
+  const [resumedAt, setResumedAt] = useState<number>();
   const active = useRef<AbortController | null>(null);
   const position = useRef({ sequence: 0, cursor: "" });
   const release = useRef<() => void>(() => {});
@@ -248,6 +259,7 @@ export function useInvestigation(
       setBusy(action.kind);
       setLive("");
       setPhase("");
+      setResumedAt(undefined);
       setError("");
       const publish = (v: Investigation) => {
         signal.throwIfAborted();
@@ -273,6 +285,13 @@ export function useInvestigation(
               setError(unavailableLogMessage);
               return false;
             }
+            // The backend may have dispatched before the creation response arrives.
+            if (
+              action.model.autoReadWorkload &&
+              action.context?.intent === "investigate" &&
+              !action.memoryId
+            )
+              delivery = "posting";
             const result = await api.start(
               action.model,
               action.message,
@@ -285,7 +304,7 @@ export function useInvestigation(
               throw new Error("Invalid investigation");
             onCreated(result.id, action.temporary);
           } else {
-            const settings = await api.models();
+            const settings = await api.models(context);
             signal.throwIfAborted();
             setModels(
               (settings.models ?? []).filter(
@@ -322,7 +341,12 @@ export function useInvestigation(
               !reviewed?.digest ||
               !reviewed.preview ||
               reviewed.id !== id ||
-              Date.parse(reviewed.scope.expiresAt) <= Date.now()
+              !(
+                approvalDeadline(
+                  reviewed.scope.expiresAt,
+                  reviewed.approvalExpiresAt,
+                ) > Date.now()
+              )
             )
               throw new ApiError(409, 409, "Preview expired");
             delivery = "posting";
@@ -350,6 +374,10 @@ export function useInvestigation(
             return false;
         }
         signal.throwIfAborted();
+        // The stream carries state changes but no deadlines. Estimate from
+        // the acknowledged POST until fresh detail replaces the paused view.
+        if (delivery === "posting" && snapshot?.timingV2)
+          setResumedAt(Date.now());
         setBusy("stream");
         delivery = "streaming";
         const start = position.current;
@@ -400,7 +428,9 @@ export function useInvestigation(
           ) {
             message = `The final result is unconfirmed. Check usage before sending again. ${message}`;
             if (Date.parse(snapshot?.scope.expiresAt ?? "") <= Date.now())
-              message = `Investigation time limit reached. ${message}`;
+              message = snapshot?.timingV2
+                ? `Investigation authorization expired. ${message}`
+                : `Investigation time limit reached. ${message}`;
           }
           setError(message);
           if (id) setView(undefined);
@@ -415,7 +445,7 @@ export function useInvestigation(
         }
       }
     },
-    [id, key, clusterId, generation, onCreated],
+    [id, key, clusterId, generation, onCreated, context],
   );
   useEffect(() => {
     void execute({ kind: "open" });
@@ -424,5 +454,15 @@ export function useInvestigation(
       release.current();
     };
   }, [execute]);
-  return { view, models, incomplete, busy, error, live, phase, execute };
+  return {
+    view,
+    models,
+    incomplete,
+    busy,
+    error,
+    live,
+    phase,
+    execute,
+    resumedAt: busy === "stream" ? resumedAt : undefined,
+  };
 }

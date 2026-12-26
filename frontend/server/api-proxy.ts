@@ -134,8 +134,10 @@ export async function handleApiProxy(
   const aiEvents =
     method === "GET" &&
     /^v1\/ai\/investigations\/[^/]+\/events$/.test(backendPath);
+  const aiSettings = method === "GET" && backendPath === "v1/ai/me/settings";
   // Cover proxy-generated errors as well as private backend responses.
-  if (aiEvents) res.setHeader("Cache-Control", "private, no-store");
+  if (aiEvents || aiSettings)
+    res.setHeader("Cache-Control", "private, no-store");
 
   // Validate path to prevent SSRF -- only allow v1/ prefixed paths, no traversal.
   if (!isValidBackendPath(backendPath)) {
@@ -161,6 +163,12 @@ export async function handleApiProxy(
       headers.set(name, value);
     } else if (Array.isArray(value) && value.length > 0) {
       headers.set(name, value.join(", "));
+    }
+  }
+  if (aiSettings) {
+    for (const name of ["x-ai-target", "x-ai-generation"]) {
+      const value = req.headers[name];
+      if (typeof value === "string") headers.set(name, value);
     }
   }
   const retryKey = req.headers["idempotency-key"];
@@ -211,9 +219,9 @@ export async function handleApiProxy(
       // server, accepts it and behaves identically, so a Bun-only test can
       // never see its absence; the stubbed-fetch test pins it instead.
       ...(hasBody ? { duplex: "half" as const } : {}),
-      // Keep cursors and retry keys on their intended endpoints.
+      // Keep cursors, resource pins and retry keys on their intended endpoints.
       redirect:
-        aiEvents || knowledgeCreate
+        aiEvents || aiSettings || knowledgeCreate
           ? "error"
           : manualRedirect
             ? "manual"
@@ -226,7 +234,7 @@ export async function handleApiProxy(
     res.statusCode = backendRes.status;
     for (const [name, value] of backendRes.headers) {
       const lower = name.toLowerCase();
-      if (aiEvents && lower === "cache-control") continue;
+      if ((aiEvents || aiSettings) && lower === "cache-control") continue;
       if (lower === "set-cookie" || HOP_BY_HOP_HEADERS.includes(lower)) {
         continue;
       }

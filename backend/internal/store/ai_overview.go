@@ -171,12 +171,14 @@ func (s *AIStore) overviewJobs(ctx context.Context, tx pgx.Tx, actor, session st
 	// Scope is authenticated inside the encrypted job. Bound both the active
 	// list and the sample of recently dropped work, reading one record at a time.
 	rows, err := tx.Query(ctx, `WITH candidates AS (
- (SELECT id FROM ai_jobs WHERE owner_id=$1 AND status IN ('queued','waiting','running') ORDER BY created_at DESC LIMIT 256)
+ (SELECT id,CASE WHEN status='waiting' AND pool='interactive' THEN least(deadline,`+waitExpiry+`)
+     ELSE deadline END AS expires_at FROM ai_jobs
+  WHERE owner_id=$1 AND status IN ('queued','waiting','running') ORDER BY created_at DESC LIMIT 256)
  UNION ALL
- (SELECT id FROM ai_jobs WHERE owner_id=$1 AND status IN ('expired','canceled')
+ (SELECT id,deadline FROM ai_jobs WHERE owner_id=$1 AND status IN ('expired','canceled')
  AND created_at>=statement_timestamp()-interval '24 hours' ORDER BY created_at DESC LIMIT 100))
  SELECT j.id::text,j.status,j.pool,j.deadline,j.ciphertext,j.key_version,
- coalesce(r.monitor_id::text,''),coalesce(r.revision,0),j.deadline>statement_timestamp()
+ coalesce(r.monitor_id::text,''),coalesce(r.revision,0),c.expires_at,c.expires_at>statement_timestamp()
  FROM candidates c JOIN ai_jobs j ON j.id=c.id LEFT JOIN ai_monitor_runs r ON r.job_id=j.id
  LEFT JOIN ai_monitors m ON m.id=r.monitor_id
  WHERE r.job_id IS NULL OR (m.owner_id=j.owner_id AND m.revision=r.revision AND m.state='active'
@@ -194,7 +196,8 @@ func (s *AIStore) overviewJobs(ctx context.Context, tx pgx.Tx, actor, session st
 		var mon string
 		var rev int64
 		var live bool
-		if err := rows.Scan(&job.ID, &job.State, &job.Pool, &job.ExpiresAt, &c, &version, &mon, &rev, &live); err != nil {
+		var deadline time.Time
+		if err := rows.Scan(&job.ID, &job.State, &job.Pool, &deadline, &c, &version, &mon, &rev, &job.ExpiresAt, &live); err != nil {
 			return err
 		}
 		if job.State == "canceled" || job.State == "expired" {
@@ -203,7 +206,7 @@ func (s *AIStore) overviewJobs(ctx context.Context, tx pgx.Tx, actor, session st
 			active++
 		}
 		out.ActivityLimited = active >= 256 || dropped >= 100
-		j, err := s.decodeJob(actor, job.ID, job.Pool, job.ExpiresAt, c, version)
+		j, err := s.decodeJob(actor, job.ID, job.Pool, deadline, c, version)
 		if err != nil {
 			return err
 		}

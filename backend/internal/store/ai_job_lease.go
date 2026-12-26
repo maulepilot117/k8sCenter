@@ -135,7 +135,9 @@ func (s *AIStore) Finish(ctx context.Context, l contract.Lease, status string) e
 	default:
 		return contract.ErrInvalidJob
 	}
-	return s.transition(ctx, l, `UPDATE ai_jobs SET status=$4,worker_id=NULL,lease_until=NULL WHERE `+liveJob+`
+	return s.transition(ctx, l, `UPDATE ai_jobs SET status=$4,worker_id=NULL,lease_until=NULL,
+		waiting_since=CASE WHEN $4='waiting' AND pool='interactive' THEN clock_timestamp() END
+		WHERE `+liveJob+`
 		AND (attempt_id IS NULL OR $4='uncertain')
 		AND (operation_id IS NULL OR $4<>'waiting')`, status)
 }
@@ -164,8 +166,18 @@ func resumeJob(ctx context.Context, tx pgx.Tx, jobID string, epoch int64) error 
 	if full {
 		return contract.ErrQueueFull
 	}
-	tag, err := tx.Exec(ctx, `UPDATE ai_jobs SET status='queued' WHERE id=$1 AND epoch=$2 AND status='waiting'
-			AND deadline>clock_timestamp() AND operation_id IS NULL AND attempt_id IS NULL`, jobID, epoch)
+	// The sweep skips locked rows. Lock first so a wait cannot expire between
+	// evaluating the predicate and obtaining the row for the transition.
+	tag, err := tx.Exec(ctx, `SELECT 1 FROM ai_jobs WHERE id=$1 AND epoch=$2 AND status='waiting'
+		FOR UPDATE SKIP LOCKED`, jobID, epoch)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return contract.ErrInvalidJob
+	}
+	tag, err = tx.Exec(ctx, `UPDATE ai_jobs SET status='queued',waiting_since=NULL WHERE id=$1
+			AND deadline>clock_timestamp() AND (`+liveWait+`) AND operation_id IS NULL AND attempt_id IS NULL`, jobID)
 	if err != nil {
 		return err
 	}

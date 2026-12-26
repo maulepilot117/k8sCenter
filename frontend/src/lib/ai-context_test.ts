@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   contextRequest,
+  defaultModelIndex,
   logSelectionUnavailable,
   logWindow,
   makeTarget,
@@ -11,6 +12,95 @@ const pin = { clusterId: "remote", generation: "2026-03-04T04:05:06Z" };
 const pod = makeTarget(pin, "pods", "dev", "api", "uid1")!;
 const since = "2026-12-20T12:00:10.000000003Z";
 const until = "2026-12-20T12:00:10.000000009Z";
+
+test("the custom workload shortcut requires explicit designation and matching capabilities", () => {
+  const sre = {
+    agentId: "sre",
+    agentRev: 1,
+    model: "m",
+    routeId: "r",
+    routeRev: 1,
+    grantId: "g",
+    fields: ["graph"],
+    tools: ["dependency-graph"],
+    profile: "restricted",
+    level: 1,
+    strict: true,
+    expiresAt: "2099-01-01T00:00:00Z",
+  };
+  const local = {
+    ...sre,
+    agentId: "f3f2201d-cc21-4422-a771-7b31c254e713",
+    assignmentId: "08c9e359-c9d9-4879-8aba-7dddaccf2a20",
+    defaultFor: ["workload"],
+  };
+  for (const target of [
+    pod,
+    makeTarget(pin, "deployments", "dev", "api", "uid2")!,
+  ]) {
+    const context = normalizeContext(target, "investigate", pin)!;
+    expect(defaultModelIndex([sre, local], context)).toBe(1);
+    expect(contextRequest(context, local)?.tool).toBe("dependency-graph");
+    for (const change of [
+      { assignmentId: undefined },
+      { defaultFor: ["general"] },
+      { agentId: "deployment" },
+      { fields: [] },
+      { tools: [] },
+      { level: 0 },
+    ]) {
+      const invalid = { ...local, ...change };
+      expect(contextRequest(context, invalid)).toBeNull();
+      expect(defaultModelIndex([sre, invalid], context)).toBe(0);
+    }
+  }
+  expect(defaultModelIndex([sre, local])).toBe(0);
+  expect(defaultModelIndex([sre, { ...local, defaultFor: ["general"] }])).toBe(
+    1,
+  );
+});
+
+test("resource-specific defaults outrank metadata regardless of catalog order", () => {
+  const metadata = {
+    agentId: "general",
+    agentRev: 1,
+    model: "m",
+    routeId: "r",
+    routeRev: 1,
+    grantId: "g",
+    fields: ["metadata"],
+    tools: ["metadata"],
+    profile: "restricted",
+    level: 1,
+    strict: true,
+    expiresAt: "2099-01-01T00:00:00Z",
+    defaultFor: ["metadata"],
+  };
+  for (const [resource, tool] of [
+    ["services", "connectivity"],
+    ["endpointslices", "connectivity"],
+    ["networkpolicies", "network-policy"],
+    ["persistentvolumeclaims", "volume"],
+  ]) {
+    const context = normalizeContext(
+      makeTarget(pin, resource, "dev", "api", "uid1")!,
+      "investigate",
+      pin,
+    )!;
+    const specialist = {
+      ...metadata,
+      agentId: "specialist",
+      fields: ["check"],
+      tools: [tool],
+      defaultFor: [tool],
+    };
+    expect(defaultModelIndex([metadata, specialist], context)).toBe(1);
+    expect(defaultModelIndex([specialist, metadata], context)).toBe(0);
+    expect(
+      defaultModelIndex([{ ...specialist, defaultFor: [] }, metadata], context),
+    ).toBe(1);
+  }
+});
 
 test("specialist contexts only request a compatible authorized live read", () => {
   const report = makeTarget(

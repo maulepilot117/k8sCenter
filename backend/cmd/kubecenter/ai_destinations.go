@@ -45,6 +45,11 @@ func initAIRouter(s *store.AIStore, cfg config.AIConfig, apiServer string) *ai.R
 		return nil
 	}
 	p := &ai.DestinationPolicy{
+		ModelTimeouts: ai.ModelTimeouts{
+			Connect:       cfg.ModelConnectTimeout,
+			FirstResponse: cfg.ModelFirstResponseTimeout,
+			Idle:          cfg.ModelIdleTimeout,
+		},
 		PrivateOnly:  cfg.PrivateOnly,
 		Internal:     make(map[string]ai.InternalService),
 		BlockedHosts: []string{u.Hostname()},

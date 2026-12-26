@@ -14,6 +14,7 @@ import {
   type AIIntent,
   contextRequest,
   normalizeContext,
+  targetPin,
 } from "@/src/lib/ai-context.ts";
 
 export interface PolicyRule {
@@ -31,6 +32,8 @@ export interface PolicyRule {
 }
 
 export interface Assignment {
+  defaultFor?: string[];
+  autoReadWorkload?: boolean;
   id: string;
   agentId: string;
   agentRev: number;
@@ -133,6 +136,10 @@ export interface Usage {
 }
 
 export interface EligibleModel {
+  policyRev?: number;
+  defaultFor?: string[];
+  autoReadWorkload?: boolean;
+  agentName?: string;
   grantId: string;
   assignmentId?: string;
   routeId: string;
@@ -193,7 +200,14 @@ interface Message {
   content: string;
 }
 export interface Investigation extends ThreadSummary {
-  reason?: "selection_unavailable";
+  reason?: "selection_unavailable" | "active_timeout";
+  // With timingV2, scope.expiresAt limits authorization independently of
+  // the optional active-time budget and any pending approval.
+  timingV2?: boolean;
+  activeDeadline?: string;
+  pausedSeconds?: number;
+  approvalExpiresAt?: string;
+  idleExpiresAt?: string;
   intent?: AIIntent;
   target?: string;
   jobId: string;
@@ -345,8 +359,19 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
   const write = async <T>(path: string, body: object) =>
     (await apiPost<T>(path, { ...body, operationId: uuidv4() }, opts)).data;
   return {
-    models: async () =>
-      (await apiGet<Preferences>("/v1/ai/me/settings", opts)).data,
+    models: async (context?: AIContext) =>
+      (
+        await api<Preferences>("/v1/ai/me/settings", {
+          ...opts,
+          method: "GET",
+          headers: context
+            ? {
+                "X-AI-Target": targetPin(context.target),
+                "X-AI-Generation": context.target.generation,
+              }
+            : undefined,
+        })
+      ).data,
     detail: async (id: string) =>
       (await apiGet<Investigation>(thread(id), opts)).data,
     history: async (query: string) =>
@@ -381,6 +406,7 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
         throw new ApiError(409, 409, "Investigation context changed");
       return write<{ id: string }>(root, {
         grantId: model.grantId,
+        policyRev: model.policyRev,
         assignmentId: model.assignmentId,
         message,
         temporary,
@@ -580,6 +606,8 @@ export async function checkModel(expected: EligibleModel, signal: AbortSignal) {
   );
   if (
     !current ||
+    current.policyRev !== expected.policyRev ||
+    current.autoReadWorkload !== expected.autoReadWorkload ||
     current.routeId !== expected.routeId ||
     current.routeRev !== expected.routeRev ||
     current.agentId !== expected.agentId ||

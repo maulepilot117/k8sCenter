@@ -20,7 +20,7 @@ func (i *Investigations) job(id string) *investigation {
 }
 
 func (i *Investigations) dispatcher(r *investigation) *Dispatcher {
-	return &Dispatcher{Store: i.store, Service: i.svc, Maximum: r.preview.Maximum, ConsentID: r.consent.ID, AttemptID: r.attempt, Purpose: "investigation", PreviewedAt: r.preview.PreviewedAt,
+	return &Dispatcher{interactive: true, Store: i.store, Service: i.svc, Maximum: r.preview.Maximum, ConsentID: r.consent.ID, AttemptID: r.attempt, Purpose: "investigation", PreviewedAt: r.preview.PreviewedAt,
 		Authorize: func(ctx context.Context, q contract.Request) (*auth.User, time.Time, error) {
 			if !contract.SameScope(q.Scope, r.run.Scope()) {
 				return nil, time.Time{}, contract.ErrDispatchDenied
@@ -48,7 +48,7 @@ func (i *Investigations) Preview(ctx context.Context, u *auth.User, cluster, id 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.h.State != "awaiting_consent" || r.h.JobID != id || !r.deadline.After(time.Now()) {
+	if r.h.State != "awaiting_consent" || r.h.JobID != id || !r.available(time.Now()) {
 		return contract.TransferPreview{}, contract.ErrNoJob
 	}
 	if _, _, err := i.authorize(ctx, r.h, r.session); err != nil {
@@ -64,12 +64,13 @@ func (i *Investigations) Approve(ctx context.Context, u *auth.User, p contract.T
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.h.State != "awaiting_consent" || !r.preview.PreviewedAt.Equal(p.PreviewedAt) || r.h.JobID != p.JobID || r.digest != digest || !contract.SameScope(p.Request.Scope, r.preview.Request.Scope) {
+	if !r.available(time.Now()) || r.h.State != "awaiting_consent" || !r.preview.PreviewedAt.Equal(p.PreviewedAt) || r.h.JobID != p.JobID || r.digest != digest || !contract.SameScope(p.Request.Scope, r.preview.Request.Scope) {
 		return contract.Consent{}, contract.ErrConsentRequired
 	}
 	c, err := i.dispatcher(r).Approve(ctx, op, p.JobID, r.preview.GrantID, r.preview.Request, digest)
 	if err == nil {
 		r.consent = c
+		r.run.limit.resume(time.Now())
 		r.parked = false
 	}
 	return c, err
@@ -153,7 +154,14 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	grant := r.h.Sources[len(r.h.Sources)-1].Grant
 	r.preview = contract.TransferPreview{JobID: r.h.JobID, GrantID: grant, Purpose: "investigation", PreviewedAt: time.Now().UTC(), Request: req, Maximum: maximum}
 	r.attempt = uuid.NewString()
-	p, strict, _, err := i.dispatcher(r).prepareTransfer(ctx, grant, req)
+	dispatcher := i.dispatcher(r)
+	prepare := dispatcher.Prepare
+	automatic := false
+	dispatcher.Prepare = func(route Route, d contract.Decision, request contract.Request, max contract.Usage) (PreparedTransfer, error) {
+		automatic = r.memory == nil && len(r.h.Sources) == 1 && automaticWorkload(d, request.Scope)
+		return prepare(route, d, request, max)
+	}
+	p, strict, _, err := dispatcher.prepareTransfer(ctx, grant, req)
 	if err != nil {
 		return err
 	}
@@ -166,6 +174,17 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	r.digest = p.Digest()
 	if strict || r.consent.Strict || !r.consent.ExpiresAt.After(time.Now()) {
 		r.consent = contract.Consent{}
+	}
+	if automatic && r.consent.ID == "" {
+		// Use the same durable digest, policy revision, stop fence and
+		// reservation path as human consent. Never impersonate an approver.
+		auto := i.dispatcher(r)
+		auto.automatic = true
+		c, err := auto.Approve(ctx, uuid.NewString(), r.h.JobID, grant, req, r.digest)
+		if err != nil {
+			return err
+		}
+		r.consent = c
 	}
 	return nil
 }
@@ -204,11 +223,15 @@ func (i *Investigations) Advance(ctx context.Context, l contract.Lease, e contra
 	if err := i.save(ctx, r, l); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithDeadline(ctx, r.deadline)
+	work, cancel := context.WithDeadline(ctx, r.run.limit.executionEnd())
 	defer cancel()
 	detach := context.AfterFunc(r.lifetime, cancel)
 	defer detach()
-	err := i.collect(ctx, r)
+	err := i.collect(work, r)
+	if !time.Now().Before(r.run.limit.executionEnd()) {
+		r.h.Reason = r.timeoutReason(time.Now())
+		err = contract.ErrDispatchDenied
+	}
 	if err != nil {
 		pending := r.pending
 		r.clearPreview()
@@ -218,11 +241,14 @@ func (i *Investigations) Advance(ctx context.Context, l contract.Lease, e contra
 			r.pending = pending
 			r.consent = contract.Consent{}
 		}
-		if !r.deadline.After(time.Now()) {
+		if !r.available(time.Now()) {
 			r.h.State = "expired"
 		}
 	} else {
 		r.h.State = "awaiting_consent"
+	}
+	if r.h.State == "awaiting_consent" && r.consent.ID == "" || r.h.State == "paused" {
+		r.run.limit.pause(time.Now())
 	}
 	if saveErr := i.save(ctx, r, l); saveErr != nil {
 		if r.run != nil {
@@ -235,7 +261,7 @@ func (i *Investigations) Advance(ctx context.Context, l contract.Lease, e contra
 }
 
 func (r *investigation) ready(l contract.Lease) bool {
-	return r.h.JobID == l.JobID && r.h.State == "awaiting_consent" && r.attempt != "" && r.consent.ID != "" && r.consent.ExpiresAt.After(time.Now()) && r.deadline.After(time.Now())
+	return r.h.JobID == l.JobID && r.h.State == "awaiting_consent" && r.attempt != "" && r.consent.ID != "" && r.consent.ExpiresAt.After(time.Now()) && r.available(time.Now())
 }
 func (i *Investigations) Ready(ctx context.Context, l contract.Lease) (bool, error) {
 	r := i.job(l.JobID)
@@ -272,6 +298,12 @@ func (i *Investigations) Next(ctx context.Context, l contract.Lease) (string, er
 		return "", err
 	}
 	r.epoch = l.Epoch
+	if !r.available(time.Now()) && r.h.State != "uncertain" && r.h.State != "complete" {
+		r.h.State = "expired"
+		if err := i.save(ctx, r, l); err != nil {
+			return "", err
+		}
+	}
 	if r.ready(l) {
 		return "investigate", nil
 	}
@@ -315,6 +347,10 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	if err := i.save(ctx, r, l); err != nil {
 		return err
 	}
+	var timing InvestigationView
+	r.timing(&timing)
+	r.running.Store(&runningSnapshot{h: r.h, rev: r.rev, activeDeadline: timing.ActiveDeadline, deadline: r.deadline})
+	defer r.running.Store(nil)
 	p := r.preview
 	var chunks [][]byte
 	var proposals []contract.ToolProposal
@@ -322,7 +358,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	finished := false
 	truncated := false
 	r.rounds++
-	sendCtx, cancel := context.WithCancel(ctx)
+	sendCtx, cancel := context.WithDeadline(ctx, r.run.limit.executionEnd())
 	defer cancel()
 	detach := context.AfterFunc(r.lifetime, cancel)
 	defer detach()
@@ -337,7 +373,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		return u, end, e
 	}
 	_, err := dispatcher.Send(sendCtx, l, p.Request, func(d contract.Delta) error {
-		if !r.deadline.After(time.Now()) {
+		if !time.Now().Before(r.run.limit.executionEnd()) {
 			return contract.ErrDispatchDenied
 		}
 		switch d.Kind {
@@ -370,7 +406,13 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	if r.lifetime.Err() != nil {
 		return contract.ErrDispatchDenied
 	}
+	if !time.Now().Before(r.run.limit.executionEnd()) {
+		r.h.State, r.h.Reason = "uncertain", r.timeoutReason(time.Now())
+		r.clearPreview()
+		return i.save(ctx, r, l)
+	}
 	if unavailable && err != nil {
+		r.run.limit.pause(time.Now())
 		r.rounds--
 		r.consent = contract.Consent{}
 		r.clearPreview()
@@ -378,6 +420,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		return i.save(ctx, r, l)
 	}
 	if errors.Is(err, contract.ErrConsentRequired) {
+		r.run.limit.pause(time.Now())
 		r.rounds--
 		r.consent = contract.Consent{}
 		r.h.State = "awaiting_consent"
@@ -406,6 +449,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.h.State = "denied"
 	default:
 		r.h.State = "complete"
+		r.run.limit.pause(time.Now())
 	}
 	if err := i.save(ctx, r, l); err != nil {
 		if r.run != nil {

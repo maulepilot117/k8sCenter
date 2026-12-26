@@ -457,6 +457,159 @@ async function existing() {
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
 }
+
+function addLocalSRE() {
+  const rows = responses["ai/admin/agents"] as AgentRevision[];
+  const agent = {
+    ...rows[2],
+    id: "e6ad7521-ed27-4838-9fd6-3900c0c9106d",
+    config: {
+      ...rows[2].config,
+      name: "Local SRE",
+      model: "old",
+      profile: "restricted",
+      actorIds: ["u-882"],
+      fields: prior.rules[1].fields,
+      tools: rows[0].config.tools,
+    },
+  };
+  rows.push(agent);
+  return {
+    id: "local",
+    model: "old",
+    agentId: agent.id,
+    agentRev: agent.revision,
+  };
+}
+
+test("add a published Local SRE assignment without changing shared rules", async () => {
+  const local = addLocalSRE();
+  await existing();
+  click("Add assignment");
+  change("Published agent", local.agentId);
+  click("Save assignment");
+  await settle();
+  expect(writes[0]?.grants).toEqual([
+    {
+      ...prior,
+      assignments: [...prior.assignments, { ...local, id: expect.any(String) }],
+    },
+  ]);
+});
+
+test("workload default and approval exception are explicit, separate and scoped to one assignment", async () => {
+  const local = addLocalSRE();
+  const grant = { ...prior, assignments: [...prior.assignments, local] };
+  responses["ai/admin/policies"] = { ...policy, grants: [grant] };
+  render(<AISettings admin />);
+  await settle();
+  fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+  const selector = body().getByLabelText(
+    "Workload investigations",
+  ) as HTMLSelectElement;
+  expect(selector.textContent).toContain("Local SRE v4");
+  expect(selector.textContent).not.toContain("Log helper");
+  expect(selector.value).toBe("");
+  expect(body().queryByLabelText(/Allow read-only workload/)).toBeNull();
+  change("Workload investigations", "g/local");
+  const toggle = body().getByLabelText(
+    /Allow read-only workload/,
+  ) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  check(/Allow read-only workload/);
+  change("Workload investigations", "g/a");
+  expect(toggle.checked).toBe(false);
+  change("Workload investigations", "g/local");
+  check(/Allow read-only workload/);
+  change("New conversations", "g/a");
+  click("Save defaults");
+  await settle();
+  expect(writes[0]?.grants).toEqual([
+    {
+      ...prior,
+      assignments: [
+        { ...prior.assignments[0], defaultFor: ["general"] },
+        { ...local, defaultFor: ["workload"], autoReadWorkload: true },
+      ],
+    },
+  ]);
+});
+
+test("removing a workload default also revokes automatic reads", async () => {
+  const local = addLocalSRE();
+  responses["ai/admin/policies"] = {
+    ...policy,
+    grants: [
+      {
+        ...prior,
+        assignments: [
+          ...prior.assignments,
+          { ...local, defaultFor: ["workload"], autoReadWorkload: true },
+        ],
+      },
+    ],
+  };
+  render(<AISettings admin />);
+  await settle();
+  fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+  expect(
+    (body().getByLabelText(/Allow read-only workload/) as HTMLInputElement)
+      .checked,
+  ).toBe(true);
+  change("Workload investigations", "");
+  click("Save defaults");
+  await settle();
+  expect(writes[0]?.grants).toEqual([
+    { ...prior, assignments: [...prior.assignments, local] },
+  ]);
+});
+for (const mode of ["guided", "advanced", "append"]) {
+  test(`${mode} preserves the workload default and resets automatic reads only on shared edits`, async () => {
+    const active = {
+      ...prior.assignments[0],
+      defaultFor: ["workload"],
+      autoReadWorkload: true,
+    };
+    const rule =
+      mode === "advanced"
+        ? {
+            ...prior.rules[1],
+            fields: [...fields, "graph"],
+            tools: ["dependency-graph"],
+          }
+        : prior.rules[1];
+    responses["ai/admin/policies"] = {
+      ...policy,
+      grants: [
+        { ...prior, rules: [prior.rules[0], rule], assignments: [active] },
+      ],
+    };
+    render(<AISettings admin />);
+    await settle();
+    fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+    if (mode === "append") {
+      click("Add assignment");
+      change("Model", "other");
+      click("Save assignment");
+      await settle();
+      expect(writes[0]?.grants[0].assignments?.[0]).toEqual(active);
+      return;
+    }
+    click("Edit grant");
+    expect(!!body().queryByLabelText("Purpose")).toBe(mode === "guided");
+    expect(
+      body().getByText(/Saving this grant restores approval/),
+    ).toBeTruthy();
+    check(/Strict mode/);
+    click("Save grant");
+    await settle();
+    expect(writes[0]?.grants[0].rules[1].strict).toBe(true);
+    expect(writes[0]?.grants[0].assignments).toEqual([
+      { ...prior.assignments[0], defaultFor: ["workload"] },
+    ]);
+  });
+}
+
 test("a guided edit preserves audience, denies, assignment and precise expiry when only consent changes", async () => {
   await existing();
   click("Edit grant");

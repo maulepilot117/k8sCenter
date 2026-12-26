@@ -1,4 +1,4 @@
-import type { EligibleModel } from "@/lib/ai-api.ts";
+import { type EligibleModel, validThread } from "@/lib/ai-api.ts";
 import { currentTarget, UNKNOWN_GENERATION } from "@/lib/cluster.ts";
 import { apiResourceForKind } from "@/lib/constants.ts";
 import { laterThan, logLineTimestamp } from "@/lib/stream-state.ts";
@@ -270,11 +270,51 @@ const infrastructureTools = new Map([
   ["persistentvolumeclaims", "volume"],
 ]);
 
+export function targetPin(t: TargetRef) {
+  return [t.group, t.version, t.resource, t.namespace, t.name, t.uid].join("/");
+}
+
+// Select only within the caller's already filtered catalog. Keep legacy
+// ordering when there is no applicable default. Explicit choices win.
+export function defaultModelIndex(
+  models: EligibleModel[],
+  context?: AIContext,
+) {
+  if (!context)
+    return Math.max(
+      0,
+      models.findIndex((m) => m.defaultFor?.includes("general")),
+    );
+  let fallback = 0;
+  for (const [index, model] of models.entries()) {
+    const request = contextRequest(context, model);
+    if (!request) continue;
+    const purpose =
+      context.intent !== "investigate"
+        ? context.intent
+        : request.tool === "dependency-graph"
+          ? "workload"
+          : request.tool;
+    if (!model.defaultFor?.includes(purpose)) continue;
+    // Metadata can match the same resource as an infrastructure check.
+    // Continue looking for its more specific default before falling back.
+    if (purpose !== "metadata") return index;
+    fallback = index;
+  }
+  return fallback;
+}
+
 export function contextRequest(
   { target: t, intent }: AIContext,
   model: Pick<
     EligibleModel,
-    "tools" | "fields" | "profile" | "level" | "agentId"
+    | "tools"
+    | "fields"
+    | "profile"
+    | "level"
+    | "agentId"
+    | "assignmentId"
+    | "defaultFor"
   >,
 ) {
   const allows = (tool: string, field: string) =>
@@ -283,9 +323,7 @@ export function contextRequest(
   const pin = {
     generation: t.generation,
     intent,
-    target: [t.group, t.version, t.resource, t.namespace, t.name, t.uid].join(
-      "/",
-    ),
+    target: targetPin(t),
   };
   if (isAnalysis(intent)) {
     if (
@@ -305,7 +343,12 @@ export function contextRequest(
       : null;
   }
   if (intent === "investigate" && usesGraph(t.resource)) {
-    return model.agentId === "sre" && allows("dependency-graph", "graph")
+    const approved =
+      model.agentId === "sre" ||
+      (validThread(model.agentId) &&
+        validThread(model.assignmentId ?? "") &&
+        model.defaultFor?.includes("workload"));
+    return approved && allows("dependency-graph", "graph")
       ? { ...pin, tool: "dependency-graph" }
       : null;
   }

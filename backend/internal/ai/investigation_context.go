@@ -26,7 +26,7 @@ var logTimestamp = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9}
 
 // Contextual actions can only narrow the live grant. Bind that subset to
 // the job, run pin and consent before collecting any evidence.
-func contextualScope(q contract.Scope, in InvestigationInput, level int, now time.Time) (contract.Scope, error) {
+func contextualScope(q contract.Scope, in InvestigationInput, level int, now time.Time, defaults ...string) (contract.Scope, error) {
 	deny := func() (contract.Scope, error) { return contract.Scope{}, contract.ErrDispatchDenied }
 	_, ns, _, _, kind := NativeTarget(in.Target)
 	if kind == "" || in.Generation == "" || in.Generation != q.Generation ||
@@ -46,7 +46,10 @@ func contextualScope(q contract.Scope, in InvestigationInput, level int, now tim
 		} else if kind == "Pod" && q.AgentID == "cost-optimization" && in.Tool == "metrics" {
 			field = "metrics"
 		} else if kind == "Deployment" || kind == "Pod" {
-			if q.AgentID != "sre" || in.Tool != "dependency-graph" {
+			// Only the selected assignment's explicit workload designation
+			// admits a custom graph agent. Other built-ins retain their roles.
+			custom := validUUID(q.AgentID) && validUUID(q.AssignmentID) && slices.Contains(defaults, "workload")
+			if (q.AgentID != "sre" && !custom) || in.Tool != "dependency-graph" {
 				return deny()
 			}
 			field = "graph"

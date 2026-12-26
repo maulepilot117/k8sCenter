@@ -113,3 +113,8 @@ func RollbackAIThreadsMigration(ctx context.Context, databaseURL string) error {
 func RollbackAIPlansMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 54, "migrations/000054_ai_plans.down.sql")
 }
+
+// RollbackAIRunLimitsMigration preserves active waits and automatic consent history.
+func RollbackAIRunLimitsMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 65, "migrations/000065_ai_run_limits.down.sql")
+}

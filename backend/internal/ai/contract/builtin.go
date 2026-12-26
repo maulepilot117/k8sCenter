@@ -3,7 +3,7 @@ package contract
 // BuiltinAgent contains only catalog metadata. The route, model, audience
 // and target permissions must all come from an explicit installation grant.
 func BuiltinAgent(id string) (AgentRevision, bool) {
-	c := AgentConfig{MaxLevel: 1, MaxCalls: 6, MaxSeconds: 120, MaxBytes: 1 << 20}
+	c := AgentConfig{MaxLevel: 1, MaxCalls: 6, MaxSeconds: 0, MaxBytes: 1 << 20}
 	switch id {
 	case "general":
 		c.Name = "General Assistant"

@@ -109,8 +109,14 @@ export function ConsentReview({
               </dd>
             </>
           )}
-          <dt>Expires</dt>
+          <dt>{view.timingV2 ? "Authorization expires" : "Expires"}</dt>
           <dd>{new Date(scope.expiresAt).toLocaleString()}</dd>
+          {view.approvalExpiresAt && (
+            <>
+              <dt>Approval expires</dt>
+              <dd>{new Date(view.approvalExpiresAt).toLocaleString()}</dd>
+            </>
+          )}
         </dl>
         {excerpt && (
           <section aria-label="Filtered log excerpt" className="space-y-1">
