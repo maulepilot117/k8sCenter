@@ -374,7 +374,7 @@ providers. Existing agents without a saved value use automatic sizing.
 The effective limit never exceeds half the verified model context. The
 remaining context is reserved for input, including evidence. A larger
 output limit leaves less room for input and can increase generation time.
-Publish the revision and select it in the applicable cluster grant.
+Save a draft. In Cluster grants, stage access for the next revision and verify the model before publishing.
 
 The assistant shows progress as the worker collects evidence, requests a
 model response and prepares an answer. Progress events contain no model

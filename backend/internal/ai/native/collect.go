@@ -120,16 +120,8 @@ func (c *Collector) authorize(ctx context.Context, s contract.Scope, ref ai.Tool
 func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw string) (ai.Source, contract.Decision, error) {
 	deny := func(err error) (ai.Source, contract.Decision, error) { return ai.Source{}, contract.Decision{}, err }
 	p, ok := parsePin(raw)
-	if !ok || s.ContextTarget != "" && raw != s.ContextTarget || !ai.AnalysisTarget(t.ID, raw) ||
-		!slices.Contains(s.Tools, t.ID) || !slices.Contains(s.Fields, t.Field) || !slices.Contains(s.Targets, raw) || !slices.Contains(s.Namespaces, p.namespace) ||
-		(t.ID == "logs" && s.Profile != "extended" && s.Profile != "balanced") {
+	if !ok || !ai.NativeToolTarget(s, t, raw) {
 		return deny(contract.ErrDispatchDenied)
-	}
-	switch t.ID {
-	case "connectivity", "network-policy", "volume":
-		if p.uid == "absent" || ai.InfrastructureTool(p.kind) != t.ID {
-			return deny(contract.ErrDispatchDenied)
-		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(t.MaxSeconds)*time.Second)
 	defer cancel()
@@ -158,9 +150,6 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 	src := ai.Source{Scope: s, Target: raw, Verb: "get", Kind: t.Kind, ObservedAt: time.Now().UTC(), Complete: true}
 	switch t.ID {
 	case "deployment-status", "metadata":
-		if t.ID == "deployment-status" && p.kind != "Deployment" {
-			return deny(contract.ErrDispatchDenied)
-		}
 		src, err = statusSource(root, src, t.Field)
 	case "rollout":
 		src, err = rolloutSource(root, src)
@@ -173,9 +162,6 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 	case "checks", "dependency-graph":
 		src, err = graphSource(ctx, dyn, root, src)
 	case "logs", "metrics":
-		if p.kind != "Pod" {
-			return deny(contract.ErrDispatchDenied)
-		}
 		if t.ID == "logs" {
 			client, e := kubernetes.NewForConfigAndClient(cfg, httpClient)
 			if e != nil || client == nil {

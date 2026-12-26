@@ -3,6 +3,7 @@ package ai_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -117,6 +118,93 @@ func TestAIKnowledgeInvestigation(t *testing.T) {
 	i.Sweep(ctx, time.Now())
 	if i.TemporaryBytes() != 0 || rec.calls != 0 {
 		t.Fatal("temporary content retained or sent")
+	}
+	// The worker has already marked the job failed when a slow client
+	// finishes reading the stream and requests the terminal detail.
+	for _, cleanup := range []string{"stop", "idle", "forget"} {
+		if cleanup == "forget" {
+			pref, err = k.Save(ctx, owner, "", knowledge.Input{Kind: "preference", Content: "Use compact tables"})
+			must(err)
+			in.MemoryID = pref.ID
+		} else {
+			in.MemoryID = ""
+		}
+		id, err := i.Start(ctx, owner, "local", in)
+		must(err)
+		l, err := s.Claim(ctx, uuid.NewString(), "shared")
+		must(err)
+		if action, err := i.Next(ctx, l); err != nil || action != "parked" {
+			t.Fatal(action, err)
+		}
+		v, err := i.Detail(ctx, owner, "local", id)
+		must(err)
+		digest, err := hex.DecodeString(v.Digest)
+		must(err)
+		preview, err := i.Preview(ctx, owner, "local", l.JobID)
+		must(err)
+		_, err = i.Approve(ctx, owner, preview, uuid.NewString(), [32]byte(digest))
+		must(err)
+		l, err = s.Claim(ctx, uuid.NewString(), "shared")
+		must(err)
+		rec.truncated = true
+		must(i.Dispatch(ctx, l))
+		rec.truncated = false
+		if action, err := i.Next(ctx, l); err != nil || action != "parked" {
+			t.Fatal(action, err)
+		}
+		var state string
+		must(db.Pool.QueryRow(ctx, "SELECT status FROM ai_jobs WHERE id=$1", l.JobID).Scan(&state))
+		if state != "failed" {
+			t.Fatal("truncated job remained live", state)
+		}
+		var last contract.AnswerEvent
+		done := false
+		for range 20 {
+			e, end, err := i.NextEvent(ctx, owner, "local", id, last.Sequence, last.Cursor)
+			must(err)
+			if end {
+				done = true
+				break
+			}
+			if e.Sequence != last.Sequence+1 || e.Kind == "delta" {
+				t.Fatal("stalled stream or released truncated answer", e)
+			}
+			last = e
+		}
+		if !done || last.Kind != "terminal" || last.Payload.State != "denied" {
+			t.Fatal("missing terminal event", last)
+		}
+		v, err = i.Detail(ctx, owner, "local", id)
+		must(err)
+		if !v.Temporary || v.State != "denied" || v.Reason != "output_limit" || v.OutputTokenLimit != 1024 || len(v.Messages) != 1 || v.CanFollowUp == nil || *v.CanFollowUp {
+			t.Fatal("incorrect temporary truncation detail")
+		}
+		if err := i.Change(ctx, owner, "local", id, ai.InvestigationInput{JobID: l.JobID, Message: "More"}, false); !errors.Is(err, contract.ErrConflict) {
+			t.Fatal("accepted follow-up", err)
+		}
+		other := *owner
+		other.SessionID = uuid.NewString()
+		if _, err := i.Detail(ctx, &other, "local", id); !errors.Is(err, contract.ErrNoJob) {
+			t.Fatal("another session read temporary detail", err)
+		}
+		if err := i.Stop(ctx, &other, "local", id, uuid.NewString()); !errors.Is(err, contract.ErrDispatchDenied) {
+			t.Fatal("another session stopped temporary result", err)
+		}
+		switch cleanup {
+		case "stop":
+			must(i.Stop(ctx, owner, "local", id, uuid.NewString()))
+		case "idle":
+			i.Sweep(ctx, time.Now().Add(contract.ConsentLifetime))
+		case "forget":
+			must(k.Forget(ctx, owner, pref.ID, pref.Revision))
+			if _, err := i.Detail(ctx, owner, "local", id); !errors.Is(err, contract.ErrNoJob) {
+				t.Fatal("forgotten preference remained readable", err)
+			}
+			i.Sweep(ctx, time.Now())
+		}
+		if _, err := i.Detail(ctx, owner, "local", id); !errors.Is(err, contract.ErrNoJob) || i.TemporaryBytes() != 0 {
+			t.Fatal("temporary result survived", cleanup, err)
+		}
 	}
 	ids, err := s.ListThreadIDs(ctx, owner.ID, "local")
 	must(err)

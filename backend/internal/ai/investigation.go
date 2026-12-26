@@ -146,6 +146,7 @@ type runningSnapshot struct {
 }
 
 type investigation struct {
+	terminalOnly                        atomic.Bool       // failed job detached, only a temporary result remains
 	collected                           map[toolRead]bool // successful native reads for this user turn only
 	finalAnswer                         bool
 	running                             atomic.Pointer[runningSnapshot]
@@ -535,10 +536,15 @@ func (i *Investigations) Stop(ctx context.Context, u *auth.User, cluster, id, op
 	}
 	// Do not wait behind an in-flight provider call. StopConsent fences its
 	// final preflight, cancels its stream and prevents future reservations.
-	if err := (&Dispatcher{Store: i.store}).Stop(ctx, u.ID, u.SessionID, cluster, id, op); err != nil {
+	err := (&Dispatcher{Store: i.store}).Stop(ctx, u.ID, u.SessionID, cluster, id, op)
+	r := i.lookup(id)
+	owned := r != nil && r.owner == u.ID && r.cluster == cluster && r.session == u.SessionID
+	// StopConsent only fences live jobs. A failed job has no work left
+	// to cancel, but its owner can still discard the session-only result.
+	if err != nil && !(errors.Is(err, contract.ErrDispatchDenied) && validUUID(op) && owned && r.terminalOnly.Load()) {
 		return err
 	}
-	if r := i.lookup(id); r != nil && r.owner == u.ID && r.cluster == cluster && r.session == u.SessionID {
+	if owned {
 		r.cancel()
 		r.mu.Lock()
 		defer r.mu.Unlock()

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -649,6 +650,124 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 	if e, _, err := restarted.NextEvent(ctx, u, "local", retainedID, 0, ""); !errors.Is(err, contract.ErrNoJob) || e.Sequence != 0 || refreshes != 2 {
 		t.Fatal("event survived revocation during final membership lookup", err, refreshes)
+	}
+}
+
+func TestAIInvestigationProposals(t *testing.T) {
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := transferDatabase(t)
+	s := store.NewAIStore(db, "local", strings.Repeat("k", 32))
+	u := &auth.User{ID: uuid.NewString(), SessionID: uuid.NewString(), KubernetesUsername: "alice"}
+	must(store.NewClusterStore(db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"))
+	c, err := s.SaveConnection(ctx, "admin", contract.Connection{Shared: true, Kind: "litellm", Endpoint: "https://gateway.example"}, []byte("fixture"))
+	must(err)
+	p, err := s.Policies(ctx, "local")
+	must(err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const tool = "deployment-status"
+	// More eligible pins than the built-in SRE's six calls. Exhaustion
+	// must follow actual reads across turns, independent of proposals.
+	var targets []string
+	var objects []runtime.Object
+	raw := make(map[string][]byte)
+	for n := range 7 {
+		pin := fmt.Sprintf("apps/v1/deployments/dev/web%d/id%d", n, n)
+		targets = append(targets, pin)
+		raw[pin] = []byte(fmt.Sprintf(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"dev","name":"web%d","uid":"id%d"},"status":{"readyReplicas":2}}`, n, n))
+		obj := new(unstructured.Unstructured)
+		must(obj.UnmarshalJSON(raw[pin]))
+		objects = append(objects, obj)
+	}
+	rule := contract.Policy{Effect: "allow", ActorIDs: []string{u.ID}, Profile: "balanced", Namespaces: []string{"dev"}, Targets: targets, Fields: []string{"prompt", "instructions", "output", "status"}, Tools: []string{tool}, ExpiresAt: now.Add(time.Hour)}
+	g := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.ID, RouteRev: c.Revision, AgentID: "sre", AgentRev: 1, Model: "review", Rules: []contract.Policy{rule}}
+	p.Grants = []contract.ExportGrant{g}
+	must(s.PutPolicies(ctx, "admin", p))
+	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), ActorID: u.ID, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Calls: 6, Bytes: 8 << 20, Tokens: 100000}))
+	reg := &ai.Registry{Store: s, Tools: ai.NativeTools()}
+	var reads []string
+	reg.Tools[0].Collect = func(_ context.Context, q contract.Scope, target string) (ai.Source, error) {
+		reads = append(reads, target)
+		return ai.Source{Scope: q, Target: target, Kind: "object", Verb: "get", ObservedAt: time.Now(), Complete: true, Raw: slices.Clone(raw[target])}, nil
+	}
+	dyn := fake.NewSimpleDynamicClient(runtime.NewScheme(), objects...)
+	i := ai.NewInvestigations(&ai.Service{Store: s, Agents: reg, Clients: transferCluster{dyn: dyn}, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}}, s)
+	i.Session = func(context.Context, string, string) (*auth.User, time.Time, error) { return u, rule.ExpiresAt, nil }
+	rec := &transferRecorder{}
+	i.Prepare = func(route ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
+		return provider.PrepareTransfer(provider.Dependencies{GatewayBinder: rec, Gateway: ai.GatewayPolicy{Kind: c.Kind, RouteID: c.ID, Revision: c.Revision, Endpoint: c.Endpoint, Model: m.ID, Tenant: "ops", Auth: "virtual", CredentialSHA256: sha256.Sum256([]byte("synthetic"))}, Model: m, Maximum: max, Timeout: 5 * time.Second, Route: route, Decision: d}, q, "investigation")
+	}
+	i.Model = func(context.Context, string, int64, string) (contract.ModelSnapshot, error) {
+		return contract.ModelSnapshot{RouteID: c.ID, RouteRev: c.Revision, Model: "review", ContextLimit: new(int64(32768)), Streaming: new(true), Tools: new(true)}, nil
+	}
+	id, err := i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: g.ID, Temporary: true, Message: "Inspect deployment status"})
+	must(err)
+	claim := func() contract.Lease {
+		t.Helper()
+		l, err := s.Claim(ctx, uuid.NewString(), "shared")
+		must(err)
+		return l
+	}
+	l := claim()
+	next := func(want string) {
+		t.Helper()
+		if got, err := i.Next(ctx, l); err != nil || got != want {
+			t.Fatalf("next after %d sends: %s, %v, want %s", rec.calls, got, err, want)
+		}
+	}
+	next("parked")
+	v, err := i.Detail(ctx, u, "local", id)
+	must(err)
+	preview, err := i.Preview(ctx, u, "local", l.JobID)
+	must(err)
+	digest, err := hex.DecodeString(v.Digest)
+	must(err)
+	_, err = i.Approve(ctx, u, preview, uuid.NewString(), [32]byte(digest))
+	must(err)
+	l = claim()
+	send := func(pins ...int) {
+		t.Helper()
+		next("investigate")
+		rec.proposals = nil
+		for _, n := range pins {
+			args, err := json.Marshal(map[string]string{"target": targets[n]})
+			must(err)
+			rec.proposals = append(rec.proposals, contract.ToolProposal{ID: uuid.NewString(), Name: tool, Arguments: args})
+		}
+		must(i.Dispatch(ctx, l))
+		if strings.Contains(string(rec.body), `"tools":`) != (len(pins) > 0) {
+			t.Fatalf("unexpected schemas on send %d", rec.calls)
+		}
+	}
+	send(0, 0) // duplicate in one response
+	send(0, 1) // repeat plus fresh read
+	send(0)    // duplicate only, with eligible pins remaining
+	send()     // exactly one synthesis without tools
+	next("parked")
+	v, err = i.Detail(ctx, u, "local", id)
+	must(err)
+	if v.State != "complete" || rec.calls != 4 || !slices.Equal(reads, targets[:2]) || len(v.Evidence) != 2 {
+		t.Fatal("unexpected duplicate handling", v.State, rec.calls, reads)
+	}
+	must(i.Change(ctx, u, "local", id, ai.InvestigationInput{JobID: l.JobID, Message: "Check again"}, false))
+	l = claim()
+	send(0, 1, 2, 3, 3) // four calls left, same-turn duplicate costs nothing
+	send()              // three unread targets, but the shared budget is spent
+	next("parked")
+	v, err = i.Detail(ctx, u, "local", id)
+	must(err)
+	if v.State != "complete" || rec.calls != 6 || !slices.Equal(reads, append(slices.Clone(targets[:2]), targets[:4]...)) || len(v.Evidence) != 6 {
+		t.Fatal("unexpected cumulative reads", v.State, rec.calls, reads)
+	}
+	var settled int
+	must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_reservations WHERE settled_at IS NOT NULL AND actual_input_tokens=7 AND actual_output_tokens=3").Scan(&settled))
+	if settled != 6 {
+		t.Fatal("incorrect provider accounting", settled)
 	}
 }
 

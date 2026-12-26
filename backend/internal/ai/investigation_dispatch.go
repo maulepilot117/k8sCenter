@@ -82,9 +82,9 @@ type toolRead struct{ name, target string }
 
 // Native tools accept only an exact target. Related graph pins are never
 // independent roots in a contextual investigation.
-func (r *investigation) canCollect(q contract.Scope, name string) bool {
+func (r *investigation) canCollect(q contract.Scope, tool Tool) bool {
 	for _, target := range q.Targets {
-		if (q.ContextTarget == "" || target == q.ContextTarget) && !r.collected[toolRead{name, target}] {
+		if !r.collected[toolRead{tool.ID, target}] && NativeToolTarget(q, tool, target) {
 			return true
 		}
 	}
@@ -172,7 +172,7 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	if !r.finalAnswer && m.Tools != nil && *m.Tools && r.run.limit.calls < r.run.limit.maxCalls {
 		for _, ref := range cfg.Tools {
 			t, ok := i.svc.Agents.catalogTool(ref)
-			if ok && t.Collect != nil && slices.Contains(q.Tools, t.ID) && r.canCollect(q, t.ID) {
+			if ok && t.Collect != nil && r.canCollect(q, t) {
 				req.Tools = append(req.Tools, contract.ToolSchema{Name: t.ID, Schema: slices.Clone(t.InputSchema)})
 			}
 		}
@@ -369,7 +369,16 @@ func (i *Investigations) Next(ctx context.Context, l contract.Lease) (string, er
 	if err := i.store.Finish(ctx, l, status); err != nil {
 		return "", err
 	}
-	if status != "waiting" {
+	if r.h.Temporary && r.h.State == "denied" && r.h.Reason == "output_limit" {
+		// No persisted thread can serve a late subscriber. Keep only the
+		// bounded session handle, with no worker lookup or resumable job.
+		i.mu.Lock()
+		delete(i.jobs, l.JobID)
+		i.mu.Unlock()
+		r.consent = contract.Consent{}
+		r.parked = true
+		r.terminalOnly.Store(true)
+	} else if status != "waiting" {
 		i.retire(r)
 	} else {
 		r.parked = true
@@ -502,6 +511,13 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.h.State = "denied"
 		r.h.Reason = "output_limit"
 		r.h.OutputTokenLimit = p.Request.MaxOutputTokens
+		if r.h.Temporary {
+			now := time.Now()
+			r.run.limit.pause(now)
+			if idle := now.Add(contract.ConsentLifetime); idle.Before(r.deadline) {
+				r.deadline = idle
+			}
+		}
 	case errors.Is(err, contract.ErrDispatchDenied), errors.Is(err, errBudgetAdmission):
 		r.h.State = "denied"
 	case err != nil || !finished:

@@ -206,6 +206,9 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	if _, _, err := i.authorize(ctx, h, u.SessionID); err != nil {
 		return missing()
 	}
+	if snapshot == nil && h.Temporary && (r.lifetime.Err() != nil || !r.deadline.After(time.Now())) {
+		return missing()
+	}
 	if stream != nil {
 		if snapshot != nil {
 			if r.lifetime.Err() != nil || !snapshot.deadline.After(time.Now()) {

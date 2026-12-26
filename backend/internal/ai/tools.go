@@ -106,6 +106,35 @@ func NativeTarget(raw string) (schema.GroupVersionResource, string, string, stri
 	return t.gvr, t.namespace, t.name, t.uid, kind
 }
 
+// NativeToolTarget checks static eligibility both when offering a schema
+// and before collection. Live authorization and UID checks still apply.
+func NativeToolTarget(s contract.Scope, t Tool, raw string) bool {
+	if s.ContextTarget != "" && raw != s.ContextTarget || !slices.Contains(s.Targets, raw) ||
+		!slices.Contains(s.Tools, t.ID) || !slices.Contains(s.Fields, t.Field) || !AnalysisTarget(t.ID, raw) {
+		return false
+	}
+	_, namespace, _, _, kind := NativeTarget(raw)
+	if !slices.Contains(s.Namespaces, namespace) {
+		return false
+	}
+	switch t.ID {
+	case "deployment-status", "rollout":
+		return kind == "Deployment"
+	case "checks", "dependency-graph":
+		return kind == "Deployment" || kind == "Pod"
+	case "logs":
+		return kind == "Pod" && (s.Profile == "extended" || s.Profile == "balanced")
+	case "metrics":
+		return kind == "Pod"
+	case "connectivity", "network-policy", "volume":
+		return InfrastructureTool(kind) == t.ID
+	case "metadata", "events":
+		return true
+	default:
+		return IsAnalysisTool(t.ID)
+	}
+}
+
 // NativeArgs accepts exactly the reviewed input schema, including rejecting
 // duplicate keys and alternate spellings before any cluster access.
 func NativeArgs(args json.RawMessage) (string, error) {
