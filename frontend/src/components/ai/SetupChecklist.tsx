@@ -4,6 +4,7 @@ import type { AISettings, OperationsSnapshot } from "@/lib/ai-api.ts";
 import { connectionLabel, providerNames } from "@/lib/ai-editors.ts";
 import { ApiError, apiGet, apiPost } from "@/lib/api.ts";
 import { FORM_CONTROL_CLASS as input } from "@/lib/wizard-constants.ts";
+import { isLocalProvider } from "./LocalProviderSetup.tsx";
 import type { Choice, Setup } from "./setup.ts";
 
 type Assessment = {
@@ -83,8 +84,9 @@ function outcome(a: Setup, r: Assessment, o: OperationsSnapshot): Check {
     };
   if (!r.providerBound)
     return {
-      message:
-        "Check the provider’s installation approval, endpoint and credentials before using this model.",
+      message: isLocalProvider(route.kind)
+        ? "Open Routing → Operator instructions and check bindings.json for this exact connection revision, model, endpoint and credential digest. Restart the backend after changing approvals."
+        : "Check the provider’s installation approval, endpoint and credentials before using this model.",
     };
   const c = r.capacity;
   if (
@@ -213,7 +215,8 @@ export function SetupChecklist({
   }, [check]);
   if (!policy) return null;
   const keyed = !!route?.hasCredential;
-  const canCheck = keyed && active && !!model;
+  const canCheck = keyed && active && !!model && !a.localIssue;
+  const local = isLocalProvider(route?.kind);
   const steps = [
     [
       "Connection",
@@ -224,7 +227,7 @@ export function SetupChecklist({
     ],
     [
       "Model",
-      !!model,
+      !!model && !a.localIssue,
       model || "Choose a model",
       "Routing",
       model ? "Change model" : "Find models",
@@ -254,21 +257,33 @@ export function SetupChecklist({
       verified,
       verified
         ? "Streaming verified"
-        : !model
-          ? "Choose model first"
-          : !active
-            ? "Needs access"
-            : !budget
-              ? "Check limits"
-              : "Review before test",
+        : a.localIssue
+          ? "Check local setup"
+          : !model
+            ? "Choose model first"
+            : local
+              ? "Operator report needed"
+              : !active
+                ? "Needs access"
+                : !budget
+                  ? "Check limits"
+                  : "Review before test",
       "Routing",
-      verified ? "View report" : "Verify model",
+      verified
+        ? "View report"
+        : a.localIssue
+          ? "Review setup"
+          : local && model
+            ? "View import steps"
+            : "Verify model",
     ],
     [
       "First use",
       !!check?.links,
       !canCheck
-        ? "Needs model and grant"
+        ? a.localIssue
+          ? "Review local setup"
+          : "Needs model and grant"
         : check?.links
           ? check.sizePending
             ? "Check preview size"

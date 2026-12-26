@@ -12,6 +12,11 @@ import {
 import { api, apiPost } from "@/lib/api.ts";
 import { FORM_CONTROL_CLASS as input } from "@/lib/wizard-constants.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
+import {
+  isLocalProvider,
+  LocalProviderGuide,
+  localEndpointError,
+} from "./LocalProviderSetup.tsx";
 
 interface Props {
   settings: AISettings;
@@ -22,6 +27,10 @@ const label = "flex flex-col gap-1.5 text-sm font-medium text-text-secondary";
 export function Connections({ settings, reload, admin }: Props) {
   const { run, error, setError, busy } = useEditorRequest();
   const [edit, setEdit] = useState<Connection | null>();
+  const [kind, setKind] = useState("litellm");
+  const [endpoint, setEndpoint] = useState("");
+  const local = admin && isLocalProvider(kind);
+  const endpointError = local ? localEndpointError(endpoint) : "";
   const [revoke, setRevoke] = useState<Connection>();
   const [tested, setTested] = useState<string>();
   const path = admin ? "/v1/ai/admin/connections" : "/v1/ai/me/connections";
@@ -33,6 +42,7 @@ export function Connections({ settings, reload, admin }: Props) {
 
   function saveConnection(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (endpointError) return;
     const form = new FormData(e.currentTarget);
     // No credential in React state or in any response. Clear even when validation fails.
     const field = e.currentTarget.elements.namedItem("credential");
@@ -124,7 +134,8 @@ export function Connections({ settings, reload, admin }: Props) {
                 <select
                   className={input}
                   name="kind"
-                  defaultValue={edit?.kind ?? "litellm"}
+                  value={kind}
+                  onChange={(e) => setKind(e.currentTarget.value)}
                 >
                   {Object.entries(providerNames)
                     .filter(
@@ -147,10 +158,29 @@ export function Connections({ settings, reload, admin }: Props) {
                   type="url"
                   name="endpoint"
                   required
-                  placeholder="https://gateway.example/v1"
-                  defaultValue={edit?.endpoint}
+                  placeholder={
+                    kind === "ollama"
+                      ? "https://models.example"
+                      : "https://gateway.example/v1"
+                  }
+                  value={endpoint}
+                  onChange={(e) => setEndpoint(e.currentTarget.value)}
+                  aria-invalid={!!endpointError}
+                  aria-describedby={
+                    endpointError ? "local-url-error" : undefined
+                  }
                 />
               </label>
+              {endpointError && (
+                <p
+                  role="alert"
+                  className="text-sm text-text-secondary md:col-span-2"
+                  id="local-url-error"
+                >
+                  {endpointError}
+                </p>
+              )}
+              {local && <LocalProviderGuide kind={kind} />}
               <p className="text-xs text-text-muted md:col-span-2">
                 Use the approved base URL. Endpoints are visible to users of a
                 template. Keep keys, query parameters and fragments out of the
@@ -224,7 +254,7 @@ export function Connections({ settings, reload, admin }: Props) {
         </fieldset>
         {feedback}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" loading={busy}>
+          <Button type="submit" loading={busy} disabled={!!endpointError}>
             Save connection
           </Button>
           <Button
@@ -259,6 +289,8 @@ export function Connections({ settings, reload, admin }: Props) {
             onClick={() => {
               setError("");
               setTested(undefined);
+              setKind("litellm");
+              setEndpoint("");
               setEdit(null);
             }}
           >
@@ -316,6 +348,8 @@ export function Connections({ settings, reload, admin }: Props) {
                 onClick={() => {
                   setError("");
                   setTested(undefined);
+                  setKind(c.kind ?? "litellm");
+                  setEndpoint(c.endpoint ?? "");
                   setEdit(c);
                 }}
               >

@@ -114,7 +114,37 @@ reuse it without entering the key again or enabling personal credentials.
 | --- | --- |
 | Anthropic, Gemini | Fetch the catalog. The test needs usable limits for the selected model. Import a report if metadata is insufficient. |
 | OpenAI | Fetch up to 400 model IDs and import a verified report. If the list is partial, enter the exact approved ID manually. |
-| Azure OpenAI, Bedrock, Vertex AI, LiteLLM, OpenRouter, Ollama, LM Studio, vLLM, custom compatible endpoints | Enter the approved model or deployment ID manually and import a verified report. |
+| Ollama, LM Studio, vLLM | Choose a verified model for the current connection revision or enter the exact model ID and follow **Operator instructions** in Routing. |
+| Azure OpenAI, Bedrock, Vertex AI, LiteLLM, OpenRouter, custom compatible endpoints | Enter the approved model or deployment ID manually and import a verified report. |
+
+#### Local model servers
+
+1. In **Connections**, select the provider. The backend needs a reachable
+   HTTPS base. For [LM Studio](https://lmstudio.ai/docs/developer/openai-compat)
+   and [vLLM](https://docs.vllm.ai/en/latest/serving/openai_compatible_server/)
+   include the API version, typically `/v1`. For [Ollama](https://docs.ollama.com/api/chat)
+   omit `/api/chat` and [disable cloud features](https://docs.ollama.com/faq).
+   If the host only provides HTTP, put TLS in front of it. Restrict access to
+   the proxy and check the return path from the host to the backend pod.
+2. Before saving a private connection, have the installation operator
+   configure [destination trust](../../backend/internal/ai/README.md#destination-policy)
+   in `ai.destinationsSecret`. Keep the dedicated API token in a password
+   manager. Save it in the connection once. Replacing the connection changes
+   its revision and invalidates previous approvals.
+3. Under **Routing**, select a verified model or type its exact ID using
+   forward slashes for provider paths. Ollama requires an approved private
+   destination and a bare local name with an optional tag like `demo:latest`.
+   The list comes from imported reports. Opening this page
+   sends no request to the model host. Expand **Operator instructions**.
+   The report and approval templates contain placeholders and do not grant
+   access. Verify the endpoint and credentials independently. Use synthetic
+   prompts with no cluster data. Check the loaded context size on the host.
+4. Import the verified report and merge the exact route into
+   [investigation approvals](../../backend/internal/ai/README.md#private-investigations)
+   in `ai.investigationBindingsSecret`. Preserve other entries and use the
+   credential digest only. Restart the backend and refresh AI Settings.
+   Select **Check access** after configuring a budget and grant. If the
+   operator changes the token, repeat verification for the new revision.
 
 An installation operator can [import verified model observations](../../backend/internal/ai/README.md#import-verified-model-observations)
 for the exact connection revision. A streaming test does not verify tool

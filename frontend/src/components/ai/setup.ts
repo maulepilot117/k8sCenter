@@ -1,4 +1,5 @@
 import type { AISettings, Assignment, Grant } from "@/lib/ai-api.ts";
+import { modelIdError } from "./LocalProviderSetup.tsx";
 export interface Choice {
   routeId: string;
   rev: number;
@@ -52,15 +53,24 @@ export function setupFor(s: AISettings, pick: Choice) {
     grant.rules.some((rule) => rule.effect === "allow") &&
     allowed(grant.rules) &&
     allowed(assignment.rules ?? []);
+  const localIssue =
+    route?.kind === "ollama" && route.trustRef !== "internal"
+      ? "Ollama requires a private destination. Ask the operator to approve this endpoint in destinations.json, restart the backend and save a new connection with internal trust."
+      : modelIdError(route?.kind, model);
   const verified =
-    !!report?.streaming && !!report.contextLimit && report.contextLimit >= 2;
+    !localIssue &&
+    !!report?.streaming &&
+    !!report.contextLimit &&
+    report.contextLimit >= 2;
   return {
+    localIssue,
     connections,
     route,
     choices,
     grant,
     model,
     assignment,
+    reports,
     report,
     limit,
     budget,
