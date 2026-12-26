@@ -3,6 +3,96 @@ import { mockAIWorkspace } from "../fixtures/ai-workspace.ts";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
+test("investigation deadline counts down through approval without reusing the model grant expiry", async ({ page }) => {
+  const ai = await mockAIWorkspace(page);
+  const now = Date.now();
+  await page.clock.install({ time: new Date(now - 1_000) });
+  await page.goto("/ai");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+  await expect(page.getByRole("timer")).toHaveCount(0);
+  await page.clock.pauseAt(new Date(now + 5_000));
+  ai.scope.expiresAt = new Date(now + 70_000).toISOString();
+  await page.getByRole("textbox", { name: "Message" }).fill("Check this deployment");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByRole("button", { name: "Allow" })).toBeVisible();
+  const timer = page.getByRole("timer", { name: "Investigation time remaining" });
+  await expect(timer).toHaveText("1:05 left");
+  await expect(page.getByText(/Time keeps running during approval/)).toBeVisible();
+  await page.clock.fastForward(36_000);
+  await expect(timer).toHaveText("0:29 left");
+  await expect(page.getByText(/may not have time to finish/)).toBeVisible();
+  await page.clock.fastForward(30_000);
+  await expect(timer).toHaveCount(0);
+  await expect(page.getByText(/This approval window has ended.*Check the latest thread and usage/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Allow" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Start a new thread" })).toBeVisible();
+  expect(ai.writes).toHaveLength(1);
+});
+
+test("an uncertain result keeps the usage warning when the investigation deadline has passed", async ({ page }) => {
+  const ai = await mockAIWorkspace(page);
+  ai.scope.expiresAt = new Date(Date.now() - 5_000).toISOString();
+  await page.route(`**/ai/investigations/${ai.id}`, route => route.fulfill({
+    json: { data: { id: ai.id, jobId: ai.firstJob, agentId: "sre", agentRev: 1, scope: ai.scope,
+      state: "uncertain", messages: [], canFollowUp: false, temporary: false } },
+  }));
+  await page.goto(`/ai#${ai.id}`);
+  await expect(page.getByText(/Investigation time limit reached.*Check usage/)).toBeVisible();
+  await expect(page.getByRole("timer")).toHaveCount(0);
+  expect(ai.writes).toHaveLength(0);
+});
+test("an interrupted stream keeps the deadline and the delivery warning after clearing the view", async ({ page }) => {
+  const ai = await mockAIWorkspace(page);
+  const now = Date.now();
+  await page.clock.install({ time: new Date(now - 1_000) });
+  await page.goto("/ai");
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+  await page.clock.pauseAt(new Date(now + 5_000));
+  ai.scope.expiresAt = new Date(now + 85_000).toISOString();
+  await page.getByRole("textbox", { name: "Message" }).fill("Review my deployment");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByRole("timer")).toHaveText("1:20 left");
+  await page.clock.fastForward(40_000);
+  let finish!: () => void;
+  const hold = new Promise<void>(resolve => { finish = resolve; });
+  await page.route(`**/ai/investigations/${ai.id}/events?*`, async route => {
+    await hold;
+    await route.fulfill({status: 409, json:{error:"lost lease"}});
+  });
+  const events = page.waitForRequest(`**/ai/investigations/${ai.id}/events?*`);
+  await page.getByRole("button", { name: "Allow" }).click();
+  try {
+    await events;
+    await expect(page.getByRole("timer")).toHaveText("0:40 left");
+    await page.clock.fastForward(41_000);
+    await expect(page.getByText(/Waiting for the final status/)).toBeVisible();
+  } finally {
+    finish();
+    await page.clock.resume();
+  }
+  await expect(page.getByRole("alert")).toContainText(/time limit.*Check usage/);
+  await expect(page.getByText("Review my deployment")).toHaveCount(0);
+  expect(ai.writes).toHaveLength(2);
+});
+
+test("temporary expiry clears the preview and returns to a blank workspace", async ({ page }) => {
+  const ai = await mockAIWorkspace(page);
+  const now = Date.now();
+  await page.clock.install({ time: new Date(now - 1_000) });
+  await page.goto("/ai");
+  await page.getByRole("checkbox", { name: "Temporary thread" }).check();
+  await page.clock.pauseAt(new Date(now + 5_000));
+  ai.scope.expiresAt = new Date(now + 10_000).toISOString();
+  await page.getByRole("textbox", { name: "Message" }).fill("private-clock-canary");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByRole("timer")).toHaveText("0:05 left");
+  await page.clock.fastForward(5_100);
+  await expect(page.getByText(/Temporary thread expired and was cleared/)).toBeVisible();
+  await expect(page.getByRole("timer")).toHaveCount(0);
+  await expect(page.getByText(/private-clock-canary/)).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("");
+  expect(ai.writes).toHaveLength(1);
+});
 test("AI Workspace keeps one approved thread and detaches on cluster and account changes", async ({
   page,
 }) => {

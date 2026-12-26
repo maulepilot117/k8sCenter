@@ -47,6 +47,7 @@ export async function mockAIWorkspace(page: Page, initialUser = "alice") {
   });
   const fixture = {
     id,
+    scope,
     firstJob,
     model,
     target,

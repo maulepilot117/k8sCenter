@@ -260,6 +260,7 @@ export function useInvestigation(
           throw new ApiError(403, 403, "Investigation scope changed");
         setView(v);
       };
+      let streamDeadline = Number.NaN;
       try {
         signal.throwIfAborted();
         if (!id) {
@@ -347,6 +348,9 @@ export function useInvestigation(
         }
         signal.throwIfAborted();
         setBusy("stream");
+        // A failed final read clears the view. Keep only its deadline for
+        // this request's error message, never the preview or partial text.
+        streamDeadline = Date.parse(snapshot?.scope.expiresAt ?? "");
         const start = position.current;
         // Opening a previously active thread can replay past turns. Never
         // append old text to a newer conversation. Detail replaces the replay.
@@ -381,7 +385,12 @@ export function useInvestigation(
         return true;
       } catch (e) {
         if (!signal.aborted) {
-          setError(assistantError(e));
+          const message = assistantError(e);
+          setError(
+            streamDeadline <= Date.now()
+              ? `Investigation time limit reached. The final result is unconfirmed. Check usage before sending again. ${message}`
+              : message,
+          );
           if (id) setView(undefined);
         }
         return false;
