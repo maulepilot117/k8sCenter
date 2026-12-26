@@ -5,6 +5,11 @@ import { settingsError } from "@/lib/ai-api.ts";
 import { ApiError, apiPost } from "@/lib/api.ts";
 import { uuidv4 } from "@/lib/uuid.ts";
 import { FORM_CONTROL_CLASS as input } from "@/lib/wizard-constants.ts";
+import {
+  isLocalProvider,
+  LocalModelGuide,
+  modelIdError,
+} from "./LocalProviderSetup.tsx";
 import type { Choice, Setup } from "./setup.ts";
 
 interface Catalog {
@@ -79,6 +84,16 @@ export function ModelSetup({
   const identity = { routeId: route.id, routeRev: route.revision };
   const live = ["anthropic", "gemini"].includes(route.kind ?? "");
   const discovery = live || route.kind === "openai";
+  const local = isLocalProvider(route.kind);
+  const modelIssue = modelIdError(route.kind, manual.trim());
+  const verifiedModels = local
+    ? a.reports.filter(
+        (m) =>
+          m.streaming &&
+          (m.contextLimit ?? 0) >= 2 &&
+          !modelIdError(route.kind, m.model),
+      )
+    : [];
   const choose = (model: string, limit?: number) => {
     setPreview(undefined);
     setError("");
@@ -170,6 +185,46 @@ export function ModelSetup({
             " using the saved key. This sends no prompts or cluster data."
           : "Use the exact model or deployment ID approved for this connection."}
       </p>
+      {local && (
+        <>
+          {verifiedModels.length > 0 && (
+            <label className="block">
+              Verified models
+              <select
+                className={input}
+                value={
+                  verifiedModels.some((m) => m.model === a.model) ? a.model : ""
+                }
+                onChange={(e) => {
+                  const m = verifiedModels.find(
+                    (item) => item.model === e.currentTarget.value,
+                  );
+                  if (m) choose(m.model, m.contextLimit ?? undefined);
+                }}
+              >
+                <option value="" disabled>
+                  Choose a verified model
+                </option>
+                {verifiedModels.map((m) => (
+                  <option key={m.model} value={m.model}>
+                    {m.model} · {m.contextLimit?.toLocaleString()} tokens
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {a.localIssue ? (
+            <Alert>{a.localIssue}</Alert>
+          ) : (
+            <LocalModelGuide
+              key={a.model}
+              route={route}
+              model={a.model}
+              verified={a.verified}
+            />
+          )}
+        </>
+      )}
       {discovery && (
         <Button
           size="sm"
@@ -225,7 +280,8 @@ export function ModelSetup({
               className={input}
               disabled={busy}
               value={manual}
-              maxLength={192}
+              // Validate the entire local ID. Native truncation can silently change a tag.
+              maxLength={local ? undefined : 192}
               onChange={(e) => {
                 setManual(e.currentTarget.value);
                 setPreview(undefined);
@@ -235,12 +291,13 @@ export function ModelSetup({
           <Button
             size="sm"
             variant="secondary"
-            disabled={busy || !manual.trim()}
+            disabled={busy || !manual.trim() || !!modelIssue}
             onClick={() => choose(manual.trim())}
           >
             Use this model
           </Button>
         </div>
+        {modelIssue && <p role="alert">{modelIssue}</p>}
       </details>
       {a.model && (
         <p>
@@ -254,14 +311,14 @@ export function ModelSetup({
             : "Save this model in a cluster grant to keep your choice."}
         </p>
       )}
-      {!live && !a.verified && (
+      {!live && !local && !a.verified && (
         <p className="text-text-secondary">
           Automatic verification is unavailable for this provider. Ask an
           installation operator to import a verified report for this exact model
           and connection revision.
         </p>
       )}
-      {a.model && !assignment && (
+      {a.model && !a.localIssue && !assignment && (
         <Button size="sm" onClick={() => go("Cluster grants")}>
           {grant ? "Manage assignments" : "Continue to access"}
         </Button>

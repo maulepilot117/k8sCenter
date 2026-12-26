@@ -93,6 +93,175 @@ afterEach(() => {
   useAuth().user.value = null;
   setAccessToken(null);
 });
+test("private endpoints explain HTTPS and reject a loopback address before submitting", async () => {
+  render(<AISettings admin />);
+  await settle();
+  click("Add connection");
+  const change = (name: string, value: string) =>
+    fireEvent.change(body().getByLabelText(name), { target: { value } });
+  const save = () => body().getByRole("button", { name: "Save connection" });
+  change("Provider", "lm-studio");
+  change("Endpoint", "http://localhost:1234/v1");
+  expect(body().getByText(/Use HTTPS/)).toBeTruthy();
+  expect(save().hasAttribute("disabled")).toBe(true);
+  change("Endpoint", "https://127.0.0.1/v1");
+  expect(body().getByText(/backend pod/)).toBeTruthy();
+  change("Endpoint", "https://demo:secret@host.test/v1?key=private");
+  expect(save().hasAttribute("disabled")).toBe(true);
+  expect(document.body.textContent).not.toContain("secret@host");
+  change("Endpoint", "https://model.test/v1");
+  expect(save().hasAttribute("disabled")).toBe(false);
+  expect(body().getByText(/destinations.json/)).toBeTruthy();
+  change("Provider", "ollama");
+  expect(body().getByText(/native base/)).toBeTruthy();
+  change("Provider", "anthropic");
+  expect(body().queryByText(/destinations.json/)).toBeNull();
+});
+
+test("an approved Ollama proxy ending in /models can rotate its key", async () => {
+  const endpoint = "https://proxy.example/models";
+  rows["admin/connections"] = [
+    { ...route, kind: "ollama", endpoint, trustRef: "internal" },
+  ];
+  render(<AISettings admin />);
+  await settle();
+  click("Replace");
+  expect(body().getByText(/Check the base URL/)).toBeTruthy();
+  const save = body().getByRole("button", { name: "Save connection" });
+  expect(save.hasAttribute("disabled")).toBe(false);
+  fireEvent.change(body().getByLabelText("API key"), {
+    target: { value: "fixture-only" },
+  });
+  fireEvent.click(save);
+  await settle();
+  expect(
+    calls.find((c) => c.path === "admin/connections/abc")?.value,
+  ).toMatchObject({ endpoint, kind: "ollama", revision: 1 });
+});
+test("local routing lists only current verified reports and guides operator approval without outbound discovery", async () => {
+  rows["admin/connections"] = [
+    {
+      ...route,
+      kind: "lm-studio",
+      endpoint: "https://model.test/v1",
+      trustRef: "internal",
+    },
+  ];
+  rows["admin/models"] = {
+    capabilities: [
+      snapshot,
+      { ...snapshot, model: "meta/demo" },
+      { ...snapshot, model: "old", routeRev: 2 },
+      { ...snapshot, model: "other", routeId: "elsewhere" },
+      { ...snapshot, model: "incomplete", streaming: false },
+      { ...snapshot, model: "demo:" + "a".repeat(252) },
+    ],
+  };
+  render(<AISettings admin />);
+  await settle();
+  click("Find models");
+  const select = body().getByLabelText("Verified models") as HTMLSelectElement;
+  expect(Array.from(select.querySelectorAll("option"), (o) => o.value)).toEqual(
+    ["", "trial", "meta/demo"],
+  );
+  fireEvent.change(select, { target: { value: "meta/demo" } });
+  expect(
+    body().getByText(/Streaming and the context limit are verified/),
+  ).toBeTruthy();
+  const binding = JSON.parse(
+    body().getByLabelText("Provider approval template").textContent!,
+  );
+  expect(binding.routes[0]).toMatchObject({
+    routeId: "abc",
+    revision: 1,
+    model: "meta/demo",
+    endpoint: "https://model.test/v1",
+    kind: "lm-studio",
+    auth: "bearer",
+  });
+  expect(body().queryByText("Fetch models")).toBeNull();
+  expect(
+    calls.filter(
+      (c) => c.path.includes("discover") || c.path.includes("verify"),
+    ),
+  ).toHaveLength(0);
+});
+
+test("an incompatible sole report explains the error without an approval template", async () => {
+  rows["admin/connections"] = [
+    { ...route, kind: "vllm", endpoint: "https://model.test/v1" },
+  ];
+  rows["admin/models"] = {
+    capabilities: [{ ...snapshot, model: "demo:" + "a".repeat(252) }],
+  };
+  render(<AISettings admin />);
+  await settle();
+  click("Change model");
+  expect(body().getByText(/256 characters/)).toBeTruthy();
+  expect(body().queryByLabelText("Provider approval template")).toBeNull();
+  expect(body().queryByText("Streaming verified")).toBeNull();
+});
+test("Ollama needs internal trust before generating an approval", async () => {
+  rows["admin/connections"] = [
+    { ...route, kind: "ollama", endpoint: "https://model.test" },
+  ];
+  rows["admin/models"] = { capabilities: [snapshot] };
+  render(<AISettings admin />);
+  await settle();
+  click("Change model");
+  expect(
+    body().getByText(/Ollama requires a private destination/),
+  ).toBeTruthy();
+  expect(body().queryByLabelText("Provider approval template")).toBeNull();
+});
+test("local setup rejects Ollama paths and source overrides and separates operator verification from paid tests", async () => {
+  rows["admin/connections"] = [
+    {
+      ...route,
+      kind: "ollama",
+      endpoint: "https://model.test",
+      trustRef: "internal",
+    },
+  ];
+  render(<AISettings admin />);
+  await settle();
+  click("Find models");
+  const change = (value: string) =>
+    fireEvent.change(body().getByLabelText("Enter model ID manually"), {
+      target: { value },
+    });
+  for (const invalid of [
+    "meta\\demo",
+    "meta/demo:latest",
+    "demo-cloud",
+    "demo:cloud",
+    "demo:LOCAL",
+    "demo:v1-cloud",
+    "pull",
+    "demo:.-",
+  ]) {
+    change(invalid);
+    expect(body().getByText(/bare local name/)).toBeTruthy();
+    expect(
+      body()
+        .getByRole("button", { name: "Use this model" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  }
+  change("demo:latest");
+  click("Use this model");
+  expect(body().getByText("View import steps")).toBeTruthy();
+  expect(
+    body().getByLabelText("Provider approval template").textContent,
+  ).toContain('"localOnly": true');
+  fireEvent.click(body().getByLabelText(/uses the no-auth sentinel/));
+  expect(
+    JSON.parse(body().getByLabelText("Provider approval template").textContent!)
+      .routes[0].auth,
+  ).toBe("none");
+  expect(body().getByText(/import-ai-model/)).toBeTruthy();
+  expect(body().queryByText("Review test")).toBeNull();
+});
 test("saved connection resumes, catalog only runs on request and suggests a budget", async () => {
   render(<AISettings admin />);
   await settle();

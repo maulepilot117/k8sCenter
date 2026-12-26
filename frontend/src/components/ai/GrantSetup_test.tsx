@@ -154,6 +154,22 @@ async function browse() {
   change("Namespace", "prod");
   await settle();
 }
+test("guided grants reject mistyped local model paths before saving", async () => {
+  responses["ai/admin/connections"] = [
+    {
+      id: "r",
+      kind: "vllm",
+      endpoint: "https://model.test/v1",
+      revision: 2,
+      hasCredential: true,
+      shared: true,
+    },
+  ];
+  await open();
+  change("Model", "meta\\demo");
+  expect(body().getByText(/forward slash/)).toBeTruthy();
+  expect(writes).toHaveLength(0);
+});
 test("read-only investigation pins current UIDs and exact accounts, never role names", async () => {
   await open();
   click("Choose people and groups");

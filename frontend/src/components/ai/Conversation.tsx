@@ -17,7 +17,9 @@ import {
   parseAnswer,
   useInvestigation,
 } from "@/src/lib/ai-session.ts";
+import { showToast } from "@/src/lib/toast-store.ts";
 import { ConsentReview, useExpired } from "./ConsentReview.tsx";
+import { deadlineNotice, InvestigationClock } from "./InvestigationClock.tsx";
 
 const drawings = {
   assistant:
@@ -290,9 +292,28 @@ export function Conversation({
   const model = models[choice];
   const destination = view?.scope ?? model;
   const expired = useExpired(destination?.expiresAt);
+  const deadline = Date.parse(view?.scope.expiresAt ?? "");
+  const elapsed = Number.isFinite(deadline) && expired;
+  const awaitingApproval = view?.state === "awaiting_consent" && !busy;
+  const showClock =
+    view &&
+    Number.isFinite(deadline) &&
+    !expired &&
+    (busy === "stream" ||
+      busy === "approve" ||
+      busy === "message" ||
+      busy === "resume" ||
+      awaitingApproval ||
+      view.canFollowUp ||
+      ["queued", "running", "collecting"].includes(view.state));
   const clearTemporary = !!view?.temporary && expired;
   useEffect(() => {
-    if (clearTemporary) onNew();
+    if (clearTemporary) {
+      showToast(
+        "Temporary thread expired and was cleared. Check usage before retrying any pending request.",
+      );
+      onNew();
+    }
   }, [clearTemporary, onNew]);
   useEffect(() => {
     if (view && !view.temporary) {
@@ -309,9 +330,10 @@ export function Conversation({
     (busy === "open" ||
       busy === "stream" ||
       error ||
-      view?.state === "paused" ||
-      view?.state === "awaiting_consent" ||
-      view?.canFollowUp);
+      (!expired &&
+        (view?.state === "paused" ||
+          view?.state === "awaiting_consent" ||
+          view?.canFollowUp)));
   const loading = !!busy;
   const limit = new TextEncoder().encode(draft).length > 16384;
   const canSend =
@@ -483,6 +505,13 @@ export function Conversation({
             </>
           )}
         </div>
+        {showClock && (
+          <InvestigationClock
+            deadline={deadline}
+            approval={awaitingApproval}
+            followUp={!busy && view.state === "complete"}
+          />
+        )}
       </header>
       <div
         ref={feed}
@@ -605,14 +634,16 @@ export function Conversation({
           )}
           {busy && (
             <p role="status" className="m-0 text-sm text-text-secondary">
-              {busy === "stream"
-                ? states[status ?? "running"] || "Analyzing"
-                : busy === "stop"
-                  ? "Stopping…"
-                  : "Loading…"}
+              {busy === "stream" && elapsed
+                ? "Investigation time limit reached. Waiting for the final status."
+                : busy === "stream"
+                  ? states[status ?? "running"] || "Analyzing"
+                  : busy === "stop"
+                    ? "Stopping…"
+                    : "Loading…"}
             </p>
           )}
-          {view && !busy && view.state === "awaiting_consent" ? (
+          {view && awaitingApproval && !elapsed ? (
             <ConsentReview
               view={view}
               allow={() => void execute({ kind: "approve" }, view)}
@@ -628,7 +659,9 @@ export function Conversation({
                 <span className="size-2 rounded-full bg-accent" />
                 {view.reason === "selection_unavailable"
                   ? unavailableLogMessage
-                  : (states[view.state] ?? "Unavailable")}
+                  : (deadlineNotice(view.state, elapsed) ??
+                    states[view.state] ??
+                    "Unavailable")}
                 {view.state === "paused" && view.canFollowUp && !expired && (
                   <Button
                     size="sm"
@@ -643,12 +676,14 @@ export function Conversation({
         </div>
       </div>
       <div className="mx-auto w-full max-w-3xl px-4 pb-4 pt-2">
-        {view?.state === "awaiting_consent" && !busy ? null : view &&
+        {awaitingApproval && !elapsed ? null : view &&
           !busy &&
           !canAsk &&
           !(view.state === "paused" && view.canFollowUp && !expired) ? (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3 text-sm text-text-secondary">
-            This thread is closed.
+            {elapsed && view.state === "complete"
+              ? "The follow-up window has ended."
+              : "This thread is closed."}
             <Button variant="secondary" size="sm" onClick={onNew}>
               Start a new thread
             </Button>

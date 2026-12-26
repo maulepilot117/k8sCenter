@@ -18,6 +18,7 @@ import {
   stalePin,
   targetLabel,
 } from "./GrantSetupPickers.tsx";
+import { modelIdError } from "./LocalProviderSetup.tsx";
 import type { Choice } from "./setup.ts";
 
 export type SetupPick = Required<
@@ -273,6 +274,8 @@ export function GrantSetup({
         !users.some((id) => agent.config.actorIds?.includes(id))));
   function blocker() {
     if (!connection) return "Choose a saved connection.";
+    if (connection.kind === "ollama" && connection.trustRef !== "internal")
+      return "Select a private Ollama connection approved by the installation operator.";
     if (!appendTo && !edit && duplicate)
       return "This revision already has a grant. Cancel and add an assignment or edit its shared rules.";
     if (!rulesMatch)
@@ -286,6 +289,8 @@ export function GrantSetup({
       return `Publish a compatible ${purpose === "change" ? "Deployment" : "SRE"} agent with ${p.tools.join(" and ")}.`;
     }
     if (!chosenModel) return "Choose a model.";
+    const modelIssue = modelIdError(connection.kind, chosenModel);
+    if (modelIssue) return modelIssue;
     if (scopeMismatch)
       return "The published agent does not cover this audience or namespace.";
     if (!users.length && !groups.length)

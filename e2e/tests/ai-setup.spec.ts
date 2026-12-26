@@ -3,6 +3,59 @@ import { mockAIInvestigation } from "../fixtures/ai-investigate.ts";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
+test("Local model setup stays on the approved revision without provider requests", async ({ page }) => {
+  await mockAIInvestigation(page);
+  const connection = {
+    id: "local-route",
+    kind: "lm-studio",
+    revision: 3,
+    shared: true,
+    hasCredential: true,
+    endpoint: "https://models.example/v1",
+    trustRef: "internal",
+  };
+  const report = {
+    routeId: connection.id, routeRev: 3, model: "org/demo", streaming: true, contextLimit: 8192,
+  };
+  const posts: string[] = [];
+  await page.route("**/api/v1/ai/admin/**", async (req) => {
+    const path = new URL(req.request().url()).pathname.split("/admin/")[1];
+    if (req.request().method() !== "GET") posts.push(path);
+    const data: Record<string, unknown> = {
+      connections: [connection],
+      policies: { clusterId: "local", bindingId: "b", generation: "local", revision: 1, grants: [] },
+      models: { capabilities: [report, { ...report, routeRev: 2, model: "retired" }] },
+    };
+    await req.fulfill({ json: { data: data[path] ?? [] } });
+  });
+  await page.goto("/settings/ai");
+  await page.getByRole("button", { name: "Change model" }).click();
+  await expect(page.getByLabel("Verified models")).toHaveValue("org/demo");
+  await expect(page.getByLabel("Verified models")).not.toContainText("retired");
+  await page.getByLabel("Enter model ID manually").fill("org\\custom");
+  await expect(page.getByText(/forward slash/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Use this model" })).toBeDisabled();
+  await page.getByLabel("Enter model ID manually").fill("org/custom");
+  await page.getByRole("button", { name: "Use this model" }).click();
+  await page.getByText(/Operator instructions for org\/custom/).click();
+  await expect(page.getByLabel("Model report template")).toContainText('"connectionRevision": 3');
+  await expect(page.getByLabel("Provider approval template")).toContainText('"model": "org/custom"');
+  await expect(page.getByText(/import-ai-model/)).toBeVisible();
+  // Real text insertion exercises browser truncation, unlike a synthetic change event.
+  const manual = page.getByLabel("Enter model ID manually");
+  const tagged = "demo:" + "a".repeat(251);
+  await manual.focus();
+  await page.keyboard.insertText(tagged);
+  await expect(manual).toHaveValue(tagged);
+  await page.keyboard.insertText("b");
+  await expect(page.getByText(/at most 256 characters/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Use this model" })).toBeDisabled();
+  await manual.press("Backspace");
+  await page.getByRole("button", { name: "Use this model" }).click();
+  await expect(page.getByLabel("Model report template")).toContainText(`"model": "${tagged}"`);
+  await expect(page.getByLabel("Provider approval template")).toContainText(`"model": "${tagged}"`);
+  expect(posts).toEqual([]);
+});
 for (const review of [false, true]) {
   test(
     "Saved Anthropic connection to " + (review ? "change review" : "investigation") + " preview",
