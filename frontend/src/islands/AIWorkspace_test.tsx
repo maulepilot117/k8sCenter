@@ -83,6 +83,33 @@ function investigationDetail() {
   };
 }
 
+test("filtered responses explain the settled call without exposing provider details or retrying", async () => {
+  respond = (url) =>
+    url === `investigations/${thread.id}`
+      ? json({
+          ...investigationDetail(),
+          state: "denied",
+          reason: "output_filtered",
+          outputTokenLimit: 4096,
+          error: "raw model output",
+        })
+      : json([]);
+  render(<AIWorkspace />);
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("kc:expand-assistant", { detail: thread.id }),
+    );
+  });
+  await settle();
+  body().getByText(
+    /model responded.*data protection checks.*withheld.*budget.*short status summary/i,
+  );
+  expect(
+    body().queryByText(/delivery uncertain|output limit|raw model output/i),
+  ).toBeNull();
+  expect(calls.every((call) => call.method === "GET")).toBe(true);
+});
+
 test.each([undefined, -2, 2.5, "private text"])(
   "an output denial without a valid cap (%p) still explains how to retry",
   async (outputTokenLimit) => {

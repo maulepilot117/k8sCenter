@@ -83,6 +83,9 @@ const states: Record<string, string> = {
   awaiting_consent: "Awaiting consent",
 };
 function outputLimitNotice(view: Investigation) {
+  if (view.state === "denied" && view.reason === "output_filtered") {
+    return "The model responded, but the answer didn’t pass data protection checks and was withheld. This call counted toward your budget. Try asking for a short status summary without sensitive values.";
+  }
   if (view.state !== "denied" || view.reason !== "output_limit") return;
   const limit = view.outputTokenLimit;
   const amount =

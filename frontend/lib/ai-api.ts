@@ -200,7 +200,11 @@ interface Message {
   content: string;
 }
 export interface Investigation extends ThreadSummary {
-  reason?: "selection_unavailable" | "active_timeout" | "output_limit";
+  reason?:
+    | "selection_unavailable"
+    | "active_timeout"
+    | "output_limit"
+    | "output_filtered";
   outputTokenLimit?: number;
   // With timingV2, scope.expiresAt limits authorization independently of
   // the optional active-time budget and any pending approval.

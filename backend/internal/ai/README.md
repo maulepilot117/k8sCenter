@@ -963,6 +963,25 @@ A `delta` carries `payload.text` from a screened assistant message. The
 provider response must finish, pass screening and settle before text is
 released. Delivery uses UTF-8 chunks of at most 16 KiB each.
 
+Interactive answers receive narrowly scoped checks after settlement. Exact
+workload names, namespace/name pairs, resource/name forms and full target
+pins may pass the long-string check within the current authorized scope.
+A focused investigation uses only its selected target. Credential syntax
+and other content checks still apply. A small set of complete final lines
+such as “Check the Kubernetes Secret.” may refer to a credential without
+giving its value. A standalone final password, API key, access token or
+Bearer header line with an unambiguous, unrepeated value can be replaced with
+`[Sensitive value removed]` when other screened text remains. Only the
+screened answer enters history, replay and later turns. Prompts, evidence,
+monitor findings and saved memory retain their own strict inspection.
+
+For `denied` results, read the authorized detail for the reason.
+`output_filtered` means a completed model response failed local projection
+checks. Usage has settled and no text or tool proposals from that response
+are released. `output_limit` means generation was truncated. Neither case
+retries automatically. A temporary result remains session-bound for at most
+15 minutes and can disappear earlier on logout, expiry or restart.
+
 The server admits up to 16 concurrent readers per replica. Each segment
 lasts up to 14 seconds. Disconnecting releases the reader and leaves the
 job alone. Ignore incomplete final lines and repeated sequences. Reconnect
