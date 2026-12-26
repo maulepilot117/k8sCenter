@@ -86,11 +86,19 @@ func TestAIContentQuotaMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAIContentUsage(t, s, 26, 1)
+	// Current job maintenance also sweeps interactive wait timestamps.
+	// Exercise it on the current schema, then recheck the original 56 guard.
+	if err := m.Up(); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.PurgeJobContent(ctx); err != nil {
 		t.Fatal(err)
 	}
 	assertAIContentUsage(t, s, 0, 1)
 	if err := s.ConfigureAIContentQuota(ctx, defaultLimit); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Migrate(56); err != nil {
 		t.Fatal(err)
 	}
 	guarded()

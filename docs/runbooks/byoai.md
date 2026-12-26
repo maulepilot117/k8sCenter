@@ -325,8 +325,11 @@ cross-compilation provide no hardware measurements.
    ordinary activity and zero new provider calls. Reconcile uncertain
    changes individually. Never automatically undo workloads.
 4. Prefer a forward repair. Only on a restored, isolated copy at clean
-   migration 64 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
-   and run `go run ./cmd/rollback-ai-policy -from 64` from `backend`.
+   migration 65 with writers stopped, set `KUBECENTER_ROLLBACK_DATABASE_URL`
+   and run `go run ./cmd/rollback-ai-policy -from 65` from `backend`.
+   The downgrade to 64 refuses any waiting interactive job or automatic
+   consent record. Preserve those records. Verify a clean version 64
+   before continuing with `-from 64`.
    The downgrade to 63 refuses simulation records or simulation audit
    history. Verify a clean version 63 before continuing with `-from 63`.
    The downgrade to 62 refuses workflow revisions, runs and workflow
