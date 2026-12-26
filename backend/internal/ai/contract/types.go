@@ -268,11 +268,15 @@ func (p Policy) MarshalJSON() ([]byte, error) {
 }
 
 type Decision struct {
-	Allowed bool   `json:"allowed"`
-	Reason  string `json:"reason"`
-	Scope   Scope  `json:"scope"`
-	Strict  bool   `json:"strict"`
-	Level   int    `json:"level"`
+	AutoReadWorkload bool `json:"-"`
+	// Local picker metadata, resolved only from the selected assignment.
+	DefaultFor []string `json:"-"`
+	AgentName  string   `json:"-"`
+	Allowed    bool     `json:"allowed"`
+	Reason     string   `json:"reason"`
+	Scope      Scope    `json:"scope"`
+	Strict     bool     `json:"strict"`
+	Level      int      `json:"level"`
 }
 
 // ExportGrant holds the mandatory rules for one route revision. A legacy
@@ -292,11 +296,13 @@ type ExportGrant struct {
 // Assignment pins a selectable model and agent revision on a shared route.
 // Optional rules may only narrow the destination's permissions.
 type Assignment struct {
-	ID       string   `json:"id"`
-	Model    string   `json:"model"`
-	AgentID  string   `json:"agentId"`
-	AgentRev int64    `json:"agentRev"`
-	Rules    []Policy `json:"rules,omitempty"`
+	AutoReadWorkload bool     `json:"autoReadWorkload,omitempty"`
+	DefaultFor       []string `json:"defaultFor,omitempty"`
+	ID               string   `json:"id"`
+	Model            string   `json:"model"`
+	AgentID          string   `json:"agentId"`
+	AgentRev         int64    `json:"agentRev"`
+	Rules            []Policy `json:"rules,omitempty"`
 }
 
 // PolicyOperationID is optional on PUT. Reject explicit null, empty or

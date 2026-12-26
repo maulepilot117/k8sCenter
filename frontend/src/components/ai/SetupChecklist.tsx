@@ -124,7 +124,9 @@ function outcome(a: Setup, r: Assessment, o: OperationsSnapshot): Check {
   const supports = (id: string, f: string) =>
     r.tools?.includes(id) && r.fields.includes(f);
   const logs = supports("logs", "logs");
-  const sre = r.agentId === "sre" && supports("dependency-graph", "graph");
+  const sre =
+    (r.agentId === "sre" || assignment.defaultFor?.includes("workload")) &&
+    supports("dependency-graph", "graph");
   const review = r.level >= 2 && supports("deployment-status", "status");
   for (const pin of r.targets) {
     const [group, version, resource, ns, name, uid] = pin.split("/");
@@ -141,10 +143,9 @@ function outcome(a: Setup, r: Assessment, o: OperationsSnapshot): Check {
     if (
       !deploy &&
       !(
-        logs &&
+        (sre || (logs && r.logTargets?.includes(pin))) &&
         group === "core" &&
-        resource === "pods" &&
-        r.logTargets?.includes(pin)
+        resource === "pods"
       )
     )
       continue;
@@ -163,7 +164,7 @@ function outcome(a: Setup, r: Assessment, o: OperationsSnapshot): Check {
     links.push({ href: "/ai", label: "Open AI workspace", name: "Chat" });
   }
   const next =
-    links[0].label === "Open pod"
+    links[0].label === "Open pod" && !sre
       ? "Select recent log lines and choose Explain selection."
       : links[0].href === "/ai"
         ? "Choose your approved model."

@@ -73,8 +73,8 @@ func (c *httpClient) post(ctx context.Context, op string, in contract.WorkerRequ
 	in.WorkerID = c.workerID
 	timeout := 5 * time.Second
 	if op == "dispatch" || op == "next" {
-		// Allow the backend's 125s dispatch deadline plus transport time.
-		timeout = 130 * time.Second
+		// Allow the backend time to settle the attempt before returning.
+		timeout = contract.ConsentLifetime + 15*time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

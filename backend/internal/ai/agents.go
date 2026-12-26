@@ -41,7 +41,7 @@ func (r *Registry) ValidateConfig(c contract.AgentConfig) error {
 		!validIdentity(c.Instructions) || len(c.Instructions) > 8192 || !safeText([]byte(c.Name)) || !safeText([]byte(c.Description)) || !safeText([]byte(c.Instructions)) ||
 		!validAgentIdentity(c.ClusterID) || !validAgentIdentity(c.BindingID) || !validAgentIdentity(c.RouteID) || c.RouteRev < 1 || !validAgentIdentity(c.Model) || !knownProfile(c.Profile) ||
 		len(c.ActorIDs)+len(c.Groups) == 0 || len(c.Namespaces) == 0 || len(c.Fields) == 0 || len(c.MemorySources) != 0 ||
-		c.MaxLevel < 1 || c.MaxLevel > 3 || c.MaxCalls < 1 || c.MaxCalls > 64 || c.MaxSeconds < 1 || c.MaxSeconds > 900 || c.MaxBytes < 1 || c.MaxBytes > 1<<20 ||
+		c.MaxLevel < 1 || c.MaxLevel > 3 || c.MaxCalls < 1 || c.MaxCalls > 64 || c.MaxSeconds < 0 || c.MaxSeconds > 900 || c.MaxBytes < 1 || c.MaxBytes > 1<<20 ||
 		len(c.Tools) > 64 {
 		return contract.ErrInvalidAgent
 	}
@@ -213,9 +213,13 @@ type AgentRun struct {
 }
 
 type runLimit struct {
-	mu                     sync.Mutex
-	active                 *AgentRun
-	started, deadline      time.Time
+	mu                sync.Mutex
+	active            *AgentRun
+	started, deadline time.Time
+	// Interactive jobs reserve their hard authority window in storage. Only
+	// the owning investigation can suspend the shorter active-time clock.
+	interactive            bool
+	pausedAt               time.Time
 	duration               time.Duration
 	calls, maxCalls, level int
 	bytes, maxBytes        int64
@@ -224,7 +228,11 @@ type runLimit struct {
 // Pin requires a backend authorizer that reloads identity, policy and target
 // permissions for the exact scope and supplies fresh groups on every check.
 func (r *Registry) Pin(ctx context.Context, s contract.Scope, check func(context.Context, contract.Scope) (contract.Decision, error)) (*AgentRun, error) {
-	run, err := r.newAgentRun(ctx, s, check)
+	return r.pin(ctx, s, check, false)
+}
+
+func (r *Registry) pin(ctx context.Context, s contract.Scope, check func(context.Context, contract.Scope) (contract.Decision, error), interactive bool) (*AgentRun, error) {
+	run, err := r.newAgentRun(ctx, s, check, interactive)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +245,7 @@ func (r *Registry) Pin(ctx context.Context, s contract.Scope, check func(context
 // Scope returns an independent snapshot for an encrypted backend job.
 func (run *AgentRun) Scope() contract.Scope { return cloneScope(run.scope) }
 
-func (r *Registry) newAgentRun(ctx context.Context, s contract.Scope, check func(context.Context, contract.Scope) (contract.Decision, error)) (*AgentRun, error) {
+func (r *Registry) newAgentRun(ctx context.Context, s contract.Scope, check func(context.Context, contract.Scope) (contract.Decision, error), interactive bool) (*AgentRun, error) {
 	now := time.Now()
 	if r == nil || check == nil || !validIdentity(s.InvestigationID) || s.MaxBytes < 1 || !validScope(s, now) {
 		return nil, contract.ErrDispatchDenied
@@ -252,8 +260,8 @@ func (r *Registry) newAgentRun(ctx context.Context, s contract.Scope, check func
 		return nil, err
 	}
 	run.scope.AgentPin = uuid.NewString()
-	run.limit = &runLimit{active: run, started: now, duration: time.Duration(c.MaxSeconds) * time.Second, deadline: now.Add(time.Duration(c.MaxSeconds) * time.Second), maxCalls: c.MaxCalls, maxBytes: s.MaxBytes, level: d.Level}
-	if s.ExpiresAt.Before(run.limit.deadline) {
+	run.limit = &runLimit{active: run, interactive: interactive, started: now, duration: time.Duration(c.MaxSeconds) * time.Second, deadline: now.Add(time.Duration(c.MaxSeconds) * time.Second), maxCalls: c.MaxCalls, maxBytes: s.MaxBytes, level: d.Level}
+	if interactive || c.MaxSeconds == 0 || s.ExpiresAt.Before(run.limit.deadline) {
 		run.limit.deadline = s.ExpiresAt
 	}
 	run.limit.deadline = run.limit.deadline.UTC().Truncate(time.Microsecond)
@@ -302,20 +310,33 @@ func (run *AgentRun) handoff(ctx context.Context, user *auth.User, next contract
 		next.AgentID == s.AgentID && next.AgentRev == s.AgentRev {
 		return nil, contract.ErrDispatchDenied
 	}
-	ctx, cancel := context.WithDeadline(ctx, l.deadline)
+	// A handoff from a parked preview still has its unused execution time.
+	end := l.executionEnd()
+	if !l.pausedAt.IsZero() {
+		end = l.deadline
+	}
+	ctx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	// The exact scope is authorized, persisted and later used for provider
 	// admission. Narrow it before any of those steps, not just for tools.
 	next.MaxBytes = min(next.MaxBytes, l.maxBytes)
 	next.AgentPin = ""
-	fresh, err := run.registry.newAgentRun(ctx, next, check)
+	fresh, err := run.registry.newAgentRun(ctx, next, check, l.interactive)
 	if err != nil {
 		return nil, err
 	}
-	deadline := l.started.Add(fresh.limit.duration)
-	for _, end := range []time.Time{l.deadline, next.ExpiresAt} {
-		if deadline.After(end) {
-			deadline = end
+	deadline := fresh.limit.deadline
+	if l.deadline.Before(deadline) {
+		deadline = l.deadline
+	}
+	duration := narrowerDuration(l.duration, fresh.limit.duration)
+	if duration > 0 {
+		cap := l.started.Add(duration)
+		if !cap.After(l.clockNow(time.Now())) {
+			return nil, context.DeadlineExceeded
+		}
+		if !l.interactive && cap.Before(deadline) {
+			deadline = cap
 		}
 	}
 	if !deadline.After(time.Now()) || ctx.Err() != nil {
@@ -326,6 +347,7 @@ func (run *AgentRun) handoff(ctx context.Context, user *auth.User, next contract
 	if err = commit(ctx, fresh.scope, s.AgentPin, deadline, level); err != nil {
 		return nil, err
 	}
+	l.duration = duration
 	l.deadline = deadline
 	l.maxCalls = min(l.maxCalls, fresh.limit.maxCalls)
 	l.maxBytes = min(l.maxBytes, fresh.limit.maxBytes)
@@ -359,7 +381,7 @@ func (run *AgentRun) Call(ctx context.Context, ref ToolRef, target string) (Evid
 	if !ok || tool.Collect == nil || IsAnalysisTool(ref.ID) && !AnalysisTarget(ref.ID, target) {
 		return Evidence{}, contract.ErrDispatchDenied
 	}
-	ctx, stop := context.WithDeadline(ctx, l.deadline)
+	ctx, stop := context.WithDeadline(ctx, l.executionEnd())
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(tool.MaxSeconds)*time.Second)
 	defer cancel()

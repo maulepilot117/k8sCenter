@@ -145,7 +145,9 @@ func configureInvestigationProviders(i *ai.Investigations, router *ai.Router, pa
 		if err != nil {
 			return nil, err
 		}
-		dep.Decision, dep.Maximum, dep.Model, dep.Timeout = d, max, m, 2*time.Minute
+		// Dispatch and the authorized scope bound the run. The model
+		// transport independently bounds connection and stalled reads.
+		dep.Decision, dep.Maximum, dep.Model, dep.Timeout = d, max, m, time.Until(d.Scope.ExpiresAt)
 		return provider.PrepareTransfer(dep, q, "investigation")
 	}
 	return nil

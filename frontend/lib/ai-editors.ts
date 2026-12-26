@@ -98,7 +98,7 @@ export function agentConfig(): AgentConfig {
     memorySources: [],
     maxLevel: 1,
     maxCalls: 6,
-    maxSeconds: 120,
+    maxSeconds: 0,
     maxBytes: 1048576,
   };
 }

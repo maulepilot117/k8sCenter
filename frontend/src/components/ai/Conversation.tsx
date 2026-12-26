@@ -5,6 +5,7 @@ import {
   type AIContext,
   analysisActions,
   contextRequest,
+  defaultModelIndex,
   isAnalysis,
   questionFor,
   unavailableLogMessage,
@@ -12,6 +13,7 @@ import {
 } from "@/src/lib/ai-context.ts";
 import {
   agentName,
+  approvalDeadline,
   eligiblePods,
   type PinnedScope,
   parseAnswer,
@@ -166,10 +168,12 @@ function ContextPreview({
   context,
   eligible,
   incomplete,
+  autoRead,
 }: {
   context: AIContext;
   eligible: boolean;
   incomplete: boolean;
+  autoRead?: boolean;
 }) {
   const { intent, target: t } = context;
   const logs = intent === "explain-selection";
@@ -219,7 +223,13 @@ function ContextPreview({
                 ? "The server will fetch permitted dependencies and, when authorized, Deployment status. Missing sources can leave gaps in the graph."
                 : "The server will fetch permitted metadata for this resource."}
       </p>
-      {eligible ? (
+      {eligible && graph && autoRead ? (
+        <p className="text-warning">
+          Sending shares your question and authorized workload evidence with the
+          selected model without an approval prompt. This also applies to
+          follow-ups.
+        </p>
+      ) : eligible ? (
         <p className="text-text-secondary">
           Send to prepare the evidence. Review the filtered request before
           allowing any transfer to the model.
@@ -272,9 +282,10 @@ export function Conversation({
     error,
     live,
     phase,
+    resumedAt,
     execute,
     incomplete,
-  } = useInvestigation(scope, id, onCreated);
+  } = useInvestigation(scope, id, onCreated, context);
   const models = memoryId
     ? available.filter((m) => m.fields?.includes("memory"))
     : context
@@ -284,21 +295,36 @@ export function Conversation({
     context ? questionFor(context) : "",
   );
   const [temporary, setTemporary] = useState(!!memoryId);
-  const [choice, setChoice] = useState(0);
+  const [manualChoice, setChoice] = useState<number>();
+  const choice =
+    manualChoice ?? (memoryId ? 0 : defaultModelIndex(models, context));
   const [pod, setPod] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const panel = mode === "panel";
   const model = models[choice];
   const destination = view?.scope ?? model;
-  const expired = useExpired(destination?.expiresAt);
-  const deadline = Date.parse(view?.scope.expiresAt ?? "");
-  const elapsed = Number.isFinite(deadline) && expired;
+  const scopeExpired = useExpired(destination?.expiresAt);
+  // The idle deadline belongs to the previous turn. Never apply it to a
+  // follow-up or resume in flight, even while its old detail is still visible.
+  const idleExpiry =
+    !busy && (view?.state === "complete" || view?.state === "paused")
+      ? view.idleExpiresAt
+      : undefined;
+  const idleExpired = useExpired(idleExpiry);
+  const expired = scopeExpired || idleExpired;
   const awaitingApproval = view?.state === "awaiting_consent" && !busy;
+  const previewExpiry = awaitingApproval ? view.approvalExpiresAt : undefined;
+  const previewExpired = useExpired(previewExpiry);
+  const deadline = approvalDeadline(view?.scope.expiresAt ?? "", previewExpiry);
+  const elapsed =
+    expired ||
+    previewExpired ||
+    (awaitingApproval && !Number.isFinite(deadline));
   const showClock =
     view &&
     Number.isFinite(deadline) &&
-    !expired &&
+    !elapsed &&
     (busy === "stream" ||
       busy === "approve" ||
       busy === "message" ||
@@ -478,7 +504,7 @@ export function Conversation({
             >
               {models.map((m, i) => (
                 <option key={m.grantId + (m.assignmentId ?? "")} value={i}>
-                  {agentName(m.agentId)} · {m.model}
+                  {m.agentName || agentName(m.agentId)} · {m.model}
                   {models.length > 1 ? ` · ${m.routeId.slice(0, 8)}` : ""}
                 </option>
               ))}
@@ -510,6 +536,9 @@ export function Conversation({
             deadline={deadline}
             approval={awaitingApproval}
             followUp={!busy && view.state === "complete"}
+            timing={view}
+            idleExpiry={idleExpiry}
+            resumedAt={resumedAt}
           />
         )}
       </header>
@@ -552,6 +581,7 @@ export function Conversation({
             <ContextPreview
               context={context}
               eligible={!!model}
+              autoRead={model?.autoReadWorkload}
               incomplete={incomplete}
             />
           ) : !id && !loading ? (
@@ -635,7 +665,9 @@ export function Conversation({
           {busy && (
             <p role="status" className="m-0 text-sm text-text-secondary">
               {busy === "stream" && elapsed
-                ? "Investigation time limit reached. Waiting for the final status."
+                ? view?.timingV2
+                  ? "Investigation authorization expired. Waiting for the final status."
+                  : "Investigation time limit reached. Waiting for the final status."
                 : busy === "stream"
                   ? states[status ?? "running"] || "Analyzing"
                   : busy === "stop"
@@ -659,9 +691,16 @@ export function Conversation({
                 <span className="size-2 rounded-full bg-accent" />
                 {view.reason === "selection_unavailable"
                   ? unavailableLogMessage
-                  : (deadlineNotice(view.state, elapsed) ??
-                    states[view.state] ??
-                    "Unavailable")}
+                  : idleExpired && view.state === "paused"
+                    ? "The resume window has ended. Start a new thread to continue."
+                    : (deadlineNotice(
+                        view.state,
+                        elapsed,
+                        view.timingV2,
+                        view.reason,
+                      ) ??
+                      states[view.state] ??
+                      "Unavailable")}
                 {view.state === "paused" && view.canFollowUp && !expired && (
                   <Button
                     size="sm"

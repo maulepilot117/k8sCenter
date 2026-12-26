@@ -13,19 +13,23 @@ import (
 // ModelChoice is deliberately smaller than a grant, agent revision or
 // Decision. Never expose targets, principals, instructions or session IDs.
 type ModelChoice struct {
-	GrantID      string    `json:"grantId"`
-	AssignmentID string    `json:"assignmentId,omitempty"`
-	RouteID      string    `json:"routeId"`
-	RouteRev     int64     `json:"routeRev"`
-	Model        string    `json:"model"`
-	AgentID      string    `json:"agentId"`
-	AgentRev     int64     `json:"agentRev"`
-	Tools        []string  `json:"tools"`
-	Fields       []string  `json:"fields"`
-	Profile      string    `json:"profile"`
-	Strict       bool      `json:"strict"`
-	Level        int       `json:"level"`
-	ExpiresAt    time.Time `json:"expiresAt"`
+	PolicyRev        int64     `json:"policyRev"`
+	AutoReadWorkload bool      `json:"autoReadWorkload,omitempty"`
+	DefaultFor       []string  `json:"defaultFor,omitempty"`
+	AgentName        string    `json:"agentName,omitempty"`
+	GrantID          string    `json:"grantId"`
+	AssignmentID     string    `json:"assignmentId,omitempty"`
+	RouteID          string    `json:"routeId"`
+	RouteRev         int64     `json:"routeRev"`
+	Model            string    `json:"model"`
+	AgentID          string    `json:"agentId"`
+	AgentRev         int64     `json:"agentRev"`
+	Tools            []string  `json:"tools"`
+	Fields           []string  `json:"fields"`
+	Profile          string    `json:"profile"`
+	Strict           bool      `json:"strict"`
+	Level            int       `json:"level"`
+	ExpiresAt        time.Time `json:"expiresAt"`
 }
 
 type PersonalSettings struct {
@@ -37,6 +41,11 @@ type PersonalSettings struct {
 // PersonalSettings reuses the full eligibility path, including live target
 // reads as the caller. Listing choices grants neither consent nor authority.
 func (s *Service) PersonalSettings(ctx context.Context, u *auth.User, cluster string) (PersonalSettings, error) {
+	return s.SettingsForTarget(ctx, u, cluster, "", "")
+}
+
+// Contextual pickers can only narrow the usual catalog. Never return pin lists.
+func (s *Service) SettingsForTarget(ctx context.Context, u *auth.User, cluster, generation, target string) (PersonalSettings, error) {
 	var zero PersonalSettings
 	if s.Router == nil || s.Router.Store == nil || s.Agents == nil || s.Agents.Store == nil || u == nil || u.ID == "" || u.SessionID == "" {
 		return zero, contract.ErrDispatchUnavailable
@@ -46,7 +55,7 @@ func (s *Service) PersonalSettings(ctx context.Context, u *auth.User, cluster st
 	if err != nil {
 		return zero, err
 	}
-	if p.ClusterID != cluster || p.BindingID == "" || !ValidPolicies(p) {
+	if p.ClusterID != cluster || p.BindingID == "" || !ValidPolicies(p) || target != "" && (generation == "" || p.Generation != generation) {
 		return zero, contract.ErrConflict
 	}
 	choices, incomplete := personalCandidates(p, contract.Scope{ActorID: u.ID, Groups: u.KubernetesGroups})
@@ -66,7 +75,11 @@ func (s *Service) PersonalSettings(ctx context.Context, u *auth.User, cluster st
 		if q.BindingID != p.BindingID || q.Generation != p.Generation || q.PolicyRev != p.Revision {
 			return zero, contract.ErrConflict
 		}
+		if target != "" && !slices.Contains(q.Targets, target) {
+			continue
+		}
 		out.Models = append(out.Models, ModelChoice{
+			PolicyRev: q.PolicyRev, DefaultFor: d.DefaultFor, AgentName: d.AgentName, AutoReadWorkload: d.AutoReadWorkload,
 			GrantID: choice.grant, AssignmentID: q.AssignmentID, RouteID: q.RouteID, RouteRev: q.RouteRev,
 			Model: q.Model, AgentID: q.AgentID, AgentRev: q.AgentRev, Profile: q.Profile,
 			Fields: q.Fields, Tools: append([]string{}, q.Tools...), Strict: d.Strict, Level: d.Level, ExpiresAt: q.ExpiresAt.UTC(),

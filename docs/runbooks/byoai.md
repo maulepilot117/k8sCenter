@@ -344,3 +344,57 @@ cross-compilation provide no hardware measurements.
    outcomes. Exclude credentials, identifiable infrastructure, raw tool logs
    and conversations. Each report covers one mode. Require all modes and
    separate pilot and rollback sign-off. Repeat failed gates before resuming.
+
+## Investigation model timeouts
+
+Set these environment variables on the backend using positive Go durations
+such as `15s` or `5m`. Restart the backend after changing them.
+
+| Backend variable | Default | What it limits |
+| --- | --- | --- |
+| `KUBECENTER_AI_MODELCONNECTTIMEOUT` | `15s` | Initial DNS checks, then a separate window of the same length shared by DNS revalidation, TCP connection and TLS handshake. |
+| `KUBECENTER_AI_MODELFIRSTRESPONSETIMEOUT` | `300s` | Time from final authorization on the verified connection to the first response body byte. Headers alone do not reset this deadline. |
+| `KUBECENTER_AI_MODELIDLETIMEOUT` | `120s` | Maximum gap between reads that return body bytes. Each such read restarts the timer. |
+
+For a local model with a slow cold start, adjust the first-response timeout.
+A stream that keeps making progress can run until the earliest applicable
+run, session, scope or consent deadline. Cancellation still interrupts it.
+These settings leave setup probes, discovery, identity exchanges and MCP
+calls on their existing limits.
+
+### Agent execution time and workload defaults
+
+In **AI Settings → Agents**, set the optional active-time limit to `0` for
+no agent cap or choose 1–900 seconds. Built-in agents and new drafts default
+to zero. Published custom revisions keep their saved limits. The clock runs
+during queueing, evidence collection and model calls. It pauses during
+approval review and while waiting for a follow-up. Switching agents can
+narrow the remaining allowance but cannot reset it.
+
+A preview and its consent last at most 15 minutes from preview creation.
+Complete and paused runs release their slot after 15 minutes of inactivity.
+Each job is bounded by the session, grant, applicable memory expiry and
+24-hour queue limit. Budgets, tool limits, worker concurrency and Stop still
+apply. After an uncertain outcome, inspect usage before trying again.
+
+1. Open **AI Settings → Cluster grants → Default agents**. Choose a published
+   assignment for each investigation type. For a Pod or Deployment, choose
+   **Workload investigations** and an agent with the dependency graph tool.
+2. To let that assignment send read-only workload evidence without a prompt,
+   select **Allow read-only workload investigations without approval**.
+   This is optional. Review the destination, audience and exact targets first.
+   The permission covers the question, instructions, conversation, dependency
+   counts and allowed Deployment status, including follow-ups. Keep it off
+   when users need to inspect each export.
+3. Choose **Save defaults**. Start a new investigation from an allowed
+   workload and check the selected agent and model. Reopen the picker after
+   a policy change. Changing policy revision can invalidate existing threads.
+4. To restore approval prompts, clear the checkbox and save. Select **No
+   default** to reset a shortcut. Existing approval rules continue to cover
+   ordinary chat and all other assignments. Logs, attached memory, monitor
+   runs and writes do not receive automatic approval from this option.
+
+A missing or incompatible grant cannot be fixed by selecting a default.
+Check model eligibility, the published agent revision, read access, the
+resource UID and the cluster registration. A default grants no new Kubernetes
+permissions. All requests still pass the same dispatch and accounting checks.

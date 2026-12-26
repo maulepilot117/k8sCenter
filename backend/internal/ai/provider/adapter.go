@@ -56,6 +56,7 @@ type protocol interface {
 }
 
 type boundedAdapter struct {
+	investigation bool
 	synthetic     bool
 	model         ai.Model
 	protocol      protocol
@@ -148,7 +149,12 @@ func (a *boundedAdapter) start(parent context.Context, r ai.Route) (context.Cont
 		r.ID != s.RouteID || r.Revision != s.RouteRev || r.Model != s.Model || a.timeout <= 0 || a.responseBytes <= 0 {
 		return nil, nil, errRejected
 	}
-	deadline := now.Add(min(a.timeout, maxDuration))
+	limit := min(a.timeout, maxDuration)
+	if a.investigation {
+		parent = ai.WithModelRequest(parent)
+		limit = a.timeout
+	}
+	deadline := now.Add(limit)
 	if s.ExpiresAt.Before(deadline) {
 		deadline = s.ExpiresAt
 	}

@@ -143,6 +143,7 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 		return missing()
 	}
 	var h history
+	var snapshot *runningSnapshot
 	var rev int64
 	r := i.lookup(id)
 	if r != nil {
@@ -151,17 +152,33 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 		if r.owner != u.ID || r.cluster != cluster || stream != nil && r.session != u.SessionID {
 			return missing()
 		}
-		if stream == nil {
-			r.mu.Lock()
-		} else if !r.mu.TryLock() {
-			// The provider can hold the run lock beyond a segment deadline.
-			return InvestigationView{}, 0, contract.ErrConflict
+		for !r.mu.TryLock() {
+			if stream != nil {
+				return InvestigationView{}, 0, contract.ErrConflict
+			}
+			if snapshot = r.running.Load(); snapshot != nil {
+				break
+			}
+			// A dispatch may still be committing its initial state. Never
+			// wait for the model response to open a thread or list history.
+			select {
+			case <-ctx.Done():
+				return missing()
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
-		defer r.mu.Unlock()
-		if r.run == nil || r.h.Temporary && (u.SessionID != r.session || !r.deadline.After(time.Now())) {
-			return missing()
+		if snapshot != nil {
+			h, rev = snapshot.h, snapshot.rev
+			if h.Temporary && (u.SessionID != r.session || !snapshot.deadline.After(time.Now())) {
+				return missing()
+			}
+		} else {
+			defer r.mu.Unlock()
+			if r.run == nil || r.h.Temporary && (u.SessionID != r.session || !r.deadline.After(time.Now())) {
+				return missing()
+			}
+			h, rev = r.h, r.rev
 		}
-		h, rev = r.h, r.rev
 	} else {
 		t, err := i.store.LoadThread(ctx, u.ID, cluster, id)
 		if err != nil || json.Unmarshal(t.Data, &h) != nil || h.Temporary {
@@ -188,7 +205,21 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 		return InvestigationView{}, 0, stream.next(h, u.SessionID, r)
 	}
 	q := h.Sources[len(h.Sources)-1].Scope
-	v := InvestigationView{ID: id, JobID: h.JobID, State: h.State, Temporary: h.Temporary, AgentID: q.AgentID, AgentRev: q.AgentRev, Messages: slices.Clone(h.Messages)}
+	v := InvestigationView{TimingV2: h.TimingV2, ID: id, JobID: h.JobID, State: h.State, Temporary: h.Temporary, AgentID: q.AgentID, AgentRev: q.AgentRev, Messages: slices.Clone(h.Messages)}
+	if snapshot != nil {
+		if r.lifetime.Err() != nil || r.running.Load() != snapshot || !snapshot.deadline.After(time.Now()) {
+			// The snapshot changed during authorization. Read the settled
+			// result through the normal, newly authorized detail path.
+			if ctx.Err() != nil || r.lifetime.Err() != nil || !snapshot.deadline.After(time.Now()) {
+				return missing()
+			}
+			return i.readAuthorized(ctx, u, cluster, id, nil)
+		}
+		if r.session == u.SessionID {
+			v.ActiveDeadline = snapshot.activeDeadline
+		}
+		r = nil // Never inspect mutable run fields outside its lock.
+	}
 	v.Intent, v.Target = q.Intent, q.ContextTarget
 	v.Scope = &InvestigationScope{
 		ClusterID: q.ClusterID, Generation: q.Generation, RouteID: q.RouteID, RouteRev: q.RouteRev,
@@ -206,8 +237,8 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	}
 	// A retained snapshot cannot resume. Change rechecks authorization and
 	// accepts only a resume request when the active run is paused.
-	active := r != nil && r.session == u.SessionID && r.deadline.After(time.Now()) && r.lifetime.Err() == nil
-	if h.State == "paused" {
+	active := r != nil && r.session == u.SessionID && r.available(time.Now()) && r.lifetime.Err() == nil
+	if h.State == "paused" || h.Reason == "active_timeout" {
 		v.Reason = h.Reason
 	}
 	v.CanFollowUp = new(active && r.parked && (h.State == "complete" || h.State == "paused" && v.Reason != selectionUnavailable))
@@ -219,6 +250,9 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	}
 	for _, e := range h.Evidence {
 		v.Evidence = append(v.Evidence, Observation{ID: e.ID, Kind: e.Kind, Target: e.Target, ObservedAt: e.ObservedAt, Text: string(e.Sanitized), Incomplete: e.Incomplete, Truncated: e.Truncated})
+	}
+	if active {
+		r.timing(&v)
 	}
 	if active && v.State == "awaiting_consent" {
 		preview := r.preview.Request

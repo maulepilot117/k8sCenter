@@ -1722,3 +1722,19 @@ as for 000045 before running from backend/
 Unset the variable and verify one clean version 63 row. Rollback refuses
 while a trial or remediation.simulate audit event remains. Keep version 64
 on refusal.
+
+000065 Interactive wait limits and automatic consent
+
+The 15-minute interactive wait starts when a worker parks a job. For jobs
+parked by an older writer, use creation time. The original job deadline
+still applies. Background jobs retain their existing review window.
+Existing consent records default to automatic=false.
+
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 65
+
+Unset the variable and verify one clean version 64 row. Rollback refuses
+while any interactive job is waiting or any automatic consent record
+remains, including expired approvals. Keep version 65 on refusal.

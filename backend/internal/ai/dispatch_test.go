@@ -408,7 +408,7 @@ func TestAITransferBoundary(t *testing.T) {
 		first.ExpiresAt = time.Now().Add(10 * time.Second)
 		store.stream = func(ctx context.Context, _ func(contract.Delta) error) error {
 			end, ok := ctx.Deadline()
-			if !ok || !end.After(first.ExpiresAt) || end.After(c.ExpiresAt) {
+			if !ok || !end.After(first.ExpiresAt) || !end.After(now.Add(5*time.Minute)) || end.After(c.ExpiresAt) {
 				return errors.New("bad deadline")
 			}
 			return nil

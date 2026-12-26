@@ -36,6 +36,9 @@ type PreparedTransfer interface {
 // resolve a current session, pinned agent revision and every evidence source.
 // Prepare may encode the request but must not contact the provider.
 type Dispatcher struct {
+	// Set only by the in-process interactive engine that enforces active time.
+	interactive bool
+	automatic   bool
 	Store       DispatchStore
 	Service     *Service
 	Authorize   func(context.Context, contract.Request) (*auth.User, time.Time, error)
@@ -147,10 +150,10 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	decision.Scope.AgentPin = ""
 	now := time.Now()
 	agentEnd := d.PreviewedAt.Add(time.Duration(agent.MaxSeconds) * time.Second)
-	if d.PreviewedAt.After(now) || !agentEnd.After(now) {
+	if d.PreviewedAt.After(now) || !d.interactive && agent.MaxSeconds > 0 && !agentEnd.After(now) {
 		return deny(contract.ErrConsentRequired)
 	}
-	if agentEnd.Before(sessionEnd) {
+	if !d.interactive && agent.MaxSeconds > 0 && agentEnd.Before(sessionEnd) {
 		sessionEnd = agentEnd
 	}
 	decision.Strict = decision.Strict || d.Purpose == "probe"
@@ -185,7 +188,7 @@ func (d *Dispatcher) Approve(ctx context.Context, id, jobID, grantID string, q c
 		return contract.Consent{}, contract.ErrDispatchDenied
 	}
 	now := time.Now()
-	expiry := d.PreviewedAt.Add(15 * time.Minute)
+	expiry := d.PreviewedAt.Add(contract.ConsentLifetime)
 	if d.PreviewedAt.IsZero() || d.PreviewedAt.After(now) || !expiry.After(now) {
 		return contract.Consent{}, contract.ErrConsentRequired
 	}
@@ -207,7 +210,7 @@ func (d *Dispatcher) Approve(ctx context.Context, id, jobID, grantID string, q c
 	}
 	scope := cloneScope(q.Scope)
 	scope.Groups = nil
-	c := contract.Consent{ID: id, JobID: jobID, GrantID: grantID, Purpose: d.Purpose, Scope: scope, Digest: expected, Strict: strict, ExpiresAt: expiry.UTC().Truncate(time.Microsecond)}
+	c := contract.Consent{Automatic: d.automatic, ID: id, JobID: jobID, GrantID: grantID, Purpose: d.Purpose, Scope: scope, Digest: expected, Strict: strict, ExpiresAt: expiry.UTC().Truncate(time.Microsecond)}
 	if err := d.Store.SaveConsent(ctx, c); err != nil {
 		return contract.Consent{}, dispatchError(err)
 	}
@@ -297,6 +300,9 @@ func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.
 		return contract.Usage{}, contract.ErrConsentRequired
 	}
 	deadline := time.Now().Add(2 * time.Minute)
+	if d.Purpose == "investigation" {
+		deadline = c.ExpiresAt
+	}
 	// Heartbeats can extend this lease without changing its epoch. The live
 	// epoch and expiry are checked by the store before and during transfer.
 	for _, end := range []time.Time{sessionEnd, c.ExpiresAt, c.Scope.ExpiresAt} {

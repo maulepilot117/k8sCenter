@@ -41,6 +41,10 @@ type Config struct {
 // KUBECENTER_AI_ENABLED defaults to false. Missing
 // dependencies disable only AI, so recovery and cluster management still work.
 type AIConfig struct {
+	ModelConnectTimeout       time.Duration `koanf:"modelconnecttimeout"`
+	ModelFirstResponseTimeout time.Duration `koanf:"modelfirstresponsetimeout"`
+	ModelIdleTimeout          time.Duration `koanf:"modelidletimeout"`
+
 	RemediationCanary bool   `koanf:"remediationcanary"` // Requires a separate reviewed canary binding.
 	Simulation        bool   `koanf:"simulation"` // Enables manual replays only.
 	ContentQuotaMiB   int    `koanf:"contentquotamib"`
@@ -453,6 +457,9 @@ func Load(configPath string) (*Config, error) {
 		"log.format":                   DefaultLogFormat,
 		"dev":                          DefaultDevMode,
 		"ai.enabled":                   DefaultAIEnabled,
+		"ai.modelconnecttimeout":       15 * time.Second,
+		"ai.modelfirstresponsetimeout": 300 * time.Second,
+		"ai.modelidletimeout":          120 * time.Second,
 		"clusterid":                    DefaultClusterID,
 		"audit.retentiondays":          DefaultAuditRetentionDays,
 		"changes.receiptretentiondays": DefaultChangesReceiptRetentionDays,
@@ -500,6 +507,9 @@ func Load(configPath string) (*Config, error) {
 	var cfg Config
 	if err := k.Unmarshal("", &cfg); err != nil {
 		return nil, fmt.Errorf("unmarshaling config: %w", err)
+	}
+	if cfg.AI.ModelConnectTimeout <= 0 || cfg.AI.ModelFirstResponseTimeout <= 0 || cfg.AI.ModelIdleTimeout <= 0 {
+		return nil, errors.New("AI model timeouts must be positive durations")
 	}
 
 	if err := cfg.validate(); err != nil {

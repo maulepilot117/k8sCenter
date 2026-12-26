@@ -77,7 +77,7 @@ func (q *workerQueueProbe) Dispatch(ctx context.Context, l contract.Lease) error
 	defer q.mu.Unlock()
 	q.dispatched++
 	deadline, ok := ctx.Deadline()
-	if !ok || time.Until(deadline) < 120*time.Second || time.Until(deadline) > 125*time.Second || l != q.lease {
+	if !ok || time.Until(deadline) < contract.ConsentLifetime || time.Until(deadline) > contract.ConsentLifetime+10*time.Second || l != q.lease {
 		return contract.ErrInvalidJob
 	}
 	if q.dispatched == 2 {

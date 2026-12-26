@@ -81,8 +81,9 @@ function eligible(a: AgentRevision, purpose: Purpose) {
     !p.tools.every((tool) => c.tools?.some((t) => t.id === tool))
   )
     return false;
-  if (p.agent) return a.id === p.agent;
+  if (p.agent && a.id === p.agent) return true;
   return (
+    purpose !== "change" &&
     !builtinAgentName(a.id) &&
     c.profile === p.profile &&
     p.fields.every((field) => c.fields?.includes(field))
@@ -138,6 +139,33 @@ export function guidedEdit(grant: Grant, agents: AgentRevision[]) {
     );
     if (selected) return { grant, rule, purpose, selected };
   }
+}
+
+// Editing shared access can change the audience or targets of an existing
+// assignment. Require a fresh opt-in even when strict mode was already on.
+export function replaceSharedRule(
+  grant: Grant,
+  original: PolicyRule | undefined,
+  next: PolicyRule,
+): Grant {
+  return {
+    ...grant,
+    assignments: grant.assignments?.map((a) =>
+      a.autoReadWorkload ? { ...a, autoReadWorkload: undefined } : a,
+    ),
+    rules: grant.rules.map((r) => (r === original ? next : r)),
+  };
+}
+
+export function WorkloadApprovalReset({ grant }: { grant: Grant }) {
+  if (!grant.assignments?.some((a) => a.autoReadWorkload)) return null;
+  return (
+    <Alert variant="warning">
+      Saving this grant restores approval prompts for workload investigations.
+      To allow automatic reads again, review the updated access and opt in under
+      Default agents.
+    </Alert>
+  );
 }
 
 interface Props {
@@ -266,8 +294,8 @@ export function GrantSetup({
       a.agentRev === agent?.revision,
   );
   const scopeMismatch =
-    logs &&
     agent &&
+    !builtinAgentName(agent.id) &&
     (namespaces.some((ns) => !agent.config.namespaces?.includes(ns)) ||
       (!!agent.config.actorIds?.length &&
         users.length > 0 &&
@@ -366,13 +394,7 @@ export function GrantSetup({
         updated.actorIds = audience.actorIds;
       if (edit.rule.groups || audience.groups.length)
         updated.groups = audience.groups;
-      save(
-        {
-          ...edit.grant,
-          rules: edit.grant.rules.map((r) => (r === edit.rule ? updated : r)),
-        },
-        pick,
-      );
+      save(replaceSharedRule(edit.grant, edit.rule, updated), pick);
       return;
     }
     const rule: PolicyRule = {
@@ -417,6 +439,7 @@ export function GrantSetup({
             .join(", ")}
         </p>
       )}
+      {edit && <WorkloadApprovalReset grant={edit.grant} />}
       <fieldset className="space-y-4 min-w-0" disabled={busy || checking}>
         <div className={grid}>
           <label className={label}>
@@ -567,7 +590,11 @@ export function GrantSetup({
               clusterId={policy.clusterId}
               kind={logs ? "pods" : "deployments"}
               selected={targets}
-              allowedNamespaces={logs ? agent?.config.namespaces : undefined}
+              allowedNamespaces={
+                agent && !builtinAgentName(agent.id)
+                  ? agent.config.namespaces
+                  : undefined
+              }
               onChange={setTargets}
             />
             <div className={grid}>

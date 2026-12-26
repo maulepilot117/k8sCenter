@@ -50,7 +50,11 @@ level, profile, strict mode and expiry for each choice. A request checks
 up to 32 choices with a target read budget of 128. When `incomplete` is
 true, additional choices may exist. To recheck a selection, send the
 `grantId` and optional `assignmentId` to `POST /api/v1/ai/capabilities`.
-The selection grants no consent.
+The selection grants no consent. For a contextual picker, supply the exact
+resource pin in `X-AI-Target` and its registration generation in
+`X-AI-Generation`. The result includes only choices covering that pin.
+Send the choice's `policyRev` when starting an investigation. A changed
+revision requires a fresh selection.
 
 `GET /api/v1/ai/admin/models` returns the installation's `gatewayOnly` flag
 and a `capabilities` list of up to 256 recent capability snapshots
@@ -224,12 +228,30 @@ Send both IDs to `POST /api/v1/ai/capabilities` for a shared route.
 }
 ```
 
-The server selects the model and agent from the grant. There is no default
-assignment. For a single binding, existing grants with top-level `agentId`,
+The server selects the model and agent from the grant. Even with a default
+the caller must send the assignment ID for a shared route. For a single
+binding, existing grants with top-level `agentId`,
 `agentRev` and `model` still take only `grantId`. Use one representation per
 grant. Each shared grant supports up to 64 distinct assignments, with up to
 32 rules per assignment and 32 on the grant. The complete request must fit
 within 128 KiB.
+
+In **Cluster grants → Default agents**, select a published assignment for
+each applicable investigation type and choose **Save defaults**. The
+assignment stores a `defaultFor` list. Each purpose can occur only once per
+cluster policy. Choices include `general`, `workload`, `explain-selection`,
+`review-change`, `metadata`, `connectivity`, `network-policy`, `volume` and
+the specialist analysis tool names. The picker preselects an eligible
+default and still lets the user select another eligible assignment.
+
+A custom agent needs the explicit `workload` designation to use the
+Deployment and Pod investigation shortcut. Selecting a default leaves
+approval prompts enabled. Separately enabling `autoReadWorkload` on that
+assignment permits the read-only shortcut and its follow-ups without
+prompts. This requires a current `policyRev`, restricted level 1 rules
+limited to dependency counts and optional Deployment status, and no
+workload change constraints. Clearing the workload default or editing
+shared grant rules in the UI also clears the approval exception.
 
 ## Rotating encryption keys
 
@@ -355,9 +377,11 @@ For queued calls use `Dispatcher.Send` so the reservation, consent claim,
 lease marker and audit attempt commit together.
 Never reuse an attempt ID or automatically retry a failed exchange.
 Timeouts and failed settlements retain the reservation. The provider
-contract limits each exchange to 1 MiB of serialized input, 4 MiB of
-decoded response and two minutes, subject to tighter scope, model and
-caller limits. Provider protocols must honor cancellation and supply a
+contract limits each exchange to 1 MiB of serialized input and 4 MiB of
+decoded response, subject to tighter scope, model and caller limits.
+Investigation streams use [connection, first-response and idle timeouts](../../../docs/runbooks/byoai.md#investigation-model-timeouts)
+within the authorized run. Other adapter calls retain their two-minute
+ceiling. Provider protocols must honor cancellation and supply a
 conservative input token bound before dispatch. No live provider is
 connected in this phase.
 
@@ -871,14 +895,15 @@ messages, excerpts and model output as untrusted text. Never render as HTML.
 
 Contextual starts add `intent`, the cluster registration `generation`, a
 `tool` and an exact `target` such as `apps/v1/deployments/dev/web/<uid>`.
-Each start creates a separate investigation and requires fresh consent.
+Each start creates a separate investigation. Fresh consent is required
+unless the assignment explicitly enables automatic workload reads.
 Send only a question and references. The backend re-reads the resource
 with the caller's permissions on the selected cluster. A stale registration
 or a replacement object invalidates the request.
 
 | Intent | Required access and evidence |
 | --- | --- |
-| `investigate` | For a Deployment or Pod, use SRE with `dependency-graph` and the `graph` field. If the grant also permits `deployment-status` and the `status` field, the first Deployment preview includes a separate health observation. Related reads are limited to authorized pins in the same namespace. A partial graph cannot prove a dependency is absent. Other supported resources require an agent with `metadata`. |
+| `investigate` | For a Deployment or Pod, use SRE or the designated custom workload agent with `dependency-graph` and the `graph` field. If the grant also permits `deployment-status` and the `status` field, the first Deployment request includes a separate health observation. Related reads are limited to authorized pins in the same namespace. A partial graph cannot prove a dependency is absent. Other supported resources require an agent with `metadata` or the applicable specialist tool. |
 | `explain-selection` | Use a balanced or extended agent with the `logs` tool and field on a single-container Pod. Supply inclusive RFC 3339 timestamps `since` and `until` within the last hour, with up to nine fractional digits. The backend filters timestamped lines before projection, including all lines sharing either endpoint. It withholds malformed or truncated excerpts and any selection missing either endpoint. |
 | `review-change` | For a Deployment or Service, use an agent with effective level 2 or 3 and `metadata`. A Deployment also supports `deployment-status` with the `status` field. This action reads the live object only. Keep draft YAML local. |
 

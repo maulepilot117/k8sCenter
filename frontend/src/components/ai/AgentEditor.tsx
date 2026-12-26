@@ -138,7 +138,10 @@ export function AgentEditor({ settings, reload }: Props) {
                   <td className="whitespace-nowrap p-3">
                     Level {a.config.maxLevel}
                     <p className="text-xs text-text-muted">
-                      {a.config.maxCalls} calls · {a.config.maxSeconds}s
+                      {a.config.maxCalls} calls ·{" "}
+                      {a.config.maxSeconds === 0
+                        ? "No active time limit"
+                        : `${a.config.maxSeconds}s active`}
                     </p>
                   </td>
                   <td className="p-3 max-sm:col-span-2 max-sm:pt-0">
@@ -736,16 +739,21 @@ function AgentForm({
           />
         </label>
         <label className={label}>
-          Time limit (seconds)
+          Active time limit (seconds)
           <input
             name="maxSeconds"
             type="number"
-            min={1}
+            min={0}
             max={900}
             defaultValue={initial.maxSeconds}
             required
             className={input}
+            aria-describedby="agent-time-help"
           />
+          <span id="agent-time-help" className="text-xs font-normal">
+            Set 0 for no active time limit, or 1–900 seconds. Time pauses during
+            approval and between turns. Session expiry still applies.
+          </span>
         </label>
         <label className={label}>
           Byte limit

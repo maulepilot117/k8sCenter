@@ -1,6 +1,21 @@
 import { expect, test } from "bun:test";
 import { validThread } from "@/lib/ai-api.ts";
-import { agentName, eligiblePods, parseAnswer } from "./ai-session.ts";
+import {
+  agentName,
+  approvalDeadline,
+  eligiblePods,
+  parseAnswer,
+} from "./ai-session.ts";
+
+test("approval is bounded by the earlier of authorization and preview expiry", () => {
+  const early = "2026-12-01T00:00:00Z";
+  const late = "2026-12-01T00:15:00Z";
+  expect(approvalDeadline(late, early)).toBe(Date.parse(early));
+  expect(approvalDeadline(early, late)).toBe(Date.parse(early));
+  expect(approvalDeadline(early)).toBe(Date.parse(early));
+  expect(approvalDeadline(early, "invalid")).toBeNaN();
+  expect(approvalDeadline("invalid", late)).toBeNaN();
+});
 
 test("display the Deployment built-in by name", () => {
   expect(agentName("deployment")).toBe("Deployment");

@@ -364,6 +364,9 @@ func (s *Server) handleAIPolicies(w http.ResponseWriter, r *http.Request) {
 		if p.ClusterID != e.ClusterID {
 			return nil, contract.ErrConflict
 		}
+		if err := s.AI.CheckAgentDefaults(ctx, p); err != nil {
+			return nil, err
+		}
 		if req.GuidedGrant != nil {
 			var id string
 			if json.Unmarshal(req.GuidedGrant, &id) != nil || !validConnectionID(id) {

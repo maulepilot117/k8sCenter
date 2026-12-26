@@ -30,7 +30,7 @@ func (s *Server) handleAISettings(w http.ResponseWriter, r *http.Request) {
 	entry := contract.AuditEntry{ActorID: u.ID, ClusterID: cluster, Action: "eligibility.check"}
 	err := ai.RunAudited(ctx, s.AI.Audit, entry, func(_ *contract.AuditEntry) error {
 		var err error
-		out, err = s.AI.PersonalSettings(ctx, u, cluster)
+		out, err = s.AI.SettingsForTarget(ctx, u, cluster, r.Header.Get("X-AI-Generation"), r.Header.Get("X-AI-Target"))
 		return err
 	})
 	if err != nil {

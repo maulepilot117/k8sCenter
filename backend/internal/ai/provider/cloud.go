@@ -190,7 +190,11 @@ func (p *cloudProtocol) authorize(req *http.Request, body []byte, b ai.CloudBind
 		if b.Identity == nil {
 			return ErrAuthentication
 		}
-		client = &http.Client{Transport: &identityTransport{ctx: req.Context(), endpoint: p.authority, transport: b.Identity},
+		// Identity exchanges retain the short attempt bound even when
+		// generation can continue for the remainder of a longer run.
+		identityCtx, cancel := context.WithTimeout(req.Context(), maxDuration)
+		defer cancel()
+		client = &http.Client{Transport: &identityTransport{ctx: identityCtx, endpoint: p.authority, transport: b.Identity},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	var key string

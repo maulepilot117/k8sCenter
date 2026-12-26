@@ -76,17 +76,22 @@ func (s *AIStore) ConfigurePools(ctx context.Context, shared, interactive, backg
 	})
 }
 
+// Match contract.ConsentLifetime independently of the immutable job deadline.
+// Older writers did not timestamp pauses. Bound those waits by creation time.
+const waitExpiry = `coalesce(waiting_since,created_at)+interval '15 minutes'`
+const liveWait = `status<>'waiting' OR pool<>'interactive' OR ` + waitExpiry + `>clock_timestamp()`
+
 // Abandoned reads can be reclaimed directly without creating a 21st queued
 // job. Never retry a submitted write or an unconfirmed provider transfer.
 func expireJobs(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `WITH ended AS (
 		SELECT id FROM ai_jobs WHERE status IN ('queued','running','waiting')
-		AND (deadline <= clock_timestamp() OR (lease_until <= clock_timestamp()
+		AND (deadline <= clock_timestamp() OR NOT (`+liveWait+`) OR (lease_until <= clock_timestamp()
 		  AND (operation_id IS NOT NULL OR attempt_id IS NOT NULL OR retries>=2)))
 		FOR UPDATE SKIP LOCKED)
-		UPDATE ai_jobs j SET worker_id=NULL,lease_until=NULL,status=CASE
+		UPDATE ai_jobs j SET worker_id=NULL,lease_until=NULL,waiting_since=NULL,consent_wake=NULL,status=CASE
 			WHEN operation_id IS NOT NULL OR attempt_id IS NOT NULL THEN 'uncertain'
-			WHEN deadline<=clock_timestamp() THEN 'expired' ELSE 'failed' END
+			WHEN status='waiting' OR deadline<=clock_timestamp() THEN 'expired' ELSE 'failed' END
 		FROM ended WHERE j.id=ended.id`)
 	return err
 }
@@ -321,10 +326,10 @@ func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, all
 				(status='running' AND lease_until<=clock_timestamp() AND retries<2
 				 AND attempt_id IS NULL AND operation_id IS NULL))
 			ORDER BY (pool='interactive') DESC,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-			UPDATE ai_jobs j SET status='running',worker_id=$3,epoch=epoch+1,consent_wake=NULL,
+			UPDATE ai_jobs j SET status='running',worker_id=$3,epoch=epoch+1,consent_wake=NULL,waiting_since=NULL,
 				retries=retries+(status='running')::int,
 				lease_until=least(deadline,clock_timestamp()+$4::interval)
-			FROM next WHERE j.id=next.id AND deadline>clock_timestamp()
+			FROM next WHERE j.id=next.id AND deadline>clock_timestamp() AND (`+liveWait+`)
 			RETURNING j.id::text,worker_id,epoch,lease_until`, pool, interactiveOnly, workerID, contract.LeaseDuration).
 			Scan(&l.JobID, &l.WorkerID, &l.Epoch, &l.ExpiresAt)
 		if errors.Is(err, pgx.ErrNoRows) {

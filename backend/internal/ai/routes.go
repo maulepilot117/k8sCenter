@@ -135,7 +135,11 @@ func (r *Router) bindExpected(ctx context.Context, s contract.Scope, expected *R
 	if expected != nil && *expected != route {
 		return nil, nil, contract.ErrConnectionNotFound
 	}
-	tr, err := r.Destinations.transport(ctx, route.Origin+route.FixedPath, route.TrustRef)
+	var model *ModelTimeouts
+	if ctx.Value(modelRequestKey{}) == true {
+		model = &r.Destinations.ModelTimeouts
+	}
+	tr, err := r.Destinations.newTransport(ctx, route.Origin+route.FixedPath, route.TrustRef, model)
 	if err != nil {
 		return nil, nil, err
 	}

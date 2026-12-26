@@ -38,6 +38,7 @@ func PrepareTransfer(d Dependencies, q contract.Request, purpose string) (ai.Pre
 			base.contextTokens = *base.model.ContextLimit
 		}
 	case "investigation":
+		base.investigation = true
 	default:
 		return nil, errRejected
 	}

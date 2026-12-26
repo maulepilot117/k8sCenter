@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// ConsentLifetime is a security boundary, independent of the agent's execution budget.
+const ConsentLifetime = 15 * time.Minute
+
 var (
 	ErrConsentRequired     = errors.New("AI transfer needs a new preview and consent")
 	ErrDispatchDenied      = errors.New("AI transfer denied")
@@ -24,6 +27,7 @@ type TransferPreview struct {
 // Consent binds the initial payload and the entire approved envelope.
 // A strict consent authorizes exactly one attempt with that digest.
 type Consent struct {
+	Automatic                   bool // issued by an explicit workload policy, never a browser field
 	ID, JobID, GrantID, Purpose string
 	Scope                       Scope
 	Digest                      [32]byte
