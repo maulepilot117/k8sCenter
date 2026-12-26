@@ -96,6 +96,7 @@ func (c transferCluster) DynamicClientForCluster(context.Context, string, string
 }
 
 type transferRecorder struct {
+	answer    string
 	proposals []contract.ToolProposal
 	truncated bool
 	calls     int
@@ -127,8 +128,15 @@ data: [DONE]
 
 `
 	bodyText := reply
+	if r.answer != "" {
+		encoded, err := json.Marshal(r.answer)
+		if err != nil {
+			return nil, err
+		}
+		bodyText = strings.Replace(bodyText, `"ok"`, string(encoded), 1)
+	}
 	if r.truncated {
-		bodyText = strings.ReplaceAll(reply, `"finish_reason":"stop"`, `"finish_reason":"length"`)
+		bodyText = strings.ReplaceAll(bodyText, `"finish_reason":"stop"`, `"finish_reason":"length"`)
 	}
 	if len(r.proposals) > 0 {
 		calls := make([]map[string]any, len(r.proposals))

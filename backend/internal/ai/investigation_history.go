@@ -258,8 +258,11 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	if h.State == "paused" || h.Reason == "active_timeout" {
 		v.Reason = h.Reason
 	}
-	if h.State == "denied" && h.Reason == "output_limit" {
-		v.Reason, v.OutputTokenLimit = h.Reason, h.OutputTokenLimit
+	if h.outputDenied() {
+		v.Reason = h.Reason
+		if h.Reason == "output_limit" {
+			v.OutputTokenLimit = h.OutputTokenLimit
+		}
 	}
 	v.CanFollowUp = new(active && r.parked && (h.State == "complete" || h.State == "paused" && v.Reason != selectionUnavailable))
 	// Match the stream's lease boundary. An approved run (including a

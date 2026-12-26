@@ -840,6 +840,7 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 		t.Fatal("accepted missing policy revision", err)
 	}
 	in.PolicyRev = p.Revision
+	rec.answer = "Two replicas ready.\nAuthorization: Bearer synthetic-canary"
 	id, err := i.Start(ctx, u, "local", in)
 	must(err)
 	l, err := s.Claim(ctx, uuid.NewString(), "shared")
@@ -897,6 +898,9 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 	if v.State != "complete" || rec.calls != 1 || v.Preview != nil || !v.TimingV2 || v.IdleExpiresAt == nil || v.ActiveDeadline != nil {
 		t.Fatal("unexpected auto-read result", v.State, rec.calls)
 	}
+	if v.Messages[len(v.Messages)-1].Content != "Two replicas ready.\n[Sensitive value removed]" {
+		t.Fatal("history did not contain only the screened answer")
+	}
 	var n int
 	must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_consents c JOIN ai_dispatches d ON d.consent_id=c.id WHERE c.job_id=$1 AND c.strict AND d.outcome='success'", l.JobID).Scan(&n))
 	if n != 1 {
@@ -933,7 +937,56 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 	if action, err := i.Next(ctx, l); err != nil || action != "investigate" || reads != 2 {
 		t.Fatal("follow-up lost fresh read", action, reads, err)
 	}
+	rec.answer = "Bearer blocked-canary"
+	must(i.Dispatch(ctx, l))
+	if strings.Contains(string(rec.body), "synthetic-canary") || !strings.Contains(string(rec.body), "[Sensitive value removed]") {
+		t.Fatal("follow-up did not use the screened answer")
+	}
+	if action, err := i.Next(ctx, l); err != nil || action != "parked" {
+		t.Fatal(action, err)
+	}
+	checkFiltered := func(id string, job string) {
+		t.Helper()
+		v, err := i.Detail(ctx, u, "local", id)
+		must(err)
+		if v.State != "denied" || v.Reason != "output_filtered" || v.OutputTokenLimit != 0 || v.Messages[len(v.Messages)-1].Role != "user" || *v.CanFollowUp {
+			t.Fatal("expected a terminal filtering verdict", v.State, v.Reason)
+		}
+		var status, outcome string
+		must(db.Pool.QueryRow(ctx, "SELECT j.status, d.outcome FROM ai_jobs j JOIN ai_consents c ON c.job_id=j.id JOIN ai_dispatches d ON d.consent_id=c.id WHERE j.id=$1 ORDER BY d.outcome LIMIT 1", job).Scan(&status, &outcome))
+		if status != "failed" || outcome != "success" {
+			t.Fatal("unexpected job or settlement", status, outcome)
+		}
+		var cursor string
+		for seq := int64(0); seq < 32; seq++ {
+			event, done, err := i.NextEvent(ctx, u, "local", id, seq, cursor)
+			must(err)
+			if done {
+				return
+			}
+			if event.Payload != nil && strings.Contains(event.Payload.Text, "canary") {
+				t.Fatal("unsafe answer replay")
+			}
+			cursor = event.Cursor
+		}
+		t.Fatal("filtered replay did not terminate")
+	}
+	checkFiltered(id, l.JobID)
+	in.Temporary = true
+	id, err = i.Start(ctx, u, "local", in)
+	must(err)
+	l, err = s.Claim(ctx, uuid.NewString(), "shared")
+	must(err)
+	if action, err := i.Next(ctx, l); err != nil || action != "investigate" {
+		t.Fatal(action, err)
+	}
+	must(i.Dispatch(ctx, l))
+	if action, err := i.Next(ctx, l); err != nil || action != "parked" {
+		t.Fatal(action, err)
+	}
+	checkFiltered(id, l.JobID)
 	must(i.Stop(ctx, u, "local", id, uuid.NewString()))
+	in.Temporary = false
 	in.Intent, in.Tool, in.Target, in.Generation = "", "", "", ""
 	id, err = i.Start(ctx, u, "local", in)
 	must(err)
@@ -944,7 +997,7 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 	}
 	v, err = i.Detail(ctx, u, "local", id)
 	must(err)
-	if v.State != "awaiting_consent" || v.Preview == nil || !v.Strict || v.ApprovalExpiresAt == nil || rec.calls != 1 {
+	if v.State != "awaiting_consent" || v.Preview == nil || !v.Strict || v.ApprovalExpiresAt == nil || rec.calls != 3 {
 		t.Fatal("missing ordinary approval", v.State)
 	}
 	preview, err := i.Preview(ctx, u, "local", v.JobID)

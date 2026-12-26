@@ -62,7 +62,7 @@ var codeLabel = regexp.MustCompile(`(^|[^a-z0-9])([th]?otp|2fa|mfa)([^a-z0-9]|$)
 
 // Scan one base64/URL-safe run at a time. A canonical Kubernetes UID is
 // common in approved metadata. Reject other long runs and padded values.
-func opaqueText(text string) bool {
+func opaqueText(text string, original []byte, identifiers map[string]bool) bool {
 	start := 0
 	for i := 0; i <= len(text); i++ {
 		if i < len(text) {
@@ -72,7 +72,7 @@ func opaqueText(text string) bool {
 			}
 		}
 		run := text[start:i]
-		if len(run) >= 28 && !inspectionUUID.MatchString(run) {
+		if len(run) >= 28 && !inspectionUUID.MatchString(run) && !approvedRun(text, original, start, i, identifiers) {
 			return true
 		}
 		if len(run) >= 2 && credentialSyntax.MatchString(run) {
@@ -122,9 +122,14 @@ func inspectionKey(text string) string {
 // This is a heuristic backstop to field selection, never a grant to export
 // arbitrary objects. Reject the entire value on uncertainty.
 func safeText(raw []byte) bool {
+	return inspectText(raw, nil)
+}
+
+func inspectText(raw []byte, identifiers map[string]bool) bool {
 	if len(raw) > maxSourceBytes || !utf8.Valid(raw) {
 		return false
 	}
+	original := raw
 	// A single compatibility character can expand to a whole phrase.
 	// Bound decomposed bytes before allocating the inspection views.
 	if !norm.NFKD.IsNormal(raw) {
@@ -151,7 +156,7 @@ func safeText(raw []byte) bool {
 			return false
 		}
 	}
-	return !codeLabel.MatchString(text) && !manifestText(raw, text, key) && !opaqueText(text)
+	return !codeLabel.MatchString(text) && !manifestText(raw, text, key) && !opaqueText(text, original, identifiers)
 }
 
 // A credential-bearing ConfigMap key remains forbidden even if individually

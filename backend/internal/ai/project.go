@@ -32,6 +32,8 @@ type Source struct {
 	Truncated    bool
 	Raw          []byte     `json:"-"`
 	Contributors []Evidence `json:"-"`
+	// Set only by the interactive dispatcher, never by a collector or monitor.
+	investigationAnswer bool
 }
 
 func (Source) String() string   { return "[AI source]" }
@@ -126,8 +128,14 @@ func projectContent(s Source) ([]byte, error) {
 	default:
 		return nil, errProjection
 	}
-	// Text is kept whole. Reject it before normalization if it cannot fit.
-	if (s.Scope.MaxBytes > 0 && int64(len(s.Raw)) > s.Scope.MaxBytes) || !safeText(s.Raw) {
+	// Enforce the raw budget even if screening would shorten the answer.
+	if s.Scope.MaxBytes > 0 && int64(len(s.Raw)) > s.Scope.MaxBytes {
+		return nil, errProjection
+	}
+	if s.Kind == "output" && s.investigationAnswer {
+		return screenAnswer(s)
+	}
+	if !safeText(s.Raw) {
 		return nil, errProjection
 	}
 	return bytes.Clone(s.Raw), nil

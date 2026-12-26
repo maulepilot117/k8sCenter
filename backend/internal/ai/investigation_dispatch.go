@@ -369,7 +369,7 @@ func (i *Investigations) Next(ctx context.Context, l contract.Lease) (string, er
 	if err := i.store.Finish(ctx, l, status); err != nil {
 		return "", err
 	}
-	if r.h.Temporary && r.h.State == "denied" && r.h.Reason == "output_limit" {
+	if r.h.Temporary && r.h.outputDenied() {
 		// No persisted thread can serve a late subscriber. Keep only the
 		// bounded session handle, with no worker lookup or resumable job.
 		i.mu.Lock()
@@ -384,6 +384,10 @@ func (i *Investigations) Next(ctx context.Context, l contract.Lease) (string, er
 		r.parked = true
 	}
 	return "parked", nil
+}
+
+func (h *history) outputDenied() bool {
+	return h.State == "denied" && (h.Reason == "output_limit" || h.Reason == "output_filtered")
 }
 
 // Dispatch takes no user-controlled payload. Deltas stay invisible until
@@ -497,20 +501,26 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.h.State = "awaiting_consent"
 		return i.save(ctx, r, l)
 	}
+	// Only a settled, finished transfer can have a local output verdict.
+	// Do not conflate projection failure with an ambiguous send, or act
+	// on proposals accompanying a withheld answer.
 	if err == nil && finished && !truncated && len(output) > 0 {
 		d := contract.Decision{Allowed: true, Scope: r.run.Scope(), Level: r.run.limit.level}
-		var e Evidence
-		e, err = ProjectStream(d, Source{Kind: "output", Scope: d.Scope, Verb: "read", ObservedAt: time.Now().UTC(), Complete: true}, [][]byte{output})
-		if err == nil {
+		e, projectionErr := ProjectStream(d, Source{Kind: "output", Scope: d.Scope, Verb: "read", ObservedAt: time.Now().UTC(), Complete: true, investigationAnswer: true}, [][]byte{output})
+		if projectionErr != nil {
+			r.h.State, r.h.Reason = "denied", "output_filtered"
+		} else {
 			r.h.Messages = append(r.h.Messages, contract.Message{Role: "assistant", Content: string(e.Sanitized)})
 		}
 	}
 	r.clearPreview()
-	switch {
-	case truncated && err == nil:
+	if truncated && err == nil {
 		r.h.State = "denied"
 		r.h.Reason = "output_limit"
 		r.h.OutputTokenLimit = p.Request.MaxOutputTokens
+	}
+	switch {
+	case r.h.outputDenied():
 		if r.h.Temporary {
 			now := time.Now()
 			r.run.limit.pause(now)
