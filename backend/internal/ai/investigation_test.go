@@ -654,6 +654,11 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 }
 
 func TestAIInvestigationProposals(t *testing.T) {
+	t.Run("duplicate reads", func(t *testing.T) { testAIInvestigationProposals(t, false) })
+	t.Run("withheld answer", func(t *testing.T) { testAIInvestigationProposals(t, true) })
+}
+
+func testAIInvestigationProposals(t *testing.T, mixed bool) {
 	ctx := t.Context()
 	must := func(err error) {
 		t.Helper()
@@ -743,6 +748,17 @@ func TestAIInvestigationProposals(t *testing.T) {
 		if strings.Contains(string(rec.body), `"tools":`) != (len(pins) > 0) {
 			t.Fatalf("unexpected schemas on send %d", rec.calls)
 		}
+	}
+	if mixed {
+		rec.answer = "Check the service account token\n= blue-canary-73"
+		send(0)
+		next("parked")
+		v, err = i.Detail(ctx, u, "local", id)
+		must(err)
+		if v.State != "denied" || v.Reason != "output_filtered" || len(v.Messages) != 1 || len(reads) != 0 || rec.calls != 1 {
+			t.Fatal("accepted a proposal from a withheld response", v.State, len(v.Messages), len(reads), rec.calls)
+		}
+		return
 	}
 	send(0, 0) // duplicate in one response
 	send(0, 1) // repeat plus fresh read

@@ -148,7 +148,11 @@ data: [DONE]
 		if err != nil {
 			return nil, err
 		}
-		bodyText = strings.Replace(reply, `"content":"ok"`, `"tool_calls":`+string(raw), 1)
+		if r.answer == "" {
+			bodyText = strings.Replace(bodyText, `"content":"ok"`, `"tool_calls":`+string(raw), 1)
+		} else {
+			bodyText = strings.Replace(bodyText, `"content":`, `"tool_calls":`+string(raw)+`,"content":`, 1)
+		}
 		bodyText = strings.Replace(bodyText, `"finish_reason":"stop"`, `"finish_reason":"tool_calls"`, 1)
 	}
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(bodyText))}, nil

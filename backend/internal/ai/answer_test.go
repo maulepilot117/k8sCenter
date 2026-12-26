@@ -21,6 +21,11 @@ func TestInvestigationAnswerScreening(t *testing.T) {
 		{"Check dev/" + name + ".", "Check dev/" + name + "."},
 		{"Target: " + pin, "Target: " + pin},
 		{"Check Deployment/" + name, "Check Deployment/" + name},
+		{"Déploiement " + name, "Déploiement " + name},
+		{"Use blue-canary-73 for login.\npassword=blue-canary-73", ""},
+		{"Use blue canary 73.\npassword=blue-canary-73", ""},
+		{"Check the service account token\n= blue-canary-73", ""},
+		{"Check the Kubernetes Secret.\r\n: blue-canary-73", ""},
 		{"kubectl describe deployment/" + name, "kubectl describe deployment/" + name},
 		{"Pod/" + name, ""},
 		{"Check the Kubernetes Secret.", "Check the Kubernetes Secret."},
@@ -61,6 +66,23 @@ func TestInvestigationAnswerScreening(t *testing.T) {
 			}
 		}
 	}
+	dotted := name + ".prod"
+	netPin := "networking.k8s.io/v1/networkpolicies/dev/web/11111111-2222-4333-8444-555555555555"
+	d.Scope.ContextTarget = ""
+	d.Scope.Targets = []string{"apps/v1/deployments/dev/" + dotted + "/uid", netPin}
+	s.Scope = d.Scope
+	for _, value := range []string{dotted, netPin} {
+		if e, err := ProjectStream(d, s, [][]byte{[]byte(value)}); err != nil || string(e.Sanitized) != value {
+			t.Errorf("rejected dotted identifier %s", value)
+		}
+	}
+	suspect := "ghp-" + name
+	d.Scope.Targets = []string{"apps/v1/deployments/dev/" + suspect + "/uid"}
+	s.Scope = d.Scope
+	if _, err := ProjectStream(d, s, [][]byte{[]byte("Deployment/" + suspect)}); err == nil {
+		t.Error("resource prefix hid credential syntax")
+	}
+	d.Scope.Targets = []string{pin}
 	d.Scope.ContextTarget = "apps/v1/deployments/dev/another/id"
 	d.Scope.Targets = append(d.Scope.Targets, d.Scope.ContextTarget)
 	s.Scope = d.Scope

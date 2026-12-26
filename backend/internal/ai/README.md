@@ -967,10 +967,10 @@ Interactive answers receive narrowly scoped checks after settlement. Exact
 workload names, namespace/name pairs, resource/name forms and full target
 pins may pass the long-string check within the current authorized scope.
 A focused investigation uses only its selected target. Credential syntax
-and other content checks still apply. A small set of complete statements
+and other content checks still apply. A small set of complete final lines
 such as “Check the Kubernetes Secret.” may refer to a credential without
 giving its value. A standalone final password, API key, access token or
-Bearer header line with an unambiguous value can be replaced with
+Bearer header line with an unambiguous, unrepeated value can be replaced with
 `[Sensitive value removed]` when other screened text remains. Only the
 screened answer enters history, replay and later turns. Prompts, evidence,
 monitor findings and saved memory retain their own strict inspection.

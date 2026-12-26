@@ -4,33 +4,27 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // An exact pin can explain a long run, never a credential prefix, assignment,
 // manifest or disallowed character. Don't grant exceptions for normalized,
 // case-folded or embedded variants of the pin.
-func approvedRun(text string, original []byte, start, end int, identifiers map[string]bool) bool {
-	run := text[start:end]
-	if len(identifiers) == 0 || len(text) != len(original) || !identifiers[string(original[start:end])] || !strings.EqualFold(string(original[start:end]), run) {
-		return false
-	}
-	if start > 0 && !strings.ContainsRune(" \t\r\n(`'\"[*", rune(text[start-1])) {
-		return false
-	}
-	if end < len(text) && text[end] == '.' {
-		end++
-	}
-	return end == len(text) || strings.ContainsRune(" \t\r\n)`'\"]*,;:!?", rune(text[end]))
+var answerWord = regexp.MustCompile("[^ \t\r\n()`'\"\\[\\]*,;:!?]+")
+
+func approvedRun(word []byte, identifiers map[string]bool) bool {
+	return identifiers[strings.TrimSuffix(string(word), ".")]
 }
 
 // Only whole, value-free statements qualify. A free-form continuation,
 // assignment, quoted value or even a second sentence is still screened.
-var referenceLine = regexp.MustCompile(`(?im)^[ \t]*(?:[-*] )?(?:(?:check|verify|inspect) (?:the )?(?:kubernetes secrets?|secret references?|service account tokens?|imagepullsecrets)|(?:a |the )?kubernetes secret is (?:missing|unavailable|required))[.!]?[ \t]*\r?$`)
+var referenceLine = regexp.MustCompile(`(?i)^[ \t]*(?:[-*] )?(?:(?:check|verify|inspect) (?:the )?(?:kubernetes secrets?|secret references?|service account tokens?|imagepullsecrets)|(?:a |the )?kubernetes secret is (?:missing|unavailable|required))[.!]?[ \t]*$`)
 
 // A standalone final assignment has a bounded end. Do not guess where a
 // wrapped, quoted, escaped or multi-word value ends. Never return a marker
 // alone, or salvage a prefix from a partial provider stream.
-var finalAssignment = regexp.MustCompile(`(?i)^(?:authorization:[ \t]*bearer[ \t]+|(?:password|api[_-]?key|access[_-]?token)[ \t]*[:=][ \t]*)[a-z0-9_+./-]+={0,2}$`)
+var finalAssignment = regexp.MustCompile(`(?i)^(?:authorization:[ \t]*bearer[ \t]+|(?:password|api[_-]?key|access[_-]?token)[ \t]*[:=][ \t]*)([a-z0-9_+./-]+={0,2})$`)
 
 func screenAnswer(s Source) ([]byte, error) {
 	ids := make(map[string]bool)
@@ -39,7 +33,7 @@ func screenAnswer(s Source) ([]byte, error) {
 			continue
 		}
 		t, ok := parseTarget(pin)
-		if !ok || t.uid == "absent" {
+		if !ok || t.uid == "absent" || !inspectText([]byte(t.name), false) {
 			continue
 		}
 		ids[t.name] = true
@@ -51,14 +45,40 @@ func screenAnswer(s Source) ([]byte, error) {
 		}
 		ids[pin] = true
 	}
-	result := s.Raw
-	if i := bytes.LastIndexByte(bytes.TrimRight(result, "\r\n"), '\n'); i > 0 && finalAssignment.Match(bytes.TrimRight(result[i+1:], "\r\n")) && len(bytes.TrimSpace(result[:i])) > 0 {
-		result = append(bytes.Clone(result[:i+1]), "[Sensitive value removed]"...)
+	// Only consider the last line. An apparent reference followed by an
+	// assignment on another line must not lose its credential label.
+	result, view := s.Raw, s.Raw
+	trimmed := bytes.TrimRight(s.Raw, "\r\n")
+	start := bytes.LastIndexByte(trimmed, '\n') + 1
+	last := trimmed[start:]
+	assignment := finalAssignment.FindSubmatch(last)
+	if assignment != nil && len(bytes.TrimSpace(trimmed[:start])) > 0 {
+		result = append(bytes.Clone(trimmed[:start]), "[Sensitive value removed]"...)
+		view = result
+	} else if referenceLine.Match(last) {
+		view = append(bytes.Clone(trimmed[:start]), "reference"...)
 	}
-	// Keep the original prose for display. Only the inspection copy omits
-	// known references. Inspect everything together, including redaction text.
-	view := referenceLine.ReplaceAll(result, []byte("reference"))
-	if !inspectText(view, ids) {
+	// Check all syntax on the original identifiers. Then repeat strict
+	// inspection with exact whole identifiers masked for the length rule.
+	// Match before normalization so dotted names and unrelated Unicode
+	// cannot cause a partial match or change the offsets.
+	if !inspectText(view, false) {
+		return nil, errProjection
+	}
+	if assignment != nil {
+		// Never keep another copy of the value, even split by punctuation.
+		key := inspectionKey(strings.ToLower(norm.NFKD.String(string(assignment[1]))))
+		if key == "" || strings.Contains(inspectionKey(strings.ToLower(norm.NFKD.String(string(view)))), key) {
+			return nil, errProjection
+		}
+	}
+	masked := answerWord.ReplaceAllFunc(view, func(word []byte) []byte {
+		if len(word) >= 28 && approvedRun(word, ids) {
+			return []byte("resource")
+		}
+		return word
+	})
+	if !safeText(masked) {
 		return nil, errProjection
 	}
 	return bytes.Clone(result), nil
