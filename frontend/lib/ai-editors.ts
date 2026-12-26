@@ -61,6 +61,7 @@ export interface AgentConfig {
   maxLevel: number;
   maxCalls: number;
   maxSeconds: number;
+  maxOutputTokens?: number;
   maxBytes: number;
 }
 export interface AgentRevision {

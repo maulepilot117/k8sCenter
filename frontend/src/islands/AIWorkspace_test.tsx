@@ -68,6 +68,111 @@ afterEach(() => {
   });
 });
 
+function investigationDetail() {
+  return {
+    ...thread,
+    jobId: crypto.randomUUID(),
+    scope: {
+      clusterId: "local",
+      generation: "local",
+      namespaces: ["default"],
+      model: "test",
+      routeId: "local",
+      expiresAt: new Date(Date.now() + 60000).toISOString(),
+    },
+  };
+}
+
+test.each([undefined, -2, 2.5, "private text"])(
+  "an output denial without a valid cap (%p) still explains how to retry",
+  async (outputTokenLimit) => {
+    respond = (url) =>
+      url === `investigations/${thread.id}`
+        ? json({
+            ...investigationDetail(),
+            state: "denied",
+            reason: "output_limit",
+            outputTokenLimit,
+          })
+        : json([]);
+    render(<AIWorkspace />);
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("kc:expand-assistant", { detail: thread.id }),
+      );
+    });
+    await settle();
+    body().getByText(
+      /output limit before finishing.*partial answer was withheld.*narrower question/i,
+    );
+  },
+);
+
+test("stream phases follow the investigation and a truncated answer explains the effective limit", async () => {
+  const detail = investigationDetail();
+  let sequence = 0;
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        stream = controller;
+      },
+    }),
+    { headers: { "Content-Type": "application/x-ndjson" } },
+  );
+  const path = `investigations/${thread.id}`;
+  respond = (url) => {
+    if (url === path) {
+      return sequence
+        ? json({
+            ...detail,
+            state: "denied",
+            reason: "output_limit",
+            outputTokenLimit: 2048,
+          })
+        : json({ ...detail, state: "queued" });
+    }
+    if (url === `${path}/events?after=0`) return response;
+    if (url === `${path}/events?after=4`)
+      return new Response(null, { status: 204 });
+    return json([]);
+  };
+  render(<AIWorkspace />);
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("kc:expand-assistant", { detail: thread.id }),
+    );
+  });
+  await settle();
+  body().getByText("Queued");
+  const emit = (state: string) => {
+    const event = {
+      jobId: detail.jobId,
+      cursor: "a".repeat(64),
+      sequence: ++sequence,
+      kind: state === "denied" ? "terminal" : "state",
+      payload: { state, text: "private model output" },
+    };
+    stream.enqueue(new TextEncoder().encode(`${JSON.stringify(event)}\n`));
+  };
+  for (const [state, label] of [
+    ["collecting", "Collecting evidence"],
+    ["running", "Generating answer"],
+    ["preparing", "Preparing final answer"],
+  ]) {
+    emit(state);
+    await settle();
+    body().getByText(label);
+    expect(body().queryByText("private model output")).toBeNull();
+  }
+  emit("denied");
+  stream.close();
+  await settle();
+  body().getByText(/output limit of 2,048 tokens.*narrower question/i);
+  expect(body().queryByText(/Request denied/)).toBeNull();
+  expect(body().queryByText("private model output")).toBeNull();
+});
+
 test("history opens only valid threads, searches privately and resets on cluster switch", async () => {
   respond = (path) =>
     path === "investigations"

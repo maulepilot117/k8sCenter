@@ -70,7 +70,8 @@ const promptOptions = [
 const states: Record<string, string> = {
   queued: "Queued",
   collecting: "Collecting evidence",
-  running: "Analyzing",
+  running: "Generating answer",
+  preparing: "Preparing final answer",
   complete: "Complete",
   denied: "Request denied or answer withheld",
   expired: "Expired",
@@ -81,6 +82,15 @@ const states: Record<string, string> = {
   paused: "Paused. Verify your access before resuming.",
   awaiting_consent: "Awaiting consent",
 };
+function outputLimitNotice(view: Investigation) {
+  if (view.state !== "denied" || view.reason !== "output_limit") return;
+  const limit = view.outputTokenLimit;
+  const amount =
+    limit && Number.isSafeInteger(limit) && limit > 0
+      ? ` of ${limit.toLocaleString("en-US")} ${limit === 1 ? "token" : "tokens"}`
+      : "";
+  return `The model reached its output limit${amount} before finishing. The partial answer was withheld. Try a narrower question or ask an administrator to raise the agent’s output token limit.`;
+}
 function Evidence({
   items,
 }: {
@@ -350,7 +360,6 @@ export function Conversation({
   const pods = view ? eligiblePods(view.scope, view.level) : [];
   const canAsk =
     !expired && (id ? view?.state === "complete" && view.canFollowUp : !!model);
-  const status = busy === "stream" ? phase || "running" : view?.state;
   const canStop =
     id &&
     (busy === "open" ||
@@ -669,7 +678,7 @@ export function Conversation({
                   ? "Investigation authorization expired. Waiting for the final status."
                   : "Investigation time limit reached. Waiting for the final status."
                 : busy === "stream"
-                  ? states[status ?? "running"] || "Analyzing"
+                  ? states[phase] || "Waiting for progress…"
                   : busy === "stop"
                     ? "Stopping…"
                     : "Loading…"}
@@ -693,7 +702,8 @@ export function Conversation({
                   ? unavailableLogMessage
                   : idleExpired && view.state === "paused"
                     ? "The resume window has ended. Start a new thread to continue."
-                    : (deadlineNotice(
+                    : (outputLimitNotice(view) ??
+                      deadlineNotice(
                         view.state,
                         elapsed,
                         view.timingV2,

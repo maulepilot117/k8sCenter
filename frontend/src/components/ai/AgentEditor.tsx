@@ -25,6 +25,10 @@ const label =
   "flex min-w-0 flex-col gap-1.5 text-sm font-medium text-text-secondary";
 const note = "text-sm text-text-secondary";
 const toolKey = (tool: ToolRef) => `${tool.id} v${tool.version}`;
+const outputLimit = (tokens?: number) =>
+  tokens
+    ? `${tokens.toLocaleString("en-US")} output ${tokens === 1 ? "token" : "tokens"}`
+    : "Automatic output limit";
 
 export function AgentEditor({ settings, reload }: Props) {
   const { run, error, busy, setError } = useEditorRequest();
@@ -142,6 +146,9 @@ export function AgentEditor({ settings, reload }: Props) {
                       {a.config.maxSeconds === 0
                         ? "No active time limit"
                         : `${a.config.maxSeconds}s active`}
+                    </p>
+                    <p className="text-xs text-text-muted">
+                      {outputLimit(a.config.maxOutputTokens)}
                     </p>
                   </td>
                   <td className="p-3 max-sm:col-span-2 max-sm:pt-0">
@@ -329,7 +336,13 @@ function AgentHistory({
             {a.publisherId} · {new Date(a.createdAt).toLocaleString()}
           </p>
           <p className="my-2 text-sm">
-            {a.changed?.join(", ") || "No changed fields"}
+            {a.changed
+              ?.map((field) =>
+                field === "maxOutputTokens"
+                  ? outputLimit(a.config.maxOutputTokens)
+                  : field,
+              )
+              .join(", ") || "No changed fields"}
           </p>
           <details>
             <summary className="cursor-pointer text-sm">
@@ -476,6 +489,7 @@ function AgentForm({
       maxLevel: Number(value("maxLevel")),
       maxCalls: Number(value("maxCalls")),
       maxSeconds: Number(value("maxSeconds")),
+      maxOutputTokens: Number(value("maxOutputTokens")),
       maxBytes: Number(value("maxBytes")),
     };
     if (!config.actorIds.length && !config.groups.length) {
@@ -753,6 +767,25 @@ function AgentForm({
           <span id="agent-time-help" className="text-xs font-normal">
             Set 0 for no active time limit, or 1–900 seconds. Time pauses during
             approval and between turns. Session expiry still applies.
+          </span>
+        </label>
+        <label className={label}>
+          Output token limit
+          <input
+            name="maxOutputTokens"
+            type="number"
+            min={0}
+            max={16384}
+            step={1}
+            defaultValue={initial.maxOutputTokens ?? 0}
+            required
+            className={input}
+            aria-describedby="agent-output-help"
+          />
+          <span id="agent-output-help" className="text-xs font-normal">
+            Set 0 for automatic (4,096 tokens for LM Studio, 1,024 for other
+            providers) or enter 1–16,384. The limit cannot exceed half the
+            model’s context window.
           </span>
         </label>
         <label className={label}>
