@@ -3,6 +3,7 @@ package ai_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -95,6 +96,7 @@ func (c transferCluster) DynamicClientForCluster(context.Context, string, string
 }
 
 type transferRecorder struct {
+	proposals []contract.ToolProposal
 	truncated bool
 	calls     int
 	body      []byte
@@ -127,6 +129,19 @@ data: [DONE]
 	bodyText := reply
 	if r.truncated {
 		bodyText = strings.ReplaceAll(reply, `"finish_reason":"stop"`, `"finish_reason":"length"`)
+	}
+	if len(r.proposals) > 0 {
+		calls := make([]map[string]any, len(r.proposals))
+		for index, prop := range r.proposals {
+			calls[index] = map[string]any{"index": index, "id": prop.ID, "type": "function",
+				"function": map[string]string{"name": prop.Name, "arguments": string(prop.Arguments)}}
+		}
+		raw, err := json.Marshal(calls)
+		if err != nil {
+			return nil, err
+		}
+		bodyText = strings.Replace(reply, `"content":"ok"`, `"tool_calls":`+string(raw), 1)
+		bodyText = strings.Replace(bodyText, `"finish_reason":"stop"`, `"finish_reason":"tool_calls"`, 1)
 	}
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(bodyText))}, nil
 }

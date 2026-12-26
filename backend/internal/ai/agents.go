@@ -42,7 +42,7 @@ func (r *Registry) ValidateConfig(c contract.AgentConfig) error {
 		!validAgentIdentity(c.ClusterID) || !validAgentIdentity(c.BindingID) || !validAgentIdentity(c.RouteID) || c.RouteRev < 1 || !validAgentIdentity(c.Model) || !knownProfile(c.Profile) ||
 		len(c.ActorIDs)+len(c.Groups) == 0 || len(c.Namespaces) == 0 || len(c.Fields) == 0 || len(c.MemorySources) != 0 ||
 		c.MaxLevel < 1 || c.MaxLevel > 3 || c.MaxCalls < 1 || c.MaxCalls > 64 || c.MaxSeconds < 0 || c.MaxSeconds > 900 || c.MaxBytes < 1 || c.MaxBytes > 1<<20 ||
-		len(c.Tools) > 64 {
+		c.MaxOutputTokens < 0 || c.MaxOutputTokens > maxInvestigationOutput || len(c.Tools) > 64 {
 		return contract.ErrInvalidAgent
 	}
 	for _, values := range [][]string{c.ActorIDs, c.Groups, c.Namespaces, c.Fields} {

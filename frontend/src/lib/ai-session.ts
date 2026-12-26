@@ -325,6 +325,7 @@ export function useInvestigation(
             publish(snapshot);
             if (!["queued", "collecting", "running"].includes(snapshot.state))
               return true;
+            setPhase(snapshot.state);
             break;
           case "message":
             if (reviewed?.id !== id) return false;

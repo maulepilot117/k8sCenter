@@ -63,6 +63,11 @@ func agentChanges(prev, next AgentRevision) []string {
 		if !slices.Equal(old[key], v) {
 			changed = append(changed, key)
 		}
+		delete(old, key)
+	}
+	// Optional fields disappear from JSON when reset to automatic.
+	for key := range old {
+		changed = append(changed, key)
 	}
 	if prev.State != next.State {
 		changed = append(changed, "state")

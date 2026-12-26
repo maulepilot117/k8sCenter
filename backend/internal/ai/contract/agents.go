@@ -16,25 +16,26 @@ type ToolRef struct {
 }
 
 type AgentConfig struct {
-	Name          string    `json:"name"`
-	Description   string    `json:"description"`
-	Instructions  string    `json:"instructions"`
-	ClusterID     string    `json:"clusterId"`
-	BindingID     string    `json:"bindingId"`
-	RouteID       string    `json:"routeId"`
-	Model         string    `json:"model"`
-	Profile       string    `json:"profile"`
-	RouteRev      int64     `json:"routeRev"`
-	MaxBytes      int64     `json:"maxBytes"`
-	Groups        []string  `json:"groups"`
-	ActorIDs      []string  `json:"actorIds"`
-	Namespaces    []string  `json:"namespaces"`
-	Fields        []string  `json:"fields"`
-	MemorySources []string  `json:"memorySources"`
-	Tools         []ToolRef `json:"tools"`
-	MaxLevel      int       `json:"maxLevel"`
-	MaxCalls      int       `json:"maxCalls"`
-	MaxSeconds    int       `json:"maxSeconds"`
+	Name            string    `json:"name"`
+	Description     string    `json:"description"`
+	Instructions    string    `json:"instructions"`
+	ClusterID       string    `json:"clusterId"`
+	BindingID       string    `json:"bindingId"`
+	RouteID         string    `json:"routeId"`
+	Model           string    `json:"model"`
+	Profile         string    `json:"profile"`
+	RouteRev        int64     `json:"routeRev"`
+	MaxBytes        int64     `json:"maxBytes"`
+	Groups          []string  `json:"groups"`
+	ActorIDs        []string  `json:"actorIds"`
+	Namespaces      []string  `json:"namespaces"`
+	Fields          []string  `json:"fields"`
+	MemorySources   []string  `json:"memorySources"`
+	Tools           []ToolRef `json:"tools"`
+	MaxLevel        int       `json:"maxLevel"`
+	MaxCalls        int       `json:"maxCalls"`
+	MaxSeconds      int       `json:"maxSeconds"`
+	MaxOutputTokens int64     `json:"maxOutputTokens,omitempty"` // zero uses the provider default
 }
 
 type AgentRevision struct {
