@@ -98,6 +98,12 @@ func (a *answerRead) next(h history, session string, r *investigation) error {
 	if r != nil && (r.lifetime.Err() != nil || h.Temporary && !r.deadline.After(time.Now())) {
 		return contract.ErrNoJob
 	}
+	return a.frameAfter(h, session, r != nil, r != nil && r.parked)
+}
+
+// This also serves immutable progress snapshots without reading run fields
+// that can change while the worker owns the lock.
+func (a *answerRead) frameAfter(h history, session string, active, parked bool) error {
 	cursor := answerCursor(h, session)
 	frames := h.Answers.Frames
 	if len(frames) == 0 || a.after < 0 || (a.after > 0 || a.cursor != "") && a.cursor != cursor {
@@ -105,7 +111,7 @@ func (a *answerRead) next(h history, session string, r *investigation) error {
 	}
 	// After a restart a queued job is expired and an interrupted send is
 	// uncertain. Preserve the prefix and append the recovery verdict.
-	if r == nil && frames[len(frames)-1].State != h.State {
+	if !active && frames[len(frames)-1].State != h.State {
 		frames = append(frames, answerRef{Kind: "terminal", State: h.State})
 	}
 	count := int64(len(frames))
@@ -113,11 +119,11 @@ func (a *answerRead) next(h history, session string, r *investigation) error {
 		return contract.ErrCursorExpired
 	}
 	if a.after == count {
-		a.done = r == nil || r.parked
+		a.done = !active || parked
 		return nil
 	}
 	f := frames[a.after]
-	if r != nil && !r.parked && a.after+1 == count && (f.State == "complete" || f.State == "paused" || f.Kind == "consent") {
+	if active && !parked && a.after+1 == count && (f.State == "complete" || f.State == "paused" || f.Kind == "consent") {
 		// Follow-ups and approvals are safe only after the lease parks.
 		return nil
 	}

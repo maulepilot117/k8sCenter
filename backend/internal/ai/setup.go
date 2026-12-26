@@ -29,7 +29,7 @@ func (i *Investigations) SetupBound(ctx context.Context, q contract.Scope) (Rout
 // A zero result means even this minimal request could not be prepared.
 func (i *Investigations) MinimumRequestBytes(r Route, d contract.Decision, m contract.ModelSnapshot, cfg contract.AgentConfig) int64 {
 	d.Scope.MaxBytes = min(cfg.MaxBytes, 1<<20)
-	model, maxUsage, req, err := investigationEnvelope(d.Scope, m, cfg.Instructions)
+	model, maxUsage, req, err := investigationEnvelope(d.Scope, m, cfg, r.Kind)
 	if err != nil {
 		return 0
 	}

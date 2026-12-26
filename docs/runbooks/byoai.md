@@ -365,6 +365,30 @@ run, session, scope or consent deadline. Cancellation still interrupts it.
 These settings leave setup probes, discovery, identity exchanges and MCP
 calls on their existing limits.
 
+### Investigation output and progress
+
+In **AI Settings → Agents**, edit a custom agent’s **Output token limit**.
+Set it to `0` for automatic sizing or choose 1–16,384 tokens per response.
+Automatic sizing requests 4,096 tokens for LM Studio and 1,024 for other
+providers. Existing agents without a saved value use automatic sizing.
+The effective limit never exceeds half the verified model context. The
+remaining context is reserved for input, including evidence. A larger
+output limit leaves less room for input and can increase generation time.
+Publish the revision and select it in the applicable cluster grant.
+
+The assistant shows progress as the worker collects evidence, requests a
+model response and prepares an answer. Progress events contain no model
+text. Only complete, screened output is released. If the provider reports
+an output limit, the thread shows the effective request limit and closes.
+Start a new investigation with a narrower question or raise the limit.
+Increasing the active-time limit alone cannot resolve output truncation.
+
+Each successful tool read is reused for the same tool and target within
+one question. An incomplete dependency graph stays marked incomplete.
+When all eligible targets have been read, that tool is omitted from the
+request. A follow-up can request fresh evidence within the same grant
+and remaining run budget.
+
 ### Agent execution time and workload defaults
 
 In **AI Settings → Agents**, set the optional active-time limit to `0` for

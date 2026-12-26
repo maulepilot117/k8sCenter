@@ -50,6 +50,7 @@ type InvestigationInput struct {
 }
 
 type InvestigationView struct {
+	OutputTokenLimit  int64               `json:"outputTokenLimit,omitempty"`
 	IdleExpiresAt     *time.Time          `json:"idleExpiresAt,omitempty"`
 	TimingV2          bool                `json:"timingV2,omitempty"`
 	ActiveDeadline    *time.Time          `json:"activeDeadline,omitempty"`
@@ -120,6 +121,7 @@ type sourceGrant struct {
 	Scope contract.Scope
 }
 type history struct {
+	OutputTokenLimit   int64 `json:",omitempty"`
 	TimingV2           bool
 	memory             *memoryPin // RAM only, never part of a persisted thread
 	Reason             string     `json:",omitempty"`
@@ -144,6 +146,8 @@ type runningSnapshot struct {
 }
 
 type investigation struct {
+	collected                           map[toolRead]bool // successful native reads for this user turn only
+	finalAnswer                         bool
 	running                             atomic.Pointer[runningSnapshot]
 	memory                              *memoryPin // immutable while registered, even after history is cleared
 	lifetime                            context.Context
@@ -438,6 +442,8 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 	}
 	if !in.Resume {
 		r.clearPreview()
+		r.collected = nil
+		r.finalAnswer = false
 	}
 	if in.Tool != "" {
 		args, _ := json.Marshal(map[string]string{"target": in.Target})

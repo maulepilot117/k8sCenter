@@ -153,11 +153,11 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 			return missing()
 		}
 		for !r.mu.TryLock() {
-			if stream != nil {
-				return InvestigationView{}, 0, contract.ErrConflict
-			}
 			if snapshot = r.running.Load(); snapshot != nil {
 				break
+			}
+			if stream != nil {
+				return InvestigationView{}, 0, contract.ErrConflict
 			}
 			// A dispatch may still be committing its initial state. Never
 			// wait for the model response to open a thread or list history.
@@ -171,6 +171,11 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 			h, rev = snapshot.h, snapshot.rev
 			if h.Temporary && (u.SessionID != r.session || !snapshot.deadline.After(time.Now())) {
 				return missing()
+			}
+			// Empty polls must not repeat Kubernetes permission checks at
+			// stream heartbeat frequency. No frame is released on this path.
+			if stream != nil && stream.after == int64(len(h.Answers.Frames)) && stream.cursor == answerCursor(h, u.SessionID) {
+				return InvestigationView{}, 0, contract.ErrConflict
 			}
 		} else {
 			defer r.mu.Unlock()
@@ -202,6 +207,15 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 		return missing()
 	}
 	if stream != nil {
+		if snapshot != nil {
+			if r.lifetime.Err() != nil || !snapshot.deadline.After(time.Now()) {
+				return missing()
+			}
+			if r.running.Load() != snapshot {
+				return InvestigationView{}, 0, contract.ErrConflict
+			}
+			return InvestigationView{}, 0, stream.frameAfter(h, u.SessionID, true, false)
+		}
 		return InvestigationView{}, 0, stream.next(h, u.SessionID, r)
 	}
 	q := h.Sources[len(h.Sources)-1].Scope
@@ -240,6 +254,9 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	active := r != nil && r.session == u.SessionID && r.available(time.Now()) && r.lifetime.Err() == nil
 	if h.State == "paused" || h.Reason == "active_timeout" {
 		v.Reason = h.Reason
+	}
+	if h.State == "denied" && h.Reason == "output_limit" {
+		v.Reason, v.OutputTokenLimit = h.Reason, h.OutputTokenLimit
 	}
 	v.CanFollowUp = new(active && r.parked && (h.State == "complete" || h.State == "paused" && v.Reason != selectionUnavailable))
 	// Match the stream's lease boundary. An approved run (including a

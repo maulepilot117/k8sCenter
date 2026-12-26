@@ -395,7 +395,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 	v, err = i.Detail(ctx, u, "local", id)
 	must(err)
-	if v.State == "complete" || v.Messages[len(v.Messages)-1].Role == "assistant" {
+	if v.State != "denied" || v.Reason != "output_limit" || v.OutputTokenLimit != 1024 || v.Messages[len(v.Messages)-1].Role == "assistant" {
 		t.Error("truncated output was treated as a complete answer")
 	}
 	for range 32 {
@@ -738,6 +738,27 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 			read, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
 			active, e := i.Detail(read, u, "local", id)
+			if len(q.Tools) != 0 || len(q.EvidenceIDs) != 3 {
+				t.Fatal("workload should synthesize from the two collected observations without repeating tools")
+			}
+			var cursor string
+			var phases []string
+			for seq := int64(0); seq < 16; seq++ {
+				event, done, err := i.NextEvent(read, u, "local", id, seq, cursor)
+				if err != nil || done || event.Kind == "delta" || event.Kind == "consent" {
+					t.Fatal("unsafe stream during dispatch", event.Kind, err)
+				}
+				if event.Sequence == 0 {
+					break
+				}
+				cursor = event.Cursor
+				if event.Kind == "state" {
+					phases = append(phases, event.Payload.State)
+				}
+			}
+			if !slices.Contains(phases, "collecting") || !slices.Contains(phases, "running") {
+				t.Fatal("missing live progress", phases)
+			}
 			if e != nil || active.State != "running" || active.Preview != nil || len(active.Messages) != 1 {
 				t.Fatal("blocked detail during dispatch", active.State, e)
 			}
@@ -765,6 +786,33 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 	must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_audit_events e JOIN ai_consents c ON c.id::text=e.operation_id::text WHERE c.job_id=$1 AND c.automatic AND e.action='dispatch' AND coalesce(e.approver_id,'')='' AND e.actor_id=$2", l.JobID, u.ID).Scan(&n))
 	if n != 2 {
 		t.Fatal("automatic dispatch attributed to a human approver", n)
+	}
+	// Replay must preserve the final preparation phase before releasing text.
+	var cursor string
+	prepared := false
+	for seq := int64(0); seq < 16; seq++ {
+		event, done, err := i.NextEvent(ctx, u, "local", id, seq, cursor)
+		must(err)
+		if done {
+			break
+		}
+		cursor = event.Cursor
+		if event.Kind == "state" && event.Payload.State == "preparing" {
+			prepared = true
+		}
+		if event.Kind == "delta" && !prepared {
+			t.Fatal("missing preparation phase before text")
+		}
+	}
+	if !prepared {
+		t.Fatal("preparation phase missing from replay")
+	}
+	// A fresh user question may explicitly request an updated reading.
+	must(i.Change(ctx, u, "local", id, ai.InvestigationInput{JobID: v.JobID, Message: "Refresh status", Tool: "deployment-status", Target: target}, false))
+	l, err = s.Claim(ctx, uuid.NewString(), "shared")
+	must(err)
+	if action, err := i.Next(ctx, l); err != nil || action != "investigate" || reads != 2 {
+		t.Fatal("follow-up lost fresh read", action, reads, err)
 	}
 	must(i.Stop(ctx, u, "local", id, uuid.NewString()))
 	in.Intent, in.Tool, in.Target, in.Generation = "", "", "", ""
