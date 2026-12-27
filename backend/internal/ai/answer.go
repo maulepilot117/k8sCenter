@@ -37,9 +37,9 @@ var answerContinuation = regexp.MustCompile(`(?i)^` +
 // Basic as an adjective before a recognizable diagnostic noun.
 var basicModifier = regexp.MustCompile(`(?i)^[ \t]+(?:health|checks?|diagnostics?|troubleshooting|status|configuration|connectivity|readiness|networking)(?:$|[.!?;,]|\s)`)
 
-func answerView(raw []byte) ([]byte, bool) {
+func answerView(raw []byte) ([]byte, []byte) {
 	view := bytes.Clone(raw)
-	hasReference := false
+	var afterReference []byte
 	for rest := raw; len(rest) > 0; {
 		match := answerReference.FindSubmatchIndex(rest)
 		if match == nil {
@@ -61,7 +61,9 @@ func answerView(raw []byte) ([]byte, bool) {
 			if !answerContinuation.Match(rest) {
 				continue
 			}
-			hasReference = true
+			if afterReference == nil {
+				afterReference = view[len(raw)-len(rest):]
+			}
 		}
 		// Keep offsets, token lengths and delimiters intact. Only the
 		// inspection copy changes, never the text returned to the user.
@@ -71,25 +73,14 @@ func answerView(raw []byte) ([]byte, bool) {
 			}
 		}
 	}
-	return view, hasReference
+	return view, afterReference
 }
 
-// A later line or bullet can still supply a referenced credential's value.
-// inspectText has already bounded the normalized view. Scan each segment
-// once, independent of the number of references or formatting characters.
-func answerValueLabel(view []byte) bool {
-	text := strings.ToLower(norm.NFKD.String(string(view)))
-	for {
-		n := strings.IndexAny(text, ":=")
-		if n < 0 {
-			return false
-		}
-		key := strings.TrimSuffix(inspectionKey(text[:n]), "s")
-		if strings.HasSuffix(key, "value") || strings.HasSuffix(key, "content") {
-			return true
-		}
-		text = text[n+1:]
-	}
+// A value label after a credential reference is ambiguous even without an
+// assignment operator. Compact the bounded suffix once across all formatting.
+func answerValueLabel(suffix []byte) bool {
+	key := inspectionKey(strings.ToLower(norm.NFKD.String(string(suffix))))
+	return strings.Contains(key, "value") || strings.Contains(key, "content")
 }
 
 // A standalone final assignment has a bounded end. Do not guess where a
@@ -116,28 +107,33 @@ func screenAnswer(s Source) ([]byte, error) {
 		}
 		ids[pin] = true
 	}
+	const marker = "[Sensitive value removed]"
 	result := s.Raw
 	trimmed := bytes.TrimRight(s.Raw, "\r\n")
 	start := bytes.LastIndexByte(trimmed, '\n') + 1
 	last := trimmed[start:]
 	assignment := finalAssignment.FindSubmatch(last)
 	if assignment != nil && len(bytes.TrimSpace(trimmed[:start])) > 0 {
-		result = append(bytes.Clone(trimmed[:start]), "[Sensitive value removed]"...)
+		result = append(bytes.Clone(trimmed[:start]), marker...)
 	}
 	// Check all syntax on the original identifiers. Then repeat strict
 	// inspection with exact whole identifiers masked for the length rule.
 	// Match before normalization so dotted names and unrelated Unicode
 	// cannot cause a partial match or change the offsets.
-	view, hasReference := answerView(result)
-	if !inspectText(view, false) || hasReference && answerValueLabel(view) {
+	view, afterReference := answerView(result)
+	if !inspectText(view, false) {
 		return nil, errProjection
 	}
 	if assignment != nil {
+		afterReference = bytes.TrimSuffix(afterReference, []byte(marker))
 		// Never keep another copy of the value, even split by punctuation.
 		key := inspectionKey(strings.ToLower(norm.NFKD.String(string(assignment[1]))))
 		if key == "" || strings.Contains(inspectionKey(strings.ToLower(norm.NFKD.String(string(result)))), key) {
 			return nil, errProjection
 		}
+	}
+	if len(afterReference) > 0 && answerValueLabel(afterReference) {
+		return nil, errProjection
 	}
 	masked := answerWord.ReplaceAllFunc(view, func(word []byte) []byte {
 		if len(word) >= 28 && approvedRun(word, ids) {
