@@ -69,12 +69,13 @@ func TestModelPreflightLookup(t *testing.T) {
 	store := &preflightLookup{model: m}
 	legacy := 0
 	i := &Investigations{svc: &Service{Router: &Router{Store: store}}, Model: func(context.Context, string, int64, string) (contract.ModelSnapshot, error) { legacy++; return m, nil }}
-	if got, err := i.modelSnapshot(t.Context(), q); err != nil || got != m || !contract.SameScope(store.scope, q) {
+	r := &investigation{}
+	if got, err := i.modelSnapshot(t.Context(), r, q); err != nil || got != m || !contract.SameScope(store.scope, q) {
 		t.Fatalf("scoped lookup: %+v %v", got, err)
 	}
 	deny := func(scope contract.Scope) {
 		t.Helper()
-		if _, err := i.modelSnapshot(t.Context(), scope); err == nil {
+		if _, err := i.modelSnapshot(t.Context(), r, scope); err == nil {
 			t.Errorf("accepted %+v", scope)
 		}
 	}
@@ -90,6 +91,11 @@ func TestModelPreflightLookup(t *testing.T) {
 	store.err = contract.ErrDispatchDenied
 	deny(q)
 	store.err = nil
+	r.launchContext, r.launchPlanning = new(int64(2048)), 512
+	store.model.ContextLimit, store.model.PlanningLimit = new(int64(1024)), 256
+	if got, err := i.modelSnapshot(t.Context(), r, q); err != nil || got != store.model {
+		t.Fatalf("lost lower live limits: %+v %v", got, err)
+	}
 	bad := q
 	bad.AccessID = ""
 	deny(bad)
@@ -105,7 +111,7 @@ func TestModelPreflightLookup(t *testing.T) {
 		t.Fatal("fell back to legacy model lookup")
 	}
 	q.AccessID, q.AccessRev = "", 0
-	if _, err := i.modelSnapshot(t.Context(), q); err != nil || legacy != 1 {
+	if _, err := i.modelSnapshot(t.Context(), r, q); err != nil || legacy != 1 {
 		t.Fatal("legacy lookup missing")
 	}
 }

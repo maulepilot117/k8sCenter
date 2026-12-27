@@ -25,7 +25,7 @@ func validModelReference(q contract.Scope) bool {
 
 // Use the same payer-bound lookup at collection and before each preparation.
 // A partial or revoked access reference must never select a shared credential.
-func (i *Investigations) modelSnapshot(ctx context.Context, q contract.Scope) (contract.ModelSnapshot, error) {
+func (i *Investigations) modelSnapshot(ctx context.Context, r *investigation, q contract.Scope) (contract.ModelSnapshot, error) {
 	var m contract.ModelSnapshot
 	var err error
 	if q.AccessID == "" && q.AccessRev == 0 {
@@ -41,6 +41,17 @@ func (i *Investigations) modelSnapshot(ctx context.Context, q contract.Scope) (c
 			return m, contract.ErrDispatchDenied
 		}
 		m, err = store.ModelForAccess(ctx, q)
+		if err != nil {
+			return contract.ModelSnapshot{}, dispatchError(err)
+		}
+		// Keep the preflight ceilings local to this run. A fresh store
+		// observation may narrow either one, but must never raise it.
+		if limit := r.launchContext; limit != nil && (m.ContextLimit == nil || *limit < *m.ContextLimit) {
+			m.ContextLimit = new(*limit)
+		}
+		if limit := r.launchPlanning; limit != 0 && (m.PlanningLimit == 0 || limit < m.PlanningLimit) {
+			m.PlanningLimit = limit
+		}
 	}
 	if err != nil || m.RouteID != q.RouteID || m.RouteRev != q.RouteRev || m.Model != q.Model {
 		return contract.ModelSnapshot{}, contract.ErrDispatchDenied
@@ -63,8 +74,11 @@ func (i *Investigations) dispatcher(r *investigation) *Dispatcher {
 			if err != nil {
 				return nil, time.Time{}, err
 			}
-			m, err := i.modelSnapshot(ctx, q.Scope)
-			if err != nil || !reflect.DeepEqual(r.model, observedModel(m)) {
+			m, err := i.modelSnapshot(ctx, r, q.Scope)
+			if err != nil {
+				return nil, time.Time{}, err
+			}
+			if !reflect.DeepEqual(r.model, observedModel(m)) {
 				return nil, time.Time{}, contract.ErrDispatchDenied
 			}
 			return u, end, nil
@@ -131,8 +145,13 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	}
 	ctx = auth.ContextWithUser(ctx, u)
 	q := r.run.Scope()
-	if q.AccessID != "" && (r.memory != nil || i.svc.RecheckRead(ctx, u, q) != nil) {
-		return contract.ErrDispatchDenied
+	if q.AccessID != "" {
+		if r.memory != nil {
+			return contract.ErrDispatchDenied
+		}
+		if err := i.svc.RecheckRead(ctx, u, q); err != nil {
+			return err
+		}
 	}
 	a, err := i.svc.Agents.Pinned(ctx, q.AgentID, q.AgentRev)
 	if err != nil {
@@ -175,9 +194,9 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 		r.pending = r.pending[1:]
 	}
 	r.pending = nil
-	m, err := i.modelSnapshot(ctx, q)
+	m, err := i.modelSnapshot(ctx, r, q)
 	if err != nil {
-		return contract.ErrDispatchDenied
+		return err
 	}
 	route, err := i.svc.Router.Resolve(ctx, q)
 	if err != nil {
@@ -524,13 +543,6 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	// Only pause when the preflight explicitly failed before egress.
 	// A transport or settlement failure is never an instruction to retry.
 	dispatcher := i.dispatcher(r)
-	check := dispatcher.Authorize
-	unavailable := false
-	dispatcher.Authorize = func(ctx context.Context, q contract.Request) (*auth.User, time.Time, error) {
-		u, end, e := check(ctx, q)
-		unavailable = errors.Is(e, contract.ErrDispatchUnavailable)
-		return u, end, e
-	}
 	_, err := dispatcher.Send(sendCtx, l, p.Request, func(d contract.Delta) error {
 		if !time.Now().Before(r.run.limit.executionEnd()) {
 			return contract.ErrDispatchDenied
@@ -598,7 +610,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.clearPreview()
 		return i.save(ctx, r, l)
 	}
-	if unavailable && err != nil {
+	if errors.Is(err, errPreflightUnavailable) {
 		r.run.limit.pause(time.Now())
 		r.rounds--
 		r.consent = contract.Consent{}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -19,13 +21,61 @@ import (
 	"k8s.io/client-go/dynamic/fake"
 )
 
+type readDispatchCase struct {
+	name, intent                 string
+	contextLimit                 *int64
+	planningLimit, total, output int64
+	failCollect, failSnapshot    bool
+	failAccessAt                 int
+}
+
 func TestReadAdmissionDispatch(t *testing.T) {
-	for _, intent := range []string{"chat", "investigate"} {
-		t.Run(intent, func(t *testing.T) { testReadAdmissionDispatch(t, intent) })
+	for _, tc := range []readDispatchCase{
+		{name: "chat", total: 4096, output: 1024},
+		{name: "investigate", intent: "investigate", total: 4096, output: 1024},
+		{name: "one-sided", planningLimit: 512, total: 512, output: 256},
+		{name: "context", contextLimit: new(int64(1536)), total: 1536, output: 768},
+		{name: "collect_recheck", failCollect: true, failAccessAt: 2},
+		{name: "collect_snapshot", failCollect: true, failSnapshot: true},
+		{name: "dispatch_snapshot", failSnapshot: true},
+		{name: "dispatch_recheck", failAccessAt: 2},
+		{name: "dispatch_route", failAccessAt: 3},
+		{name: "transport_route", failAccessAt: 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testReadAdmissionDispatch(t, tc) })
 	}
 }
 
-func testReadAdmissionDispatch(t *testing.T, intent string) {
+// Fail once after authorization so the next lookup sees the live selection.
+type readDispatchStore struct {
+	*store.AIStore
+	failSnapshot bool
+	failAccessAt int
+}
+
+func (s *readDispatchStore) ModelAccess(ctx context.Context, actor, cluster, id string) (contract.ModelAccess, error) {
+	if s.failAccessAt > 0 {
+		s.failAccessAt--
+		if s.failAccessAt == 0 {
+			return contract.ModelAccess{}, errors.New("temporary selection store failure")
+		}
+	}
+	return s.AIStore.ModelAccess(ctx, actor, cluster, id)
+}
+
+func (s *readDispatchStore) ModelForAccess(ctx context.Context, q contract.Scope) (contract.ModelSnapshot, error) {
+	if s.failSnapshot {
+		s.failSnapshot = false
+		return contract.ModelSnapshot{}, errors.New("temporary snapshot store failure")
+	}
+	return s.AIStore.ModelForAccess(ctx, q)
+}
+
+func testReadAdmissionDispatch(t *testing.T, tc readDispatchCase) {
+	intent := tc.intent
+	if intent == "" {
+		intent = "chat"
+	}
 	ctx := t.Context()
 	db := transferDatabase(t)
 	s := store.NewAIStore(db, "local", strings.Repeat("k", 32))
@@ -55,6 +105,12 @@ func testReadAdmissionDispatch(t *testing.T, intent string) {
 		return u, end, nil
 	}
 	i := ai.NewInvestigations(svc, s)
+	svc.Investigations = i
+	lookup := &readDispatchStore{AIStore: s}
+	svc.Router.Store = lookup
+	i.CheckProvider = func(_ context.Context, route ai.Route, _ []byte, _ ai.MetadataBinder) (*ai.Model, error) {
+		return &ai.Model{ID: route.Model, ContextLimit: tc.contextLimit, PlanningLimit: tc.planningLimit}, nil
+	}
 	i.Session = svc.Session
 	rec := &transferRecorder{}
 	in := ai.InvestigationInput{Intent: intent, AccessID: access.ID, AccessRev: access.Revision, Message: "What is a Kubernetes Deployment?"}
@@ -85,8 +141,11 @@ func testReadAdmissionDispatch(t *testing.T, intent string) {
 		}
 	}
 	i.Prepare = func(route ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
-		if (intent == "chat" && len(q.EvidenceIDs) != 0) || (intent == "investigate" && len(q.EvidenceIDs) < wantEvidence) || len(q.Tools) != 0 || m.Streaming != nil || m.Tools != nil || m.ContextLimit != nil {
+		if (intent == "chat" && len(q.EvidenceIDs) != 0) || (intent == "investigate" && len(q.EvidenceIDs) < wantEvidence) || len(q.Tools) != 0 || m.Streaming != nil || m.Tools != nil || (m.ContextLimit == nil) != (tc.contextLimit == nil) {
 			t.Fatal("implicit evidence or invented capabilities")
+		}
+		if tc.total != 0 && (max.Tokens() != tc.total || q.MaxOutputTokens != tc.output) {
+			t.Fatalf("prepared %d total, %d output, want %d and %d", max.Tokens(), q.MaxOutputTokens, tc.total, tc.output)
 		}
 		return provider.PrepareTransfer(provider.Dependencies{GatewayBinder: rec, Gateway: ai.GatewayPolicy{Kind: c.Kind, RouteID: c.ID, Revision: c.Revision, Endpoint: c.Endpoint, Model: m.ID, Tenant: "ops", Auth: "virtual", CredentialSHA256: sha256.Sum256([]byte("synthetic"))}, Model: m, Maximum: max, Timeout: 5 * time.Second, Route: route, Decision: d}, q, "investigation")
 	}
@@ -94,15 +153,35 @@ func testReadAdmissionDispatch(t *testing.T, intent string) {
 	must(err)
 	l, err := s.Claim(ctx, uuid.NewString(), "shared")
 	must(err)
-	if action, err := i.Next(ctx, l); err != nil || action != "investigate" || rec.calls != 0 {
-		t.Fatalf("no automatic read: %s %v calls=%d", action, err, rec.calls)
+	if tc.failCollect {
+		lookup.failAccessAt, lookup.failSnapshot = tc.failAccessAt, tc.failSnapshot
 	}
-	must(i.Dispatch(ctx, l))
+	if !tc.failCollect {
+		if action, err := i.Next(ctx, l); err != nil || action != "investigate" || rec.calls != 0 {
+			t.Fatalf("no automatic read: %s %v calls=%d", action, err, rec.calls)
+		}
+		lookup.failAccessAt, lookup.failSnapshot = tc.failAccessAt, tc.failSnapshot
+		must(i.Dispatch(ctx, l))
+	}
 	if action, err := i.Next(ctx, l); err != nil || action != "parked" {
 		t.Fatal(action, err)
 	}
 	v, err := i.Detail(ctx, u, "local", id)
 	must(err)
+	if tc.failAccessAt != 0 || tc.failSnapshot {
+		if v.State != "paused" || rec.calls != 0 {
+			t.Fatalf("transient failure state=%s calls=%d", v.State, rec.calls)
+		}
+		must(i.Change(ctx, u, "local", id, ai.InvestigationInput{JobID: l.JobID, Resume: true}, false))
+		return
+	}
+	var wire struct {
+		MaxTokens int64 `json:"max_tokens"`
+	}
+	must(json.Unmarshal(rec.body, &wire))
+	if wire.MaxTokens != tc.output {
+		t.Fatalf("sent max_tokens=%d, want %d", wire.MaxTokens, tc.output)
+	}
 	if v.State != "complete" || rec.calls != 1 || !bytes.Contains(rec.body, []byte(in.Message)) || v.Preview != nil || len(v.Evidence) != wantEvidence || len(v.Messages) != 2 || v.Messages[1].Content != "ok" {
 		t.Fatalf("unexpected dispatch state=%s calls=%d reason=%s", v.State, rec.calls, v.Reason)
 	}

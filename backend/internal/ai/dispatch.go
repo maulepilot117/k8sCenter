@@ -301,6 +301,10 @@ func (d *Dispatcher) watchDispatch(ctx context.Context, cancel context.CancelFun
 // Only a failed reservation proves that a budget error preceded provider I/O.
 var errBudgetAdmission = fmt.Errorf("before dispatch: %w", contract.ErrBudgetExceeded)
 
+// Only failed preparation proves no bytes left. Settlement errors replace
+// this marker, even if they also report an unavailable store.
+var errPreflightUnavailable = fmt.Errorf("before transfer: %w", contract.ErrDispatchUnavailable)
+
 func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.Request, emit func(contract.Delta) error) (actual contract.Usage, err error) {
 	if d == nil || d.Store == nil || emit == nil {
 		return contract.Usage{}, contract.ErrDispatchUnavailable
@@ -319,7 +323,14 @@ func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.
 		q.Scope.AccessID != "" && !c.ModelRead() {
 		return contract.Usage{}, contract.ErrConsentRequired
 	}
-	p, strict, sessionEnd, err := d.prepareTransfer(ctx, c.GrantID, q)
+	prepare := func(checkCtx context.Context) (PreparedTransfer, bool, time.Time, error) {
+		p, strict, end, err := d.prepareTransfer(checkCtx, c.GrantID, q)
+		if d.interactive && errors.Is(err, contract.ErrDispatchUnavailable) {
+			err = errPreflightUnavailable
+		}
+		return p, strict, end, err
+	}
+	p, strict, sessionEnd, err := prepare(ctx)
 	if err != nil {
 		return contract.Usage{}, err
 	}
@@ -368,7 +379,7 @@ func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.
 		}
 	}()
 	recheck := func(checkCtx context.Context) error {
-		fresh, liveStrict, end, e := d.prepareTransfer(checkCtx, c.GrantID, q)
+		fresh, liveStrict, end, e := prepare(checkCtx)
 		if e != nil {
 			return e
 		}

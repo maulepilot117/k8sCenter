@@ -117,7 +117,10 @@ func (r *Router) Resolve(ctx context.Context, s contract.Scope) (Route, error) {
 			return Route{}, contract.ErrConnectionNotFound
 		}
 		access, err = store.ModelAccess(ctx, s.ActorID, s.ClusterID, s.AccessID)
-		if err != nil || !access.MatchesRead(s) {
+		if err != nil {
+			return Route{}, dispatchError(err)
+		}
+		if !access.MatchesRead(s) {
 			return Route{}, contract.ErrConnectionNotFound
 		}
 	} else if !permitsRoute(p, s) {

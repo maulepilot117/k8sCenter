@@ -1,11 +1,33 @@
 package server
 
 import (
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/config"
 	"strings"
 	"testing"
 )
+
+func TestAIInvestigationSelectors(t *testing.T) {
+	svc, _ := aiFixture(t)
+	svc.Investigations = &ai.Investigations{}
+	srv, _ := changesFullServer(t, nil, nil, nil, func(d *Deps) {
+		d.Config.AI = config.AIConfig{Enabled: true, EncryptionKey: strings.Repeat("k", 32)}
+		d.AI = svc
+	})
+	user := &auth.User{ID: "user", Username: "user", Provider: "local", SessionID: "session"}
+	for _, fields := range []string{
+		`"accessId":"84983f3c-80ab-485e-bfd5-372801001e78","accessRev":1`,
+		`"AccessID":"84983f3c-80ab-485e-bfd5-372801001e78","AccessRev":1`,
+		`"accessId":""`, `"accessRev":0`,
+	} {
+		body := `{"operationId":"2b0ca306-cc9a-4934-8384-596afc2cef93","intent":"chat","message":"Hello",` + fields + `}`
+		rec := aiRequest(t, srv, user, "POST", "/api/v1/ai/investigations", body)
+		if rec.Code != 400 {
+			t.Errorf("HTTP accepted model selectors %s at decoding: %d", fields, rec.Code)
+		}
+	}
+}
 
 func TestAIInvestigationRoutes(t *testing.T) {
 	svc, _ := aiFixture(t)
