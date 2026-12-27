@@ -17,6 +17,7 @@ const { useAuth } = await import("@/lib/auth.ts");
 const { switchCluster, currentTarget } = await import("@/lib/cluster.ts");
 const originalTarget = currentTarget();
 const admin = {
+  aiEnabled: true,
   id: "a",
   roles: ["admin"],
   username: "admin",
@@ -64,6 +65,7 @@ beforeEach(() => {
   useAuth().user.value = withSessionToken(admin);
   calls.length = 0;
   data = {
+    "me/models": { governed: true },
     "admin/policies": policies,
     "admin/retention": { revision: 3, days: 90 },
     "me/settings": { models: [model], gatewayOnly: true },
@@ -162,7 +164,9 @@ test("AI Settings saves retention with revision and clears results on role chang
   render(<AISettings admin />);
   await settle();
   tab("Retention");
-  expect(calls.some((c) => c.path.startsWith("me/"))).toBe(false);
+  expect(
+    calls.some((c) => c.path.startsWith("me/") && c.path !== "me/models"),
+  ).toBe(false);
   fireEvent.change(body().getByLabelText("Audit retention (days)"), {
     target: { value: "45" },
   });
@@ -775,4 +779,51 @@ test("A rate-limited recheck hides stale policy without retrying or blocking rev
   expect(calls.filter((c) => c.path === "me/settings")).toHaveLength(2);
   tab("Connections");
   expect(body().getByRole("button", { name: "Revoke" })).toBeTruthy();
+});
+
+test("select a model privately without loading advanced settings", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  switchCluster("local", "local");
+  const route = {
+    id: "local-route",
+    revision: 2,
+    shared: true,
+    owned: true,
+    hasCredential: true,
+    kind: "lm-studio",
+    endpoint: "https://local.example/v1",
+  };
+  data["me/models"] = { governed: false, models: [], defaultRevision: 0 };
+  data["admin/connections"] = [route];
+  data["admin/model-access"] = {
+    accessId: "choice",
+    accessRev: 1,
+    model: "meta/muse",
+    billing: "shared_credential",
+  };
+  data["me/default-model"] = { revision: 1 };
+  render(<AISettings admin />);
+  await settle();
+  expect(calls.some((c) => c.path === "admin/policies")).toBe(false);
+  fireEvent.change(body().getByLabelText("Model ID"), {
+    target: { value: "meta/muse" },
+  });
+  fireEvent.click(body().getByRole("button", { name: "Use model" }));
+  await settle();
+  expect(
+    calls.find((c) => c.path === "admin/model-access")?.body,
+  ).toMatchObject({
+    model: "meta/muse",
+    routeId: route.id,
+    routeRev: 2,
+    billing: "shared_credential",
+    dataScope: "summaries",
+    audience: [],
+  });
+  expect(calls.find((c) => c.path === "me/default-model")?.body).toMatchObject({
+    revision: 0,
+    accessId: "choice",
+    accessRev: 1,
+  });
+  expect(calls.some((c) => c.path.includes("verify"))).toBe(false);
 });

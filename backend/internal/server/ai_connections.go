@@ -37,6 +37,7 @@ type personalConnectionWrite struct {
 // Explicit allowlist. A template visible to a personal user omits even
 // the presence of an administrator credential.
 type connectionView struct {
+	Owned         *bool  `json:"owned,omitempty"`
 	ID            string `json:"id"`
 	Revision      int64  `json:"revision"`
 	Shared        bool   `json:"shared"`
@@ -101,7 +102,11 @@ func (s *Server) listAIConnections(w http.ResponseWriter, r *http.Request, share
 	views := make([]connectionView, 0, len(rows))
 	for _, c := range rows {
 		if c.Shared == shared && !c.Revoked && (shared || c.OwnerID == u.ID) {
-			views = append(views, maskedConnection(c, false))
+			v := maskedConnection(c, false)
+			if shared {
+				v.Owned = new(c.OwnerID == u.ID)
+			}
+			views = append(views, v)
 		}
 	}
 	if !shared {
@@ -213,6 +218,10 @@ func (s *Server) handleAIConnections(w http.ResponseWriter, r *http.Request, sha
 			return nil, err
 		}
 		e.RouteID, e.RouteRev = saved.ID, saved.Revision
-		return maskedConnection(saved, false), nil
+		v := maskedConnection(saved, false)
+		if shared {
+			v.Owned = new(saved.OwnerID == u.ID)
+		}
+		return v, nil
 	})
 }

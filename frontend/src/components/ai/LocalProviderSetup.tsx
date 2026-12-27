@@ -61,7 +61,13 @@ export function modelIdError(kind: string | undefined, model: string) {
     return "Copy the exact model ID, including its tag if present. Avoid spaces and empty path segments.";
   return "";
 }
-export function LocalProviderGuide({ kind }: { kind: string }) {
+export function LocalProviderGuide({
+  kind,
+  simple,
+}: {
+  kind: string;
+  simple?: boolean;
+}) {
   return (
     <aside className="space-y-2 rounded-lg border border-border-subtle p-3 text-sm text-text-secondary md:col-span-2">
       <h3 className="font-semibold text-text-primary">
@@ -109,9 +115,11 @@ export function LocalProviderGuide({ kind }: { kind: string }) {
         </p>
       )}
       <p>
-        Save a dedicated token in your password manager. The operator will need
-        its SHA-256 digest for approval. k8sCenter won’t display the token
-        again.
+        Save a dedicated token in your password manager.{" "}
+        {simple
+          ? "The server checks model access when you select a model."
+          : "The operator will need its SHA-256 digest for approval."}{" "}
+        k8sCenter won’t display the token again.
       </p>
       <p>
         Only for an approved private server deliberately configured without

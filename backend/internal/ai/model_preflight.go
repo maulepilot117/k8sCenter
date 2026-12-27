@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
@@ -52,16 +53,70 @@ func (r Route) LocalGateway() (GatewayPolicy, bool) {
 // an export grant. The result is observational and grants no right to send.
 // The same access and session must survive the handshake and the response.
 func (s *Service) CheckModel(ctx context.Context, u *auth.User, a contract.ModelAccess) (contract.ModelSnapshot, error) {
-	var zero contract.ModelSnapshot
-	if s == nil || u == nil || u.ID == "" || u.SessionID == "" || u.Scope != "" || s.Session == nil ||
-		s.Router == nil || s.Investigations == nil || s.Investigations.CheckProvider == nil || !validUUID(a.ID) || a.Revision < 1 {
-		return zero, contract.ErrDispatchDenied
+	if s == nil || s.Router == nil {
+		return contract.ModelSnapshot{}, contract.ErrDispatchUnavailable
 	}
 	store, ok := s.Router.Store.(interface {
 		ModelForAccess(context.Context, contract.Scope) (contract.ModelSnapshot, error)
 	})
 	if !ok {
-		return zero, contract.ErrDispatchUnavailable
+		return contract.ModelSnapshot{}, contract.ErrDispatchUnavailable
+	}
+	return s.checkModel(ctx, u, a, store.ModelForAccess)
+}
+
+// ValidChoiceModel rejects malformed public model names before an admin
+// publishes them. The provider preflight still checks actual membership,
+// credential binding and any narrower adapter-specific constraints.
+func ValidChoiceModel(kind, model, billing string) bool {
+	switch kind {
+	case "bedrock":
+		return billing == contract.SharedCredential && len(model) <= 192 && awsModel.MatchString(model)
+	case "vertex-ai":
+		return billing == contract.SharedCredential && cloudModel.MatchString(model)
+	case "openai", "anthropic", "gemini", "azure-openai":
+		return cloudModel.MatchString(model)
+	case "litellm", "openrouter", "custom", "lm-studio", "vllm", "ollama":
+		return len(model) <= 256 && gatewayModel.MatchString(model) && !strings.Contains(model, "//") && !strings.Contains(model, "/..") && !strings.HasSuffix(model, "/")
+	}
+	return false
+}
+
+// CheckDefaultModel verifies a proposed default without making it active.
+// In particular a personal key must be checked as the payer, even before a
+// first selection. The store repeats all eligibility checks on commit.
+func (s *Service) CheckDefaultModel(ctx context.Context, u *auth.User, cluster string, d contract.ModelDefault) error {
+	if s == nil || s.Router == nil || u == nil || s.Investigations == nil || s.Investigations.CheckProvider == nil {
+		return contract.ErrDispatchUnavailable
+	}
+	store, ok := s.Router.Store.(interface {
+		ModelCandidate(context.Context, string, string, contract.ModelDefault) (contract.ModelAccess, contract.ModelSnapshot, error)
+	})
+	if !ok {
+		return contract.ErrDispatchUnavailable
+	}
+	a, _, err := store.ModelCandidate(ctx, u.ID, cluster, d)
+	if err != nil {
+		return dispatchError(err)
+	}
+	_, err = s.checkModel(ctx, u, a, func(ctx context.Context, _ contract.Scope) (contract.ModelSnapshot, error) {
+		current, m, err := store.ModelCandidate(ctx, u.ID, cluster, d)
+		if err != nil {
+			return contract.ModelSnapshot{}, err
+		}
+		if !reflect.DeepEqual(current, a) {
+			return contract.ModelSnapshot{}, contract.ErrConflict
+		}
+		return m, nil
+	})
+	return err
+}
+
+func (s *Service) checkModel(ctx context.Context, u *auth.User, a contract.ModelAccess, lookup func(context.Context, contract.Scope) (contract.ModelSnapshot, error)) (contract.ModelSnapshot, error) {
+	var zero contract.ModelSnapshot
+	if s == nil || u == nil || u.ID == "" || u.SessionID == "" || u.Scope != "" || s.Session == nil ||
+		s.Router == nil || s.Investigations == nil || s.Investigations.CheckProvider == nil || !validUUID(a.ID) || a.Revision < 1 {
+		return zero, contract.ErrDispatchDenied
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -75,11 +130,17 @@ func (s *Service) CheckModel(ctx context.Context, u *auth.User, a contract.Model
 		AccessRev: a.Revision, RouteID: a.RouteID, RouteRev: a.RouteRev, Model: a.Model}
 	read := func(ctx context.Context) (contract.ModelSnapshot, error) {
 		live, end, err := s.Session(ctx, q.ActorID, q.SessionID)
-		if err != nil || live == nil || live.ID != q.ActorID || live.SessionID != q.SessionID || live.Scope != "" || !end.After(time.Now()) || ctx.Err() != nil {
+		if err != nil {
+			return zero, dispatchError(err)
+		}
+		if live == nil || live.ID != q.ActorID || live.SessionID != q.SessionID || live.Scope != "" || !end.After(time.Now()) || ctx.Err() != nil {
 			return zero, contract.ErrDispatchDenied
 		}
-		m, err := store.ModelForAccess(ctx, q)
-		if err != nil || m.Model != q.Model || m.RouteID != q.RouteID || m.RouteRev != q.RouteRev {
+		m, err := lookup(ctx, q)
+		if err != nil {
+			return zero, dispatchError(err)
+		}
+		if m.Model != q.Model || m.RouteID != q.RouteID || m.RouteRev != q.RouteRev {
 			return zero, contract.ErrDispatchDenied
 		}
 		return m, nil
@@ -92,7 +153,10 @@ func (s *Service) CheckModel(ctx context.Context, u *auth.User, a contract.Model
 		return zero, ErrModelID
 	}
 	c, err := s.Router.Store.Connection(ctx, q.ActorID, q.RouteID, q.RouteRev)
-	if err != nil || c.ID != q.RouteID || c.Revision != q.RouteRev || c.Revoked || !c.HasCredential || !c.Shared && c.OwnerID != q.ActorID {
+	if err != nil {
+		return zero, dispatchError(err)
+	}
+	if c.ID != q.RouteID || c.Revision != q.RouteRev || c.Revoked || !c.HasCredential || !c.Shared && c.OwnerID != q.ActorID {
 		return zero, contract.ErrDispatchDenied
 	}
 	if approved, err := s.Router.Prepare(c); err != nil || approved != c {
@@ -100,7 +164,10 @@ func (s *Service) CheckModel(ctx context.Context, u *auth.User, a contract.Model
 	}
 	key, err := s.Router.Store.ConnectionCredential(ctx, q.ActorID, c)
 	defer clear(key)
-	if err != nil || len(key) == 0 || bytes.Contains([]byte(q.Model), key) {
+	if err != nil {
+		return zero, dispatchError(err)
+	}
+	if len(key) == 0 || bytes.Contains([]byte(q.Model), key) {
 		return zero, ErrModelAuth
 	}
 	if !c.Shared && (c.Kind == "bedrock" || c.Kind == "vertex-ai" || c.Kind == "azure-openai" && bytes.HasPrefix(key, []byte("entra:"))) {
@@ -116,7 +183,10 @@ func (s *Service) CheckModel(ctx context.Context, u *auth.User, a contract.Model
 	}
 	check := func(ctx context.Context) error {
 		fresh, err := read(ctx)
-		if err != nil || !reflect.DeepEqual(m, fresh) {
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(m, fresh) {
 			return contract.ErrDispatchDenied
 		}
 		if approved, err := s.Router.Prepare(c); err != nil || approved != c {

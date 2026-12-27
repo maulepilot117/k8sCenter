@@ -114,6 +114,7 @@ export async function mockAIWorkspace(page: Page, initialUser = "alice") {
       return data({ user, rbac: { clusterScoped: {}, namespaces: { dev: {} } } });
     }
     const localOwner = username === "alice" && req.headers()["x-cluster-id"] === "local";
+    if (path === "/ai/me/models" && method === "GET") return data({ governed: true });
     if (path === "/ai/me/settings" && method === "GET") {
       return data({ models: [model], gatewayOnly: true, incomplete: false });
     }

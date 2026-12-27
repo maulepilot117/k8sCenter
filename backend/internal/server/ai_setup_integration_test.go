@@ -24,7 +24,8 @@ import (
 
 // Like the dispatcher integration test, isolate global capacity and the local
 // registration in a throwaway database. Only transport and Kubernetes are fake.
-func TestAIProbeIntegration(t *testing.T) {
+func modelChoiceDB(t *testing.T) *store.DB {
+	t.Helper()
 	raw := os.Getenv("KUBECENTER_TEST_DATABASE_URL")
 	if raw == "" {
 		if os.Getenv("KUBECENTER_TEST_REQUIRE_DATABASE") == "1" {
@@ -48,22 +49,34 @@ func TestAIProbeIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal("cannot open test database")
 	}
-	defer admin.Close(context.Background())
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
 	name := "ai_setup_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	ident := pgx.Identifier{name}.Sanitize()
 	_, err = admin.Exec(ctx, "CREATE DATABASE "+ident)
 	must(err)
-	defer func() {
+	t.Cleanup(func() {
 		stop, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
 		if _, err := admin.Exec(stop, "DROP DATABASE "+ident); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	u.Path, u.RawPath = "/"+name, ""
 	db, err := store.New(ctx, u.String(), 0, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	must(err)
-	defer db.Close()
+	t.Cleanup(db.Close)
+	return db
+}
+
+func TestAIProbeIntegration(t *testing.T) {
+	ctx := t.Context()
+	db := modelChoiceDB(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	sql := store.NewAIStore(db, "local", strings.Repeat("k", 32))
 	must(store.NewClusterStore(db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"))
 	c, err := sql.SaveConnection(ctx, "admin", contract.Connection{Shared: true, Kind: "anthropic", Endpoint: "https://api.anthropic.com"}, []byte("secret-canary"))

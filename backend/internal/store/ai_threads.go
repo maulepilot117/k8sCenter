@@ -14,6 +14,9 @@ import (
 // Bound both retained data and the work of reauthorizing every search result.
 const maxPrivateThreads = 100
 
+// Preserve the existing admission error for internal queue callers.
+var ErrPrivateThreadLimit = errors.Join(contract.ErrQueueFull, errors.New("private thread limit reached"))
+
 func threadBinding(t contract.Thread) RecordBinding {
 	// Canonical UUID followed by expiry and then the arbitrary cluster name.
 	row := t.ID + "/" + t.ExpiresAt.UTC().Format(time.RFC3339Nano) + "/" + t.ClusterID
@@ -114,7 +117,7 @@ func saveThreadTx(ctx context.Context, tx pgx.Tx, ring aiKeyring, t contract.Thr
 			return err
 		}
 		if full {
-			return contract.ErrQueueFull
+			return ErrPrivateThreadLimit
 		}
 	} else {
 		err := tx.QueryRow(ctx, `SELECT expires_at FROM ai_threads WHERE id=$1 AND owner_id=$2 AND cluster_id=$3
@@ -231,11 +234,12 @@ func (s *AIStore) InvestigationModel(ctx context.Context, route string, rev int6
 }
 
 type threadAdmission struct {
-	snapshot    *contract.Thread
-	previous    string
-	epoch       int64
-	previousPin string
-	level       int
+	defaultRevision int64
+	snapshot        *contract.Thread
+	previous        string
+	epoch           int64
+	previousPin     string
+	level           int
 }
 
 // AdmitThread commits the queue transition and private snapshot together.
@@ -245,6 +249,15 @@ func (s *AIStore) AdmitThread(ctx context.Context, j contract.Job, t *contract.T
 		return contract.ErrInvalidJob
 	}
 	return s.admitInvestigation(ctx, j, threadAdmission{snapshot: t, previous: previous, epoch: epoch})
+}
+
+// AdmitSelectedThread additionally pins the picker revision at launch. Later
+// turns retain their original scope even if another default is selected.
+func (s *AIStore) AdmitSelectedThread(ctx context.Context, j contract.Job, t *contract.Thread, revision int64) error {
+	if revision < 1 || !j.Scope.ModelRead() {
+		return contract.ErrInvalidJob
+	}
+	return s.admitInvestigation(ctx, j, threadAdmission{snapshot: t, defaultRevision: revision})
 }
 
 // AdmitHandoff replaces a waiting agent only if its pin, queue slot and

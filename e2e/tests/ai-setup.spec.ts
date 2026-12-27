@@ -249,7 +249,7 @@ for (const review of [false, true]) {
         true,
       );
       await click("Open deployment");
-      await click(review ? "Review change with AI" : "Investigate with SRE");
+      await click(review ? "Review change with AI" : "Investigate");
       const panel = page.getByRole("dialog", { name: "AI assistant" });
       expect(ai.starts).toHaveLength(0);
       await panel.getByRole("button", { name: "Send", exact: true }).click();
@@ -267,3 +267,63 @@ for (const review of [false, true]) {
     },
   );
 }
+
+test("personal-key selection binds the user's key to the shared template",async({page})=>{
+  await mockAIInvestigation(page);
+  const model={accessId:"personal",accessRev:2,routeId:"template",routeRev:3,model:"demo",billing:"personal_key",dataScope:"chat",endpoint:"https://models.example/v1",needsKey:true};
+  const writes:object[]=[];
+  await page.route("**/api/v1/ai/me/**",route=>{
+    const path=new URL(route.request().url()).pathname.split("/").pop();
+    if(path==="models")return route.fulfill({json:{data:{governed:false,defaultRevision:0,models:[model]}}});
+    if(path==="connections")return route.fulfill({json:{data:[{id:"own",revision:5,templateId:"template",templateRev:3,hasCredential:true,shared:false}]}});
+    if(path==="default-model"){
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({json:{data:{revision:1}}});
+    }
+    return route.fallback();
+  });
+  await page.goto("/settings/ai-preferences");
+  await expect(page.getByText(/Your personal key pays/)).toBeVisible();
+  await page.getByRole("button",{name:"Use model"}).press("Enter");
+  await expect.poll(()=>writes).toEqual([{operationId:expect.any(String),accessId:"personal",accessRev:2,revision:0,routeId:"own",routeRev:5}]);
+});
+
+test("fresh administrator connects once and selects a private model without a governance checklist",async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await mockAIInvestigation(page);
+  const endpoint="https://models.example/v1";
+  const connection={id:"template",shared:true,revision:1,kind:"lm-studio",owned:true,hasCredential:true,endpoint};
+  const access={accessId:"self",accessRev:1,provider:"lm-studio",endpoint,routeId:"template",routeRev:1,model:"org/demo",owned:true,billing:"shared_credential",dataScope:"summaries"};
+  const writes:string[]=[];
+  let saved=false,selected=false;
+  await page.route("**/api/v1/ai/**",route=>{
+    const req=route.request();
+    const path=new URL(req.url()).pathname.split("/ai/")[1];
+    const data=(data:unknown)=>route.fulfill({json:{data}});
+    if(req.method()!=="GET") writes.push(path);
+    if(path==="me/models")return data({models:selected?[access]:[],governed:false,gatewayOnly:false,defaultRevision:selected?1:0,defaultAccessId:selected?"self":undefined,defaultAccessRev:selected?1:undefined});
+    if(path==="admin/connections"){
+      if(req.method()==="POST"){saved=true;return data(connection)}
+      return data(saved?[connection]:[]);
+    }
+    if(path==="admin/model-access"){
+      expect(req.postDataJSON()).toMatchObject({audience:[],billing:"shared_credential",dataScope:"summaries",model:access.model,routeId:"template",routeRev:1});
+      return data(access);
+    }
+    if(path==="me/default-model"){selected=true;return data({revision:1})}
+    return route.fallback();
+  });
+  await page.goto("/settings/ai");
+  await page.getByRole("button",{name:"Add connection"}).press("Enter");
+  await page.getByRole("combobox",{name:"Provider",exact:true}).selectOption("lm-studio");
+  await page.getByLabel("Endpoint",{exact:true}).fill(endpoint);
+  await page.getByLabel("API key",{exact:true}).fill("synthetic");
+  await page.getByRole("button",{name:"Save connection"}).press("Enter");
+  await page.getByLabel("Model ID",{exact:true}).fill(access.model);
+  await expect(page.getByText(/Only you · Chat and summaries/)).toBeVisible();
+  await expect(page.getByRole("tab",{name:"Cluster grants"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Use model"}).press("Enter");
+  await page.getByRole("link",{name:"Open AI workspace"}).press("Enter");
+  await expect(page.getByRole("textbox",{name:"Message"})).toBeEnabled();
+  expect(writes).toEqual(["admin/connections","admin/model-access","me/default-model"]);
+});

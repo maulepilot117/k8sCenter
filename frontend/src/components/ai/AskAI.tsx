@@ -36,7 +36,7 @@ export function AskAI({ target, intent, disabledReason }: AskAIProps) {
       : intent === "explain-selection"
         ? "Explain selection"
         : target && usesGraph(target.resource)
-          ? "Investigate with SRE"
+          ? "Investigate"
           : "Investigate with AI";
   const reason =
     disabledReason ||
@@ -48,6 +48,7 @@ export function AskAI({ target, intent, disabledReason }: AskAIProps) {
         variant="secondary"
         size="sm"
         className="gap-1.5"
+        title={label === "Investigate" ? "Investigate with AI" : undefined}
         disabled={!!reason}
         onClick={() => {
           if (context && !reason) openInvestigation(context.target, intent);

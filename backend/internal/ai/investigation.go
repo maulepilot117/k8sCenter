@@ -32,24 +32,24 @@ type ThreadStore interface {
 }
 
 type InvestigationInput struct {
-	// In-process only until the model selection API is available.
-	AccessID     string                     `json:"-"`
-	AccessRev    int64                      `json:"-"`
-	PolicyRev    int64                      `json:"policyRev,omitempty"`
-	MemoryID     string                     `json:"memoryId,omitempty"`
-	JobID        string                     `json:"jobId,omitempty"`
-	Resume       bool                       `json:"resume,omitempty"`
-	OperationID  contract.PolicyOperationID `json:"operationId"`
-	GrantID      string                     `json:"grantId,omitempty"`
-	AssignmentID string                     `json:"assignmentId,omitempty"`
-	Message      string                     `json:"message"`
-	Temporary    bool                       `json:"temporary,omitempty"`
-	Tool         string                     `json:"tool,omitempty"`
-	Target       string                     `json:"target,omitempty"`
-	Intent       string                     `json:"intent,omitempty"`
-	Generation   string                     `json:"generation,omitempty"`
-	Since        string                     `json:"since,omitempty"`
-	Until        string                     `json:"until,omitempty"`
+	AccessID        string                     `json:"accessId,omitempty"`
+	AccessRev       int64                      `json:"accessRev,omitempty"`
+	DefaultRevision int64                      `json:"defaultRevision,omitempty"`
+	PolicyRev       int64                      `json:"policyRev,omitempty"`
+	MemoryID        string                     `json:"memoryId,omitempty"`
+	JobID           string                     `json:"jobId,omitempty"`
+	Resume          bool                       `json:"resume,omitempty"`
+	OperationID     contract.PolicyOperationID `json:"operationId"`
+	GrantID         string                     `json:"grantId,omitempty"`
+	AssignmentID    string                     `json:"assignmentId,omitempty"`
+	Message         string                     `json:"message"`
+	Temporary       bool                       `json:"temporary,omitempty"`
+	Tool            string                     `json:"tool,omitempty"`
+	Target          string                     `json:"target,omitempty"`
+	Intent          string                     `json:"intent,omitempty"`
+	Generation      string                     `json:"generation,omitempty"`
+	Since           string                     `json:"since,omitempty"`
+	Until           string                     `json:"until,omitempty"`
 }
 
 type InvestigationView struct {
@@ -84,6 +84,7 @@ type InvestigationView struct {
 // InvestigationScope is display-only. Keep session, actor, grant and agent
 // pin data in the internal scope even when a consent preview is visible.
 type InvestigationScope struct {
+	Simple     bool      `json:"simple,omitempty"`
 	ClusterID  string    `json:"clusterId"`
 	Generation string    `json:"generation"`
 	RouteID    string    `json:"routeId"`
@@ -219,6 +220,10 @@ func (r *investigation) clearPreview() {
 }
 
 func (i *Investigations) save(ctx context.Context, r *investigation, l contract.Lease) error {
+	return i.saveAttempt(ctx, r, l, "")
+}
+
+func (i *Investigations) saveAttempt(ctx context.Context, r *investigation, l contract.Lease, attempt string) error {
 	h := r.h
 	h.recordAnswer(false, r.consent.ID == "")
 	b, err := json.Marshal(h)
@@ -236,7 +241,7 @@ func (i *Investigations) save(ctx context.Context, r *investigation, l contract.
 		return nil
 	}
 	t := contract.Thread{ID: r.id, OwnerID: r.owner, ClusterID: r.cluster, Revision: r.rev, Data: b}
-	if err = i.store.SaveThread(ctx, t, l, ""); err == nil {
+	if err = i.store.SaveThread(ctx, t, l, attempt); err == nil {
 		r.rev++
 		r.h.Answers = h.Answers
 	} else if errors.Is(err, contract.ErrThreadQuota) {
@@ -477,6 +482,15 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 	}
 	if previousPin != "" {
 		err = i.store.AdmitHandoff(ctx, job, t, previous, r.epoch, previousPin, level)
+	} else if previous == "" && in.DefaultRevision != 0 {
+		db, ok := i.store.(interface {
+			AdmitSelectedThread(context.Context, contract.Job, *contract.Thread, int64) error
+		})
+		if !ok {
+			err = contract.ErrDispatchUnavailable
+		} else {
+			err = db.AdmitSelectedThread(ctx, job, t, in.DefaultRevision)
+		}
 	} else {
 		err = i.store.AdmitThread(ctx, job, t, previous, r.epoch)
 	}

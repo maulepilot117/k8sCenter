@@ -191,6 +191,17 @@ func (s *AIStore) enqueueJob(ctx context.Context, j contract.Job, admit *threadA
 		if !contract.ValidBudgetScope(j.Scope, now) || !j.Deadline.Truncate(time.Microsecond).After(now) || j.Deadline.After(now.Add(24*time.Hour)) {
 			return contract.ErrInvalidJob
 		}
+		// The writer lock also serializes SetDefaultModel. A picker change
+		// during a metadata handshake must not launch the old destination.
+		if admit != nil && admit.defaultRevision != 0 {
+			d, err := readDefault(ctx, tx, j.Scope.ActorID, j.Scope.BindingID)
+			if err != nil {
+				return err
+			}
+			if d.Revision != admit.defaultRevision || d.AccessID != j.Scope.AccessID || d.AccessRev != j.Scope.AccessRev {
+				return contract.ErrConflict
+			}
+		}
 		if err := s.checkModelJob(ctx, tx, j); err != nil {
 			return err
 		}

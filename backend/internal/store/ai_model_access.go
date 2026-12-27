@@ -54,6 +54,16 @@ func (s *AIStore) modelWrite(ctx context.Context, cluster string, f func(pgx.Tx,
 // registration and policy references are derived from the live records.
 // Changing destination or model requires a new choice and explicit selection.
 func (s *AIStore) SaveModelAccess(ctx context.Context, u *auth.User, cluster string, a contract.ModelAccess) (contract.ModelAccess, error) {
+	return s.saveModelAccess(ctx, u, cluster, a, false)
+}
+
+// SaveModelChoice is the interactive path. Refuse governed destinations and
+// duplicate creates under the same lock as a policy or audience change.
+func (s *AIStore) SaveModelChoice(ctx context.Context, u *auth.User, cluster string, a contract.ModelAccess) (contract.ModelAccess, error) {
+	return s.saveModelAccess(ctx, u, cluster, a, true)
+}
+
+func (s *AIStore) saveModelAccess(ctx context.Context, u *auth.User, cluster string, a contract.ModelAccess, interactive bool) (contract.ModelAccess, error) {
 	// An unresolved personal-key choice has a template but no payer route.
 	if a.ID != "" && a.RouteID == "" && a.RouteRev == 0 {
 		a.RouteID, a.RouteRev = a.TemplateID, a.TemplateRev
@@ -73,6 +83,15 @@ func (s *AIStore) SaveModelAccess(ctx context.Context, u *auth.User, cluster str
 		audience := a.Audience
 		if audience == nil {
 			audience = []string{}
+		}
+		if interactive && a.ID == "" {
+			var exists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_model_access WHERE binding_id=$1 AND generation=$2 AND route_id=$3 AND route_revision=$4 AND model=$5)`, p.BindingID, p.Generation, c.ID, c.Revision, a.Model).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				return contract.ErrConflict
+			}
 		}
 		if a.ID == "" {
 			err = tx.QueryRow(ctx, `INSERT INTO ai_model_access
@@ -99,6 +118,9 @@ func (s *AIStore) SaveModelAccess(ctx context.Context, u *auth.User, cluster str
 			}
 		}
 		saved, err = loadModelChoice(ctx, tx, u.ID, p, a.ID)
+		if err == nil && interactive && saved.Governed {
+			return contract.ErrDispatchDenied
+		}
 		return err
 	})
 	if err != nil {
@@ -176,6 +198,58 @@ func readDefault(ctx context.Context, tx pgx.Tx, actor, binding string) (contrac
 	return d, err
 }
 
+func modelDefaultTx(ctx context.Context, tx pgx.Tx, actor string, p contract.PolicySet, d contract.ModelDefault) (contract.ModelAccess, error) {
+	a, err := loadModelChoice(ctx, tx, actor, p, d.AccessID)
+	if err != nil {
+		return contract.ModelAccess{}, err
+	}
+	if a.Governed {
+		return contract.ModelAccess{}, contract.ErrDispatchDenied
+	}
+	if d.AccessRev != a.Revision {
+		return contract.ModelAccess{}, contract.ErrConflict
+	}
+	if a.Billing == contract.PersonalKey {
+		if err := personalModelRoute(ctx, tx, actor, a, d); err != nil {
+			return contract.ModelAccess{}, err
+		}
+		a.RouteID, a.RouteRev = d.RouteID, d.RouteRev
+	} else if d.RouteID != "" || d.RouteRev != 0 {
+		return contract.ModelAccess{}, contract.ErrDispatchDenied
+	}
+	current, err := readDefault(ctx, tx, actor, p.BindingID)
+	if err != nil {
+		return contract.ModelAccess{}, err
+	}
+	if current.Revision != d.Revision {
+		return contract.ModelAccess{}, contract.ErrConflict
+	}
+	return a, nil
+}
+
+// ModelCandidate authorizes a proposed payer without switching defaults.
+// Recheck this snapshot around metadata I/O, never hold locks across it.
+func (s *AIStore) ModelCandidate(ctx context.Context, actor, cluster string, d contract.ModelDefault) (contract.ModelAccess, contract.ModelSnapshot, error) {
+	var a contract.ModelAccess
+	var m contract.ModelSnapshot
+	err := pgx.BeginTxFunc(ctx, s.db.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		p, err := s.registration(ctx, tx, cluster, false)
+		if err != nil {
+			return modelAccessError(err)
+		}
+		a, err = modelDefaultTx(ctx, tx, actor, p, d)
+		if err != nil {
+			return err
+		}
+		m, err = accessSnapshot(ctx, tx, a)
+		return err
+	})
+	if err != nil {
+		return contract.ModelAccess{}, contract.ModelSnapshot{}, err
+	}
+	return a, m, nil
+}
+
 // SetDefaultModel never edits the access record. A trusted actor selects a
 // specific access revision and, only for personal billing, a pinned child.
 func (s *AIStore) SetDefaultModel(ctx context.Context, actor, cluster string, d contract.ModelDefault) (contract.ModelDefault, error) {
@@ -183,29 +257,11 @@ func (s *AIStore) SetDefaultModel(ctx context.Context, actor, cluster string, d 
 		return contract.ModelDefault{}, contract.ErrDispatchDenied
 	}
 	err := s.modelWrite(ctx, cluster, func(tx pgx.Tx, p contract.PolicySet) error {
-		a, err := loadModelChoice(ctx, tx, actor, p, d.AccessID)
-		if err != nil {
+		if _, err := modelDefaultTx(ctx, tx, actor, p, d); err != nil {
 			return err
-		}
-		if d.AccessRev != a.Revision {
-			return contract.ErrConflict
-		}
-		if a.Billing == contract.PersonalKey {
-			if err := personalModelRoute(ctx, tx, actor, a, d); err != nil {
-				return err
-			}
-		} else if d.RouteID != "" || d.RouteRev != 0 {
-			return contract.ErrDispatchDenied
-		}
-		current, err := readDefault(ctx, tx, actor, p.BindingID)
-		if err != nil {
-			return err
-		}
-		if current.Revision != d.Revision {
-			return contract.ErrConflict
 		}
 		d.Revision++
-		_, err = tx.Exec(ctx, `INSERT INTO ai_model_defaults
+		_, err := tx.Exec(ctx, `INSERT INTO ai_model_defaults
     (binding_id,actor_id,revision,access_id,access_revision,personal_id,personal_revision)
     VALUES($1,$2,$3,$4,$5,NULLIF($6,'')::uuid,NULLIF($7::bigint,0))
     ON CONFLICT (binding_id,actor_id) DO UPDATE SET revision=excluded.revision,
@@ -283,14 +339,7 @@ func (s *AIStore) ModelForAccess(ctx context.Context, scope contract.Scope) (con
 			a.PolicyRev != scope.PolicyRev || a.RouteID != scope.RouteID || a.RouteRev != scope.RouteRev || a.Model != scope.Model {
 			return contract.ErrDispatchDenied
 		}
-		m = contract.ModelSnapshot{RouteID: a.RouteID, RouteRev: a.RouteRev, Model: a.Model}
-		err = tx.QueryRow(ctx, `SELECT observed_at,streaming,tools,structured_output,usage_support,context_limit
-			FROM ai_models WHERE connection_id=$1 AND connection_revision=$2 AND model=$3`, a.RouteID, a.RouteRev, a.Model).
-			Scan(&m.ObservedAt, &m.Streaming, &m.Tools, &m.StructuredOutput, &m.UsageSupport, &m.ContextLimit)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		m.ObservedAt = m.ObservedAt.UTC()
+		m, err = accessSnapshot(ctx, tx, a)
 		return err
 	})
 	if err != nil {
@@ -308,4 +357,82 @@ func (s *AIStore) ModelAccess(ctx context.Context, actor, cluster, id string) (c
 // stale choice can be replaced without disclosing a revoked destination.
 func (s *AIStore) DefaultModel(ctx context.Context, actor, cluster string) (contract.ModelAccess, int64, error) {
 	return s.resolveModel(ctx, actor, cluster, "", true)
+}
+
+func accessSnapshot(ctx context.Context, tx pgx.Tx, a contract.ModelAccess) (contract.ModelSnapshot, error) {
+	m := contract.ModelSnapshot{RouteID: a.RouteID, RouteRev: a.RouteRev, Model: a.Model}
+	err := tx.QueryRow(ctx, `SELECT observed_at,streaming,tools,structured_output,usage_support,context_limit
+			FROM ai_models WHERE connection_id=$1 AND connection_revision=$2 AND model=$3`, a.RouteID, a.RouteRev, a.Model).
+		Scan(&m.ObservedAt, &m.Streaming, &m.Tools, &m.StructuredOutput, &m.UsageSupport, &m.ContextLimit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return m, nil
+	}
+	m.ObservedAt = m.ObservedAt.UTC()
+	return m, err
+}
+
+// ListModelChoices uses one snapshot for eligibility and the default revision.
+// A revoked choice contributes only its default revision. Personal templates
+// are discoverable before a key is supplied, but never imply a payer.
+func (s *AIStore) ListModelChoices(ctx context.Context, actor, cluster string) ([]contract.ModelAccess, contract.ModelDefault, bool, error) {
+	var choices []contract.ModelAccess
+	var d contract.ModelDefault
+	var governed bool
+	err := pgx.BeginTxFunc(ctx, s.db.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		p, err := s.registration(ctx, tx, cluster, false)
+		if err != nil {
+			return modelAccessError(err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_model_governance WHERE kind='registration' AND ref=$1)`, cluster).Scan(&governed); err != nil {
+			return err
+		}
+		if governed {
+			return nil
+		}
+		d, err = readDefault(ctx, tx, actor, p.BindingID)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT a.id::text FROM ai_model_access a JOIN ai_connections c ON c.id=a.route_id AND c.revision=a.route_revision
+   WHERE a.binding_id=$1 AND a.generation=$2 AND NOT c.revoked AND (a.owner_id=$3 OR $3=ANY(a.audience))
+   ORDER BY a.model,a.id`, p.BindingID, p.Generation, actor)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		visible := contract.ModelDefault{Revision: d.Revision}
+		for _, id := range ids {
+			a, err := loadModelChoice(ctx, tx, actor, p, id)
+			if errors.Is(err, contract.ErrDispatchDenied) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if a.Governed {
+				continue
+			}
+			if id == d.AccessID && a.Revision == d.AccessRev {
+				if a.Billing == contract.PersonalKey {
+					err = personalModelRoute(ctx, tx, actor, a, d)
+					if err != nil && !errors.Is(err, contract.ErrDispatchDenied) {
+						return err
+					}
+				}
+				if err == nil {
+					visible.AccessID, visible.AccessRev = id, a.Revision
+				}
+			}
+			choices = append(choices, a)
+		}
+		d = visible
+		return nil
+	})
+	if err != nil {
+		return nil, contract.ModelDefault{}, false, err
+	}
+	return choices, d, governed, nil
 }

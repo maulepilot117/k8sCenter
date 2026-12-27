@@ -20,12 +20,13 @@ import {
 } from "./LocalProviderSetup.tsx";
 
 interface Props {
-  settings: AISettings;
+  settings: Pick<AISettings, "connections" | "gatewayOnly">;
+  simple?: boolean;
   reload: () => void;
   admin: boolean;
 }
 const label = "flex flex-col gap-1.5 text-sm font-medium text-text-secondary";
-export function Connections({ settings, reload, admin }: Props) {
+export function Connections({ settings, reload, admin, simple }: Props) {
   const { run, error, setError, busy } = useEditorRequest();
   const [edit, setEdit] = useState<Connection | null>();
   const [kind, setKind] = useState("litellm");
@@ -185,7 +186,7 @@ export function Connections({ settings, reload, admin }: Props) {
                   {endpointError || endpointWarning}
                 </p>
               )}
-              {local && <LocalProviderGuide kind={kind} />}
+              {local && <LocalProviderGuide kind={kind} simple={simple} />}
               <p className="text-xs text-text-muted md:col-span-2">
                 Use the approved base URL. Endpoints are visible to users of a
                 template. Keep keys, query parameters and fragments out of the
@@ -280,11 +281,17 @@ export function Connections({ settings, reload, admin }: Props) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-text-primary">
-            {admin ? "Shared connections" : "Personal connections"}
+            {admin
+              ? simple
+                ? "Provider connections"
+                : "Shared connections"
+              : "Personal connections"}
           </h2>
           <p className="mt-1 text-sm text-text-secondary">
             {admin
-              ? "Register a provider or gateway, then grant access per cluster."
+              ? simple
+                ? "Connect a provider or gateway, then choose a model. Only you can use it until you share it."
+                : "Register a provider or gateway, then grant access per cluster."
               : "Use your own key with a destination approved by your administrator."}
           </p>
         </div>

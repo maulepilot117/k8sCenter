@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import {
   type DiagnosticCode,
   type Investigation,
+  savedModel,
   type ThreadSummary,
   validThread,
 } from "@/lib/ai-api.ts";
@@ -27,6 +28,7 @@ import {
 import { showToast } from "@/src/lib/toast-store.ts";
 import { ConsentReview, useExpired } from "./ConsentReview.tsx";
 import { deadlineNotice, InvestigationClock } from "./InvestigationClock.tsx";
+import { CheckedFacts, ReadPicker, supportsRead } from "./ReadPicker.tsx";
 
 const drawings = {
   assistant:
@@ -244,6 +246,7 @@ function Evidence({
 function Transcript({ view }: { view: Investigation }) {
   return (
     <>
+      {view.scope.simple && view.target && <CheckedFacts view={view} />}
       {view.messages?.map((m, i) =>
         m.role === "user" ? (
           <div
@@ -369,6 +372,7 @@ function ContextPreview({
 }
 
 export interface ConversationProps {
+  onSimple?: (simple: boolean) => void;
   memoryId?: string;
   context?: AIContext;
   investigationId?: string;
@@ -380,6 +384,7 @@ export interface ConversationProps {
   onNew: () => void;
 }
 export function Conversation({
+  onSimple,
   memoryId,
   context,
   investigationId: id,
@@ -393,6 +398,8 @@ export function Conversation({
   const {
     view,
     models: available,
+    catalog,
+    setCatalog,
     busy,
     error,
     live,
@@ -401,6 +408,15 @@ export function Conversation({
     execute,
     incomplete,
   } = useInvestigation(scope, id, onCreated, context);
+  const simple = !!catalog || !!view?.scope.simple;
+  useEffect(() => {
+    if (view || catalog || (!busy && !error)) onSimple?.(simple);
+  }, [busy, catalog, error, onSimple, simple, view]);
+  const selected = catalog && savedModel(catalog);
+  const read =
+    selected && !memoryId && supportsRead(selected, context)
+      ? selected
+      : undefined;
   const models = memoryId
     ? available.filter((m) => m.fields?.includes("memory"))
     : context
@@ -464,7 +480,8 @@ export function Conversation({
   }, [view, onSummary]);
   const pods = view ? eligiblePods(view.scope, view.level) : [];
   const canAsk =
-    !expired && (id ? view?.state === "complete" && view.canFollowUp : !!model);
+    !expired &&
+    (id ? view?.state === "complete" && view.canFollowUp : !!model || !!read);
   const canStop =
     id &&
     (busy === "open" ||
@@ -488,14 +505,23 @@ export function Conversation({
     const ok = await execute(
       id
         ? { kind: "message", message: draft, pod }
-        : {
-            kind: "create",
-            message: draft,
-            model,
-            temporary,
-            context,
-            memoryId,
-          },
+        : read && catalog
+          ? {
+              kind: "read",
+              model: read,
+              defaultRevision: catalog.defaultRevision,
+              message: draft,
+              temporary,
+              context,
+            }
+          : {
+              kind: "create",
+              message: draft,
+              model,
+              temporary,
+              context,
+              memoryId,
+            },
       view,
     );
     if (ok) {
@@ -536,7 +562,9 @@ export function Conversation({
                 ? view?.temporary
                   ? "Temporary thread"
                   : `Investigation · ${id.slice(0, 8)}`
-                : "New investigation"}
+                : simple && !context
+                  ? "New chat"
+                  : "New investigation"}
             </h2>
           )}
           {canStop && (
@@ -604,11 +632,15 @@ export function Conversation({
             <span className="wrap-anywhere">
               {scope.clusterId} /{" "}
               {context?.target.namespace ||
-                view?.scope.namespaces.join(", ") ||
-                "Granted namespaces"}
+                view?.scope.namespaces?.join(", ") ||
+                (simple ? "Chat" : "Granted namespaces")}
             </span>
           </span>
-          {!id && models.length > 0 ? (
+          {selected ? (
+            <strong className="wrap-anywhere text-text-primary">
+              {selected.model}
+            </strong>
+          ) : !id && models.length > 0 ? (
             <select
               aria-label="Agent and model"
               value={choice}
@@ -626,11 +658,12 @@ export function Conversation({
           ) : (
             view && (
               <strong className="wrap-anywhere text-text-primary">
-                {agentName(view.agentId)} · {view.scope.model}
+                {!simple && agentName(view.agentId) + " · "}
+                {view.scope.model}
               </strong>
             )
           )}
-          {destination && (
+          {!simple && destination && (
             <>
               <span title={destination.routeId}>
                 Route{" "}
@@ -681,6 +714,15 @@ export function Conversation({
               </Button>
             </div>
           )}
+          {catalog && !memoryId && (
+            <ReadPicker
+              catalog={catalog}
+              context={context}
+              scope={scope}
+              update={setCatalog}
+              disabled={loading}
+            />
+          )}
           {error ? (
             <div role="alert" className="space-y-3 text-sm">
               <p>{error}</p>
@@ -691,7 +733,7 @@ export function Conversation({
                 Reload
               </Button>
             </div>
-          ) : context && !loading ? (
+          ) : catalog ? null : context && !loading ? (
             <ContextPreview
               context={context}
               eligible={!!model}
@@ -930,7 +972,9 @@ export function Conversation({
           <p className="mt-2 mb-0 text-center text-xs text-text-muted">
             {temporary
               ? "Excluded from history. Cleared on expiry or sign-out."
-              : "Private history · Retained for 30 days"}
+              : simple
+                ? "Private for 30 days · 100 threads across clusters. Expired events or lost access can hide older threads."
+                : "Private history · Retained for 30 days"}
           </p>
         )}
       </div>

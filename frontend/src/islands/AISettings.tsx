@@ -51,6 +51,7 @@ import {
   WorkloadApprovalReset,
 } from "@/src/components/ai/GrantSetup.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
+import { ModelHome } from "@/src/components/ai/ModelHome.tsx";
 import { ModelSetup } from "@/src/components/ai/ModelSetup.tsx";
 import { SetupChecklist } from "@/src/components/ai/SetupChecklist.tsx";
 import {
@@ -104,6 +105,8 @@ export default function AISettings({ admin }: { admin: boolean }) {
   if (!isClient || (!user && (!attempted || loading)))
     return <p role="status">Loading AI settings…</p>;
   if (!user) return <Alert>Sign in to view AI settings.</Alert>;
+  if (!user.aiEnabled)
+    return <Alert>AI is unavailable for this account.</Alert>;
   const administrator = !!user.roles?.includes("admin");
   const scope = JSON.stringify([
     session,
@@ -123,7 +126,7 @@ export default function AISettings({ admin }: { admin: boolean }) {
         title={admin ? "AI Settings" : "AI Preferences"}
         description={
           admin
-            ? "Manage providers, agents and export permissions."
+            ? "Choose where AI requests go and who can use each model."
             : "Manage your credentials and check which models you can use."
         }
       >
@@ -150,13 +153,15 @@ export default function AISettings({ admin }: { admin: boolean }) {
           Only administrators can manage AI settings.
         </Alert>
       ) : (
-        <Workspace key={scope} admin={admin} />
+        <ModelHome key={scope} admin={admin} clusterId={cluster}>
+          {(governed) => <Workspace admin={admin} governed={governed} />}
+        </ModelHome>
       )}
     </>
   );
 }
 
-function Workspace({ admin }: { admin: boolean }) {
+function Workspace({ admin, governed }: { admin: boolean; governed: boolean }) {
   const tabs = admin ? adminTabs : personalTabs;
   const [tab, setTab] = useState(0);
   const [pick, setPick] = useState<Choice>(emptyChoice);
@@ -258,7 +263,7 @@ function Workspace({ admin }: { admin: boolean }) {
   ]);
   return (
     <section className="min-w-0 wrap-anywhere rounded-xl border border-border-subtle bg-surface text-sm text-text-primary">
-      {admin && (
+      {admin && governed && (
         <SetupChecklist
           key={choiceKey}
           setup={setup}

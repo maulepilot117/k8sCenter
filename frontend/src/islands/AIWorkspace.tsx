@@ -102,6 +102,7 @@ function replaceThread(id?: string) {
 }
 
 function Workspace({ scope }: { scope: PinnedScope }) {
+  const [simple, setSimple] = useState<boolean>();
   const [id, setId] = useState(() =>
     validThread(location.hash.slice(1)) ? location.hash.slice(1) : undefined,
   );
@@ -157,20 +158,22 @@ function Workspace({ scope }: { scope: PinnedScope }) {
           </span>
           AI workspace
         </h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <MemoryPanel
-            key={serial}
-            scope={scope}
-            thread={latest?.id === id ? id : undefined}
-            onUse={(item) => {
-              select();
-              setMemoryId(item);
-            }}
-          />
-          <RemoteTools scope={scope} />
-          <Workflows scope={scope} />
-          <WorkloadReview workspace />
-        </div>
+        {simple === false && (
+          <div className="flex flex-wrap items-center gap-2">
+            <MemoryPanel
+              key={serial}
+              scope={scope}
+              thread={latest?.id === id ? id : undefined}
+              onUse={(item) => {
+                select();
+                setMemoryId(item);
+              }}
+            />
+            <RemoteTools scope={scope} />
+            <Workflows scope={scope} />
+            <WorkloadReview workspace />
+          </div>
+        )}
         <button
           type="button"
           aria-label="Thread history"
@@ -203,6 +206,7 @@ function Workspace({ scope }: { scope: PinnedScope }) {
           />
         </aside>
         <Conversation
+          onSimple={setSimple}
           key={serial}
           scope={scope}
           investigationId={id}
@@ -363,8 +367,7 @@ function ThreadHistory({
                   <a href="/workloads/deployments" className="text-accent">
                     Deployment
                   </a>{" "}
-                  and choose Investigate with SRE. To review a log window,
-                  select lines in the pod logs.
+                  and choose Investigate.
                 </p>
               )}
             </div>

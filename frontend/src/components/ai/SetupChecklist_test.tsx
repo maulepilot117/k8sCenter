@@ -67,6 +67,7 @@ beforeEach(() => {
   );
   calls.length = 0;
   useAuth().user.value = {
+    aiEnabled: true,
     id: "u",
     roles: ["admin"],
     username: "admin",
@@ -75,6 +76,7 @@ beforeEach(() => {
     kubernetesUsername: "admin",
   };
   rows = {
+    "me/models": { governed: true },
     "admin/connections": [route],
     "admin/policies": policies,
     "admin/models": { capabilities: [] },

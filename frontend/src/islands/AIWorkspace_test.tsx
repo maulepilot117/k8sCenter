@@ -506,3 +506,53 @@ test("direct visits without AI access issue no private requests", async () => {
   }
   expect(calls).toHaveLength(0);
 });
+
+test("a saved chat model sends only its pinned choice and offers temporary history on quota", async () => {
+  history.replaceState(null, "", "/ai");
+  const model = {
+    accessId: "access",
+    accessRev: 3,
+    model: "shared chat",
+    endpoint: "https://local.example/v1",
+    billing: "shared_credential",
+    dataScope: "chat",
+  };
+  respond = (path) =>
+    path === "me/models"
+      ? json({
+          governed: false,
+          models: [model],
+          defaultAccessId: model.accessId,
+          defaultAccessRev: 3,
+          defaultRevision: 5,
+        })
+      : calls.at(-1)?.method === "POST"
+        ? new Response(
+            JSON.stringify({
+              error: { code: 507, message: "full", reason: "ai_thread_quota" },
+            }),
+            { status: 507 },
+          )
+        : json([]);
+  render(<AIWorkspace />);
+  await settle();
+  expect(document.body.textContent).toContain(model.endpoint);
+  fireEvent.change(body().getByLabelText("Message"), {
+    target: { value: "What is a Pod?" },
+  });
+  fireEvent.submit(
+    body().getByLabelText("Message").closest("form") as HTMLFormElement,
+  );
+  await settle();
+  const post = calls.find((c) => c.method === "POST")?.body;
+  expect(post).toMatchObject({
+    accessId: "access",
+    accessRev: 3,
+    defaultRevision: 5,
+    intent: "chat",
+    temporary: false,
+  });
+  expect(post).not.toHaveProperty("grantId");
+  expect(document.body.textContent).toContain("100 private threads");
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+});
