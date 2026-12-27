@@ -62,8 +62,8 @@ func NativeTools() []Tool {
 			OutputSchema: json.RawMessage(`{"type":"object","properties":{"evidenceId":{"type":"string","format":"uuid"}},"required":["evidenceId"],"additionalProperties":false}`),
 			Effect:       "read", Verbs: []string{"get"}, Destinations: []string{"registered-cluster"}, MaxSeconds: 10, MaxBytes: 64 << 10,
 		})
-		if spec.id == "events" {
-			// A UID-filtered list still requires namespace list permission.
+		if spec.id == "events" || spec.id == "dependency-graph" {
+			// A filtered list still requires namespace list permission.
 			// Do not expand the verbs of previously published v1 references.
 			v2 := tools[len(tools)-1]
 			v2.Version = 2
@@ -159,7 +159,11 @@ func (a *Service) AuthorizeCollection(ctx context.Context, s contract.Scope, ref
 	if err != nil {
 		return nil, denied(), err
 	}
-	if _, err := a.Router.Resolve(ctx, s); err != nil {
+	if s.AccessID != "" {
+		if level != 1 || a.RecheckRead(ctx, u, s) != nil {
+			return nil, denied(), contract.ErrDispatchDenied
+		}
+	} else if _, err := a.Router.Resolve(ctx, s); err != nil {
 		return nil, denied(), contract.ErrDispatchDenied
 	}
 	d, cfg, err := a.Agents.constrainAgent(ctx, contract.Decision{Allowed: true, Scope: s, Level: level}, nil)
@@ -189,10 +193,21 @@ func ProjectTool(d contract.Decision, t Tool, src Source, remaining int64) (Evid
 		cap = min(cap, d.Scope.MaxBytes)
 	}
 	d.Scope.MaxBytes = cap
-	if t.Kind == "object" {
-		d.Scope.Fields = []string{t.Field}
-	}
 	src.Scope = d.Scope
+	// Empty and forbidden lists are indistinguishable. Only the verified
+	// root contributes to this marker. It cannot carry any event content.
+	if t.ID == "events" && t.Version == 2 && src.Kind == "event" && src.Scope.AccessID != "" && !src.Complete && !src.Truncated && len(src.Raw) == 0 {
+		const unavailable = `{"status":"unavailable"}`
+		now := time.Now()
+		if d.Level != 1 || cap < int64(len(unavailable)) || !validScope(src.Scope, now) ||
+			src.Verb != "get" || src.Subresource != "" || len(src.Contributors) != 0 ||
+			src.ObservedAt.IsZero() || src.ObservedAt.Before(src.Scope.Since) || src.ObservedAt.After(now) || src.ObservedAt.After(src.Scope.Until) ||
+			!validReadPins(src.Scope, "event-unavailable", src.Target, src.ReadPins) {
+			return Evidence{}, contract.ErrDispatchDenied
+		}
+		return Evidence{ID: uuid.NewString(), Scope: cloneScope(original), Kind: "event-unavailable", Target: src.Target, Verb: "get",
+			ReadPins: slices.Clone(src.ReadPins), ObservedAt: src.ObservedAt.UTC(), Available: true, Incomplete: true, Sanitized: []byte(unavailable)}, nil
+	}
 	// At either log ceiling no prefix is safe. Return an unavailable marker
 	// without passing any bytes to a consumer or treating it as evidence.
 	if t.ID == "logs" && src.Kind == "logs" && !src.Complete && src.Truncated && len(src.Raw) == 0 {
@@ -211,7 +226,7 @@ func ProjectTool(d contract.Decision, t Tool, src Source, remaining int64) (Evid
 	if t.Kind == "check" || t.Kind == "event" {
 		src.Complete, src.Truncated = true, false
 	}
-	e, err := Project(d, src)
+	e, err := project(d, src, t.Field)
 	if err != nil {
 		return Evidence{}, err
 	}

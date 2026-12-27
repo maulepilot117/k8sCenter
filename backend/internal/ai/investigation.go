@@ -32,6 +32,8 @@ type ThreadStore interface {
 }
 
 type InvestigationInput struct {
+	AccessID     string                     `json:"accessId,omitempty"`
+	AccessRev    int64                      `json:"accessRev,omitempty"`
 	PolicyRev    int64                      `json:"policyRev,omitempty"`
 	MemoryID     string                     `json:"memoryId,omitempty"`
 	JobID        string                     `json:"jobId,omitempty"`
@@ -258,7 +260,7 @@ func (i *Investigations) live(ctx context.Context, owner, session string) (*auth
 }
 
 func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput) (contract.Scope, error) {
-	if u == nil || u.Scope != "" || !validUUID(in.GrantID) || in.contextual() && in.Generation == "" {
+	if u == nil || u.Scope != "" || in.AccessID != "" || in.AccessRev != 0 || !validUUID(in.GrantID) || in.contextual() && in.Generation == "" {
 		return contract.Scope{}, contract.ErrDispatchDenied
 	}
 	user, end, err := i.live(ctx, u.ID, u.SessionID)
@@ -321,6 +323,13 @@ func (i *Investigations) check(grant string) func(context.Context, contract.Scop
 				caller.KubernetesUsername != u.KubernetesUsername || !slices.Equal(caller.KubernetesGroups, u.KubernetesGroups) {
 				return denied(), contract.ErrDispatchDenied
 			}
+		}
+		if q.AccessID != "" || q.AccessRev != 0 || q.ReadPrincipal != "" {
+			if grant != "" || i.svc.RecheckRead(ctx, u, q) != nil {
+				return denied(), contract.ErrDispatchDenied
+			}
+			q.Groups = slices.Clone(u.KubernetesGroups)
+			return contract.Decision{Allowed: true, Scope: q, Level: 1}, nil
 		}
 		d, err := i.checkGrant(ctx, u, sourceGrant{grant, q})
 		if err != nil {
@@ -471,7 +480,7 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 }
 
 func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput, handoff bool) error {
-	if in.contextual() || in.MemoryID != "" {
+	if in.contextual() || in.MemoryID != "" || in.AccessID != "" || in.AccessRev != 0 {
 		return contract.ErrDispatchDenied
 	}
 	r := i.lookup(id)
@@ -482,6 +491,10 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 	defer r.mu.Unlock()
 	if r.run == nil || r.lifetime.Err() != nil || !r.parked || r.h.Reason == selectionUnavailable || !r.available(time.Now()) || handoff && r.memory != nil {
 		return contract.ErrConflict
+	}
+	// Changing a model-access destination requires a fresh conversation.
+	if q := r.run.Scope(); q.AccessID != "" && (handoff || in.GrantID != "" || in.Target != "" || in.Tool != "" || i.svc.RecheckRead(ctx, u, q) != nil) {
+		return contract.ErrDispatchDenied
 	}
 	// A handoff keeps the thread ID but changes its destination and consent.
 	// Match the reviewed job under the same lock used to queue the next turn.

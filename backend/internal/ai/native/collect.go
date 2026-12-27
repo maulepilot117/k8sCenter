@@ -81,7 +81,7 @@ func (c *Collector) Collect(ctx context.Context, s contract.Scope, toolID string
 		return nil, err
 	}
 	for _, t := range c.Tools() {
-		if t.ID != toolID || t.Collect == nil {
+		if t.ID != toolID || t.Collect == nil || !collectionAllowed(s, t) {
 			continue
 		}
 		src, d, err := c.source(ctx, s, t, target)
@@ -117,10 +117,28 @@ func (c *Collector) authorize(ctx context.Context, s contract.Scope, ref ai.Tool
 	return u, d, nil
 }
 
+// Existing grants pin graph v1. Only interactive investigations may
+// discover children, and never through the legacy logs or analysis tools.
+func collectionAllowed(s contract.Scope, t ai.Tool) bool {
+	if s.AccessID == "" {
+		return s.AccessRev == 0 && (t.ID != "dependency-graph" || t.Version == 1)
+	}
+	if s.AccessRev <= 0 || s.Intent != "investigate" || len(s.Targets) != 1 || s.ContextTarget != s.Targets[0] || len(s.Namespaces) != 1 {
+		return false
+	}
+	switch t.ID {
+	case "deployment-status", "metadata":
+		return t.Version == 1
+	case "events", "dependency-graph":
+		return t.Version == 2
+	}
+	return false
+}
+
 func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw string) (ai.Source, contract.Decision, error) {
 	deny := func(err error) (ai.Source, contract.Decision, error) { return ai.Source{}, contract.Decision{}, err }
 	p, ok := parsePin(raw)
-	if !ok || !ai.NativeToolTarget(s, t, raw) {
+	if !ok || !collectionAllowed(s, t) || !ai.NativeToolTarget(s, t, raw) {
 		return deny(contract.ErrDispatchDenied)
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(t.MaxSeconds)*time.Second)
@@ -135,6 +153,9 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 	if err != nil || cfg == nil {
 		return deny(contract.ErrDispatchUnavailable)
 	}
+	if s.AccessID != "" && (s.ReadPrincipal != user || cfg.Impersonate.UserName != user || !slices.Equal(cfg.Impersonate.Groups, groups) || cfg.Impersonate.UID != "" || len(cfg.Impersonate.Extra) != 0) {
+		return deny(contract.ErrDispatchDenied)
+	}
 	httpClient, err := collectionClient(cfg)
 	if err != nil {
 		return deny(contract.ErrDispatchUnavailable)
@@ -148,6 +169,9 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 		return deny(err)
 	}
 	src := ai.Source{Scope: s, Target: raw, Verb: "get", Kind: t.Kind, ObservedAt: time.Now().UTC(), Complete: true}
+	if s.AccessID != "" {
+		src.ReadPins = []contract.ReadPin{{Target: raw, Verb: "get"}}
+	}
 	switch t.ID {
 	case "deployment-status", "metadata":
 		src, err = statusSource(root, src, t.Field)
@@ -200,7 +224,21 @@ func (c *Collector) source(ctx context.Context, s contract.Scope, t ai.Tool, raw
 func statusSource(root *unstructured.Unstructured, src ai.Source, field string) (ai.Source, error) {
 	obj := map[string]any{"apiVersion": root.GetAPIVersion(), "kind": root.GetKind(), "metadata": map[string]any{"name": root.GetName(), "namespace": root.GetNamespace(), "uid": root.GetUID()}}
 	if status, present := root.Object["status"]; field == "status" && present {
-		obj["status"] = status
+		if src.Scope.AccessID != "" {
+			counts := map[string]any{}
+			for _, key := range []string{"replicas", "availableReplicas", "unavailableReplicas", "readyReplicas", "updatedReplicas"} {
+				n, present, err := unstructured.NestedInt64(root.Object, "status", key)
+				if err != nil || n < 0 {
+					return ai.Source{}, contract.ErrDispatchUnavailable
+				}
+				if present {
+					counts[key] = n
+				}
+			}
+			obj["status"] = counts
+		} else {
+			obj["status"] = status
+		}
 	}
 	raw, err := json.Marshal(obj)
 	src.Raw = raw

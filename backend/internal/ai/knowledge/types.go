@@ -3,6 +3,7 @@ package knowledge
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
@@ -23,14 +24,21 @@ type Input struct {
 	Revision  int64     `json:"revision,omitempty"`
 }
 
-// Source holds an immutable grant snapshot for one investigation step.
+// Source holds an immutable authorization snapshot for one investigation step.
 // No messages, session or bearer credentials may appear here.
 type Source struct {
 	Grant  string
 	Scope  contract.Scope
 	Checks []Check
 }
-type Check struct{ Kind, Target string }
+type Check struct {
+	Kind, Target string
+	ReadPins     []contract.ReadPin `json:"readPins,omitempty"`
+}
+
+func (c Check) Equal(other Check) bool {
+	return c.Kind == other.Kind && c.Target == other.Target && slices.Equal(c.ReadPins, other.ReadPins)
+}
 
 type Memory struct {
 	// Store loads comments only with the authorized body. They are exposed

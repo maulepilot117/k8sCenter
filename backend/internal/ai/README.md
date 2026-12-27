@@ -936,6 +936,12 @@ and a background purge. Each owner can retain 100 threads. The backend
 allows 32 live runs and 1 MiB per snapshot. All history reads, searches
 and deletions require current access to every contributing source from
 launch. Unavailable or replaced sources hide the thread, even from admins.
+Hidden threads still count toward the owner's limit across all clusters
+until expiry. For example, a model-based investigation that uses an Event
+summary requires the same Event UID on replay. If Kubernetes removes the
+Event, the thread becomes inaccessible. Use a temporary investigation
+for short-lived evidence when saving history is unnecessary.
+
 Temporary chats are excluded from history and search. Their conversation
 payloads live only in process memory until stop, sign-out, expiry or
 restart. Job references, approval and audit metadata remain subject to

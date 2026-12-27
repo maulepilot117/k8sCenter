@@ -26,11 +26,18 @@ func TestNativeToolCatalog(t *testing.T) {
 			t.Error("events v1 gained list access")
 		}
 		if tool.Collect != nil {
-			live = append(live, tool.ID)
+			id := tool.ID
+			if id == "dependency-graph" {
+				if slices.Contains(tool.Verbs, "list") != (tool.Version == 2) {
+					t.Error("only graph v2 should list children")
+				}
+				id = fmt.Sprintf("%s/v%d", id, tool.Version)
+			}
+			live = append(live, id)
 		}
 	}
 	slices.Sort(live)
-	if !slices.Equal(live, []string{"backup", "change-history", "checks", "connectivity", "dependency-graph", "deployment-status", "events", "findings", "helm-summary", "logs", "metadata", "metrics", "network-policy", "resource-requests", "rollout", "volume"}) {
+	if !slices.Equal(live, []string{"backup", "change-history", "checks", "connectivity", "dependency-graph/v1", "dependency-graph/v2", "deployment-status", "events", "findings", "helm-summary", "logs", "metadata", "metrics", "network-policy", "resource-requests", "rollout", "volume"}) {
 		t.Fatal(live)
 	}
 }

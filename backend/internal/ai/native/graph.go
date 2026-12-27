@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,7 +41,11 @@ func graphSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 		// An allowlist of pins cannot establish the absence of additional
 		// replicas. Normalize will still retain findings on observed pods.
 		src.Complete = false
-		nodes += graphChildren(ctx, dyn, root, &src, target)
+		if src.Scope.AccessID != "" {
+			nodes += scopedChildren(ctx, dyn, root, &src)
+		} else {
+			nodes += graphChildren(ctx, dyn, root, &src, target)
+		}
 	case "Pod":
 		pod := new(corev1.Pod)
 		target.Object = pod
@@ -48,6 +53,19 @@ func graphSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 		if src.Kind == "graph" {
 			// The root alone cannot establish full dependency coverage.
 			src.Complete = false
+			if src.Scope.AccessID != "" {
+				owner := metav1.GetControllerOf(root)
+				if owner != nil && graphControlledBy(root, "ReplicaSet", owner.Name, owner.UID) {
+					raw := "apps/v1/replicasets/" + root.GetNamespace() + "/" + owner.Name + "/" + string(owner.UID)
+					if p, ok := parsePin(raw); ok && p.namespace == root.GetNamespace() {
+						if _, err := p.readPinned(ctx, dyn); err == nil {
+							src.ReadPins = append(src.ReadPins, contract.ReadPin{Target: raw, Verb: "get"})
+							nodes++
+						}
+					}
+				}
+				break
+			}
 			for _, raw := range src.Scope.Targets {
 				if ctx.Err() != nil {
 					break
@@ -174,4 +192,73 @@ func graphSummary(src ai.Source, target *diagnostics.DiagnosticTarget, results [
 	var err error
 	src.Raw, err = json.Marshal(map[string]string{"target": src.Target, "name": name, "status": status})
 	return src, err
+}
+
+// scopedChildren uses the Deployment's selector only for discovery. Both the
+// list entry and the exact GET must match the same verified controller chain.
+// A single page per kind and a shared GET budget bound even broad selectors.
+func scopedChildren(ctx context.Context, dyn dynamic.Interface, root *unstructured.Unstructured, src *ai.Source) int {
+	rawSelector, ok, err := unstructured.NestedMap(root.Object, "spec", "selector")
+	var spec metav1.LabelSelector
+	if err != nil || !ok || runtime.DefaultUnstructuredConverter.FromUnstructured(rawSelector, &spec) != nil {
+		return 0
+	}
+	selector, err := metav1.LabelSelectorAsSelector(&spec)
+	if err != nil || selector.Empty() {
+		return 0
+	}
+	ns := root.GetNamespace()
+	seen := map[string]bool{}
+	sets := map[types.UID]string{}
+	nodes := 0
+	for _, kind := range []struct {
+		gvr    schema.GroupVersionResource
+		prefix string
+	}{
+		{appsv1.SchemeGroupVersion.WithResource("replicasets"), "apps/v1/replicasets/"},
+		{corev1.SchemeGroupVersion.WithResource("pods"), "core/v1/pods/"},
+	} {
+		if len(seen) >= maxGraphReads || kind.gvr.Resource == "pods" && len(sets) == 0 {
+			break
+		}
+		page, err := dyn.Resource(kind.gvr).Namespace(ns).List(ctx, metav1.ListOptions{LabelSelector: selector.String(), Limit: maxGraphReads})
+		if err != nil || page == nil || len(page.Items) > maxGraphReads {
+			return nodes
+		}
+		// Scoped graphs are always incomplete. Pagination or budget exhaustion
+		// could reveal objects whose GET did not contribute a replay pin.
+		for i := range page.Items {
+			item := &page.Items[i]
+			raw := kind.prefix + ns + "/" + item.GetName() + "/" + string(item.GetUID())
+			p, ok := parsePin(raw)
+			if !ok || seen[raw] || !p.matches(item) || !selector.Matches(labels.Set(item.GetLabels())) {
+				continue
+			}
+			parent, name, uid := "Deployment", root.GetName(), root.GetUID()
+			if p.kind == "Pod" {
+				owner := metav1.GetControllerOf(item)
+				if owner == nil || sets[owner.UID] == "" {
+					continue
+				}
+				parent, name, uid = "ReplicaSet", sets[owner.UID], owner.UID
+			}
+			if !graphControlledBy(item, parent, name, uid) {
+				continue
+			}
+			if len(seen) >= maxGraphReads {
+				return nodes
+			}
+			seen[raw] = true
+			obj, err := p.readPinned(ctx, dyn)
+			if err != nil || !graphControlledBy(obj, parent, name, uid) || !selector.Matches(labels.Set(obj.GetLabels())) {
+				continue
+			}
+			if p.kind == "ReplicaSet" {
+				sets[obj.GetUID()] = obj.GetName()
+			}
+			nodes++
+			src.ReadPins = append(src.ReadPins, contract.ReadPin{Target: raw, Verb: "get"}, contract.ReadPin{Target: raw, Verb: "list"})
+		}
+	}
+	return nodes
 }

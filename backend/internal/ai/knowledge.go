@@ -42,7 +42,7 @@ func (i *Investigations) Principal(ctx context.Context, actor *auth.User, cluste
 }
 
 // Capture only server-issued lineage. Expand all handoffs, including grants
-// that produced no observations. Omit prompts, answers, pins and session IDs.
+// that produced no observations. Omit prompts, answers, agent pins and session IDs.
 // Memory-assisted investigations are temporary and cannot become sources.
 func (i *Investigations) Capture(ctx context.Context, u *auth.User, cluster, id string) ([]knowledge.Source, error) {
 	t, err := i.store.LoadThread(ctx, u.ID, cluster, id)
@@ -60,8 +60,8 @@ func (i *Investigations) Capture(ctx context.Context, u *auth.User, cluster, id 
 		s.Scope.SessionID, s.Scope.AgentPin, s.Scope.Groups = "", "", nil
 		for _, e := range h.Evidence {
 			if contract.SameScope(g.Scope, e.Scope) {
-				check := knowledge.Check{Kind: e.Kind, Target: e.Target}
-				if !slices.Contains(s.Checks, check) {
+				check := knowledge.Check{Kind: e.Kind, Target: e.Target, ReadPins: slices.Clone(e.ReadPins)}
+				if !slices.ContainsFunc(s.Checks, check.Equal) {
 					s.Checks = append(s.Checks, check)
 				}
 			}
@@ -71,18 +71,23 @@ func (i *Investigations) Capture(ctx context.Context, u *auth.User, cluster, id 
 	return sources, nil
 }
 
-// Re-evaluate the original grant as the reader. The synthetic history has
+// Re-evaluate the original authorization as the reader. The synthetic history has
 // only scope descriptors. authorize checks effective policy, route, target
 // UIDs and subresources with the reader's current impersonated identity.
 func (i *Investigations) AuthorizeSource(ctx context.Context, u *auth.User, src knowledge.Source) (time.Time, error) {
 	q := src.Scope
-	if q.SessionID != "" || q.AgentPin != "" || q.InvestigationID == "" || q.ActorID == "" || len(q.Targets) == 0 {
+	if u == nil || q.SessionID != "" || q.AgentPin != "" || q.InvestigationID == "" || q.ActorID == "" || len(q.Targets) == 0 && (q.AccessID == "" || q.Intent != "chat") {
 		return time.Time{}, contract.ErrNoJob
+	}
+	// A distinct reader must qualify independently for the same model and
+	// every contributing read. Keep the original principal pin for the owner.
+	if q.AccessID != "" && q.ActorID != u.ID && q.ReadPrincipal != "" {
+		q.ReadPrincipal = u.KubernetesUsername
 	}
 	q.ActorID, q.SessionID = u.ID, u.SessionID
 	h := history{ID: q.InvestigationID, KubernetesUsername: u.KubernetesUsername, Sources: []sourceGrant{{Grant: src.Grant, Scope: q}}}
 	for _, c := range src.Checks {
-		h.Evidence = append(h.Evidence, contract.Evidence{Scope: q, Kind: c.Kind, Target: c.Target})
+		h.Evidence = append(h.Evidence, contract.Evidence{Scope: q, Kind: c.Kind, Target: c.Target, ReadPins: c.ReadPins})
 	}
 	_, end, err := i.authorize(ctx, h, u.SessionID)
 	return end, err
@@ -102,7 +107,7 @@ func canUseMemory(m knowledge.Memory, q contract.Scope) bool {
 	}
 	for _, src := range m.Sources {
 		s := src.Scope
-		if s.RouteID != q.RouteID || s.RouteRev != q.RouteRev || s.Model != q.Model || s.Profile != q.Profile || s.PolicyRev != q.PolicyRev ||
+		if s.AccessID != q.AccessID || s.AccessRev != q.AccessRev || s.RouteID != q.RouteID || s.RouteRev != q.RouteRev || s.Model != q.Model || s.Profile != q.Profile || s.PolicyRev != q.PolicyRev ||
 			s.AgentID != q.AgentID || s.AgentRev != q.AgentRev || s.AssignmentID != q.AssignmentID ||
 			!subset(s.Fields, q.Fields) || !subset(s.Targets, q.Targets) || !subset(s.Namespaces, q.Namespaces) || !subset(s.Tools, q.Tools) {
 			return false
