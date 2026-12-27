@@ -195,6 +195,9 @@ func validReadPins(q contract.Scope, kind, raw string, pins []contract.ReadPin) 
 	switch kind {
 	case "object":
 		return len(pins) == 1
+	case "event-unavailable":
+		// Only the root contributed to this fixed absence marker.
+		return len(pins) == 1 && slices.Contains(q.Fields, "event")
 	case "event":
 		if len(pins) != 2 || !slices.Contains(q.Fields, "event") {
 			return false

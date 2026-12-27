@@ -2,6 +2,7 @@ package ai
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -147,5 +148,50 @@ func TestScopedReadLegacySelector(t *testing.T) {
 		if err := i.Change(t.Context(), u, "local", "missing", in, false); err != contract.ErrDispatchDenied {
 			t.Fatalf("legacy follow-up accepted mixed selector: %v", err)
 		}
+	}
+}
+
+func TestScopedReadOptionalEvents(t *testing.T) {
+	s, u, f, in := readFixture(t)
+	in.Intent, in.Generation, in.Target = "investigate", "local", "core/v1/pods/dev/web/uid"
+	ctx := auth.ContextWithUser(t.Context(), u)
+	d, err := s.ResolveRead(ctx, u, "local", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := contract.BuiltinAgent("sre")
+	tools := NativeTools()
+	for n, tool := range tools {
+		if tool.ID == "events" && tool.Version == 2 {
+			tools[n].Collect = func(_ context.Context, q contract.Scope, target string) (Source, error) {
+				return Source{Scope: q, Kind: "event", Target: target, Verb: "get", ObservedAt: time.Now(), ReadPins: []contract.ReadPin{{Target: target, Verb: "get"}}}, nil
+			}
+		}
+	}
+	s.Agents = &Registry{Store: &testAgentStore{agentRunStore: agentRunStore{a.ID: {a}}}, Tools: tools}
+	i := &Investigations{svc: s, Session: s.Session}
+	q := d.Scope
+	q.InvestigationID = uuid.NewString()
+	run, err := s.Agents.pin(ctx, q, i.check(""), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q = run.Scope()
+	r := &investigation{run: run, session: u.SessionID, h: history{ID: q.InvestigationID, KubernetesUsername: u.KubernetesUsername, Sources: []sourceGrant{{Scope: q}}},
+		pending: []contract.ToolProposal{{Name: "events", Arguments: []byte(`{"target":"core/v1/pods/dev/web/uid"}`)}}}
+	// This fixture has no transport. Collection must finish before model lookup.
+	if err := i.collect(ctx, r); err != contract.ErrDispatchDenied || len(r.h.Evidence) != 1 || len(r.pending) != 0 || !r.collected[toolRead{"events", in.Target}] {
+		t.Fatalf("optional event aborted collection: %v, %d evidence, %d pending", err, len(r.h.Evidence), len(r.pending))
+	}
+	e := r.h.Evidence[0]
+	if e.Kind != "event-unavailable" || !e.Available || !e.Incomplete || string(e.Sanitized) != `{"status":"unavailable"}` || len(e.ReadPins) != 1 {
+		t.Fatalf("unexpected marker: %+v", e)
+	}
+	if _, _, err := i.authorize(ctx, r.h, u.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	f.access.Revision++
+	if _, _, err := i.authorize(ctx, r.h, u.SessionID); err == nil {
+		t.Fatal("stale access replayed incomplete result")
 	}
 }

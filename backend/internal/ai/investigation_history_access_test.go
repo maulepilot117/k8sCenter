@@ -191,7 +191,19 @@ func TestHistoryRevocation(t *testing.T) {
 	}
 	add("apps/v1", "ReplicaSet", "set", "r2")
 	check(false)
-	i.active[h.ID] = &investigation{owner: u.ID, session: u.SessionID, cluster: q.ClusterID, lifetime: ctx, parked: true, run: &AgentRun{}, deadline: time.Now().Add(time.Minute), h: h}
+	// Resume the original live scope. Only the contributing ReplicaSet has
+	// changed, so neither expiry nor a failed root read can mask the check.
+	live := d.Scope
+	live.InvestigationID = h.ID
+	if err := s.RecheckRead(ctx, u, live); err != nil {
+		t.Fatalf("follow-up root must still be authorized: %v", err)
+	}
+	h.Sources[0].Scope = live
+	for n := range h.Evidence {
+		h.Evidence[n].Scope = live
+	}
+	run := &AgentRun{scope: live, limit: &runLimit{interactive: true, started: time.Now(), deadline: live.ExpiresAt, level: 1}}
+	i.active[h.ID] = &investigation{owner: u.ID, session: u.SessionID, cluster: live.ClusterID, lifetime: ctx, parked: true, run: run, deadline: live.ExpiresAt, h: h}
 	if err := i.Change(ctx, u, "local", h.ID, InvestigationInput{JobID: h.JobID, Message: "follow up"}, false); !errors.Is(err, contract.ErrDispatchDenied) {
 		t.Fatalf("follow-up reused replaced contributor %v", err)
 	}
@@ -202,6 +214,18 @@ func TestHistoryRevocationPins(t *testing.T) {
 	q := contract.Scope{AccessID: uuid.NewString(), Intent: "investigate", ContextTarget: root.Target, Fields: []string{"graph", "event"}}
 	get := contract.ReadPin{Target: "core/v1/pods/dev/pod/p1", Verb: "get"}
 	list := contract.ReadPin{Target: get.Target, Verb: "list"}
+	event := contract.ReadPin{Target: "core/v1/events/dev/stamp/e1", Verb: "list"}
+	if !validReadPins(q, "event-unavailable", root.Target, []contract.ReadPin{root}) ||
+		validReadPins(q, "event-unavailable", root.Target, []contract.ReadPin{root, event}) ||
+		validReadPins(q, "event-unavailable", root.Target, nil) ||
+		validReadPins(q, "event", root.Target, []contract.ReadPin{root}) {
+		t.Fatal("unavailable events must have only the root pin, real events require a list pin")
+	}
+	noEvents := q
+	noEvents.Fields = []string{"graph"}
+	if validReadPins(noEvents, "event-unavailable", root.Target, []contract.ReadPin{root}) {
+		t.Fatal("unavailable event allowed without event field")
+	}
 	if !validReadPins(q, "graph", root.Target, []contract.ReadPin{root, get, list}) {
 		t.Fatal("valid graph denied")
 	}
@@ -209,6 +233,54 @@ func TestHistoryRevocationPins(t *testing.T) {
 		if validReadPins(q, "graph", root.Target, pins) {
 			t.Fatalf("accepted invalid graph %+v", pins)
 		}
+	}
+}
+
+func TestHistoryRevocationPodLogs(t *testing.T) {
+	ctx := t.Context()
+	s, u, f, _ := readFixture(t)
+	const pod = "core/v1/pods/dev/web/uid"
+	rule := contract.Policy{Effect: "allow", ActorIDs: []string{u.ID}, Profile: "balanced", Namespaces: []string{"dev"}, Targets: []string{pod},
+		Fields: []string{"prompt", "instructions", "output", "logs"}, Tools: []string{"logs"}, ExpiresAt: time.Now().Add(time.Hour)}
+	a := contract.Assignment{ID: uuid.NewString(), AgentID: "sre", AgentRev: 1, Model: f.access.Model}
+	g := contract.ExportGrant{ID: uuid.NewString(), RouteID: f.row.ID, RouteRev: f.row.Revision, Rules: []contract.Policy{rule}, Assignments: []contract.Assignment{a}}
+	f.policy.Grants = []contract.ExportGrant{g}
+	client := fake.NewSimpleClientset()
+	s.Clients = historyClients{readClients: s.Clients.(readClients), client: client}
+	allowed := true
+	client.PrependReactor("create", "selfsubjectaccessreviews", func(action ktesting.Action) (bool, runtime.Object, error) {
+		r := action.(ktesting.CreateAction).GetObject().(*authorization.SelfSubjectAccessReview)
+		want := authorization.ResourceAttributes{Namespace: "dev", Name: "web", Verb: "get", Version: "v1", Resource: "pods", Subresource: "log"}
+		if *r.Spec.ResourceAttributes != want {
+			t.Fatalf("wrong log permission: %+v", r.Spec.ResourceAttributes)
+		}
+		r.Status.Allowed = allowed
+		return true, r, nil
+	})
+	d, err := s.Eligible(ctx, u, "local", g.ID, a.ID)
+	if err != nil || !d.Allowed || !slices.Contains(d.Scope.Tools, "logs") {
+		t.Fatalf("legacy logs grant unavailable: %v", err)
+	}
+	q := d.Scope
+	q.InvestigationID = uuid.NewString()
+	h := history{ID: q.InvestigationID, KubernetesUsername: u.KubernetesUsername, Sources: []sourceGrant{{Grant: g.ID, Scope: q}},
+		Messages: []contract.Message{{Role: "assistant", Content: "Private answer"}},
+		Evidence: []contract.Evidence{{Scope: q, Kind: "logs", Target: pod, Verb: "get", Subresource: "log"}}}
+	data, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := NewInvestigations(s, &historyStore{thread: contract.Thread{ID: h.ID, Data: data}})
+	i.Session = s.Session
+	if v, err := i.Detail(ctx, u, "local", h.ID); err != nil || len(v.Messages) != 1 {
+		t.Fatalf("authorized log history: %v", err)
+	}
+	allowed = false
+	if root, err := s.Eligible(ctx, u, "local", g.ID, a.ID); err != nil || !root.Allowed {
+		t.Fatalf("Pod GET should remain allowed: %v", err)
+	}
+	if v, err := i.Detail(ctx, u, "local", h.ID); !errors.Is(err, contract.ErrNoJob) || len(v.Messages)+len(v.Evidence) != 0 || len(client.Actions()) != 2 {
+		t.Fatalf("revoked log history disclosed or permission not rechecked: %v", err)
 	}
 }
 

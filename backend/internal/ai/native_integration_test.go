@@ -219,3 +219,85 @@ func TestScopedReadNative(t *testing.T) {
 		t.Errorf("access scope entered legacy logs: %v", err)
 	}
 }
+
+func TestScopedReadNativeOptionalEvents(t *testing.T) {
+	const root = "core/v1/pods/dev/web/p1"
+	user := &auth.User{ID: "id", SessionID: "session", KubernetesUsername: "alice"}
+	for _, mode := range []string{"empty", "forbidden", "replaced", "revoked", "legacy", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := contract.Scope{ActorID: user.ID, SessionID: user.SessionID, ClusterID: "local", Generation: "local", BindingID: "binding", AccessID: "access", AccessRev: 1, ReadPrincipal: user.KubernetesUsername, Intent: "investigate", ContextTarget: root, Targets: []string{root}, Namespaces: []string{"dev"}, Tools: []string{"events"}, Fields: []string{"event"}, Since: time.Now().Add(-time.Hour), ExpiresAt: time.Now().Add(time.Minute)}
+			if mode == "legacy" {
+				s.AccessID, s.AccessRev, s.ReadPrincipal = "", 0, ""
+			}
+			var reads, lists atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Header.Get("Impersonate-User") != "alice" {
+					t.Error("missing impersonation")
+				}
+				switch r.URL.Path {
+				case "/api/v1/namespaces/dev/pods/web":
+					uid := "p1"
+					if reads.Add(1) == 2 && mode == "replaced" {
+						uid = "p2"
+					}
+					io.WriteString(w, `{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"dev","name":"web","uid":"`+uid+`"}}`)
+				case "/api/v1/namespaces/dev/events":
+					lists.Add(1)
+					if mode == "cancelled" {
+						cancel()
+					}
+					if mode == "forbidden" || mode == "revoked" {
+						w.WriteHeader(http.StatusForbidden)
+						io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","code":403,"message":"private"}`)
+						return
+					}
+					io.WriteString(w, `{"apiVersion":"v1","kind":"EventList","items":[]}`)
+				default:
+					t.Errorf("unexpected path %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			checks := 0
+			collector := native.Collector{Clients: nativeHTTPCluster{host: server.URL}, Authorize: func(context.Context, contract.Scope, contract.ToolRef) (*auth.User, contract.Decision, error) {
+				checks++
+				if mode == "revoked" && checks == 2 {
+					return nil, contract.Decision{}, contract.ErrDispatchDenied
+				}
+				return user, contract.Decision{Allowed: true, Scope: s, Level: 1}, nil
+			}}
+			for _, tool := range collector.Tools() {
+				if tool.ID != "events" || tool.Version != 2 {
+					continue
+				}
+				src, err := tool.Collect(ctx, s, root)
+				if lists.Load() != 1 {
+					t.Fatal("event list not attempted exactly once")
+				}
+				switch mode {
+				case "legacy":
+					if !errors.Is(err, contract.ErrDispatchUnavailable) {
+						t.Fatalf("legacy empty events: %v", err)
+					}
+				case "cancelled":
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("lost cancellation: %v", err)
+					}
+				case "revoked", "replaced":
+					if reads.Load() != 2 || !errors.Is(err, contract.ErrDispatchDenied) || len(src.ReadPins) != 0 {
+						t.Fatalf("lost post-check: reads %d error %v", reads.Load(), err)
+					}
+				default:
+					if err != nil || checks != 2 || reads.Load() != 2 || src.Kind != "event" || src.Verb != "get" || src.Target != root || src.Complete || src.Truncated || src.Raw != nil || !slices.Equal(src.ReadPins, []contract.ReadPin{{Target: root, Verb: "get"}}) {
+						t.Fatalf("optional events not safely omitted: reads %d checks %d error %v", reads.Load(), checks, err)
+					}
+				}
+				return
+			}
+			t.Fatal("missing events v2")
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -23,12 +24,15 @@ func eventSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 	const limit = 32
 	items, err := dyn.Resource(corev1.SchemeGroupVersion.WithResource("events")).Namespace(root.GetNamespace()).List(ctx, metav1.ListOptions{
 		FieldSelector: fields.OneTermEqualSelector("involvedObject.uid", string(root.GetUID())).String(), Limit: limit})
+	// An unavailable optional summary only attests to the pinned root GET.
+	// Return through the normal root and authorization rechecks in source.
+	if src.Scope.AccessID != "" && apierrors.IsForbidden(err) {
+		src.Complete = false
+		return src, nil
+	}
 	if err != nil || items == nil || len(items.Items) > limit {
 		return ai.Source{}, contract.ErrDispatchUnavailable
 	}
-	src.Verb = "list"
-	src.Truncated = items.GetContinue() != ""
-	src.Complete = !src.Truncated
 	var latest time.Time
 	var selected corev1.Event
 	for i := range items.Items {
@@ -60,8 +64,15 @@ func eventSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 		}
 	}
 	if latest.IsZero() {
+		if src.Scope.AccessID != "" {
+			src.Complete = false
+			return src, nil
+		}
 		return ai.Source{}, contract.ErrDispatchUnavailable
 	}
+	src.Verb = "list"
+	src.Truncated = items.GetContinue() != ""
+	src.Complete = !src.Truncated
 	if src.Scope.AccessID != "" {
 		if selected.Kind != "Event" || selected.APIVersion != "v1" || len(validation.IsDNS1123Subdomain(selected.Name)) != 0 || len(validation.IsDNS1123Subdomain(string(selected.UID))) != 0 || (selected.Type != "Normal" && selected.Type != "Warning") {
 			return ai.Source{}, contract.ErrDispatchUnavailable
