@@ -7,6 +7,13 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
+// ExpireInvestigationAtSettlement simulates crossing the active cutoff while
+// EndDispatch runs. Only call synchronously from the store under Dispatch's lock.
+func ExpireInvestigationAtSettlement(i *Investigations, job string) {
+	l := i.job(job).run.limit
+	l.duration = time.Nanosecond
+}
+
 func TestActiveTimeExcludesReviewButNeverExtendsAuthority(t *testing.T) {
 	start := time.Now()
 	fence := start.Add(20 * time.Minute)

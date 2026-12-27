@@ -1,12 +1,15 @@
 package ai_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +33,7 @@ type rejectingQueue struct{ *store.AIStore }
 type budgetFailureStore struct {
 	*store.AIStore
 	afterSend bool
+	onSettled func(string)
 }
 
 func (s budgetFailureStore) BeginDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt) error {
@@ -42,6 +46,10 @@ func (s budgetFailureStore) BeginDispatch(ctx context.Context, l contract.Lease,
 func (s budgetFailureStore) EndDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt, u contract.Usage, outcome string) error {
 	if err := s.AIStore.EndDispatch(ctx, l, a, u, outcome); err != nil {
 		return err
+	}
+	if s.onSettled != nil {
+		s.onSettled(l.JobID)
+		return nil
 	}
 	return contract.ErrBudgetExceeded
 }
@@ -396,7 +404,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 	v, err = i.Detail(ctx, u, "local", id)
 	must(err)
-	if v.State != "denied" || v.Reason != "output_limit" || v.OutputTokenLimit != 1024 || v.Messages[len(v.Messages)-1].Role == "assistant" {
+	if v.State != "denied" || v.Reason != "output_limit" || v.DiagnosticCode != "output_limit" || uuid.Validate(v.RequestID) != nil || v.OutputTokenLimit != 1024 || v.Messages[len(v.Messages)-1].Role == "assistant" {
 		t.Error("truncated output was treated as a complete answer")
 	}
 	for range 32 {
@@ -463,7 +471,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		wantState string
 		wantCalls int
 	}{{false, "denied", 0}, {true, "uncertain", 1}} {
-		i = ai.NewInvestigations(svc, budgetFailureStore{s, tc.afterSend})
+		i = ai.NewInvestigations(svc, budgetFailureStore{AIStore: s, afterSend: tc.afterSend})
 		i.Model, i.Session, i.Prepare = normal.Model, normal.Session, normal.Prepare
 		run, _ := start(false)
 		approve(run)
@@ -479,6 +487,35 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		}
 	}
 	i = normal
+	// A terminal transport failure still needs to reach a late temporary
+	// subscriber, but cannot be resumed, persisted or read after sign-out.
+	temporary, _ := start(true)
+	approve(temporary)
+	failed := claim()
+	rec.redirect = true
+	must(i.Dispatch(ctx, failed))
+	rec.redirect = false
+	beforePark, err := i.Detail(ctx, u, "local", temporary)
+	must(err)
+	if action, err := i.Next(ctx, failed); err != nil || action != "parked" {
+		t.Fatal("failed transfer did not park", action, err)
+	}
+	late, err := i.Detail(ctx, u, "local", temporary)
+	must(err)
+	if late.State != "uncertain" || late.DiagnosticCode != "delivery_uncertain" || uuid.Validate(late.RequestID) != nil || late.RequestID != beforePark.RequestID {
+		t.Fatal("missing temporary delivery warning", late.State, late.DiagnosticCode)
+	}
+	checkDetail(late, false, false)
+	if err := i.Change(ctx, u, "local", temporary, ai.InvestigationInput{JobID: failed.JobID, Resume: true}, false); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("resumed a terminal dispatch", err)
+	}
+	if _, err := s.LoadThread(ctx, u.ID, "local", temporary); !errors.Is(err, contract.ErrNoJob) {
+		t.Fatal("temporary failure persisted", err)
+	}
+	i.SignOut(ctx, u.ID, u.SessionID)
+	if _, err := i.Detail(ctx, u, "local", temporary); !errors.Is(err, contract.ErrNoJob) || i.TemporaryBytes() != 0 {
+		t.Fatal("temporary warning survived sign-out", err)
+	}
 	// Preserve the last committed snapshot when a worker cannot retain new
 	// evidence or an already paid answer. No worker may send the job again.
 	for _, paid := range []bool{false, true} {
@@ -653,12 +690,66 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 }
 
-func TestAIInvestigationProposals(t *testing.T) {
-	t.Run("duplicate reads", func(t *testing.T) { testAIInvestigationProposals(t, false) })
-	t.Run("withheld answer", func(t *testing.T) { testAIInvestigationProposals(t, true) })
+// These tests run serially because setting slog's default also redirects log.
+func captureScreeningLog(t *testing.T) func(ai.InvestigationView) {
+	t.Helper()
+	var logs bytes.Buffer
+	old, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(old)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	return func(v ai.InvestigationView) {
+		t.Helper()
+		stage := "screen"
+		if v.DiagnosticCode == "active_timeout" {
+			stage = "dispatch"
+		}
+		if bytes.Contains(logs.Bytes(), []byte("canary")) {
+			t.Fatal("answer canary in application logs")
+		}
+		for line := range bytes.Lines(logs.Bytes()) {
+			var entry struct{ RequestID, Stage, Code, Usage string }
+			if json.Unmarshal(line, &entry) == nil && entry.RequestID == v.RequestID &&
+				entry.Stage == stage && entry.Code == string(v.DiagnosticCode) && entry.Usage == "settled" {
+				return
+			}
+		}
+		t.Fatal("missing settled screening diagnostic for this request")
+	}
 }
 
-func testAIInvestigationProposals(t *testing.T, mixed bool) {
+func TestAIInvestigationProposals(t *testing.T) {
+	t.Run("duplicate reads", func(t *testing.T) { testAIInvestigationProposals(t, "", "") })
+	t.Run("withheld answer", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Check the service account token\n= blue-canary-73", "unsafe_content")
+	})
+	t.Run("token for user", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Service account token for alice: blue-canary-73", "unsafe_content")
+	})
+	t.Run("token in namespace", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Service account token in prod = blue-canary-73", "unsafe_content")
+	})
+	t.Run("value on next line", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Service account token for alice.\r\n- Value: blue-canary-73", "unsafe_content")
+	})
+	t.Run("formatted value disclosure", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Service account token for alice. **Value** is blue-canary-73", "unsafe_content")
+	})
+	t.Run("value before token", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Value: blue-canary-73 is the service account token for alice.", "unsafe_content")
+	})
+	t.Run("settled after active cutoff", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Two ready.", "active_timeout")
+	})
+	t.Run("oversized answer", func(t *testing.T) {
+		testAIInvestigationProposals(t, strings.Repeat("a", (256<<10)+1), "answer_too_large")
+	})
+}
+
+func testAIInvestigationProposals(t *testing.T, mixed string, want ai.DiagnosticCode) {
 	ctx := t.Context()
 	must := func(err error) {
 		t.Helper()
@@ -701,7 +792,14 @@ func testAIInvestigationProposals(t *testing.T, mixed bool) {
 		return ai.Source{Scope: q, Target: target, Kind: "object", Verb: "get", ObservedAt: time.Now(), Complete: true, Raw: slices.Clone(raw[target])}, nil
 	}
 	dyn := fake.NewSimpleDynamicClient(runtime.NewScheme(), objects...)
-	i := ai.NewInvestigations(&ai.Service{Store: s, Agents: reg, Clients: transferCluster{dyn: dyn}, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}}, s)
+	var i *ai.Investigations
+	var threads ai.ThreadStore = s
+	if want == "active_timeout" {
+		threads = budgetFailureStore{AIStore: s, afterSend: true, onSettled: func(job string) {
+			ai.ExpireInvestigationAtSettlement(i, job)
+		}}
+	}
+	i = ai.NewInvestigations(&ai.Service{Store: s, Agents: reg, Clients: transferCluster{dyn: dyn}, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}}, threads)
 	i.Session = func(context.Context, string, string) (*auth.User, time.Time, error) { return u, rule.ExpiresAt, nil }
 	rec := &transferRecorder{}
 	i.Prepare = func(route ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
@@ -710,7 +808,7 @@ func testAIInvestigationProposals(t *testing.T, mixed bool) {
 	i.Model = func(context.Context, string, int64, string) (contract.ModelSnapshot, error) {
 		return contract.ModelSnapshot{RouteID: c.ID, RouteRev: c.Revision, Model: "review", ContextLimit: new(int64(32768)), Streaming: new(true), Tools: new(true)}, nil
 	}
-	id, err := i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: g.ID, Temporary: true, Message: "Inspect deployment status"})
+	id, err := i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: g.ID, Temporary: want != "active_timeout", Message: "Inspect deployment status"})
 	must(err)
 	claim := func() contract.Lease {
 		t.Helper()
@@ -749,31 +847,54 @@ func testAIInvestigationProposals(t *testing.T, mixed bool) {
 			t.Fatalf("unexpected schemas on send %d", rec.calls)
 		}
 	}
-	if mixed {
-		rec.answer = "Check the service account token\n= blue-canary-73"
+	if mixed != "" {
+		checkLog := captureScreeningLog(t)
+		rec.answer = mixed
 		send(0)
 		next("parked")
 		v, err = i.Detail(ctx, u, "local", id)
 		must(err)
-		if v.State != "denied" || v.Reason != "output_filtered" || len(v.Messages) != 1 || len(reads) != 0 || rec.calls != 1 {
-			t.Fatal("accepted a proposal from a withheld response", v.State, len(v.Messages), len(reads), rec.calls)
+		reason := "output_filtered"
+		if want == "active_timeout" {
+			reason = "active_timeout"
+		}
+		if v.State != "denied" || v.Reason != reason || v.DiagnosticCode != want || len(v.Messages) != 1 || len(reads) != 0 || rec.calls != 1 {
+			t.Fatal("unexpected mixed response verdict", v.State, v.DiagnosticCode, len(v.Messages), len(reads), rec.calls)
+		}
+		checkLog(v)
+		var settled int
+		must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_reservations WHERE settled_at IS NOT NULL AND actual_input_tokens=7 AND actual_output_tokens=3").Scan(&settled))
+		if settled != 1 {
+			t.Fatal("expected one settled attempt", settled)
 		}
 		return
 	}
+	const prose = "The basic health checks passed."
+	rec.answer = prose
 	send(0, 0) // duplicate in one response
+	rec.answer = ""
 	send(0, 1) // repeat plus fresh read
-	send(0)    // duplicate only, with eligible pins remaining
-	send()     // exactly one synthesis without tools
+	if strings.Contains(string(rec.body), prose) {
+		t.Fatal("display-only answer exported to a tool round")
+	}
+	send(0) // duplicate only, with eligible pins remaining
+	send()  // exactly one synthesis without tools
 	next("parked")
 	v, err = i.Detail(ctx, u, "local", id)
 	must(err)
+	if !v.ContextOmitted || len(v.Messages) < 2 || v.Messages[1].Content != prose {
+		t.Fatal("lost display-only answer or omission notice")
+	}
 	if v.State != "complete" || rec.calls != 4 || !slices.Equal(reads, targets[:2]) || len(v.Evidence) != 2 {
 		t.Fatal("unexpected duplicate handling", v.State, rec.calls, reads)
 	}
 	must(i.Change(ctx, u, "local", id, ai.InvestigationInput{JobID: l.JobID, Message: "Check again"}, false))
 	l = claim()
 	send(0, 1, 2, 3, 3) // four calls left, same-turn duplicate costs nothing
-	send()              // three unread targets, but the shared budget is spent
+	if strings.Contains(string(rec.body), prose) || !strings.Contains(string(rec.body), "Check again") {
+		t.Fatal("follow-up exported a display-only answer or lost the question")
+	}
+	send() // three unread targets, but the shared budget is spent
 	next("parked")
 	v, err = i.Detail(ctx, u, "local", id)
 	must(err)
@@ -953,6 +1074,7 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 	if action, err := i.Next(ctx, l); err != nil || action != "investigate" || reads != 2 {
 		t.Fatal("follow-up lost fresh read", action, reads, err)
 	}
+	checkLog := captureScreeningLog(t)
 	rec.answer = "Bearer blocked-canary"
 	must(i.Dispatch(ctx, l))
 	if strings.Contains(string(rec.body), "synthetic-canary") || !strings.Contains(string(rec.body), "[Sensitive value removed]") {
@@ -961,12 +1083,34 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 	if action, err := i.Next(ctx, l); err != nil || action != "parked" {
 		t.Fatal(action, err)
 	}
+	seen := map[string]bool{}
 	checkFiltered := func(id string, job string) {
 		t.Helper()
 		v, err := i.Detail(ctx, u, "local", id)
 		must(err)
 		if v.State != "denied" || v.Reason != "output_filtered" || v.OutputTokenLimit != 0 || v.Messages[len(v.Messages)-1].Role != "user" || *v.CanFollowUp {
 			t.Fatal("expected a terminal filtering verdict", v.State, v.Reason)
+		}
+		if v.DiagnosticCode != "unsafe_content" || uuid.Validate(v.RequestID) != nil || seen[v.RequestID] || v.RequestID == job || v.RequestID == id {
+			t.Fatal("missing or reused screening diagnostic")
+		}
+		seen[v.RequestID] = true
+		checkLog(v)
+		saved, err := s.LoadThread(ctx, u.ID, "local", id)
+		if in.Temporary {
+			if !errors.Is(err, contract.ErrNoJob) {
+				t.Fatal("expected no saved temporary thread", err)
+			}
+		} else {
+			must(err)
+			if !bytes.Contains(saved.Data, []byte(v.RequestID)) || bytes.Contains(saved.Data, []byte("canary")) {
+				t.Fatal("decrypted history missing current refusal or containing answer canary")
+			}
+		}
+		again, err := i.Detail(ctx, u, "local", id)
+		must(err)
+		if again.RequestID != v.RequestID || again.DiagnosticCode != v.DiagnosticCode {
+			t.Fatal("diagnostic changed during replay")
 		}
 		var status, outcome string
 		must(db.Pool.QueryRow(ctx, "SELECT j.status, d.outcome FROM ai_jobs j JOIN ai_consents c ON c.job_id=j.id JOIN ai_dispatches d ON d.consent_id=c.id WHERE j.id=$1 ORDER BY d.outcome LIMIT 1", job).Scan(&status, &outcome))

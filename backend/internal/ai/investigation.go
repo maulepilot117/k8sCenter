@@ -50,6 +50,9 @@ type InvestigationInput struct {
 }
 
 type InvestigationView struct {
+	DiagnosticCode    DiagnosticCode      `json:"diagnosticCode,omitempty"`
+	RequestID         string              `json:"requestId,omitempty"`
+	ContextOmitted    bool                `json:"contextOmitted,omitempty"`
 	OutputTokenLimit  int64               `json:"outputTokenLimit,omitempty"`
 	IdleExpiresAt     *time.Time          `json:"idleExpiresAt,omitempty"`
 	TimingV2          bool                `json:"timingV2,omitempty"`
@@ -121,7 +124,10 @@ type sourceGrant struct {
 	Scope contract.Scope
 }
 type history struct {
-	OutputTokenLimit   int64 `json:",omitempty"`
+	DiagnosticCode     DiagnosticCode `json:",omitempty"`
+	RequestID          string         `json:",omitempty"`
+	ContextOmitted     bool           `json:",omitempty"`
+	OutputTokenLimit   int64          `json:",omitempty"`
 	TimingV2           bool
 	memory             *memoryPin // RAM only, never part of a persisted thread
 	Reason             string     `json:",omitempty"`
@@ -399,6 +405,8 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 		h.Level, h.Deadline = level, end
 	}
 	h.State = "queued"
+	h.Reason, h.OutputTokenLimit = "", 0
+	h.DiagnosticCode, h.RequestID, h.ContextOmitted = "", "", false
 	if !in.Resume {
 		h.Messages = append(slices.Clone(h.Messages), contract.Message{Role: "user", Content: in.Message})
 	}
@@ -581,13 +589,13 @@ func (i *Investigations) Sweep(ctx context.Context, now time.Time) {
 			state := "expired"
 			if r.lifetime.Err() != nil {
 				state = "canceled"
-			} else if r.run.limit != nil && r.run.limit.pausedAt.IsZero() {
-				r.h.Reason = r.timeoutReason(now)
 			}
 			// Expiry cannot turn a potentially billed dispatch into a known failure.
 			switch r.h.State {
 			case "running", "uncertain":
 				state = "uncertain"
+			case "denied":
+				state = "denied"
 			case "complete":
 				state = "complete"
 			}
@@ -600,6 +608,12 @@ func (i *Investigations) Sweep(ctx context.Context, now time.Time) {
 					r.mu.Unlock()
 					continue
 				}
+			}
+			if state == "expired" {
+				if r.run.limit != nil && r.run.limit.pausedAt.IsZero() {
+					r.h.Reason = r.timeoutReason(now)
+				}
+				r.h.diagnoseExpiry("wait", "not_sent")
 			}
 			i.end(ctx, r, state)
 		}

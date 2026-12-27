@@ -158,6 +158,9 @@ func FuzzAIProjectionJSON(f *testing.F) {
 
 func FuzzAIProjectionStream(f *testing.F) {
 	f.Add("", []byte{34})
+	f.Add("Metadata: healthy. Check for missing ConfigMaps or Secrets.\r", []byte{1, 28, 34})
+	f.Add("Basic dTpw", []byte{0, 4, 2})
+	f.Add(projectionCanary, []byte{7, 18})
 	f.Add("diagnostic ✓", bytes.Repeat([]byte{1}, 80))
 	f.Add("\xff", []byte{0, 2, 0, 4})
 	f.Fuzz(func(t *testing.T, prefix string, sizes []byte) {
@@ -183,5 +186,17 @@ func FuzzAIProjectionStream(f *testing.F) {
 			t.Fatal("fragmented credential was accepted or returned content")
 		}
 		assertProjectionClean(t, "stream error", []byte(fmt.Sprintf("%v %#v", err, err)))
+		s.investigationAnswer = true
+		e, err = ProjectStream(d, s, chunks)
+		if err != nil && (e.Available || len(e.Sanitized) != 0) {
+			t.Fatal("rejected answer returned content")
+		}
+		// A fuzzed prefix can itself contain arbitrary marker fragments.
+		// On release require the exact redaction and no repeated value.
+		if err == nil && (!e.Available || string(e.Sanitized) != prefix+"\n[Sensitive value removed]" ||
+			bytes.Contains(e.Sanitized, []byte(projectionCanary))) {
+			t.Fatal("answer leaked content or lost the safe prefix")
+		}
+		assertProjectionClean(t, "answer error", []byte(fmt.Sprintf("%v %#v", err, err)))
 	})
 }

@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
-import type { Investigation, ThreadSummary } from "@/lib/ai-api.ts";
+import {
+  type DiagnosticCode,
+  type Investigation,
+  type ThreadSummary,
+  validThread,
+} from "@/lib/ai-api.ts";
 import {
   type AIContext,
   analysisActions,
@@ -83,16 +88,113 @@ const states: Record<string, string> = {
   awaiting_consent: "Awaiting consent",
 };
 function outputLimitNotice(view: Investigation) {
-  if (view.state === "denied" && view.reason === "output_filtered") {
-    return "The model responded, but the answer didn’t pass data protection checks and was withheld. This call counted toward your budget. Try asking for a short status summary without sensitive values.";
-  }
-  if (view.state !== "denied" || view.reason !== "output_limit") return;
   const limit = view.outputTokenLimit;
   const amount =
     limit && Number.isSafeInteger(limit) && limit > 0
       ? ` of ${limit.toLocaleString("en-US")} ${limit === 1 ? "token" : "tokens"}`
       : "";
-  return `The model reached its output limit${amount} before finishing. The partial answer was withheld. Try a narrower question or ask an administrator to raise the agent’s output token limit.`;
+  return `The model reached its output limit${amount} before finishing. The partial answer was withheld. Try a narrower question.`;
+}
+
+const diagnostics: Record<DiagnosticCode, (view: Investigation) => string> = {
+  access_denied: () =>
+    "Access denied. Ask an administrator to check your permissions.",
+  provider_unreachable: () =>
+    "Could not reach the model provider. Check the provider connection in AI settings.",
+  active_timeout: () => "Active time limit reached. Try a narrower question.",
+  output_limit: outputLimitNotice,
+  unsafe_content: () =>
+    "The answer failed data protection checks and was withheld. Ask for a short status summary without sensitive values.",
+  answer_too_large: () =>
+    "The answer was too large to display. Ask for a shorter summary.",
+  scope_expired: () =>
+    "Investigation authorization expired. Start a new thread to continue.",
+  delivery_uncertain: () =>
+    "Delivery is uncertain. Check usage before sending another request.",
+};
+
+function InvestigationStatus({
+  view,
+  elapsed,
+}: {
+  view: Investigation;
+  elapsed: boolean;
+}) {
+  const { diagnosticCode, requestId, reason, state } = view;
+  const code =
+    ["denied", "expired", "uncertain"].includes(state) &&
+    typeof diagnosticCode === "string" &&
+    Object.hasOwn(diagnostics, diagnosticCode)
+      ? diagnosticCode
+      : undefined;
+  let cause = code;
+  if (!cause && state === "denied") {
+    if (reason === "output_filtered") cause = "unsafe_content";
+    if (reason === "output_limit") cause = "output_limit";
+  }
+  const deadline = deadlineNotice(state, elapsed, view.timingV2, reason);
+  if (!cause) return deadline ?? states[state] ?? "Unavailable";
+  // A timeout after settlement is denied. An interruption before confirmed
+  // settlement stays uncertain or expired.
+  const recorded =
+    code &&
+    state === "denied" &&
+    (reason === "output_filtered" ||
+      reason === "output_limit" ||
+      code === "active_timeout" ||
+      code === "scope_expired");
+  const notice =
+    state === "uncertain"
+      ? (reason === "active_timeout" && deadline) ||
+        diagnostics.delivery_uncertain(view)
+      : diagnostics[cause](view);
+  const details =
+    code &&
+    [
+      `Support code: ${code}`,
+      ...(typeof requestId === "string" && validThread(requestId)
+        ? [`Request ID: ${requestId}`]
+        : []),
+    ].join("\n");
+  return (
+    <div className="min-w-0 flex-1 space-y-2">
+      <p className="m-0">{notice}</p>
+      {state !== "uncertain" && (
+        <p className="m-0 text-xs">
+          {recorded
+            ? "This request was recorded. Exact usage may be unavailable."
+            : "This request may count toward usage."}
+        </p>
+      )}
+      {details && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-accent">
+            Support details
+          </summary>
+          <pre className="select-all whitespace-pre-wrap wrap-anywhere">
+            {details}
+          </pre>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(details);
+                showToast("Support details copied.", "success");
+              } catch {
+                showToast(
+                  "Select the support details and copy them manually.",
+                  "error",
+                );
+              }
+            }}
+          >
+            Copy details
+          </Button>
+        </details>
+      )}
+    </div>
+  );
 }
 function Evidence({
   items,
@@ -669,6 +771,12 @@ export function Conversation({
             </p>
           )}
           {view && <Transcript view={view} />}
+          {view?.contextOmitted === true && !busy && (
+            <p role="status" className="m-0 text-sm text-text-secondary">
+              Some earlier messages were not sent to the model because they
+              failed data protection checks. You can still read them here.
+            </p>
+          )}
           {live && (
             <p className="m-0 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">
               {live}
@@ -701,19 +809,13 @@ export function Conversation({
                 className="flex flex-wrap items-center gap-2 text-sm text-text-secondary"
               >
                 <span className="size-2 rounded-full bg-accent" />
-                {view.reason === "selection_unavailable"
-                  ? unavailableLogMessage
-                  : idleExpired && view.state === "paused"
-                    ? "The resume window has ended. Start a new thread to continue."
-                    : (outputLimitNotice(view) ??
-                      deadlineNotice(
-                        view.state,
-                        elapsed,
-                        view.timingV2,
-                        view.reason,
-                      ) ??
-                      states[view.state] ??
-                      "Unavailable")}
+                {view.reason === "selection_unavailable" ? (
+                  unavailableLogMessage
+                ) : idleExpired && view.state === "paused" ? (
+                  "The resume window has ended. Start a new thread to continue."
+                ) : (
+                  <InvestigationStatus view={view} elapsed={elapsed} />
+                )}
                 {view.state === "paused" && view.canFollowUp && !expired && (
                   <Button
                     size="sm"

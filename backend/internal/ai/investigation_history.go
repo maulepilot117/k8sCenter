@@ -255,7 +255,7 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	// A retained snapshot cannot resume. Change rechecks authorization and
 	// accepts only a resume request when the active run is paused.
 	active := r != nil && r.session == u.SessionID && r.available(time.Now()) && r.lifetime.Err() == nil
-	if h.State == "paused" || h.Reason == "active_timeout" {
+	if h.State == "paused" && h.Reason == selectionUnavailable || h.Reason == "active_timeout" {
 		v.Reason = h.Reason
 	}
 	if h.outputDenied() {
@@ -271,6 +271,8 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	if r != nil && !r.parked && (v.State == "complete" || v.State == "paused" || v.State == "awaiting_consent") {
 		v.State = "running"
 	}
+	v.ContextOmitted = h.ContextOmitted
+	h.showDiagnostic(&v)
 	for _, e := range h.Evidence {
 		v.Evidence = append(v.Evidence, Observation{ID: e.ID, Kind: e.Kind, Target: e.Target, ObservedAt: e.ObservedAt, Text: string(e.Sanitized), Incomplete: e.Incomplete, Truncated: e.Truncated})
 	}
