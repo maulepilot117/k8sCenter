@@ -110,6 +110,8 @@ func (s *AIStore) SaveModelAccess(ctx context.Context, u *auth.User, cluster str
 // loadModelChoice returns the pinned template, never a credential. Every
 // consumer must still resolve the requested billing mode. Policy and budget
 // markers only narrow future authorization; they never confer permission.
+// Follow historical routes and origins in both directions. UNION visits each
+// once, even when multiple clones share a gateway or move back to it.
 func loadModelChoice(ctx context.Context, tx pgx.Tx, actor string, p contract.PolicySet, id string) (contract.ModelAccess, error) {
 	if !validConnectionID(id) {
 		return contract.ModelAccess{}, contract.ErrDispatchDenied
@@ -117,18 +119,28 @@ func loadModelChoice(ctx context.Context, tx pgx.Tx, actor string, p contract.Po
 	var a contract.ModelAccess
 	err := tx.QueryRow(ctx, `SELECT a.id::text,a.revision,a.owner_id,a.generation,a.route_id::text,
  a.route_revision,a.model,a.audience,a.billing,a.data_scope,p.id::text,p.revision,
- EXISTS(SELECT FROM ai_model_governance g WHERE
-    (g.kind='registration' AND g.ref=$5) OR
-    (g.kind='route' AND g.ref=c.id::text) OR
-    (g.kind='origin' AND g.ref=ai_model_origin(c.endpoint))),
- EXISTS(SELECT FROM ai_budgets b WHERE (b.binding_id='' OR b.binding_id=a.binding_id::text)
-    AND (b.actor_id='' OR b.actor_id=$4) AND (b.model='' OR b.model=a.model)
-    AND (b.route_id='' OR EXISTS(SELECT FROM ai_model_origins r
-       JOIN ai_model_origins choice USING (origin)
-       WHERE r.route_id::text=b.route_id AND choice.route_id=c.id)))
+ restrictions.governed,restrictions.budget_required
  FROM ai_model_access a
  JOIN ai_policies p ON p.binding_id=a.binding_id AND p.generation=a.generation
  JOIN ai_connections c ON c.id=a.route_id AND c.revision=a.route_revision AND c.owner_id=a.owner_id
+ CROSS JOIN LATERAL (
+    WITH RECURSIVE lineage(route_id,origin) AS (
+       VALUES (c.id,NULL::text),(NULL::uuid,ai_model_origin(c.endpoint))
+       UNION
+       SELECT step.* FROM lineage l CROSS JOIN LATERAL (
+          SELECT NULL::uuid,origin FROM ai_model_origins WHERE route_id=l.route_id
+          UNION ALL
+          SELECT route_id,NULL::text FROM ai_model_origins WHERE origin=l.origin
+       ) step
+    )
+    SELECT EXISTS(SELECT FROM ai_model_governance g WHERE
+       (g.kind='registration' AND g.ref=$5) OR
+       (g.kind='route' AND g.ref IN (SELECT route_id::text FROM lineage)) OR
+       (g.kind='origin' AND g.ref IN (SELECT origin FROM lineage))) AS governed,
+    EXISTS(SELECT FROM ai_budgets b WHERE (b.binding_id='' OR b.binding_id=a.binding_id::text)
+       AND (b.actor_id='' OR b.actor_id=$4) AND (b.model='' OR b.model=a.model)
+       AND (b.route_id='' OR b.route_id IN (SELECT route_id::text FROM lineage))) AS budget_required
+ ) restrictions
  WHERE a.id=$1 AND a.binding_id=$2 AND a.generation=$3 AND c.shared AND NOT c.revoked
  AND (a.owner_id=$4 OR $4=ANY(a.audience))
  AND ((a.billing='personal_key' AND c.allow_personal) OR

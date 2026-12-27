@@ -122,19 +122,30 @@ func TestModelAudience(t *testing.T) {
 	key = connection(member.ID, personal)
 	deny(member.ID, "local", shared.ID)
 	def.RouteRev = key.Revision
+	def, err = s.SetDefaultModel(ctx, member.ID, "local", def)
+	must(err)
+	_, err = s.ModelAccess(ctx, member.ID, "local", shared.ID)
+	must(err)
+	must(s.RevokeConnection(ctx, member.ID, false, key.ID, key.Revision))
+	deny(member.ID, "local", shared.ID)
+	key = connection(member.ID, contract.Connection{TemplateID: template.ID, TemplateRev: template.Revision})
+	def.RouteID, def.RouteRev = key.ID, key.Revision
 	_, err = s.SetDefaultModel(ctx, member.ID, "local", def)
 	must(err)
-	shared.Audience = nil
-	shared, err = s.SaveModelAccess(ctx, admin, "local", shared)
-	must(err)
-	deny(member.ID, "local", shared.ID)
 	_, err = s.SetDefaultModel(ctx, admin.ID, "local", contract.ModelDefault{AccessID: shared.ID, AccessRev: shared.Revision, RouteID: key.ID, RouteRev: key.Revision})
 	if !errors.Is(err, contract.ErrDispatchDenied) {
 		t.Fatal("admin borrowed a user's personal key", err)
 	}
+	// Both billing modes work immediately before the template changes.
+	direct, err := s.SaveModelAccess(ctx, admin, "local", create)
+	must(err)
+	_, err = s.ModelAccess(ctx, admin.ID, "local", direct.ID)
+	must(err)
+	_, err = s.ModelAccess(ctx, member.ID, "local", shared.ID)
+	must(err)
 	template = connection(admin.ID, template)
 	deny(member.ID, "local", shared.ID)
-	deny(admin.ID, "local", shared.ID)
+	deny(admin.ID, "local", direct.ID)
 	create.RouteRev = template.Revision
 	other, err := s.SaveModelAccess(ctx, admin, "local", create)
 	must(err)
@@ -213,15 +224,35 @@ func TestModelAccessGovernance(t *testing.T) {
 	now := time.Now()
 	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), RouteID: original.ID, StartsAt: now.Add(-2 * time.Hour), EndsAt: now.Add(-time.Hour), Calls: 1, Bytes: 512, Tokens: 512}))
 	rotated.Endpoint = "https://replacement.example"
-	_, err = s.SaveConnection(ctx, admin.ID, rotated, []byte("replaced"))
+	rotated, err = s.SaveConnection(ctx, admin.ID, rotated, []byte("replaced"))
 	must(err)
 	if !choose(clone).BudgetRequired {
 		t.Fatal("moving the original route lost its spending restriction on a clone")
 	}
-	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Calls: 2, Bytes: 4096, Tokens: 4096}))
+	clone.Endpoint = "https://bridge.example"
+	clone, err = s.SaveConnection(ctx, admin.ID, clone, []byte("moved"))
+	must(err)
+	if !choose(clone).BudgetRequired {
+		t.Fatal("moving a clone lost its inherited spending restriction")
+	}
+	conn.Endpoint = clone.Endpoint
+	second, err := s.SaveConnection(ctx, admin.ID, conn, []byte("second clone"))
+	must(err)
+	if !choose(second).BudgetRequired {
+		t.Error("second clone bypassed the original spending restriction")
+	}
+	_, err = pool.Exec(ctx, `DELETE FROM ai_model_origins WHERE route_id=$1`, original.ID)
+	must(err)
+	if !choose(rotated).BudgetRequired {
+		t.Error("route with missing origin history bypassed its own budget")
+	}
 	conn.Endpoint = "https://another.example"
 	fresh, err := s.SaveConnection(ctx, admin.ID, conn, []byte("third"))
 	must(err)
+	if choose(fresh).BudgetRequired {
+		t.Fatal("unrelated route inherited a route-specific budget")
+	}
+	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Calls: 2, Bytes: 4096, Tokens: 4096}))
 	if !choose(fresh).BudgetRequired {
 		t.Fatal("new route skipped installation budget")
 	}
@@ -244,7 +275,7 @@ func TestModelAccessLegacyDestination(t *testing.T) {
 	must(err)
 	must(m.Migrate(66))
 	must(NewClusterStore(pool, "").EnsureLocal(ctx, "local", "in-cluster"))
-	check := func(c contract.Connection, want bool) {
+	check := func(c contract.Connection, want bool) contract.Connection {
 		t.Helper()
 		r, err := s.SaveConnection(ctx, admin.ID, c, []byte("test"))
 		must(err)
@@ -253,6 +284,7 @@ func TestModelAccessLegacyDestination(t *testing.T) {
 		if a.Governed != want {
 			t.Fatalf("governed=%v, want %v for %s", a.Governed, want, c.Endpoint)
 		}
+		return r
 	}
 	original.Endpoint = "https://replacement.example"
 	check(original, true)
@@ -261,5 +293,12 @@ func TestModelAccessLegacyDestination(t *testing.T) {
 	conn.Endpoint = "https://replacement.example/v1"
 	check(conn, true)
 	conn.Endpoint = "https://new.example/v1"
-	check(conn, false)
+	peer := check(conn, false)
+	bridge := check(conn, false)
+	bridge.Endpoint = original.Endpoint
+	check(bridge, true)
+	peer.Endpoint = "https://moved.example"
+	check(peer, true)
+	conn.Endpoint = peer.Endpoint
+	check(conn, true)
 }

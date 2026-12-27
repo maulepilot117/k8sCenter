@@ -1,10 +1,85 @@
 package store
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
+
+func TestModelAccessMigrationConcurrentWriter(t *testing.T) {
+	m, pool := migrationScratchDB(t)
+	if err := m.Migrate(65); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	writer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(ctx, `
+		INSERT INTO clusters(id,name,api_server_url,auth_data,is_local)
+			VALUES ('local','local','in-cluster','opaque',true);
+		INSERT INTO ai_connections(owner_id,shared,kind,endpoint)
+			VALUES ('admin',true,'lm-studio','https://model.test')`); err != nil {
+		_ = writer.Rollback(context.Background())
+		t.Fatal(err)
+	}
+
+	// Commit only once the migration is waiting on this legacy writer.
+	// With late locking, the governance backfill has already missed both
+	// rows by the time the migration tries to create its foreign keys.
+	waitAndCommit := func() error {
+		defer func() {
+			cleanup, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			defer stop()
+			_ = writer.Rollback(cleanup)
+		}()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-tick.C:
+			}
+			var blocked bool
+			err := writer.QueryRow(ctx, `SELECT EXISTS (
+				SELECT FROM pg_locks WHERE NOT granted AND locktype='relation'
+				AND relation IN ('clusters'::regclass,'ai_connections'::regclass)
+				AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&blocked)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				return writer.Commit(ctx)
+			}
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- waitAndCommit() }()
+	migrationErr := m.Migrate(66)
+	if migrationErr != nil {
+		cancel()
+	}
+	if writerErr := <-done; writerErr != nil || migrationErr != nil {
+		t.Fatalf("concurrent writer: %v, migration: %v", writerErr, migrationErr)
+	}
+
+	var registration, route, origin, tracked bool
+	err = pool.QueryRow(t.Context(), `SELECT
+		EXISTS (SELECT FROM ai_model_governance WHERE kind='registration' AND ref='local'),
+		EXISTS (SELECT FROM ai_model_governance WHERE kind='route' AND ref=c.id::text),
+		EXISTS (SELECT FROM ai_model_governance WHERE kind='origin' AND ref=ai_model_origin(c.endpoint)),
+		EXISTS (SELECT FROM ai_model_origins WHERE route_id=c.id AND origin=ai_model_origin(c.endpoint))
+		FROM ai_connections c WHERE c.endpoint='https://model.test'`).Scan(&registration, &route, &origin, &tracked)
+	if err != nil || !registration || !route || !origin || !tracked {
+		t.Fatalf("concurrent upgrade registration=%t route=%t origin=%t tracked=%t: %v", registration, route, origin, tracked, err)
+	}
+}
 
 func TestModelAccessMigration(t *testing.T) {
 	for _, state := range []string{"fresh", "populated"} {

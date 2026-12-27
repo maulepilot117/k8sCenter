@@ -15,6 +15,10 @@ LANGUAGE sql IMMUTABLE STRICT AS $$
         '[.]?(:443|:80)?$', ''), 'UTF8')), 'hex')
 $$;
 
+-- Hold writers through trigger installation so the backfills include every
+-- legacy write that committed before tracking began.
+LOCK TABLE clusters, ai_connections, ai_policies IN SHARE ROW EXCLUSIVE MODE;
+
 INSERT INTO ai_model_governance
     SELECT 'registration',id FROM clusters
     UNION SELECT 'registration','local' FROM clusters WHERE is_local
@@ -29,6 +33,7 @@ CREATE TABLE ai_model_origins (
     PRIMARY KEY (route_id,origin)
 );
 INSERT INTO ai_model_origins SELECT id,ai_model_origin(endpoint) FROM ai_connections;
+CREATE INDEX ai_model_origins_by_origin ON ai_model_origins (origin,route_id);
 
 -- Remember both the original origin and any later destination of an upgraded
 -- route. Older writers can still rotate shared credentials during rollout.
