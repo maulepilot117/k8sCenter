@@ -311,6 +311,10 @@ func (s *AIStore) decodeJob(owner, id, pool string, deadline time.Time, c []byte
 	if err != nil {
 		return contract.Job{}, err
 	}
+	return validateJobPayload(owner, id, pool, deadline, raw)
+}
+
+func validateJobPayload(owner, id, pool string, deadline time.Time, raw []byte) (contract.Job, error) {
 	var j storedJob
 	if json.Unmarshal(raw, &j) != nil || j.ID != id || j.Scope.ActorID != owner || j.Pool != pool ||
 		!j.Deadline.Truncate(time.Microsecond).Equal(deadline) {

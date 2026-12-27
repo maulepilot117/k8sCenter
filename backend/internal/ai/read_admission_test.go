@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
@@ -11,6 +12,25 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
+
+func TestReadAdmissionPolicy(t *testing.T) {
+	s, u, f, in := readFixture(t)
+	in.Message = "What is a Pod?"
+	i := &Investigations{svc: s, Session: s.Session}
+	i.Prepare = func(Route, contract.Decision, contract.Request, contract.Usage, Model) (PreparedTransfer, error) {
+		t.Fatal("provider preparation on policy failure")
+		return nil, nil
+	}
+	f.policyErr = errors.New("private database detail")
+	if id, err := i.Start(t.Context(), u, "local", in); id != "" || err != contract.ErrDispatchUnavailable {
+		t.Fatalf("policy outage should be unavailable, got %q, %v", id, err)
+	}
+	f.policyErr = nil
+	f.access.Governed = true
+	if id, err := i.Start(t.Context(), u, "local", in); id != "" || err != contract.ErrDispatchDenied || f.reads != 0 {
+		t.Fatalf("governed model should be denied, got %q, %v, %d credential reads", id, err, f.reads)
+	}
+}
 
 func TestInteractiveOnly(t *testing.T) {
 	s, u, f, in := readFixture(t)

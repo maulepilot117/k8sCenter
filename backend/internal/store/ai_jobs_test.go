@@ -34,6 +34,72 @@ func aiQueueJob(pool string) contract.Job {
 	}
 }
 
+func TestAIQueueInvalidHead(t *testing.T) {
+	ctx := t.Context()
+	s := aiQueueFixture(t)
+	bad, good := aiQueueJob("interactive"), aiQueueJob("interactive")
+	for _, j := range []contract.Job{bad, good} {
+		if _, err := s.Enqueue(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A temporarily missing key must leave both jobs untouched.
+	if _, err := s.db.Pool.Exec(ctx, `UPDATE ai_jobs SET key_version=2 WHERE id=$1`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := s.Claim(ctx, "worker", "shared"); !errors.Is(err, errAIRing) || l.JobID != "" {
+		t.Errorf("unavailable version: %+v %v", l, err)
+	}
+	var unchanged bool
+	if err := s.db.Pool.QueryRow(ctx, `SELECT bool_and(status='queued' AND epoch=0) FROM ai_jobs`).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatalf("key outage consumed job: %v", err)
+	}
+	// The right key authenticates the envelope, but a mismatched owner is
+	// permanent. A rollback would select the same bad job forever.
+	if _, err := s.db.Pool.Exec(ctx, `UPDATE ai_jobs SET key_version=1,owner_id='other' WHERE id=$1`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := s.Claim(ctx, "worker", "shared"); !errors.Is(err, errAIRecord) || l.JobID != "" {
+		t.Errorf("invalid owner: %+v %v", l, err)
+	}
+	if l, err := s.Claim(ctx, "worker", "shared"); err != nil || l.JobID != good.ID {
+		t.Fatalf("healthy job blocked: %+v %v", l, err)
+	}
+	var failed bool
+	if err := s.db.Pool.QueryRow(ctx, `SELECT status='failed' AND worker_id IS NULL AND lease_until IS NULL FROM ai_jobs WHERE id=$1`, bad.ID).Scan(&failed); err != nil || !failed {
+		t.Fatalf("invalid job still pending: %v", err)
+	}
+}
+
+func TestAIQueueUnavailableKey(t *testing.T) {
+	ctx := t.Context()
+	s := aiQueueFixture(t)
+	bad, good := aiQueueJob("interactive"), aiQueueJob("interactive")
+	for _, j := range []contract.Job{bad, good} {
+		if _, err := s.Enqueue(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A ciphertext authentication failure could also mean the mounted key
+	// material is wrong for this version. Keep the normal retry ceiling.
+	if _, err := s.db.Pool.Exec(ctx, `UPDATE ai_jobs SET ciphertext=decode('00','hex') WHERE id=$1`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if l, err := s.Claim(ctx, "worker", "shared"); !errors.Is(err, errAIRecord) || l.JobID != "" {
+			t.Fatalf("invalid claim %d: %+v %v", i, l, err)
+		}
+		tag, err := s.db.Pool.Exec(ctx, `UPDATE ai_jobs SET lease_until=clock_timestamp()-interval '1 second'
+			WHERE id=$1 AND status='running' AND retries=$2`, bad.ID, i)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("retry %d not recorded: %v", i, err)
+		}
+	}
+	if l, err := s.Claim(ctx, "worker", "shared"); err != nil || l.JobID != good.ID {
+		t.Fatalf("healthy job blocked: %+v %v", l, err)
+	}
+}
+
 func TestAILeaseRace(t *testing.T) {
 	ctx := t.Context()
 	s := aiQueueFixture(t)

@@ -309,7 +309,7 @@ func (s *AIStore) Claim(ctx context.Context, workerID, pool string) (contract.Le
 // The predicate must only consult in-memory state and must not perform I/O.
 func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, allowBackground func() bool) (contract.Lease, error) {
 	var l contract.Lease
-	var denied bool
+	var claimErr error
 	if !validJobText(workerID) || allowBackground == nil {
 		return l, contract.ErrInvalidJob
 	}
@@ -337,6 +337,10 @@ func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, all
 		// Consume a fresh approval directly under the normal slot limit.
 		// A wake does not manufacture a 21st queued job, and another pause
 		// cannot consume the same wake again.
+		var owner, jobPool string
+		var deadline time.Time
+		var ciphertext []byte
+		var version int
 		err = tx.QueryRow(ctx, `WITH next AS (
 			SELECT id FROM ai_jobs WHERE ($1='shared' OR pool=$1) AND (NOT $2 OR pool='interactive')
 			AND deadline>clock_timestamp() AND (status='queued' OR
@@ -351,25 +355,49 @@ func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, all
 				retries=retries+(status='running')::int,
 				lease_until=least(deadline,clock_timestamp()+$4::interval)
 			FROM next WHERE j.id=next.id AND deadline>clock_timestamp() AND (`+liveWait+`)
-			RETURNING j.id::text,worker_id,epoch,lease_until`, pool, interactiveOnly, workerID, contract.LeaseDuration).
-			Scan(&l.JobID, &l.WorkerID, &l.Epoch, &l.ExpiresAt)
+			RETURNING j.id::text,worker_id,epoch,lease_until,j.owner_id,j.pool,j.deadline,j.ciphertext,j.key_version`,
+			pool, interactiveOnly, workerID, contract.LeaseDuration).
+			Scan(&l.JobID, &l.WorkerID, &l.Epoch, &l.ExpiresAt, &owner, &jobPool, &deadline, &ciphertext, &version)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		j, err := s.readJob(ctx, tx, l)
+		// Use one keyring snapshot. An unavailable mount or missing key
+		// version is an operational error and must not consume a claim.
+		ring, err := s.keyring()
+		if err != nil || ring.Keys[version] == "" {
+			return errAIRing
+		}
+		raw, err := Decrypt(ciphertext, ring.Keys[version])
 		if err != nil {
+			// The material for this version might temporarily be wrong.
+			// Return no grant, but retain the lease and bounded expiry
+			// retries so a corrupt ciphertext cannot block the queue forever.
+			claimErr = errAIRecord
+			return nil
+		}
+		payload, err := unpackAIRecord(jobBinding(owner, l.JobID), raw, version)
+		clear(raw)
+		if err == nil {
+			var j contract.Job
+			j, err = validateJobPayload(owner, l.JobID, jobPool, deadline, payload)
+			clear(payload)
+			if err == nil {
+				err = s.checkModelJob(ctx, tx, j)
+			}
+		}
+		if err == nil {
+			// Key retrieval and live policy checks may outlast this lease.
+			return lockLease(ctx, tx, l)
+		}
+		if !errors.Is(err, errAIRecord) && !errors.Is(err, contract.ErrDispatchDenied) {
 			return err
 		}
-		if err = s.checkModelJob(ctx, tx, j); !errors.Is(err, contract.ErrDispatchDenied) {
-			return err
-		}
-		// A revoked selection is terminal. Rolling the claim back here would
-		// let this job block all following work. Operational errors above do
-		// roll back, so an unavailable database never grants a lease.
-		denied = true
+		// An authenticated but invalid job or a revoked selection is
+		// terminal. A rollback would keep selecting the same bad job.
+		claimErr = err
 		_, err = tx.Exec(ctx, `UPDATE ai_jobs SET status='failed',worker_id=NULL,lease_until=NULL
 			WHERE id=$1`, l.JobID)
 		return err
@@ -377,8 +405,8 @@ func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, all
 	if err != nil {
 		return contract.Lease{}, err
 	}
-	if denied {
-		return contract.Lease{}, contract.ErrDispatchDenied
+	if claimErr != nil {
+		return contract.Lease{}, claimErr
 	}
 	if l.JobID == "" {
 		return l, contract.ErrNoJob

@@ -265,7 +265,10 @@ func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id s
 			return contract.Scope{}, contract.ErrDispatchDenied
 		}
 		d, err := i.svc.ResolveRead(ctx, u, cluster, in)
-		if err != nil || !d.Allowed {
+		if err != nil {
+			return contract.Scope{}, err
+		}
+		if !d.Allowed {
 			return contract.Scope{}, contract.ErrDispatchDenied
 		}
 		d.Scope.InvestigationID, d.Scope.Groups = id, nil
