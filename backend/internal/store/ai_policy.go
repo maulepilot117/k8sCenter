@@ -50,6 +50,14 @@ func (s *AIStore) registration(ctx context.Context, tx pgx.Tx, cluster string, l
 	return p, err
 }
 
+// Called under the registration lock after inserting the first choice. This
+// positive revision fences future changes without creating an export grant.
+func initializeModelPolicy(ctx context.Context, tx pgx.Tx, p contract.PolicySet, owner string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO ai_policies(binding_id,generation,owner_id,revision)
+		VALUES($1,$2,$3,1)`, p.BindingID, p.Generation, owner)
+	return err
+}
+
 // Bind encrypted rules to their registration, policy version and grant row.
 type storedGrant struct {
 	BindingID  string

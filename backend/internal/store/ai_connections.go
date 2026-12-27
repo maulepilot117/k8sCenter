@@ -84,6 +84,19 @@ func (s *AIStore) Connection(ctx context.Context, actor, id string, revision int
 	return loadConnection(ctx, s.db.Pool, actor, id, revision, nil)
 }
 
+// A visible template is never a substitute for the user's own credential.
+// liveConnections also checks the parent's current revision and destination.
+func personalModelRoute(ctx context.Context, tx pgx.Tx, actor string, a contract.ModelAccess, d contract.ModelDefault) error {
+	c, err := loadConnection(ctx, tx, actor, d.RouteID, d.RouteRev, nil)
+	if err != nil {
+		return modelAccessError(err)
+	}
+	if c.Shared || !c.HasCredential || c.OwnerID != actor || c.TemplateID != a.TemplateID || c.TemplateRev != a.TemplateRev {
+		return contract.ErrDispatchDenied
+	}
+	return nil
+}
+
 // Construct the authenticated purpose from the live row, never from data
 // supplied alongside the ciphertext. JSON keeps all string boundaries intact.
 func credentialBinding(c contract.Connection) RecordBinding {

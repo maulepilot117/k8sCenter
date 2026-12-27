@@ -205,6 +205,8 @@ type Scope struct {
 	ClusterID       string    `json:"clusterId"`
 	Generation      string    `json:"generation"`
 	BindingID       string    `json:"bindingId"`
+	AccessID        string    `json:"accessId,omitempty"`
+	AccessRev       int64     `json:"accessRev,omitempty"`
 	AssignmentID    string    `json:"assignmentId,omitempty"`
 	AgentID         string    `json:"agentId"`
 	AgentRev        int64     `json:"agentRev"`
