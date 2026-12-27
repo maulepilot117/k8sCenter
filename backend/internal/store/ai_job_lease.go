@@ -192,18 +192,22 @@ func (s *AIStore) transition(ctx context.Context, l contract.Lease, query, value
 		if err := lockLease(ctx, tx, l); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, query, l.JobID, l.WorkerID, l.Epoch, value)
-		if err != nil {
+		return transitionLocked(ctx, tx, l, query, value)
+	})
+}
+
+func transitionLocked(ctx context.Context, tx pgx.Tx, l contract.Lease, query, value string) error {
+	tag, err := tx.Exec(ctx, query, l.JobID, l.WorkerID, l.Epoch, value)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		if err := lockLease(ctx, tx, l); err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
-			if err := lockLease(ctx, tx, l); err != nil {
-				return err
-			}
-			return contract.ErrInvalidJob
-		}
-		return nil
-	})
+		return contract.ErrInvalidJob
+	}
+	return nil
 }
 
 // MarkSubmitted must commit before sending a Kubernetes write. The operation
@@ -212,8 +216,20 @@ func (s *AIStore) MarkSubmitted(ctx context.Context, l contract.Lease, operation
 	if !validBudgetID(operationID) {
 		return contract.ErrInvalidJob
 	}
-	return s.transition(ctx, l, `UPDATE ai_jobs SET operation_id=$4 WHERE `+liveJob+`
-		AND operation_id IS NULL AND attempt_id IS NULL`, operationID)
+	return s.queueTx(ctx, func(tx pgx.Tx) error {
+		if err := lockLease(ctx, tx, l); err != nil {
+			return err
+		}
+		j, err := s.readJob(ctx, tx, l)
+		if err != nil {
+			return err
+		}
+		if hasReadSelection(j.Scope) {
+			return contract.ErrDispatchDenied
+		}
+		return transitionLocked(ctx, tx, l, `UPDATE ai_jobs SET operation_id=$4 WHERE `+liveJob+`
+			AND operation_id IS NULL AND attempt_id IS NULL`, operationID)
+	})
 }
 
 // BeginTransfer pins one pending PR05 reservation before any provider I/O.
@@ -231,6 +247,9 @@ func (s *AIStore) BeginTransfer(ctx context.Context, l contract.Lease, attemptID
 			return err
 		}
 		a := j.Scope
+		if hasReadSelection(a) {
+			return contract.ErrDispatchDenied
+		}
 		tag, err := tx.Exec(ctx, `SELECT 1 FROM ai_reservations WHERE attempt_id=$1 AND settled_at IS NULL
 			AND actor_id=$2 AND cluster_id=$3 AND binding_id=$4 AND route_id=$5 AND route_revision=$6
 			AND agent_id=$7 AND agent_revision=$8 AND model=$9 AND policy_revision=$10

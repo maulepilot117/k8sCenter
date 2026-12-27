@@ -100,7 +100,8 @@ func Probe(ctx context.Context, a Adapter, r ai.Route, model string) (ai.Model, 
 		return ai.Model{}, errRejected
 	}
 	base := p.probeAdapter()
-	if base == nil || base.route != r || base.model.ID != model || base.model.Streaming != nil && !*base.model.Streaming {
+	if base == nil || base.route != r || base.model.ID != model || base.model.Streaming != nil && !*base.model.Streaming ||
+		base.decision.Scope.AccessID != "" || base.decision.Scope.AccessRev != 0 || base.decision.Scope.ReadPrincipal != "" {
 		return ai.Model{}, errRejected
 	}
 	trial := *base
@@ -184,7 +185,11 @@ func (a *boundedAdapter) encode(q contract.Request) ([]byte, error) {
 			return nil, errRejected
 		}
 	}
-	if !a.synthetic && len(q.EvidenceIDs) == 0 {
+	if a.investigation && q.Scope.Intent == "chat" && q.Scope.ModelRead() {
+		if len(q.EvidenceIDs) != 0 || len(q.Tools) != 0 || len(q.ResponseSchema) != 0 {
+			return nil, errRejected
+		}
+	} else if !a.synthetic && len(q.EvidenceIDs) == 0 {
 		return nil, errRejected
 	}
 	for _, id := range q.EvidenceIDs {

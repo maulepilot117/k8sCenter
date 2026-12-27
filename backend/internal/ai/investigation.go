@@ -260,7 +260,18 @@ func (i *Investigations) live(ctx context.Context, owner, session string) (*auth
 }
 
 func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput) (contract.Scope, error) {
-	if u == nil || u.Scope != "" || in.AccessID != "" || in.AccessRev != 0 || !validUUID(in.GrantID) || in.contextual() && in.Generation == "" {
+	if in.AccessID != "" || in.AccessRev != 0 {
+		if in.GrantID != "" || in.AssignmentID != "" || !validUUID(in.AccessID) || in.AccessRev < 1 {
+			return contract.Scope{}, contract.ErrDispatchDenied
+		}
+		d, err := i.svc.ResolveRead(ctx, u, cluster, in)
+		if err != nil || !d.Allowed {
+			return contract.Scope{}, contract.ErrDispatchDenied
+		}
+		d.Scope.InvestigationID, d.Scope.Groups = id, nil
+		return d.Scope, nil
+	}
+	if u == nil || u.Scope != "" || !validUUID(in.GrantID) || in.contextual() && in.Generation == "" {
 		return contract.Scope{}, contract.ErrDispatchDenied
 	}
 	user, end, err := i.live(ctx, u.ID, u.SessionID)
@@ -393,8 +404,16 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 }
 
 func validateQuestion(q contract.Scope, in InvestigationInput) error {
-	if len(in.Message) > 16<<10 || strings.TrimSpace(in.Message) == "" || !safeText([]byte(in.Message)) ||
-		in.Target != "" && q.ContextTarget != "" && in.Target != q.ContextTarget ||
+	if len(in.Message) > 16<<10 || strings.TrimSpace(in.Message) == "" || !safeText([]byte(in.Message)) {
+		return contract.ErrDispatchDenied
+	}
+	if q.AccessID != "" {
+		if in.Tool != "" || in.Target != "" && in.Target != q.ContextTarget {
+			return contract.ErrDispatchDenied
+		}
+		return nil
+	}
+	if in.Target != "" && q.ContextTarget != "" && in.Target != q.ContextTarget ||
 		(in.Tool == "") != (in.Target == "") || in.Tool != "" && (!slices.Contains(q.Tools, in.Tool) || !slices.Contains(q.Targets, in.Target)) {
 		return contract.ErrDispatchDenied
 	}
@@ -464,7 +483,13 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 		r.collected = nil
 		r.finalAnswer = false
 	}
-	if in.Tool != "" {
+	if previous == "" && q.AccessID != "" && q.Intent == "investigate" {
+		// Collect the approved baseline even on models without tool support.
+		args, _ := json.Marshal(map[string]string{"target": q.ContextTarget})
+		for _, id := range q.Tools {
+			r.pending = append(r.pending, contract.ToolProposal{Name: id, Arguments: args})
+		}
+	} else if in.Tool != "" {
 		args, _ := json.Marshal(map[string]string{"target": in.Target})
 		r.pending = []contract.ToolProposal{{Name: in.Tool, Arguments: args}}
 		if previous == "" && q.Intent == "investigate" && slices.Contains(q.Tools, "deployment-status") {

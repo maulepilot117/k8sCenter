@@ -46,6 +46,9 @@ func (s *AIStore) SaveThread(ctx context.Context, t contract.Thread, l contract.
 			if j.Scope.ActorID != t.OwnerID || j.Scope.ClusterID != t.ClusterID || j.Scope.InvestigationID != t.ID {
 				return contract.ErrLeaseLost
 			}
+			if err := s.checkModelJob(ctx, tx, j); err != nil {
+				return err
+			}
 		}
 		if !worker || attempt != "" {
 			err = saveThreadTx(ctx, tx, ring, t)
@@ -287,6 +290,9 @@ func (s *AIStore) waitingThread(ctx context.Context, tx pgx.Tx, j contract.Job, 
 	old, err := s.decodeJob(q.ActorID, a.previous, "interactive", deadline, c, v)
 	if err != nil {
 		return err
+	}
+	if hasReadSelection(old.Scope) || hasReadSelection(q) {
+		return contract.ErrDispatchDenied
 	}
 	if old.Scope.AgentPin != a.previousPin || old.Scope.SessionID != q.SessionID || old.Scope.InvestigationID != q.InvestigationID ||
 		old.Scope.ClusterID != q.ClusterID || old.Scope.BindingID != q.BindingID || old.Scope.Generation != q.Generation {

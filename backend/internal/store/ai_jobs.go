@@ -131,6 +131,23 @@ func (s *AIStore) Enqueue(ctx context.Context, j contract.Job) (string, error) {
 	return s.enqueueJob(ctx, j, nil)
 }
 
+// Partial selections must not fall through to a legacy job or authority.
+func hasReadSelection(q contract.Scope) bool {
+	return q.AccessID != "" || q.AccessRev != 0 || q.ReadPrincipal != ""
+}
+
+func (s *AIStore) checkModelJob(ctx context.Context, tx pgx.Tx, j contract.Job) error {
+	q := j.Scope
+	if !hasReadSelection(q) {
+		return nil
+	}
+	if j.Pool != "interactive" || j.InputRef != q.InvestigationID {
+		return contract.ErrDispatchDenied
+	}
+	_, err := s.checkModelAccess(ctx, tx, q)
+	return err
+}
+
 func (s *AIStore) enqueueJob(ctx context.Context, j contract.Job, admit *threadAdmission) (string, error) {
 	if !validBudgetID(j.ID) || j.Status != "" || !validJobText(j.InputRef) ||
 		(j.Pool != "interactive" && j.Pool != "background") || j.Deadline.After(j.Scope.ExpiresAt) ||
@@ -173,6 +190,9 @@ func (s *AIStore) enqueueJob(ctx context.Context, j contract.Job, admit *threadA
 		}
 		if !contract.ValidBudgetScope(j.Scope, now) || !j.Deadline.Truncate(time.Microsecond).After(now) || j.Deadline.After(now.Add(24*time.Hour)) {
 			return contract.ErrInvalidJob
+		}
+		if err := s.checkModelJob(ctx, tx, j); err != nil {
+			return err
 		}
 		if err := expireJobs(ctx, tx); err != nil {
 			return err
@@ -289,6 +309,7 @@ func (s *AIStore) Claim(ctx context.Context, workerID, pool string) (contract.Le
 // The predicate must only consult in-memory state and must not perform I/O.
 func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, allowBackground func() bool) (contract.Lease, error) {
 	var l contract.Lease
+	var denied bool
 	if !validJobText(workerID) || allowBackground == nil {
 		return l, contract.ErrInvalidJob
 	}
@@ -335,10 +356,29 @@ func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, all
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
+		if err != nil {
+			return err
+		}
+		j, err := s.readJob(ctx, tx, l)
+		if err != nil {
+			return err
+		}
+		if err = s.checkModelJob(ctx, tx, j); !errors.Is(err, contract.ErrDispatchDenied) {
+			return err
+		}
+		// A revoked selection is terminal. Rolling the claim back here would
+		// let this job block all following work. Operational errors above do
+		// roll back, so an unavailable database never grants a lease.
+		denied = true
+		_, err = tx.Exec(ctx, `UPDATE ai_jobs SET status='failed',worker_id=NULL,lease_until=NULL
+			WHERE id=$1`, l.JobID)
 		return err
 	})
 	if err != nil {
 		return contract.Lease{}, err
+	}
+	if denied {
+		return contract.Lease{}, contract.ErrDispatchDenied
 	}
 	if l.JobID == "" {
 		return l, contract.ErrNoJob

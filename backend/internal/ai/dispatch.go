@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -51,7 +52,8 @@ type Dispatcher struct {
 }
 
 func ValidProbeRequest(q contract.Request) bool {
-	return len(q.Messages) == 1 && q.Messages[0] == (contract.Message{Role: "user", Content: "Reply with exactly OK."}) &&
+	return q.Scope.AccessID == "" && q.Scope.AccessRev == 0 && q.Scope.ReadPrincipal == "" &&
+		len(q.Messages) == 1 && q.Messages[0] == (contract.Message{Role: "user", Content: "Reply with exactly OK."}) &&
 		len(q.EvidenceIDs) == 0 && len(q.Tools) == 0 && len(q.ResponseSchema) == 0 && q.MaxOutputTokens > 0 && q.MaxOutputTokens <= 128
 }
 
@@ -68,14 +70,23 @@ func dispatchError(err error) error {
 
 func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q contract.Request) (PreparedTransfer, bool, time.Time, error) {
 	deny := func(err error) (PreparedTransfer, bool, time.Time, error) { return nil, false, time.Time{}, err }
-	if d.Service == nil || d.Service.Router == nil || d.Service.Store == nil || d.Service.Clients == nil || d.Prepare == nil {
+	if d.Service == nil || d.Service.Router == nil || d.Service.Store == nil || d.Prepare == nil {
 		return deny(contract.ErrDispatchUnavailable)
 	}
 	s := q.Scope
 	s.Groups = nil
 	q.Scope = s
-	if d.Authorize == nil || !validUUID(grantID) || !validScope(s, time.Now()) || !validIdentity(s.InvestigationID) || s.Since.IsZero() || s.Until.IsZero() ||
+	if d.Authorize == nil || !validScope(s, time.Now()) || !validIdentity(s.InvestigationID) || s.Since.IsZero() || s.Until.IsZero() ||
 		(d.Purpose != "investigation" && d.Purpose != "probe" && d.Purpose != "monitor") || (d.Purpose == "probe" && !ValidProbeRequest(q)) {
+		return deny(contract.ErrDispatchDenied)
+	}
+	if s.AccessID != "" {
+		if !d.interactive || d.Purpose != "investigation" || grantID != "" || !validUUID(s.AgentPin) ||
+			!validUUID(s.InvestigationID) || len(q.ResponseSchema) != 0 ||
+			s.Intent == "chat" && (len(q.EvidenceIDs) != 0 || len(q.Tools) != 0) {
+			return deny(contract.ErrDispatchDenied)
+		}
+	} else if !validUUID(grantID) || d.Service.Clients == nil {
 		return deny(contract.ErrDispatchDenied)
 	}
 	if !d.Maximum.ValidMaximum() || d.Maximum.Bytes > 1<<20 || d.Maximum.Bytes > s.MaxBytes || q.MaxOutputTokens <= 0 || q.MaxOutputTokens > d.Maximum.OutputTokens {
@@ -96,7 +107,14 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 	if user == nil || user.ID != s.ActorID || user.SessionID != s.SessionID || !sessionEnd.After(time.Now()) {
 		return deny(accessFailure(contract.ErrDispatchDenied))
 	}
-	decision, err := d.Service.Eligible(ctx, user, s.ClusterID, grantID, s.AssignmentID)
+	var decision contract.Decision
+	if s.AccessID != "" {
+		err = d.Service.RecheckRead(ctx, user, s)
+		// Strict binds each internal approval to a single encoded body.
+		decision = contract.Decision{Allowed: err == nil, Scope: s, Level: 1, Strict: true}
+	} else {
+		decision, err = d.Service.Eligible(ctx, user, s.ClusterID, grantID, s.AssignmentID)
+	}
 	if err != nil {
 		return deny(accessFailure(err))
 	}
@@ -157,6 +175,14 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 		sessionEnd = agentEnd
 	}
 	decision.Strict = decision.Strict || d.Purpose == "probe"
+	if s.AccessID != "" && route.TrustRef == "internal" && (route.Kind == "lm-studio" || route.Kind == "ollama" || route.Kind == "vllm") {
+		key, err := d.Service.Router.Store.ConnectionCredential(ctx, s.ActorID, route.connection)
+		defer clear(key)
+		if err != nil || len(key) == 0 || bytes.Contains([]byte(s.Model), key) {
+			return deny(contract.ErrDispatchDenied)
+		}
+		route = route.pinReadCredential(key)
+	}
 	p, err := d.Prepare(route, decision, q, d.Maximum)
 	if err != nil || p == nil || p.Digest() == ([32]byte{}) {
 		return deny(contract.ErrDispatchDenied)
@@ -184,7 +210,7 @@ func (d *Dispatcher) Approve(ctx context.Context, id, jobID, grantID string, q c
 	if d == nil || d.Store == nil {
 		return contract.Consent{}, contract.ErrDispatchUnavailable
 	}
-	if !validUUID(id) || !validUUID(jobID) {
+	if !validUUID(id) || !validUUID(jobID) || q.Scope.AccessID != "" && !d.automatic {
 		return contract.Consent{}, contract.ErrDispatchDenied
 	}
 	now := time.Now()
@@ -289,7 +315,8 @@ func (d *Dispatcher) Send(ctx context.Context, lease contract.Lease, q contract.
 	if err != nil {
 		return contract.Usage{}, dispatchError(err)
 	}
-	if c.ID != d.ConsentID || c.JobID != lease.JobID || c.Purpose != d.Purpose || !contract.SameScope(c.Scope, q.Scope) || !c.ExpiresAt.After(time.Now()) {
+	if c.ID != d.ConsentID || c.JobID != lease.JobID || c.Purpose != d.Purpose || !contract.SameScope(c.Scope, q.Scope) || !c.ExpiresAt.After(time.Now()) ||
+		q.Scope.AccessID != "" && !c.ModelRead() {
 		return contract.Usage{}, contract.ErrConsentRequired
 	}
 	p, strict, sessionEnd, err := d.prepareTransfer(ctx, c.GrantID, q)

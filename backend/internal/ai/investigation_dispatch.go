@@ -63,9 +63,6 @@ func (i *Investigations) dispatcher(r *investigation) *Dispatcher {
 			if err != nil {
 				return nil, time.Time{}, err
 			}
-			if q.Scope.AccessID != "" && i.svc.RecheckRead(ctx, u, q.Scope) != nil {
-				return nil, time.Time{}, contract.ErrDispatchDenied
-			}
 			m, err := i.modelSnapshot(ctx, q.Scope)
 			if err != nil || !reflect.DeepEqual(r.model, observedModel(m)) {
 				return nil, time.Time{}, contract.ErrDispatchDenied
@@ -234,7 +231,7 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	prepare := dispatcher.Prepare
 	automatic := false
 	dispatcher.Prepare = func(route Route, d contract.Decision, request contract.Request, max contract.Usage) (PreparedTransfer, error) {
-		automatic = r.memory == nil && len(r.h.Sources) == 1 && automaticWorkload(d, request.Scope)
+		automatic = r.memory == nil && len(r.h.Sources) == 1 && (request.Scope.ModelRead() || automaticWorkload(d, request.Scope))
 		return prepare(route, d, request, max)
 	}
 	p, strict, _, err := dispatcher.prepareTransfer(ctx, grant, req)
@@ -609,7 +606,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.h.State = "paused"
 		return i.save(ctx, r, l)
 	}
-	if errors.Is(err, contract.ErrConsentRequired) {
+	if errors.Is(err, contract.ErrConsentRequired) && p.Request.Scope.AccessID == "" {
 		r.run.limit.pause(time.Now())
 		r.rounds--
 		r.consent = contract.Consent{}
