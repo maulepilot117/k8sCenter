@@ -35,6 +35,12 @@ type Consent struct {
 	ExpiresAt                   time.Time
 }
 
+// GrantBacked checks the authority shape only. A model reference, even
+// a partial one, must never fall through to the legacy grant path.
+func (c Consent) GrantBacked() bool {
+	return c.GrantID != "" && c.Scope.AccessID == "" && c.Scope.AccessRev == 0
+}
+
 type DispatchAttempt struct {
 	Consent   Consent
 	AttemptID string

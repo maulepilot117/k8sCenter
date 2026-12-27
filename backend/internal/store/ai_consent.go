@@ -35,6 +35,9 @@ func consentPool(purpose string) string {
 // Recheck registration, policy, route revision and credential. The dispatcher
 // separately evaluates encrypted rules, agent and source permissions.
 func (s *AIStore) checkConsentGrant(ctx context.Context, tx pgx.Tx, c contract.Consent) error {
+	if !c.GrantBacked() {
+		return contract.ErrDispatchDenied
+	}
 	q := c.Scope
 	p, err := s.registration(ctx, tx, q.ClusterID, false)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -82,8 +85,9 @@ func (s *AIStore) checkConsentGrant(ctx context.Context, tx pgx.Tx, c contract.C
 // rotates the only encrypted copy without changing the scope fingerprint.
 func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 	q := c.Scope
-	if c.Automatic && c.Purpose != "investigation" || !validBudgetID(c.ID) || !validBudgetID(c.JobID) || !validBudgetID(c.GrantID) || !validJobText(q.InvestigationID) ||
-		c.Digest == ([32]byte{}) || q.MaxBytes <= 0 || c.ExpiresAt.After(q.ExpiresAt) {
+	if !c.GrantBacked() || c.Automatic && c.Purpose != "investigation" ||
+		!validBudgetID(c.ID) || !validBudgetID(c.JobID) || !validBudgetID(c.GrantID) ||
+		!validJobText(q.InvestigationID) || c.Digest == ([32]byte{}) || q.MaxBytes <= 0 || c.ExpiresAt.After(q.ExpiresAt) {
 		return contract.ErrDispatchDenied
 	}
 	switch c.Purpose {
@@ -177,12 +181,15 @@ func (s *AIStore) loadConsent(ctx context.Context, db connectionReader, actor, i
 	var version int
 	var deadline time.Time
 	var revision int64
-	err := db.QueryRow(ctx, `SELECT c.job_id::text,c.grant_id::text,c.policy_revision,c.purpose,c.strict,c.automatic,c.digest,c.expires_at,
-	    c.scope_hash,c.stop_key,j.deadline,j.ciphertext,j.key_version FROM ai_consents c JOIN ai_jobs j ON j.id=c.job_id
+	var hasAccess bool
+	err := db.QueryRow(ctx, `SELECT c.job_id::text,coalesce(c.grant_id::text,''),c.access_id IS NOT NULL,
+	    c.policy_revision,c.purpose,c.strict,c.automatic,c.digest,c.expires_at,c.scope_hash,c.stop_key,
+	    j.deadline,j.ciphertext,j.key_version FROM ai_consents c JOIN ai_jobs j ON j.id=c.job_id
 	    WHERE c.id=$1 AND j.owner_id=$2 AND j.pool=CASE WHEN c.purpose='monitor' THEN 'background' ELSE 'interactive' END AND c.expires_at>clock_timestamp()
 	    AND j.status IN ('queued','waiting','running') AND j.deadline>clock_timestamp() AND j.operation_id IS NULL AND (`+liveWait+`)
 	    AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=c.stop_key)`, id, actor).
-		Scan(&c.JobID, &c.GrantID, &revision, &c.Purpose, &c.Strict, &c.Automatic, &digest, &c.ExpiresAt, &hash, &key, &deadline, &ciphertext, &version)
+		Scan(&c.JobID, &c.GrantID, &hasAccess, &revision, &c.Purpose, &c.Strict, &c.Automatic, &digest,
+			&c.ExpiresAt, &hash, &key, &deadline, &ciphertext, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return contract.Consent{}, contract.ErrConsentRequired
 	}
@@ -201,6 +208,10 @@ func (s *AIStore) loadConsent(ctx context.Context, db connectionReader, actor, i
 	c.ID = id
 	c.ExpiresAt = c.ExpiresAt.UTC()
 	c.Scope = j.Scope
+	// Only the legacy grant path can currently authorize a transfer.
+	if hasAccess || !c.GrantBacked() || !validBudgetID(c.GrantID) {
+		return contract.Consent{}, contract.ErrDispatchDenied
+	}
 	c.Scope.Groups = nil
 	copy(c.Digest[:], digest)
 	return c, nil
@@ -417,7 +428,7 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 // can authenticate a closed consent without authorizing another transfer.
 func (s *AIStore) checkAttempt(ctx context.Context, tx pgx.Tx, l contract.Lease, a contract.DispatchAttempt) (bool, error) {
 	c := a.Consent
-	if !validBudgetID(a.AttemptID) || !validBudgetID(c.ID) || l.JobID != c.JobID || !validBudgetID(l.JobID) || !a.Maximum.ValidMaximum() {
+	if !c.GrantBacked() || !validBudgetID(a.AttemptID) || !validBudgetID(c.ID) || l.JobID != c.JobID || !validBudgetID(l.JobID) || !a.Maximum.ValidMaximum() {
 		return false, contract.ErrDispatchDenied
 	}
 	var live bool

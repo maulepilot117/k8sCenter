@@ -1738,3 +1738,23 @@ as for 000045 before running from backend/
 Unset the variable and verify one clean version 64 row. Rollback refuses
 while any interactive job is waiting or any automatic consent record
 remains, including expired approvals. Keep version 65 on refusal.
+
+000066 Model access and user defaults
+
+Existing registrations and provider origins retain governance even when a
+grant has expired or no policy exists. Upgrading does not select a model,
+create grants or change the credential used by any existing investigation.
+Model choices grant no Kubernetes permissions. Access-backed consent remains
+disabled until interactive dispatch supports it.
+
+Stop all writers, back up PostgreSQL and set KUBECENTER_ROLLBACK_DATABASE_URL
+as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 66
+
+Unset the variable and verify one clean version 65 row. Rollback refuses
+if any choices, defaults or access-backed consents remain, including stale
+or expired records. It also refuses if the current registrations and
+connections cannot reconstruct every governance marker and route-to-origin
+association. For example, moving a provider to a different origin can leave
+history needed to enforce its budget on clones. Keep version 66 on refusal.

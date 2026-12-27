@@ -118,3 +118,8 @@ func RollbackAIPlansMigration(ctx context.Context, databaseURL string) error {
 func RollbackAIRunLimitsMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 65, "migrations/000065_ai_run_limits.down.sql")
 }
+
+// RollbackAIModelAccessMigration preserves model choices and their consent history.
+func RollbackAIModelAccessMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 66, "migrations/000066_ai_model_access.down.sql")
+}
