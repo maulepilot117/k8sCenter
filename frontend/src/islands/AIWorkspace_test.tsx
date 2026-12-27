@@ -199,6 +199,21 @@ test.each(["private value", "constructor", "__proto__"])(
   },
 );
 
+test.each(["active_timeout", "scope_expired"])(
+  "a settled %s confirms recorded usage without claiming a charge",
+  async (diagnosticCode) => {
+    await openThread({
+      state: "denied",
+      reason:
+        diagnosticCode === "active_timeout" ? "active_timeout" : undefined,
+      diagnosticCode,
+      requestId: crypto.randomUUID(),
+    });
+    body().getByText(/request was recorded.*exact usage may be unavailable/i);
+    expect(body().queryByText(/delivery is uncertain|charged/i)).toBeNull();
+  },
+);
+
 test("delivery remains uncertain after an active timeout", async () => {
   await openThread({
     state: "uncertain",

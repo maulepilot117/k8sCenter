@@ -134,11 +134,15 @@ function InvestigationStatus({
   }
   const deadline = deadlineNotice(state, elapsed, view.timingV2, reason);
   if (!cause) return deadline ?? states[state] ?? "Unavailable";
-  // Only the new terminal output verdicts follow a confirmed ledger settlement.
+  // A timeout after settlement is denied. An interruption before confirmed
+  // settlement stays uncertain or expired.
   const recorded =
     code &&
     state === "denied" &&
-    (reason === "output_filtered" || reason === "output_limit");
+    (reason === "output_filtered" ||
+      reason === "output_limit" ||
+      code === "active_timeout" ||
+      code === "scope_expired");
   const notice =
     state === "uncertain"
       ? (reason === "active_timeout" && deadline) ||

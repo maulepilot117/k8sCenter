@@ -33,6 +33,7 @@ type rejectingQueue struct{ *store.AIStore }
 type budgetFailureStore struct {
 	*store.AIStore
 	afterSend bool
+	onSettled func(string)
 }
 
 func (s budgetFailureStore) BeginDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt) error {
@@ -45,6 +46,10 @@ func (s budgetFailureStore) BeginDispatch(ctx context.Context, l contract.Lease,
 func (s budgetFailureStore) EndDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt, u contract.Usage, outcome string) error {
 	if err := s.AIStore.EndDispatch(ctx, l, a, u, outcome); err != nil {
 		return err
+	}
+	if s.onSettled != nil {
+		s.onSettled(l.JobID)
+		return nil
 	}
 	return contract.ErrBudgetExceeded
 }
@@ -466,7 +471,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		wantState string
 		wantCalls int
 	}{{false, "denied", 0}, {true, "uncertain", 1}} {
-		i = ai.NewInvestigations(svc, budgetFailureStore{s, tc.afterSend})
+		i = ai.NewInvestigations(svc, budgetFailureStore{AIStore: s, afterSend: tc.afterSend})
 		i.Model, i.Session, i.Prepare = normal.Model, normal.Session, normal.Prepare
 		run, _ := start(false)
 		approve(run)
@@ -482,6 +487,35 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 		}
 	}
 	i = normal
+	// A terminal transport failure still needs to reach a late temporary
+	// subscriber, but cannot be resumed, persisted or read after sign-out.
+	temporary, _ := start(true)
+	approve(temporary)
+	failed := claim()
+	rec.redirect = true
+	must(i.Dispatch(ctx, failed))
+	rec.redirect = false
+	beforePark, err := i.Detail(ctx, u, "local", temporary)
+	must(err)
+	if action, err := i.Next(ctx, failed); err != nil || action != "parked" {
+		t.Fatal("failed transfer did not park", action, err)
+	}
+	late, err := i.Detail(ctx, u, "local", temporary)
+	must(err)
+	if late.State != "uncertain" || late.DiagnosticCode != "delivery_uncertain" || uuid.Validate(late.RequestID) != nil || late.RequestID != beforePark.RequestID {
+		t.Fatal("missing temporary delivery warning", late.State, late.DiagnosticCode)
+	}
+	checkDetail(late, false, false)
+	if err := i.Change(ctx, u, "local", temporary, ai.InvestigationInput{JobID: failed.JobID, Resume: true}, false); !errors.Is(err, contract.ErrConflict) {
+		t.Fatal("resumed a terminal dispatch", err)
+	}
+	if _, err := s.LoadThread(ctx, u.ID, "local", temporary); !errors.Is(err, contract.ErrNoJob) {
+		t.Fatal("temporary failure persisted", err)
+	}
+	i.SignOut(ctx, u.ID, u.SessionID)
+	if _, err := i.Detail(ctx, u, "local", temporary); !errors.Is(err, contract.ErrNoJob) || i.TemporaryBytes() != 0 {
+		t.Fatal("temporary warning survived sign-out", err)
+	}
 	// Preserve the last committed snapshot when a worker cannot retain new
 	// evidence or an already paid answer. No worker may send the job again.
 	for _, paid := range []bool{false, true} {
@@ -669,13 +703,17 @@ func captureScreeningLog(t *testing.T) func(ai.InvestigationView) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	return func(v ai.InvestigationView) {
 		t.Helper()
+		stage := "screen"
+		if v.DiagnosticCode == "active_timeout" {
+			stage = "dispatch"
+		}
 		if bytes.Contains(logs.Bytes(), []byte("canary")) {
 			t.Fatal("answer canary in application logs")
 		}
 		for line := range bytes.Lines(logs.Bytes()) {
 			var entry struct{ RequestID, Stage, Code, Usage string }
 			if json.Unmarshal(line, &entry) == nil && entry.RequestID == v.RequestID &&
-				entry.Stage == "screen" && entry.Code == string(v.DiagnosticCode) && entry.Usage == "settled" {
+				entry.Stage == stage && entry.Code == string(v.DiagnosticCode) && entry.Usage == "settled" {
 				return
 			}
 		}
@@ -693,6 +731,12 @@ func TestAIInvestigationProposals(t *testing.T) {
 	})
 	t.Run("token in namespace", func(t *testing.T) {
 		testAIInvestigationProposals(t, "Service account token in prod = blue-canary-73", "unsafe_content")
+	})
+	t.Run("value on next line", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Service account token for alice.\r\n- Value: blue-canary-73", "unsafe_content")
+	})
+	t.Run("settled after active cutoff", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Two ready.", "active_timeout")
 	})
 	t.Run("oversized answer", func(t *testing.T) {
 		testAIInvestigationProposals(t, strings.Repeat("a", (256<<10)+1), "answer_too_large")
@@ -742,7 +786,14 @@ func testAIInvestigationProposals(t *testing.T, mixed string, want ai.Diagnostic
 		return ai.Source{Scope: q, Target: target, Kind: "object", Verb: "get", ObservedAt: time.Now(), Complete: true, Raw: slices.Clone(raw[target])}, nil
 	}
 	dyn := fake.NewSimpleDynamicClient(runtime.NewScheme(), objects...)
-	i := ai.NewInvestigations(&ai.Service{Store: s, Agents: reg, Clients: transferCluster{dyn: dyn}, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}}, s)
+	var i *ai.Investigations
+	var threads ai.ThreadStore = s
+	if want == "active_timeout" {
+		threads = budgetFailureStore{AIStore: s, afterSend: true, onSettled: func(job string) {
+			ai.ExpireInvestigationAtSettlement(i, job)
+		}}
+	}
+	i = ai.NewInvestigations(&ai.Service{Store: s, Agents: reg, Clients: transferCluster{dyn: dyn}, Router: &ai.Router{Store: s, Policies: s, Destinations: &ai.DestinationPolicy{}}}, threads)
 	i.Session = func(context.Context, string, string) (*auth.User, time.Time, error) { return u, rule.ExpiresAt, nil }
 	rec := &transferRecorder{}
 	i.Prepare = func(route ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
@@ -751,7 +802,7 @@ func testAIInvestigationProposals(t *testing.T, mixed string, want ai.Diagnostic
 	i.Model = func(context.Context, string, int64, string) (contract.ModelSnapshot, error) {
 		return contract.ModelSnapshot{RouteID: c.ID, RouteRev: c.Revision, Model: "review", ContextLimit: new(int64(32768)), Streaming: new(true), Tools: new(true)}, nil
 	}
-	id, err := i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: g.ID, Temporary: true, Message: "Inspect deployment status"})
+	id, err := i.Start(ctx, u, "local", ai.InvestigationInput{GrantID: g.ID, Temporary: want != "active_timeout", Message: "Inspect deployment status"})
 	must(err)
 	claim := func() contract.Lease {
 		t.Helper()
@@ -797,7 +848,11 @@ func testAIInvestigationProposals(t *testing.T, mixed string, want ai.Diagnostic
 		next("parked")
 		v, err = i.Detail(ctx, u, "local", id)
 		must(err)
-		if v.State != "denied" || v.Reason != "output_filtered" || v.DiagnosticCode != want || len(v.Messages) != 1 || len(reads) != 0 || rec.calls != 1 {
+		reason := "output_filtered"
+		if want == "active_timeout" {
+			reason = "active_timeout"
+		}
+		if v.State != "denied" || v.Reason != reason || v.DiagnosticCode != want || len(v.Messages) != 1 || len(reads) != 0 || rec.calls != 1 {
 			t.Fatal("unexpected mixed response verdict", v.State, v.DiagnosticCode, len(v.Messages), len(reads), rec.calls)
 		}
 		checkLog(v)

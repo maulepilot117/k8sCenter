@@ -391,7 +391,7 @@ func (i *Investigations) Next(ctx context.Context, l contract.Lease) (string, er
 	if err := i.store.Finish(ctx, l, status); err != nil {
 		return "", err
 	}
-	if r.h.Temporary && r.h.outputDenied() {
+	if status != "waiting" && r.retainDiagnostic(time.Now()) {
 		// No persisted thread can serve a late subscriber. Keep only the
 		// bounded session handle, with no worker lookup or resumable job.
 		i.mu.Lock()
@@ -406,6 +406,19 @@ func (i *Investigations) Next(ctx context.Context, l contract.Lease) (string, er
 		r.parked = true
 	}
 	return "parked", nil
+}
+
+// Stop charging active time at the terminal verdict, even if Next is
+// delayed. Rechecking on park may shorten but never extend retention.
+func (r *investigation) retainDiagnostic(now time.Time) bool {
+	if !r.h.Temporary || r.h.DiagnosticCode == "" || r.lifetime.Err() != nil || !r.available(now) {
+		return false
+	}
+	r.run.limit.pause(now)
+	if idle := now.Add(contract.ConsentLifetime); idle.Before(r.deadline) {
+		r.deadline = idle
+	}
+	return true
 }
 
 func (h *history) outputDenied() bool {
@@ -510,9 +523,17 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	if r.lifetime.Err() != nil {
 		return contract.ErrDispatchDenied
 	}
-	if !time.Now().Before(r.run.limit.executionEnd()) {
-		r.h.State, r.h.Reason = "uncertain", r.timeoutReason(time.Now())
-		r.h.diagnoseExpiry("dispatch", "unknown")
+	if now := time.Now(); !now.Before(r.run.limit.executionEnd()) {
+		// EndDispatch can settle after the active cutoff. Never release late
+		// output or proposals, even when the ledger confirmed the attempt.
+		r.h.Reason = r.timeoutReason(now)
+		if err == nil {
+			r.h.State = "denied"
+			r.h.diagnoseExpiry("dispatch", "settled")
+		} else {
+			r.h.State = "uncertain"
+			r.h.diagnoseExpiry("dispatch", "unknown")
+		}
 		r.clearPreview()
 		return i.save(ctx, r, l)
 	}
@@ -556,13 +577,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	}
 	switch {
 	case r.h.outputDenied():
-		if r.h.Temporary {
-			now := time.Now()
-			r.run.limit.pause(now)
-			if idle := now.Add(contract.ConsentLifetime); idle.Before(r.deadline) {
-				r.deadline = idle
-			}
-		}
+		// The settled verdict takes precedence over accompanying proposals.
 	case errors.Is(err, contract.ErrDispatchDenied), errors.Is(err, errBudgetAdmission):
 		r.h.State = "denied"
 		r.h.diagnose(err, "dispatch", "unknown")
@@ -583,6 +598,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.h.State = "complete"
 		r.run.limit.pause(time.Now())
 	}
+	r.retainDiagnostic(time.Now())
 	if err := i.save(ctx, r, l); err != nil {
 		if r.run != nil {
 			i.retire(r)
