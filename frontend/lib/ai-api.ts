@@ -199,7 +199,20 @@ interface Message {
   role: string;
   content: string;
 }
+export type DiagnosticCode =
+  | "access_denied"
+  | "provider_unreachable"
+  | "active_timeout"
+  | "output_limit"
+  | "unsafe_content"
+  | "answer_too_large"
+  | "scope_expired"
+  | "delivery_uncertain";
+
 export interface Investigation extends ThreadSummary {
+  diagnosticCode?: DiagnosticCode;
+  requestId?: string;
+  contextOmitted?: boolean;
   reason?:
     | "selection_unavailable"
     | "active_timeout"

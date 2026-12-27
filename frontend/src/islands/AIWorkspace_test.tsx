@@ -83,16 +83,10 @@ function investigationDetail() {
   };
 }
 
-test("filtered responses explain the settled call without exposing provider details or retrying", async () => {
+async function openThread(overrides: Record<string, unknown>) {
   respond = (url) =>
     url === `investigations/${thread.id}`
-      ? json({
-          ...investigationDetail(),
-          state: "denied",
-          reason: "output_filtered",
-          outputTokenLimit: 4096,
-          error: "raw model output",
-        })
+      ? json({ ...investigationDetail(), ...overrides })
       : json([]);
   render(<AIWorkspace />);
   act(() => {
@@ -101,34 +95,194 @@ test("filtered responses explain the settled call without exposing provider deta
     );
   });
   await settle();
-  body().getByText(
-    /model responded.*data protection checks.*withheld.*budget.*short status summary/i,
-  );
+}
+
+test("legacy filtered responses explain withholding without claiming a charge or retrying", async () => {
+  await openThread({
+    state: "denied",
+    reason: "output_filtered",
+    outputTokenLimit: 4096,
+    error: "raw model output",
+  });
+  body().getByText(/data protection checks.*withheld.*short status summary/i);
+  body().getByText(/may count toward usage/i);
   expect(
-    body().queryByText(/delivery uncertain|output limit|raw model output/i),
+    body().queryByText(
+      /delivery uncertain|output limit|raw model output|counted toward/i,
+    ),
   ).toBeNull();
   expect(calls.every((call) => call.method === "GET")).toBe(true);
+});
+
+test.each([
+  ["access_denied", "denied", /access denied.*permissions/i],
+  ["provider_unreachable", "denied", /could not reach.*connection/i],
+  ["active_timeout", "expired", /active time limit.*narrower/i],
+  ["output_limit", "denied", /output limit.*narrower/i],
+  ["unsafe_content", "denied", /data protection checks.*short status summary/i],
+  ["answer_too_large", "denied", /answer was too large.*shorter/i],
+  ["scope_expired", "expired", /authorization expired.*new thread/i],
+  ["delivery_uncertain", "uncertain", /delivery is uncertain.*check usage/i],
+] as const)(
+  "shows a remedy and safe support details for %s",
+  async (diagnosticCode, state, message) => {
+    const requestId = crypto.randomUUID();
+    await openThread({
+      state,
+      diagnosticCode,
+      requestId,
+      error: "private provider error",
+      reason:
+        diagnosticCode === "answer_too_large" ? "output_filtered" : undefined,
+    });
+    body().getByText(message);
+    expect(document.body.textContent).not.toContain("private provider error");
+    fireEvent.click(body().getByText("Support details"));
+    const details = body().getByText(new RegExp(requestId)).textContent;
+    expect(details).toContain(diagnosticCode);
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+  },
+);
+
+test("a settled refusal confirms the attempt without claiming a charge", async () => {
+  await openThread({
+    state: "denied",
+    reason: "output_filtered",
+    diagnosticCode: "unsafe_content",
+    requestId: crypto.randomUUID(),
+  });
+  body().getByText(/request was recorded.*exact usage may be unavailable/i);
+  expect(body().queryByText(/counted toward|charged/i)).toBeNull();
+});
+
+test("copying details excludes an invalid request ID and provider data", async () => {
+  await openThread({
+    state: "denied",
+    diagnosticCode: "unsafe_content",
+    requestId: `${crypto.randomUUID()} private value`,
+    error: "private value",
+  });
+  expect(document.body.textContent).not.toContain("private value");
+  fireEvent.click(body().getByText("Support details"));
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  let copied = "";
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        copied = text;
+      },
+    },
+  });
+  try {
+    fireEvent.click(body().getByRole("button", { name: "Copy details" }));
+    await settle();
+    expect(copied).toBe("Support code: unsafe_content");
+  } finally {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+test.each(["private value", "constructor", "__proto__"])(
+  "unknown diagnostic %s falls back to the legacy reason",
+  async (diagnosticCode) => {
+    await openThread({
+      state: "denied",
+      reason: "output_filtered",
+      diagnosticCode,
+      requestId: "private value",
+    });
+    body().getByText(/data protection checks/i);
+    expect(document.body.textContent).not.toContain(diagnosticCode);
+    expect(body().queryByText("Support details")).toBeNull();
+  },
+);
+
+test("delivery remains uncertain after an active timeout", async () => {
+  await openThread({
+    state: "uncertain",
+    reason: "active_timeout",
+    diagnosticCode: "delivery_uncertain",
+  });
+  body().getByText(/active time limit.*delivery is uncertain.*check usage/i);
+  expect(body().queryByText(/try a narrower question/i)).toBeNull();
+});
+
+test("a late response cannot expose support details after sign-out", async () => {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const path = `investigations/${thread.id}`;
+  respond = (url) => (url === path ? pending : json([]));
+  render(<AIWorkspace />);
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent("kc:expand-assistant", { detail: thread.id }),
+    );
+  });
+  await settle();
+  expect(calls.some((call) => call.path === path)).toBe(true);
+  act(() => {
+    useAuth().user.value = null;
+  });
+  const requestId = crypto.randomUUID();
+  finish(
+    json({
+      ...investigationDetail(),
+      state: "denied",
+      diagnosticCode: "unsafe_content",
+      requestId,
+    }),
+  );
+  await settle();
+  expect(document.body.textContent).not.toContain(requestId);
+  expect(body().queryByText("Support details")).toBeNull();
+});
+
+test("omitted context leaves prior text visible until the session ends", async () => {
+  const content =
+    "Metadata: <b>Check for missing ConfigMaps or Secrets.</b> Check readiness.";
+  await openThread({
+    messages: [{ role: "assistant", content }],
+    contextOmitted: true,
+    temporary: true,
+  });
+  body().getByText(content);
+  body().getByText(/earlier messages.*not sent.*data protection/i);
+  act(() => {
+    useAuth().user.value = null;
+  });
+  expect(body().queryByText(content)).toBeNull();
+  expect(body().queryByText(/earlier messages/i)).toBeNull();
+});
+
+test("an expired temporary thread clears text and support details", async () => {
+  const requestId = crypto.randomUUID();
+  await openThread({
+    state: "expired",
+    temporary: true,
+    diagnosticCode: "scope_expired",
+    requestId,
+    scope: {
+      ...investigationDetail().scope,
+      expiresAt: new Date(0).toISOString(),
+    },
+    messages: [{ role: "assistant", content: "private answer" }],
+  });
+  expect(document.body.textContent).not.toContain("private answer");
+  expect(document.body.textContent).not.toContain(requestId);
 });
 
 test.each([undefined, -2, 2.5, "private text"])(
   "an output denial without a valid cap (%p) still explains how to retry",
   async (outputTokenLimit) => {
-    respond = (url) =>
-      url === `investigations/${thread.id}`
-        ? json({
-            ...investigationDetail(),
-            state: "denied",
-            reason: "output_limit",
-            outputTokenLimit,
-          })
-        : json([]);
-    render(<AIWorkspace />);
-    act(() => {
-      window.dispatchEvent(
-        new CustomEvent("kc:expand-assistant", { detail: thread.id }),
-      );
+    await openThread({
+      state: "denied",
+      reason: "output_limit",
+      outputTokenLimit,
     });
-    await settle();
     body().getByText(
       /output limit before finishing.*partial answer was withheld.*narrower question/i,
     );

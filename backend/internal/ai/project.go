@@ -49,6 +49,17 @@ const (
 // destination checks. The result is untrusted data, never instructions.
 func Project(d contract.Decision, s Source) (Evidence, error) {
 	now := time.Now()
+	answer := s.Kind == "output" && s.investigationAnswer
+	if answer {
+		switch {
+		case !d.Scope.ExpiresAt.After(now), !d.Scope.Until.IsZero() && s.ObservedAt.After(d.Scope.Until):
+			return Evidence{}, errScopeExpired
+		case len(s.Raw) > maxSourceBytes, d.Scope.MaxBytes > 0 && int64(len(s.Raw)) > d.Scope.MaxBytes:
+			return Evidence{}, errAnswerTooLarge
+		case !d.Allowed, !slices.Contains(d.Scope.Fields, "output"):
+			return Evidence{}, contract.ErrDispatchDenied
+		}
+	}
 	if !d.Allowed || d.Level < 1 || d.Level > 3 || !validScope(d.Scope, now) || !reflect.DeepEqual(d.Scope, s.Scope) ||
 		s.ObservedAt.IsZero() || s.ObservedAt.After(now) || s.ObservedAt.Before(d.Scope.Since) ||
 		(!d.Scope.Until.IsZero() && s.ObservedAt.After(d.Scope.Until)) ||
@@ -67,7 +78,13 @@ func Project(d contract.Decision, s Source) (Evidence, error) {
 		return Evidence{}, errProjection
 	}
 	raw, err := projectContent(s)
-	if err != nil || len(raw) == 0 || len(raw) > maxSourceBytes || (d.Scope.MaxBytes > 0 && int64(len(raw)) > d.Scope.MaxBytes) {
+	if err != nil || len(raw) == 0 {
+		return Evidence{}, errProjection
+	}
+	if len(raw) > maxSourceBytes || (d.Scope.MaxBytes > 0 && int64(len(raw)) > d.Scope.MaxBytes) {
+		if answer {
+			return Evidence{}, errAnswerTooLarge
+		}
 		return Evidence{}, errProjection
 	}
 	e := Evidence{Kind: s.Kind, Target: s.Target, Verb: s.Verb, Subresource: s.Subresource, Tool: s.Tool,
@@ -93,6 +110,9 @@ func Project(d contract.Decision, s Source) (Evidence, error) {
 	}
 	// Parsing and inspecting a large input can outlast a short-lived grant.
 	if !d.Scope.ExpiresAt.After(time.Now()) {
+		if answer {
+			return Evidence{}, errScopeExpired
+		}
 		return Evidence{}, errProjection
 	}
 	e.ID = uuid.NewString()
@@ -150,6 +170,9 @@ func ProjectStream(d contract.Decision, s Source, chunks [][]byte) (Evidence, er
 	n := 0
 	for _, chunk := range chunks {
 		if len(chunk) > maxSourceBytes-n {
+			if s.Kind == "output" && s.investigationAnswer {
+				return Evidence{}, errAnswerTooLarge
+			}
 			return Evidence{}, errProjection
 		}
 		n += len(chunk)

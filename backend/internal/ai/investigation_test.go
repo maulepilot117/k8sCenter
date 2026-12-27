@@ -396,7 +396,7 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 	v, err = i.Detail(ctx, u, "local", id)
 	must(err)
-	if v.State != "denied" || v.Reason != "output_limit" || v.OutputTokenLimit != 1024 || v.Messages[len(v.Messages)-1].Role == "assistant" {
+	if v.State != "denied" || v.Reason != "output_limit" || v.DiagnosticCode != "output_limit" || uuid.Validate(v.RequestID) != nil || v.OutputTokenLimit != 1024 || v.Messages[len(v.Messages)-1].Role == "assistant" {
 		t.Error("truncated output was treated as a complete answer")
 	}
 	for range 32 {
@@ -654,11 +654,16 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 }
 
 func TestAIInvestigationProposals(t *testing.T) {
-	t.Run("duplicate reads", func(t *testing.T) { testAIInvestigationProposals(t, false) })
-	t.Run("withheld answer", func(t *testing.T) { testAIInvestigationProposals(t, true) })
+	t.Run("duplicate reads", func(t *testing.T) { testAIInvestigationProposals(t, "", "") })
+	t.Run("withheld answer", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Check the service account token\n= blue-canary-73", "unsafe_content")
+	})
+	t.Run("oversized answer", func(t *testing.T) {
+		testAIInvestigationProposals(t, strings.Repeat("a", (256<<10)+1), "answer_too_large")
+	})
 }
 
-func testAIInvestigationProposals(t *testing.T, mixed bool) {
+func testAIInvestigationProposals(t *testing.T, mixed string, want ai.DiagnosticCode) {
 	ctx := t.Context()
 	must := func(err error) {
 		t.Helper()
@@ -749,31 +754,48 @@ func testAIInvestigationProposals(t *testing.T, mixed bool) {
 			t.Fatalf("unexpected schemas on send %d", rec.calls)
 		}
 	}
-	if mixed {
-		rec.answer = "Check the service account token\n= blue-canary-73"
+	if mixed != "" {
+		rec.answer = mixed
 		send(0)
 		next("parked")
 		v, err = i.Detail(ctx, u, "local", id)
 		must(err)
-		if v.State != "denied" || v.Reason != "output_filtered" || len(v.Messages) != 1 || len(reads) != 0 || rec.calls != 1 {
-			t.Fatal("accepted a proposal from a withheld response", v.State, len(v.Messages), len(reads), rec.calls)
+		if v.State != "denied" || v.Reason != "output_filtered" || v.DiagnosticCode != want || len(v.Messages) != 1 || len(reads) != 0 || rec.calls != 1 {
+			t.Fatal("unexpected mixed response verdict", v.State, v.DiagnosticCode, len(v.Messages), len(reads), rec.calls)
+		}
+		var settled int
+		must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_reservations WHERE settled_at IS NOT NULL AND actual_input_tokens=7 AND actual_output_tokens=3").Scan(&settled))
+		if settled != 1 {
+			t.Fatal("expected one settled attempt", settled)
 		}
 		return
 	}
+	const prose = "The basic health checks passed."
+	rec.answer = prose
 	send(0, 0) // duplicate in one response
+	rec.answer = ""
 	send(0, 1) // repeat plus fresh read
-	send(0)    // duplicate only, with eligible pins remaining
-	send()     // exactly one synthesis without tools
+	if strings.Contains(string(rec.body), prose) {
+		t.Fatal("display-only answer exported to a tool round")
+	}
+	send(0) // duplicate only, with eligible pins remaining
+	send()  // exactly one synthesis without tools
 	next("parked")
 	v, err = i.Detail(ctx, u, "local", id)
 	must(err)
+	if !v.ContextOmitted || len(v.Messages) < 2 || v.Messages[1].Content != prose {
+		t.Fatal("lost display-only answer or omission notice")
+	}
 	if v.State != "complete" || rec.calls != 4 || !slices.Equal(reads, targets[:2]) || len(v.Evidence) != 2 {
 		t.Fatal("unexpected duplicate handling", v.State, rec.calls, reads)
 	}
 	must(i.Change(ctx, u, "local", id, ai.InvestigationInput{JobID: l.JobID, Message: "Check again"}, false))
 	l = claim()
 	send(0, 1, 2, 3, 3) // four calls left, same-turn duplicate costs nothing
-	send()              // three unread targets, but the shared budget is spent
+	if strings.Contains(string(rec.body), prose) || !strings.Contains(string(rec.body), "Check again") {
+		t.Fatal("follow-up exported a display-only answer or lost the question")
+	}
+	send() // three unread targets, but the shared budget is spent
 	next("parked")
 	v, err = i.Detail(ctx, u, "local", id)
 	must(err)
@@ -961,12 +983,22 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 	if action, err := i.Next(ctx, l); err != nil || action != "parked" {
 		t.Fatal(action, err)
 	}
+	seen := map[string]bool{}
 	checkFiltered := func(id string, job string) {
 		t.Helper()
 		v, err := i.Detail(ctx, u, "local", id)
 		must(err)
 		if v.State != "denied" || v.Reason != "output_filtered" || v.OutputTokenLimit != 0 || v.Messages[len(v.Messages)-1].Role != "user" || *v.CanFollowUp {
 			t.Fatal("expected a terminal filtering verdict", v.State, v.Reason)
+		}
+		if v.DiagnosticCode != "unsafe_content" || uuid.Validate(v.RequestID) != nil || seen[v.RequestID] || v.RequestID == job || v.RequestID == id {
+			t.Fatal("missing or reused screening diagnostic")
+		}
+		seen[v.RequestID] = true
+		again, err := i.Detail(ctx, u, "local", id)
+		must(err)
+		if again.RequestID != v.RequestID || again.DiagnosticCode != v.DiagnosticCode {
+			t.Fatal("diagnostic changed during replay")
 		}
 		var status, outcome string
 		must(db.Pool.QueryRow(ctx, "SELECT j.status, d.outcome FROM ai_jobs j JOIN ai_consents c ON c.job_id=j.id JOIN ai_dispatches d ON d.consent_id=c.id WHERE j.id=$1 ORDER BY d.outcome LIMIT 1", job).Scan(&status, &outcome))

@@ -17,9 +17,58 @@ func approvedRun(word []byte, identifiers map[string]bool) bool {
 	return identifiers[strings.TrimSuffix(string(word), ".")]
 }
 
-// Only whole, value-free statements qualify. A free-form continuation,
-// assignment, quoted value or even a second sentence is still screened.
-var referenceLine = regexp.MustCompile(`(?i)^[ \t]*(?:[-*] )?(?:(?:check|verify|inspect) (?:the )?(?:kubernetes secrets?|secret references?|service account tokens?|imagepullsecrets)|(?:a |the )?kubernetes secret is (?:missing|unavailable|required))[.!]?[ \t]*$`)
+// Disambiguate plain words only. Leave quoted and compound keys, encoded
+// spellings, headers and assignments intact for the compact credential scan.
+var answerReference = regexp.MustCompile(`(?i)(?:^|[ \t\r\n(*])(metadata|basic|(?:imagepull)?secrets?|service account tokens?)\b`)
+
+// Accept prose and list headings, but not inline objects or indented YAML.
+var metadataHeading = regexp.MustCompile(`^:\*{0,2}(?:\s*$|(?:[ \t]+|[ \t]*\r?\n)[-*#\pL\pN][^\s:=]*(?:$|\s+(?:$|[^\s:=])))`)
+
+// A reference can end a sentence or continue as prose. Never interpret
+// a bare value, "is <value>", or punctuation followed by a wrapped
+// assignment as a reference.
+var answerContinuation = regexp.MustCompile(`(?i)^(?:\s*$|` +
+	`(?:[.!?;,]|[ \t]+(?:references?|and|or|before|after|in|for|from|with|(?:is|are)[ \t]+(?:missing|unavailable|required))[.!?;,]?)` +
+	`(?:$|\s+(?:$|[-*#\pL\pN\[])))`)
+
+// Basic authentication accepts even very short credentials. Only treat
+// Basic as an adjective before a recognizable diagnostic noun.
+var basicModifier = regexp.MustCompile(`(?i)^[ \t]+(?:health|checks?|diagnostics?|troubleshooting|status|configuration|connectivity|readiness|networking)(?:$|[.!?;,]|\s)`)
+
+func answerView(raw []byte) []byte {
+	view := bytes.Clone(raw)
+	for rest := raw; len(rest) > 0; {
+		match := answerReference.FindSubmatchIndex(rest)
+		if match == nil {
+			break
+		}
+		start := len(raw) - len(rest) + match[2]
+		word := strings.ToLower(string(rest[match[2]:match[3]]))
+		rest = rest[match[1]:]
+		switch word {
+		case "metadata":
+			if !metadataHeading.Match(rest) {
+				continue
+			}
+		case "basic":
+			if !basicModifier.Match(rest) {
+				continue
+			}
+		default:
+			if !answerContinuation.Match(rest) {
+				continue
+			}
+		}
+		// Keep offsets, token lengths and delimiters intact. Only the
+		// inspection copy changes, never the text returned to the user.
+		for i := start; i < len(raw)-len(rest); i++ {
+			if view[i] != ' ' {
+				view[i] = 'x'
+			}
+		}
+	}
+	return view
+}
 
 // A standalone final assignment has a bounded end. Do not guess where a
 // wrapped, quoted, escaped or multi-word value ends. Never return a marker
@@ -45,30 +94,26 @@ func screenAnswer(s Source) ([]byte, error) {
 		}
 		ids[pin] = true
 	}
-	// Only consider the last line. An apparent reference followed by an
-	// assignment on another line must not lose its credential label.
-	result, view := s.Raw, s.Raw
+	result := s.Raw
 	trimmed := bytes.TrimRight(s.Raw, "\r\n")
 	start := bytes.LastIndexByte(trimmed, '\n') + 1
 	last := trimmed[start:]
 	assignment := finalAssignment.FindSubmatch(last)
 	if assignment != nil && len(bytes.TrimSpace(trimmed[:start])) > 0 {
 		result = append(bytes.Clone(trimmed[:start]), "[Sensitive value removed]"...)
-		view = result
-	} else if referenceLine.Match(last) {
-		view = append(bytes.Clone(trimmed[:start]), "reference"...)
 	}
 	// Check all syntax on the original identifiers. Then repeat strict
 	// inspection with exact whole identifiers masked for the length rule.
 	// Match before normalization so dotted names and unrelated Unicode
 	// cannot cause a partial match or change the offsets.
+	view := answerView(result)
 	if !inspectText(view, false) {
 		return nil, errProjection
 	}
 	if assignment != nil {
 		// Never keep another copy of the value, even split by punctuation.
 		key := inspectionKey(strings.ToLower(norm.NFKD.String(string(assignment[1]))))
-		if key == "" || strings.Contains(inspectionKey(strings.ToLower(norm.NFKD.String(string(view)))), key) {
+		if key == "" || strings.Contains(inspectionKey(strings.ToLower(norm.NFKD.String(string(result)))), key) {
 			return nil, errProjection
 		}
 	}

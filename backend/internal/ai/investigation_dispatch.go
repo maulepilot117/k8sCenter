@@ -152,7 +152,18 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 		return err
 	}
 	r.model = model
-	req.Messages = append(req.Messages, r.h.Messages[r.firstMessage:]...)
+	// Display permission does not authorize another export. Apply the outbound
+	// rule after live authorization and before preparing any preview or digest.
+	for _, message := range r.h.Messages[r.firstMessage:] {
+		if !safeText([]byte(message.Content)) {
+			if message.Role != "assistant" {
+				return contract.ErrDispatchDenied
+			}
+			r.h.ContextOmitted = true
+			continue
+		}
+		req.Messages = append(req.Messages, message)
+	}
 	if r.memory != nil {
 		text, err := i.memoryObservation(ctx, u, q, *r.memory, r.h.Level)
 		if err != nil {
@@ -292,6 +303,13 @@ func (i *Investigations) Advance(ctx context.Context, l contract.Lease, e contra
 		}
 		if !r.available(time.Now()) {
 			r.h.State = "expired"
+			r.h.diagnoseExpiry("collect", "not_sent")
+		} else if errors.Is(err, contract.ErrDispatchDenied) || errors.Is(err, contract.ErrConnectionNotFound) {
+			r.h.diagnose(err, "collect", "not_sent")
+		}
+		if errors.Is(err, contract.ErrConnectionNotFound) {
+			// A missing provider route is a terminal preflight failure.
+			err = contract.ErrDispatchDenied
 		}
 	} else {
 		r.h.State = "awaiting_consent"
@@ -347,8 +365,12 @@ func (i *Investigations) Next(ctx context.Context, l contract.Lease) (string, er
 		return "", err
 	}
 	r.epoch = l.Epoch
-	if !r.available(time.Now()) && r.h.State != "uncertain" && r.h.State != "complete" {
+	if !r.available(time.Now()) && r.h.State != "uncertain" && r.h.State != "complete" && r.h.State != "expired" && r.h.State != "denied" {
+		if r.run.limit.pausedAt.IsZero() {
+			r.h.Reason = r.timeoutReason(time.Now())
+		}
 		r.h.State = "expired"
+		r.h.diagnoseExpiry("wait", "not_sent")
 		if err := i.save(ctx, r, l); err != nil {
 			return "", err
 		}
@@ -419,6 +441,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	repeated := false
 	finished := false
 	truncated := false
+	oversized := false
 	r.rounds++
 	sendCtx, cancel := context.WithDeadline(ctx, r.run.limit.executionEnd())
 	defer cancel()
@@ -440,8 +463,14 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		}
 		switch d.Kind {
 		case "text":
-			if finished || len(d.Text) > (256<<10)-len(output) {
+			if finished {
 				return contract.ErrBudgetExceeded
+			}
+			// Stop buffering at the limit. Let the bounded adapter finish
+			// accounting, without releasing a prefix or acting on proposals.
+			if oversized || len(d.Text) > (256<<10)-len(output) {
+				oversized = true
+				return nil
 			}
 			if len(output) == 0 && d.Text != "" && len(p.Request.Tools) == 0 {
 				r.h.Answers.Frames = append(r.h.Answers.Frames, answerRef{Kind: "state", State: "preparing"})
@@ -483,6 +512,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	}
 	if !time.Now().Before(r.run.limit.executionEnd()) {
 		r.h.State, r.h.Reason = "uncertain", r.timeoutReason(time.Now())
+		r.h.diagnoseExpiry("dispatch", "unknown")
 		r.clearPreview()
 		return i.save(ctx, r, l)
 	}
@@ -504,11 +534,15 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	// Only a settled, finished transfer can have a local output verdict.
 	// Do not conflate projection failure with an ambiguous send, or act
 	// on proposals accompanying a withheld answer.
-	if err == nil && finished && !truncated && len(output) > 0 {
+	if err == nil && finished && !truncated && oversized {
+		r.h.State, r.h.Reason = "denied", "output_filtered"
+		r.h.diagnose(errAnswerTooLarge, "screen", "settled")
+	} else if err == nil && finished && !truncated && len(output) > 0 {
 		d := contract.Decision{Allowed: true, Scope: r.run.Scope(), Level: r.run.limit.level}
 		e, projectionErr := ProjectStream(d, Source{Kind: "output", Scope: d.Scope, Verb: "read", ObservedAt: time.Now().UTC(), Complete: true, investigationAnswer: true}, [][]byte{output})
 		if projectionErr != nil {
 			r.h.State, r.h.Reason = "denied", "output_filtered"
+			r.h.diagnose(projectionErr, "screen", "settled")
 		} else {
 			r.h.Messages = append(r.h.Messages, contract.Message{Role: "assistant", Content: string(e.Sanitized)})
 		}
@@ -518,6 +552,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.h.State = "denied"
 		r.h.Reason = "output_limit"
 		r.h.OutputTokenLimit = p.Request.MaxOutputTokens
+		r.h.diagnose(errOutputLimit, "finish", "settled")
 	}
 	switch {
 	case r.h.outputDenied():
@@ -530,8 +565,10 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		}
 	case errors.Is(err, contract.ErrDispatchDenied), errors.Is(err, errBudgetAdmission):
 		r.h.State = "denied"
+		r.h.diagnose(err, "dispatch", "unknown")
 	case err != nil || !finished:
 		r.h.State = "uncertain"
+		r.h.diagnose(ErrProviderAttempt, "dispatch", "unknown")
 	case len(proposals) > 0:
 		r.pending = proposals
 		r.h.State = "queued"

@@ -6,6 +6,84 @@ import (
 	"testing"
 )
 
+func TestAnswerProse(t *testing.T) {
+	const name = "k8scenter-kubecenter-frontend"
+	const pin = "apps/v1/deployments/dev/" + name + ".prod/uid"
+	d, s := projectionFixture("restricted", "output", nil)
+	d.Scope.Targets = []string{"apps/v1/deployments/dev/" + name + "/uid", pin}
+	s.Scope = d.Scope
+	s.investigationAnswer = true
+	for _, prose := range []string{
+		"Déploiement " + name + " ✓ passes basic health checks. Check for missing ConfigMaps or Secrets. No restarts.",
+		"Metadata: " + pin + "\r\nCheck Deployment/" + name + ".prod for missing Secret references.",
+		"Check the service account token. A Kubernetes Secret is missing. Inspect events next.",
+		"Verify imagePullSecrets and any referenced Secrets before changing the workload.",
+		"**Metadata:**\n- " + name + " has no missing Secrets.\n- Run basic checks.",
+	} {
+		if safeText([]byte(prose)) {
+			t.Fatal("outbound inspection unexpectedly accepted answer-only prose")
+		}
+		for i := 1; i < len(prose); i++ {
+			e, err := ProjectStream(d, s, [][]byte{[]byte(prose[:i]), []byte(prose[i:])})
+			if err != nil || !e.Available || string(e.Sanitized) != prose {
+				t.Fatalf("lost prose %q at byte %d", prose, i)
+			}
+		}
+	}
+}
+
+func TestAnswerBoundary(t *testing.T) {
+	d, s := projectionFixture("restricted", "output", nil)
+	s.investigationAnswer = true
+	for name, input := range map[string]string{
+		"header":                  "Bearer blocked-canary",
+		"short basic":             "Basic dTpw",
+		"authorization header":    "Authorization: Basic dTpw",
+		"wrapped basic":           "Basic\r\ndTpw",
+		"wrapped value":           "Check Secrets.\r\npassword=one\r\ntwo",
+		"wrapped assignment":      "Check for missing ConfigMaps or Secrets.\r\n: tiny",
+		"quoted":                  "Check the Kubernetes Secret.\r\npassword=\"tiny\"",
+		"quoted key":              "Metadata: 'secret' : 'tiny'",
+		"json":                    `{"secrets":"tiny"}`,
+		"encoded key":             `{"se\u0063ret":"tiny"}`,
+		"URI":                     "foo?se%63ret=tiny",
+		"obfuscated":              "s.e.c.r.e.t=tiny",
+		"normalized assignment":   "Check Secrets：tiny",
+		"compound":                "client_secret=tiny",
+		"short assignment":        "Secret = x",
+		"short value":             "Kubernetes Secret is x",
+		"bare value":              "Kubernetes Secret tiny",
+		"metadata":                `{"metadata":{"name":"tiny"}}`,
+		"embedded metadata":       "Check metadata: {name: tiny}",
+		"nested metadata":         "metadata:\n  name: tiny",
+		"unquoted metadata":       "metadata: name: tiny",
+		"modified short header":   "Basic health=",
+		"reference assignment":    "Inspect Secret references: tiny",
+		"repeated masked word":    "Check for missing Secrets.\npassword=Secrets",
+		"repeated normalized":     "Check Secrets. blüe-canary-73\npassword=blue-canary-73",
+		"private key":             "-----BEGIN RSA PRIVATE KEY-----",
+		"manifest":                "Metadata: ready\nkind: Deployment",
+		"opaque":                  "Check Secrets. QA7bf6-XqyR19_zx8-Ng0Ed_abCdeY5F",
+		"repeated":                "Check Secrets. Blue canary 73.\r\npassword=blue-canary-73",
+		"redaction leaves header": "Basic dTpw\r\npassword=tiny",
+	} {
+		for i := 1; i < len(input); i++ {
+			e, err := ProjectStream(d, s, [][]byte{[]byte(input[:i]), []byte(input[i:])})
+			if err == nil || e.Available || len(e.Sanitized) != 0 {
+				t.Fatalf("%s returned content at byte %d", name, i)
+			}
+		}
+	}
+	const safe = "Check for missing ConfigMaps or Secrets.\r\n"
+	raw := []byte(safe + "Authorization: Bearer " + projectionCanary + "\r\n")
+	for i := 1; i < len(raw); i++ {
+		e, err := ProjectStream(d, s, [][]byte{raw[:i], raw[i:]})
+		if err != nil || !e.Available || string(e.Sanitized) != safe+"[Sensitive value removed]" {
+			t.Fatalf("redaction lost prose or retained content at byte %d", i)
+		}
+	}
+}
+
 func TestInvestigationAnswerScreening(t *testing.T) {
 	const name = "k8scenter-kubecenter-frontend"
 	const pin = "apps/v1/deployments/dev/" + name + "/11111111-2222-4333-8444-555555555555"
