@@ -41,7 +41,8 @@ CREATE FUNCTION ai_track_model_origin() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO ai_model_origins VALUES (NEW.id,ai_model_origin(NEW.endpoint))
         ON CONFLICT DO NOTHING;
-    IF EXISTS (SELECT FROM ai_model_governance WHERE
+    -- Personal key moves cannot mark a new origin as governed for everyone.
+    IF NEW.shared AND EXISTS (SELECT FROM ai_model_governance WHERE
         (kind='route' AND ref=NEW.id::text) OR
         (kind='origin' AND ref=ai_model_origin(NEW.endpoint))) THEN
         INSERT INTO ai_model_governance VALUES

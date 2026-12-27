@@ -112,6 +112,7 @@ func (s *AIStore) SaveModelAccess(ctx context.Context, u *auth.User, cluster str
 // markers only narrow future authorization; they never confer permission.
 // Follow historical routes and origins in both directions. UNION visits each
 // once, even when multiple clones share a gateway or move back to it.
+// A personal key can link providers only for its owner paying with a personal key.
 func loadModelChoice(ctx context.Context, tx pgx.Tx, actor string, p contract.PolicySet, id string) (contract.ModelAccess, error) {
 	if !validConnectionID(id) {
 		return contract.ModelAccess{}, contract.ErrDispatchDenied
@@ -130,7 +131,9 @@ func loadModelChoice(ctx context.Context, tx pgx.Tx, actor string, p contract.Po
        SELECT step.* FROM lineage l CROSS JOIN LATERAL (
           SELECT NULL::uuid,origin FROM ai_model_origins WHERE route_id=l.route_id
           UNION ALL
-          SELECT route_id,NULL::text FROM ai_model_origins WHERE origin=l.origin
+          SELECT o.route_id,NULL::text FROM ai_model_origins o
+          JOIN ai_connections r ON r.id=o.route_id
+          WHERE o.origin=l.origin AND (r.shared OR (a.billing='personal_key' AND r.owner_id=$4))
        ) step
     )
     SELECT EXISTS(SELECT FROM ai_model_governance g WHERE

@@ -81,6 +81,45 @@ func TestModelAccessMigrationConcurrentWriter(t *testing.T) {
 	}
 }
 
+func TestModelAccessMigrationHistory(t *testing.T) {
+	for _, tc := range []struct{ name, change string }{
+		{"moved provider", `UPDATE ai_connections SET endpoint='https://new.example'`},
+		{"moved provider with clone at old origin", `
+			UPDATE ai_connections SET endpoint='https://new.example';
+			INSERT INTO ai_connections(owner_id,shared,kind,endpoint) VALUES ('admin',true,'litellm','https://old.example')`},
+		{"removed registration", `DELETE FROM clusters WHERE id='old'`},
+		{"removed provider", `DELETE FROM ai_connections`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			m, pool := migrationScratchDB(t)
+			url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
+			if err := m.Migrate(65); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `
+				INSERT INTO clusters(id,name,api_server_url,auth_data) VALUES ('old','old','https://cluster.example','opaque');
+				INSERT INTO ai_connections(owner_id,shared,kind,endpoint) VALUES ('admin',true,'litellm','https://old.example');
+				INSERT INTO ai_budgets(id,route_id,starts_at,ends_at,calls,bytes,tokens)
+					SELECT gen_random_uuid(),id::text,now()-interval '2 hours',now()-interval '1 hour',5,1024,100 FROM ai_connections`); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Migrate(66); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, tc.change); err != nil {
+				t.Fatal(err)
+			}
+			if err := RollbackAIModelAccessMigration(ctx, url); !isPgError(err, "P0001") {
+				t.Fatalf("rollback could lose restrictions: %v", err)
+			}
+			if v, dirty, err := m.Version(); err != nil || dirty || v != 66 {
+				t.Fatalf("version after refusal = %d dirty=%t: %v", v, dirty, err)
+			}
+		})
+	}
+}
+
 func TestModelAccessMigration(t *testing.T) {
 	for _, state := range []string{"fresh", "populated"} {
 		t.Run(state, func(t *testing.T) {

@@ -258,6 +258,70 @@ func TestModelAccessGovernance(t *testing.T) {
 	}
 }
 
+func TestModelAccessPersonalLineage(t *testing.T) {
+	ctx := t.Context()
+	m, pool := migrationScratchDB(t)
+	s := NewAIStore(&DB{Pool: pool}, "local", testAIKey)
+	admin := &auth.User{ID: "admin", Roles: []string{"admin"}}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(owner string, c contract.Connection) contract.Connection {
+		t.Helper()
+		r, err := s.SaveConnection(ctx, owner, c, []byte("key"))
+		must(err)
+		return r
+	}
+	must(m.Migrate(65))
+	a := save(admin.ID, contract.Connection{Shared: true, Kind: "litellm", Endpoint: "https://legacy.example", AllowPersonal: true})
+	must(m.Migrate(66))
+	must(NewClusterStore(pool, "").EnsureLocal(ctx, "local", "in-cluster"))
+	b := save(admin.ID, contract.Connection{Shared: true, Kind: "litellm", Endpoint: "https://new.example", AllowPersonal: true})
+	now := time.Now()
+	budget := func(route string) {
+		t.Helper()
+		must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), RouteID: route, StartsAt: now.Add(-2 * time.Hour), EndsAt: now.Add(-time.Hour), Calls: 1, Bytes: 512, Tokens: 512}))
+	}
+	budget(a.ID)
+	choice := contract.ModelAccess{RouteID: b.ID, RouteRev: b.Revision, Model: "test", Billing: contract.SharedCredential, DataScope: contract.ModelChat, Audience: []string{"reader", "member"}}
+	shared, err := s.SaveModelAccess(ctx, admin, "local", choice)
+	must(err)
+	choice.Billing = contract.PersonalKey
+	personal, err := s.SaveModelAccess(ctx, admin, "local", choice)
+	must(err)
+	child := contract.Connection{TemplateID: b.ID, TemplateRev: b.Revision}
+	key := save("reader", child)
+	def, err := s.SetDefaultModel(ctx, "reader", "local", contract.ModelDefault{AccessID: personal.ID, AccessRev: personal.Revision, RouteID: key.ID, RouteRev: key.Revision})
+	must(err)
+	check := func(wantPersonalBudget bool) {
+		t.Helper()
+		direct, err := s.ModelAccess(ctx, "reader", "local", shared.ID)
+		must(err)
+		mine, err := s.ModelAccess(ctx, "reader", "local", personal.ID)
+		must(err)
+		if direct.Governed || direct.BudgetRequired || mine.Governed || mine.BudgetRequired != wantPersonalBudget {
+			t.Errorf("reader restrictions shared=%t/%t personal=%t/%t, want only personal budget=%t", direct.Governed, direct.BudgetRequired, mine.Governed, mine.BudgetRequired, wantPersonalBudget)
+		}
+	}
+	check(false)
+	moved := save("member", contract.Connection{TemplateID: a.ID, TemplateRev: a.Revision})
+	moved = save("member", contract.Connection{ID: moved.ID, Revision: moved.Revision, TemplateID: b.ID, TemplateRev: b.Revision})
+	check(false)
+	must(s.RevokeConnection(ctx, "member", false, moved.ID, moved.Revision))
+	check(false)
+	budget(key.ID)
+	check(true)
+	child.ID, child.Revision = key.ID, key.Revision
+	key = save("reader", child)
+	def.RouteRev = key.Revision
+	_, err = s.SetDefaultModel(ctx, "reader", "local", def)
+	must(err)
+	check(true)
+}
+
 func TestModelAccessLegacyDestination(t *testing.T) {
 	ctx := t.Context()
 	m, pool := migrationScratchDB(t)

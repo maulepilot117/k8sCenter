@@ -1754,4 +1754,7 @@ as for 000045 before running from backend/
 
 Unset the variable and verify one clean version 65 row. Rollback refuses
 if any choices, defaults or access-backed consents remain, including stale
-or expired records. Keep version 66 on refusal.
+or expired records. It also refuses if the current registrations and
+connections cannot reconstruct every governance marker and route-to-origin
+association. For example, moving a provider to a different origin can leave
+history needed to enforce its budget on clones. Keep version 66 on refusal.
