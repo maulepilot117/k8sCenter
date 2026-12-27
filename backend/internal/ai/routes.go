@@ -30,6 +30,9 @@ type Router struct {
 // carries its cleartext or arbitrary request headers.
 type Route struct {
 	connection                         contract.Connection
+	localDigest                        [32]byte
+	localModel                         string
+	localNoAuth                        bool
 	ID, OwnerID, Kind                  string
 	Revision                           int64
 	Origin, FixedPath, TrustRef, Model string
@@ -40,6 +43,7 @@ type Model struct {
 	ID                                               string
 	Streaming, Tools, StructuredOutput, UsageSupport *bool
 	ContextLimit                                     *int64
+	PlanningLimit                                    int64 `json:"-"` // One-sided catalog restriction, never an observed context.
 }
 
 func (r *Router) Prepare(c contract.Connection) (contract.Connection, error) {

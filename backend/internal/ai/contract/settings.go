@@ -13,4 +13,5 @@ type ModelSnapshot struct {
 	StructuredOutput *bool     `json:"structuredOutput"`
 	UsageSupport     *bool     `json:"usageSupport"`
 	ContextLimit     *int64    `json:"contextLimit"`
+	PlanningLimit    int64     `json:"-"` // Ephemeral restriction from incomplete provider metadata.
 }

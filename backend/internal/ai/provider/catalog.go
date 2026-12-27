@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
 	"math"
@@ -36,6 +37,10 @@ type CatalogResult struct {
 // connection revision, DNS and credential to each exact endpoint. Never pass
 // an ordinary HTTP client here. No redirects, retries, or provider-supplied URLs.
 func Catalog(ctx context.Context, kind string, bind func(context.Context, string) (ai.CloudBinding, error)) (CatalogResult, error) {
+	return catalog(ctx, kind, "", bind)
+}
+
+func catalog(ctx context.Context, kind, exact string, bind ai.MetadataBinder) (CatalogResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CatalogResult{}, err
 	}
@@ -66,7 +71,7 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 	result := CatalogResult{Models: []ai.Model{}}
 	seen := map[string]bool{}
 	cursors := map[string]bool{}
-	for range catalogMaxPages {
+	for index := range catalogMaxPages {
 		if err := ctx.Err(); err != nil {
 			return CatalogResult{}, err
 		}
@@ -74,9 +79,14 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 		if len(query) > 0 {
 			target += "?" + query.Encode()
 		}
-		page, next, err := fetchCatalog(ctx, kind, target, bind)
+		page, next, err := fetchCatalog(ctx, kind, target, exact, bind)
 		if ctx.Err() != nil {
 			return CatalogResult{}, ctx.Err()
+		}
+		// An unsupported first page allows manual IDs. A broken next
+		// page is a failed listing, never permission to skip membership.
+		if index > 0 && err == ErrDiscoveryUnsupported {
+			return CatalogResult{}, errProvider
 		}
 		if err != nil {
 			return CatalogResult{}, err
@@ -102,7 +112,7 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 	return result, nil
 }
 
-func fetchCatalog(ctx context.Context, kind, target string, bind func(context.Context, string) (ai.CloudBinding, error)) (CatalogResult, string, error) {
+func fetchCatalog(ctx context.Context, kind, target, exact string, bind ai.MetadataBinder) (CatalogResult, string, error) {
 	b, err := bind(ctx, target)
 	defer clear(b.Credential)
 	if err != nil || b.Provider == nil || b.Identity != nil || len(b.Credential) == 0 {
@@ -125,15 +135,28 @@ func fetchCatalog(ctx context.Context, kind, target string, bind func(context.Co
 		return CatalogResult{}, "", errProvider
 	}
 	defer res.Body.Close()
+	if err != nil {
+		return CatalogResult{}, "", errProvider
+	}
+	switch res.StatusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return CatalogResult{}, "", ErrDiscoveryUnsupported
+	}
 	media, _, parseErr := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if err != nil || res.StatusCode != http.StatusOK || parseErr != nil || media != "application/json" || res.Header.Get("Content-Encoding") != "" {
+	if res.StatusCode != http.StatusOK || parseErr != nil || media != "application/json" || res.Header.Get("Content-Encoding") != "" {
 		return CatalogResult{}, "", gatewayError(res.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 	if err != nil || len(raw) > maxResponseBytes || !validEvent(raw) {
 		return CatalogResult{}, "", errProvider
 	}
-	page, next, err := decodeCatalog(kind, raw)
+	var envelope struct {
+		Error jsontext.Value `json:"error"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil || envelope.Error != nil {
+		return CatalogResult{}, "", errProvider
+	}
+	page, next, err := decodeCatalog(kind, raw, exact, b.Credential)
 	if err != nil {
 		return CatalogResult{}, "", errProvider
 	}
@@ -153,7 +176,7 @@ func fetchCatalog(ctx context.Context, kind, target string, bind func(context.Co
 // some OpenAI IDs containing ':' cannot be routed by this installation.
 var catalogModelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,191}$`)
 
-func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
+func decodeCatalog(kind string, raw []byte, exact string, credential []byte) (CatalogResult, string, error) {
 	var page CatalogResult
 	if kind == "gemini" {
 		// https://aistudio.google.com/api-reference/models/list-models
@@ -178,14 +201,16 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 				page.Partial = true
 				continue
 			}
-			page.Models = append(page.Models, ai.Model{ID: id, ContextLimit: catalogLimit(m.Input, m.Output)})
+			model := ai.Model{ID: id}
+			model.ContextLimit, model.PlanningLimit = catalogLimit(m.Input, m.Output)
+			page.Models = append(page.Models, model)
 		}
 		return page, data.Next, nil
 	}
 	if kind == "openai" {
 		// https://developers.openai.com/api/reference/resources/models/methods/list
-		// One unpaginated list. Apply the same total candidate budget as
-		// the paginated providers, independent of the response byte bound.
+		// One unpaginated list. Preflight examines the entire bounded
+		// response but retains only the requested ID. The picker stays capped.
 		var data struct {
 			Data []struct {
 				ID string `json:"id"`
@@ -194,7 +219,17 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 		if json.Unmarshal(raw, &data) != nil || data.Data == nil {
 			return CatalogResult{}, "", errProvider
 		}
+		seen := make(map[string]bool)
 		for _, m := range data.Data {
+			if exact != "" {
+				if m.ID == "" || seen[m.ID] || bytes.Contains([]byte(m.ID), credential) {
+					return CatalogResult{}, "", errProvider
+				}
+				seen[m.ID] = true
+				if m.ID != exact {
+					continue
+				}
+			}
 			if len(page.Models) == catalogPageSize*catalogMaxPages {
 				page.Partial = true
 				break
@@ -228,7 +263,7 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 		}
 		model := ai.Model{ID: m.ID}
 		if m.Type == "" || m.Type == "model" {
-			model.ContextLimit = catalogLimit(m.Input, m.Output)
+			model.ContextLimit, model.PlanningLimit = catalogLimit(m.Input, m.Output)
 		}
 		page.Models = append(page.Models, model)
 	}
@@ -241,12 +276,19 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 	return page, data.Last, nil
 }
 
-// Both the probe and investigations use one combined ceiling. With no
-// separate output field, the smaller vendor bound is conservative for both.
-// Unknown or invalid limits must leave verification blocked.
-func catalogLimit(input, output int64) *int64 {
-	if input < 1 || output < 1 || input > math.MaxInt32 || output > math.MaxInt32 {
-		return nil
+// A single valid bound can only narrow an investigation plan. Probes and
+// catalog responses still require both bounds for an observed context.
+func catalogLimit(input, output int64) (contextLimit *int64, planningLimit int64) {
+	validInput := input > 0 && input <= math.MaxInt32
+	validOutput := output > 0 && output <= math.MaxInt32
+	switch {
+	case validInput && validOutput:
+		return new(min(input, output)), 0
+	case validInput:
+		return nil, input
+	case validOutput:
+		return nil, output
+	default:
+		return nil, 0
 	}
-	return new(min(input, output))
 }
