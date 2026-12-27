@@ -218,16 +218,15 @@ func scopedChildren(ctx context.Context, dyn dynamic.Interface, root *unstructur
 		{appsv1.SchemeGroupVersion.WithResource("replicasets"), "apps/v1/replicasets/"},
 		{corev1.SchemeGroupVersion.WithResource("pods"), "core/v1/pods/"},
 	} {
-		if kind.gvr.Resource == "pods" && len(sets) == 0 {
+		if len(seen) >= maxGraphReads || kind.gvr.Resource == "pods" && len(sets) == 0 {
 			break
 		}
 		page, err := dyn.Resource(kind.gvr).Namespace(ns).List(ctx, metav1.ListOptions{LabelSelector: selector.String(), Limit: maxGraphReads})
 		if err != nil || page == nil || len(page.Items) > maxGraphReads {
 			return nodes
 		}
-		if page.GetContinue() != "" {
-			src.Truncated = true
-		}
+		// Scoped graphs are always incomplete. Pagination or budget exhaustion
+		// could reveal objects whose GET did not contribute a replay pin.
 		for i := range page.Items {
 			item := &page.Items[i]
 			raw := kind.prefix + ns + "/" + item.GetName() + "/" + string(item.GetUID())
@@ -247,7 +246,6 @@ func scopedChildren(ctx context.Context, dyn dynamic.Interface, root *unstructur
 				continue
 			}
 			if len(seen) >= maxGraphReads {
-				src.Truncated = true
 				return nodes
 			}
 			seen[raw] = true

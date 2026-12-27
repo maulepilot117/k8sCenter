@@ -223,7 +223,7 @@ func TestScopedReadNative(t *testing.T) {
 func TestScopedReadNativeOptionalEvents(t *testing.T) {
 	const root = "core/v1/pods/dev/web/p1"
 	user := &auth.User{ID: "id", SessionID: "session", KubernetesUsername: "alice"}
-	for _, mode := range []string{"empty", "forbidden", "replaced", "revoked", "legacy", "cancelled"} {
+	for _, mode := range []string{"empty", "forbidden", "503", "502", "429", "408", "401", "replaced", "revoked", "legacy", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -248,6 +248,10 @@ func TestScopedReadNativeOptionalEvents(t *testing.T) {
 					lists.Add(1)
 					if mode == "cancelled" {
 						cancel()
+					}
+					if code := map[string]int{"503": 503, "502": 502, "429": 429, "408": 408, "401": 401}[mode]; code != 0 {
+						w.WriteHeader(code)
+						return
 					}
 					if mode == "forbidden" || mode == "revoked" {
 						w.WriteHeader(http.StatusForbidden)
@@ -278,9 +282,9 @@ func TestScopedReadNativeOptionalEvents(t *testing.T) {
 					t.Fatal("event list not attempted exactly once")
 				}
 				switch mode {
-				case "legacy":
+				case "401", "legacy":
 					if !errors.Is(err, contract.ErrDispatchUnavailable) {
-						t.Fatalf("legacy empty events: %v", err)
+						t.Fatalf("expected fatal event response: %v", err)
 					}
 				case "cancelled":
 					if !errors.Is(err, context.Canceled) {
@@ -298,6 +302,67 @@ func TestScopedReadNativeOptionalEvents(t *testing.T) {
 				return
 			}
 			t.Fatal("missing events v2")
+		})
+	}
+}
+
+func TestScopedReadNativeGraphBounds(t *testing.T) {
+	const root = "apps/v1/deployments/dev/web/d1"
+	const rs = `{"apiVersion":"apps/v1","kind":"ReplicaSet","metadata":{"namespace":"dev","name":"rs-N","uid":"r-N","labels":{"app":"web"},"ownerReferences":[{"apiVersion":"apps/v1","kind":"Deployment","name":"web","uid":"d1","controller":true}]}}`
+	for _, mode := range []string{"continued", "exhausted"} {
+		t.Run(mode, func(t *testing.T) {
+			sets := []string{}
+			for _, id := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
+				sets = append(sets, strings.ReplaceAll(rs, "-N", "-"+id))
+				if mode == "continued" {
+					break
+				}
+			}
+			var podLists, podGets atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				const path = "/apis/apps/v1/namespaces/dev/replicasets"
+				switch r.URL.Path {
+				case "/apis/apps/v1/namespaces/dev/deployments/web":
+					io.WriteString(w, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"dev","name":"web","uid":"d1"},"spec":{"selector":{"matchLabels":{"app":"web"}}}}`)
+				case path:
+					io.WriteString(w, `{"apiVersion":"apps/v1","kind":"ReplicaSetList","items":[`+strings.Join(sets, ",")+`]}`)
+				case "/api/v1/namespaces/dev/pods":
+					podLists.Add(1)
+					io.WriteString(w, `{"apiVersion":"v1","kind":"PodList","metadata":{"continue":"private"},"items":[{"kind":"Pod","apiVersion":"v1","metadata":{"name":"private","uid":"p","namespace":"dev","labels":{"app":"web"},"ownerReferences":[{"apiVersion":"apps/v1","kind":"ReplicaSet","name":"rs-1","uid":"r-1","controller":true}]}}]}`)
+				case "/api/v1/namespaces/dev/pods/private":
+					podGets.Add(1)
+					w.WriteHeader(http.StatusForbidden)
+				default:
+					if id, ok := strings.CutPrefix(r.URL.Path, path+"/rs-"); ok {
+						io.WriteString(w, strings.ReplaceAll(rs, "-N", "-"+id))
+						return
+					}
+					t.Errorf("unexpected path %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			user := &auth.User{ID: "id", SessionID: "session", KubernetesUsername: "alice"}
+			s := contract.Scope{ActorID: user.ID, SessionID: user.SessionID, ClusterID: "local", Generation: "local", BindingID: "binding", AccessID: "access", AccessRev: 1, ReadPrincipal: user.KubernetesUsername, Intent: "investigate", ContextTarget: root, Targets: []string{root}, Namespaces: []string{"dev"}, Tools: []string{"dependency-graph"}, Fields: []string{"graph"}, Since: time.Now().Add(-time.Hour), ExpiresAt: time.Now().Add(time.Minute)}
+			c := native.Collector{Clients: nativeHTTPCluster{host: server.URL}, Authorize: func(context.Context, contract.Scope, contract.ToolRef) (*auth.User, contract.Decision, error) {
+				return user, contract.Decision{Allowed: true, Scope: s, Level: 1}, nil
+			}}
+			for _, tool := range c.Tools() {
+				if tool.ID != "dependency-graph" || tool.Version != 2 {
+					continue
+				}
+				src, err := tool.Collect(t.Context(), s, root)
+				var want int32
+				if mode == "continued" {
+					want = 1
+				}
+				if err != nil || src.Complete || src.Truncated || len(src.ReadPins) != 1+2*len(sets) || podLists.Load() != want || podGets.Load() != want {
+					t.Fatalf("unexpected graph complete=%v truncated=%v pins=%d pod lists=%d gets=%d err=%v", src.Complete, src.Truncated, len(src.ReadPins), podLists.Load(), podGets.Load(), err)
+				}
+				return
+			}
+			t.Fatal("missing graph v2")
 		})
 	}
 }

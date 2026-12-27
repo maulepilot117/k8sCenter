@@ -3,6 +3,9 @@ package native
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/ai"
@@ -26,7 +29,7 @@ func eventSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 		FieldSelector: fields.OneTermEqualSelector("involvedObject.uid", string(root.GetUID())).String(), Limit: limit})
 	// An unavailable optional summary only attests to the pinned root GET.
 	// Return through the normal root and authorization rechecks in source.
-	if src.Scope.AccessID != "" && apierrors.IsForbidden(err) {
+	if src.Scope.AccessID != "" && ctx.Err() == nil && optionalEventError(err) {
 		src.Complete = false
 		return src, nil
 	}
@@ -88,6 +91,25 @@ func eventSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 	src.ObservedAt = latest
 	src.Raw, err = json.Marshal(map[string]any{"target": src.Target, "type": selected.Type, "reason": selected.Reason, "count": max(selected.Count, 1)})
 	return src, err
+}
+
+// Loss of authentication is fatal even when the event summary is optional.
+func optionalEventError(err error) bool {
+	if err == nil || apierrors.IsUnauthorized(err) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		code := status.Status().Code
+		if code == http.StatusUnauthorized {
+			return false
+		}
+		return apierrors.IsForbidden(err) || apierrors.IsTooManyRequests(err) ||
+			apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) ||
+			code == http.StatusRequestTimeout || code >= 500 && code < 600
+	}
+	var transport net.Error
+	return errors.As(err, &transport) && transport.Timeout()
 }
 
 // A rollout is conclusive only for the observed deployment generation.
