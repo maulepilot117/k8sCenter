@@ -1,12 +1,15 @@
 package ai_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -653,10 +656,43 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 	}
 }
 
+// These tests run serially because setting slog's default also redirects log.
+func captureScreeningLog(t *testing.T) func(ai.InvestigationView) {
+	t.Helper()
+	var logs bytes.Buffer
+	old, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(old)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	return func(v ai.InvestigationView) {
+		t.Helper()
+		if bytes.Contains(logs.Bytes(), []byte("canary")) {
+			t.Fatal("answer canary in application logs")
+		}
+		for line := range bytes.Lines(logs.Bytes()) {
+			var entry struct{ RequestID, Stage, Code, Usage string }
+			if json.Unmarshal(line, &entry) == nil && entry.RequestID == v.RequestID &&
+				entry.Stage == "screen" && entry.Code == string(v.DiagnosticCode) && entry.Usage == "settled" {
+				return
+			}
+		}
+		t.Fatal("missing settled screening diagnostic for this request")
+	}
+}
+
 func TestAIInvestigationProposals(t *testing.T) {
 	t.Run("duplicate reads", func(t *testing.T) { testAIInvestigationProposals(t, "", "") })
 	t.Run("withheld answer", func(t *testing.T) {
 		testAIInvestigationProposals(t, "Check the service account token\n= blue-canary-73", "unsafe_content")
+	})
+	t.Run("token for user", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Service account token for alice: blue-canary-73", "unsafe_content")
+	})
+	t.Run("token in namespace", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Service account token in prod = blue-canary-73", "unsafe_content")
 	})
 	t.Run("oversized answer", func(t *testing.T) {
 		testAIInvestigationProposals(t, strings.Repeat("a", (256<<10)+1), "answer_too_large")
@@ -755,6 +791,7 @@ func testAIInvestigationProposals(t *testing.T, mixed string, want ai.Diagnostic
 		}
 	}
 	if mixed != "" {
+		checkLog := captureScreeningLog(t)
 		rec.answer = mixed
 		send(0)
 		next("parked")
@@ -763,6 +800,7 @@ func testAIInvestigationProposals(t *testing.T, mixed string, want ai.Diagnostic
 		if v.State != "denied" || v.Reason != "output_filtered" || v.DiagnosticCode != want || len(v.Messages) != 1 || len(reads) != 0 || rec.calls != 1 {
 			t.Fatal("unexpected mixed response verdict", v.State, v.DiagnosticCode, len(v.Messages), len(reads), rec.calls)
 		}
+		checkLog(v)
 		var settled int
 		must(db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_reservations WHERE settled_at IS NOT NULL AND actual_input_tokens=7 AND actual_output_tokens=3").Scan(&settled))
 		if settled != 1 {
@@ -975,6 +1013,7 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 	if action, err := i.Next(ctx, l); err != nil || action != "investigate" || reads != 2 {
 		t.Fatal("follow-up lost fresh read", action, reads, err)
 	}
+	checkLog := captureScreeningLog(t)
 	rec.answer = "Bearer blocked-canary"
 	must(i.Dispatch(ctx, l))
 	if strings.Contains(string(rec.body), "synthetic-canary") || !strings.Contains(string(rec.body), "[Sensitive value removed]") {
@@ -995,6 +1034,18 @@ func TestAIWorkloadAutomaticConsent(t *testing.T) {
 			t.Fatal("missing or reused screening diagnostic")
 		}
 		seen[v.RequestID] = true
+		checkLog(v)
+		saved, err := s.LoadThread(ctx, u.ID, "local", id)
+		if in.Temporary {
+			if !errors.Is(err, contract.ErrNoJob) {
+				t.Fatal("expected no saved temporary thread", err)
+			}
+		} else {
+			must(err)
+			if !bytes.Contains(saved.Data, []byte(v.RequestID)) || bytes.Contains(saved.Data, []byte("canary")) {
+				t.Fatal("decrypted history missing current refusal or containing answer canary")
+			}
+		}
 		again, err := i.Detail(ctx, u, "local", id)
 		must(err)
 		if again.RequestID != v.RequestID || again.DiagnosticCode != v.DiagnosticCode {

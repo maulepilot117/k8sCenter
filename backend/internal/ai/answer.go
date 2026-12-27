@@ -24,12 +24,14 @@ var answerReference = regexp.MustCompile(`(?i)(?:^|[ \t\r\n(*])(metadata|basic|(
 // Accept prose and list headings, but not inline objects or indented YAML.
 var metadataHeading = regexp.MustCompile(`^:\*{0,2}(?:\s*$|(?:[ \t]+|[ \t]*\r?\n)[-*#\pL\pN][^\s:=]*(?:$|\s+(?:$|[^\s:=])))`)
 
-// A reference can end a sentence or continue as prose. Never interpret
-// a bare value, "is <value>", or punctuation followed by a wrapped
-// assignment as a reference.
-var answerContinuation = regexp.MustCompile(`(?i)^(?:\s*$|` +
-	`(?:[.!?;,]|[ \t]+(?:references?|and|or|before|after|in|for|from|with|(?:is|are)[ \t]+(?:missing|unavailable|required))[.!?;,]?)` +
-	`(?:$|\s+(?:$|[-*#\pL\pN\[])))`)
+// Require the whole reference to end, including any qualifier. Stopping at
+// the first word after "for" or "in" would hide the credential label before
+// an assignment. Only sentence punctuation can introduce more prose.
+var answerContinuation = regexp.MustCompile(`(?i)^` +
+	`(?: (?:and|or) (?:(?:any|all|the) )?(?:referenced )?(?:configmaps?|(?:imagepull)?secrets?|service account tokens?))?` +
+	`(?: (?:references?|(?:is|are) (?:missing|unavailable|required)))?` +
+	`(?: (?:(?:before|after) [a-z]{1,24}ing (?:the )?[a-z]{1,32}|(?:in|for|from|with) [a-z][a-z0-9-]{0,62}))?` +
+	`(?:[.!?]?\s*$|[.!?]\s+(?:[-*#]+[ \t]+)?[\pL\pN\[])`)
 
 // Basic authentication accepts even very short credentials. Only treat
 // Basic as an adjective before a recognizable diagnostic noun.
