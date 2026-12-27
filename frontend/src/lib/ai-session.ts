@@ -422,11 +422,16 @@ export function useInvestigation(
         const showDeltas =
           start.sequence > 0 ||
           !snapshot?.messages?.some((m) => m.role === "assistant");
+        // A citation carries IDs only. Fetch one authorized snapshot while the
+        // model is working. A late response must never replace terminal detail.
+        let requestedFacts = false;
+        const progress = new AbortController();
+        const watching = AbortSignal.any([signal, progress.signal]);
         try {
           await followAI(
             id,
             start.sequence,
-            signal,
+            watching,
             (event) => {
               if (signal.aborted || event.jobId !== snapshot?.jobId)
                 throw new ApiError(403, 403, "Job changed");
@@ -437,6 +442,24 @@ export function useInvestigation(
               if (event.kind === "delta" && showDeltas)
                 setLive((text) => text + event.payload.text);
               if (event.kind === "state") setPhase(event.payload.state);
+              if (
+                event.kind === "citation" &&
+                snapshot?.scope.simple &&
+                !requestedFacts
+              ) {
+                requestedFacts = true;
+                void investigationAPI(clusterId, watching)
+                  .detail(id)
+                  .then((fresh) => {
+                    if (watching.aborted) return;
+                    if (fresh.jobId !== event.jobId)
+                      throw new ApiError(403, 403, "Job changed");
+                    if (fresh.state === "running") publish(fresh);
+                  })
+                  .catch((e) => {
+                    if (!watching.aborted) progress.abort(e);
+                  });
+              }
             },
             start.cursor || undefined,
           );
@@ -445,6 +468,8 @@ export function useInvestigation(
           position.current = { sequence: 0, cursor: "" };
           publish(e.detail as unknown as Investigation);
           return true;
+        } finally {
+          progress.abort();
         }
         publish(await api.detail(id));
         return true;
@@ -454,9 +479,8 @@ export function useInvestigation(
           // Once streaming, a failed read cannot rule out an earlier transfer.
           const rejected =
             e instanceof ApiError &&
-            e.status >= 400 &&
-            e.status < 500 &&
-            e.status !== 408;
+            ((e.status >= 400 && e.status < 500 && e.status !== 408) ||
+              (e.status === 507 && e.reason === "ai_thread_quota"));
           let message = assistantError(e);
           if (
             delivery === "streaming" ||

@@ -159,6 +159,7 @@ type runningSnapshot struct {
 type investigation struct {
 	terminalOnly                        atomic.Bool       // failed job detached, only a temporary result remains
 	collected                           map[toolRead]bool // successful native reads for this user turn only
+	providerUnavailable                 bool              // authorized local collection only, never prepare a transfer
 	finalAnswer                         bool
 	running                             atomic.Pointer[runningSnapshot]
 	memory                              *memoryPin // immutable while registered, even after history is cleared
@@ -387,10 +388,17 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 			BindingID: q.BindingID, Generation: q.Generation, PolicyRev: q.PolicyRev,
 			RouteID: q.RouteID, RouteRev: q.RouteRev, Model: q.Model,
 		})
+		// A failed metadata GET cannot authorize a send. Keep the normal
+		// scoped admission and worker for the workload's local facts only.
+		// Chat, identity, trust, access and credential errors still stop here.
 		if err != nil {
-			return "", err
+			if q.Intent != "investigate" || !errors.Is(err, ErrModelMetadata) || ctx.Err() != nil {
+				return "", err
+			}
+			r.providerUnavailable = true
+		} else {
+			r.launchContext, r.launchPlanning = m.ContextLimit, m.PlanningLimit
 		}
-		r.launchContext, r.launchPlanning = m.ContextLimit, m.PlanningLimit
 	}
 	if in.MemoryID != "" {
 		m, err := i.modelMemory(ctx, u, q, memoryPin{id: in.MemoryID})

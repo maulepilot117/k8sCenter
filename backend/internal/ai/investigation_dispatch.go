@@ -194,6 +194,11 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 		r.pending = r.pending[1:]
 	}
 	r.pending = nil
+	if r.providerUnavailable {
+		// Advance records provider_unreachable and parks a terminal result.
+		// This run cannot create a preview, approval or reservation.
+		return contract.ErrConnectionNotFound
+	}
 	m, err := i.modelSnapshot(ctx, r, q)
 	if err != nil {
 		return err

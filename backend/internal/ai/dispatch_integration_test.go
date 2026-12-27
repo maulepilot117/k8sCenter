@@ -96,12 +96,13 @@ func (c transferCluster) DynamicClientForCluster(context.Context, string, string
 }
 
 type transferRecorder struct {
-	answer    string
-	proposals []contract.ToolProposal
-	truncated bool
-	calls     int
-	body      []byte
-	redirect  bool
+	duringCall func()
+	answer     string
+	proposals  []contract.ToolProposal
+	truncated  bool
+	calls      int
+	body       []byte
+	redirect   bool
 }
 
 func (r *transferRecorder) BindGateway(context.Context, contract.Scope, ai.Route, ai.GatewayPolicy, bool) (http.RoundTripper, []byte, error) {
@@ -115,6 +116,9 @@ func (r *transferRecorder) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, err
 	}
 	r.body = body
+	if r.duringCall != nil {
+		r.duringCall()
+	}
 	if r.redirect {
 		return &http.Response{StatusCode: 307, Header: http.Header{"Location": {"https://unapproved.invalid"}}, Body: http.NoBody}, nil
 	}

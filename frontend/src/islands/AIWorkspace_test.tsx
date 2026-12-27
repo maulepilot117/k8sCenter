@@ -554,5 +554,6 @@ test("a saved chat model sends only its pinned choice and offers temporary histo
   });
   expect(post).not.toHaveProperty("grantId");
   expect(document.body.textContent).toContain("100 private threads");
+  expect(document.body.textContent).not.toContain("unconfirmed");
   expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
 });

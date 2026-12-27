@@ -342,10 +342,24 @@ test("connect once and investigate a Deployment with a temporary thread on a nar
     starts.push(route.request().postDataJSON());
     return route.fulfill({json:{data:{id}}});
   });
+  let state="queued";
+  let finish!:()=>void;
+  const waiting=new Promise<void>(resolve=>{finish=resolve});
+  const evidenceId=crypto.randomUUID();
+  await page.route("**/api/v1/ai/investigations/"+id+"/events?*",async route=>{
+    if(state==="running"){
+      await waiting;
+      state="uncertain";
+      return route.fulfill({status:204});
+    }
+    state="running";
+    const frames=[{kind:"citation",evidenceIds:[evidenceId]},{kind:"state",payload:{state}}];
+    return route.fulfill({contentType:"application/x-ndjson",body:frames.map((event,i)=>JSON.stringify({...event,sequence:i+1,jobId,cursor:"a".repeat(64)})+"\n").join("")});
+  });
   await page.route("**/api/v1/ai/investigations/"+id,route=>route.fulfill({json:{data:{
-    id,jobId,target,temporary:true,state:"uncertain",intent:"investigate",diagnosticCode:"delivery_uncertain",agentId:"sre",agentRev:1,
+    id,jobId,target,temporary:true,state,intent:"investigate",diagnosticCode:"delivery_uncertain",agentId:"sre",agentRev:1,
     scope:{simple:true,clusterId:"local",generation:"local",namespaces:["dev"],model:choice.model,expiresAt:new Date(Date.now()+60000).toISOString(),tools:["deployment-status"]},
-    evidence:[{id:"observation",target,kind:"object",text:'{"status":{"replicas":3,"readyReplicas":2}}',observedAt:new Date().toISOString()}]
+    evidence:state==="queued"?[]:[{id:evidenceId,target,kind:"object",text:'{"status":{"replicas":3,"readyReplicas":2}}',observedAt:new Date().toISOString()}]
   }}}));
   await page.goto(deployment);
   await page.getByRole("button",{name:"Investigate",exact:true}).press("Enter");
@@ -354,8 +368,12 @@ test("connect once and investigate a Deployment with a temporary thread on a nar
   await expect(panel).toContainText("Provider charges may apply");
   await panel.getByRole("checkbox",{name:"Temporary thread"}).press("Space");
   await panel.getByRole("textbox",{name:"Message"}).press("Enter");
-  await expect(panel).toContainText("2 of 3 replicas ready");
+  try {
+    await expect(panel).toContainText("Generating answer");
+    await expect(panel).toContainText("2 of 3 replicas ready");
+  } finally { finish(); }
   await expect(panel).toContainText("Delivery is uncertain");
+  await expect(panel).toContainText("2 of 3 replicas ready");
   expect(starts).toEqual([{operationId:expect.any(String),accessId:"choice",accessRev:2,defaultRevision:4,temporary:true,target,generation:"local",intent:"investigate",message:expect.any(String)}]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
