@@ -114,8 +114,15 @@ func validScope(s contract.Scope, now time.Time) bool {
 		!validIdentity(s.ClusterID) || !validIdentity(s.Generation) || !validIdentity(s.BindingID) ||
 		s.PolicyRev < 1 || !validIdentity(s.RouteID) || s.RouteRev < 1 || s.AssignmentID != "" && !validUUID(s.AssignmentID) ||
 		!validIdentity(s.Model) || !validIdentity(s.AgentID) || s.AgentRev < 1 ||
-		!knownProfile(s.Profile) || len(s.Namespaces) == 0 || len(s.Targets) == 0 || len(s.Fields) == 0 || !s.ExpiresAt.After(now) ||
+		!knownProfile(s.Profile) || len(s.Fields) == 0 || !s.ExpiresAt.After(now) ||
 		s.MaxBytes < 0 || (!s.Until.IsZero() && s.Until.Before(s.Since)) {
+		return false
+	}
+	if s.AccessID != "" || s.AccessRev != 0 || s.ReadPrincipal != "" {
+		if !validReadShape(s) {
+			return false
+		}
+	} else if s.Intent == "chat" || len(s.Namespaces) == 0 || len(s.Targets) == 0 {
 		return false
 	}
 	for _, raw := range s.Targets {
@@ -131,7 +138,7 @@ func validScope(s contract.Scope, now time.Time) bool {
 // intersection. Never quietly drop a requested target or field.
 func Decide(s contract.Scope, rules []contract.Policy) contract.Decision {
 	now := time.Now()
-	if len(rules) == 0 || !validScope(s, now) {
+	if len(rules) == 0 || s.AccessID != "" || !validScope(s, now) {
 		return denied()
 	}
 	d := contract.Decision{Scope: cloneScope(s), Level: 3}

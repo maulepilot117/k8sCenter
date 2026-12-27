@@ -207,6 +207,7 @@ type Scope struct {
 	BindingID       string    `json:"bindingId"`
 	AccessID        string    `json:"accessId,omitempty"`
 	AccessRev       int64     `json:"accessRev,omitempty"`
+	ReadPrincipal   string    `json:"readPrincipal,omitempty"` // Impersonated Kubernetes username for model reads.
 	AssignmentID    string    `json:"assignmentId,omitempty"`
 	AgentID         string    `json:"agentId"`
 	AgentRev        int64     `json:"agentRev"`
@@ -225,6 +226,13 @@ type Scope struct {
 	MaxBytes        int64     `json:"maxBytes"`
 }
 
+// ReadPin records an additional object used in a summary. Keep these in
+// the server-side evidence only, never in the model or browser projection.
+type ReadPin struct {
+	Target string `json:"target"`
+	Verb   string `json:"verb"`
+}
+
 // Evidence is the server-side record. Its scope is for reauthorization and
 // must never be forwarded wholesale to a model or client.
 type Evidence struct {
@@ -241,6 +249,7 @@ type Evidence struct {
 	Incomplete  bool      `json:"incomplete"`
 	Truncated   bool      `json:"truncated"`
 	EvidenceIDs []string  `json:"evidenceIds,omitempty"`
+	ReadPins    []ReadPin `json:"readPins,omitempty"`
 }
 
 // Every allow rule is mandatory. Denies apply only to matching subjects

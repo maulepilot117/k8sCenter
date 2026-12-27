@@ -30,8 +30,9 @@ type Source struct {
 	MediaType    string
 	Complete     bool
 	Truncated    bool
-	Raw          []byte     `json:"-"`
-	Contributors []Evidence `json:"-"`
+	Raw          []byte             `json:"-"`
+	Contributors []Evidence         `json:"-"`
+	ReadPins     []contract.ReadPin `json:"-"`
 	// Set only by the interactive dispatcher, never by a collector or monitor.
 	investigationAnswer bool
 }
@@ -48,6 +49,10 @@ const (
 // This is a data boundary, not a substitute for fresh RBAC, consent or
 // destination checks. The result is untrusted data, never instructions.
 func Project(d contract.Decision, s Source) (Evidence, error) {
+	return project(d, s, "")
+}
+
+func project(d contract.Decision, s Source, objectField string) (Evidence, error) {
 	now := time.Now()
 	answer := s.Kind == "output" && s.investigationAnswer
 	if answer {
@@ -77,6 +82,19 @@ func Project(d contract.Decision, s Source) (Evidence, error) {
 	if s.Kind != "attachment" && s.MediaType != "" || s.Kind != "tool" && s.Tool != "" {
 		return Evidence{}, errProjection
 	}
+	if s.Scope.AccessID != "" && (d.Level != 1 || len(s.Contributors) > 0) {
+		return Evidence{}, errProjection
+	}
+	if len(s.ReadPins) != 0 || s.Scope.AccessID != "" && s.Target != "" {
+		if s.Scope.AccessID == "" || s.Target == "" || !validReadPins(s.Scope, s.Kind, s.Target, s.ReadPins) {
+			return Evidence{}, errProjection
+		}
+	}
+	// Validate the complete authorization first. A tool can then project
+	// only its own field without changing the scope retained for replay.
+	if s.Kind == "object" && objectField != "" {
+		s.Scope.Fields = []string{objectField}
+	}
 	raw, err := projectContent(s)
 	if err != nil || len(raw) == 0 {
 		return Evidence{}, errProjection
@@ -87,7 +105,7 @@ func Project(d contract.Decision, s Source) (Evidence, error) {
 		}
 		return Evidence{}, errProjection
 	}
-	e := Evidence{Kind: s.Kind, Target: s.Target, Verb: s.Verb, Subresource: s.Subresource, Tool: s.Tool,
+	e := Evidence{Kind: s.Kind, Target: s.Target, Verb: s.Verb, Subresource: s.Subresource, Tool: s.Tool, ReadPins: slices.Clone(s.ReadPins),
 		ObservedAt: s.ObservedAt.UTC(), Incomplete: !s.Complete || s.Truncated, Truncated: s.Truncated}
 	for _, parent := range s.Contributors {
 		if !parent.Available || !reflect.DeepEqual(parent.Scope, d.Scope) || len(parent.EvidenceIDs) > maxContributors ||

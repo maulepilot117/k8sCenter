@@ -114,7 +114,9 @@ func (k *Knowledge) authorize(ctx context.Context, actor *auth.User, m *Memory) 
 	seen := make(map[string]bool)
 	for _, src := range m.Sources {
 		s := src.Scope
-		if src.Grant == "" || s.ActorID != m.OwnerID || s.ClusterID != m.ClusterID || s.Generation != reg.Generation || s.BindingID != reg.BindingID ||
+		grant := src.Grant != "" && s.AccessID == "" && s.AccessRev == 0 && s.ReadPrincipal == ""
+		selection := src.Grant == "" && s.AssignmentID == "" && canonicalID(s.AccessID) && s.AccessRev > 0 && s.ReadPrincipal != ""
+		if !grant && !selection || s.ActorID != m.OwnerID || s.ClusterID != m.ClusterID || s.Generation != reg.Generation || s.BindingID != reg.BindingID ||
 			!slices.Contains(m.SourceIDs, s.InvestigationID) {
 			return contract.ErrNoJob
 		}
@@ -346,7 +348,7 @@ func (k *Knowledge) checkCorrection(ctx context.Context, u *auth.User, m Memory,
 		return err
 	}
 	if !slices.EqualFunc(m.Sources, current, func(a, b Source) bool {
-		return a.Grant == b.Grant && contract.SameScope(a.Scope, b.Scope) && slices.Equal(a.Checks, b.Checks)
+		return a.Grant == b.Grant && contract.SameScope(a.Scope, b.Scope) && slices.EqualFunc(a.Checks, b.Checks, Check.Equal)
 	}) {
 		return contract.ErrConflict
 	}

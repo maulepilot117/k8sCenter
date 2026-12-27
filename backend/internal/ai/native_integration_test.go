@@ -105,3 +105,117 @@ func TestPinnedNativeCollection(t *testing.T) {
 		t.Fatal("read after route revocation", err)
 	}
 }
+
+func TestScopedReadNative(t *testing.T) {
+	const root = "apps/v1/deployments/dev/web/d1"
+	const dep = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"dev","name":"web","uid":"d1"},"spec":{"selector":{"matchLabels":{"app":"web"}}},"status":{"readyReplicas":2,"conditions":[{"message":"private"}]}}`
+	const rs = `{"apiVersion":"apps/v1","kind":"ReplicaSet","metadata":{"namespace":"dev","name":"set","uid":"r1","labels":{"app":"web"},"ownerReferences":[{"apiVersion":"apps/v1","kind":"Deployment","name":"web","uid":"d1","controller":true}]}}`
+	const pod = `{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"dev","name":"ok","uid":"p1","labels":{"app":"web"},"ownerReferences":[{"apiVersion":"apps/v1","kind":"ReplicaSet","name":"set","uid":"r1","controller":true}]}}`
+	denied := strings.NewReplacer("ok", "private", "p1", "p2").Replace(pod)
+	replaced := strings.NewReplacer("ok", "replaced", "p1", "p3").Replace(pod)
+	now := time.Now().UTC()
+	u := &auth.User{ID: "id", SessionID: "session", KubernetesUsername: "alice", KubernetesGroups: []string{"devs"}}
+	s := contract.Scope{ActorID: u.ID, SessionID: u.SessionID, ClusterID: "local", Generation: "local", BindingID: "binding", AccessID: "access", AccessRev: 1, ReadPrincipal: u.KubernetesUsername, Intent: "investigate", ContextTarget: root, Targets: []string{root}, Namespaces: []string{"dev"}, Tools: []string{"dependency-graph", "events", "deployment-status"}, Fields: []string{"graph", "event", "status"}, Since: now.Add(-time.Hour), ExpiresAt: now.Add(time.Minute)}
+	var childDenied atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Impersonate-User") != "alice" || !slices.Equal(r.Header.Values("Impersonate-Group"), []string{"devs"}) {
+			t.Error("missing impersonation")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/apis/apps/v1/namespaces/dev/deployments/web":
+			io.WriteString(w, dep)
+		case "/apis/apps/v1/namespaces/dev/replicasets", "/api/v1/namespaces/dev/pods":
+			if q.Get("labelSelector") != "app=web" || q.Get("limit") != "8" {
+				t.Errorf("unbounded discovery %s", r.URL)
+			}
+			if strings.HasSuffix(r.URL.Path, "pods") {
+				io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[`+pod+","+denied+","+replaced+`]}`)
+			} else {
+				io.WriteString(w, `{"kind":"ReplicaSetList","apiVersion":"apps/v1","items":[`+rs+`]}`)
+			}
+		case "/apis/apps/v1/namespaces/dev/replicasets/set":
+			io.WriteString(w, rs)
+		case "/api/v1/namespaces/dev/pods/ok":
+			io.WriteString(w, pod)
+		case "/api/v1/namespaces/dev/pods/replaced":
+			io.WriteString(w, strings.Replace(replaced, "p3", "new", 1))
+		case "/api/v1/namespaces/dev/pods/private":
+			childDenied.Store(true)
+			w.WriteHeader(http.StatusForbidden)
+		case "/api/v1/namespaces/dev/events":
+			if q.Get("fieldSelector") != "involvedObject.uid=d1" || q.Get("limit") != "32" {
+				t.Errorf("unbounded events %s", r.URL)
+			}
+			io.WriteString(w, `{"kind":"EventList","apiVersion":"v1","items":[{"apiVersion":"v1","kind":"Event","metadata":{"name":"note","namespace":"dev","uid":"e1","creationTimestamp":"`+now.Format(time.RFC3339)+`"},"involvedObject":{"apiVersion":"apps/v1","kind":"Deployment","name":"web","namespace":"dev","uid":"d1"},"type":"Warning","reason":"PrivateReason","message":"private"}]}`)
+		default:
+			t.Errorf("unexpected read %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	calls := 0
+	c := native.Collector{Clients: nativeHTTPCluster{host: server.URL}, Authorize: func(context.Context, contract.Scope, contract.ToolRef) (*auth.User, contract.Decision, error) {
+		calls++
+		return u, contract.Decision{Allowed: true, Scope: s, Level: 1}, nil
+	}}
+	for _, tool := range c.Tools() {
+		if tool.Collect == nil || !slices.Contains(s.Tools, tool.ID) {
+			continue
+		}
+		if tool.ID == "dependency-graph" && tool.Version == 1 {
+			if _, err := tool.Collect(t.Context(), s, root); err == nil {
+				t.Error("v1 permitted discovery")
+			}
+			continue
+		}
+		src, err := tool.Collect(t.Context(), s, root)
+		if err != nil {
+			t.Fatal(tool.ID, err)
+		}
+		want := []contract.ReadPin{{Target: root, Verb: "get"}}
+		switch tool.ID {
+		case "dependency-graph":
+			for _, pin := range []string{"apps/v1/replicasets/dev/set/r1", "core/v1/pods/dev/ok/p1"} {
+				want = append(want, contract.ReadPin{Target: pin, Verb: "get"}, contract.ReadPin{Target: pin, Verb: "list"})
+			}
+		case "events":
+			want = append(want, contract.ReadPin{Target: "core/v1/events/dev/note/e1", Verb: "list"})
+		}
+		if !slices.Equal(src.ReadPins, want) {
+			t.Errorf("wrong %s pins %v", tool.ID, src.ReadPins)
+		}
+		raw := string(src.Raw)
+		if strings.Contains(strings.ToLower(raw), "private") {
+			t.Errorf("%s leaked %s", tool.ID, raw)
+		}
+		if tool.ID == "dependency-graph" && (src.Complete || !childDenied.Load() || !strings.Contains(raw, `"nodeCount":3`) || !strings.Contains(raw, `"edgeCount":2`)) {
+			t.Errorf("wrong partial graph %s", raw)
+		}
+	}
+	if calls != 6 {
+		t.Errorf("expected authorization before and after each collection, got %d", calls)
+	}
+	const podTarget = "core/v1/pods/dev/ok/p1"
+	s.ContextTarget = podTarget
+	s.Targets = []string{podTarget}
+	for _, tool := range c.Tools() {
+		if tool.ID != "dependency-graph" || tool.Version != 2 {
+			continue
+		}
+		src, err := tool.Collect(t.Context(), s, podTarget)
+		want := []contract.ReadPin{{Target: podTarget, Verb: "get"}, {Target: "apps/v1/replicasets/dev/set/r1", Verb: "get"}}
+		if err != nil || !slices.Equal(src.ReadPins, want) || !strings.Contains(string(src.Raw), `"nodeCount":2`) {
+			t.Fatalf("wrong Pod graph %v %s %v", src.ReadPins, src.Raw, err)
+		}
+	}
+	// A broadened tool list cannot enable legacy logs on a model access read.
+	s.Tools = append(s.Tools, "logs")
+	s.Fields = append(s.Fields, "logs")
+	s.Profile = "extended"
+	before := calls
+	if _, err := c.Collect(t.Context(), s, "logs", []byte(`{"target":"core/v1/pods/dev/ok/p1"}`)); err == nil || calls != before {
+		t.Errorf("access scope entered legacy logs: %v", err)
+	}
+}

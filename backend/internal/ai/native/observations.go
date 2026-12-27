@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 )
 
@@ -60,6 +61,18 @@ func eventSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 	}
 	if latest.IsZero() {
 		return ai.Source{}, contract.ErrDispatchUnavailable
+	}
+	if src.Scope.AccessID != "" {
+		if selected.Kind != "Event" || selected.APIVersion != "v1" || len(validation.IsDNS1123Subdomain(selected.Name)) != 0 || len(validation.IsDNS1123Subdomain(string(selected.UID))) != 0 || (selected.Type != "Normal" && selected.Type != "Warning") {
+			return ai.Source{}, contract.ErrDispatchUnavailable
+		}
+		// Event reasons are free-form even when they look like identifiers.
+		switch selected.Reason {
+		case "BackOff", "Failed", "FailedCreate", "FailedDelete", "FailedMount", "FailedScheduling", "FailedAttachVolume", "Unhealthy", "Killing", "Created", "Started", "Pulling", "Pulled", "Scheduled", "ScalingReplicaSet", "SuccessfulCreate", "SuccessfulDelete":
+		default:
+			selected.Reason = "Other"
+		}
+		src.ReadPins = append(src.ReadPins, contract.ReadPin{Target: "core/v1/events/" + selected.Namespace + "/" + selected.Name + "/" + string(selected.UID), Verb: "list"})
 	}
 	src.ObservedAt = latest
 	src.Raw, err = json.Marshal(map[string]any{"target": src.Target, "type": selected.Type, "reason": selected.Reason, "count": max(selected.Count, 1)})

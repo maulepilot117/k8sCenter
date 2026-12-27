@@ -13,13 +13,19 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 	authorization "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 )
 
-// Eligible checks registration, effective policies, impersonated GET and UID
-// of every target, including contributors from earlier agents. A historical
-// read uses today's session, never the expired session that created the run.
+// Re-resolve the original authorization with today's session. The selection
+// and grant paths both check the root UID under impersonation.
 func (i *Investigations) checkGrant(ctx context.Context, u *auth.User, g sourceGrant) (contract.Decision, error) {
 	q := g.Scope
+	if q.AccessID != "" || q.AccessRev != 0 || q.ReadPrincipal != "" {
+		if g.Grant != "" || !validModelReference(q) || q.ReadPrincipal == "" {
+			return denied(), contract.ErrDispatchDenied
+		}
+		return i.svc.recheckHistoryRead(ctx, u, q)
+	}
 	d, err := i.svc.Eligible(ctx, u, q.ClusterID, g.Grant, q.AssignmentID)
 	if err != nil {
 		return denied(), err
@@ -38,6 +44,10 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 		return nil, time.Time{}, contract.ErrDispatchDenied
 	}
 	first := h.Sources[0].Scope
+	// Interactive model selections never hand off or import saved context.
+	if first.AccessID != "" && (len(h.Sources) != 1 || h.memory != nil) {
+		return nil, time.Time{}, contract.ErrDispatchDenied
+	}
 	u, validUntil, err := i.live(ctx, first.ActorID, sid)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -47,12 +57,15 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 		return nil, time.Time{}, contract.ErrDispatchDenied
 	}
 	for _, g := range h.Sources {
-		if g.Scope.InvestigationID != h.ID || g.Scope.ClusterID != first.ClusterID || g.Scope.ActorID != first.ActorID {
+		if g.Scope.InvestigationID != h.ID || g.Scope.ClusterID != first.ClusterID || g.Scope.ActorID != first.ActorID || g.Scope.AccessID != first.AccessID {
 			return nil, time.Time{}, contract.ErrDispatchDenied
 		}
 		d, err := i.checkGrant(ctx, u, g)
 		if err != nil {
 			return nil, time.Time{}, err
+		}
+		if !d.Allowed {
+			return nil, time.Time{}, contract.ErrDispatchDenied
 		}
 		// Use the current grant's expiration. A historical run's execution
 		// deadline does not bound access to a retained conversation.
@@ -62,9 +75,29 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 	}
 	// A GET on a Pod does not confer access to its logs or metrics. Never
 	// reuse cached permissions, even to decide whether a result exists.
+	// Bound distinct additional checks across all turns, including repeated
+	// observations. This covers six built-in calls at 17 extra pins each.
+	const maxContributorChecks = 128
+	checked := make(map[contract.ReadPin]bool)
 	for _, e := range h.Evidence {
 		if !slices.ContainsFunc(h.Sources, func(g sourceGrant) bool { return contract.SameScope(g.Scope, e.Scope) }) || !slices.Contains(e.Scope.Targets, e.Target) {
 			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		if !validReadPins(e.Scope, e.Kind, e.Target, e.ReadPins) {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		if first.AccessID != "" {
+			for _, p := range e.ReadPins {
+				// The root was just checked by recheckHistoryRead.
+				if p.Target == first.ContextTarget || checked[p] {
+					continue
+				}
+				if len(checked) >= maxContributorChecks || !i.checkContributor(ctx, u, first.ClusterID, p) {
+					return nil, time.Time{}, contract.ErrDispatchDenied
+				}
+				checked[p] = true
+			}
+			continue
 		}
 		pin, ok := parseTarget(e.Target)
 		if !ok {
@@ -86,12 +119,7 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 		default:
 			return nil, time.Time{}, contract.ErrDispatchDenied
 		}
-		client, err := i.svc.Clients.ClientForCluster(ctx, first.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
-		if err != nil || client == nil {
-			return nil, time.Time{}, contract.ErrDispatchDenied
-		}
-		result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorization.SelfSubjectAccessReview{Spec: authorization.SelfSubjectAccessReviewSpec{ResourceAttributes: a}}, metav1.CreateOptions{})
-		if err != nil || result == nil || !result.Status.Allowed || result.Status.Denied || result.Status.EvaluationError != "" {
+		if !i.allowedRead(ctx, u, first.ClusterID, a) {
 			return nil, time.Time{}, contract.ErrDispatchDenied
 		}
 	}
@@ -107,11 +135,25 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 			validUntil = m.ValidUntil
 		}
 	}
+	// The selection and root may change while Kubernetes authorizes the
+	// contributors. Preserve the earlier deadline even if renewed meanwhile.
+	if len(checked) > 0 {
+		d, err := i.svc.recheckHistoryRead(ctx, u, first)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		if !d.Allowed {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		if d.Scope.ExpiresAt.Before(validUntil) {
+			validUntil = d.Scope.ExpiresAt
+		}
+	}
 	fresh, end, err := i.live(ctx, first.ActorID, sid)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if fresh.KubernetesUsername != u.KubernetesUsername || !slices.Equal(fresh.KubernetesGroups, u.KubernetesGroups) || fresh.SessionEpoch != u.SessionEpoch {
+	if !sameReadIdentity(fresh, u) {
 		return nil, time.Time{}, contract.ErrDispatchDenied
 	}
 	// Policy or registration can change during a subresource or directory
@@ -123,11 +165,106 @@ func (i *Investigations) authorize(ctx context.Context, h history, sid string) (
 	if validUntil.Before(end) {
 		end = validUntil
 	}
-	if p.ClusterID != first.ClusterID || p.BindingID != first.BindingID || p.Generation != first.Generation ||
+	if ctx.Err() != nil || p.ClusterID != first.ClusterID || p.BindingID != first.BindingID || p.Generation != first.Generation ||
 		p.Revision != first.PolicyRev || !end.After(time.Now()) {
 		return nil, time.Time{}, contract.ErrDispatchDenied
 	}
 	return fresh, end, nil
+}
+
+func (i *Investigations) allowedRead(ctx context.Context, u *auth.User, cluster string, a *authorization.ResourceAttributes) bool {
+	client, err := i.svc.Clients.ClientForCluster(ctx, cluster, u.KubernetesUsername, u.KubernetesGroups)
+	if err != nil || client == nil {
+		return false
+	}
+	result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorization.SelfSubjectAccessReview{Spec: authorization.SelfSubjectAccessReviewSpec{ResourceAttributes: a}}, metav1.CreateOptions{})
+	return err == nil && result != nil && result.Status.Allowed && !result.Status.Denied && result.Status.EvaluationError == ""
+}
+
+// Only the native collector's bounded, namespaced reads are replayable.
+// Legacy grants already enumerate every target and use separate SSARs.
+func validReadPins(q contract.Scope, kind, raw string, pins []contract.ReadPin) bool {
+	if q.AccessID == "" {
+		return q.AccessRev == 0 && q.ReadPrincipal == "" && len(pins) == 0
+	}
+	const maxPins = 1 + 2*8 // Root GET, plus list and GET for each of eight children.
+	if q.Intent != "investigate" || raw != q.ContextTarget || len(pins) == 0 || len(pins) > maxPins || !slices.Contains(pins, contract.ReadPin{Target: raw, Verb: "get"}) {
+		return false
+	}
+	_, ns, _, _, root := NativeTarget(raw)
+	switch kind {
+	case "object":
+		return len(pins) == 1
+	case "event":
+		if len(pins) != 2 || !slices.Contains(q.Fields, "event") {
+			return false
+		}
+	case "graph":
+		if !slices.Contains(q.Fields, "graph") || root != "Deployment" && root != "Pod" {
+			return false
+		}
+	default:
+		return false
+	}
+	for n, p := range pins {
+		if slices.Contains(pins[:n], p) {
+			return false
+		}
+		if p.Target == raw && p.Verb == "get" {
+			continue
+		}
+		t, ok := parseTarget(p.Target)
+		if !ok || t.namespace != ns || t.uid == "absent" {
+			return false
+		}
+		if kind == "event" {
+			return p.Verb == "list" && t.gvr.Group == "" && t.gvr.Version == "v1" && t.gvr.Resource == "events"
+		}
+		_, _, _, _, child := NativeTarget(p.Target)
+		if child != "ReplicaSet" && (root != "Deployment" || child != "Pod") {
+			return false
+		}
+		if root == "Pod" {
+			return len(pins) == 2 && p.Verb == "get"
+		}
+		if p.Verb != "get" && p.Verb != "list" || !slices.Contains(pins, contract.ReadPin{Target: p.Target, Verb: "get"}) || !slices.Contains(pins, contract.ReadPin{Target: p.Target, Verb: "list"}) {
+			return false
+		}
+	}
+	return kind == "graph"
+}
+
+func (i *Investigations) checkContributor(ctx context.Context, u *auth.User, cluster string, p contract.ReadPin) bool {
+	t, ok := parseTarget(p.Target)
+	if !ok {
+		return false
+	}
+	if p.Verb == "list" {
+		if !i.allowedRead(ctx, u, cluster, &authorization.ResourceAttributes{Namespace: t.namespace, Group: t.gvr.Group, Version: t.gvr.Version, Resource: t.gvr.Resource, Verb: "list"}) {
+			return false
+		}
+		// Every graph list pin is paired with a separate exact GET.
+		if t.gvr.Resource != "events" {
+			return true
+		}
+	}
+	dyn, err := i.svc.Clients.DynamicClientForCluster(ctx, cluster, u.KubernetesUsername, u.KubernetesGroups)
+	if err != nil || dyn == nil {
+		return false
+	}
+	r := dyn.Resource(t.gvr).Namespace(t.namespace)
+	if p.Verb == "list" {
+		// Events were observed via list alone. Revalidate the exact UID
+		// without assuming GET permission or scanning the namespace.
+		items, err := r.List(ctx, metav1.ListOptions{FieldSelector: fields.OneTermEqualSelector("metadata.name", t.name).String(), Limit: 1})
+		if err != nil || items == nil || len(items.Items) != 1 {
+			return false
+		}
+		e := items.Items[0]
+		return e.GetNamespace() == t.namespace && e.GetName() == t.name && string(e.GetUID()) == t.uid
+	}
+	obj, err := r.Get(ctx, t.name, metav1.GetOptions{})
+	return err == nil && obj != nil && obj.GetNamespace() == t.namespace && obj.GetName() == t.name && string(obj.GetUID()) == t.uid
 }
 
 func (i *Investigations) read(ctx context.Context, u *auth.User, cluster, id string) (InvestigationView, int64, error) {

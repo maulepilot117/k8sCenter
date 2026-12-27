@@ -68,12 +68,29 @@ func (r *Registry) ValidateConfig(c contract.AgentConfig) error {
 	seen := map[string]bool{}
 	for _, ref := range c.Tools {
 		t, ok := r.catalogTool(ref)
-		if !ok || seen[t.ID] || !slices.Contains(c.Fields, t.Field) {
+		if !ok || ref.ID == "dependency-graph" && ref.Version != 1 || seen[t.ID] || !slices.Contains(c.Fields, t.Field) {
 			return contract.ErrInvalidAgent
 		}
 		seen[t.ID] = true
 	}
 	return nil
+}
+
+// readAgentConfig selects the reviewed tool versions for a validated read
+// scope without changing the stored seed or any existing grant.
+func readAgentConfig(s contract.Scope, c contract.AgentConfig) contract.AgentConfig {
+	if s.AccessID == "" {
+		return c
+	}
+	c.Tools = nil
+	for _, id := range s.Tools {
+		version := int64(1)
+		if id == "events" || id == "dependency-graph" {
+			version = 2
+		}
+		c.Tools = append(c.Tools, ToolRef{ID: id, Version: version})
+	}
+	return c
 }
 
 // Constrain only narrows an independently authorized decision. It cannot
@@ -91,7 +108,7 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 	if err := ctx.Err(); err != nil {
 		return denied(), contract.AgentConfig{}, err
 	}
-	if r == nil || !d.Allowed || d.Level < 1 || d.Level > 3 || !validScope(s, time.Now()) {
+	if r == nil || !d.Allowed || d.Level < 1 || d.Level > 3 || s.AccessID != "" && d.Level != 1 || !validScope(s, time.Now()) {
 		return reject()
 	}
 	a, err := r.Pinned(ctx, s.AgentID, s.AgentRev)
@@ -103,9 +120,8 @@ func (r *Registry) constrainAgent(ctx context.Context, d contract.Decision, sche
 	}
 	c := a.Config
 	if builtin, ok := contract.BuiltinAgent(a.ID); ok {
-		// Only fixed seed revisions inherit selectors from an explicit
-		// export grant. Their empty selectors are never accepted for custom agents.
-		c = builtin.Config
+		// Only fixed seed revisions can inherit authorized selectors.
+		c = readAgentConfig(s, builtin.Config)
 	} else if r.ValidateConfig(c) != nil || c.ClusterID != s.ClusterID || c.BindingID != s.BindingID || c.RouteID != s.RouteID || c.RouteRev != s.RouteRev || c.Model != s.Model ||
 		c.Profile != s.Profile || !matchesSubject(contract.Policy{ActorIDs: c.ActorIDs, Groups: c.Groups}, s) || !subset(s.Namespaces, c.Namespaces) || !subset(s.Fields, c.Fields) {
 		return reject()
@@ -247,7 +263,7 @@ func (run *AgentRun) Scope() contract.Scope { return cloneScope(run.scope) }
 
 func (r *Registry) newAgentRun(ctx context.Context, s contract.Scope, check func(context.Context, contract.Scope) (contract.Decision, error), interactive bool) (*AgentRun, error) {
 	now := time.Now()
-	if r == nil || check == nil || !validIdentity(s.InvestigationID) || s.MaxBytes < 1 || !validScope(s, now) {
+	if r == nil || check == nil || !validIdentity(s.InvestigationID) || s.MaxBytes < 1 || s.AccessID != "" && !interactive || !validScope(s, now) {
 		return nil, contract.ErrDispatchDenied
 	}
 	if _, ok := r.Store.(AgentRunStore); !ok || s.AgentPin != "" {

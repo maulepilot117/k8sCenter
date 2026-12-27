@@ -62,8 +62,8 @@ func NativeTools() []Tool {
 			OutputSchema: json.RawMessage(`{"type":"object","properties":{"evidenceId":{"type":"string","format":"uuid"}},"required":["evidenceId"],"additionalProperties":false}`),
 			Effect:       "read", Verbs: []string{"get"}, Destinations: []string{"registered-cluster"}, MaxSeconds: 10, MaxBytes: 64 << 10,
 		})
-		if spec.id == "events" {
-			// A UID-filtered list still requires namespace list permission.
+		if spec.id == "events" || spec.id == "dependency-graph" {
+			// A filtered list still requires namespace list permission.
 			// Do not expand the verbs of previously published v1 references.
 			v2 := tools[len(tools)-1]
 			v2.Version = 2
@@ -159,7 +159,11 @@ func (a *Service) AuthorizeCollection(ctx context.Context, s contract.Scope, ref
 	if err != nil {
 		return nil, denied(), err
 	}
-	if _, err := a.Router.Resolve(ctx, s); err != nil {
+	if s.AccessID != "" {
+		if level != 1 || a.RecheckRead(ctx, u, s) != nil {
+			return nil, denied(), contract.ErrDispatchDenied
+		}
+	} else if _, err := a.Router.Resolve(ctx, s); err != nil {
 		return nil, denied(), contract.ErrDispatchDenied
 	}
 	d, cfg, err := a.Agents.constrainAgent(ctx, contract.Decision{Allowed: true, Scope: s, Level: level}, nil)
@@ -189,9 +193,6 @@ func ProjectTool(d contract.Decision, t Tool, src Source, remaining int64) (Evid
 		cap = min(cap, d.Scope.MaxBytes)
 	}
 	d.Scope.MaxBytes = cap
-	if t.Kind == "object" {
-		d.Scope.Fields = []string{t.Field}
-	}
 	src.Scope = d.Scope
 	// At either log ceiling no prefix is safe. Return an unavailable marker
 	// without passing any bytes to a consumer or treating it as evidence.
@@ -211,7 +212,7 @@ func ProjectTool(d contract.Decision, t Tool, src Source, remaining int64) (Evid
 	if t.Kind == "check" || t.Kind == "event" {
 		src.Complete, src.Truncated = true, false
 	}
-	e, err := Project(d, src)
+	e, err := project(d, src, t.Field)
 	if err != nil {
 		return Evidence{}, err
 	}

@@ -123,6 +123,19 @@ func projectSummary(s Source, in jsonObject) jsonObject {
 		if len(out) != 2 {
 			return nil
 		}
+		if s.Kind == "graph" && s.Scope.AccessID != "" {
+			// Each counted node must have its own replayable GET, including
+			// the root. List permissions are checked separately on replay.
+			var nodes int64
+			for _, p := range s.ReadPins {
+				if p.Verb == "get" {
+					nodes++
+				}
+			}
+			if out["nodeCount"] != nodes || out["edgeCount"] != nodes-1 {
+				return nil
+			}
+		}
 	case "event":
 		reason, _ := in["reason"].(string)
 		if in["type"] != "Normal" && in["type"] != "Warning" || !summaryIdentifier.MatchString(reason) || !safeText([]byte(reason)) {

@@ -53,12 +53,13 @@ func (k *Knowledge) Team(ctx context.Context, u *auth.User, investigation, share
 	t.Share.Annotations = nil
 	// Preserve the server-recorded evidence order. Neither grant snapshots
 	// nor session or agent state are part of the timeline.
-	seen := map[Check]bool{}
+	seen := map[Evidence]bool{}
 	for _, src := range m.Sources {
 		for _, c := range src.Checks {
-			if !seen[c] {
-				seen[c] = true
-				t.Evidence = append(t.Evidence, Evidence(c))
+			e := Evidence{Kind: c.Kind, Target: c.Target}
+			if !seen[e] {
+				seen[e] = true
+				t.Evidence = append(t.Evidence, e)
 			}
 		}
 	}

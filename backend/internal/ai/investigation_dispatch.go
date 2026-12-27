@@ -63,6 +63,9 @@ func (i *Investigations) dispatcher(r *investigation) *Dispatcher {
 			if err != nil {
 				return nil, time.Time{}, err
 			}
+			if q.Scope.AccessID != "" && i.svc.RecheckRead(ctx, u, q.Scope) != nil {
+				return nil, time.Time{}, contract.ErrDispatchDenied
+			}
 			m, err := i.modelSnapshot(ctx, q.Scope)
 			if err != nil || !reflect.DeepEqual(r.model, observedModel(m)) {
 				return nil, time.Time{}, contract.ErrDispatchDenied
@@ -131,11 +134,14 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 	}
 	ctx = auth.ContextWithUser(ctx, u)
 	q := r.run.Scope()
+	if q.AccessID != "" && (r.memory != nil || i.svc.RecheckRead(ctx, u, q) != nil) {
+		return contract.ErrDispatchDenied
+	}
 	a, err := i.svc.Agents.Pinned(ctx, q.AgentID, q.AgentRev)
 	if err != nil {
 		return err
 	}
-	cfg := a.Config
+	cfg := readAgentConfig(q, a.Config)
 	if r.rounds >= min(16, cfg.MaxCalls+1) {
 		return contract.ErrBudgetExceeded
 	}
@@ -303,8 +309,10 @@ func investigationEnvelope(q contract.Scope, m contract.ModelSnapshot, cfg contr
 	}
 	output = min(output, ceiling/2)
 	maximum := contract.Usage{Bytes: q.MaxBytes, BytesKnown: true, InputTokens: ceiling - output, InputKnown: true, OutputTokens: output, OutputKnown: true}
-	// Each prompt needs a fresh opaque source reference, never an identity or grant ID.
-	req := contract.Request{Scope: q, MaxOutputTokens: output, Messages: []contract.Message{{Role: "system", Content: instructions}}, EvidenceIDs: []string{uuid.NewString()}}
+	req := contract.Request{Scope: q, MaxOutputTokens: output, Messages: []contract.Message{{Role: "system", Content: instructions}}}
+	if q.AccessID == "" || q.Intent != "chat" {
+		req.EvidenceIDs = []string{uuid.NewString()}
+	}
 	return model, maximum, req, nil
 }
 
