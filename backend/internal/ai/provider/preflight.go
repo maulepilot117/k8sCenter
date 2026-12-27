@@ -29,8 +29,8 @@ func ValidateBinding(d Dependencies) error {
 }
 
 // CheckMetadata verifies exact membership without a generation or identity
-// exchange. Only an observed ceiling can be returned, never a planning default.
-func CheckMetadata(ctx context.Context, d Dependencies, bind ai.MetadataBinder) (*int64, error) {
+// exchange. Return a catalog match when listed, never a planning default.
+func CheckMetadata(ctx context.Context, d Dependencies, bind ai.MetadataBinder) (*ai.Model, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -79,7 +79,7 @@ func CheckMetadata(ctx context.Context, d Dependencies, bind ai.MetadataBinder) 
 		}
 		for _, m := range list.Models {
 			if m.ID == r.Model {
-				return m.ContextLimit, nil
+				return &m, nil
 			}
 		}
 		if list.Partial {

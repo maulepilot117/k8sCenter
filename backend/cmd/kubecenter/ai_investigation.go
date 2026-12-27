@@ -148,7 +148,7 @@ func configureInvestigationProviders(i *ai.Investigations, router *ai.Router, pa
 			r.ID == s.RouteID && r.Revision == s.RouteRev && r.Model == s.Model &&
 			provider.ValidateBinding(dep) == nil && validInvestigationCredential(dep, key)
 	}
-	i.CheckProvider = func(ctx context.Context, r ai.Route, key []byte, bind ai.MetadataBinder) (*int64, error) {
+	i.CheckProvider = func(ctx context.Context, r ai.Route, key []byte, bind ai.MetadataBinder) (*ai.Model, error) {
 		dep, err := resolve(r)
 		if err != nil {
 			return nil, ai.ErrModelTrust
@@ -157,7 +157,7 @@ func configureInvestigationProviders(i *ai.Investigations, router *ai.Router, pa
 			return nil, ai.ErrModelAuth
 		}
 		var denied bool
-		limit, err := provider.CheckMetadata(ctx, dep, func(ctx context.Context, target string) (ai.CloudBinding, error) {
+		listed, err := provider.CheckMetadata(ctx, dep, func(ctx context.Context, target string) (ai.CloudBinding, error) {
 			if bind == nil {
 				denied = true
 				return ai.CloudBinding{}, ai.ErrModelTrust
@@ -170,7 +170,7 @@ func configureInvestigationProviders(i *ai.Investigations, router *ai.Router, pa
 		case denied:
 			return nil, ai.ErrModelTrust
 		case err == nil:
-			return limit, nil
+			return listed, nil
 		case err == provider.ErrAuthentication:
 			return nil, ai.ErrModelAuth
 		case err == provider.ErrModelUnavailable:

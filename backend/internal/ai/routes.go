@@ -43,6 +43,7 @@ type Model struct {
 	ID                                               string
 	Streaming, Tools, StructuredOutput, UsageSupport *bool
 	ContextLimit                                     *int64
+	PlanningLimit                                    int64 `json:"-"` // One-sided catalog restriction, never an observed context.
 }
 
 func (r *Router) Prepare(c contract.Connection) (contract.Connection, error) {

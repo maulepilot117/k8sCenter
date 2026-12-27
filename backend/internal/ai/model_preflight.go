@@ -132,7 +132,7 @@ func (s *Service) CheckModel(ctx context.Context, u *auth.User, a contract.Model
 		}
 		return b, nil
 	}
-	limit, err := s.Investigations.CheckProvider(ctx, r, key, bind)
+	listed, err := s.Investigations.CheckProvider(ctx, r, key, bind)
 	if err != nil {
 		for _, safe := range []error{ErrModelAuth, ErrModelID, ErrModelTrust, ErrModelMetadata} {
 			if errors.Is(err, safe) {
@@ -144,11 +144,19 @@ func (s *Service) CheckModel(ctx context.Context, u *auth.User, a contract.Model
 	if err := check(ctx); err != nil {
 		return zero, err
 	}
-	if limit != nil && (m.ContextLimit == nil || *limit < *m.ContextLimit) {
-		if *limit < 2 {
+	if listed != nil {
+		if listed.ID != m.Model || listed.PlanningLimit != 0 && listed.PlanningLimit < 2 {
 			return zero, ErrModelID
 		}
-		m.ContextLimit = new(*limit)
+		if limit := listed.PlanningLimit; limit != 0 && (m.PlanningLimit == 0 || limit < m.PlanningLimit) {
+			m.PlanningLimit = limit
+		}
+		if limit := listed.ContextLimit; limit != nil && (m.ContextLimit == nil || *limit < *m.ContextLimit) {
+			if *limit < 2 {
+				return zero, ErrModelID
+			}
+			m.ContextLimit = new(*limit)
+		}
 	}
 	return m, nil
 }

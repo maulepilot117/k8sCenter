@@ -221,7 +221,7 @@ func TestModelPreflightAuto(t *testing.T) {
 	check := i.CheckProvider
 	var route ai.Route
 	calls := 0
-	i.CheckProvider = func(ctx context.Context, r ai.Route, key []byte, _ ai.MetadataBinder) (*int64, error) {
+	i.CheckProvider = func(ctx context.Context, r ai.Route, key []byte, _ ai.MetadataBinder) (*ai.Model, error) {
 		route = r
 		return check(ctx, r, key, func(ctx context.Context, target string) (ai.CloudBinding, error) {
 			return ai.CloudBinding{Credential: []byte(secret), Provider: preflightTransport(func(req *http.Request) (*http.Response, error) {
@@ -265,5 +265,22 @@ func TestModelPreflightAuto(t *testing.T) {
 	f.key = []byte(secret)
 	if _, err := svc.CheckModel(t.Context(), u, a); err != ai.ErrModelID || calls != 1 {
 		t.Fatalf("invalid model: %v (%d requests)", err, calls)
+	}
+	// The saved selection and live catalog must retain a one-sided limit
+	// without claiming a verified context.
+	f.row.Kind, f.row.Endpoint, f.row.TrustRef = "anthropic", "https://api.anthropic.com", ""
+	a.Model, f.key = "model", []byte(secret)
+	i.CheckProvider = func(ctx context.Context, r ai.Route, key []byte, _ ai.MetadataBinder) (*ai.Model, error) {
+		return check(ctx, r, key, func(ctx context.Context, target string) (ai.CloudBinding, error) {
+			return ai.CloudBinding{Credential: []byte(secret), Provider: preflightTransport(func(req *http.Request) (*http.Response, error) {
+				if req.Method != "GET" || target != f.row.Endpoint+"/v1/models?limit=100" || req.URL.String() != target {
+					t.Fatal("unexpected catalog request")
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"model","max_tokens":512}]}`))}, nil
+			})}, nil
+		})
+	}
+	if m, err := svc.CheckModel(t.Context(), u, a); err != nil || m.ContextLimit != nil || m.PlanningLimit != 512 {
+		t.Fatalf("one-sided limit: %+v, %v", m, err)
 	}
 }

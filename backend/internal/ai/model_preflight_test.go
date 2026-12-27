@@ -66,7 +66,7 @@ func TestModelPreflightPinnedGET(t *testing.T) {
 		return u, time.Now().Add(time.Minute), nil
 	}, Investigations: &Investigations{}}
 	target := endpoint + "/models"
-	svc.Investigations.CheckProvider = func(ctx context.Context, r Route, key []byte, bind MetadataBinder) (*int64, error) {
+	svc.Investigations.CheckProvider = func(ctx context.Context, r Route, key []byte, bind MetadataBinder) (*Model, error) {
 		pin, ok := r.LocalGateway()
 		if !ok || pin.CredentialSHA256 != sha256.Sum256(key) || pin.Model != model || pin.Endpoint != endpoint || pin.Revision != 2 || pin.Auth != "bearer" {
 			t.Fatal("incorrect local binding")

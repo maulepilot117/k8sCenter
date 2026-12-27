@@ -109,3 +109,19 @@ func TestModelPreflightLookup(t *testing.T) {
 		t.Fatal("legacy lookup missing")
 	}
 }
+
+func TestModelPreflightPartial(t *testing.T) {
+	q := contract.Scope{RouteID: "route", RouteRev: 1, Model: "model", AccessID: "818d8138-9d8b-4397-9fe2-89244b6f667b", AccessRev: 1, MaxBytes: 4096}
+	for _, tc := range []struct {
+		known         *int64
+		partial, want int64
+	}{
+		{nil, 512, 512}, {new(int64(256)), 512, 256}, {new(int64(8192)), 512, 512}, {nil, 9000, 4096},
+	} {
+		m := contract.ModelSnapshot{RouteID: q.RouteID, RouteRev: q.RouteRev, Model: q.Model, ContextLimit: tc.known, PlanningLimit: tc.partial}
+		model, max, req, err := investigationEnvelope(q, m, contract.AgentConfig{Instructions: "Investigate"}, "anthropic")
+		if err != nil || max.Tokens() != tc.want || req.MaxOutputTokens != min(int64(1024), tc.want/2) || model.ContextLimit != tc.known || model.InvestigationContext(q) != tc.want {
+			t.Errorf("planning limit %d: %v %+v", tc.partial, err, max)
+		}
+	}
+}

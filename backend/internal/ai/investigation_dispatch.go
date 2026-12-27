@@ -49,7 +49,8 @@ func (i *Investigations) modelSnapshot(ctx context.Context, q contract.Scope) (c
 }
 
 func observedModel(m contract.ModelSnapshot) Model {
-	return Model{ID: m.Model, ContextLimit: m.ContextLimit, Streaming: m.Streaming, Tools: m.Tools, UsageSupport: m.UsageSupport, StructuredOutput: m.StructuredOutput}
+	return Model{ID: m.Model, ContextLimit: m.ContextLimit, PlanningLimit: m.PlanningLimit,
+		Streaming: m.Streaming, Tools: m.Tools, UsageSupport: m.UsageSupport, StructuredOutput: m.StructuredOutput}
 }
 
 func (i *Investigations) dispatcher(r *investigation) *Dispatcher {
@@ -270,10 +271,15 @@ func (m Model) InvestigationContext(q contract.Scope) int64 {
 	if !access && (m.Streaming == nil || m.ContextLimit == nil) {
 		return 0
 	}
-	if m.ContextLimit == nil {
-		return 4096
+	const fallback int64 = 4096
+	ceiling := fallback
+	if m.ContextLimit != nil {
+		ceiling = *m.ContextLimit
 	}
-	return *m.ContextLimit
+	if access && m.PlanningLimit != 0 {
+		ceiling = min(ceiling, fallback, m.PlanningLimit)
+	}
+	return ceiling
 }
 
 // Share the mandatory framing and token reservation with offline setup checks.

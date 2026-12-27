@@ -197,7 +197,9 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 				page.Partial = true
 				continue
 			}
-			page.Models = append(page.Models, ai.Model{ID: id, ContextLimit: catalogLimit(m.Input, m.Output)})
+			model := ai.Model{ID: id}
+			model.ContextLimit, model.PlanningLimit = catalogLimit(m.Input, m.Output)
+			page.Models = append(page.Models, model)
 		}
 		return page, data.Next, nil
 	}
@@ -247,7 +249,7 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 		}
 		model := ai.Model{ID: m.ID}
 		if m.Type == "" || m.Type == "model" {
-			model.ContextLimit = catalogLimit(m.Input, m.Output)
+			model.ContextLimit, model.PlanningLimit = catalogLimit(m.Input, m.Output)
 		}
 		page.Models = append(page.Models, model)
 	}
@@ -260,12 +262,19 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 	return page, data.Last, nil
 }
 
-// Both the probe and investigations use one combined ceiling. With no
-// separate output field, the smaller vendor bound is conservative for both.
-// Unknown or invalid limits do not establish a ceiling.
-func catalogLimit(input, output int64) *int64 {
-	if input < 1 || output < 1 || input > math.MaxInt32 || output > math.MaxInt32 {
-		return nil
+// A single valid bound can only narrow an investigation plan. Probes and
+// catalog responses still require both bounds for an observed context.
+func catalogLimit(input, output int64) (contextLimit *int64, planningLimit int64) {
+	validInput := input > 0 && input <= math.MaxInt32
+	validOutput := output > 0 && output <= math.MaxInt32
+	switch {
+	case validInput && validOutput:
+		return new(min(input, output)), 0
+	case validInput:
+		return nil, input
+	case validOutput:
+		return nil, output
+	default:
+		return nil, 0
 	}
-	return new(min(input, output))
 }

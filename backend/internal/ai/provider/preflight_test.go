@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
 type metadataTransport func(*http.Request) (*http.Response, error)
@@ -56,7 +58,7 @@ func TestModelPreflight(t *testing.T) {
 			d.Route = r
 			key := []byte(secret)
 			calls := 0
-			limit, err := CheckMetadata(t.Context(), d, func(ctx context.Context, target string) (ai.CloudBinding, error) {
+			listed, err := CheckMetadata(t.Context(), d, func(ctx context.Context, target string) (ai.CloudBinding, error) {
 				if end, ok := ctx.Deadline(); !ok || time.Until(end) > 10*time.Second || target != r.Origin+tc.target {
 					t.Fatal("unbounded or wrong metadata target")
 				}
@@ -71,6 +73,10 @@ func TestModelPreflight(t *testing.T) {
 					return &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {"application/json"}, "Location": {"https://wrong.example"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 				})}, nil
 			})
+			var limit *int64
+			if listed != nil {
+				limit = listed.ContextLimit
+			}
 			if err != tc.want || calls != 1 || !bytes.Equal(key, make([]byte, len(key))) || tc.limit == 0 && limit != nil || tc.limit > 0 && (limit == nil || *limit != tc.limit) {
 				t.Fatalf("error %v calls %d limit %v", err, calls, limit)
 			}
@@ -89,5 +95,31 @@ func TestModelPreflightBrokenPagination(t *testing.T) {
 	})
 	if calls != 2 || err != errProvider || result.Manual || len(result.Models) != 0 {
 		t.Fatalf("partial listing permitted manual setup: %v (%d requests)", err, calls)
+	}
+}
+
+func TestModelPreflightPartial(t *testing.T) {
+	q := contract.Scope{AccessID: "818d8138-9d8b-4397-9fe2-89244b6f667b", AccessRev: 1}
+	for _, tc := range []struct {
+		kind, body string
+		ceiling    int64
+	}{
+		{"anthropic", `{"data":[{"id":"model","max_tokens":512}]}`, 512},
+		{"anthropic", `{"data":[{"id":"model","max_input_tokens":700}]}`, 700},
+		{"gemini", `{"models":[{"name":"models/model","supportedGenerationMethods":["generateContent"],"inputTokenLimit":384}]}`, 384},
+		{"gemini", `{"models":[{"name":"models/model","supportedGenerationMethods":["generateContent"],"outputTokenLimit":9000}]}`, 4096},
+	} {
+		list, _, err := decodeCatalog(tc.kind, []byte(tc.body))
+		if err != nil || len(list.Models) != 1 {
+			t.Fatalf("decode: %v", err)
+		}
+		model := list.Models[0]
+		if got := model.InvestigationContext(q); got != tc.ceiling {
+			t.Errorf("%s planning limit %d, want %d", tc.kind, got, tc.ceiling)
+		}
+		raw, err := json.Marshal(model)
+		if err != nil || model.ContextLimit != nil || bytes.Contains(raw, []byte("PlanningLimit")) || !bytes.Contains(raw, []byte(`"ContextLimit":null`)) {
+			t.Fatalf("partial limit became observable: %s", raw)
+		}
 	}
 }

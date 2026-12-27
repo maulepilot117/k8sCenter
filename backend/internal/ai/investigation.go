@@ -113,7 +113,7 @@ type Investigations struct {
 	Session       func(context.Context, string, string) (*auth.User, time.Time, error)
 	Model         func(context.Context, string, int64, string) (contract.ModelSnapshot, error)
 	CheckBinding  func(Route, contract.Scope, []byte) bool
-	CheckProvider func(context.Context, Route, []byte, MetadataBinder) (*int64, error)
+	CheckProvider func(context.Context, Route, []byte, MetadataBinder) (*Model, error)
 	Prepare       func(Route, contract.Decision, contract.Request, contract.Usage, Model) (PreparedTransfer, error)
 	mu            sync.Mutex // protects membership only; never held across IO
 	active        map[string]*investigation
