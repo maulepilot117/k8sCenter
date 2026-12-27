@@ -37,6 +37,10 @@ type CatalogResult struct {
 // connection revision, DNS and credential to each exact endpoint. Never pass
 // an ordinary HTTP client here. No redirects, retries, or provider-supplied URLs.
 func Catalog(ctx context.Context, kind string, bind func(context.Context, string) (ai.CloudBinding, error)) (CatalogResult, error) {
+	return catalog(ctx, kind, "", bind)
+}
+
+func catalog(ctx context.Context, kind, exact string, bind ai.MetadataBinder) (CatalogResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CatalogResult{}, err
 	}
@@ -75,7 +79,7 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 		if len(query) > 0 {
 			target += "?" + query.Encode()
 		}
-		page, next, err := fetchCatalog(ctx, kind, target, bind)
+		page, next, err := fetchCatalog(ctx, kind, target, exact, bind)
 		if ctx.Err() != nil {
 			return CatalogResult{}, ctx.Err()
 		}
@@ -108,7 +112,7 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 	return result, nil
 }
 
-func fetchCatalog(ctx context.Context, kind, target string, bind func(context.Context, string) (ai.CloudBinding, error)) (CatalogResult, string, error) {
+func fetchCatalog(ctx context.Context, kind, target, exact string, bind ai.MetadataBinder) (CatalogResult, string, error) {
 	b, err := bind(ctx, target)
 	defer clear(b.Credential)
 	if err != nil || b.Provider == nil || b.Identity != nil || len(b.Credential) == 0 {
@@ -152,7 +156,7 @@ func fetchCatalog(ctx context.Context, kind, target string, bind func(context.Co
 	if json.Unmarshal(raw, &envelope) != nil || envelope.Error != nil {
 		return CatalogResult{}, "", errProvider
 	}
-	page, next, err := decodeCatalog(kind, raw)
+	page, next, err := decodeCatalog(kind, raw, exact, b.Credential)
 	if err != nil {
 		return CatalogResult{}, "", errProvider
 	}
@@ -172,7 +176,7 @@ func fetchCatalog(ctx context.Context, kind, target string, bind func(context.Co
 // some OpenAI IDs containing ':' cannot be routed by this installation.
 var catalogModelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,191}$`)
 
-func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
+func decodeCatalog(kind string, raw []byte, exact string, credential []byte) (CatalogResult, string, error) {
 	var page CatalogResult
 	if kind == "gemini" {
 		// https://aistudio.google.com/api-reference/models/list-models
@@ -205,8 +209,8 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 	}
 	if kind == "openai" {
 		// https://developers.openai.com/api/reference/resources/models/methods/list
-		// One unpaginated list. Apply the same total candidate budget as
-		// the paginated providers, independent of the response byte bound.
+		// One unpaginated list. Preflight examines the entire bounded
+		// response but retains only the requested ID. The picker stays capped.
 		var data struct {
 			Data []struct {
 				ID string `json:"id"`
@@ -215,7 +219,17 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 		if json.Unmarshal(raw, &data) != nil || data.Data == nil {
 			return CatalogResult{}, "", errProvider
 		}
+		seen := make(map[string]bool)
 		for _, m := range data.Data {
+			if exact != "" {
+				if m.ID == "" || seen[m.ID] || bytes.Contains([]byte(m.ID), credential) {
+					return CatalogResult{}, "", errProvider
+				}
+				seen[m.ID] = true
+				if m.ID != exact {
+					continue
+				}
+			}
 			if len(page.Models) == catalogPageSize*catalogMaxPages {
 				page.Partial = true
 				break

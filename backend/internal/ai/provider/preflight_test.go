@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -109,7 +110,7 @@ func TestModelPreflightPartial(t *testing.T) {
 		{"gemini", `{"models":[{"name":"models/model","supportedGenerationMethods":["generateContent"],"inputTokenLimit":384}]}`, 384},
 		{"gemini", `{"models":[{"name":"models/model","supportedGenerationMethods":["generateContent"],"outputTokenLimit":9000}]}`, 4096},
 	} {
-		list, _, err := decodeCatalog(tc.kind, []byte(tc.body))
+		list, _, err := decodeCatalog(tc.kind, []byte(tc.body), "", nil)
 		if err != nil || len(list.Models) != 1 {
 			t.Fatalf("decode: %v", err)
 		}
@@ -121,5 +122,41 @@ func TestModelPreflightPartial(t *testing.T) {
 		if err != nil || model.ContextLimit != nil || bytes.Contains(raw, []byte("PlanningLimit")) || !bytes.Contains(raw, []byte(`"ContextLimit":null`)) {
 			t.Fatalf("partial limit became observable: %s", raw)
 		}
+	}
+}
+
+func TestModelPreflightOpenAI(t *testing.T) {
+	var prefix strings.Builder
+	prefix.WriteString(`{"data":[`)
+	for n := range catalogMaxPages * catalogPageSize {
+		fmt.Fprintf(&prefix, `{"id":"model-%d"},`, n)
+	}
+	for _, tc := range []struct {
+		name, tail string
+		want       error
+	}{
+		{"exact", `{"id":"target"}`, nil},
+		{"absent", `{"id":"Target"}`, ErrModelUnavailable},
+		{"duplicate", `{"id":"target"},{"id":"target"}`, errProvider},
+		{"malformed", `{"id":"target"},{"id":7}`, errProvider},
+		{"reflection", `{"id":"target"},{"id":"test-secret"}`, errProvider},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Dependencies{Route: ai.Route{Kind: "openai", ID: "r", Revision: 1, Origin: "https://api.openai.com", Model: "target"}, Binder: &ai.Router{}}
+			key := []byte("test-secret")
+			calls := 0
+			listed, err := CheckMetadata(t.Context(), d, func(ctx context.Context, target string) (ai.CloudBinding, error) {
+				return ai.CloudBinding{Credential: key, Provider: metadataTransport(func(req *http.Request) (*http.Response, error) {
+					calls++
+					if req.Method != "GET" || req.URL.String() != target || target != "https://api.openai.com/v1/models" {
+						t.Fatal("unexpected metadata target")
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(prefix.String() + tc.tail + `]}`))}, nil
+				})}, nil
+			})
+			if err != tc.want || calls != 1 || !bytes.Equal(key, make([]byte, len(key))) || err == nil && (listed == nil || listed.ID != "target") || err != nil && listed != nil {
+				t.Fatalf("membership: %v, calls: %d", err, calls)
+			}
+		})
 	}
 }

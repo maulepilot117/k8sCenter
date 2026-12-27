@@ -138,6 +138,8 @@ func TestModelPreflightBindings(t *testing.T) {
 	router := &ai.Router{Destinations: &ai.DestinationPolicy{Internal: map[string]ai.InternalService{local: {Addresses: []netip.Addr{netip.MustParseAddr("10.0.0.7")}}}}}
 	for _, tc := range []struct{ kind, origin, path, model, extra, key string }{
 		{"lm-studio", "https://models.example", "/v1", "meta/muse-glimmer-1.5", `"auth":"bearer"`, secret},
+		{"lm-studio", "https://public.example", "/v1", "meta/muse-glimmer-1.5", `"auth":"bearer"`, secret},
+		{"vllm", "https://public.example", "/v1", "model", `"auth":"bearer"`, secret},
 		{"openrouter", "https://openrouter.ai", "/api/v1", "vendor/model", `"auth":"bearer","tenant":"org","upstream":"vendor"`, secret},
 		{"litellm", "https://gateway.example", "/v1", "alias", `"auth":"virtual","tenant":"org"`, secret},
 		{"bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com", "", "amazon.nova-lite-v1:0", `"region":"us-east-1","principal":"arn:aws:iam::123456789012:role/ai"`, `{"accessKeyId":"id","secretAccessKey":"key"}`},
@@ -158,7 +160,7 @@ func TestModelPreflightBindings(t *testing.T) {
 			}
 			route := ai.Route{ID: id, Revision: 2, Kind: tc.kind, Origin: tc.origin, FixedPath: tc.path, Model: tc.model}
 			calls, want := 0, 0
-			if tc.kind == "lm-studio" {
+			if tc.origin+tc.path == local {
 				route.TrustRef = "internal"
 				want = 1
 			}
@@ -174,7 +176,14 @@ func TestModelPreflightBindings(t *testing.T) {
 					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"meta/muse-glimmer-1.5"}]}`))}, nil
 				})}, nil
 			}
-			if limit, err := i.CheckProvider(t.Context(), route, []byte(tc.key), bind); err != nil || limit != nil || calls != want {
+			unpinned := &ai.Investigations{}
+			if err := configureInvestigationProviders(unpinned, router, ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := unpinned.CheckProvider(t.Context(), route, []byte(tc.key), bind); err != ai.ErrModelTrust {
+				t.Fatalf("unapproved route: %v", err)
+			}
+			if listed, err := i.CheckProvider(t.Context(), route, []byte(tc.key), bind); err != nil || listed != nil || calls != want {
 				t.Fatalf("approved check: %v calls %d", err, calls)
 			}
 			if _, err := i.CheckProvider(t.Context(), route, []byte("rotated"), bind); err != ai.ErrModelAuth {

@@ -40,6 +40,14 @@ func CheckMetadata(ctx context.Context, d Dependencies, bind ai.MetadataBinder) 
 	r := d.Route
 	switch r.Kind {
 	case "ollama", "lm-studio", "vllm":
+		if r.TrustRef != "internal" {
+			// Public deployments require an exact installation approval.
+			// Only approved private destinations support automatic discovery.
+			if r.TrustRef == "" && d.Gateway.Manual {
+				return nil, nil
+			}
+			return nil, errRejected
+		}
 		if bind == nil {
 			return nil, errRejected
 		}
@@ -66,7 +74,7 @@ func CheckMetadata(ctx context.Context, d Dependencies, bind ai.MetadataBinder) 
 		}
 		return nil, err
 	default:
-		list, err := Catalog(ctx, r.Kind, bind)
+		list, err := catalog(ctx, r.Kind, r.Model, bind)
 		if err == ErrDiscoveryUnsupported {
 			return nil, ctx.Err()
 		}
