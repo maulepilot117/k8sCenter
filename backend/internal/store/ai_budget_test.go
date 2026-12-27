@@ -11,6 +11,105 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
 
+func TestReadAdmissionBudget(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) {
+		ctx := t.Context()
+		s, l, a := consentFixture(t)
+		if err := s.SaveConsent(ctx, a.Consent); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.BeginDispatch(ctx, l, a); !errors.Is(err, contract.ErrBudgetExceeded) {
+			t.Fatalf("missing legacy budget: %v", err)
+		}
+		now := time.Now()
+		if err := s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), StartsAt: now.Add(-2 * time.Hour),
+			EndsAt: now.Add(-time.Hour), Calls: 1, Bytes: 4096, Tokens: 4096}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.BeginDispatch(ctx, l, a); !errors.Is(err, contract.ErrBudgetExceeded) {
+			t.Fatalf("expired legacy budget: %v", err)
+		}
+	})
+	for _, stage := range []string{"expired", "race"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			s, _, j, a := readAdmissionFixture(t)
+			if err := s.ConfigurePools(ctx, 2, 0, 0); err != nil {
+				t.Fatal(err)
+			}
+			var leases [2]contract.Lease
+			var attempts [2]contract.DispatchAttempt
+			for i := range 2 {
+				if i == 1 {
+					j.ID, j.Scope.InvestigationID, j.Scope.AgentPin = uuid.NewString(), uuid.NewString(), uuid.NewString()
+					j.InputRef = j.Scope.InvestigationID
+					if err := s.SetAgentRun(ctx, j.Scope, "", j.Deadline, 1); err != nil {
+						t.Fatal(err)
+					}
+					a.Consent.Scope, a.Consent.JobID, a.Consent.ID, a.AttemptID = j.Scope, j.ID, uuid.NewString(), uuid.NewString()
+				}
+				if err := s.AdmitThread(ctx, j, nil, "", 0); err != nil {
+					t.Fatal(err)
+				}
+				l, err := s.Claim(ctx, uuid.NewString(), "shared")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.SaveConsent(ctx, a.Consent); err != nil {
+					t.Fatal(err)
+				}
+				leases[i], attempts[i] = l, a
+			}
+			// Add the restriction after saving both consents. A cached
+			// optional decision cannot survive the reservation boundary.
+			now := time.Now()
+			b := contract.Budget{ID: uuid.NewString(), RouteID: j.Scope.RouteID, StartsAt: now.Add(-2 * time.Hour),
+				EndsAt: now.Add(time.Hour), Calls: 1, Bytes: 4096, Tokens: 4096}
+			if stage == "expired" {
+				b.EndsAt = now.Add(-time.Hour)
+				if err := s.CreateBudget(ctx, b); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.BeginDispatch(ctx, leases[0], attempts[0]); !errors.Is(err, contract.ErrBudgetExceeded) {
+					t.Fatalf("expired window: %v", err)
+				}
+				return
+			}
+			if err := s.CreateBudget(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			b.ID, b.RouteID, b.Calls = uuid.NewString(), "", 10
+			if err := s.CreateBudget(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			other, err := pgxpool.NewWithConfig(ctx, s.db.Pool.Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			start := make(chan struct{})
+			results := make(chan error, 2)
+			for i, st := range []*AIStore{s, NewAIStore(&DB{Pool: other}, "local", testAIKey)} {
+				go func() { <-start; results <- st.BeginDispatch(ctx, leases[i], attempts[i]) }()
+			}
+			close(start)
+			successfulReservations := 0
+			for range 2 {
+				if err := <-results; err == nil {
+					successfulReservations++
+				} else if !errors.Is(err, contract.ErrBudgetExceeded) {
+					t.Errorf("unexpected admission error: %v", err)
+				}
+			}
+			var rows int
+			err = s.db.Pool.QueryRow(ctx, "SELECT count(*) FROM ai_reservations").Scan(&rows)
+			if err != nil || successfulReservations != 1 || rows != 1 {
+				t.Fatalf("successful reservations=%d, rows=%d, err=%v", successfulReservations, rows, err)
+			}
+		})
+	}
+}
+
 func TestAIAttemptBudget(t *testing.T) {
 	ctx := t.Context()
 	pool := testDB(t)

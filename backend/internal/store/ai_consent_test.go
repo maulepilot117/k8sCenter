@@ -9,7 +9,229 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
 )
+
+func readAdmissionFixture(t *testing.T) (*AIStore, contract.ModelAccess, contract.Job, contract.DispatchAttempt) {
+	t.Helper()
+	ctx := t.Context()
+	s := aiQueueFixture(t)
+	if err := NewClusterStore(s.db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"); err != nil {
+		t.Fatal(err)
+	}
+	admin := &auth.User{ID: "admin", Roles: []string{"admin"}}
+	c, err := s.SaveConnection(ctx, admin.ID, contract.Connection{
+		Shared: true, Kind: "litellm", Endpoint: "https://gateway.example",
+	}, []byte("synthetic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.SaveModelAccess(ctx, admin, "local", contract.ModelAccess{
+		RouteID: c.ID, RouteRev: c.Revision, Model: "synthetic", Billing: contract.SharedCredential,
+		DataScope: contract.ModelChat, Audience: []string{"reader"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	end := now.Add(5 * time.Minute)
+	q := contract.Scope{ActorID: "reader", SessionID: uuid.NewString(), ReadPrincipal: "test-reader",
+		ClusterID: a.ClusterID, BindingID: a.BindingID, Generation: a.Generation, PolicyRev: a.PolicyRev,
+		AccessID: a.ID, AccessRev: a.Revision, RouteID: a.RouteID, RouteRev: a.RouteRev, Model: a.Model,
+		Intent: "chat", Profile: "restricted", Fields: []string{"prompt", "instructions", "output"},
+		InvestigationID: uuid.NewString(), AgentPin: uuid.NewString(), AgentID: "general", AgentRev: 1,
+		Since: now.Add(-time.Hour), Until: end, ExpiresAt: end, MaxBytes: 1 << 20}
+	j := contract.Job{ID: uuid.NewString(), Pool: "interactive", InputRef: q.InvestigationID, Deadline: end, Scope: q}
+	consent := contract.Consent{ID: uuid.NewString(), JobID: j.ID, Scope: q, Purpose: "investigation",
+		Automatic: true, Strict: true, Digest: [32]byte{1}, ExpiresAt: end}
+	if err := s.SetAgentRun(ctx, q, "", end, 1); err != nil {
+		t.Fatal(err)
+	}
+	max := contract.Usage{Bytes: 512, BytesKnown: true, InputTokens: 100, InputKnown: true, OutputTokens: 100, OutputKnown: true}
+	return s, a, j, contract.DispatchAttempt{Consent: consent, AttemptID: uuid.NewString(), Digest: consent.Digest, Maximum: max}
+}
+
+func TestReadAdmission(t *testing.T) {
+	for _, stage := range []string{"fresh", "revoked before claim", "revoked before save", "revoked before dispatch", "revoked in flight", "expired run", "policy failure", "stopped"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			s, access, j, a := readAdmissionFixture(t)
+			revoke := func() {
+				t.Helper()
+				access.Audience = nil
+				if _, err := s.SaveModelAccess(ctx, &auth.User{ID: access.OwnerID, Roles: []string{"admin"}}, j.Scope.ClusterID, access); err != nil {
+					t.Fatal(err)
+				}
+			}
+			thread := contract.Thread{ID: j.Scope.InvestigationID, ClusterID: j.Scope.ClusterID, OwnerID: j.Scope.ActorID, Data: []byte("{}")}
+			if err := s.AdmitThread(ctx, j, &thread, "", 0); err != nil {
+				t.Fatal(err)
+			}
+			if stage == "revoked before claim" {
+				revoke()
+				if l, err := s.Claim(ctx, "worker", "shared"); !errors.Is(err, contract.ErrDispatchDenied) || l.JobID != "" {
+					t.Fatalf("claimed revoked job: %+v, %v", l, err)
+				}
+				if _, err := s.Claim(ctx, "worker", "shared"); !errors.Is(err, contract.ErrNoJob) {
+					t.Fatalf("revoked job blocked queue: %v", err)
+				}
+				return
+			}
+			l, err := s.Claim(ctx, "worker", "shared")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stage == "revoked before save" {
+				revoke()
+				thread.Revision = 1
+				if err := s.SaveThread(ctx, thread, l, ""); !errors.Is(err, contract.ErrDispatchDenied) {
+					t.Errorf("saved worker state after revocation: %v", err)
+				}
+				if err := s.SaveConsent(ctx, a.Consent); !errors.Is(err, contract.ErrDispatchDenied) {
+					t.Fatalf("saved revoked selection: %v", err)
+				}
+				return
+			}
+			if err := s.SaveConsent(ctx, a.Consent); err != nil {
+				t.Fatal(err)
+			}
+			c, err := s.LoadConsent(ctx, j.Scope.ActorID, a.Consent.ID)
+			if err != nil || !matchConsent(c, a.Consent) {
+				t.Fatalf("read consent round trip: %v", err)
+			}
+			switch stage {
+			case "revoked before dispatch", "expired run":
+				if stage == "expired run" {
+					if err := s.ExpireAgentRun(ctx, j.Scope); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					revoke()
+				}
+				if err := s.BeginDispatch(ctx, l, a); !errors.Is(err, contract.ErrDispatchDenied) {
+					t.Fatalf("stale authority: %v", err)
+				}
+				return
+			case "policy failure":
+				if _, err := s.db.Pool.Exec(ctx, "ALTER TABLE ai_policies RENAME TO unavailable_policy"); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.BeginDispatch(ctx, l, a); err == nil || errors.Is(err, contract.ErrBudgetExceeded) {
+					t.Fatalf("policy lookup failure: %v", err)
+				}
+				return
+			}
+			bad := a
+			bad.Digest[0]++
+			if err := s.BeginDispatch(ctx, l, bad); !errors.Is(err, contract.ErrConsentRequired) {
+				t.Fatalf("changed digest: %v", err)
+			}
+			if err := s.BeginDispatch(ctx, l, a); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.CheckDispatch(ctx, l, a); err != nil {
+				t.Fatal(err)
+			}
+			if stage == "revoked in flight" || stage == "stopped" {
+				if stage == "stopped" {
+					q := j.Scope
+					if err := s.StopConsent(ctx, q.ActorID, q.SessionID, q.ClusterID, q.InvestigationID, uuid.NewString()); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					revoke()
+				}
+				if err := s.CheckDispatch(ctx, l, a); err == nil {
+					t.Fatal("live gate accepted revoked request")
+				}
+				if err := s.EndDispatch(ctx, l, a, contract.Usage{}, "uncertain"); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err := s.EndDispatch(ctx, l, a, contract.Usage{Bytes: 80, BytesKnown: true}, "success"); err != nil {
+				t.Fatal(err)
+			}
+			a.AttemptID = uuid.NewString()
+			if err := s.BeginDispatch(ctx, l, a); !errors.Is(err, contract.ErrConsentRequired) {
+				t.Fatalf("used consent admitted again: %v", err)
+			}
+			var accounted bool
+			err = s.db.Pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM ai_budgets)
+				AND NOT EXISTS(SELECT FROM ai_export_grants)
+				AND (SELECT count(*) FROM ai_reservations)=1
+				AND (SELECT count(*) FROM ai_audit_events WHERE action='dispatch' AND phase='outcome')=1
+				AND EXISTS(SELECT FROM ai_reservations r JOIN ai_dispatches d USING(attempt_id)
+				WHERE d.outcome='success' AND r.settled_at IS NOT NULL AND r.actual_bytes=80
+				AND r.actual_input_tokens IS NULL AND r.max_input_tokens=100
+				AND r.actual_output_tokens IS NULL AND r.max_output_tokens=100)`).Scan(&accounted)
+			if err != nil || !accounted {
+				t.Fatalf("read accounting incomplete: %v", err)
+			}
+		})
+	}
+}
+
+func TestInteractiveOnly(t *testing.T) {
+	s, _, j, a := readAdmissionFixture(t)
+	ctx := t.Context()
+	j.Pool = "background"
+	if _, err := s.Enqueue(ctx, j); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatalf("background read: %v", err)
+	}
+	j.Pool = "interactive"
+	for name, mutate := range map[string]func(*contract.Scope){
+		"session":    func(q *contract.Scope) { q.SessionID = "" },
+		"policy":     func(q *contract.Scope) { q.PolicyRev++ },
+		"assignment": func(q *contract.Scope) { q.AssignmentID = uuid.NewString() },
+	} {
+		q := j.Scope
+		q.InvestigationID, q.AgentPin = uuid.NewString(), uuid.NewString()
+		mutate(&q)
+		if err := s.SetAgentRun(ctx, q, "", j.Deadline, 1); !errors.Is(err, contract.ErrDispatchDenied) {
+			t.Errorf("inconsistent %s pin: %v", name, err)
+		}
+	}
+	for name, mutate := range map[string]func(*contract.Consent){
+		"probe":    func(c *contract.Consent) { c.Purpose = "probe" },
+		"monitor":  func(c *contract.Consent) { c.Purpose = "monitor" },
+		"write":    func(c *contract.Consent) { c.Scope.Intent = "write" },
+		"remote":   func(c *contract.Consent) { c.Scope.Tools = []string{"remote"} },
+		"reusable": func(c *contract.Consent) { c.Strict = false },
+		"dual":     func(c *contract.Consent) { c.GrantID = uuid.NewString() },
+	} {
+		c := a.Consent
+		mutate(&c)
+		if err := new(AIStore).SaveConsent(ctx, c); !errors.Is(err, contract.ErrDispatchDenied) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := s.AdmitThread(ctx, j, nil, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Claim(ctx, "worker", "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reserve(ctx, a.AttemptID, j.Scope, a.Maximum); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Errorf("standalone reservation: %v", err)
+	}
+	if err := s.BeginTransfer(ctx, l, a.AttemptID); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Errorf("standalone transfer: %v", err)
+	}
+	if err := s.MarkSubmitted(ctx, l, uuid.NewString()); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatalf("write via read lease: %v", err)
+	}
+	if err := s.Finish(ctx, l, "waiting"); err != nil {
+		t.Fatal(err)
+	}
+	next := j
+	next.ID, next.Scope.AgentPin = uuid.NewString(), uuid.NewString()
+	next.Scope.AccessID, next.Scope.AccessRev, next.Scope.ReadPrincipal = "", 0, ""
+	if err := s.AdmitHandoff(ctx, next, nil, j.ID, l.Epoch, j.Scope.AgentPin, 1); !errors.Is(err, contract.ErrDispatchDenied) {
+		t.Fatalf("handoff via read lease: %v", err)
+	}
+}
 
 func consentFixture(t *testing.T) (*AIStore, contract.Lease, contract.DispatchAttempt) {
 	t.Helper()

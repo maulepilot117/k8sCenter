@@ -25,6 +25,20 @@ func agentRunKey(q contract.Scope) ([]byte, []byte) {
 // SetAgentRun creates exactly one generation, or advances the current one.
 // Delayed handoffs cannot restore a stale pin, extend a deadline or raise a ceiling.
 func (s *AIStore) SetAgentRun(ctx context.Context, q contract.Scope, previous string, end time.Time, level int) error {
+	if hasReadSelection(q) {
+		if previous != "" || level != 1 || !q.ModelRead() {
+			return contract.ErrDispatchDenied
+		}
+		// Validate the exact stored fingerprint and live selection together.
+		// Roll back the pin if the choice changed during run creation.
+		return s.queueTx(ctx, func(tx pgx.Tx) error {
+			if err := setAgentRun(ctx, tx, q, previous, end, level); err != nil {
+				return err
+			}
+			_, err := s.checkModelAccess(ctx, tx, q)
+			return err
+		})
+	}
 	return setAgentRun(ctx, s.db.Pool, q, previous, end, level)
 }
 

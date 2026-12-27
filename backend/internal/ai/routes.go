@@ -1,11 +1,14 @@
 package ai
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 )
@@ -104,7 +107,23 @@ func (r *Router) Resolve(ctx context.Context, s contract.Scope) (Route, error) {
 	if err != nil {
 		return Route{}, err
 	}
-	if !permitsRoute(p, s) {
+	var access contract.ModelAccess
+	if s.AccessID != "" {
+		store, ok := r.Store.(interface {
+			ModelAccess(context.Context, string, string, string) (contract.ModelAccess, error)
+		})
+		if !ok || !validScope(s, time.Now()) || !ValidPolicies(p) || len(p.Grants) != 0 ||
+			p.ClusterID != s.ClusterID || p.BindingID != s.BindingID || p.Generation != s.Generation || p.Revision != s.PolicyRev {
+			return Route{}, contract.ErrConnectionNotFound
+		}
+		access, err = store.ModelAccess(ctx, s.ActorID, s.ClusterID, s.AccessID)
+		if err != nil {
+			return Route{}, dispatchError(err)
+		}
+		if !access.MatchesRead(s) {
+			return Route{}, contract.ErrConnectionNotFound
+		}
+	} else if !permitsRoute(p, s) {
 		return Route{}, contract.ErrConnectionNotFound
 	}
 	c, err := r.Store.Connection(ctx, s.ActorID, s.RouteID, s.RouteRev)
@@ -112,6 +131,7 @@ func (r *Router) Resolve(ctx context.Context, s contract.Scope) (Route, error) {
 		return Route{}, err
 	}
 	if c.ID != s.RouteID || c.Revision != s.RouteRev || c.Revoked || !c.HasCredential ||
+		s.AccessID != "" && !readConnection(c, s.ActorID, access) ||
 		(!c.Shared && (c.OwnerID != s.ActorID || !validUUID(c.TemplateID) || c.TemplateRev < 1)) {
 		return Route{}, contract.ErrConnectionNotFound
 	}
@@ -122,6 +142,17 @@ func (r *Router) Resolve(ctx context.Context, s contract.Scope) (Route, error) {
 	u, _ := url.Parse(c.Endpoint)
 	return Route{connection: c, ID: c.ID, Revision: c.Revision, OwnerID: c.OwnerID, Kind: c.Kind,
 		Origin: u.Scheme + "://" + u.Host, FixedPath: u.Path, TrustRef: c.TrustRef, Model: s.Model}, nil
+}
+
+// pinReadCredential binds a trusted private endpoint to the selected model
+// and credential revision. No credential survives preparation.
+func (r Route) pinReadCredential(key []byte) Route {
+	if r.TrustRef == "internal" && (r.Kind == "lm-studio" || r.Kind == "ollama" || r.Kind == "vllm") {
+		r.localDigest = sha256.Sum256(key)
+		r.localModel = r.Model
+		r.localNoAuth = bytes.Equal(key, []byte("no-auth"))
+	}
+	return r
 }
 
 // bind is private to the backend. Future dispatch must call it per attempt
@@ -136,8 +167,15 @@ func (r *Router) bindExpected(ctx context.Context, s contract.Scope, expected *R
 	if err != nil {
 		return nil, nil, err
 	}
-	if expected != nil && *expected != route {
-		return nil, nil, contract.ErrConnectionNotFound
+	if expected != nil {
+		want := *expected
+		if s.AccessID != "" {
+			// Compare the private credential pin after loading the key below.
+			want.localDigest, want.localModel, want.localNoAuth = [32]byte{}, "", false
+		}
+		if want != route {
+			return nil, nil, contract.ErrConnectionNotFound
+		}
 	}
 	var model *ModelTimeouts
 	if ctx.Value(modelRequestKey{}) == true {
@@ -154,7 +192,7 @@ func (r *Router) bindExpected(ctx context.Context, s contract.Scope, expected *R
 		return nil, nil, contract.ErrConnectionNotFound
 	}
 	key, err := r.Store.ConnectionCredential(ctx, s.ActorID, route.connection)
-	if err != nil || len(key) == 0 {
+	if err != nil || len(key) == 0 || s.AccessID != "" && (expected == nil || *expected != route.pinReadCredential(key)) {
 		clear(key)
 		return nil, nil, errors.New("AI credential unavailable")
 	}

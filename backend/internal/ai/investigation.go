@@ -32,8 +32,9 @@ type ThreadStore interface {
 }
 
 type InvestigationInput struct {
-	AccessID     string                     `json:"accessId,omitempty"`
-	AccessRev    int64                      `json:"accessRev,omitempty"`
+	// In-process only until the model selection API is available.
+	AccessID     string                     `json:"-"`
+	AccessRev    int64                      `json:"-"`
 	PolicyRev    int64                      `json:"policyRev,omitempty"`
 	MemoryID     string                     `json:"memoryId,omitempty"`
 	JobID        string                     `json:"jobId,omitempty"`
@@ -172,6 +173,8 @@ type investigation struct {
 	pending                             []contract.ToolProposal
 	preview                             contract.TransferPreview
 	model                               Model
+	launchContext                       *int64
+	launchPlanning                      int64
 	attempt                             string
 	consent                             contract.Consent
 	digest                              [32]byte
@@ -260,7 +263,21 @@ func (i *Investigations) live(ctx context.Context, owner, session string) (*auth
 }
 
 func (i *Investigations) launch(ctx context.Context, u *auth.User, cluster, id string, in InvestigationInput) (contract.Scope, error) {
-	if u == nil || u.Scope != "" || in.AccessID != "" || in.AccessRev != 0 || !validUUID(in.GrantID) || in.contextual() && in.Generation == "" {
+	if in.AccessID != "" || in.AccessRev != 0 {
+		if in.GrantID != "" || in.AssignmentID != "" || !validUUID(in.AccessID) || in.AccessRev < 1 {
+			return contract.Scope{}, contract.ErrDispatchDenied
+		}
+		d, err := i.svc.ResolveRead(ctx, u, cluster, in)
+		if err != nil {
+			return contract.Scope{}, err
+		}
+		if !d.Allowed {
+			return contract.Scope{}, contract.ErrDispatchDenied
+		}
+		d.Scope.InvestigationID, d.Scope.Groups = id, nil
+		return d.Scope, nil
+	}
+	if u == nil || u.Scope != "" || !validUUID(in.GrantID) || in.contextual() && in.Generation == "" {
 		return contract.Scope{}, contract.ErrDispatchDenied
 	}
 	user, end, err := i.live(ctx, u.ID, u.SessionID)
@@ -325,8 +342,11 @@ func (i *Investigations) check(grant string) func(context.Context, contract.Scop
 			}
 		}
 		if q.AccessID != "" || q.AccessRev != 0 || q.ReadPrincipal != "" {
-			if grant != "" || i.svc.RecheckRead(ctx, u, q) != nil {
+			if grant != "" {
 				return denied(), contract.ErrDispatchDenied
+			}
+			if err := i.svc.RecheckRead(ctx, u, q); err != nil {
+				return denied(), err
 			}
 			q.Groups = slices.Clone(u.KubernetesGroups)
 			return contract.Decision{Allowed: true, Scope: q, Level: 1}, nil
@@ -356,6 +376,17 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 	}
 	r := &investigation{id: id, owner: q.ActorID, session: q.SessionID, cluster: cluster,
 		h: history{TimingV2: true, ID: id, Temporary: in.Temporary, KubernetesUsername: u.KubernetesUsername}}
+	if q.AccessID != "" {
+		m, err := i.svc.CheckModel(ctx, u, contract.ModelAccess{
+			ID: q.AccessID, Revision: q.AccessRev, ClusterID: q.ClusterID,
+			BindingID: q.BindingID, Generation: q.Generation, PolicyRev: q.PolicyRev,
+			RouteID: q.RouteID, RouteRev: q.RouteRev, Model: q.Model,
+		})
+		if err != nil {
+			return "", err
+		}
+		r.launchContext, r.launchPlanning = m.ContextLimit, m.PlanningLimit
+	}
 	if in.MemoryID != "" {
 		m, err := i.modelMemory(ctx, u, q, memoryPin{id: in.MemoryID})
 		if err != nil {
@@ -393,8 +424,16 @@ func (i *Investigations) Start(ctx context.Context, u *auth.User, cluster string
 }
 
 func validateQuestion(q contract.Scope, in InvestigationInput) error {
-	if len(in.Message) > 16<<10 || strings.TrimSpace(in.Message) == "" || !safeText([]byte(in.Message)) ||
-		in.Target != "" && q.ContextTarget != "" && in.Target != q.ContextTarget ||
+	if len(in.Message) > 16<<10 || strings.TrimSpace(in.Message) == "" || !safeText([]byte(in.Message)) {
+		return contract.ErrDispatchDenied
+	}
+	if q.AccessID != "" {
+		if in.Tool != "" || in.Target != "" && in.Target != q.ContextTarget {
+			return contract.ErrDispatchDenied
+		}
+		return nil
+	}
+	if in.Target != "" && q.ContextTarget != "" && in.Target != q.ContextTarget ||
 		(in.Tool == "") != (in.Target == "") || in.Tool != "" && (!slices.Contains(q.Tools, in.Tool) || !slices.Contains(q.Targets, in.Target)) {
 		return contract.ErrDispatchDenied
 	}
@@ -464,7 +503,13 @@ func (i *Investigations) queue(ctx context.Context, r *investigation, in Investi
 		r.collected = nil
 		r.finalAnswer = false
 	}
-	if in.Tool != "" {
+	if previous == "" && q.AccessID != "" && q.Intent == "investigate" {
+		// Collect the approved baseline even on models without tool support.
+		args, _ := json.Marshal(map[string]string{"target": q.ContextTarget})
+		for _, id := range q.Tools {
+			r.pending = append(r.pending, contract.ToolProposal{Name: id, Arguments: args})
+		}
+	} else if in.Tool != "" {
 		args, _ := json.Marshal(map[string]string{"target": in.Target})
 		r.pending = []contract.ToolProposal{{Name: in.Tool, Arguments: args}}
 		if previous == "" && q.Intent == "investigate" && slices.Contains(q.Tools, "deployment-status") {
@@ -493,8 +538,13 @@ func (i *Investigations) Change(ctx context.Context, u *auth.User, cluster, id s
 		return contract.ErrConflict
 	}
 	// Changing a model-access destination requires a fresh conversation.
-	if q := r.run.Scope(); q.AccessID != "" && (handoff || in.GrantID != "" || in.Target != "" || in.Tool != "" || i.svc.RecheckRead(ctx, u, q) != nil) {
-		return contract.ErrDispatchDenied
+	if q := r.run.Scope(); q.AccessID != "" {
+		if handoff || in.GrantID != "" || in.Target != "" || in.Tool != "" {
+			return contract.ErrDispatchDenied
+		}
+		if err := i.svc.RecheckRead(ctx, u, q); err != nil {
+			return err
+		}
 	}
 	// A handoff keeps the thread ID but changes its destination and consent.
 	// Match the reviewed job under the same lock used to queue the next turn.

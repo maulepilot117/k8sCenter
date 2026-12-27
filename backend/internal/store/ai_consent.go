@@ -32,6 +32,47 @@ func consentPool(purpose string) string {
 	return "interactive"
 }
 
+// Resolve the effective payer and access revision from this transaction.
+// A governance marker, even an empty explicit policy, requires the grant
+// path. A budget marker only affects admission, never confers authority.
+func (s *AIStore) checkModelAccess(ctx context.Context, tx pgx.Tx, q contract.Scope) (contract.ModelAccess, error) {
+	if !q.ModelRead() || !validBudgetID(q.AgentPin) || !validBudgetID(q.InvestigationID) ||
+		!contract.ValidBudgetScope(q, time.Now()) || q.Since.IsZero() || !q.Until.Equal(q.ExpiresAt) {
+		return contract.ModelAccess{}, contract.ErrDispatchDenied
+	}
+	a, _, err := s.resolveModelTx(ctx, tx, q.ActorID, q.ClusterID, q.AccessID, false)
+	if err != nil {
+		return contract.ModelAccess{}, err
+	}
+	if !a.MatchesRead(q) {
+		return contract.ModelAccess{}, contract.ErrDispatchDenied
+	}
+	key, hash := agentRunKey(q)
+	tag, err := tx.Exec(ctx, `SELECT 1 FROM ai_agent_runs r
+		JOIN ai_agents ag ON ag.id=r.agent_id
+		JOIN ai_agent_revisions v ON v.agent_id=r.agent_id AND v.revision=r.revision
+		WHERE r.run_key=$1 AND r.scope_hash=$2 AND r.pin=$3 AND r.agent_id=$4 AND r.revision=$5
+		AND r.max_level=1 AND r.deadline>clock_timestamp() AND v.state='published'
+		AND ag.active>=r.revision AND v.disable_epoch=ag.disable_epoch
+		AND NOT EXISTS(SELECT FROM ai_export_grants WHERE policy_id=$6)`,
+		key, hash, q.AgentPin, q.AgentID, q.AgentRev, a.PolicyID)
+	if err != nil {
+		return contract.ModelAccess{}, err
+	}
+	if tag.RowsAffected() != 1 {
+		return contract.ModelAccess{}, contract.ErrDispatchDenied
+	}
+	return a, nil
+}
+
+func (s *AIStore) checkConsentAuthority(ctx context.Context, tx pgx.Tx, c contract.Consent) error {
+	if c.ModelRead() {
+		_, err := s.checkModelAccess(ctx, tx, c.Scope)
+		return err
+	}
+	return s.checkConsentGrant(ctx, tx, c)
+}
+
 // Recheck registration, policy, route revision and credential. The dispatcher
 // separately evaluates encrypted rules, agent and source permissions.
 func (s *AIStore) checkConsentGrant(ctx context.Context, tx pgx.Tx, c contract.Consent) error {
@@ -85,8 +126,8 @@ func (s *AIStore) checkConsentGrant(ctx context.Context, tx pgx.Tx, c contract.C
 // rotates the only encrypted copy without changing the scope fingerprint.
 func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 	q := c.Scope
-	if !c.GrantBacked() || c.Automatic && c.Purpose != "investigation" ||
-		!validBudgetID(c.ID) || !validBudgetID(c.JobID) || !validBudgetID(c.GrantID) ||
+	if !(c.ModelRead() || c.GrantBacked() && validBudgetID(c.GrantID)) || c.Automatic && c.Purpose != "investigation" ||
+		!validBudgetID(c.ID) || !validBudgetID(c.JobID) ||
 		!validJobText(q.InvestigationID) || c.Digest == ([32]byte{}) || q.MaxBytes <= 0 || c.ExpiresAt.After(q.ExpiresAt) {
 		return contract.ErrDispatchDenied
 	}
@@ -120,7 +161,7 @@ func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 		if !contract.SameScope(j.Scope, q) {
 			return contract.ErrDispatchDenied
 		}
-		if err = s.checkConsentGrant(ctx, tx, c); err != nil {
+		if err = s.checkConsentAuthority(ctx, tx, c); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(j.Scope)
@@ -129,11 +170,11 @@ func (s *AIStore) SaveConsent(ctx context.Context, c contract.Consent) error {
 		}
 		hash := sha256.Sum256(raw)
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_consents
-		    (id,job_id,grant_id,policy_revision,purpose,strict,digest,scope_hash,stop_key,expires_at,automatic)
-		    SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::timestamptz,$11
+		    (id,job_id,grant_id,policy_revision,purpose,strict,digest,scope_hash,stop_key,expires_at,automatic,access_id)
+		    SELECT $1,$2,NULLIF($3,'')::uuid,$4,$5,$6,$7,$8,$9,$10::timestamptz,$11,NULLIF($12,'')::uuid
 		    WHERE $10>clock_timestamp() AND $10<=clock_timestamp()+interval '15 minutes'
 		    AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=$9)
-		    ON CONFLICT (id) DO NOTHING`, c.ID, c.JobID, c.GrantID, q.PolicyRev, c.Purpose, c.Strict, c.Digest[:], hash[:], consentKey(q), c.ExpiresAt, c.Automatic)
+		    ON CONFLICT (id) DO NOTHING`, c.ID, c.JobID, c.GrantID, q.PolicyRev, c.Purpose, c.Strict, c.Digest[:], hash[:], consentKey(q), c.ExpiresAt, c.Automatic, q.AccessID)
 		if err != nil {
 			return err
 		}
@@ -181,14 +222,14 @@ func (s *AIStore) loadConsent(ctx context.Context, db connectionReader, actor, i
 	var version int
 	var deadline time.Time
 	var revision int64
-	var hasAccess bool
-	err := db.QueryRow(ctx, `SELECT c.job_id::text,coalesce(c.grant_id::text,''),c.access_id IS NOT NULL,
+	var accessID string
+	err := db.QueryRow(ctx, `SELECT c.job_id::text,coalesce(c.grant_id::text,''),coalesce(c.access_id::text,''),
 	    c.policy_revision,c.purpose,c.strict,c.automatic,c.digest,c.expires_at,c.scope_hash,c.stop_key,
 	    j.deadline,j.ciphertext,j.key_version FROM ai_consents c JOIN ai_jobs j ON j.id=c.job_id
 	    WHERE c.id=$1 AND j.owner_id=$2 AND j.pool=CASE WHEN c.purpose='monitor' THEN 'background' ELSE 'interactive' END AND c.expires_at>clock_timestamp()
 	    AND j.status IN ('queued','waiting','running') AND j.deadline>clock_timestamp() AND j.operation_id IS NULL AND (`+liveWait+`)
 	    AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=c.stop_key)`, id, actor).
-		Scan(&c.JobID, &c.GrantID, &hasAccess, &revision, &c.Purpose, &c.Strict, &c.Automatic, &digest,
+		Scan(&c.JobID, &c.GrantID, &accessID, &revision, &c.Purpose, &c.Strict, &c.Automatic, &digest,
 			&c.ExpiresAt, &hash, &key, &deadline, &ciphertext, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return contract.Consent{}, contract.ErrConsentRequired
@@ -208,8 +249,7 @@ func (s *AIStore) loadConsent(ctx context.Context, db connectionReader, actor, i
 	c.ID = id
 	c.ExpiresAt = c.ExpiresAt.UTC()
 	c.Scope = j.Scope
-	// Only the legacy grant path can currently authorize a transfer.
-	if hasAccess || !c.GrantBacked() || !validBudgetID(c.GrantID) {
+	if accessID != j.Scope.AccessID || !(c.ModelRead() || c.GrantBacked() && validBudgetID(c.GrantID)) {
 		return contract.Consent{}, contract.ErrDispatchDenied
 	}
 	c.Scope.Groups = nil
@@ -351,7 +391,7 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 		if !matchConsent(saved, c) || !saved.ExpiresAt.Equal(c.ExpiresAt.Truncate(time.Microsecond)) {
 			return contract.ErrConsentRequired
 		}
-		if err = s.checkConsentGrant(ctx, tx, c); err != nil {
+		if err = s.checkConsentAuthority(ctx, tx, c); err != nil {
 			return err
 		}
 		// Pinned investigations may have several jobs and generations.
@@ -397,7 +437,7 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 		if err = dispatchAudit(ctx, tx, a, contract.Usage{}, ""); err != nil {
 			return err
 		}
-		if err = reserveBudget(ctx, tx, a.AttemptID, q, a.Maximum); err != nil {
+		if err = s.reserveBudget(ctx, tx, a.AttemptID, q, a.Maximum); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_dispatches(attempt_id,consent_id,epoch,digest) VALUES($1,$2,$3,$4)`, a.AttemptID, c.ID, l.Epoch, a.Digest[:])
@@ -419,7 +459,7 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 		// The budget lock can block behind a concurrent reservation. A
 		// fresh snapshot here avoids consuming a strict approval under a
 		// policy or destination superseded during that wait.
-		return s.checkConsentGrant(ctx, tx, c)
+		return s.checkConsentAuthority(ctx, tx, c)
 	})
 }
 
@@ -428,7 +468,7 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 // can authenticate a closed consent without authorizing another transfer.
 func (s *AIStore) checkAttempt(ctx context.Context, tx pgx.Tx, l contract.Lease, a contract.DispatchAttempt) (bool, error) {
 	c := a.Consent
-	if !c.GrantBacked() || !validBudgetID(a.AttemptID) || !validBudgetID(c.ID) || l.JobID != c.JobID || !validBudgetID(l.JobID) || !a.Maximum.ValidMaximum() {
+	if !(c.GrantBacked() || c.ModelRead()) || !validBudgetID(a.AttemptID) || !validBudgetID(c.ID) || l.JobID != c.JobID || !validBudgetID(l.JobID) || !a.Maximum.ValidMaximum() {
 		return false, contract.ErrDispatchDenied
 	}
 	var live bool
@@ -440,12 +480,13 @@ func (s *AIStore) checkAttempt(ctx context.Context, tx pgx.Tx, l contract.Lease,
 	    j.deadline,j.ciphertext,j.key_version FROM ai_jobs j JOIN ai_dispatches d ON j.attempt_id=d.attempt_id
 	    JOIN ai_consents c ON c.id=d.consent_id AND c.job_id=j.id JOIN ai_reservations r ON r.attempt_id=d.attempt_id
 	    WHERE j.id=$1 AND (j.worker_id=$2 OR j.status='uncertain') AND j.epoch=$3 AND d.epoch=j.epoch AND j.owner_id=$4
-	    AND d.attempt_id=$5 AND d.digest=$6 AND d.outcome IS NULL AND c.id=$7 AND c.digest=$8 AND c.grant_id=$9
+	    AND d.attempt_id=$5 AND d.digest=$6 AND d.outcome IS NULL AND c.id=$7 AND c.digest=$8
+	    AND coalesce(c.grant_id::text,'')=$9 AND coalesce(c.access_id::text,'')=$20
 	    AND c.purpose=$10 AND c.strict=$11 AND c.expires_at=$12 AND r.settled_at IS NULL
 	    AND r.max_bytes=$13 AND r.max_input_tokens=$14 AND r.max_output_tokens=$15
 	    AND (r.max_cost_micros IS NOT NULL)=$16 AND coalesce(r.max_cost_micros,0)=$17 AND r.currency=$18 AND c.automatic=$19`,
 		l.JobID, l.WorkerID, l.Epoch, c.Scope.ActorID, a.AttemptID, a.Digest[:], c.ID, c.Digest[:], c.GrantID, c.Purpose, c.Strict, c.ExpiresAt,
-		m.Bytes, m.InputTokens, m.OutputTokens, m.CostKnown, m.CostMicros, m.Currency, c.Automatic).Scan(&live, &deadline, &ciphertext, &version)
+		m.Bytes, m.InputTokens, m.OutputTokens, m.CostKnown, m.CostMicros, m.Currency, c.Automatic, c.Scope.AccessID).Scan(&live, &deadline, &ciphertext, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, contract.ErrConflict
 	}
@@ -464,7 +505,7 @@ func (s *AIStore) checkAttempt(ctx context.Context, tx pgx.Tx, l contract.Lease,
 
 func (s *AIStore) CheckDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt) error {
 	return s.queueTx(ctx, func(tx pgx.Tx) error {
-		if err := s.checkConsentGrant(ctx, tx, a.Consent); err != nil {
+		if err := s.checkConsentAuthority(ctx, tx, a.Consent); err != nil {
 			return err
 		}
 		live, err := s.checkAttempt(ctx, tx, l, a)

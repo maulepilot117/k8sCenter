@@ -10,47 +10,16 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
 
-// readSelectors is the complete set of permissions for one interactive read.
-// Related resources are evidence sources, never additional selectable roots.
+// Keep Kubernetes syntax and the projection allowlist at the live boundary.
 func readSelectors(intent, raw string) (contract.Scope, bool) {
-	q := contract.Scope{Intent: intent, ContextTarget: raw, AgentRev: 1, Profile: "restricted", MaxBytes: 1 << 20,
-		Fields: []string{"prompt", "instructions", "output"}}
-	switch intent {
-	case "chat":
-		q.AgentID = "general"
-		return q, raw == ""
-	case "investigate":
-		if !AnalysisTarget("metadata", raw) {
-			return contract.Scope{}, false
-		}
-		_, ns, _, _, kind := NativeTarget(raw)
-		q.AgentID = "sre"
-		q.Namespaces = []string{ns}
-		q.Targets = []string{raw}
-		q.Tools = []string{"metadata", "events"}
-		q.Fields = append(q.Fields, "metadata", "event")
-		if kind == "Deployment" {
-			q.Tools = append(q.Tools, "deployment-status")
-			q.Fields = append(q.Fields, "status")
-		}
-		if kind == "Deployment" || kind == "Pod" {
-			q.Tools = append(q.Tools, "dependency-graph")
-			q.Fields = append(q.Fields, "graph")
-		}
-		return q, true
-	default:
+	if intent == "investigate" && !AnalysisTarget("metadata", raw) {
 		return contract.Scope{}, false
 	}
+	return contract.ReadSelectors(intent, raw)
 }
 
 func validReadShape(q contract.Scope) bool {
-	expected, ok := readSelectors(q.Intent, q.ContextTarget)
-	return ok && validModelReference(q) && validIdentity(q.ReadPrincipal) &&
-		validUUID(q.BindingID) && validUUID(q.RouteID) && q.LogUntil.IsZero() &&
-		q.AgentID == expected.AgentID && q.AgentRev == expected.AgentRev && q.Profile == expected.Profile &&
-		q.MaxBytes > 0 && q.MaxBytes <= expected.MaxBytes &&
-		slices.Equal(q.Namespaces, expected.Namespaces) && slices.Equal(q.Targets, expected.Targets) &&
-		slices.Equal(q.Tools, expected.Tools) && slices.Equal(q.Fields, expected.Fields)
+	return q.ModelRead() && validUUID(q.BindingID) && validUUID(q.RouteID) && (q.Intent == "chat" || AnalysisTarget("metadata", q.ContextTarget))
 }
 
 // ResolveRead authorizes only the selected model and an optional exact root.
@@ -137,10 +106,6 @@ func (s *Service) resolveLiveRead(ctx context.Context, u *auth.User, q contract.
 	if err != nil {
 		return denied(), dispatchError(err)
 	}
-	if a.ID != q.AccessID || a.Revision != q.AccessRev || a.ClusterID != q.ClusterID ||
-		a.Governed || !validUUID(a.PolicyID) || a.DataScope != contract.ModelSummaries && !(q.Intent == "chat" && a.DataScope == contract.ModelChat) {
-		return denied(), contract.ErrDispatchDenied
-	}
 	p, err := s.Store.Policies(ctx, q.ClusterID)
 	if err != nil {
 		return denied(), dispatchError(err)
@@ -156,11 +121,8 @@ func (s *Service) resolveLiveRead(ctx context.Context, u *auth.User, q contract.
 		}
 		q.Generation, q.BindingID, q.PolicyRev = a.Generation, a.BindingID, a.PolicyRev
 		q.Model, q.RouteID, q.RouteRev = a.Model, a.RouteID, a.RouteRev
-	} else if q.Generation != a.Generation || q.BindingID != a.BindingID || q.PolicyRev != a.PolicyRev ||
-		q.Model != a.Model || q.RouteID != a.RouteID || q.RouteRev != a.RouteRev {
-		return denied(), contract.ErrDispatchDenied
 	}
-	if !validScope(q, time.Now()) || !s.readDestination(ctx, q.ActorID, a) || ctx.Err() != nil || !q.ExpiresAt.After(time.Now()) {
+	if !a.MatchesRead(q) || !validScope(q, time.Now()) || !s.readDestination(ctx, q.ActorID, a) || ctx.Err() != nil || !q.ExpiresAt.After(time.Now()) {
 		return denied(), contract.ErrDispatchDenied
 	}
 	d := contract.Decision{Allowed: true, Level: 1, Scope: q}
@@ -192,11 +154,17 @@ func (s *Service) resolveLiveRead(ctx context.Context, u *auth.User, q contract.
 // Enforce installation routing restrictions without decrypting a credential.
 func (s *Service) readDestination(ctx context.Context, actor string, a contract.ModelAccess) bool {
 	c, err := s.Router.Store.Connection(ctx, actor, a.RouteID, a.RouteRev)
-	if err != nil || c.ID != a.RouteID || c.Revision != a.RouteRev || c.Revoked || !c.HasCredential ||
-		!validUUID(a.TemplateID) || a.TemplateRev < 1 || !validIdentity(a.OwnerID) {
+	if err != nil || c.ID != a.RouteID || c.Revision != a.RouteRev || c.Revoked || !c.HasCredential {
 		return false
 	}
 	if approved, err := s.Router.Prepare(c); err != nil || approved != c {
+		return false
+	}
+	return readConnection(c, actor, a)
+}
+
+func readConnection(c contract.Connection, actor string, a contract.ModelAccess) bool {
+	if !validUUID(a.TemplateID) || a.TemplateRev < 1 || !validIdentity(a.OwnerID) {
 		return false
 	}
 	switch a.Billing {

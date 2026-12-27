@@ -50,6 +50,10 @@ func (s *AIStore) CreateBudget(ctx context.Context, b contract.Budget) error {
 // Reserve binds one call to a durable allow attempt. A retry must have its
 // own attempt and a new reservation, including after an ambiguous commit.
 func (s *AIStore) Reserve(ctx context.Context, attemptID string, scope contract.Scope, maximum contract.Usage) error {
+	// Only BeginDispatch can bind a model read to a live lease and consent.
+	if hasReadSelection(scope) {
+		return contract.ErrDispatchDenied
+	}
 	if !validBudgetID(attemptID) {
 		return contract.ErrInvalidUsage
 	}
@@ -81,19 +85,29 @@ func (s *AIStore) Reserve(ctx context.Context, attemptID string, scope contract.
 			scope.MaxBytes > 0 && maximum.Bytes > scope.MaxBytes {
 			return contract.ErrInvalidUsage
 		}
-		return reserveBudget(ctx, tx, attemptID, scope, maximum)
+		return s.reserveBudget(ctx, tx, attemptID, scope, maximum)
 	})
 }
 
 const matchingBudgets = `(actor_id='' OR actor_id=$1) AND (binding_id='' OR binding_id=$2)
     AND (route_id='' OR route_id=$3) AND (agent_id='' OR agent_id=$4) AND (model='' OR model=$5)`
 
-func reserveBudget(ctx context.Context, tx pgx.Tx, attemptID string, scope contract.Scope, maximum contract.Usage) error {
+func (s *AIStore) reserveBudget(ctx context.Context, tx pgx.Tx, attemptID string, scope contract.Scope, maximum contract.Usage) error {
 	// SHARE permits concurrent admissions but excludes inserting a new
 	// ceiling during the check. Lock future windows too in case one opens
 	// while waiting for an earlier reservation.
 	if _, err := tx.Exec(ctx, "LOCK TABLE ai_budgets IN SHARE MODE"); err != nil {
 		return err
+	}
+	// Resolve after taking SHARE. A concurrent insert, including an expired
+	// window on a related route, must not race an optional decision.
+	optional := false
+	if hasReadSelection(scope) {
+		a, err := s.checkModelAccess(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
+		optional = !a.BudgetRequired
 	}
 	if _, err := tx.Exec(ctx, `SELECT id FROM ai_budgets WHERE `+matchingBudgets+`
         AND ends_at>statement_timestamp() ORDER BY id FOR UPDATE`,
@@ -108,10 +122,10 @@ func reserveBudget(ctx context.Context, tx pgx.Tx, attemptID string, scope contr
         SELECT * FROM ai_budgets WHERE `+matchingBudgets+`
             AND starts_at<=statement_timestamp() AND ends_at>statement_timestamp()
     ), permitted AS (
-        SELECT bool_and(spent.calls < b.calls AND spent.bytes + $6::bigint <= b.bytes
+        SELECT CASE WHEN count(*)=0 THEN $19::boolean ELSE bool_and(spent.calls < b.calls AND spent.bytes + $6::bigint <= b.bytes
             AND spent.tokens + $7::bigint <= b.tokens
             AND (b.cost_micros IS NULL OR ($8::boolean AND b.currency=$9 AND spent.priced
-                AND spent.cost + $10::bigint <= b.cost_micros))) AS allowed
+                AND spent.cost + $10::bigint <= b.cost_micros))) END AS allowed
         FROM active b CROSS JOIN LATERAL (
             SELECT count(*) AS calls, coalesce(sum(coalesce(actual_bytes,max_bytes)),0) AS bytes,
                 coalesce(sum(coalesce(actual_input_tokens,max_input_tokens)
@@ -134,7 +148,7 @@ func reserveBudget(ctx context.Context, tx pgx.Tx, attemptID string, scope contr
 		scope.ActorID, scope.BindingID, scope.RouteID, scope.AgentID, scope.Model, maximum.Bytes,
 		maximum.Tokens(), maximum.CostKnown, maximum.Currency, maximum.CostMicros,
 		maximum.InputTokens, maximum.OutputTokens, attemptID, scope.ClusterID, scope.RouteRev, scope.AgentRev,
-		scope.PolicyRev, scope.ExpiresAt)
+		scope.PolicyRev, scope.ExpiresAt, optional)
 	if err != nil {
 		return err
 	}

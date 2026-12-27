@@ -53,6 +53,12 @@ func TestGatewayProbe(t *testing.T) {
 			if _, err := Probe(t.Context(), a, d.Route, "other"); err == nil || rec.calls.Load() != 0 {
 				t.Fatal("unpinned model probe")
 			}
+			base := a.(interface{ probeAdapter() *boundedAdapter }).probeAdapter()
+			base.decision.Scope.AccessRev = 1
+			if _, err := Probe(t.Context(), a, d.Route, d.Route.Model); err == nil || rec.calls.Load() != 0 {
+				t.Fatal("model read entered probe path")
+			}
+			base.decision.Scope.AccessRev = 0
 			m, err := Probe(t.Context(), a, d.Route, d.Route.Model)
 			if err != nil || m.Streaming == nil || !*m.Streaming || m.UsageSupport == nil || !*m.UsageSupport || m.Tools != nil || m.StructuredOutput != nil || m.ContextLimit != nil || rec.calls.Load() != 1 {
 				t.Fatalf("observed capabilities %+v, err %v", m, err)
