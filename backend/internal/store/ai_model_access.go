@@ -154,7 +154,7 @@ func loadModelChoice(ctx context.Context, tx pgx.Tx, actor string, p contract.Po
 	if err != nil {
 		return contract.ModelAccess{}, modelAccessError(err)
 	}
-	a.BindingID = p.BindingID
+	a.ClusterID, a.BindingID = p.ClusterID, p.BindingID
 	if a.Billing == contract.SharedCredential {
 		a.RouteID, a.RouteRev = a.TemplateID, a.TemplateRev
 	}
@@ -228,37 +228,75 @@ func (s *AIStore) resolveModel(ctx context.Context, actor, cluster, id string, u
 	var a contract.ModelAccess
 	var revision int64
 	err := pgx.BeginTxFunc(ctx, s.db.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		p, err := s.registration(ctx, tx, cluster, false)
-		if err != nil {
-			return modelAccessError(err)
-		}
-		d, err := readDefault(ctx, tx, actor, p.BindingID)
-		if err != nil {
-			return err
-		}
-		if useDefault {
-			id = d.AccessID
-			revision = d.Revision
-		}
-		a, err = loadModelChoice(ctx, tx, actor, p, id)
-		if err != nil {
-			return err
-		}
-		if (useDefault || a.Billing == contract.PersonalKey) && (d.AccessID != a.ID || d.AccessRev != a.Revision) {
-			return contract.ErrDispatchDenied
-		}
-		if a.Billing == contract.PersonalKey {
-			if err := personalModelRoute(ctx, tx, actor, a, d); err != nil {
-				return err
-			}
-			a.RouteID, a.RouteRev = d.RouteID, d.RouteRev
-		}
-		return nil
+		var err error
+		a, revision, err = s.resolveModelTx(ctx, tx, actor, cluster, id, useDefault)
+		return err
 	})
 	if err != nil {
 		return contract.ModelAccess{}, revision, err
 	}
 	return a, revision, nil
+}
+
+func (s *AIStore) resolveModelTx(ctx context.Context, tx pgx.Tx, actor, cluster, id string, useDefault bool) (contract.ModelAccess, int64, error) {
+	p, err := s.registration(ctx, tx, cluster, false)
+	if err != nil {
+		return contract.ModelAccess{}, 0, modelAccessError(err)
+	}
+	d, err := readDefault(ctx, tx, actor, p.BindingID)
+	if err != nil {
+		return contract.ModelAccess{}, 0, err
+	}
+	var revision int64
+	if useDefault {
+		id, revision = d.AccessID, d.Revision
+	}
+	a, err := loadModelChoice(ctx, tx, actor, p, id)
+	if err != nil {
+		return contract.ModelAccess{}, revision, err
+	}
+	if (useDefault || a.Billing == contract.PersonalKey) && (d.AccessID != a.ID || d.AccessRev != a.Revision) {
+		return contract.ModelAccess{}, revision, contract.ErrDispatchDenied
+	}
+	if a.Billing == contract.PersonalKey {
+		if err := personalModelRoute(ctx, tx, actor, a, d); err != nil {
+			return contract.ModelAccess{}, revision, err
+		}
+		a.RouteID, a.RouteRev = d.RouteID, d.RouteRev
+	}
+	return a, revision, nil
+}
+
+// ModelForAccess reads observations only for the effective payer's current
+// credential. A missing report leaves all capabilities unknown.
+func (s *AIStore) ModelForAccess(ctx context.Context, scope contract.Scope) (contract.ModelSnapshot, error) {
+	if !validJobText(scope.ActorID) || scope.AssignmentID != "" || !validConnectionID(scope.AccessID) || scope.AccessRev < 1 {
+		return contract.ModelSnapshot{}, contract.ErrDispatchDenied
+	}
+	var m contract.ModelSnapshot
+	err := pgx.BeginTxFunc(ctx, s.db.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		a, _, err := s.resolveModelTx(ctx, tx, scope.ActorID, scope.ClusterID, scope.AccessID, false)
+		if err != nil {
+			return err
+		}
+		if a.Revision != scope.AccessRev || a.BindingID != scope.BindingID || a.Generation != scope.Generation ||
+			a.PolicyRev != scope.PolicyRev || a.RouteID != scope.RouteID || a.RouteRev != scope.RouteRev || a.Model != scope.Model {
+			return contract.ErrDispatchDenied
+		}
+		m = contract.ModelSnapshot{RouteID: a.RouteID, RouteRev: a.RouteRev, Model: a.Model}
+		err = tx.QueryRow(ctx, `SELECT observed_at,streaming,tools,structured_output,usage_support,context_limit
+			FROM ai_models WHERE connection_id=$1 AND connection_revision=$2 AND model=$3`, a.RouteID, a.RouteRev, a.Model).
+			Scan(&m.ObservedAt, &m.Streaming, &m.Tools, &m.StructuredOutput, &m.UsageSupport, &m.ContextLimit)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		m.ObservedAt = m.ObservedAt.UTC()
+		return err
+	})
+	if err != nil {
+		return contract.ModelSnapshot{}, err
+	}
+	return m, nil
 }
 
 func (s *AIStore) ModelAccess(ctx context.Context, actor, cluster, id string) (contract.ModelAccess, error) {

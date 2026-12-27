@@ -10,6 +10,99 @@ import (
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
 
+func TestModelForAccess(t *testing.T) {
+	ctx := t.Context()
+	m, pool := migrationScratchDB(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(m.Migrate(66))
+	must(NewClusterStore(pool, "").EnsureLocal(ctx, "local", "in-cluster"))
+	s := NewAIStore(&DB{Pool: pool}, "local", testAIKey)
+	admin := &auth.User{ID: "admin", Roles: []string{"admin"}}
+	template, err := s.SaveConnection(ctx, admin.ID, contract.Connection{
+		Shared: true, Kind: "litellm", Endpoint: "https://gateway.example", AllowPersonal: true,
+	}, []byte("test credential"))
+	must(err)
+	a, err := s.SaveModelAccess(ctx, admin, "local", contract.ModelAccess{
+		RouteID: template.ID, RouteRev: template.Revision, Model: "meta/muse-glimmer-1.5",
+		Billing: contract.SharedCredential, DataScope: contract.ModelChat, Audience: []string{"reader"},
+	})
+	must(err)
+	scope := contract.Scope{ActorID: "reader", ClusterID: a.ClusterID, BindingID: a.BindingID, Generation: a.Generation,
+		AccessID: a.ID, AccessRev: a.Revision, PolicyRev: a.PolicyRev, Model: a.Model, RouteID: a.RouteID, RouteRev: a.RouteRev}
+	sparse := func() {
+		t.Helper()
+		got, err := s.ModelForAccess(ctx, scope)
+		must(err)
+		if got != (contract.ModelSnapshot{RouteID: scope.RouteID, RouteRev: scope.RouteRev, Model: scope.Model}) {
+			t.Fatalf("unexpected capability evidence: %+v", got)
+		}
+	}
+	deny := func(q contract.Scope) {
+		t.Helper()
+		if got, err := s.ModelForAccess(ctx, q); !errors.Is(err, contract.ErrDispatchDenied) || got != (contract.ModelSnapshot{}) {
+			t.Fatalf("invalid access returned %+v, %v", got, err)
+		}
+	}
+	sparse()
+	if _, err := s.InvestigationModel(ctx, scope.RouteID, scope.RouteRev, scope.Model); !errors.Is(err, contract.ErrConnectionNotFound) {
+		t.Fatal("lookup persisted a report", err)
+	}
+	no, limit := false, int64(2048)
+	observed := time.Now().UTC().Truncate(time.Second)
+	must(ImportAIModel(ctx, pool, AIModelReport{ConnectionID: a.RouteID, ConnectionRevision: a.RouteRev,
+		Kind: template.Kind, Model: a.Model, ObservedAt: observed, Tools: &no, ContextLimit: &limit}))
+	got, err := s.ModelForAccess(ctx, scope)
+	must(err)
+	if !got.ObservedAt.Equal(observed) || got.Tools == nil || *got.Tools || got.ContextLimit == nil || *got.ContextLimit != limit || got.Streaming != nil {
+		t.Fatalf("lost report: %+v", got)
+	}
+	for name, change := range map[string]func(*contract.Scope){
+		"actor":      func(q *contract.Scope) { q.ActorID = "other" },
+		"cluster":    func(q *contract.Scope) { q.ClusterID = "other" },
+		"binding":    func(q *contract.Scope) { q.BindingID = uuid.NewString() },
+		"generation": func(q *contract.Scope) { q.Generation += "x" },
+		"policy":     func(q *contract.Scope) { q.PolicyRev++ },
+		"access":     func(q *contract.Scope) { q.AccessID = "" },
+		"revision":   func(q *contract.Scope) { q.AccessRev++ },
+		"assignment": func(q *contract.Scope) { q.AssignmentID = uuid.NewString() },
+		"model":      func(q *contract.Scope) { q.Model += "x" },
+		"route":      func(q *contract.Scope) { q.RouteID = uuid.NewString() },
+		"credential": func(q *contract.Scope) { q.RouteRev++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := scope
+			change(&q)
+			if _, err := s.ModelForAccess(ctx, q); !errors.Is(err, contract.ErrDispatchDenied) {
+				t.Fatal(err)
+			}
+		})
+	}
+	a.Billing = contract.PersonalKey
+	a, err = s.SaveModelAccess(ctx, admin, "local", a)
+	must(err)
+	deny(scope)
+	key, err := s.SaveConnection(ctx, scope.ActorID, contract.Connection{TemplateID: template.ID, TemplateRev: template.Revision}, []byte("reader key"))
+	must(err)
+	_, err = s.SetDefaultModel(ctx, scope.ActorID, "local", contract.ModelDefault{
+		AccessID: a.ID, AccessRev: a.Revision, RouteID: key.ID, RouteRev: key.Revision,
+	})
+	must(err)
+	scope.AccessRev = a.Revision
+	deny(scope) // The reader cannot spend against the template.
+	scope.RouteID, scope.RouteRev = key.ID, key.Revision
+	sparse() // Template observations belong to another credential.
+	wrong := scope
+	wrong.ActorID = admin.ID
+	deny(wrong)
+	must(s.RevokeConnection(ctx, admin.ID, true, template.ID, template.Revision))
+	deny(scope)
+}
+
 func TestModelAudience(t *testing.T) {
 	ctx := t.Context()
 	m, pool := migrationScratchDB(t)

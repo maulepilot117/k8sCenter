@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
 	"math"
@@ -66,7 +67,7 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 	result := CatalogResult{Models: []ai.Model{}}
 	seen := map[string]bool{}
 	cursors := map[string]bool{}
-	for range catalogMaxPages {
+	for index := range catalogMaxPages {
 		if err := ctx.Err(); err != nil {
 			return CatalogResult{}, err
 		}
@@ -77,6 +78,11 @@ func Catalog(ctx context.Context, kind string, bind func(context.Context, string
 		page, next, err := fetchCatalog(ctx, kind, target, bind)
 		if ctx.Err() != nil {
 			return CatalogResult{}, ctx.Err()
+		}
+		// An unsupported first page allows manual IDs. A broken next
+		// page is a failed listing, never permission to skip membership.
+		if index > 0 && err == ErrDiscoveryUnsupported {
+			return CatalogResult{}, errProvider
 		}
 		if err != nil {
 			return CatalogResult{}, err
@@ -125,12 +131,25 @@ func fetchCatalog(ctx context.Context, kind, target string, bind func(context.Co
 		return CatalogResult{}, "", errProvider
 	}
 	defer res.Body.Close()
+	if err != nil {
+		return CatalogResult{}, "", errProvider
+	}
+	switch res.StatusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return CatalogResult{}, "", ErrDiscoveryUnsupported
+	}
 	media, _, parseErr := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if err != nil || res.StatusCode != http.StatusOK || parseErr != nil || media != "application/json" || res.Header.Get("Content-Encoding") != "" {
+	if res.StatusCode != http.StatusOK || parseErr != nil || media != "application/json" || res.Header.Get("Content-Encoding") != "" {
 		return CatalogResult{}, "", gatewayError(res.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 	if err != nil || len(raw) > maxResponseBytes || !validEvent(raw) {
+		return CatalogResult{}, "", errProvider
+	}
+	var envelope struct {
+		Error jsontext.Value `json:"error"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil || envelope.Error != nil {
 		return CatalogResult{}, "", errProvider
 	}
 	page, next, err := decodeCatalog(kind, raw)
@@ -243,7 +262,7 @@ func decodeCatalog(kind string, raw []byte) (CatalogResult, string, error) {
 
 // Both the probe and investigations use one combined ceiling. With no
 // separate output field, the smaller vendor bound is conservative for both.
-// Unknown or invalid limits must leave verification blocked.
+// Unknown or invalid limits do not establish a ceiling.
 func catalogLimit(input, output int64) *int64 {
 	if input < 1 || output < 1 || input > math.MaxInt32 || output > math.MaxInt32 {
 		return nil

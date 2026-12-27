@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -118,27 +119,65 @@ func configureInvestigationProviders(i *ai.Investigations, router *ai.Router, pa
 				return provider.Dependencies{}, contract.ErrInvalidConnection
 			}
 		} else {
-			// Only the direct API-key clouds accept an empty identity.
-			dep.Binder = router
+			// An installed approval for this connection cannot be bypassed
+			// by changing its revision or model and using automatic setup.
+			for pin := range pins {
+				if pin.RouteID == r.ID {
+					return provider.Dependencies{}, contract.ErrInvalidConnection
+				}
+			}
+			if local, ok := r.LocalGateway(); ok {
+				dep.Gateway = local
+				dep.GatewayBinder = &ai.ApprovedGateway{Router: router, Policy: local}
+			} else {
+				switch r.Kind {
+				case "openai", "anthropic", "gemini", "azure-openai":
+					dep.Binder = router
+				default:
+					return provider.Dependencies{}, contract.ErrInvalidConnection
+				}
+			}
 		}
 		dep.Route = r
 		return dep, nil
 	}
-	// Use the same immutable installation bindings as Prepare. Constructing
-	// an adapter validates routing and protocol requirements without I/O.
+	// Legacy setup validates the existing governed scope without I/O.
 	i.CheckBinding = func(r ai.Route, s contract.Scope, key []byte) bool {
 		dep, err := resolve(r)
+		return err == nil && contract.ValidBudgetScope(s, time.Now()) &&
+			r.ID == s.RouteID && r.Revision == s.RouteRev && r.Model == s.Model &&
+			provider.ValidateBinding(dep) == nil && validInvestigationCredential(dep, key)
+	}
+	i.CheckProvider = func(ctx context.Context, r ai.Route, key []byte, bind ai.MetadataBinder) (*int64, error) {
+		dep, err := resolve(r)
 		if err != nil {
-			return false
+			return nil, ai.ErrModelTrust
 		}
-		dep.Decision = contract.Decision{Allowed: true, Scope: s}
-		dep.Model = ai.Model{ID: r.Model}
-		dep.Maximum = contract.Usage{BytesKnown: true, Bytes: 1, InputKnown: true, InputTokens: 1, OutputKnown: true, OutputTokens: 1}
-		dep.Timeout = time.Second
-		if _, err = provider.New(r.Kind, dep); err != nil {
-			return false
+		if !validInvestigationCredential(dep, key) {
+			return nil, ai.ErrModelAuth
 		}
-		return validInvestigationCredential(dep, key)
+		var denied bool
+		limit, err := provider.CheckMetadata(ctx, dep, func(ctx context.Context, target string) (ai.CloudBinding, error) {
+			if bind == nil {
+				denied = true
+				return ai.CloudBinding{}, ai.ErrModelTrust
+			}
+			b, err := bind(ctx, target)
+			denied = err != nil
+			return b, err
+		})
+		switch {
+		case denied:
+			return nil, ai.ErrModelTrust
+		case err == nil:
+			return limit, nil
+		case err == provider.ErrAuthentication:
+			return nil, ai.ErrModelAuth
+		case err == provider.ErrModelUnavailable:
+			return nil, ai.ErrModelID
+		default:
+			return nil, ai.ErrModelMetadata
+		}
 	}
 	i.Prepare = func(r ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
 		dep, err := resolve(r)
@@ -161,11 +200,12 @@ func validInvestigationCredential(dep provider.Dependencies, key []byte) bool {
 	}
 	switch dep.Route.Kind {
 	case "azure-openai":
-		if dep.Identity.Principal != "" {
-			return bytes.HasPrefix(key, []byte("entra:")) && len(key) > len("entra:")
-		}
 		var ok bool
-		key, ok = bytes.CutPrefix(key, []byte("api-key:"))
+		if dep.Identity.Principal != "" {
+			key, ok = bytes.CutPrefix(key, []byte("entra:"))
+		} else {
+			key, ok = bytes.CutPrefix(key, []byte("api-key:"))
+		}
 		if !ok {
 			return false
 		}

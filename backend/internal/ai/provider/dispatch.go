@@ -39,6 +39,13 @@ func PrepareTransfer(d Dependencies, q contract.Request, purpose string) (ai.Pre
 		}
 	case "investigation":
 		base.investigation = true
+		if q.Scope.AccessID != "" || q.Scope.AccessRev != 0 {
+			// Leave the observed model and optional capability gates intact.
+			base.contextTokens = base.model.InvestigationContext(q.Scope)
+			if base.max.Tokens() > base.contextTokens || q.MaxOutputTokens > base.contextTokens/2 {
+				return nil, errRejected
+			}
+		}
 	default:
 		return nil, errRejected
 	}

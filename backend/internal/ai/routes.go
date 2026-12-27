@@ -30,6 +30,9 @@ type Router struct {
 // carries its cleartext or arbitrary request headers.
 type Route struct {
 	connection                         contract.Connection
+	localDigest                        [32]byte
+	localModel                         string
+	localNoAuth                        bool
 	ID, OwnerID, Kind                  string
 	Revision                           int64
 	Origin, FixedPath, TrustRef, Model string
