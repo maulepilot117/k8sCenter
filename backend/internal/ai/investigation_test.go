@@ -738,6 +738,9 @@ func TestAIInvestigationProposals(t *testing.T) {
 	t.Run("formatted value disclosure", func(t *testing.T) {
 		testAIInvestigationProposals(t, "Service account token for alice. **Value** is blue-canary-73", "unsafe_content")
 	})
+	t.Run("value before token", func(t *testing.T) {
+		testAIInvestigationProposals(t, "Value: blue-canary-73 is the service account token for alice.", "unsafe_content")
+	})
 	t.Run("settled after active cutoff", func(t *testing.T) {
 		testAIInvestigationProposals(t, "Two ready.", "active_timeout")
 	})

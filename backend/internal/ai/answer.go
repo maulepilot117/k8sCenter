@@ -37,9 +37,9 @@ var answerContinuation = regexp.MustCompile(`(?i)^` +
 // Basic as an adjective before a recognizable diagnostic noun.
 var basicModifier = regexp.MustCompile(`(?i)^[ \t]+(?:health|checks?|diagnostics?|troubleshooting|status|configuration|connectivity|readiness|networking)(?:$|[.!?;,]|\s)`)
 
-func answerView(raw []byte) ([]byte, []byte) {
+func answerView(raw []byte) ([]byte, int) {
 	view := bytes.Clone(raw)
-	var afterReference []byte
+	firstReference := -1
 	for rest := raw; len(rest) > 0; {
 		match := answerReference.FindSubmatchIndex(rest)
 		if match == nil {
@@ -61,8 +61,8 @@ func answerView(raw []byte) ([]byte, []byte) {
 			if !answerContinuation.Match(rest) {
 				continue
 			}
-			if afterReference == nil {
-				afterReference = view[len(raw)-len(rest):]
+			if firstReference < 0 {
+				firstReference = start
 			}
 		}
 		// Keep offsets, token lengths and delimiters intact. Only the
@@ -73,13 +73,17 @@ func answerView(raw []byte) ([]byte, []byte) {
 			}
 		}
 	}
-	return view, afterReference
+	return view, firstReference
 }
 
-// A value label after a credential reference is ambiguous even without an
-// assignment operator. Compact the bounded suffix once across all formatting.
-func answerValueLabel(suffix []byte) bool {
-	key := inspectionKey(strings.ToLower(norm.NFKD.String(string(suffix))))
+// Values can precede or follow a credential reference. Exempt only a
+// completed small numeric count before the first reference.
+var answerMetric = regexp.MustCompile(`(?i)(?:^|[.!?]\s+)current value: [0-9]{1,3}\.\s`)
+
+func answerValueLabel(view []byte, firstReference int) bool {
+	prefix := answerMetric.ReplaceAllLiteral(view[:firstReference], nil)
+	text := append(prefix, view[firstReference:]...)
+	key := inspectionKey(strings.ToLower(norm.NFKD.String(string(text))))
 	return strings.Contains(key, "value") || strings.Contains(key, "content")
 }
 
@@ -120,19 +124,20 @@ func screenAnswer(s Source) ([]byte, error) {
 	// inspection with exact whole identifiers masked for the length rule.
 	// Match before normalization so dotted names and unrelated Unicode
 	// cannot cause a partial match or change the offsets.
-	view, afterReference := answerView(result)
+	view, firstReference := answerView(result)
 	if !inspectText(view, false) {
 		return nil, errProjection
 	}
+	valueView := view
 	if assignment != nil {
-		afterReference = bytes.TrimSuffix(afterReference, []byte(marker))
+		valueView = bytes.TrimSuffix(view, []byte(marker))
 		// Never keep another copy of the value, even split by punctuation.
 		key := inspectionKey(strings.ToLower(norm.NFKD.String(string(assignment[1]))))
 		if key == "" || strings.Contains(inspectionKey(strings.ToLower(norm.NFKD.String(string(result)))), key) {
 			return nil, errProjection
 		}
 	}
-	if len(afterReference) > 0 && answerValueLabel(afterReference) {
+	if firstReference >= 0 && answerValueLabel(valueView, firstReference) {
 		return nil, errProjection
 	}
 	masked := answerWord.ReplaceAllFunc(view, func(word []byte) []byte {
