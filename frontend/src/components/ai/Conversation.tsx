@@ -29,6 +29,7 @@ import { showToast } from "@/src/lib/toast-store.ts";
 import { ConsentReview, useExpired } from "./ConsentReview.tsx";
 import { deadlineNotice, InvestigationClock } from "./InvestigationClock.tsx";
 import { CheckedFacts, ReadPicker, supportsRead } from "./ReadPicker.tsx";
+import { ScalePreview, WorkloadReview } from "./WorkloadReview.tsx";
 
 const drawings = {
   assistant:
@@ -820,6 +821,22 @@ export function Conversation({
             </p>
           )}
           {view && <Transcript view={view} />}
+          {view?.state === "complete" && !busy && !view.temporary && (
+            <>
+              {view.scalePreview && (
+                <ScalePreview
+                  key={view.id + "." + view.jobId + "." + view.scalePreview}
+                  scope={scope}
+                  view={view}
+                />
+              )}
+              {!simple &&
+                (view.level ?? 0) >= 2 &&
+                view.agentId === "deployment" && (
+                  <WorkloadReview conversation />
+                )}
+            </>
+          )}
           {view?.contextOmitted === true && !busy && (
             <p role="status" className="m-0 text-sm text-text-secondary">
               Some earlier messages were not sent to the model because they

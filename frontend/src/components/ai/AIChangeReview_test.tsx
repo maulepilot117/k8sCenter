@@ -536,3 +536,47 @@ test("drifted rollout is terminal and never implicitly reverted", async () => {
   expect(calls.filter((c) => c.path.endsWith("/verify"))).toHaveLength(1);
   expect(calls.filter((c) => c.payload)).toHaveLength(1);
 });
+
+test("scale review shows exact counts, impact and expiry and can only cancel or edit", async () => {
+  const dismiss = jest.fn();
+  const scaled: AIPlan = {
+    ...plan,
+    approvalEligible: false,
+    items: [
+      {
+        ...plan.items[0],
+        verb: "scale",
+        scale: { current: 1, desired: 0 },
+        expectedAbsence: false,
+        request: { replicas: 0 },
+        dryRun: { replicas: 0 },
+        risks: ["No replicas will serve requests."],
+      },
+    ],
+  };
+  render(
+    <AIChangeReview
+      planID={plan.id}
+      initialPlan={scaled}
+      onDismiss={dismiss}
+      onComplete={() => {
+        throw Error("unexpected approval");
+      }}
+    />,
+  );
+  await settle();
+  for (const text of [
+    "local",
+    "shop",
+    "cart",
+    "1 → 0",
+    "No replicas will serve requests.",
+    "Expires",
+  ])
+    expect(document.body.textContent).toContain(text);
+  expect(body().queryByRole("button", { name: "Approve change" })).toBeNull();
+  fireEvent.click(body().getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(calls.map((c) => c.path)).toEqual(["ai/plans/" + plan.id + "/reject"]);
+  expect(dismiss).toHaveBeenCalledTimes(1);
+});

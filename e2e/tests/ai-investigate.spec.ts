@@ -377,3 +377,76 @@ test("connect once and investigate a Deployment with a temporary thread on a nar
   expect(starts).toEqual([{operationId:expect.any(String),accessId:"choice",accessRev:2,defaultRevision:4,temporary:true,target,generation:"local",intent:"investigate",message:expect.any(String)}]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test("Scale suggestions are inert until a user previews a count and editing retires the preview", async ({page})=>{
+ await page.setViewportSize({width:390,height:820});
+ const ai=await mockAIInvestigation(page);
+ const id=crypto.randomUUID(), jobId=crypto.randomUUID();
+ const target="apps/v1/deployments/dev/web/local-deploy-uid";
+ const choice={accessId:"choice",accessRev:2,model:"local-sre",endpoint:"https://local.example/v1",billing:"shared_credential",dataScope:"summaries"};
+ const actions:string[]=[];
+ let replied=false;
+ const expiresAt=new Date(Date.now()+300000).toISOString();
+ await page.route("**/api/v1/ai/me/models",route=>route.fulfill({json:{data:{models:[choice],defaultRevision:4,defaultAccessId:"choice",defaultAccessRev:2,governed:false}}}));
+ await page.route("**/api/v1/ai/investigations",route=>route.fulfill({json:{data:{id}}}));
+ const thread="**/api/v1/ai/investigations/"+id;
+ await page.route(thread+"/events?*",route=>route.fulfill({status:204}));
+ await page.route(thread,route=>route.fulfill({json:{data:{
+   id,jobId,target,state:"complete",intent:"investigate",agentId:"sre",agentRev:1,level:1,scalePreview:replied?2:1,canFollowUp:true,
+   scope:{simple:true,clusterId:"local",generation:"local",namespaces:["dev"],model:choice.model,expiresAt,tools:["deployment-status"]},
+   messages:[{role:"assistant",content:replied?"Scale to 2 replicas.":"kind: Deployment\nspec:\n  replicas: 99"}]
+ }}}));
+ await page.route(thread+"/messages",route=>{
+   expect(route.request().postDataJSON().message).toBe("yes");
+   actions.push("message");replied=true;
+   return route.fulfill({json:{data:{id}}});
+ });
+ let planID="",digest="";
+ await page.route(thread+"/scale-preview",route=>{
+   const payload=route.request().postDataJSON();
+   const desired=actions.length===1?2:0;
+   expect(payload).toEqual({jobId,threadRevision:2,operationId:expect.any(String),draft:{replicas:desired}});
+   actions.push("preview");
+   planID=crypto.randomUUID();digest=(desired?"b":"c").repeat(64);
+   return route.fulfill({json:{data:{id:planID,digest,operationId:payload.operationId,clusterId:"local",generation:"local",revision:1,policyRev:1,agentId:"sre",agentRev:1,
+     expiresAt,approvalEligible:false,advisory:false,items:[{operationId:crypto.randomUUID(),verb:"scale",target:"apps/v1/deployments/dev/web",uid:"local-deploy-uid",resourceVersion:"27",scale:{current:1,desired},request:payload.draft,dryRun:payload.draft,risks:["Capacity may change."]}]}}});
+ });
+ await page.route("**/api/v1/ai/plans/**",route=>{
+   expect(route.request().url()).toContain("/"+planID+"/reject");
+   expect(route.request().postDataJSON()).toEqual({digest});
+   actions.push("reject");
+   return route.fulfill({json:{data:{id:planID,status:"rejected"}}});
+ });
+ await page.goto(deployment);
+ await page.getByRole("button",{name:"Investigate",exact:true}).click();
+ const panel=page.getByRole("dialog",{name:"AI assistant"});
+ const message=panel.getByRole("textbox",{name:"Message",exact:true});
+ const button=(name:string)=>panel.getByRole("button",{name,exact:true});
+ await button("Send").click();
+ await button("Preview scaling").click();
+ const count=panel.getByLabel("Desired replicas");
+ await expect(count).toHaveValue("");
+ await expect(button("Preview change")).toBeDisabled();
+ await button("Cancel").click();
+ expect(actions).toEqual([]);
+ await message.fill("yes");await message.press("Enter");
+ await expect(panel).toContainText("Scale to 2 replicas.");
+ expect(actions).toEqual(["message"]);
+ await button("Preview scaling").click();
+ await button("Use suggested count (2)").click();
+ await button("Preview change").press("Enter");
+ const review=panel.getByRole("region",{name:"Review change"});
+ await expect(review).toContainText("1 → 2");
+ await expect(review).toContainText("dev/web");
+ await expect(review).toContainText("Capacity may change.");
+ await expect(button("Approve change")).toHaveCount(0);
+ await button("Edit draft").click();
+ await count.fill("0");
+ await button("Preview change").click();
+ await expect(review).toContainText("1 → 0");
+ await button("Cancel").click();
+ await expect(review).toHaveCount(0);
+ expect(actions).toEqual(["message","preview","reject","preview","reject"]);
+ expect(ai.unexpected).toEqual([]);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

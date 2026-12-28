@@ -22,6 +22,9 @@ type WorkloadConstraints struct {
 
 // Plan is the encrypted server record. Use a separate DTO for the human review.
 type Plan struct {
+	ConversationJobID    string `json:",omitempty"`
+	ConversationRevision int64  `json:",omitempty"`
+
 	ID               string
 	OperationID      string
 	Initiator        string
@@ -38,7 +41,13 @@ type Plan struct {
 	Observations     []string
 }
 
+type ScaleChange struct {
+	Current int32 `json:"current"`
+	Desired int32 `json:"desired"`
+}
+
 type PlanItem struct {
+	Scale           *ScaleChange    `json:"scale,omitempty"`
 	OperationID     string          `json:"operationId,omitempty"`
 	Verb            string          `json:"verb"`
 	Target          string          `json:"target"`

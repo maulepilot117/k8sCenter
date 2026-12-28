@@ -42,6 +42,8 @@ type Item = contract.PlanItem
 
 // Scope is constructed by the authenticated handler from a current decision.
 type Scope struct {
+	ConversationJobID    string
+	ConversationRevision int64
 	Decision             contract.Decision
 	Constraints          contract.WorkloadConstraints
 	GrantID, OperationID string

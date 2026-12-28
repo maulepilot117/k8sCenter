@@ -30,10 +30,23 @@ func planBinding(p contract.Plan) RecordBinding {
 func (s *AIStore) SavePlan(ctx context.Context, p contract.Plan) (contract.Plan, error) {
 	var out contract.Plan
 	q := p.Scope
+	scale := p.ConversationJobID != ""
+	if scale && (p.ConversationRevision < 1 || !validBudgetID(p.ConversationJobID) || !validBudgetID(q.InvestigationID) ||
+		len(p.Items) != 1 || p.ApprovalEligible || len(q.Targets) != 1 || q.Targets[0] != q.ContextTarget) {
+		return out, contract.ErrConflict
+	}
+	simple := hasReadSelection(q)
+	if simple {
+		if !scale || p.GrantID != "" || !q.ModelRead() || q.Intent != "investigate" {
+			return out, contract.ErrConflict
+		}
+	} else if !validBudgetID(p.GrantID) || q.AgentID != "deployment" {
+		return out, contract.ErrConflict
+	}
 	digest, err := hex.DecodeString(p.Digest)
 	if err != nil || len(digest) != 32 || !validBudgetID(p.ID) || !validBudgetID(p.OperationID) ||
-		!validBudgetID(p.GrantID) || !validBudgetID(q.RouteID) || p.Revision != 1 ||
-		!validJobText(p.Initiator) || p.Initiator != q.ActorID || q.AgentID != "deployment" ||
+		!validBudgetID(q.RouteID) || p.Revision != 1 ||
+		!validJobText(p.Initiator) || p.Initiator != q.ActorID ||
 		len(p.Items) < 1 || len(p.Items) > 2 || p.Advisory && p.ApprovalEligible ||
 		!p.ExpiresAt.After(p.CreatedAt) || p.ExpiresAt.Sub(p.CreatedAt) > 5*time.Minute ||
 		p.ExpiresAt.After(q.ExpiresAt) {
@@ -42,6 +55,11 @@ func (s *AIStore) SavePlan(ctx context.Context, p contract.Plan) (contract.Plan,
 	// json.Marshal compacts RawMessage. Require the planner's exact canonical
 	// request so a successful replay can never return different request bytes.
 	for _, item := range p.Items {
+		if (item.Verb == "scale") != scale || (item.Scale != nil) != scale || scale &&
+			(item.ExpectedAbsence || item.UID == "" || item.ResourceVersion == "" || item.Target+"/"+item.UID != q.ContextTarget ||
+				item.Scale.Current < 0 || item.Scale.Desired < 0) {
+			return out, contract.ErrConflict
+		}
 		id, err := uuid.Parse(item.OperationID)
 		if err != nil || id.String() != item.OperationID || id.Version() != 4 || id.Variant() != uuid.RFC4122 {
 			return out, contract.ErrConflict
@@ -74,15 +92,34 @@ func (s *AIStore) SavePlan(ctx context.Context, p contract.Plan) (contract.Plan,
 		}
 		var now time.Time
 		var live bool
-		err = tx.QueryRow(ctx, `SELECT clock_timestamp(),
+		if simple {
+			// Simple access can store a non-executable preview only. Resolve
+			// the current audience, payer and template under the registration lock.
+			a, _, err := s.resolveModelTx(ctx, tx, q.ActorID, q.ClusterID, q.AccessID, false)
+			if err != nil {
+				return err
+			}
+			if !a.MatchesRead(q) {
+				return contract.ErrConflict
+			}
+			err = tx.QueryRow(ctx, `SELECT clock_timestamp(),NOT EXISTS(SELECT FROM ai_export_grants WHERE policy_id=$1)
+				AND EXISTS(SELECT FROM ai_agents a JOIN ai_agent_revisions r ON r.agent_id=a.id
+				WHERE a.id=$2 AND r.revision=$3 AND r.state='published' AND a.active>=r.revision AND a.disable_epoch=r.disable_epoch)`,
+				a.PolicyID, q.AgentID, q.AgentRev).Scan(&now, &live)
+			if err != nil {
+				return err
+			}
+		} else {
+			err = tx.QueryRow(ctx, `SELECT clock_timestamp(),
 			EXISTS(SELECT FROM ai_policies p JOIN ai_export_grants g ON g.policy_id=p.id
 				WHERE p.binding_id=$1 AND g.id=$2 AND g.route_id=$3 AND g.route_revision=$4 AND g.expires_at>clock_timestamp())
 			AND EXISTS(SELECT FROM ai_agents a JOIN ai_agent_revisions r ON r.agent_id=a.id
 				WHERE a.id=$5 AND r.revision=$6 AND r.state='published' AND a.active>=r.revision AND a.disable_epoch=r.disable_epoch)
 			AND EXISTS(SELECT 1`+liveConnections+` AND c.id=$3::text::uuid AND c.revision=$4 AND k.connection_id IS NOT NULL)`,
-			q.BindingID, p.GrantID, q.RouteID, q.RouteRev, q.AgentID, q.AgentRev).Scan(&now, &live)
-		if err != nil {
-			return err
+				q.BindingID, p.GrantID, q.RouteID, q.RouteRev, q.AgentID, q.AgentRev).Scan(&now, &live)
+			if err != nil {
+				return err
+			}
 		}
 		expiry := p.ExpiresAt.Truncate(time.Microsecond)
 		if !live || !contract.ValidBudgetScope(q, now) || !expiry.After(now) || expiry.After(now.Add(5*time.Minute)) {
@@ -153,7 +190,7 @@ func (s *AIStore) replayPlan(ctx context.Context, tx pgx.Tx, p contract.Plan) (c
 		return zero, errAIRecord
 	}
 	saved.Scope.Groups = saved.Groups
-	if saved.Digest != p.Digest || saved.GrantID != p.GrantID || saved.Advisory != p.Advisory || saved.ApprovalEligible != p.ApprovalEligible ||
+	if saved.ConversationJobID != p.ConversationJobID || saved.ConversationRevision != p.ConversationRevision || saved.Digest != p.Digest || saved.GrantID != p.GrantID || saved.Advisory != p.Advisory || saved.ApprovalEligible != p.ApprovalEligible ||
 		!reflect.DeepEqual(saved.Scope, p.Scope) || !reflect.DeepEqual(saved.Observations, p.Observations) ||
 		len(saved.Items) != len(p.Items) || !saved.ExpiresAt.Truncate(time.Microsecond).Equal(prior.ExpiresAt) {
 		return zero, contract.ErrConflict

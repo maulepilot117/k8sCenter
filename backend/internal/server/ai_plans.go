@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/ai/change"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -82,4 +84,73 @@ func aiPlanResponse(p contract.Plan) map[string]any {
 		"clusterId": p.Scope.ClusterID, "generation": p.Scope.Generation, "agentId": p.Scope.AgentID, "agentRev": p.Scope.AgentRev,
 		"policyRev": p.Scope.PolicyRev, "createdAt": p.CreatedAt, "expiresAt": p.ExpiresAt, "advisory": p.Advisory,
 		"approvalEligible": p.ApprovalEligible, "items": p.Items, "observations": p.Observations, "predictions": p.Predictions}
+}
+
+type aiScaleRequest struct {
+	ThreadRevision int64                      `json:"threadRevision"`
+	OperationID    contract.PolicyOperationID `json:"operationId"`
+	JobID          string                     `json:"jobId"`
+	Draft          *change.ScaleDraft         `json:"draft"`
+}
+
+func (s *Server) currentScaleScope(ctx context.Context, u *auth.User, cluster, id, job, op string, revision int64) (change.Scope, error) {
+	d, limits, grant, err := s.AI.Investigations.ScaleDecision(ctx, u, cluster, id, job, revision)
+	if err != nil {
+		return change.Scope{}, err
+	}
+	return change.Scope{Decision: d, Constraints: limits, GrantID: grant, ConversationJobID: job, ConversationRevision: revision, OperationID: op}, nil
+}
+
+func sameScaleScope(scope change.Scope, p contract.Plan) bool {
+	return scope.GrantID == p.GrantID && contract.SameScope(scope.Decision.Scope, p.Scope) && slices.Equal(scope.Decision.Scope.Groups, p.Scope.Groups)
+}
+
+func (s *Server) checkScaleSource(ctx context.Context, u *auth.User, p contract.Plan) error {
+	fresh, err := s.currentScaleScope(ctx, u, p.Scope.ClusterID, p.Scope.InvestigationID, p.ConversationJobID, p.OperationID, p.ConversationRevision)
+	if err != nil {
+		return err
+	}
+	if !sameScaleScope(fresh, p) {
+		return contract.ErrConflict
+	}
+	return nil
+}
+
+func (s *Server) handleAIScalePreview(w http.ResponseWriter, r *http.Request) {
+	var in aiScaleRequest
+	s.aiAudited(w, r, "plan.preview", &in, func(u *auth.User, e *contract.AuditEntry) (any, error) {
+		id := chi.URLParam(r, "id")
+		if r.URL.RawQuery != "" || !validConnectionID(id) || !validConnectionID(in.JobID) || in.ThreadRevision < 1 || in.OperationID == "" || in.Draft == nil || in.Draft.Replicas < 0 {
+			return nil, errAIInvalid
+		}
+		store, ok := s.AI.Store.(planWriter)
+		if !ok || s.AI.Clients == nil {
+			return nil, contract.ErrDispatchUnavailable
+		}
+		ctx := r.Context()
+		scope, err := s.currentScaleScope(ctx, u, e.ClusterID, id, in.JobID, string(in.OperationID), in.ThreadRevision)
+		if err != nil {
+			return nil, err
+		}
+		q := scope.Decision.Scope
+		e.AgentID, e.AgentRev, e.PolicyRev, e.BindingID = q.AgentID, q.AgentRev, q.PolicyRev, q.BindingID
+		e.Target = q.ContextTarget
+		planner := change.Planner{Clients: s.AI.Clients}
+		p, err := planner.PreviewScale(ctx, scope, *in.Draft)
+		if errors.Is(err, change.ErrInvalid) {
+			return nil, errAIInvalid
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err = s.checkScaleSource(ctx, u, p); err != nil {
+			return nil, err
+		}
+		saved, err := store.SavePlan(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		e.Verdict = "allow"
+		return aiPlanResponse(saved), nil
+	})
 }

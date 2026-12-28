@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import {
   type AIPlan,
   changeAPI,
+  type Investigation,
   validThread,
   type WorkloadChoice,
 } from "@/lib/ai-api.ts";
@@ -16,6 +17,7 @@ import { AIChangeReview } from "./AIChangeReview.tsx";
 import { editable, template, wizardDraft } from "./workload-draft.ts";
 
 interface EntryProps {
+  conversation?: boolean;
   workspace?: boolean;
   wizard?: boolean;
   source?: string;
@@ -31,6 +33,7 @@ export function WorkloadReview(props: EntryProps) {
 }
 
 function Entry({
+  conversation,
   scope,
   workspace,
   wizard,
@@ -42,6 +45,7 @@ function Entry({
   const [operation, setOperation] = useState("");
   const previous = useRef("");
   useEffect(() => {
+    if (conversation) return;
     function follow() {
       const hash = window.location.hash;
       if (workspace && validThread(hash.slice(1))) previous.current = hash;
@@ -82,7 +86,7 @@ function Entry({
       guard.signal.removeEventListener("abort", detach);
       stop();
     };
-  }, [workspace, scope.key]);
+  }, [workspace, scope.key, conversation]);
   const close = () => {
     if (workspace || location.hash.startsWith("#operation-"))
       history.replaceState(
@@ -109,7 +113,7 @@ function Entry({
             setOpen(true);
           }}
         >
-          Review workload
+          {conversation ? "Review workload draft" : "Review workload"}
         </Button>
       )}
       {open && (
@@ -489,5 +493,188 @@ function Composer({
         </div>
       )}
     </dialog>
+  );
+}
+
+// Only a single plain-language suggestion may supply a hint. A user still
+// has to choose the count and request a preview. Never parse a manifest.
+function suggestedCount(view: Investigation) {
+  const last = view.messages?.at(-1);
+  if (last?.role !== "assistant") return;
+  const count =
+    /^scale (?:this deployment )?to (0|[1-9]\d{0,9}) replicas?[.!]?$/i.exec(
+      last.content.trim(),
+    )?.[1];
+  if (count && Number(count) <= 2147483647) return count;
+}
+
+export function ScalePreview({
+  view,
+  scope,
+}: {
+  view: Investigation;
+  scope: PinnedScope;
+}) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const [plan, setPlan] = useState<AIPlan>();
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const guard = new AbortController();
+    controller.current = guard;
+    return watchScope(scope.key, guard);
+  }, [scope.key]);
+  const target = view.target?.split("/");
+  const revision = view.scalePreview ?? 0;
+  if (
+    revision < 1 ||
+    view.state !== "complete" ||
+    view.temporary ||
+    view.scope.clusterId !== scope.clusterId ||
+    view.scope.generation !== scope.generation ||
+    target?.length !== 6 ||
+    target.slice(0, 3).join("/") !== "apps/v1/deployments"
+  )
+    return null;
+  const hint = suggestedCount(view);
+  const valid = /^(0|[1-9]\d{0,9})$/.test(value) && Number(value) <= 2147483647;
+  function dismiss() {
+    setPlan(undefined);
+    setValue("");
+    setProblem("");
+    setOpen(false);
+  }
+  async function preview() {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || pending.current || !valid || plan) return;
+    pending.current = true;
+    setBusy(true);
+    setProblem("");
+    try {
+      const result = await changeAPI(scope.clusterId, signal).previewScale(
+        view.id,
+        view.jobId,
+        revision,
+        Number(value),
+      );
+      if (signal.aborted) return;
+      const item = result.items[0];
+      if (
+        !validThread(result.id) ||
+        result.clusterId !== scope.clusterId ||
+        result.generation !== scope.generation ||
+        result.approvalEligible !== false ||
+        result.items.length !== 1 ||
+        item?.verb !== "scale" ||
+        item.target + "/" + item.uid !== view.target ||
+        item.scale?.desired !== Number(value) ||
+        !Number.isInteger(item.scale.current) ||
+        item.scale.current < 0 ||
+        !item.resourceVersion ||
+        !/^[0-9a-f]{64}$/.test(result.digest)
+      )
+        throw new Error();
+      setPlan(result);
+    } catch (err) {
+      if (!signal.aborted)
+        setProblem(
+          err instanceof ApiError && err.status === 403
+            ? "Check your investigation access and Kubernetes permissions to get and update this Deployment’s scale."
+            : err instanceof ApiError && err.status === 409
+              ? "The workload or conversation changed. Start a new investigation."
+              : "Could not preview scaling. Check the replica count and cluster access.",
+        );
+    } finally {
+      pending.current = false;
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+  if (!open)
+    return (
+      <div>
+        <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>
+          Preview scaling
+        </Button>
+      </div>
+    );
+  if (plan)
+    return (
+      <AIChangeReview
+        key={plan.id}
+        planID={plan.id}
+        initialPlan={plan}
+        onComplete={dismiss}
+        onDismiss={dismiss}
+        onEdit={() => setPlan(undefined)}
+        onStartOver={() => setPlan(undefined)}
+      />
+    );
+  return (
+    <form
+      aria-label="Scale deployment"
+      className="space-y-3 rounded-lg border border-border-primary bg-elevated p-4 text-sm"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void preview();
+      }}
+    >
+      <h3 className="m-0 wrap-anywhere font-semibold">
+        Scale {target[3]}/{target[4]} · {scope.clusterId}
+      </h3>
+      <p className="text-text-secondary">
+        Check a replica count with Kubernetes. This won’t change the Deployment
+        or contact the model.
+      </p>
+      <label className="block">
+        Desired replicas
+        <input
+          type="text"
+          inputMode="numeric"
+          maxLength={10}
+          autoComplete="off"
+          value={value}
+          disabled={busy}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setProblem("");
+          }}
+          className="mt-1 block w-full rounded-md border border-border-primary bg-surface px-3 py-2"
+        />
+      </label>
+      {hint && (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy}
+          onClick={() => setValue(hint)}
+        >
+          Use suggested count ({hint})
+        </Button>
+      )}
+      {value && !valid && (
+        <p role="alert">Enter a whole number from 0 to 2,147,483,647.</p>
+      )}
+      {value === "0" && (
+        <p className="text-warning">
+          Zero replicas would stop all Pods in this Deployment.
+        </p>
+      )}
+      {problem && (
+        <p role="alert" className="text-warning">
+          {problem}
+        </p>
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="ghost" disabled={busy} onClick={dismiss}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={busy || !valid}>
+          {busy ? "Checking…" : "Preview change"}
+        </Button>
+      </div>
+    </form>
   );
 }
