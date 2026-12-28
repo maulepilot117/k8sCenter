@@ -73,7 +73,41 @@ Disabling AI hides both the AI section and the assistant button.
 - **My Preferences** shows personal connections and shared access.
   Administrators also see **AI Settings** for installation configuration.
 
-## Set up a shared model
+## Review a model after upgrading
+
+Upgrading keeps existing access rules in force. On a new installation
+without grants, connect a provider and select a model in **AI → AI Settings**.
+An existing cluster with grants continues to require them.
+
+1. In **AI → AI Settings**, select the existing model and agent on the
+   intended cluster. Choose **Review simpler setup**. The comparison
+   reuses the saved connection. It makes no model call and needs no key entry.
+2. Compare the destination, audience, data, tools, resource UIDs, approval
+   behavior, expiry and spending windows. Leave all options unchecked to
+   keep the existing restrictions. A Deployment recreated under the same
+   name has a different UID. Deny rules and Kubernetes RBAC still apply.
+3. Where available, review each optional change separately. Workload
+   summaries can go to the selected default without another prompt.
+   A wider target list stays within the parent grant. Allowing a read-only
+   investigation without an active window does not remove any active cap
+   or reset prior spending. Higher-level limits cannot be waived here.
+   An expired window otherwise requires renewal. Kubernetes changes still
+   require approval.
+4. Confirm every selected change, then choose **Apply simpler setup**.
+   Reload if the comparison expires, settings change or the result is
+   uncertain. Reopen the workload to use the current policy revision.
+   Check the audit history for `model.simplify` or `model.restore`.
+5. To undo, choose **Review previous setup** on that model, verify the
+   comparison, confirm each item and choose **Restore previous setup**.
+   This cannot reactivate a revoked key. Replacing the cluster policy in
+   the advanced grants editor clears all reviews for that policy.
+
+Keep migration 67 and its receipts when rolling back the application.
+With writers stopped, the offline command `go run ./cmd/rollback-ai-policy
+-from 67` in `backend` can remove the schema only if there are no reviews
+or receipts. Do not delete history to permit a downgrade.
+
+## Set up a shared model with advanced controls
 
 With AI enabled, select the intended cluster and open **AI → AI Settings**.
 Expand **AI setup**. A saved shared connection stays on the server. You can

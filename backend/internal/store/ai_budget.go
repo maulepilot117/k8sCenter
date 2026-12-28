@@ -85,14 +85,14 @@ func (s *AIStore) Reserve(ctx context.Context, attemptID string, scope contract.
 			scope.MaxBytes > 0 && maximum.Bytes > scope.MaxBytes {
 			return contract.ErrInvalidUsage
 		}
-		return s.reserveBudget(ctx, tx, attemptID, scope, maximum)
+		return s.reserveBudget(ctx, tx, attemptID, scope, maximum, nil)
 	})
 }
 
 const matchingBudgets = `(actor_id='' OR actor_id=$1) AND (binding_id='' OR binding_id=$2)
     AND (route_id='' OR route_id=$3) AND (agent_id='' OR agent_id=$4) AND (model='' OR model=$5)`
 
-func (s *AIStore) reserveBudget(ctx context.Context, tx pgx.Tx, attemptID string, scope contract.Scope, maximum contract.Usage) error {
+func (s *AIStore) reserveBudget(ctx context.Context, tx pgx.Tx, attemptID string, scope contract.Scope, maximum contract.Usage, consent *contract.Consent) error {
 	// SHARE permits concurrent admissions but excludes inserting a new
 	// ceiling during the check. Lock future windows too in case one opens
 	// while waiting for an earlier reservation.
@@ -113,6 +113,16 @@ func (s *AIStore) reserveBudget(ctx context.Context, tx pgx.Tx, attemptID string
         AND ends_at>statement_timestamp() ORDER BY id FOR UPDATE`,
 		scope.ActorID, scope.BindingID, scope.RouteID, scope.AgentID, scope.Model); err != nil {
 		return err
+	}
+
+	if consent != nil && !hasReadSelection(scope) {
+		// Lock policy after the budget rows. Changes to a grant during
+		// a capacity wait must invalidate this attempt before admission.
+		var err error
+		optional, err = s.reviewedBudgetOptional(ctx, tx, *consent)
+		if err != nil {
+			return err
+		}
 	}
 
 	// READ COMMITTED gives this statement a fresh view of the previous

@@ -90,12 +90,7 @@ func validSelectors(r contract.Policy) bool {
 // An omitted deny selector matches everything. Any overlap inside each
 // specified dimension blocks the request as a whole.
 func denyApplies(r contract.Policy, s contract.Scope) bool {
-	overlaps := func(selector, requested []string) bool {
-		return len(selector) == 0 || sets.New(selector...).HasAny(requested...)
-	}
-	return matchesSubject(r, s) && (r.Profile == "" || r.Profile == s.Profile) &&
-		overlaps(r.Namespaces, s.Namespaces) && overlaps(r.Targets, s.Targets) &&
-		overlaps(r.Tools, s.Tools) && overlaps(r.Fields, s.Fields)
+	return matchesSubject(r, s) && r.DenyMatchesData(s)
 }
 
 // Snapshot every mutable selector. Later changes to a collector's request
@@ -495,16 +490,7 @@ func (a *Service) grantDecision(ctx context.Context, u *auth.User, cluster, id, 
 				target, ok := parseTarget(raw)
 				return !ok || !slices.Contains(s.Namespaces, target.namespace)
 			})
-			s.Tools = intersect(s.Tools, agentToolIDs(c))
-			s.Tools = slices.DeleteFunc(s.Tools, func(id string) bool {
-				for _, ref := range c.Tools {
-					if ref.ID == id {
-						tool, ok := a.Agents.catalogTool(ref)
-						return !ok || !slices.Contains(s.Fields, tool.Field)
-					}
-				}
-				return true
-			})
+			s.Tools = a.Agents.eligibleTools(c, s.Tools, s.Fields)
 		}
 		d := Decide(s, rules)
 		if d.Allowed {
@@ -515,6 +501,27 @@ func (a *Service) grantDecision(ctx context.Context, u *auth.User, cluster, id, 
 		return d, g.Workload, nil
 	}
 	return denied(), nil, nil
+}
+
+// TransitionChecks binds the review to the live registry used by grantDecision.
+func (reg *Registry) TransitionChecks() contract.TransitionChecks {
+	if reg == nil {
+		return contract.TransitionChecks{}
+	}
+	return contract.TransitionChecks{ValidPolicies: ValidPolicies, Tools: reg.eligibleTools}
+}
+
+func (reg *Registry) eligibleTools(c contract.AgentConfig, tools, fields []string) []string {
+	tools = intersect(tools, agentToolIDs(c))
+	return slices.DeleteFunc(tools, func(id string) bool {
+		for _, ref := range c.Tools {
+			if ref.ID == id {
+				tool, ok := reg.catalogTool(ref)
+				return !ok || !slices.Contains(fields, tool.Field)
+			}
+		}
+		return true
+	})
 }
 
 func (a *Service) checkDestination(ctx context.Context, d contract.Decision) (contract.Decision, error) {

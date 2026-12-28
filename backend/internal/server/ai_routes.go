@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,8 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	s.registerAIMonitors(ar, admin)
 	admin.Post("/ai/admin/monitors/{id}/simulate", aiAdmission(2, 12, s.aiWork(s.handleAISimulation)))
 	admin.Put("/ai/admin/model-access", aiAdmission(1, 15, s.aiWork(s.handleAIModelAccess)))
+	admin.Post("/ai/admin/model-access/preview", aiAdmission(1, 15, s.aiWork(s.handleAITransitionPreview)))
+	admin.Post("/ai/admin/model-access/apply", aiAdmission(1, 15, s.aiWork(s.handleAITransitionApply)))
 	admin.Get("/ai/admin/models", aiAdmission(4, 60, s.handleAIModels))
 	admin.Post("/ai/admin/models/discover", aiAdmission(1, 5, s.aiWork(s.handleAIModelDiscovery)))
 	admin.Post("/ai/admin/models/verify", aiAdmission(1, 10, s.aiWork(s.handleAIModelVerification)))
@@ -199,6 +202,13 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	}
 	if valid {
 		switch p := body.(type) {
+		case *contract.AccessTransitionRequest:
+			entry.Tool = "model.preview"
+		case *contract.AccessTransitionApply:
+			entry.OperationID, entry.Tool = string(p.OperationID), "model.simplify"
+			if p.Reverse {
+				entry.Tool = "model.restore"
+			}
 		case *modelAccessWrite:
 			entry.OperationID, entry.Tool = string(p.OperationID), "model.access"
 		case *defaultModelWrite:
@@ -366,7 +376,14 @@ func (s *Server) handleAIPolicies(w http.ResponseWriter, r *http.Request) {
 		if !s.aiAvailable(w) {
 			return
 		}
-		p, err := s.AI.Store.Policies(ctx, middleware.ClusterIDFromContext(ctx))
+		// An editor must never copy a reversible exception into the base policy.
+		read := s.AI.Store.Policies
+		if db, ok := s.AI.Store.(interface {
+			BasePolicies(context.Context, string) (contract.PolicySet, error)
+		}); ok {
+			read = db.BasePolicies
+		}
+		p, err := read(ctx, middleware.ClusterIDFromContext(ctx))
 		if err != nil {
 			aiUnavailable(w)
 			return

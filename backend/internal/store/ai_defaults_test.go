@@ -15,12 +15,12 @@ func TestAIEncryptedGrantDefaults(t *testing.T) {
 		{ID: uuid.NewString(), AgentID: uuid.NewString(), AgentRev: 3, Model: "local", DefaultFor: []string{"workload"}, AutoReadWorkload: true},
 		{ID: uuid.NewString(), AgentID: "sre", AgentRev: 1, Model: "local"},
 	}}
-	raw, version, err := keys.sealGrant("owner", "binding", "local", 5, grant)
+	raw, version, err := keys.sealGrant("owner", "binding", "local", 5, grant, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := keys.openGrant(encryptedGrant{owner: "owner", binding: "binding", generation: "local", revision: 5, id: grant.ID, route: grant.RouteID, routeRev: 1, version: version, ciphertext: raw})
-	if err != nil || !reflect.DeepEqual(grant, got) {
+	if err != nil || !reflect.DeepEqual(grant, got.Grant) {
 		t.Fatal("assignment defaults did not survive encrypted storage", err)
 	}
 }

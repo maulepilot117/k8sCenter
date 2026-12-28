@@ -663,19 +663,26 @@ export function Conversation({
               </strong>
             )
           )}
-          {!simple && destination && (
-            <>
-              <span title={destination.routeId}>
-                Route{" "}
-                <span className="font-mono">
-                  {destination.routeId.slice(0, 8)}
+          {!view && model?.reviewedEndpoint ? (
+            <span className="wrap-anywhere">
+              Sends to {model.reviewedEndpoint}
+            </span>
+          ) : (
+            !simple &&
+            destination && (
+              <>
+                <span title={destination.routeId}>
+                  Route{" "}
+                  <span className="font-mono">
+                    {destination.routeId.slice(0, 8)}
+                  </span>
                 </span>
-              </span>
-              <span className="capitalize">{destination.profile}</span>
-              <span>
-                {level != null ? `Level ${level}` : "Level unavailable"}
-              </span>
-            </>
+                <span className="capitalize">{destination.profile}</span>
+                <span>
+                  {level != null ? `Level ${level}` : "Level unavailable"}
+                </span>
+              </>
+            )
           )}
         </div>
         {showClock && (
