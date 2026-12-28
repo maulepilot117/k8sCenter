@@ -1758,3 +1758,21 @@ or expired records. It also refuses if the current registrations and
 connections cannot reconstruct every governance marker and route-to-origin
 association. For example, moving a provider to a different origin can leave
 history needed to enforce its budget on clones. Keep version 66 on refusal.
+
+000067 AI access review receipts
+
+This additive migration changes no grants, credentials or budget windows.
+Complete the upgrade on all replicas before applying a review. The original
+rules and review settings share the encrypted grant and its policy revision.
+Older binaries enforce the original rules and can drop the settings during
+policy edits or key rotation. Reverse active reviews in AI Settings before
+downgrading an application replica. Retain version 67 and its audit evidence
+after any review. Never rotate keys with mixed application versions.
+
+If no reviews have been applied, stop writers, back up PostgreSQL, and set
+KUBECENTER_ROLLBACK_DATABASE_URL as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 67
+
+Unset the variable and verify one clean version 66 row. The rollback refuses
+when any receipt exists, including receipts for reversed reviews.

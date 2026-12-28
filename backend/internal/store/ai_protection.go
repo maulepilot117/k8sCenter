@@ -134,10 +134,10 @@ func grantBinding(owner, id string, revision int64) RecordBinding {
 	return RecordBinding{owner, id, "ai_export_grants", revision}
 }
 
-func (r aiKeyring) openGrant(g encryptedGrant) (contract.ExportGrant, error) {
+func (r aiKeyring) openGrant(g encryptedGrant) (storedGrant, error) {
 	raw, err := Decrypt(g.ciphertext, r.Keys[g.version])
 	if err != nil {
-		return contract.ExportGrant{}, errAIRecord
+		return storedGrant{}, errAIRecord
 	}
 	// Only PR01 grants used this exact serialized prefix. They predate
 	// encrypted owner and generation fields. Never retry a failed envelope
@@ -146,20 +146,20 @@ func (r aiKeyring) openGrant(g encryptedGrant) (contract.ExportGrant, error) {
 	if !legacy {
 		raw, err = unpackAIRecord(grantBinding(g.owner, g.id, g.revision), raw, g.version)
 		if err != nil {
-			return contract.ExportGrant{}, err
+			return storedGrant{}, err
 		}
 	}
 	var row storedGrant
 	if json.Unmarshal(raw, &row) != nil || row.BindingID != g.binding || row.Revision != g.revision ||
 		row.Grant.ID != g.id || row.Grant.RouteID != g.route || row.Grant.RouteRev != g.routeRev ||
 		(!legacy && row.Generation != g.generation) || (legacy && row.Generation != "") {
-		return contract.ExportGrant{}, errAIRecord
+		return storedGrant{}, errAIRecord
 	}
-	return row.Grant, nil
+	return row, nil
 }
 
-func (r aiKeyring) sealGrant(owner, binding, generation string, revision int64, grant contract.ExportGrant) ([]byte, int, error) {
-	data, err := json.Marshal(storedGrant{binding, revision, grant, generation})
+func (r aiKeyring) sealGrant(owner, binding, generation string, revision int64, grant contract.ExportGrant, reviews map[string]accessReview) ([]byte, int, error) {
+	data, err := json.Marshal(storedGrant{binding, revision, grant, generation, reviews})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -241,7 +241,7 @@ func (s *AIStore) RewrapGrants(ctx context.Context, limit int) (int, error) {
 			if err != nil {
 				return err
 			}
-			c, v, err := r.sealGrant(g.owner, g.binding, g.generation, g.revision, grant)
+			c, v, err := r.sealGrant(g.owner, g.binding, g.generation, g.revision, grant.Grant, grant.Reviews)
 			if err != nil {
 				return err
 			}

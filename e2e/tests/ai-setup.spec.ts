@@ -327,3 +327,75 @@ test("fresh administrator connects once and selects a private model without a go
   await expect(page.getByRole("textbox",{name:"Message"})).toBeEnabled();
   expect(writes).toEqual(["admin/connections","admin/model-access","me/default-model"]);
 });
+
+test("Review saved Local SRE access, investigate and restore without entering a key", async ({page})=>{
+ await page.setViewportSize({width:390,height:820});
+ const {sre}=await mockAIInvestigation(page);
+ const target="apps/v1/deployments/dev/web/local-deploy-uid";
+ const endpoint="https://models.example/v1";
+ const model={...sre,agentName:"Local SRE",agentId:crypto.randomUUID(),profile:"restricted",model:"meta/muse-glimmer-1.5",strict:true,defaultFor:["workload"],autoReadWorkload:true};
+ const {grantId,assignmentId,routeId,routeRev}=model;
+ const scope={...model,endpoint,provider:"lm-studio",automaticWorkload:true,actorIds:["alice"],namespaces:["dev"],targets:[target],denies:0,budgetRequired:true,budgets:[{id:"daily",startsAt:new Date().toISOString(),endsAt:model.expiresAt,calls:"25",tokens:"1024000",bytes:"8000000"}]};
+ const binding={bindingId:"binding",generation:"local"};
+ let revision=1;
+ const calls:string[]=[];
+ await page.route("**/api/v1/ai/admin/**",async route=>{
+   const path=new URL(route.request().url()).pathname.split("/admin/")[1];
+   const reviewed=revision===2;
+   const data:Record<string,unknown>={
+    connections:[{id:routeId,kind:"lm-studio",endpoint,revision:routeRev,shared:true,hasCredential:true}],
+    policies:{...binding,clusterId:"local",revision,grants:[{id:grantId,routeId,routeRev,rules:[],assignments:[{...model,id:assignmentId}]}]},
+    models:{reviewed:reviewed?[{grantId,assignmentId,policyRev:revision}]:[],capabilities:[]}
+   };
+   if(route.request().method()!=="GET"){
+    calls.push(path);
+    const body=route.request().postDataJSON();
+    if(path==="model-access/preview"){
+     expect(body).toEqual({grantId,assignmentId,reverse:reviewed,changes:[]});
+     data[path]={...body,...binding,policyRev:revision,routeRev,digest:"proof",expiresAt:model.expiresAt,changes:reviewed?["restore"]:[],available:[],before:scope,after:scope};
+    }else if(path==="model-access/apply"){
+     expect(body).toMatchObject({grantId,assignmentId,policyRev:revision,digest:"proof",routeRev,reverse:reviewed,confirmed:reviewed?["restore"]:[]});
+     data[path]={policyRev:++revision,reverse:reviewed};
+    }
+   }
+   await route.fulfill({json:{data:data[path]??[]}});
+ });
+ await page.goto("/settings/ai");
+ const button=(name:string)=>page.getByRole("button",{name,exact:true});
+ await button("Review simpler setup").press("Enter");
+ const review=page.getByRole("region",{name:"Existing model access"});
+ await expect(review).toContainText(target);
+ await expect(review).toContainText("25 calls");
+ await expect(review).toContainText(endpoint);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await button("Apply simpler setup").press("Enter");
+ await expect(button("Review previous setup")).toBeVisible();
+ const id=crypto.randomUUID(), jobId=crypto.randomUUID();
+ const starts:object[]=[];
+ await page.route("**/api/v1/ai/me/settings",route=>route.fulfill({json:{data:{models:[{...model,policyRev:revision,reviewedEndpoint:endpoint}]}}}));
+ await page.route("**/api/v1/ai/investigations",route=>{
+   starts.push(route.request().postDataJSON());
+   return route.fulfill({json:{data:{id}}});
+ });
+ await page.route("**/api/v1/ai/investigations/"+id,route=>route.fulfill({json:{data:{
+   id,jobId,target,state:"complete",intent:"investigate",agentId:model.agentId,agentRev:1,level:1,
+   scope:{...scope,clusterId:"local",generation:"local"},
+   messages:[{role:"assistant",content:" ready".repeat(2979)+" verified"}],
+   evidence:[{id:crypto.randomUUID(),kind:"graph",target,incomplete:true,text:'{"nodeCount":1,"edgeCount":0}',observedAt:new Date().toISOString()}]
+ }}}));
+ await page.goto("/workloads/deployments/dev/web");
+ await button("Investigate").press("Enter");
+ const panel=page.getByRole("dialog",{name:"AI assistant"});
+ await expect(panel).toContainText(endpoint);
+ await panel.getByRole("textbox",{name:"Message"}).press("Enter");
+ await expect(panel).toContainText("ready verified");
+ await expect(panel).toContainText("Some dependencies could not be verified");
+ await expect(panel.getByRole("region",{name:"Review transfer"})).toHaveCount(0);
+ expect(starts).toEqual([expect.objectContaining({grantId,assignmentId,policyRev:2,target})]);
+ await page.goto("/settings/ai");
+ await button("Review previous setup").click();
+ await review.getByRole("checkbox",{name:/Confirm/}).check();
+ await button("Restore previous setup").click();
+ await expect(button("Review simpler setup")).toBeVisible();
+ expect(calls).toEqual(["model-access/preview","model-access/apply","model-access/preview","model-access/apply"]);
+});

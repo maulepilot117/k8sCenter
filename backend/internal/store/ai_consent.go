@@ -437,7 +437,7 @@ func (s *AIStore) BeginDispatch(ctx context.Context, l contract.Lease, a contrac
 		if err = dispatchAudit(ctx, tx, a, contract.Usage{}, ""); err != nil {
 			return err
 		}
-		if err = s.reserveBudget(ctx, tx, a.AttemptID, q, a.Maximum); err != nil {
+		if err = s.reserveBudget(ctx, tx, a.AttemptID, q, a.Maximum, &c); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_dispatches(attempt_id,consent_id,epoch,digest) VALUES($1,$2,$3,$4)`, a.AttemptID, c.ID, l.Epoch, a.Digest[:])

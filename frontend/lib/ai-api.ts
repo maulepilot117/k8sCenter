@@ -204,6 +204,7 @@ export async function selectModel(
 }
 
 export interface EligibleModel {
+  reviewedEndpoint?: string;
   policyRev?: number;
   defaultFor?: string[];
   autoReadWorkload?: boolean;
@@ -556,7 +557,14 @@ interface Retention {
   revision: number;
 }
 
+export interface ReviewedModel {
+  grantId: string;
+  assignmentId?: string;
+  policyRev: number;
+}
+
 export interface AISettings extends Preferences {
+  reviewed?: ReviewedModel[];
   modelError?: string;
   usageError?: string;
   connections: Connection[];
@@ -653,9 +661,11 @@ export async function loadAISettings(
     get<PolicySet>("/v1/ai/admin/policies"),
     catalog<AgentRevision>("/v1/ai/admin/agents"),
     catalog<Tool>("/v1/ai/admin/tools"),
-    get<{ gatewayOnly: boolean; capabilities: ModelCapability[] }>(
-      "/v1/ai/admin/models",
-    ),
+    get<{
+      gatewayOnly: boolean;
+      capabilities: ModelCapability[];
+      reviewed?: ReviewedModel[];
+    }>("/v1/ai/admin/models"),
     get<Budget[]>("/v1/ai/admin/budgets"),
     get<Retention>("/v1/ai/admin/retention"),
     get<AuditRow[]>("/v1/ai/admin/audit"),
@@ -670,6 +680,7 @@ export async function loadAISettings(
     agents,
     tools,
     capabilities: routing.capabilities ?? [],
+    reviewed: routing.reviewed ?? [],
     budgets: budgets ?? [],
     retention,
     audit: audit ?? [],

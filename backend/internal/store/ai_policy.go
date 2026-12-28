@@ -64,9 +64,20 @@ type storedGrant struct {
 	Revision   int64
 	Grant      contract.ExportGrant
 	Generation string
+	Reviews    map[string]accessReview `json:",omitempty"`
 }
 
 func (s *AIStore) Policies(ctx context.Context, cluster string) (contract.PolicySet, error) {
+	return s.readPolicies(ctx, cluster, true)
+}
+
+// BasePolicies is for the policy editor. Never copy a temporary, reviewed
+// expansion into the permanent rules when saving an unrelated admin edit.
+func (s *AIStore) BasePolicies(ctx context.Context, cluster string) (contract.PolicySet, error) {
+	return s.readPolicies(ctx, cluster, false)
+}
+
+func (s *AIStore) readPolicies(ctx context.Context, cluster string, effective bool) (contract.PolicySet, error) {
 	var p contract.PolicySet
 	err := pgx.BeginTxFunc(ctx, s.db.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
@@ -78,33 +89,45 @@ func (s *AIStore) Policies(ctx context.Context, cluster string) (contract.Policy
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `
-			SELECT `+grantFields+`
-			FROM ai_export_grants g JOIN ai_policies p ON p.id = g.policy_id
-			WHERE p.binding_id = $1 AND p.generation = $2
-			ORDER BY g.id`, p.BindingID, p.Generation)
-		if err != nil {
+		reviews := accessReviews{}
+		if err := readGrants(ctx, tx, keys, &p, reviews); err != nil || !effective || len(reviews) == 0 {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var g encryptedGrant
-			err := rows.Scan(&g.owner, &g.id, &g.route, &g.binding, &g.generation, &g.revision, &g.routeRev, &g.version, &g.ciphertext)
-			if err != nil {
-				return err
-			}
-			grant, err := keys.openGrant(g)
-			if err != nil {
-				return err
-			}
-			p.Grants = append(p.Grants, grant)
-		}
-		return rows.Err()
+		p, err = reviewedPolicies(p, reviews)
+		return err
 	})
 	if err != nil {
 		return contract.PolicySet{}, err
 	}
 	return p, nil
+}
+
+func readGrants(ctx context.Context, tx pgx.Tx, keys aiKeyring, p *contract.PolicySet, reviews accessReviews) error {
+	rows, err := tx.Query(ctx, `
+			SELECT `+grantFields+`
+			FROM ai_export_grants g JOIN ai_policies p ON p.id = g.policy_id
+			WHERE p.binding_id = $1 AND p.generation = $2
+			ORDER BY g.id`, p.BindingID, p.Generation)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var g encryptedGrant
+		err := rows.Scan(&g.owner, &g.id, &g.route, &g.binding, &g.generation, &g.revision, &g.routeRev, &g.version, &g.ciphertext)
+		if err != nil {
+			return err
+		}
+		grant, err := keys.openGrant(g)
+		if err != nil {
+			return err
+		}
+		p.Grants = append(p.Grants, grant.Grant)
+		for assignment, review := range grant.Reviews {
+			reviews[accessKey{grant.Grant.ID, assignment}] = review
+		}
+	}
+	return rows.Err()
 }
 
 // policyReplay runs under the registration row lock. The receipt and grants
@@ -202,7 +225,7 @@ func (s *AIStore) PutPolicies(ctx context.Context, owner string, p contract.Poli
 					expires = r.ExpiresAt
 				}
 			}
-			ciphertext, version, err := keys.sealGrant(policyOwner, p.BindingID, p.Generation, p.Revision+1, g)
+			ciphertext, version, err := keys.sealGrant(policyOwner, p.BindingID, p.Generation, p.Revision+1, g, nil)
 			if err != nil {
 				return err
 			}

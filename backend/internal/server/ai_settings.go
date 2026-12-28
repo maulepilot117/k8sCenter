@@ -31,7 +31,23 @@ func (s *Server) handleAISettings(w http.ResponseWriter, r *http.Request) {
 	err := ai.RunAudited(ctx, s.AI.Audit, entry, func(_ *contract.AuditEntry) error {
 		var err error
 		out, err = s.AI.SettingsForTarget(ctx, u, cluster, r.Header.Get("X-AI-Generation"), r.Header.Get("X-AI-Target"))
-		return err
+		if err != nil || len(out.Models) == 0 {
+			return err
+		}
+		reviews, err := s.reviewedModels(ctx, cluster)
+		if err != nil {
+			return err
+		}
+		for i := range out.Models {
+			m := &out.Models[i]
+			for _, review := range reviews {
+				if review.GrantID == m.GrantID && review.AssignmentID == m.AssignmentID && review.PolicyRev == m.PolicyRev {
+					m.ReviewedEndpoint = review.Endpoint
+					break
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		aiUnavailable(w)
@@ -80,7 +96,12 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 	}
 	// Administration needs destination policy, not the caller's personal
 	// eligibility check (which can involve live Kubernetes reads).
-	httputil.WriteData(w, map[string]any{"gatewayOnly": s.AI.Router.GatewayOnly, "capabilities": rows})
+	reviews, err := s.reviewedModels(r.Context(), middleware.ClusterIDFromContext(r.Context()))
+	if err != nil {
+		aiUnavailable(w)
+		return
+	}
+	httputil.WriteData(w, map[string]any{"gatewayOnly": s.AI.Router.GatewayOnly, "capabilities": rows, "reviewed": reviews})
 }
 
 type aiBudgetStore interface {

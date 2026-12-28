@@ -13,6 +13,7 @@ import (
 // ModelChoice is deliberately smaller than a grant, agent revision or
 // Decision. Never expose targets, principals, instructions or session IDs.
 type ModelChoice struct {
+	ReviewedEndpoint string `json:"reviewedEndpoint,omitempty"`
 	PolicyRev        int64     `json:"policyRev"`
 	AutoReadWorkload bool      `json:"autoReadWorkload,omitempty"`
 	DefaultFor       []string  `json:"defaultFor,omitempty"`

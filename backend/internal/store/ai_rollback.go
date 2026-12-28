@@ -123,3 +123,8 @@ func RollbackAIRunLimitsMigration(ctx context.Context, databaseURL string) error
 func RollbackAIModelAccessMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 66, "migrations/000066_ai_model_access.down.sql")
 }
+
+// RollbackAIAccessTransitionMigration refuses to discard reviews or audit evidence.
+func RollbackAIAccessTransitionMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 67, "migrations/000067_ai_access_transition.down.sql")
+}

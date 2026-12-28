@@ -26,6 +26,7 @@ import { ApiError, apiGet } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { uuidv4 } from "@/lib/uuid.ts";
 import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
+import { AccessReview } from "@/src/components/ai/AccessReview.tsx";
 import { AgentDefaults } from "@/src/components/ai/AgentDefaults.tsx";
 import { AgentEditor } from "@/src/components/ai/AgentEditor.tsx";
 import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
@@ -249,20 +250,36 @@ function Workspace({
   ]);
   return (
     <section className="min-w-0 wrap-anywhere rounded-xl border border-border-subtle bg-surface text-sm text-text-primary">
-      {admin && governed && (
-        <SetupChecklist
-          key={choiceKey}
-          setup={setup}
-          pick={(c) => {
-            if (discard()) {
-              setPick(c);
-              setOpening(0);
-              setTab(adminTabs.indexOf("Routing"));
-            }
-          }}
-          go={go}
+      {admin && governed && result.policies && (
+        <AccessReview
+          agents={result.agents}
+          policies={result.policies}
+          reviewed={result.reviewed ?? []}
+          reload={reload}
+          discard={discard}
         />
       )}
+      {admin &&
+        governed &&
+        !result.reviewed?.some(
+          (m) =>
+            m.policyRev === result.policies?.revision &&
+            m.grantId === setup.grant?.id &&
+            (m.assignmentId ?? "") === (setup.assignment?.id ?? ""),
+        ) && (
+          <SetupChecklist
+            key={choiceKey}
+            setup={setup}
+            pick={(c) => {
+              if (discard()) {
+                setPick(c);
+                setOpening(0);
+                setTab(adminTabs.indexOf("Routing"));
+              }
+            }}
+            go={go}
+          />
+        )}
       {usageUnknown && (
         <Alert variant="warning">
           The model passed the test, but the provider did not report usage. The

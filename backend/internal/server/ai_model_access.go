@@ -237,3 +237,67 @@ func (s *Server) handleAIDefaultModel(w http.ResponseWriter, r *http.Request) {
 		return map[string]int64{"revision": saved.Revision}, nil
 	})
 }
+
+type accessTransitionStore interface {
+	PreviewAccessTransition(context.Context, string, string, contract.AccessTransitionRequest, func(contract.PolicySet) bool) (contract.AccessTransitionPreview, error)
+	ApplyAccessTransition(context.Context, string, string, contract.AccessTransitionApply, func(contract.PolicySet) bool) (contract.AccessTransitionResult, error)
+	ListAccessTransitions(context.Context, string) ([]contract.AccessTransitionMarker, error)
+}
+
+func (s *Server) reviewedModels(ctx context.Context, cluster string) ([]contract.AccessTransitionMarker, error) {
+	db, ok := s.AI.Store.(accessTransitionStore)
+	if !ok {
+		return nil, nil
+	}
+	return db.ListAccessTransitions(ctx, cluster)
+}
+
+func (s *Server) transitionSession(r *http.Request, u *auth.User, req contract.AccessTransitionRequest) (accessTransitionStore, error) {
+	if r.URL.RawQuery != "" || !validConnectionID(req.GrantID) || req.AssignmentID != "" && !validConnectionID(req.AssignmentID) {
+		return nil, errAIInvalid
+	}
+	db, err := s.modelSession(r.Context(), u, true)
+	if err != nil {
+		return nil, err
+	}
+	transitions, ok := db.(accessTransitionStore)
+	if !ok {
+		return nil, contract.ErrDispatchUnavailable
+	}
+	return transitions, nil
+}
+
+func (s *Server) handleAITransitionPreview(w http.ResponseWriter, r *http.Request) {
+	var req contract.AccessTransitionRequest
+	s.aiAudited(w, r, "eligibility.check", &req, func(u *auth.User, e *contract.AuditEntry) (any, error) {
+		db, err := s.transitionSession(r, u, req)
+		if err != nil {
+			return nil, err
+		}
+		preview, err := db.PreviewAccessTransition(r.Context(), u.ID, e.ClusterID, req, ai.ValidPolicies)
+		if err != nil {
+			return nil, err
+		}
+		e.Verdict, e.Target, e.RouteID, e.RouteRev = "allow", req.GrantID, preview.Before.RouteID, preview.RouteRev
+		return preview, nil
+	})
+}
+
+func (s *Server) handleAITransitionApply(w http.ResponseWriter, r *http.Request) {
+	var req contract.AccessTransitionApply
+	s.aiAudited(w, r, "policy.replace", &req, func(u *auth.User, e *contract.AuditEntry) (any, error) {
+		if req.OperationID == "" || req.PolicyRev < 1 || req.RouteRev < 1 || req.Digest == "" || req.ExpiresAt.IsZero() || req.Confirmed == nil {
+			return nil, errAIInvalid
+		}
+		db, err := s.transitionSession(r, u, req.AccessTransitionRequest)
+		if err != nil {
+			return nil, err
+		}
+		result, err := db.ApplyAccessTransition(r.Context(), u.ID, e.ClusterID, req, ai.ValidPolicies)
+		if err != nil {
+			return nil, err
+		}
+		e.Verdict, e.Target, e.RouteRev = "allow", req.GrantID, req.RouteRev
+		return result, nil
+	})
+}
