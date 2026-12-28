@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -211,6 +212,7 @@ func TestAccessTransitionAPI(t *testing.T) {
 	db := modelChoiceDB(t)
 	sql := store.NewAIStore(db, "local", strings.Repeat("k", 32))
 	svc.Store = sql
+	svc.Agents = &ai.Registry{Tools: ai.NativeTools()}
 	svc.Router = &ai.Router{Store: sql, Policies: sql}
 	live := *admin
 	live.Roles = nil
@@ -237,9 +239,12 @@ func TestAccessTransitionAPI(t *testing.T) {
 	must(err)
 	p, err := sql.Policies(ctx, "local")
 	must(err)
-	rule := contract.Policy{Effect: "allow", ActorIDs: []string{admin.ID}, Profile: "restricted", Strict: true, Namespaces: []string{"dev"}, Targets: []string{"apps/v1/deployments/dev/web/id"}, Fields: []string{"prompt", "instructions", "output", "status", "graph"}, Tools: []string{"deployment-status", "dependency-graph"}, ExpiresAt: time.Now().Add(time.Hour)}
+	rule := contract.Policy{Effect: "allow", ActorIDs: []string{admin.ID}, Profile: "restricted", Strict: true, Namespaces: []string{"dev"}, Targets: []string{"apps/v1/deployments/dev/web/id"}, Fields: []string{"prompt", "instructions", "output", "graph"}, Tools: []string{"deployment-status", "dependency-graph"}, ExpiresAt: time.Now().Add(time.Hour)}
 	a := contract.Assignment{ID: uuid.NewString(), Model: "meta/muse-glimmer-1.5", AgentID: "sre", AgentRev: 1, Rules: []contract.Policy{rule}}
 	g := contract.ExportGrant{ID: uuid.NewString(), RouteID: c.ID, RouteRev: c.Revision, Assignments: []contract.Assignment{a}, Rules: []contract.Policy{rule}}
+	const api = "apps/v1/deployments/dev/api/id2"
+	g.Rules[0].Targets = append(g.Rules[0].Targets, api)
+	g.Rules = append(g.Rules, contract.Policy{Effect: "deny", Targets: []string{api}})
 	p.Grants = []contract.ExportGrant{g}
 	must(sql.PutPolicies(ctx, admin.ID, p))
 	post := func(action string, input any, status int) json.RawMessage {
@@ -262,6 +267,20 @@ func TestAccessTransitionAPI(t *testing.T) {
 			t.Fatal("wrong comparison")
 		}
 		q := contract.AccessTransitionApply{AccessTransitionRequest: v.AccessTransitionRequest, OperationID: contract.PolicyOperationID(uuid.NewString()), PolicyRev: v.PolicyRev, RouteRev: v.RouteRev, Digest: v.Digest, ExpiresAt: v.ExpiresAt, Confirmed: v.Changes}
+		if !slices.Equal(v.Before.Tools, []string{"dependency-graph"}) || !slices.Equal(v.After.Tools, v.Before.Tools) {
+			t.Fatalf("preview included a tool without its required field: %+v", v)
+		}
+		if !reverse {
+			if slices.Contains(v.Available, "parent-targets") || v.Before.Blocked || v.After.Blocked {
+				t.Fatalf("deny on additional target: %+v", v)
+			}
+			unsafe := q
+			unsafe.OperationID = contract.PolicyOperationID(uuid.NewString())
+			unsafe.Changes = []string{"parent-targets"}
+			unsafe.Confirmed = unsafe.Changes
+			post("preview", unsafe.AccessTransitionRequest, 409)
+			post("apply", unsafe, 409)
+		}
 		bad := q
 		bad.Digest = "altered"
 		post("apply", bad, 409)
@@ -275,5 +294,39 @@ func TestAccessTransitionAPI(t *testing.T) {
 	must(db.Pool.QueryRow(ctx, "SELECT count(DISTINCT tool) FROM ai_audit_events WHERE actor_id=$1 AND tool IN ('model.simplify','model.restore') AND verdict='allow'", admin.ID).Scan(&actions))
 	if actions != 2 {
 		t.Fatalf("audited directions: %d", actions)
+	}
+	// Group membership is dynamic. A group deny may revoke the entire
+	// request for some readers, even when the reader ID is pinned.
+	for _, tc := range []struct {
+		name  string
+		deny  contract.Policy
+		allow bool
+	}{
+		{"conditional", contract.Policy{Groups: []string{"on-call"}}, false},
+		{"different actor", contract.Policy{ActorIDs: []string{"other"}}, true},
+		{"missing tool field", contract.Policy{Tools: []string{"deployment-status"}}, true},
+		{"expired", contract.Policy{ExpiresAt: time.Now().Add(-time.Minute)}, true},
+	} {
+		p, err := sql.BasePolicies(ctx, "local")
+		must(err)
+		g := &p.Grants[0]
+		g.Rules = g.Rules[:1]
+		tc.deny.Effect, tc.deny.Targets = "deny", []string{api}
+		g.Assignments[0].Rules = []contract.Policy{rule, tc.deny}
+		must(sql.PutPolicies(ctx, admin.ID, p))
+		req := contract.AccessTransitionRequest{GrantID: g.ID, AssignmentID: a.ID, Changes: []string{}}
+		var v contract.AccessTransitionPreview
+		must(json.Unmarshal(post("preview", req, 200), &v))
+		if slices.Contains(v.Available, "parent-targets") != tc.allow {
+			t.Fatalf("%s: %+v", tc.name, v)
+		}
+		if tc.name == "expired" {
+			req.Changes = []string{"parent-targets"}
+			must(json.Unmarshal(post("preview", req, 200), &v))
+			if v.After.Blocked || len(v.After.Targets) != 2 {
+				t.Fatal("expired deny blocked widening")
+			}
+			post("apply", contract.AccessTransitionApply{AccessTransitionRequest: req, OperationID: contract.PolicyOperationID(uuid.NewString()), PolicyRev: v.PolicyRev, RouteRev: v.RouteRev, Digest: v.Digest, ExpiresAt: v.ExpiresAt, Confirmed: v.Changes}, 200)
+		}
 	}
 }

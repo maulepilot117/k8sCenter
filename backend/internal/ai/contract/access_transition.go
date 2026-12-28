@@ -1,6 +1,27 @@
 package contract
 
-import "time"
+import (
+	"slices"
+	"time"
+)
+
+// TransitionChecks use the same policy validation and registered tool
+// versions as eligibility, without importing the service from the store.
+type TransitionChecks struct {
+	ValidPolicies func(PolicySet) bool
+	Tools         func(AgentConfig, []string, []string) []string
+}
+
+// DenyMatchesData checks the non-subject selectors. Omitted selectors are
+// wildcards, and overlap in each specified dimension denies the whole request.
+func (r Policy) DenyMatchesData(s Scope) bool {
+	overlaps := func(selector, requested []string) bool {
+		return len(selector) == 0 || slices.ContainsFunc(selector, func(v string) bool { return slices.Contains(requested, v) })
+	}
+	return (r.Profile == "" || r.Profile == s.Profile) &&
+		overlaps(r.Namespaces, s.Namespaces) && overlaps(r.Targets, s.Targets) &&
+		overlaps(r.Tools, s.Tools) && overlaps(r.Fields, s.Fields)
+}
 
 // AccessTransitionRequest never supplies a policy, connection or principal.
 // All authority is derived from the current registered grant.

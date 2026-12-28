@@ -50,7 +50,10 @@ func TestAccessTransition(t *testing.T) {
 	must(s.CreateBudget(ctx, b))
 	must(m.Migrate(67))
 	req := contract.AccessTransitionRequest{GrantID: g.ID, AssignmentID: a.ID}
-	validate := func(contract.PolicySet) bool { return true }
+	validate := contract.TransitionChecks{
+		ValidPolicies: func(contract.PolicySet) bool { return true },
+		Tools:         func(_ contract.AgentConfig, tools, _ []string) []string { return tools },
+	}
 	preview := func() contract.AccessTransitionPreview {
 		t.Helper()
 		v, err := s.PreviewAccessTransition(ctx, "admin", "local", req, validate)
@@ -291,5 +294,28 @@ func TestAccessTransition(t *testing.T) {
 	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
 	if err := RollbackAIAccessTransitionMigration(ctx, url); !isPgError(err, "P0001") {
 		t.Fatal("discarded review history", err)
+	}
+}
+
+func TestAccessTransitionBlockedByDeny(t *testing.T) {
+	now := time.Now()
+	allow := contract.Policy{Effect: "allow", Profile: "restricted", Targets: []string{"apps/v1/deployments/dev/frontend/id"}, Namespaces: []string{"dev"}, Fields: []string{"graph"}, ExpiresAt: now.Add(time.Hour)}
+	agent, _ := contract.BuiltinAgent("sre")
+	checks := contract.TransitionChecks{Tools: func(_ contract.AgentConfig, tools, _ []string) []string { return tools }}
+	scope := func(deny contract.Policy) contract.AccessTransitionScope {
+		return accessScope(contract.PolicySet{}, contract.ExportGrant{Rules: []contract.Policy{allow}}, contract.Assignment{AgentID: agent.ID, Rules: []contract.Policy{deny}}, contract.Connection{HasCredential: true}, agent, nil, false, checks, now)
+	}
+	deny := contract.Policy{Effect: "deny", Targets: allow.Targets}
+	if !scope(deny).Blocked {
+		t.Fatal("active deny did not block the whole comparison")
+	}
+	deny.Groups = []string{"on-call"}
+	if scope(deny).Blocked {
+		t.Fatal("conditional deny marked all readers blocked")
+	}
+	deny.Groups = nil
+	deny.ExpiresAt = now
+	if scope(deny).Blocked {
+		t.Fatal("expired deny blocked comparison")
 	}
 }

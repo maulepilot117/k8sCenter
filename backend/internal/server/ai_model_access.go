@@ -239,8 +239,8 @@ func (s *Server) handleAIDefaultModel(w http.ResponseWriter, r *http.Request) {
 }
 
 type accessTransitionStore interface {
-	PreviewAccessTransition(context.Context, string, string, contract.AccessTransitionRequest, func(contract.PolicySet) bool) (contract.AccessTransitionPreview, error)
-	ApplyAccessTransition(context.Context, string, string, contract.AccessTransitionApply, func(contract.PolicySet) bool) (contract.AccessTransitionResult, error)
+	PreviewAccessTransition(context.Context, string, string, contract.AccessTransitionRequest, contract.TransitionChecks) (contract.AccessTransitionPreview, error)
+	ApplyAccessTransition(context.Context, string, string, contract.AccessTransitionApply, contract.TransitionChecks) (contract.AccessTransitionResult, error)
 	ListAccessTransitions(context.Context, string) ([]contract.AccessTransitionMarker, error)
 }
 
@@ -274,7 +274,7 @@ func (s *Server) handleAITransitionPreview(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return nil, err
 		}
-		preview, err := db.PreviewAccessTransition(r.Context(), u.ID, e.ClusterID, req, ai.ValidPolicies)
+		preview, err := db.PreviewAccessTransition(r.Context(), u.ID, e.ClusterID, req, s.AI.Agents.TransitionChecks())
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +293,7 @@ func (s *Server) handleAITransitionApply(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return nil, err
 		}
-		result, err := db.ApplyAccessTransition(r.Context(), u.ID, e.ClusterID, req, ai.ValidPolicies)
+		result, err := db.ApplyAccessTransition(r.Context(), u.ID, e.ClusterID, req, s.AI.Agents.TransitionChecks())
 		if err != nil {
 			return nil, err
 		}

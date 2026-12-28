@@ -92,18 +92,19 @@ func TestAccessTransitionHomelab(t *testing.T) {
 	_, err = s.SaveAgent(ctx, contract.AgentRevision{ID: assignment.AgentID, OwnerID: "admin", PublisherID: "admin", Revision: 1, OperationID: uuid.NewString(), State: "published", Action: "publish", Config: cfg}, 0, contract.Scope{ClusterID: "local", BindingID: p.BindingID, Generation: p.Generation, PolicyRev: p.Revision + 1, AgentID: assignment.AgentID, AgentRev: 1, RouteID: c.ID, RouteRev: c.Revision, Model: assignment.Model, ExpiresAt: rule.ExpiresAt})
 	must(err)
 	must(s.CreateBudget(ctx, contract.Budget{ID: uuid.NewString(), ActorID: u.ID, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Calls: 25, Bytes: 8 << 20, Tokens: 1024000}))
-	preview, err := s.PreviewAccessTransition(ctx, "admin", "local", contract.AccessTransitionRequest{GrantID: grant.ID, AssignmentID: assignment.ID}, ai.ValidPolicies)
+	reg := &ai.Registry{Store: s, Tools: ai.NativeTools()}
+	preview, err := s.PreviewAccessTransition(ctx, "admin", "local", contract.AccessTransitionRequest{GrantID: grant.ID, AssignmentID: assignment.ID}, reg.TransitionChecks())
 	must(err)
 	if len(preview.Changes) != 0 || !preview.After.AutomaticWorkload || !preview.After.BudgetRequired || !slices.Equal(preview.After.Targets, []string{target}) {
 		t.Fatal("review changed access")
 	}
-	_, err = s.ApplyAccessTransition(ctx, "admin", "local", contract.AccessTransitionApply{AccessTransitionRequest: preview.AccessTransitionRequest, PolicyRev: preview.PolicyRev, RouteRev: preview.RouteRev, Digest: preview.Digest, ExpiresAt: preview.ExpiresAt, Confirmed: []string{}, OperationID: contract.PolicyOperationID(uuid.NewString())}, ai.ValidPolicies)
+	_, err = s.ApplyAccessTransition(ctx, "admin", "local", contract.AccessTransitionApply{AccessTransitionRequest: preview.AccessTransitionRequest, PolicyRev: preview.PolicyRev, RouteRev: preview.RouteRev, Digest: preview.Digest, ExpiresAt: preview.ExpiresAt, Confirmed: []string{}, OperationID: contract.PolicyOperationID(uuid.NewString())}, reg.TransitionChecks())
 	must(err)
 	obj := new(unstructured.Unstructured)
 	const deployment = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"dev","name":"frontend","uid":"id"},"status":{"readyReplicas":2}}`
 	must(obj.UnmarshalJSON([]byte(deployment)))
 	dyn := fake.NewSimpleDynamicClient(runtime.NewScheme(), obj)
-	reg := &ai.Registry{Store: s, Tools: ai.NativeTools()}
+
 	reads := 0
 	rec := &studioProbe{db: s, connection: c}
 	reg.Tools[0].Collect = func(_ context.Context, q contract.Scope, target string) (ai.Source, error) {

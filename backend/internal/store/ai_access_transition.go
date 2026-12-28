@@ -161,7 +161,7 @@ func selectedAccess(p contract.PolicySet, k accessKey) (contract.ExportGrant, co
 // Snapshot the intersection. Group lists are AND clauses, with OR within each
 // list. Denies are retained verbatim in the encrypted policy and re-evaluated
 // for each caller, including Kubernetes group and object changes.
-func accessScope(p contract.PolicySet, g contract.ExportGrant, a contract.Assignment, c contract.Connection, agent contract.AgentRevision, budgets []contract.TransitionBudget, optional bool) contract.AccessTransitionScope {
+func accessScope(p contract.PolicySet, g contract.ExportGrant, a contract.Assignment, c contract.Connection, agent contract.AgentRevision, budgets []contract.TransitionBudget, optional bool, checks contract.TransitionChecks, now time.Time) contract.AccessTransitionScope {
 	s := contract.AccessTransitionScope{RouteID: g.RouteID, RouteRev: g.RouteRev, Endpoint: c.Endpoint, Provider: c.Kind, Model: a.Model, AgentID: a.AgentID, AgentRev: a.AgentRev, Level: 3, ActorIDs: []string{}, Groups: [][]string{}, AutomaticWorkload: a.AutoReadWorkload, Budgets: budgets, BudgetRequired: !optional, Blocked: !c.HasCredential || agent.ID == ""}
 	subjects := func(actors, groups []string) {
 		if len(actors) > 0 {
@@ -178,7 +178,8 @@ func accessScope(p contract.PolicySet, g contract.ExportGrant, a contract.Assign
 			s.Groups = append(s.Groups, groups)
 		}
 	}
-	for _, r := range slices.Concat(g.Rules, a.Rules) {
+	rules := slices.Concat(g.Rules, a.Rules)
+	for _, r := range rules {
 		if r.Effect == "deny" {
 			s.Denies++
 			continue
@@ -209,18 +210,37 @@ func accessScope(p contract.PolicySet, g contract.ExportGrant, a contract.Assign
 			subjects(cfg.ActorIDs, cfg.Groups)
 			s.Namespaces, s.Fields = commonAccess(s.Namespaces, cfg.Namespaces), commonAccess(s.Fields, cfg.Fields)
 		}
-		var ids []string
-		for _, ref := range cfg.Tools {
-			ids = append(ids, ref.ID)
-		}
-		s.Tools = commonAccess(s.Tools, ids)
+		s.Tools = checks.Tools(cfg, s.Tools, s.Fields)
 	}
 	s.Targets = slices.DeleteFunc(slices.Clone(s.Targets), func(raw string) bool {
 		parts := strings.Split(raw, "/")
 		return len(parts) != 6 || !slices.Contains(s.Namespaces, parts[3])
 	})
-	s.Blocked = s.Blocked || !s.ExpiresAt.After(time.Now()) || s.Level < 1 || len(s.Targets) == 0 || len(s.Fields) == 0
+	for _, r := range rules {
+		if len(r.ActorIDs) == 0 && len(r.Groups) == 0 && transitionDenyMatches(r, s, now) {
+			s.Blocked = true
+		}
+	}
+	s.Blocked = s.Blocked || !s.ExpiresAt.After(now) || s.Level < 1 || len(s.Targets) == 0 || len(s.Fields) == 0
 	return s
+}
+
+// A group selector may match any reader because group memberships can
+// overlap. Only disjoint, pinned actor lists rule out a subject match.
+func transitionDenyMatches(r contract.Policy, s contract.AccessTransitionScope, now time.Time) bool {
+	if r.Effect != "deny" || (!r.ExpiresAt.IsZero() && !r.ExpiresAt.After(now)) {
+		return false
+	}
+	if len(r.ActorIDs) > 0 && len(s.ActorIDs) > 0 && len(commonAccess(r.ActorIDs, s.ActorIDs)) == 0 {
+		return false
+	}
+	return r.DenyMatchesData(contract.Scope{Profile: s.Profile, Namespaces: s.Namespaces, Targets: s.Targets, Tools: s.Tools, Fields: s.Fields})
+}
+
+func newlyDenied(rules []contract.Policy, before, after contract.AccessTransitionScope, now time.Time) bool {
+	return slices.ContainsFunc(rules, func(r contract.Policy) bool {
+		return transitionDenyMatches(r, after, now) && !transitionDenyMatches(r, before, now)
+	})
 }
 
 // Active windows are never optional. Only the absence of a window may be
@@ -301,9 +321,9 @@ func transitionLimits(ctx context.Context, tx pgx.Tx, p contract.PolicySet, g co
 
 // Recompute both sides under the same locks at apply. Never trust the posted
 // "after" state, selectors, availability, or a claim that a rule was removed.
-func (s *AIStore) buildTransition(ctx context.Context, tx pgx.Tx, actor string, p contract.PolicySet, keys aiKeyring, reviews accessReviews, req contract.AccessTransitionRequest, expires time.Time, validate func(contract.PolicySet) bool) (contract.AccessTransitionPreview, error) {
+func (s *AIStore) buildTransition(ctx context.Context, tx pgx.Tx, actor string, p contract.PolicySet, keys aiKeyring, reviews accessReviews, req contract.AccessTransitionRequest, expires time.Time, checks contract.TransitionChecks) (contract.AccessTransitionPreview, error) {
 	var zero contract.AccessTransitionPreview
-	if actor == "" || validate == nil || p.Revision <= 0 || !validConnectionID(req.GrantID) || req.AssignmentID != "" && !validConnectionID(req.AssignmentID) {
+	if actor == "" || checks.ValidPolicies == nil || checks.Tools == nil || p.Revision <= 0 || !validConnectionID(req.GrantID) || req.AssignmentID != "" && !validConnectionID(req.AssignmentID) {
 		return zero, contract.ErrConflict
 	}
 	k := accessKey{req.GrantID, req.AssignmentID}
@@ -350,7 +370,8 @@ func (s *AIStore) buildTransition(ctx context.Context, tx pgx.Tx, actor string, 
 		}
 	}
 	// None of the review options change the intersection of allowed actors.
-	audience := accessScope(p, g, a, c, agent, nil, false).ActorIDs
+	now := time.Now()
+	audience := accessScope(p, g, a, c, agent, nil, false, checks, now).ActorIDs
 	budgets, ids, err := transitionLimits(ctx, tx, p, g, a, audience)
 	if err != nil {
 		return zero, err
@@ -364,14 +385,14 @@ func (s *AIStore) buildTransition(ctx context.Context, tx pgx.Tx, actor string, 
 	v := contract.AccessTransitionPreview{AccessTransitionRequest: req, Available: []string{}, BindingID: p.BindingID, Generation: p.Generation, PolicyRev: p.Revision, RouteRev: g.RouteRev, ExpiresAt: expires.UTC()}
 	snapshot := func() (contract.AccessTransitionScope, error) {
 		current, err := reviewedPolicies(p, reviews)
-		if err != nil || !validate(current) {
+		if err != nil || !checks.ValidPolicies(current) {
 			return contract.AccessTransitionScope{}, contract.ErrConflict
 		}
 		_, choice, err := selectedAccess(current, k)
 		r := reviews[k]
 		optional := slices.Contains(r.Changes, optionalBudget) && ids != nil && slices.Equal(ids, r.BudgetIDs) &&
 			(len(audience) == 0 || len(personal) < len(audience))
-		return accessScope(p, g, choice, c, agent, budgets, optional), err
+		return accessScope(p, g, choice, c, agent, budgets, optional, checks, now), err
 	}
 	v.Before, err = snapshot()
 	if err != nil {
@@ -397,7 +418,8 @@ func (s *AIStore) buildTransition(ctx context.Context, tx pgx.Tx, actor string, 
 				}
 			}
 			reviews[k] = accessReview{Changes: []string{parentTargets}}
-			if candidate, e := snapshot(); e == nil && !candidate.Blocked && len(candidate.Targets) > len(v.Before.Targets) && len(commonAccess(v.Before.Targets, candidate.Targets)) == len(v.Before.Targets) {
+			if candidate, e := snapshot(); e == nil && !candidate.Blocked && len(candidate.Targets) > len(v.Before.Targets) && len(commonAccess(v.Before.Targets, candidate.Targets)) == len(v.Before.Targets) &&
+				!newlyDenied(slices.Concat(g.Rules, a.Rules), v.Before, candidate, now) {
 				v.Available = append(v.Available, parentTargets)
 			}
 		}
@@ -426,7 +448,7 @@ func workloadAccessPin(pin string) bool {
 	return len(parts) == 6 && parts[5] != "absent" && (strings.HasPrefix(pin, "apps/v1/deployments/") || strings.HasPrefix(pin, "core/v1/pods/"))
 }
 
-func (s *AIStore) PreviewAccessTransition(ctx context.Context, actor, cluster string, req contract.AccessTransitionRequest, validate func(contract.PolicySet) bool) (contract.AccessTransitionPreview, error) {
+func (s *AIStore) PreviewAccessTransition(ctx context.Context, actor, cluster string, req contract.AccessTransitionRequest, checks contract.TransitionChecks) (contract.AccessTransitionPreview, error) {
 	var preview contract.AccessTransitionPreview
 	if req.Reverse && len(req.Changes) != 0 {
 		return preview, contract.ErrConflict
@@ -444,7 +466,7 @@ func (s *AIStore) PreviewAccessTransition(ctx context.Context, actor, cluster st
 		if err := readGrants(ctx, tx, keys, &p, reviews); err != nil {
 			return err
 		}
-		preview, err = s.buildTransition(ctx, tx, actor, p, keys, reviews, req, time.Now().UTC().Add(previewLife).Truncate(time.Second), validate)
+		preview, err = s.buildTransition(ctx, tx, actor, p, keys, reviews, req, time.Now().UTC().Add(previewLife).Truncate(time.Second), checks)
 		return err
 	})
 	return preview, err
@@ -452,7 +474,7 @@ func (s *AIStore) PreviewAccessTransition(ctx context.Context, actor, cluster st
 
 // A receipt commits with the review and policy fence. Retrying a lost response
 // returns the recorded revision without ever reapplying the review.
-func (s *AIStore) ApplyAccessTransition(ctx context.Context, actor, cluster string, req contract.AccessTransitionApply, validate func(contract.PolicySet) bool) (contract.AccessTransitionResult, error) {
+func (s *AIStore) ApplyAccessTransition(ctx context.Context, actor, cluster string, req contract.AccessTransitionApply, checks contract.TransitionChecks) (contract.AccessTransitionResult, error) {
 	var result contract.AccessTransitionResult
 	if actor == "" || !validConnectionID(string(req.OperationID)) || !validConnectionID(req.GrantID) || req.Confirmed == nil || len(req.Changes) > 4 || len(req.Changes) != len(req.Confirmed) {
 		return result, contract.ErrConflict
@@ -494,7 +516,7 @@ func (s *AIStore) ApplyAccessTransition(ctx context.Context, actor, cluster stri
 		if err := readGrants(ctx, tx, keys, &p, reviews); err != nil {
 			return err
 		}
-		v, err := s.buildTransition(ctx, tx, actor, p, keys, reviews, req.AccessTransitionRequest, req.ExpiresAt, validate)
+		v, err := s.buildTransition(ctx, tx, actor, p, keys, reviews, req.AccessTransitionRequest, req.ExpiresAt, checks)
 		if err != nil {
 			return err
 		}
