@@ -181,7 +181,11 @@ func (d *Dispatcher) prepareTransfer(ctx context.Context, grantID string, q cont
 		if err != nil || len(key) == 0 || bytes.Contains([]byte(s.Model), key) {
 			return deny(contract.ErrDispatchDenied)
 		}
-		route = route.pinReadCredential(key)
+		pinned, ok := route.pinReadCredential(key)
+		if !ok {
+			return deny(contract.ErrDispatchDenied)
+		}
+		route = pinned
 	}
 	p, err := d.Prepare(route, decision, q, d.Maximum)
 	if err != nil || p == nil || p.Digest() == ([32]byte{}) {

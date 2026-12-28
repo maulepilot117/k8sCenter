@@ -827,3 +827,143 @@ test("select a model privately without loading advanced settings", async () => {
   });
   expect(calls.some((c) => c.path.includes("verify"))).toBe(false);
 });
+
+const savedChoice = {
+  accessId: "choice",
+  accessRev: 3,
+  routeId: "template",
+  routeRev: 2,
+  endpoint: "https://private.example",
+  model: "muse",
+  billing: "personal_key",
+  dataScope: "summaries",
+  owned: true,
+  audience: ["private-member"],
+};
+const savedCatalog = {
+  models: [savedChoice],
+  governed: false,
+  defaultRevision: 5,
+  defaultAccessId: "choice",
+  defaultAccessRev: 3,
+};
+const template = {
+  id: "template",
+  revision: 2,
+  shared: true,
+  allowPersonal: true,
+  owned: true,
+  kind: "lm-studio",
+  endpoint: savedChoice.endpoint,
+};
+
+test("changing the personal key for the current default saves only the payer", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  switchCluster("local", "local");
+  data["me/models"] = savedCatalog;
+  data["me/connections"] = ["payer-a", "payer-b"].map((id) => ({
+    ...personalConnection,
+    id,
+    templateId: "template",
+    templateRev: 2,
+  }));
+  data["me/default-model"] = { revision: 6 };
+  render(<AISettings admin={false} />);
+  await settle();
+  change("Personal key", "payer-b");
+  data["me/models"] = { ...savedCatalog, defaultRevision: 6 };
+  click("Use model");
+  await settle();
+  expect(calls.filter((c) => c.body)).toHaveLength(1);
+  expect(calls.find((c) => c.body)).toMatchObject({
+    path: "me/default-model",
+    body: {
+      revision: 5,
+      accessId: "choice",
+      accessRev: 3,
+      routeId: "payer-b",
+      routeRev: 3,
+    },
+  });
+  expect(body().getByText(/Saved personal key payer-b · v3/)).toBeTruthy();
+});
+
+for (const pending of [false, true]) {
+  test(`cross-tab sign-out clears private settings while ${pending ? "saving" : "editing"}`, async () => {
+    const { default: AISettings } = await import("./AISettings.tsx");
+    switchCluster("local", "local");
+    const previous = Object.getOwnPropertyDescriptor(
+      window,
+      "BroadcastChannel",
+    );
+    let logout = () => {};
+    Object.defineProperty(window, "BroadcastChannel", {
+      configurable: true,
+      value: class {
+        onmessage?: () => void;
+        constructor(name: string) {
+          if (name === "kc:sign-out") logout = () => this.onmessage?.();
+        }
+        close() {}
+      },
+    });
+    try {
+      const deferred = Promise.withResolvers<unknown>();
+      data["me/models"] = savedCatalog;
+      data["admin/connections"] = [
+        template,
+        { ...personalConnection, templateId: "template", templateRev: 2 },
+      ];
+      data["admin/model-access"] = deferred.promise;
+      render(<AISettings admin />);
+      await settle();
+      const label = "Share with user IDs (one per line)";
+      change(label, "draft-member");
+      if (pending) {
+        click("Save access and use model");
+        await settle();
+        expect(calls.some((c) => c.path === "admin/model-access")).toBe(true);
+      }
+      act(() => logout());
+      expect(!!body().queryByLabelText(label)).toBe(false);
+      expect(document.body.textContent).not.toContain(savedChoice.endpoint);
+      deferred.resolve(savedChoice);
+      await settle();
+      expect(calls.some((c) => c.path === "me/default-model")).toBe(false);
+      expect(document.body.textContent).not.toContain(savedChoice.endpoint);
+    } finally {
+      if (previous) Object.defineProperty(window, "BroadcastChannel", previous);
+      else Reflect.deleteProperty(window, "BroadcastChannel");
+    }
+  });
+}
+
+test("cached AI settings drop private drafts and refresh the catalog on restore", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  switchCluster("local", "local");
+  data["me/models"] = savedCatalog;
+  data["admin/connections"] = [template];
+  render(<AISettings admin />);
+  await settle();
+  const label = "Share with user IDs (one per line)";
+  change(label, "draft-member");
+  const transition = (type: string) =>
+    act(() => {
+      window.dispatchEvent(
+        Object.assign(new window.Event(type), { persisted: true }),
+      );
+    });
+  transition("pagehide");
+  expect(!!body().queryByLabelText(label)).toBe(false);
+  expect(document.body.textContent).not.toContain(savedChoice.endpoint);
+  data["me/models"] = {
+    ...savedCatalog,
+    models: [{ ...savedChoice, audience: ["fresh-member"] }],
+  };
+  transition("pageshow");
+  await settle();
+  expect(calls.filter((c) => c.path === "me/models")).toHaveLength(2);
+  expect((body().getByLabelText(label) as HTMLTextAreaElement).value).toBe(
+    "fresh-member",
+  );
+});

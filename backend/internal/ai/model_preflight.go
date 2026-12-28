@@ -3,7 +3,6 @@ package ai
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"net/url"
 	"reflect"
@@ -43,6 +42,9 @@ func (r Route) LocalGateway() (GatewayPolicy, bool) {
 	}
 	auth := "bearer"
 	if r.localNoAuth {
+		if !c.Shared {
+			return GatewayPolicy{}, false
+		}
 		auth = "none"
 	}
 	return GatewayPolicy{RouteID: c.ID, Revision: c.Revision, Model: r.localModel, Kind: c.Kind,
@@ -176,10 +178,9 @@ func (s *Service) checkModel(ctx context.Context, u *auth.User, a contract.Model
 	endpoint, _ := url.Parse(c.Endpoint)
 	r := Route{connection: c, ID: c.ID, OwnerID: c.OwnerID, Kind: c.Kind, Revision: c.Revision,
 		Origin: endpoint.Scheme + "://" + endpoint.Host, FixedPath: endpoint.Path, TrustRef: c.TrustRef, Model: q.Model}
-	if c.TrustRef == "internal" {
-		r.localDigest = sha256.Sum256(key)
-		r.localModel = q.Model
-		r.localNoAuth = bytes.Equal(key, []byte("no-auth"))
+	r, ok := r.pinReadCredential(key)
+	if !ok {
+		return zero, ErrModelAuth
 	}
 	check := func(ctx context.Context) error {
 		fresh, err := read(ctx)

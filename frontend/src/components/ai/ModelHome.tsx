@@ -14,6 +14,7 @@ import { FORM_CONTROL_CLASS as input } from "@/lib/wizard-constants.ts";
 import { Connections } from "./Connections.tsx";
 import { modelIdError } from "./LocalProviderSetup.tsx";
 
+type SavedPayer = { revision: number; label: string };
 type Route = Connection & { owned?: boolean };
 type Terms = Pick<ModelChoice, "billing" | "dataScope">;
 export function Destination({
@@ -99,7 +100,9 @@ export function ModelHome({
   }>();
   const [failed, setFailed] = useState(false);
   const [advanced, setAdvanced] = useState(false);
-  function reload() {
+  const [payer, setPayer] = useState<SavedPayer>();
+  function reload(saved?: SavedPayer) {
+    setPayer(saved);
     setData(undefined);
     setFailed(false);
   }
@@ -138,6 +141,13 @@ export function ModelHome({
         data &&
         !advanced && (
           <section className="min-w-0 space-y-5 rounded-xl border border-border-subtle bg-surface p-4 wrap-anywhere sm:p-6">
+            {payer &&
+              payer.revision === data.catalog.defaultRevision &&
+              savedModel(data.catalog)?.billing === "personal_key" && (
+                <p role="status">
+                  Saved personal key {payer.label} for your default model.
+                </p>
+              )}
             <Picker
               {...data}
               admin={admin}
@@ -168,7 +178,7 @@ export function ModelHome({
           {advanced ? "Back to model selection" : label}
         </Button>
         {!advanced && (
-          <Button size="sm" variant="ghost" onClick={reload}>
+          <Button size="sm" variant="ghost" onClick={() => reload()}>
             Refresh
           </Button>
         )}
@@ -189,7 +199,7 @@ function Picker({
   connections: Route[];
   clusterId: string;
   admin: boolean;
-  reload: () => void;
+  reload: (saved?: SavedPayer) => void;
 }) {
   const routes = connections.filter(
     (c) => admin && c.shared && c.owned && (c.hasCredential || c.allowPersonal),
@@ -286,7 +296,7 @@ function ModelForm({
   clusterId: string;
   connections: Route[];
   catalog: ModelCatalog;
-  reload: () => void;
+  reload: (saved?: SavedPayer) => void;
 }) {
   const { run, busy, error } = useRequest();
   const [model, setModel] = useState(existing?.model ?? "");
@@ -320,7 +330,11 @@ function ModelForm({
     existing.billing !== billing ||
     existing.dataScope !== scope ||
     JSON.stringify(existing.audience ?? []) !== JSON.stringify(audience);
-  const current = existing && savedModel(catalog) === existing && !changed;
+  const current =
+    existing &&
+    savedModel(catalog) === existing &&
+    !changed &&
+    !(personal && keyId);
   const issue = modelIdError(route?.kind, model.trim());
   const discovery =
     !existing &&
@@ -354,15 +368,19 @@ function ModelForm({
         setPublished(true);
       }
       if (!choice?.accessId) throw Error();
-      if (!needsKey)
-        await selectModel(
-          clusterId,
-          signal,
-          catalog.defaultRevision,
-          choice,
-          personal ? key : undefined,
-        );
-      reload();
+      if (needsKey) return reload();
+      const revision = await selectModel(
+        clusterId,
+        signal,
+        catalog.defaultRevision,
+        choice,
+        personal ? key : undefined,
+      );
+      reload(
+        personal && key
+          ? { revision, label: `${key.id.slice(0, 8)} · v${key.revision}` }
+          : undefined,
+      );
     });
   return (
     <form
@@ -542,7 +560,7 @@ function ModelForm({
             Access was saved. Refresh to check the default model before trying
             again.
           </p>
-          <Button type="button" variant="secondary" onClick={reload}>
+          <Button type="button" variant="secondary" onClick={() => reload()}>
             Reload saved models
           </Button>
         </div>
