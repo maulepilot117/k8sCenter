@@ -69,6 +69,12 @@ func (s *AIStore) SavePlan(ctx context.Context, p contract.Plan) (contract.Plan,
 			return out, contract.ErrConflict
 		}
 	}
+	if scale {
+		// Validate the submitted deadline and digest before any retry normalization.
+		if expected, err := contract.ScaleDigest(p); err != nil || expected != p.Digest {
+			return out, contract.ErrConflict
+		}
+	}
 	data, err := json.Marshal(storedPlan{p, q.Groups})
 	// Leave room for envelope metadata and base64 expansion within 16 MiB.
 	if err != nil || len(data) > 11<<20 {
@@ -190,6 +196,15 @@ func (s *AIStore) replayPlan(ctx context.Context, tx pgx.Tx, p contract.Plan) (c
 		return zero, errAIRecord
 	}
 	saved.Scope.Groups = saved.Groups
+	if p.ConversationJobID != "" {
+		// A later dry run has a later five-minute cap. Compare using the
+		// authenticated original deadline without changing the stored plan.
+		p.ExpiresAt = saved.ExpiresAt
+		p.Digest, err = contract.ScaleDigest(p)
+		if err != nil {
+			return zero, contract.ErrConflict
+		}
+	}
 	if saved.ConversationJobID != p.ConversationJobID || saved.ConversationRevision != p.ConversationRevision || saved.Digest != p.Digest || saved.GrantID != p.GrantID || saved.Advisory != p.Advisory || saved.ApprovalEligible != p.ApprovalEligible ||
 		!reflect.DeepEqual(saved.Scope, p.Scope) || !reflect.DeepEqual(saved.Observations, p.Observations) ||
 		len(saved.Items) != len(p.Items) || !saved.ExpiresAt.Truncate(time.Microsecond).Equal(prior.ExpiresAt) {

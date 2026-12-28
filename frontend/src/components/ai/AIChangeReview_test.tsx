@@ -12,6 +12,7 @@ import {
 
 const fetchBefore = globalThis.fetch;
 setupDom({ browser: true });
+const { WorkloadReview } = await import("./WorkloadReview.tsx");
 const { AIChangeReview } = await import("./AIChangeReview.tsx");
 const { setAccessToken } = await import("@/lib/api.ts");
 const { useAuth } = await import("@/lib/auth.ts");
@@ -580,3 +581,52 @@ test("scale review shows exact counts, impact and expiry and can only cancel or 
   expect(calls.map((c) => c.path)).toEqual(["ai/plans/" + plan.id + "/reject"]);
   expect(dismiss).toHaveBeenCalledTimes(1);
 });
+
+for (const matches of [true, false]) {
+  test(`a governed draft only offers the conversation workload (matching grant available: ${matches})`, async () => {
+    const choice = {
+      grantId: "allowed",
+      model: "model",
+      level: 2,
+      workload: {
+        namespace: "shop",
+        deployment: "cart",
+        images: ["demo"],
+        ports: [80],
+        maxReplicas: 2,
+        maxCpuMillis: 100,
+        maxMemoryBytes: 1048576,
+        serviceAccount: "default",
+      },
+    };
+    const unrelated = {
+      ...choice,
+      grantId: "other",
+      workload: { ...choice.workload, deployment: "wrong" },
+    };
+    globalThis.fetch = (async () =>
+      json({
+        generation: "local",
+        incomplete: false,
+        choices: matches ? [unrelated, choice] : [unrelated],
+      })) as unknown as typeof fetch;
+    const { container } = render(
+      <WorkloadReview
+        conversation={{
+          grantId: "allowed",
+          target: "apps/v1/deployments/shop/cart/uid",
+        }}
+      />,
+    );
+    fireEvent.click(
+      body().getByRole("button", { name: "Review workload draft" }),
+    );
+    await settle();
+    expect(container.textContent).not.toContain("wrong");
+    if (matches) expect(container.textContent).toContain("shop / cart");
+    else {
+      expect(container.textContent).toContain("No matching workload");
+      expect(container.querySelector("select")).toBeNull();
+    }
+  });
+}

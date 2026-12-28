@@ -17,7 +17,7 @@ import { AIChangeReview } from "./AIChangeReview.tsx";
 import { editable, template, wizardDraft } from "./workload-draft.ts";
 
 interface EntryProps {
-  conversation?: boolean;
+  conversation?: { target: string; grantId: string; assignmentId?: string };
   workspace?: boolean;
   wizard?: boolean;
   source?: string;
@@ -29,7 +29,13 @@ interface EntryProps {
 export function WorkloadReview(props: EntryProps) {
   const scope = useAIScope();
   if (!scope) return null;
-  return <Entry key={scope.key} scope={scope} {...props} />;
+  return (
+    <Entry
+      key={JSON.stringify([scope.key, props.conversation])}
+      scope={scope}
+      {...props}
+    />
+  );
 }
 
 function Entry({
@@ -119,6 +125,7 @@ function Entry({
       {open && (
         <Composer
           key={linked + operation}
+          conversation={conversation}
           scope={scope}
           linked={linked}
           operation={operation}
@@ -133,6 +140,7 @@ function Entry({
 }
 
 function Composer({
+  conversation,
   scope,
   linked,
   operation,
@@ -162,6 +170,9 @@ function Composer({
   const [replace, setReplace] = useState(false);
   const [attempt, reload] = useState(0);
   const choice = choices?.[index];
+  const sourceGrant = conversation?.grantId,
+    sourceAssignment = conversation?.assignmentId,
+    sourceTarget = conversation?.target;
   const workload = choice?.workload;
   const request = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -181,18 +192,39 @@ function Composer({
         .then((result) => {
           if (guard.signal.aborted) return;
           if (result.generation !== scope.generation) throw new Error();
-          setChoices(result.choices);
+          const available =
+            sourceTarget === undefined
+              ? result.choices
+              : result.choices.filter(({ grantId, assignmentId, workload }) => {
+                  if (
+                    grantId !== sourceGrant ||
+                    assignmentId !== sourceAssignment
+                  )
+                    return false;
+                  const target = sourceTarget.slice(
+                    0,
+                    sourceTarget.lastIndexOf("/"),
+                  );
+                  return (
+                    target ===
+                      `apps/v1/deployments/${workload.namespace}/${workload.deployment}` ||
+                    (!!workload.service &&
+                      target ===
+                        `core/v1/services/${workload.namespace}/${workload.service}`)
+                  );
+                });
+          setChoices(available);
           setIncomplete(result.incomplete);
           const prior = selection.current;
           let selected = prior
-            ? result.choices.findIndex(
+            ? available.findIndex(
                 (c) =>
                   c.grantId === prior.grantId &&
                   c.assignmentId === prior.assignmentId,
               )
             : 0;
-          if (wizardSource.current && result.choices.length) {
-            for (const [i, c] of result.choices.entries()) {
+          if (wizardSource.current && available.length) {
+            for (const [i, c] of available.entries()) {
               const draft = wizardDraft(wizardSource.current, c.workload);
               if (!draft) continue;
               selected = i;
@@ -203,7 +235,7 @@ function Composer({
             wizardSource.current = undefined;
           }
           setIndex(selected);
-          if (selected >= 0) selection.current = result.choices[selected];
+          if (selected >= 0) selection.current = available[selected];
           setService(false);
         })
         .catch(() => {
@@ -214,7 +246,16 @@ function Composer({
         });
     }
     return stop;
-  }, [scope.key, scope.clusterId, scope.generation, id, attempt]);
+  }, [
+    scope.key,
+    scope.clusterId,
+    scope.generation,
+    id,
+    attempt,
+    sourceTarget,
+    sourceGrant,
+    sourceAssignment,
+  ]);
   function locate(next: string, op?: string) {
     if (workspace || op || location.hash.startsWith("#operation-"))
       history.replaceState(
@@ -329,8 +370,9 @@ function Composer({
           {!choices && !error && <p role="status">Loading workload access…</p>}
           {choices?.length === 0 && (
             <p role="status">
-              No workloads available. An administrator must grant deployment
-              access for this cluster.
+              {conversation
+                ? "No matching workload is available for this conversation. Check your deployment access."
+                : "No workloads available. An administrator must grant deployment access for this cluster."}
             </p>
           )}
           {incomplete && (

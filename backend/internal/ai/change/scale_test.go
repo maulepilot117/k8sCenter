@@ -45,6 +45,9 @@ func TestScalePreview(t *testing.T) {
 			q.AccessID, q.AccessRev, q.InvestigationID, q.AgentPin = uuid.NewString(), 1, uuid.NewString(), uuid.NewString()
 			q.RouteID, q.RouteRev, q.Model = uuid.NewString(), 1, "model"
 			q.ExpiresAt = time.Now().UTC().Add(time.Minute)
+			if tc == "simple" {
+				q.ExpiresAt = time.Now().UTC().Add(time.Hour)
+			}
 			s := Scope{OperationID: uuid.NewString(), ConversationJobID: uuid.NewString(), ConversationRevision: 1, Decision: contract.Decision{Allowed: true, Level: 2, Scope: q}}
 			metadata := metav1.ObjectMeta{Name: "web", Namespace: "team", UID: "uid1", ResourceVersion: "7"}
 			current := int32(1)
@@ -134,7 +137,11 @@ func TestScalePreview(t *testing.T) {
 				return
 			}
 			advisory := tc == "owned" || tc == "autoscaled" || tc == "unknown"
-			if plan.Advisory != advisory || plan.ApprovalEligible || len(plan.Items) != 1 || len(plan.Digest) != 64 || plan.ConversationJobID != s.ConversationJobID || !plan.ExpiresAt.Equal(q.ExpiresAt) || !slices.Equal(verbs, []string{"get", "update"}) {
+			wantExpiry := q.ExpiresAt
+			if tc == "simple" {
+				wantExpiry = plan.CreatedAt.Add(5 * time.Minute)
+			}
+			if plan.Advisory != advisory || plan.ApprovalEligible || len(plan.Items) != 1 || len(plan.Digest) != 64 || plan.ConversationJobID != s.ConversationJobID || !plan.ExpiresAt.Equal(wantExpiry) || !slices.Equal(verbs, []string{"get", "update"}) {
 				t.Fatalf("bad plan %+v reviews %v", plan, verbs)
 			}
 			item := plan.Items[0]
@@ -144,6 +151,28 @@ func TestScalePreview(t *testing.T) {
 			}
 			if err := planner.CheckScale(ctx, s, item); err != nil {
 				t.Fatal(err)
+			}
+			if tc == "simple" {
+				// Simulate the same operation retried a minute later.
+				retry := plan
+				retry.ID = uuid.NewString()
+				retry.Items = slices.Clone(plan.Items)
+				retry.Items[0].OperationID = uuid.NewString()
+				retry.CreatedAt = plan.CreatedAt.Add(time.Minute)
+				retry.ExpiresAt = plan.ExpiresAt.Add(time.Minute)
+				digest, err := contract.ScaleDigest(retry)
+				if err != nil || digest == plan.Digest {
+					t.Fatal("digest did not bind expiry")
+				}
+				retry.Digest = digest
+				retry.ExpiresAt = plan.ExpiresAt
+				if normalized, err := contract.ScaleDigest(retry); err != nil || normalized != plan.Digest {
+					t.Fatal("same operation at original deadline lost identity")
+				}
+				retry.Items[0].ResourceVersion = "8"
+				if changed, err := contract.ScaleDigest(retry); err != nil || changed == plan.Digest {
+					t.Fatal("digest ignored changed resource version")
+				}
 			}
 			if tc == "owned" {
 				retry, err := planner.PreviewScale(ctx, s, draft)

@@ -1,6 +1,8 @@
 package contract
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ type WorkloadConstraints struct {
 type Plan struct {
 	ConversationJobID    string `json:",omitempty"`
 	ConversationRevision int64  `json:",omitempty"`
+	ScaleLevel           int    `json:",omitempty"`
 
 	ID               string
 	OperationID      string
@@ -44,6 +47,27 @@ type Plan struct {
 type ScaleChange struct {
 	Current int32 `json:"current"`
 	Desired int32 `json:"desired"`
+}
+
+// ScaleDigest binds the exact deadline, decision and admission result. Only
+// server-generated identifiers and creation time may differ on a retry.
+func ScaleDigest(p Plan) (string, error) {
+	if len(p.Items) != 1 || p.Items[0].Verb != "scale" || p.Items[0].Scale == nil ||
+		p.ScaleLevel != 2 && (p.ScaleLevel != 3 || p.GrantID == "") {
+		return "", ErrConflict
+	}
+	p.ID, p.Digest, p.CreatedAt = "", "", time.Time{}
+	p.Items = []PlanItem{p.Items[0].ForComparison()}
+	// Groups are omitted from Scope's wire representation.
+	material, err := json.Marshal(struct {
+		Plan   Plan
+		Groups []string
+	}{p, p.Scope.Groups})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(material)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 type PlanItem struct {

@@ -832,8 +832,17 @@ export function Conversation({
               )}
               {!simple &&
                 (view.level ?? 0) >= 2 &&
-                view.agentId === "deployment" && (
-                  <WorkloadReview conversation />
+                view.agentId === "deployment" &&
+                view.workloadGrantId &&
+                view.target && (
+                  <WorkloadReview
+                    key={view.id}
+                    conversation={{
+                      target: view.target,
+                      grantId: view.workloadGrantId,
+                      assignmentId: view.workloadAssignmentId,
+                    }}
+                  />
                 )}
             </>
           )}

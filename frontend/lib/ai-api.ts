@@ -281,6 +281,8 @@ export type DiagnosticCode =
 
 export interface Investigation extends ThreadSummary {
   scalePreview?: number;
+  workloadGrantId?: string;
+  workloadAssignmentId?: string;
   diagnosticCode?: DiagnosticCode;
   requestId?: string;
   contextOmitted?: boolean;

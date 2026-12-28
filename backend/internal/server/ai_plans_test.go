@@ -239,9 +239,10 @@ func TestScalePreviewAPI(t *testing.T) {
 	threads.data, err = json.Marshal(map[string]any{"ID": id, "JobID": job, "State": "complete", "KubernetesUsername": "alice", "Level": 1, "Sources": []any{map[string]any{"Scope": d.Scope}}, "Messages": []any{map[string]string{"role": "assistant", "content": "kind: Secret\nreplicas: 999"}, map[string]string{"role": "user", "content": "yes"}}})
 	must(err)
 	const path = "/api/v1/ai/"
+	operation := uuid.NewString()
 	preview := func(job string, want int) map[string]any {
 		t.Helper()
-		raw := `{"operationId":"` + uuid.NewString() + `","threadRevision":1,"jobId":"` + job + `","draft":{"replicas":2}}`
+		raw := `{"operationId":"` + operation + `","threadRevision":1,"jobId":"` + job + `","draft":{"replicas":2}}`
 		rec := aiRequest(t, srv, user, "POST", path+"investigations/"+id+"/scale-preview", raw)
 		if rec.Code != want || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("preview %d %s", rec.Code, rec.Body)
@@ -267,6 +268,13 @@ func TestScalePreviewAPI(t *testing.T) {
 	}
 	v := preview(job, 200)
 	planID, digest := v["id"].(string), v["digest"].(string)
+	if !d.Scope.ExpiresAt.After(time.Now().Add(5 * time.Minute)) {
+		t.Fatal("fixture requires a long-lived scope")
+	}
+	retry := preview(job, 200)
+	if retry["id"] != planID || retry["digest"] != digest || retry["expiresAt"] != v["expiresAt"] {
+		t.Fatal("retry replaced preview or extended deadline")
+	}
 	plan, err := sql.ReviewPlan(ctx, user.ID, user.SessionID, "local", planID)
 	must(err)
 	if plan.ApprovalEligible || plan.Scope.AccessID != a.ID || plan.ConversationJobID != job || plan.ConversationRevision != 1 || plan.Items[0].Scale.Desired != 2 || plan.Items[0].Scale.Current != 1 || plan.Items[0].UID != "uid" || plan.Items[0].ResourceVersion != "7" {
@@ -303,7 +311,7 @@ func TestScalePreviewAPI(t *testing.T) {
 		t.Fatalf("cancel: %d %s", res.Code, res.Body)
 	}
 	read(user, 404)
-	if runs != 1 {
+	if runs != 2 {
 		t.Fatal("unexpected extra dry run", runs)
 	}
 }

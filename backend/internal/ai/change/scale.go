@@ -2,8 +2,6 @@ package change
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -203,6 +201,7 @@ func (p *Planner) PreviewScale(ctx context.Context, s Scope, draft ScaleDraft) (
 		return Plan{}, contract.ErrDispatchDenied
 	}
 	plan := Plan{
+		ID: uuid.NewString(), CreatedAt: now, ScaleLevel: s.Decision.Level,
 		OperationID: s.OperationID, ConversationJobID: s.ConversationJobID, ConversationRevision: s.ConversationRevision,
 		Initiator: q.ActorID, GrantID: s.GrantID, Revision: 1, Scope: q,
 		ExpiresAt: now.Add(5 * time.Minute), Items: []Item{item}, Advisory: item.DryRun == nil,
@@ -212,19 +211,10 @@ func (p *Planner) PreviewScale(ctx context.Context, s Scope, draft ScaleDraft) (
 	if q.ExpiresAt.Before(plan.ExpiresAt) {
 		plan.ExpiresAt = q.ExpiresAt
 	}
-	// Groups are omitted from Scope's wire representation but part of authorization.
-	material, err := json.Marshal(struct {
-		Plan   Plan
-		Groups []string
-		Level  int
-	}{plan, q.Groups, s.Decision.Level})
+	plan.Items[0].OperationID = uuid.NewString()
+	plan.Digest, err = contract.ScaleDigest(plan)
 	if err != nil {
 		return Plan{}, ErrInvalid
 	}
-	digest := sha256.Sum256(material)
-	plan.Digest = hex.EncodeToString(digest[:])
-	// Assign ephemeral identifiers after hashing so retries with the same
-	// operation, decision, deadline and observed state have the same digest.
-	plan.ID, plan.Items[0].OperationID, plan.CreatedAt = uuid.NewString(), uuid.NewString(), now
 	return plan, nil
 }

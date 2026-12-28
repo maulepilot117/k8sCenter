@@ -419,7 +419,12 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 		(q.Intent == "investigate" || q.AccessID == "" && q.Intent == "review-change") &&
 		q.ExpiresAt.After(time.Now()) && slices.Contains(q.Targets, q.ContextTarget) &&
 		(q.AccessID != "" || q.AgentID == "deployment" && h.Level >= 2) {
-		if _, _, _, uid, kind := NativeTarget(q.ContextTarget); kind == "Deployment" && uid != "absent" {
+		_, _, _, uid, kind := NativeTarget(q.ContextTarget)
+		if q.AccessID == "" && (kind == "Deployment" || kind == "Service") {
+			v.WorkloadGrantID = h.Sources[len(h.Sources)-1].Grant
+			v.WorkloadAssignmentID = q.AssignmentID
+		}
+		if kind == "Deployment" && uid != "absent" {
 			v.ScalePreview = rev
 			v.scaleSource = h.Sources[len(h.Sources)-1]
 		}
