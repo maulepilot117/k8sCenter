@@ -155,6 +155,7 @@ export async function mockAIInvestigation(page: Page, logAgeMs = 10_000) {
     if (/raw-(log|spec|draft)-canary/.test(req.url() + req.postData())) {
       fixture.unexpected.push("unsanitized data sent to AI");
     }
+    if (path === "/ai/me/models") return data({ governed: true });
     if (path === "/ai/me/settings") {
       return data({ models: [ai.model, sre, reviewer], gatewayOnly: true, incomplete: false });
     }

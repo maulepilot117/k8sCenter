@@ -1171,7 +1171,7 @@ export default function ResourceDetail({
             (e.currentTarget as HTMLElement).style.color = "var(--text-muted)";
           }}
         >
-          Investigate
+          Diagnostics
         </a>
       )}
       <AskAI

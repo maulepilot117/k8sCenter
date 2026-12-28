@@ -379,6 +379,7 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 	}
 	v.Intent, v.Target = q.Intent, q.ContextTarget
 	v.Scope = &InvestigationScope{
+		Simple:    q.AccessID != "",
 		ClusterID: q.ClusterID, Generation: q.Generation, RouteID: q.RouteID, RouteRev: q.RouteRev,
 		Model: q.Model, Profile: q.Profile, Namespaces: slices.Clone(q.Namespaces), Targets: slices.Clone(q.Targets),
 		Tools: append([]string{}, q.Tools...), Fields: slices.Clone(q.Fields),

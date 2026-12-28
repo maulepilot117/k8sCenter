@@ -16,21 +16,47 @@ import (
 	"github.com/kubecenter/kubecenter/internal/ai/provider"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/store"
+	authorization "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
+	kfake "k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 )
 
+type eventReadCluster struct {
+	transferCluster
+	client kubernetes.Interface
+}
+
+func (c eventReadCluster) ClientForCluster(_ context.Context, cluster, user string, _ []string) (kubernetes.Interface, error) {
+	if cluster != "local" || user != "alice" {
+		return nil, contract.ErrDispatchDenied
+	}
+	return c.client, nil
+}
+
 type readDispatchCase struct {
-	name, intent                 string
-	contextLimit                 *int64
-	planningLimit, total, output int64
-	failCollect, failSnapshot    bool
-	failAccessAt                 int
+	offline                                bool
+	providerFailure, temporary, ownerLimit bool
+	name, intent                           string
+	contextLimit                           *int64
+	planningLimit, total, output           int64
+	failCollect, failSnapshot              bool
+	failAccessAt                           int
 }
 
 func TestReadAdmissionDispatch(t *testing.T) {
 	for _, tc := range []readDispatchCase{
+		{name: "offline_saved", intent: "investigate", offline: true},
+		{name: "offline_temporary", intent: "investigate", offline: true, temporary: true},
+		{name: "offline_chat", offline: true},
+		{name: "provider_failure", intent: "investigate", providerFailure: true},
+		{name: "temporary_provider_failure", intent: "investigate", providerFailure: true, temporary: true},
+		{name: "expired_event_at_owner_limit", intent: "investigate", ownerLimit: true},
 		{name: "chat", total: 4096, output: 1024},
 		{name: "investigate", intent: "investigate", total: 4096, output: 1024},
 		{name: "one-sided", planningLimit: 512, total: 512, output: 256},
@@ -108,19 +134,38 @@ func testReadAdmissionDispatch(t *testing.T, tc readDispatchCase) {
 	svc.Investigations = i
 	lookup := &readDispatchStore{AIStore: s}
 	svc.Router.Store = lookup
+	metadataCalls := 0
 	i.CheckProvider = func(_ context.Context, route ai.Route, _ []byte, _ ai.MetadataBinder) (*ai.Model, error) {
+		metadataCalls++
+		if tc.offline {
+			return nil, ai.ErrModelMetadata
+		}
 		return &ai.Model{ID: route.Model, ContextLimit: tc.contextLimit, PlanningLimit: tc.planningLimit}, nil
 	}
 	i.Session = svc.Session
-	rec := &transferRecorder{}
-	in := ai.InvestigationInput{Intent: intent, AccessID: access.ID, AccessRev: access.Revision, Message: "What is a Kubernetes Deployment?"}
+	rec := &transferRecorder{redirect: tc.providerFailure}
+	in := ai.InvestigationInput{Temporary: tc.temporary, Intent: intent, AccessID: access.ID, AccessRev: access.Revision, Message: "What is a Kubernetes Deployment?"}
 	wantEvidence := 0
+	var expireEvent func()
 	if intent == "investigate" {
 		const root = "apps/v1/deployments/dev/web/id"
 		const deployment = `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"dev","name":"web","uid":"id"},"status":{"readyReplicas":2}}`
 		obj := new(unstructured.Unstructured)
 		must(obj.UnmarshalJSON([]byte(deployment)))
 		svc.Clients = transferCluster{dyn: fake.NewSimpleDynamicClient(runtime.NewScheme(), obj)}
+		if tc.ownerLimit {
+			gvr := schema.GroupVersionResource{Version: "v1", Resource: "events"}
+			event := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Event", "metadata": map[string]any{"name": "stamp", "namespace": "dev", "uid": "e1"}}}
+			dyn := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "EventList"}, obj, event)
+			client := kfake.NewSimpleClientset()
+			client.PrependReactor("create", "selfsubjectaccessreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
+				r := a.(ktesting.CreateAction).GetObject().(*authorization.SelfSubjectAccessReview)
+				r.Status.Allowed = r.Spec.ResourceAttributes.Verb == "list" && r.Spec.ResourceAttributes.Resource == "events"
+				return true, r, nil
+			})
+			svc.Clients = eventReadCluster{transferCluster{dyn: dyn}, client}
+			expireEvent = func() { must(dyn.Resource(gvr).Namespace("dev").Delete(ctx, "stamp", metav1.DeleteOptions{})) }
+		}
 		in.Target, in.Generation = root, access.Generation
 		wantEvidence = 4
 		for n, tool := range svc.Agents.Tools {
@@ -133,6 +178,11 @@ func testReadAdmissionDispatch(t *testing.T, tc readDispatchCase) {
 				case "graph":
 					src.Raw = []byte(`{"target":"apps/v1/deployments/dev/web/id","nodeCount":1,"edgeCount":0}`)
 				case "event":
+					if tc.ownerLimit {
+						src.ReadPins = append(src.ReadPins, contract.ReadPin{Target: "core/v1/events/dev/stamp/e1", Verb: "list"})
+						src.Complete = true
+						src.Raw = []byte(`{"target":"apps/v1/deployments/dev/web/id","type":"Normal","reason":"Started","count":1}`)
+					}
 				default:
 					t.Fatal("unapproved tool")
 				}
@@ -141,6 +191,9 @@ func testReadAdmissionDispatch(t *testing.T, tc readDispatchCase) {
 		}
 	}
 	i.Prepare = func(route ai.Route, d contract.Decision, q contract.Request, max contract.Usage, m ai.Model) (ai.PreparedTransfer, error) {
+		if tc.offline {
+			t.Fatal("offline preflight prepared inference")
+		}
 		if (intent == "chat" && len(q.EvidenceIDs) != 0) || (intent == "investigate" && len(q.EvidenceIDs) < wantEvidence) || len(q.Tools) != 0 || m.Streaming != nil || m.Tools != nil || (m.ContextLimit == nil) != (tc.contextLimit == nil) {
 			t.Fatal("implicit evidence or invented capabilities")
 		}
@@ -150,15 +203,86 @@ func testReadAdmissionDispatch(t *testing.T, tc readDispatchCase) {
 		return provider.PrepareTransfer(provider.Dependencies{GatewayBinder: rec, Gateway: ai.GatewayPolicy{Kind: c.Kind, RouteID: c.ID, Revision: c.Revision, Endpoint: c.Endpoint, Model: m.ID, Tenant: "ops", Auth: "virtual", CredentialSHA256: sha256.Sum256([]byte("synthetic"))}, Model: m, Maximum: max, Timeout: 5 * time.Second, Route: route, Decision: d}, q, "investigation")
 	}
 	id, err := i.Start(ctx, u, "local", in)
+	if tc.offline && intent == "chat" {
+		if !errors.Is(err, ai.ErrModelMetadata) || id != "" || metadataCalls != 1 {
+			t.Fatal("chat changed", id, err)
+		}
+		return
+	}
 	must(err)
 	l, err := s.Claim(ctx, uuid.NewString(), "shared")
 	must(err)
+	if tc.offline {
+		if action, err := i.Next(ctx, l); err != nil || action != "parked" {
+			t.Fatal("offline run not terminal", action, err)
+		}
+		for range 2 {
+			v, err := i.Detail(ctx, u, "local", id)
+			must(err)
+			if v.State != "denied" || v.DiagnosticCode != "provider_unreachable" || v.RequestID == "" || v.Preview != nil || len(v.Evidence) != wantEvidence || len(v.Messages) != 1 || v.Temporary != tc.temporary || v.CanFollowUp == nil || *v.CanFollowUp {
+				t.Fatal("missing local facts or diagnosis", v.State, v.DiagnosticCode, len(v.Evidence))
+			}
+		}
+		if err := i.Dispatch(ctx, l); err == nil {
+			t.Fatal("retried offline dispatch")
+		}
+		if err := i.Change(ctx, u, "local", id, ai.InvestigationInput{JobID: l.JobID, Resume: true}, false); err == nil {
+			t.Fatal("resumed offline run")
+		}
+		var transferred bool
+		must(db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_consents WHERE job_id=$1) OR EXISTS(SELECT FROM ai_reservations)`, l.JobID).Scan(&transferred))
+		if transferred || rec.calls != 0 || metadataCalls != 1 {
+			t.Fatal("unexpected provider work", transferred, rec.calls, metadataCalls)
+		}
+		if _, err := s.LoadThread(ctx, u.ID, "local", id); (err == nil) == tc.temporary {
+			t.Fatal("wrong persistence", err)
+		}
+		must(s.RevokeConnection(ctx, admin.ID, true, c.ID, c.Revision))
+		if hidden, err := i.Detail(ctx, u, "local", id); !errors.Is(err, contract.ErrNoJob) || len(hidden.Evidence) > 0 {
+			t.Fatal("revoked local facts disclosed", err)
+		}
+		return
+	}
 	if tc.failCollect {
 		lookup.failAccessAt, lookup.failSnapshot = tc.failAccessAt, tc.failSnapshot
 	}
 	if !tc.failCollect {
 		if action, err := i.Next(ctx, l); err != nil || action != "investigate" || rec.calls != 0 {
 			t.Fatalf("no automatic read: %s %v calls=%d", action, err, rec.calls)
+		}
+		if tc.providerFailure {
+			rec.duringCall = func() {
+				readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+				// The UI can refresh detail as soon as a citation arrives,
+				// even while the stream owns the investigation mutex.
+				var after int64
+				var cursor string
+				var citation bool
+				for range 5 {
+					event, _, err := i.NextEvent(readCtx, u, "local", id, after, cursor)
+					if err != nil || event.Sequence == 0 {
+						break
+					}
+					if event.Kind == "citation" {
+						citation = true
+						break
+					}
+					after, cursor = event.Sequence, event.Cursor
+				}
+				if !citation {
+					t.Error("no citation available during inference")
+				}
+				active, err := i.Detail(readCtx, u, "local", id)
+				if err != nil || len(active.Evidence) != wantEvidence || active.State != "running" {
+					t.Errorf("detail blocked during inference: %v, %d facts", err, len(active.Evidence))
+				}
+			}
+			v, err := i.Detail(ctx, u, "local", id)
+			must(err)
+			if v.State != "running" || len(v.Evidence) != wantEvidence || rec.calls != 0 {
+				t.Fatal("no local facts before inference", v.State, len(v.Evidence))
+			}
 		}
 		lookup.failAccessAt, lookup.failSnapshot = tc.failAccessAt, tc.failSnapshot
 		must(i.Dispatch(ctx, l))
@@ -168,6 +292,60 @@ func testReadAdmissionDispatch(t *testing.T, tc readDispatchCase) {
 	}
 	v, err := i.Detail(ctx, u, "local", id)
 	must(err)
+	if tc.providerFailure {
+		if v.State != "uncertain" || v.DiagnosticCode == "" || rec.calls != 1 || len(v.Evidence) != wantEvidence || len(v.Messages) != 1 || v.Scope == nil || !v.Scope.Simple || v.Scope.Model != access.Model {
+			t.Fatal("provider failure lost facts", v.State, v.DiagnosticCode, len(v.Evidence), rec.calls)
+		}
+		for range 2 {
+			again, err := i.Detail(ctx, u, "local", id)
+			must(err)
+			if len(again.Evidence) != wantEvidence || rec.calls != 1 {
+				t.Fatal("refresh lost facts or retried inference")
+			}
+		}
+		var retained bool
+		must(db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ai_jobs j JOIN ai_dispatches d USING(attempt_id) WHERE j.id=$1 AND j.status='uncertain' AND d.outcome='uncertain')`, l.JobID).Scan(&retained))
+		if !retained {
+			t.Fatal("lost uncertain attempt marker")
+		}
+		if err := i.Dispatch(ctx, l); err == nil || rec.calls != 1 {
+			t.Fatal("retried uncertain attempt")
+		}
+		if tc.temporary {
+			if _, err := s.LoadThread(ctx, u.ID, "local", id); err == nil {
+				t.Fatal("temporary facts persisted")
+			}
+		}
+		return
+	}
+	if tc.ownerLimit {
+		// Account for 99 other snapshots owned on a different cluster. The last
+		// slot is occupied by this conversation, even after its Event expires.
+		for range 99 {
+			must(s.SaveThread(ctx, contract.Thread{ID: uuid.NewString(), ClusterID: "other", OwnerID: u.ID, Data: []byte("{}")}, contract.Lease{}, ""))
+		}
+		if len(v.Evidence) != 4 || rec.calls != 1 {
+			t.Fatal("missing authorized event")
+		}
+		expireEvent()
+		if hidden, err := i.Detail(ctx, u, "local", id); !errors.Is(err, contract.ErrNoJob) || len(hidden.Messages)+len(hidden.Evidence) != 0 {
+			t.Fatal("expired event disclosed", err)
+		}
+		if rows, err := i.History(ctx, u, "local", ""); err != nil || len(rows) != 0 {
+			t.Fatal("hidden history visible", err)
+		}
+		if _, err := i.Start(ctx, u, "local", in); !errors.Is(err, store.ErrPrivateThreadLimit) {
+			t.Fatal("hidden thread bypassed quota", err)
+		}
+		if _, err := s.Claim(ctx, uuid.NewString(), "shared"); !errors.Is(err, contract.ErrNoJob) || rec.calls != 1 {
+			t.Fatal("automatic retry", err, rec.calls)
+		}
+		in.Temporary = true
+		if _, err := i.Start(ctx, u, "local", in); err != nil {
+			t.Fatal("explicit temporary start rejected", err)
+		}
+		return
+	}
 	if tc.failAccessAt != 0 || tc.failSnapshot {
 		if v.State != "paused" || rec.calls != 0 {
 			t.Fatalf("transient failure state=%s calls=%d", v.State, rec.calls)

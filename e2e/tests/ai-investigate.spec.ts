@@ -5,7 +5,7 @@ import { CLUSTER_TARGET_KEY, fillYamlEditor } from "../helpers.ts";
 test.use({ storageState: { cookies: [], origins: [] } });
 
 const deployment = "/workloads/deployments/dev/web";
-const investigate = "Investigate with SRE";
+const investigate = "Investigate";
 
 test("AI Investigate keeps evidence and consent scoped to the selected resource", async ({
   page,
@@ -199,7 +199,7 @@ test("AI Investigate keeps remote live diagnostics separate from incident captur
   const capture = page.getByRole("button", { name: "Capture to incident" });
   await expect(capture).toBeDisabled();
   await expect(capture).toHaveAccessibleDescription(/local-cluster only/);
-  await page.getByRole("button", { name: investigate }).click();
+  await page.getByTitle("Investigate with AI", { exact: true }).click();
   const panel = page.getByRole("dialog", { name: "AI assistant" });
   await panel.getByRole("button", { name: "Send", exact: true }).click();
   await expect(panel.getByRole("region", { name: "Review transfer" })).toContainText(
@@ -329,3 +329,51 @@ for (const [failure, error] of [
     expect(ai.approved).toEqual([]);
   });
 }
+
+test("connect once and investigate a Deployment with a temporary thread on a narrow screen", async ({page})=>{
+  await page.setViewportSize({width:390,height:820});
+  await mockAIInvestigation(page);
+  const choice = {accessId:"choice",accessRev:2,model:"local-sre",endpoint:"https://local.example/v1",billing:"shared_credential",dataScope:"summaries"};
+  const id=crypto.randomUUID(), jobId=crypto.randomUUID();
+  const target="apps/v1/deployments/dev/web/local-deploy-uid";
+  const starts:object[]=[];
+  await page.route("**/api/v1/ai/me/models",route=>route.fulfill({json:{data:{models:[choice],defaultRevision:4,defaultAccessId:"choice",defaultAccessRev:2,governed:false}}}));
+  await page.route("**/api/v1/ai/investigations",route=>{
+    starts.push(route.request().postDataJSON());
+    return route.fulfill({json:{data:{id}}});
+  });
+  let state="queued";
+  let finish!:()=>void;
+  const waiting=new Promise<void>(resolve=>{finish=resolve});
+  const evidenceId=crypto.randomUUID();
+  await page.route("**/api/v1/ai/investigations/"+id+"/events?*",async route=>{
+    if(state==="running"){
+      await waiting;
+      state="uncertain";
+      return route.fulfill({status:204});
+    }
+    state="running";
+    const frames=[{kind:"citation",evidenceIds:[evidenceId]},{kind:"state",payload:{state}}];
+    return route.fulfill({contentType:"application/x-ndjson",body:frames.map((event,i)=>JSON.stringify({...event,sequence:i+1,jobId,cursor:"a".repeat(64)})+"\n").join("")});
+  });
+  await page.route("**/api/v1/ai/investigations/"+id,route=>route.fulfill({json:{data:{
+    id,jobId,target,temporary:true,state,intent:"investigate",diagnosticCode:"delivery_uncertain",agentId:"sre",agentRev:1,
+    scope:{simple:true,clusterId:"local",generation:"local",namespaces:["dev"],model:choice.model,expiresAt:new Date(Date.now()+60000).toISOString(),tools:["deployment-status"]},
+    evidence:state==="queued"?[]:[{id:evidenceId,target,kind:"object",text:'{"status":{"replicas":3,"readyReplicas":2}}',observedAt:new Date().toISOString()}]
+  }}}));
+  await page.goto(deployment);
+  await page.getByRole("button",{name:"Investigate",exact:true}).press("Enter");
+  const panel=page.getByRole("dialog",{name:"AI assistant"});
+  await expect(panel).toContainText(choice.endpoint);
+  await expect(panel).toContainText("Provider charges may apply");
+  await panel.getByRole("checkbox",{name:"Temporary thread"}).press("Space");
+  await panel.getByRole("textbox",{name:"Message"}).press("Enter");
+  try {
+    await expect(panel).toContainText("Generating answer");
+    await expect(panel).toContainText("2 of 3 replicas ready");
+  } finally { finish(); }
+  await expect(panel).toContainText("Delivery is uncertain");
+  await expect(panel).toContainText("2 of 3 replicas ready");
+  expect(starts).toEqual([{operationId:expect.any(String),accessId:"choice",accessRev:2,defaultRevision:4,temporary:true,target,generation:"local",intent:"investigate",message:expect.any(String)}]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

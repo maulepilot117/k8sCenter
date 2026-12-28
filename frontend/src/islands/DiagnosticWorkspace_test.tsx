@@ -205,17 +205,19 @@ test("remote diagnostics pin the observed resource and never offer local capture
         .querySelector('[data-testid="capture-to-incident"]')
         ?.getAttribute("aria-disabled"),
     ).toBe("true");
-    expect(root.textContent).not.toContain("Investigate with SRE");
+    const investigate = () =>
+      !!root.querySelector('button[title="Investigate with AI"]');
+    expect(investigate()).toBe(false);
     const user = auth.user.value;
     if (!user) throw new Error("sign-in failed");
     act(() => {
       auth.user.value = { ...user, aiEnabled: true };
     });
-    expect(root.textContent).toContain("Investigate with SRE");
+    expect(investigate()).toBe(true);
     act(() => {
       switchCluster("local", "local");
     });
-    expect(root.textContent).not.toContain("Investigate with SRE");
+    expect(investigate()).toBe(false);
     expect(
       root.querySelectorAll('[data-testid="capture-to-incident"]'),
     ).toHaveLength(0);

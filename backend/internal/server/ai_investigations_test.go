@@ -20,11 +20,12 @@ func TestAIInvestigationSelectors(t *testing.T) {
 		`"accessId":"84983f3c-80ab-485e-bfd5-372801001e78","accessRev":1`,
 		`"AccessID":"84983f3c-80ab-485e-bfd5-372801001e78","AccessRev":1`,
 		`"accessId":""`, `"accessRev":0`,
+		`"accessId":"84983f3c-80ab-485e-bfd5-372801001e78","accessRev":1,"defaultRevision":1,"grantId":"84983f3c-80ab-485e-bfd5-372801001e78"`,
 	} {
 		body := `{"operationId":"2b0ca306-cc9a-4934-8384-596afc2cef93","intent":"chat","message":"Hello",` + fields + `}`
 		rec := aiRequest(t, srv, user, "POST", "/api/v1/ai/investigations", body)
 		if rec.Code != 400 {
-			t.Errorf("HTTP accepted model selectors %s at decoding: %d", fields, rec.Code)
+			t.Errorf("HTTP accepted incomplete or mixed model selectors %s at decoding: %d", fields, rec.Code)
 		}
 	}
 }

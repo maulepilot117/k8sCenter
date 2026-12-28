@@ -381,3 +381,27 @@ test("AI Workspace clears a temporary conversation when another tab signs out", 
   await expect(page.getByText("Only in this session")).toHaveCount(0);
   expect(ai.unexpected).toEqual([]);
 });
+
+test("shared chat-only model requires an explicit first selection and never switches to a stale alternative", async ({page})=>{
+  await mockAIWorkspace(page,"bob");
+  const choice={accessId:"shared",accessRev:1,model:"shared-chat",endpoint:"https://chat.example/v1",billing:"shared_credential",dataScope:"chat"};
+  let revision=0;
+  const writes:object[]=[];
+  await page.route("**/api/v1/ai/me/models",route=>route.fulfill({json:{data:{governed:false,defaultRevision:revision,models:[choice]}}}));
+  await page.route("**/api/v1/ai/me/default-model",route=>{
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({json:{data:{revision:++revision}}});
+  });
+  await page.goto("/ai");
+  const input=page.getByRole("textbox",{name:"Message"});
+  await expect(page.getByText(/The connection owner pays/)).toBeVisible();
+  await expect(page.getByText(/No cluster data/)).toBeVisible();
+  await expect(input).toBeDisabled();
+  await page.getByRole("button",{name:"Use model"}).press("Enter");
+  await expect(input).toBeEnabled();
+  expect(writes).toEqual([{revision:0,accessId:"shared",accessRev:1,operationId:expect.any(String)}]);
+  await page.reload();
+  await expect(page.getByText(/previous model is unavailable/)).toBeVisible();
+  await expect(input).toBeDisabled();
+  expect(writes).toHaveLength(1);
+});

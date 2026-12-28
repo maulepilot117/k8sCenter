@@ -135,6 +135,74 @@ export interface Usage {
   unknownCostAttempts: number;
 }
 
+export interface ModelChoice {
+  accessId: string;
+  accessRev: number;
+  routeId: string;
+  routeRev: number;
+  provider: string;
+  model: string;
+  endpoint: string;
+  billing: "shared_credential" | "personal_key";
+  dataScope: "chat" | "summaries";
+  needsKey?: boolean;
+  owned?: boolean;
+  audience?: string[];
+}
+export interface ModelCatalog {
+  governed: boolean;
+  gatewayOnly: boolean;
+  defaultRevision: number;
+  defaultAccessId?: string;
+  defaultAccessRev?: number;
+  models: ModelChoice[];
+}
+export async function modelCatalog(clusterId: string, signal: AbortSignal) {
+  const { data } = await apiGet<ModelCatalog>("/v1/ai/me/models", {
+    signal,
+    clusterId,
+  });
+  signal.throwIfAborted();
+  if (
+    typeof data?.governed !== "boolean" ||
+    (!data.governed &&
+      (!Array.isArray(data.models) ||
+        !Number.isSafeInteger(data.defaultRevision)))
+  )
+    throw Error("Invalid model catalog");
+  return data;
+}
+export function savedModel(catalog: ModelCatalog) {
+  return catalog.models.find(
+    (m) =>
+      m.accessId === catalog.defaultAccessId &&
+      m.accessRev === catalog.defaultAccessRev &&
+      !m.needsKey,
+  );
+}
+export async function selectModel(
+  clusterId: string,
+  signal: AbortSignal,
+  revision: number,
+  m: ModelChoice,
+  key?: Connection,
+) {
+  const { data } = await apiPut<{ revision: number }>(
+    "/v1/ai/me/default-model",
+    {
+      operationId: uuidv4(),
+      revision,
+      accessId: m.accessId,
+      accessRev: m.accessRev,
+      ...(key ? { routeId: key.id, routeRev: key.revision } : {}),
+    },
+    { clusterId, signal },
+  );
+  signal.throwIfAborted();
+  if (!(data?.revision > revision)) throw Error("Default not confirmed");
+  return data.revision;
+}
+
 export interface EligibleModel {
   policyRev?: number;
   defaultFor?: string[];
@@ -180,6 +248,7 @@ export interface ThreadSummary {
   state: string;
 }
 export interface ThreadScope {
+  simple?: boolean;
   clusterId: string;
   generation: string;
   namespaces: string[];
@@ -398,6 +467,38 @@ export function investigationAPI(clusterId: string, signal: AbortSignal) {
           ? apiPost<ThreadSummary[]>(`${root}/search`, { query }, opts)
           : apiGet<ThreadSummary[]>(root, opts))
       ).data ?? [],
+    startRead: (
+      model: ModelChoice,
+      defaultRevision: number,
+      message: string,
+      temporary: boolean,
+      context?: AIContext,
+    ) => {
+      const pin = currentTarget();
+      const checked =
+        context && normalizeContext(context.target, context.intent, pin);
+      if (
+        pin.clusterId !== clusterId ||
+        (context &&
+          (checked?.intent !== "investigate" ||
+            model.dataScope !== "summaries"))
+      )
+        throw new ApiError(409, 409, "Investigation context changed");
+      return write<{ id: string }>(root, {
+        accessId: model.accessId,
+        accessRev: model.accessRev,
+        defaultRevision,
+        message,
+        temporary,
+        ...(checked
+          ? {
+              intent: "investigate",
+              target: targetPin(checked.target),
+              generation: checked.target.generation,
+            }
+          : { intent: "chat" }),
+      });
+    },
     start: (
       model: EligibleModel,
       message: string,

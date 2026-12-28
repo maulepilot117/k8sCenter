@@ -2,6 +2,8 @@
 import argparse
 import contextlib
 import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 from pathlib import Path
@@ -9,17 +11,20 @@ import platform
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import uuid
 
 NODE = "kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
 PG = "postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
 CONTEXTS = ["kind-byoai21-ci", "kind-byoai21-peer"]
 ROUTES = "openai anthropic gemini azure-openai bedrock vertex-ai ollama lm-studio vllm openrouter litellm custom".split()
 REQUIRED = """
-TestAICapacity TestAIWorkerConfig TestAIWorkerIsolation TestAIRouteBoundaries
+TestAICapacity TestAIWorkerConfig TestAIWorkerIsolation TestAIRouteBoundaries TestAIEndpointPolicy
 TestAIAgentCeiling TestAIAuditBoundary TestAIBoundRoute TestAIConnectionOwnership
 TestAIEventCursor TestAIExportGuard TestAIGrantGeneration TestAIInvestigationLifecycle
 TestAIPreviewAdmission TestAIScopedEvidence TestAIContentQuotaExpiryWithoutWorkers
@@ -158,7 +163,7 @@ def provision(tmp, env, cleanup):
             time.sleep(1)
     else:
         raise Blocked("test database did not become ready")
-    for db in ("pr20api", "launch", "browser", "enabled"):
+    for db in ("pr20api", "launch", "browser", "enabled", "recording"):
         run("docker", "exec", container, "createdb", "-U", "postgres", db, env=env)
     base = f"postgresql://postgres:{password}@{address}"
     env.update(KUBECENTER_TEST_REQUIRE_DATABASE="1",
@@ -194,6 +199,9 @@ def gates(env, report):
 
 def browser(env, report, tmp):
     specs = sorted(p.name for p in Path("e2e/tests").glob("ai-*.spec.ts"))
+    # This spec must never run against the disabled or mocked fixtures.
+    require("ai-real.spec.ts" in specs, "missing recording browser spec")
+    specs.remove("ai-real.spec.ts")
     require({"ai-launch.spec.ts", "ai-operations.spec.ts", "ai-settings.spec.ts", "ai-workspace.spec.ts",
              "ai-investigate.spec.ts", "ai-approval.spec.ts", "ai-collaboration.spec.ts",
              "ai-tools.spec.ts", "ai-workflows.spec.ts", "ai-simulation.spec.ts",
@@ -214,6 +222,144 @@ def browser(env, report, tmp):
                    KUBECENTER_DATABASE_URL=env["KUBECENTER_DATABASE_URL"].replace("/browser?", "/enabled?"))
     report["enabledPassesIncludingSetup"] = run_specs(enabled, report, ["ai-launch.spec.ts", "ai-operations.spec.ts"],
                                                        "--grep", "AI Enabled")
+    step(report, "real worker and private recording provider")
+    recording_browser(enabled, report, tmp)
+
+
+# Keep the test double entirely outside the Go binaries. Neither localhost
+# nor an unpinned destination can be enabled through the production settings.
+def private_address(value):
+    ip = IPv4Address(value)
+    require(any(ip in IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")),
+            "recording provider requires a private bridge")
+    return str(ip)
+
+
+def identities(tmp, host, ip, env):
+    def openssl(*args):
+        run("openssl", *args, cwd=tmp, env=env, timeout=15)
+
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-keyout", "ca.key", "-out", "ca.crt", "-days", "1", "-subj", "/CN=fixture-ca",
+            "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    for name, san, usage in (("backend", "DNS:" + host, "serverAuth"),
+                             ("worker", "DNS:ai-worker-shared", "clientAuth"),
+                             ("provider", "IP:" + ip, "serverAuth")):
+        folder = tmp / name
+        folder.mkdir()
+        shutil.copyfile(tmp / "ca.crt", folder / "ca.crt")
+        (tmp / "leaf.conf").write_text(
+            "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+            f"subjectAltName={san}\nextendedKeyUsage={usage}\n")
+        openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                "-keyout", name + "/tls.key", "-out", "leaf.csr", "-subj", "/CN=" + name)
+        openssl("x509", "-req", "-in", "leaf.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+                "-CAcreateserial", "-days", "1", "-extfile", "leaf.conf", "-out", name + "/tls.crt")
+
+
+class RecordingProvider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, media, body):
+        self.send_response(200)
+        self.send_header("Content-Type", media)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.server.lookups += 1
+        if self.path != "/v1/models":
+            return self.send_error(404)
+        self.reply("application/json", b'{"data":[{"id":"fixture-model"}]}')
+
+    def do_POST(self):
+        self.server.calls += 1
+        size = int(self.headers.get("Content-Length", "0"))
+        if self.path != "/v1/chat/completions" or not 0 < size <= 65536:
+            return self.send_error(400)
+        body = json.loads(self.rfile.read(size))
+        if body.get("model") != "fixture-model" or body.get("stream") is not True or not any(
+                m.get("role") == "user" and "What is a Pod?" in m.get("content", "") for m in body["messages"]):
+            return self.send_error(400)
+        # The second line must be screened before either streaming or storage.
+        self.reply("text/event-stream", (
+            b'data: {"id":"chat","choices":[{"index":0,"delta":{"role":"assistant",'
+            b'"content":"Healthy.\\npassword=synthetic-canary"},"finish_reason":null}]}\n\n'
+            b'data: {"id":"chat","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+            b'data: {"id":"chat","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,'
+            b'"total_tokens":10}}\n\ndata: [DONE]\n\n'))
+
+
+class PrivateServer(HTTPServer):
+    def get_request(self):
+        conn, addr = super().get_request()
+        conn.settimeout(5)
+        return self.tls.wrap_socket(conn, server_side=True), addr
+
+    def handle_error(self, request, client_address):
+        # No request bytes, credentials or exception details in the report.
+        self.failed = True
+
+
+def recording_browser(env, report, tmp):
+    require(platform.system() == "Linux", "recording run requires local Linux Docker networking")
+    for binary, cmd in (("api", "kubecenter"), ("poller", "ai-worker")):
+        run("go", "build", "-o", str(tmp / binary), "./cmd/" + cmd, cwd="backend",
+            env=dict(env, CGO_ENABLED="0"))
+    with contextlib.ExitStack() as cleanup:
+        network = run("docker", "network", "create", "--internal", "recording-" + secrets.token_hex(8), env=env)
+        require(re.fullmatch("[a-f0-9]{64}", network), "invalid recording network ID")
+        cleanup.callback(remove_fixture, "docker", "network", "rm", network, env=env)
+        ip = private_address(run("docker", "network", "inspect", "--format",
+                                 "{{(index .IPAM.Config 0).Gateway}}", network, env=env))
+        host = "backend.kubecenter.svc"
+        identities(tmp, host, ip, env)
+        server = cleanup.enter_context(PrivateServer((ip, 0), RecordingProvider))
+        server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.tls.load_cert_chain(tmp / "provider/tls.crt", tmp / "provider/tls.key")
+        server.calls = server.lookups = 0
+        server.failed = False
+        endpoint = f"https://{ip}:{server.server_port}/v1"
+        (tmp / "destinations.json").write_text(json.dumps([
+            dict(endpoint=endpoint, addresses=[ip], caPem=(tmp / "ca.crt").read_text())]))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cleanup.callback(server.shutdown)
+
+        # Use the already pinned image solely as a shell for static binaries.
+        # Host networking preserves the disposable kind and DB loopback pins.
+        # Each process gets only its own identity, never the CA private key.
+        def create(binary, role, settings, *options, args=()):
+            container = run("docker", "create", "--network", "host", "--cap-drop=ALL",
+                            "--user", f"{os.getuid()}:{os.getgid()}", "--entrypoint", "/app",
+                            "-v", f"{tmp / binary}:/app:ro", "-v", f"{tmp / role}:/etc/kubecenter/ai-tls:ro",
+                            *["--env=" + key for key in settings], *options, PG, *args, env=dict(env, **settings))
+            require(re.fullmatch("[a-f0-9]{64}", container), "invalid recording container ID")
+            cleanup.callback(remove_fixture, "docker", "rm", "--force", container, env=env)
+            return container
+
+        backend = create("api", "backend", dict(
+            KUBECONFIG="/primary", KUBECENTER_DEV="true", KUBECENTER_AUTH_SETUPTOKEN="e2e-setup-token",
+            KUBECENTER_AUTH_JWTSECRET=secrets.token_hex(32), KUBECENTER_TRIVY_ENABLED="false",
+            KUBECENTER_DATABASE_URL=env["KUBECENTER_DATABASE_URL"].replace("/enabled?", "/recording?"),
+            KUBECENTER_DATABASE_MAXCONNS="9", KUBECENTER_AI_ENABLED="true", KUBECENTER_AI_PROFILE="homelab",
+            KUBECENTER_AI_ENCRYPTIONKEY=secrets.token_hex(32), KUBECENTER_AI_WORKERENABLED="true",
+            KUBECENTER_AI_WORKERSHARED="1", KUBECENTER_AI_WORKERINTERACTIVE="0", KUBECENTER_AI_WORKERBACKGROUND="0",
+            KUBECENTER_AI_PRIVATEONLY="true", KUBECENTER_AI_DESTINATIONSFILE="/destinations.json"),
+            "-v", f"{tmp / 'primary'}:/primary:ro", "-v", f"{tmp / 'destinations.json'}:/destinations.json:ro",
+            args=("--config", ""))
+        worker = create("poller", "worker", dict(AI_POOL="shared", AI_BACKEND_HOST=host, AI_WORKER_ID=str(uuid.uuid4())),
+                        "--add-host", host + ":127.0.0.1")
+        run("docker", "start", worker, env=env)
+        real = dict(env, E2E_AI_RECORDING=endpoint, E2E_BACKEND_COMMAND="docker start --attach " + backend)
+        try:
+            report["recordingPassesIncludingSetup"] = run_specs(real, report, ["ai-real.spec.ts"])
+        finally:
+            report.update(recordingLookups=server.lookups, recordingCalls=server.calls)
+        require(server.lookups > 0 and server.calls == 1 and not server.failed,
+                "expected model metadata and exactly one inference")
 
 
 def run_specs(env, report, specs, *options):
@@ -233,6 +379,14 @@ def run_specs(env, report, specs, *options):
     failed = {Path(suite["file"]).name for suite in results["suites"]
               if any(not spec["ok"] for spec in suite["specs"])}
     report["failedSpecs"] = sorted(failed.intersection(specs))
+    if report["failedSpecs"]:
+        # Numeric source locations only. Never export assertion text,
+        # request bodies, screenshots, paths or Playwright traces.
+        report["failedLines"] = sorted({line for suite in results["suites"]
+            if Path(suite["file"]).name in report["failedSpecs"]
+            for spec in suite["specs"] for test in spec["tests"] for attempt in test["results"]
+            if isinstance(line := (attempt.get("errorLocation") or {}).get("line"), int)})
+        print("BYOAI  browser failures", report["failedSpecs"], report["failedLines"], flush=True)
     require(result.returncode == 0 and not results["errors"] and not any(results["stats"][k] for k in
             ("unexpected", "skipped", "flaky")), "incomplete browser run")
     files = set()

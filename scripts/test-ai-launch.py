@@ -13,12 +13,36 @@ class LaunchTests(unittest.TestCase):
     def test_isolation(self):
         with patch.dict(os.environ, dict(BACKEND_URL="https://remote.invalid",
                                          KUBECONFIG="production", KUBECENTER_AI_SMOKE="dedicated-test-only",
-                                         E2E_BACKEND_COMMAND="other", BASE_URL="https://remote.invalid",
+                                         E2E_AI_RECORDING="other", E2E_BACKEND_COMMAND="other", BASE_URL="https://remote.invalid",
                                          K8SCENTER_APP_ROOT="other", PORT="443"), clear=True):
             env = launch.ci_environment()
         self.assertEqual(env.pop("BACKEND_URL"), "http://127.0.0.1:8080")
         self.assertEqual(env.pop("BASE_URL"), "http://localhost:8000")
         self.assertFalse(set(env) - {"NO_PROXY", "no_proxy"})
+
+    def test_provider_address(self):
+        self.assertIn("TestAIEndpointPolicy", launch.REQUIRED)
+        self.assertEqual(launch.private_address("172.20.0.1"), "172.20.0.1")
+        for ip in ("127.0.0.1", "::1", "169.254.169.254", "100.64.0.1", "192.0.2.1",
+                   "0.0.0.0", "8.8.8.8", "localhost", "172.32.0.1"):
+            with self.subTest(ip=ip), self.assertRaises((launch.Blocked, ValueError)):
+                launch.private_address(ip)
+
+    @patch.object(launch, "run_specs", return_value=1)
+    @patch.object(launch, "run")
+    @patch.object(launch, "recording_browser")
+    def test_recording_run_is_separate(self, recording, _run, specs):
+        env = dict(KUBECENTER_DATABASE_URL="postgresql://localhost/browser?sslmode=disable")
+        report = {}
+        launch.browser(env, report, launch.Path("/fixture"))
+        self.assertEqual(specs.call_count, 2)
+        for call in specs.call_args_list:
+            self.assertNotIn("ai-real.spec.ts", call.args[2])
+            self.assertNotIn("E2E_AI_RECORDING", call.args[0])
+        recording.assert_called_once()
+        enabled = recording.call_args.args[0]
+        self.assertEqual(enabled["KUBECENTER_AI_WORKERENABLED"], "false")
+        self.assertIn("/enabled?", enabled["KUBECENTER_DATABASE_URL"])
 
     @patch.object(launch.platform, "machine", return_value="aarch64")
     @patch.object(launch, "capture")

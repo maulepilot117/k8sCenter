@@ -194,6 +194,11 @@ func (i *Investigations) collect(ctx context.Context, r *investigation) error {
 		r.pending = r.pending[1:]
 	}
 	r.pending = nil
+	if r.providerUnavailable {
+		// Advance records provider_unreachable and parks a terminal result.
+		// This run cannot create a preview, approval or reservation.
+		return contract.ErrConnectionNotFound
+	}
 	m, err := i.modelSnapshot(ctx, r, q)
 	if err != nil {
 		return err
@@ -505,6 +510,24 @@ func (h *history) outputDenied() bool {
 	return h.State == "denied" && (h.Reason == "output_limit" || h.Reason == "output_filtered")
 }
 
+// A settled uncertain transfer retains its database attempt marker. Record
+// that exact marker for the terminal snapshot only. Never infer settlement
+// from a transport error or weaken the lease check on a failed settlement.
+type investigationSettlement struct {
+	DispatchStore
+	retained string
+}
+
+func (s *investigationSettlement) EndDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt, u contract.Usage, outcome string) error {
+	if err := s.DispatchStore.EndDispatch(ctx, l, a, u, outcome); err != nil {
+		return err
+	}
+	if outcome == "uncertain" {
+		s.retained = a.AttemptID
+	}
+	return nil
+}
+
 // Dispatch takes no user-controlled payload. Deltas stay invisible until
 // the adapter finishes, accounting settles and the lease-fenced save wins.
 func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
@@ -543,6 +566,8 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 	// Only pause when the preflight explicitly failed before egress.
 	// A transport or settlement failure is never an instruction to retry.
 	dispatcher := i.dispatcher(r)
+	settlement := investigationSettlement{DispatchStore: dispatcher.Store}
+	dispatcher.Store = &settlement
 	_, err := dispatcher.Send(sendCtx, l, p.Request, func(d contract.Delta) error {
 		if !time.Now().Before(r.run.limit.executionEnd()) {
 			return contract.ErrDispatchDenied
@@ -608,7 +633,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 			r.h.diagnoseExpiry("dispatch", "unknown")
 		}
 		r.clearPreview()
-		return i.save(ctx, r, l)
+		return i.saveAttempt(ctx, r, l, settlement.retained)
 	}
 	if errors.Is(err, errPreflightUnavailable) {
 		r.run.limit.pause(time.Now())
@@ -672,7 +697,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		r.run.limit.pause(time.Now())
 	}
 	r.retainDiagnostic(time.Now())
-	if err := i.save(ctx, r, l); err != nil {
+	if err := i.saveAttempt(ctx, r, l, settlement.retained); err != nil {
 		if r.run != nil {
 			i.retire(r)
 		}

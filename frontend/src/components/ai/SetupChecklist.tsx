@@ -169,7 +169,7 @@ function outcome(a: Setup, r: Assessment, o: OperationsSnapshot): Check {
       : links[0].href === "/ai"
         ? "Choose your approved model."
         : sre
-          ? "Choose Investigate with SRE."
+          ? "Choose Investigate."
           : "Choose Review change with AI to review live state.";
   const sizePending = BigInt(c.bytes) < BigInt(r.byteCeiling);
   const status = sizePending

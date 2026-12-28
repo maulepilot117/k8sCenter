@@ -66,6 +66,7 @@ beforeEach(() => {
   writeURL = "";
   conflict = false;
   responses = {
+    "ai/me/models": { governed: true },
     "ai/admin/policies": policy,
     "ai/admin/connections": [
       {

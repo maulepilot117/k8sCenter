@@ -146,13 +146,18 @@ func (r *Router) Resolve(ctx context.Context, s contract.Scope) (Route, error) {
 
 // pinReadCredential binds a trusted private endpoint to the selected model
 // and credential revision. No credential survives preparation.
-func (r Route) pinReadCredential(key []byte) Route {
+func (r Route) pinReadCredential(key []byte) (Route, bool) {
 	if r.TrustRef == "internal" && (r.Kind == "lm-studio" || r.Kind == "ollama" || r.Kind == "vllm") {
+		// Only the connection owner can opt into anonymous access on a
+		// shared endpoint. A personal route must actually supply a token.
+		r.localNoAuth = bytes.Equal(key, []byte("no-auth"))
+		if r.localNoAuth && !r.connection.Shared {
+			return Route{}, false
+		}
 		r.localDigest = sha256.Sum256(key)
 		r.localModel = r.Model
-		r.localNoAuth = bytes.Equal(key, []byte("no-auth"))
 	}
-	return r
+	return r, true
 }
 
 // bind is private to the backend. Future dispatch must call it per attempt
@@ -192,7 +197,12 @@ func (r *Router) bindExpected(ctx context.Context, s contract.Scope, expected *R
 		return nil, nil, contract.ErrConnectionNotFound
 	}
 	key, err := r.Store.ConnectionCredential(ctx, s.ActorID, route.connection)
-	if err != nil || len(key) == 0 || s.AccessID != "" && (expected == nil || *expected != route.pinReadCredential(key)) {
+	valid := err == nil && len(key) > 0
+	if valid && s.AccessID != "" {
+		pinned, ok := route.pinReadCredential(key)
+		valid = ok && expected != nil && *expected == pinned
+	}
+	if !valid {
 		clear(key)
 		return nil, nil, errors.New("AI credential unavailable")
 	}

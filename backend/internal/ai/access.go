@@ -36,7 +36,26 @@ func (s *Service) ResolveRead(ctx context.Context, u *auth.User, cluster string,
 	q.ActorID, q.SessionID, q.ReadPrincipal = u.ID, u.SessionID, u.KubernetesUsername
 	q.ClusterID, q.Generation = cluster, in.Generation
 	q.AccessID, q.AccessRev = in.AccessID, in.AccessRev
-	return s.resolveLiveRead(ctx, u, q, true)
+	d, err := s.resolveLiveRead(ctx, u, q, true)
+	if err != nil || in.DefaultRevision == 0 {
+		return d, err
+	}
+	// The HTTP picker pins the default too. Check the resolved payer, not
+	// just the template, before starting metadata or provider work.
+	store, ok := s.Router.Store.(interface {
+		DefaultModel(context.Context, string, string) (contract.ModelAccess, int64, error)
+	})
+	if !ok {
+		return denied(), contract.ErrDispatchUnavailable
+	}
+	a, revision, err := store.DefaultModel(ctx, u.ID, cluster)
+	if err != nil {
+		return denied(), dispatchError(err)
+	}
+	if revision != in.DefaultRevision || !a.MatchesRead(d.Scope) {
+		return denied(), contract.ErrConflict
+	}
+	return d, nil
 }
 
 func sameReadIdentity(a, b *auth.User) bool {
@@ -122,7 +141,13 @@ func (s *Service) resolveLiveRead(ctx context.Context, u *auth.User, q contract.
 		q.Generation, q.BindingID, q.PolicyRev = a.Generation, a.BindingID, a.PolicyRev
 		q.Model, q.RouteID, q.RouteRev = a.Model, a.RouteID, a.RouteRev
 	}
-	if !a.MatchesRead(q) || !validScope(q, time.Now()) || !s.readDestination(ctx, q.ActorID, a) || ctx.Err() != nil || !q.ExpiresAt.After(time.Now()) {
+	if !a.MatchesRead(q) || !validScope(q, time.Now()) {
+		return denied(), contract.ErrDispatchDenied
+	}
+	if err := s.readDestination(ctx, q.ActorID, a); err != nil {
+		return denied(), err
+	}
+	if ctx.Err() != nil || !q.ExpiresAt.After(time.Now()) {
 		return denied(), contract.ErrDispatchDenied
 	}
 	d := contract.Decision{Allowed: true, Level: 1, Scope: q}
@@ -152,15 +177,21 @@ func (s *Service) resolveLiveRead(ctx context.Context, u *auth.User, q contract.
 }
 
 // Enforce installation routing restrictions without decrypting a credential.
-func (s *Service) readDestination(ctx context.Context, actor string, a contract.ModelAccess) bool {
+func (s *Service) readDestination(ctx context.Context, actor string, a contract.ModelAccess) error {
 	c, err := s.Router.Store.Connection(ctx, actor, a.RouteID, a.RouteRev)
-	if err != nil || c.ID != a.RouteID || c.Revision != a.RouteRev || c.Revoked || !c.HasCredential {
-		return false
+	if err != nil {
+		return dispatchError(err)
+	}
+	if c.ID != a.RouteID || c.Revision != a.RouteRev || c.Revoked || !c.HasCredential {
+		return contract.ErrDispatchDenied
 	}
 	if approved, err := s.Router.Prepare(c); err != nil || approved != c {
-		return false
+		return contract.ErrDispatchDenied
 	}
-	return readConnection(c, actor, a)
+	if !readConnection(c, actor, a) {
+		return contract.ErrDispatchDenied
+	}
+	return nil
 }
 
 func readConnection(c contract.Connection, actor string, a contract.ModelAccess) bool {

@@ -56,9 +56,18 @@ test("AI Launch keeps ordinary reads available through worker, provider and audi
   });
   expect(me.ok()).toBeTruthy();
   expect((await me.json()).data.user.aiEnabled).toBeFalsy();
+  const disabled = await page.context().newPage();
+  const disabledCalls: string[] = [];
+  disabled.on("request", (req) => {
+    if (new URL(req.url()).pathname.startsWith("/api/v1/ai/")) disabledCalls.push(req.method());
+  });
+  await disabled.goto("/settings/ai");
+  await expect(disabled.getByText("AI is unavailable for this account.")).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "AI", exact: true }),
+    disabled.getByRole("link", { name: "AI", exact: true }),
   ).toHaveCount(0);
+  expect(disabledCalls).toEqual([]);
+  await disabled.close();
   let disableRequests = 0,
     duplicateWrites = 0,
     ordinaryReadsFailed = 0,

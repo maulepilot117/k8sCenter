@@ -116,6 +116,14 @@ function setupAISettingsFixture() {
   const sharedView = { ...template, hasCredential: true };
 
   async function installAIRoutes(page: Page, actor: "admin" | "viewer") {
+    // These pages exercise synthetic AI settings even on the AI-off backend.
+    await page.route("**/api/v1/auth/me*", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      const json = await response.json();
+      json.data.user.aiEnabled = true;
+      return route.fulfill({ response, json });
+    });
     // Personal records are scoped to the authenticated context. Only approved
     // templates cross that boundary, without even hasCredential.
     const personalView = {
@@ -181,6 +189,8 @@ function setupAISettingsFixture() {
               revision: 1,
               grants: [],
             });
+          case "me/models":
+            return send({ governed: true });
           case "me/settings":
             return send({
               gatewayOnly: true,

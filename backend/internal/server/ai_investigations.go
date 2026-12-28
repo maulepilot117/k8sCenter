@@ -58,6 +58,13 @@ func (s *Server) handleInvestigation(action string) http.HandlerFunc {
 				if in.OperationID == "" || action != "create" && in.Temporary {
 					return nil, errAIInvalid
 				}
+				if in.AccessID != "" || in.AccessRev != 0 || in.DefaultRevision != 0 {
+					if action != "create" || !validConnectionID(in.AccessID) || in.AccessRev < 1 || in.DefaultRevision < 1 || in.GrantID != "" || in.AssignmentID != "" {
+						return nil, errAIInvalid
+					}
+				} else if action == "create" && in.GrantID == "" {
+					return nil, errAIInvalid
+				}
 				if action == "create" {
 					id, err = engine.Start(ctx, user, cluster, in)
 				} else {

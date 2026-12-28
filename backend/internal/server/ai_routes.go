@@ -49,6 +49,8 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Post("/ai/connections/{id}/probe", aiAdmission(1, 30, s.aiWork(s.handleAIApproval("probe"))))
 	ar.Post("/ai/investigations/{id}/stop", aiAdmission(4, 60, s.handleAIStop))
 	ar.Get("/ai/me/usage", aiAdmission(4, 60, s.handleAIUsage))
+	ar.Get("/ai/me/models", aiAdmission(4, 30, s.handleAIModelChoices))
+	ar.Put("/ai/me/default-model", aiAdmission(1, 15, s.aiWork(s.handleAIDefaultModel)))
 	ar.Get("/ai/me/settings", aiAdmission(1, 5, s.handleAISettings))
 	ar.Post("/ai/me/connections/{id}/test", aiAdmission(1, 30, s.aiWork(s.handleAIConnectionTest)))
 	admin := ar.With(middleware.RequireAdmin)
@@ -57,6 +59,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	admin.Post("/ai/admin/resume", aiAdmission(1, 5, s.handleAIPause(false)))
 	s.registerAIMonitors(ar, admin)
 	admin.Post("/ai/admin/monitors/{id}/simulate", aiAdmission(2, 12, s.aiWork(s.handleAISimulation)))
+	admin.Put("/ai/admin/model-access", aiAdmission(1, 15, s.aiWork(s.handleAIModelAccess)))
 	admin.Get("/ai/admin/models", aiAdmission(4, 60, s.handleAIModels))
 	admin.Post("/ai/admin/models/discover", aiAdmission(1, 5, s.aiWork(s.handleAIModelDiscovery)))
 	admin.Post("/ai/admin/models/verify", aiAdmission(1, 10, s.aiWork(s.handleAIModelVerification)))
@@ -196,6 +199,10 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 	}
 	if valid {
 		switch p := body.(type) {
+		case *modelAccessWrite:
+			entry.OperationID, entry.Tool = string(p.OperationID), "model.access"
+		case *defaultModelWrite:
+			entry.OperationID, entry.Tool = string(p.OperationID), "model.default"
 		case *aiPlanRequest:
 			entry.OperationID = string(p.OperationID)
 		case *aiExecutionRequest:
@@ -246,6 +253,16 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		httputil.WriteData(w, data)
 	case errors.Is(err, errAIExecutionStopped):
 		httputil.WriteErrorWithReason(w, 409, "Execution stopped. Check the operation before preparing a new preview.", "execution_stopped", map[string]any{"operationId": entry.OperationID})
+	case errors.Is(err, store.ErrPrivateThreadLimit):
+		httputil.WriteErrorWithReason(w, 507, "Saved conversation limit reached. Start a temporary conversation or delete an accessible one.", "ai_thread_quota", nil)
+	case errors.Is(err, ai.ErrModelAuth):
+		httputil.WriteErrorWithReason(w, 400, "Check the saved provider credential.", "model_auth", nil)
+	case errors.Is(err, ai.ErrModelID):
+		httputil.WriteErrorWithReason(w, 400, "Check the exact model ID and availability.", "model_id", nil)
+	case errors.Is(err, ai.ErrModelTrust):
+		httputil.WriteErrorWithReason(w, 400, "Check the approved endpoint, TLS trust and provider binding.", "model_trust", nil)
+	case errors.Is(err, ai.ErrModelMetadata):
+		httputil.WriteErrorWithReason(w, 503, "Check provider connectivity and model listing permissions.", "model_metadata", nil)
 	case store.IsAIContentQuota(err):
 		httputil.WriteErrorWithReason(w, 507, "AI retained content limit reached", "ai_content_quota", nil)
 	case errors.Is(err, contract.ErrConnectionLimit):
@@ -272,13 +289,18 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 		httputil.WriteErrorWithReason(w, 400, "Invalid export policy", "invalid_policy", nil)
 	case errors.Is(err, errProbeCatalog):
 		httputil.WriteErrorWithReason(w, 503, "Could not fetch the model catalog. Check the connection or enter an approved model ID.", "catalog_unavailable", nil)
-	case errors.Is(err, contract.ErrDispatchDenied) && action == "policy.replace":
+	case errors.Is(err, contract.ErrDispatchDenied) && action == "policy.replace" && entry.Tool != "model.access":
 		httputil.WriteErrorWithReason(w, 403, "Review selected resources and read permissions", "grant_target_changed", nil)
 	case errors.Is(err, errAIDenied), errors.Is(err, contract.ErrDispatchDenied):
 		httputil.WriteErrorWithReason(w, 403, "AI export denied", "export_denied", nil)
 	case connection && errors.Is(err, contract.ErrConflict):
 		httputil.WriteErrorWithReason(w, 409, "AI connection changed", "connection_conflict", nil)
 	case errors.Is(err, contract.ErrConflict):
+		in, isInvestigation := body.(*ai.InvestigationInput)
+		if entry.Tool == "model.access" || entry.Tool == "model.default" || isInvestigation && in.AccessID != "" {
+			httputil.WriteErrorWithReason(w, 409, "The model selection changed. Refresh the available models.", "model_conflict", nil)
+			return
+		}
 		if strings.HasPrefix(action, "monitor.") {
 			httputil.WriteErrorWithReason(w, 409, "Monitor or event changed", "monitor_conflict", nil)
 			return

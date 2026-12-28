@@ -527,7 +527,7 @@ test("change review pins the live Deployment and excludes an edited YAML draft",
     act(() => {
       auth.user.value = { ...user, aiEnabled: true };
     });
-    expect(button(root, "Investigate with SRE").disabled).toBe(false);
+    expect(button(root, "Investigate").disabled).toBe(false);
     act(() => button(root, "Edit").click());
     await flush();
     const editor = root.querySelector(

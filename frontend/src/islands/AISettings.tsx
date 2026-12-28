@@ -1,9 +1,4 @@
-import {
-  type FormEvent,
-  useEffect,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
@@ -27,14 +22,8 @@ import {
   connectionLabel,
   useEditorRequest,
 } from "@/lib/ai-editors.ts";
-import { sessionKey } from "@/lib/ai-stream.ts";
-import { ApiError, apiGet, onAccessTokenChange } from "@/lib/api.ts";
+import { ApiError, apiGet } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
-import {
-  clusterEpoch,
-  selectedCluster,
-  selectedClusterGeneration,
-} from "@/lib/cluster.ts";
 import { uuidv4 } from "@/lib/uuid.ts";
 import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { AgentDefaults } from "@/src/components/ai/AgentDefaults.tsx";
@@ -51,6 +40,7 @@ import {
   WorkloadApprovalReset,
 } from "@/src/components/ai/GrantSetup.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
+import { ModelHome } from "@/src/components/ai/ModelHome.tsx";
 import { ModelSetup } from "@/src/components/ai/ModelSetup.tsx";
 import { SetupChecklist } from "@/src/components/ai/SetupChecklist.tsx";
 import {
@@ -62,7 +52,7 @@ import {
 } from "@/src/components/ai/setup.ts";
 import { ToolRegistry } from "@/src/components/ai/ToolRegistry.tsx";
 import { WorkflowEditor } from "@/src/components/ai/WorkflowEditor.tsx";
-import { useAIScope } from "@/src/lib/ai-session.ts";
+import { type PinnedScope, useAIScope } from "@/src/lib/ai-session.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
@@ -90,40 +80,25 @@ const personalTabs = ["Connections", "Preferences", "Usage"];
 export default function AISettings({ admin }: { admin: boolean }) {
   const isClient = useIsClient();
   const auth = useAuth();
-  const user = useSignalValue(auth.user);
+  const user = auth.user.value;
   const attempted = useSignalValue(auth.loadAttempted);
   const loading = useSignalValue(auth.loading);
-  const cluster = useSignalValue(selectedCluster);
-  const generation = useSignalValue(selectedClusterGeneration);
-  const epoch = useSignalValue(clusterEpoch);
-  const session = useSyncExternalStore(
-    onAccessTokenChange,
-    sessionKey,
-    () => undefined,
-  );
+  const scope = useAIScope();
   if (!isClient || (!user && (!attempted || loading)))
     return <p role="status">Loading AI settings…</p>;
   if (!user) return <Alert>Sign in to view AI settings.</Alert>;
+  if (!user.aiEnabled)
+    return <Alert>AI is unavailable for this account.</Alert>;
   const administrator = !!user.roles?.includes("admin");
-  const scope = JSON.stringify([
-    session,
-    user.provider,
-    user.id,
-    user.roles,
-    user.kubernetesUsername,
-    user.kubernetesGroups,
-    cluster,
-    generation,
-    epoch,
-    admin,
-  ]);
+  if (!scope)
+    return <Alert>Refresh to confirm your session and cluster.</Alert>;
   return (
     <>
       <PageHeader
         title={admin ? "AI Settings" : "AI Preferences"}
         description={
           admin
-            ? "Manage providers, agents and export permissions."
+            ? "Choose where AI requests go and who can use each model."
             : "Manage your credentials and check which models you can use."
         }
       >
@@ -150,13 +125,29 @@ export default function AISettings({ admin }: { admin: boolean }) {
           Only administrators can manage AI settings.
         </Alert>
       ) : (
-        <Workspace key={scope} admin={admin} />
+        <ModelHome
+          key={JSON.stringify([scope.key, admin])}
+          admin={admin}
+          clusterId={scope.clusterId}
+        >
+          {(governed) => (
+            <Workspace admin={admin} governed={governed} scope={scope} />
+          )}
+        </ModelHome>
       )}
     </>
   );
 }
 
-function Workspace({ admin }: { admin: boolean }) {
+function Workspace({
+  admin,
+  governed,
+  scope,
+}: {
+  admin: boolean;
+  governed: boolean;
+  scope: PinnedScope;
+}) {
   const tabs = admin ? adminTabs : personalTabs;
   const [tab, setTab] = useState(0);
   const [pick, setPick] = useState<Choice>(emptyChoice);
@@ -258,7 +249,7 @@ function Workspace({ admin }: { admin: boolean }) {
   ]);
   return (
     <section className="min-w-0 wrap-anywhere rounded-xl border border-border-subtle bg-surface text-sm text-text-primary">
-      {admin && (
+      {admin && governed && (
         <SetupChecklist
           key={choiceKey}
           setup={setup}
@@ -488,6 +479,7 @@ function Workspace({ admin }: { admin: boolean }) {
             <Alert variant="warning">{result.modelError}</Alert>
           ) : (
             <Preferences
+              scope={scope}
               settings={result}
               selection={selection}
               select={setSelection}
@@ -512,27 +504,26 @@ function Workspace({ admin }: { admin: boolean }) {
 }
 
 function Preferences({
+  scope,
   settings,
   selection,
   select,
   invalidate,
 }: {
+  scope: PinnedScope;
   settings: Settings;
   selection: string;
   select: (value: string) => void;
   invalidate: (message: string, fatal: boolean) => void;
 }) {
   const [index, setIndex] = useState(selection);
-  const memoryScope = useAIScope();
   const { busy, run } = useEditorRequest();
   const model = index === "" ? undefined : settings.models[Number(index)];
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className={heading}>Model access</h2>
-        {memoryScope && (
-          <MemoryPanel scope={memoryScope} key={memoryScope.key} />
-        )}
+        <MemoryPanel scope={scope} key={scope.key} />
       </div>
       {settings.incomplete && (
         <Alert variant="warning">

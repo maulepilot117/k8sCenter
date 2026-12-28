@@ -11,6 +11,9 @@ import {
   type EligibleModel,
   type Investigation,
   investigationAPI,
+  type ModelCatalog,
+  type ModelChoice,
+  modelCatalog,
   type ThreadScope,
   validThread,
 } from "@/lib/ai-api.ts";
@@ -162,7 +165,7 @@ export function parseAnswer(text: string) {
     const match = line
       .trim()
       .match(
-        /^(?:#{1,5}\s+)?(?:\*\*)?(facts|hypotheses|missing sources|next checks)(?:\*\*)?(?::(?:\*\*)?\s*(.*))?$/i,
+        /^(?:#{1,5}\s+)?(?:\*\*)?(facts|checked facts|hypotheses|unknowns|missing sources|next steps|next checks)(?:\*\*)?(?::(?:\*\*)?\s*(.*))?$/i,
       );
     if (!match) {
       lines.push(line);
@@ -177,6 +180,10 @@ export function parseAnswer(text: string) {
 }
 export function assistantError(err: unknown) {
   if (err instanceof ApiError) {
+    if (err.reason === "ai_thread_quota")
+      return "History is full. You can keep 100 private threads across clusters. Delete a thread or choose Temporary thread and send again.";
+    if (err.reason === "model_conflict")
+      return "Model access changed. Reload and check the destination before sending.";
     if (err.reason === "ai_content_quota")
       return "AI content quota reached. Free retained content or contact an administrator.";
     if (err.reason === "budget_exceeded")
@@ -215,6 +222,14 @@ export function approvalDeadline(scopeExpiry: string, previewExpiry?: string) {
 }
 
 type Action =
+  | {
+      kind: "read";
+      model: ModelChoice;
+      defaultRevision: number;
+      context?: AIContext;
+      temporary: boolean;
+      message: string;
+    }
   | { kind: "open" | "approve" | "stop" | "resume" }
   | { kind: "message"; message: string; pod?: string }
   | {
@@ -237,6 +252,7 @@ export function useInvestigation(
   const { key, clusterId, generation } = pin;
   const [view, setView] = useState<Investigation>();
   const [models, setModels] = useState<EligibleModel[]>([]);
+  const [catalog, setCatalog] = useState<ModelCatalog>();
   const [incomplete, setIncomplete] = useState(false);
   const [busy, setBusy] = useState<string>("open");
   const [error, setError] = useState("");
@@ -277,7 +293,19 @@ export function useInvestigation(
       try {
         signal.throwIfAborted();
         if (!id) {
-          if (action.kind === "create") {
+          if (action.kind === "read") {
+            delivery = "posting";
+            const result = await api.startRead(
+              action.model,
+              action.defaultRevision,
+              action.message,
+              action.temporary,
+              action.context,
+            );
+            signal.throwIfAborted();
+            if (!validThread(result.id)) throw Error("Invalid investigation");
+            onCreated(result.id, action.temporary);
+          } else if (action.kind === "create") {
             if (
               action.context?.intent === "explain-selection" &&
               logSelectionUnavailable(action.context.target.since ?? "")
@@ -304,6 +332,13 @@ export function useInvestigation(
               throw new Error("Invalid investigation");
             onCreated(result.id, action.temporary);
           } else {
+            setModels([]);
+            setCatalog(undefined);
+            const choices = await modelCatalog(clusterId, signal);
+            if (!choices.governed) {
+              setCatalog(choices);
+              return true;
+            }
             const settings = await api.models(context);
             signal.throwIfAborted();
             setModels(
@@ -387,11 +422,16 @@ export function useInvestigation(
         const showDeltas =
           start.sequence > 0 ||
           !snapshot?.messages?.some((m) => m.role === "assistant");
+        // A citation carries IDs only. Fetch one authorized snapshot while the
+        // model is working. A late response must never replace terminal detail.
+        let requestedFacts = false;
+        const progress = new AbortController();
+        const watching = AbortSignal.any([signal, progress.signal]);
         try {
           await followAI(
             id,
             start.sequence,
-            signal,
+            watching,
             (event) => {
               if (signal.aborted || event.jobId !== snapshot?.jobId)
                 throw new ApiError(403, 403, "Job changed");
@@ -402,6 +442,24 @@ export function useInvestigation(
               if (event.kind === "delta" && showDeltas)
                 setLive((text) => text + event.payload.text);
               if (event.kind === "state") setPhase(event.payload.state);
+              if (
+                event.kind === "citation" &&
+                snapshot?.scope.simple &&
+                !requestedFacts
+              ) {
+                requestedFacts = true;
+                void investigationAPI(clusterId, watching)
+                  .detail(id)
+                  .then((fresh) => {
+                    if (watching.aborted) return;
+                    if (fresh.jobId !== event.jobId)
+                      throw new ApiError(403, 403, "Job changed");
+                    if (fresh.state === "running") publish(fresh);
+                  })
+                  .catch((e) => {
+                    if (!watching.aborted) progress.abort(e);
+                  });
+              }
             },
             start.cursor || undefined,
           );
@@ -410,6 +468,8 @@ export function useInvestigation(
           position.current = { sequence: 0, cursor: "" };
           publish(e.detail as unknown as Investigation);
           return true;
+        } finally {
+          progress.abort();
         }
         publish(await api.detail(id));
         return true;
@@ -419,9 +479,8 @@ export function useInvestigation(
           // Once streaming, a failed read cannot rule out an earlier transfer.
           const rejected =
             e instanceof ApiError &&
-            e.status >= 400 &&
-            e.status < 500 &&
-            e.status !== 408;
+            ((e.status >= 400 && e.status < 500 && e.status !== 408) ||
+              (e.status === 507 && e.reason === "ai_thread_quota"));
           let message = assistantError(e);
           if (
             delivery === "streaming" ||
@@ -458,6 +517,8 @@ export function useInvestigation(
   return {
     view,
     models,
+    catalog,
+    setCatalog,
     incomplete,
     busy,
     error,
