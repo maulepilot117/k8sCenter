@@ -68,7 +68,14 @@ function mount(reverse = false, stale = false) {
       ...req,
       changes: reverse ? ["restore", "optional-budget"] : req.changes,
       available: reverse ? [] : ["optional-budget", "parent-targets"],
-      before: scope,
+      before: reverse
+        ? {
+            ...scope,
+            budgetRequired: false,
+            actorIds: ["alice", "bob"],
+            budgets: [{ ...scope.budgets[0], actorId: "bob" }],
+          }
+        : scope,
       after: scope,
       policyRev: stale ? 4 : 3,
       bindingId: "pin",
@@ -120,6 +127,12 @@ test("preserves every restriction by default and requires confirmation after eac
 test("requires explicit confirmation to restore an earlier setup", async () => {
   mount(true);
   await click("Review previous setup");
+  expect(document.body.textContent).toContain(
+    "Required for bob. Optional for other users",
+  );
+  expect(document.body.textContent).toContain(
+    "One user's window cannot cover another user.",
+  );
   await click("Restore previous setup");
   expect(calls).toHaveLength(1);
   for (const checkbox of body().getAllByRole("checkbox"))

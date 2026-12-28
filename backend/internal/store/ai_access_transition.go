@@ -269,13 +269,14 @@ func (s *AIStore) reviewedBudgetOptional(ctx context.Context, tx pgx.Tx, c contr
 	return optional, err
 }
 
-func transitionLimits(ctx context.Context, tx pgx.Tx, p contract.PolicySet, g contract.ExportGrant, a contract.Assignment) ([]contract.TransitionBudget, []string, error) {
+func transitionLimits(ctx context.Context, tx pgx.Tx, p contract.PolicySet, g contract.ExportGrant, a contract.Assignment, actors []string) ([]contract.TransitionBudget, []string, error) {
 	if _, err := tx.Exec(ctx, "LOCK TABLE ai_budgets IN SHARE MODE"); err != nil {
 		return nil, nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT id::text,actor_id,binding_id,route_id,agent_id,model,starts_at,ends_at,calls,bytes,tokens,cost_micros,currency
  FROM ai_budgets WHERE (binding_id='' OR binding_id=$1) AND (route_id='' OR route_id=$2)
- AND (agent_id='' OR agent_id=$3) AND (model='' OR model=$4) ORDER BY id`, p.BindingID, g.RouteID, a.AgentID, a.Model)
+ AND (agent_id='' OR agent_id=$3) AND (model='' OR model=$4)
+ AND (actor_id='' OR coalesce(cardinality($5::text[]),0)=0 OR actor_id=ANY($5)) ORDER BY id`, p.BindingID, g.RouteID, a.AgentID, a.Model, actors)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -285,7 +286,12 @@ func transitionLimits(ctx context.Context, tx pgx.Tx, p contract.PolicySet, g co
 	}
 	ids := []string{}
 	for _, b := range limits {
-		if b.BindingID != p.BindingID || b.ActorID != "" || b.RouteID != "" || b.AgentID != "" || b.Model != "" {
+		// A personal cap always requires a window for that actor. It does
+		// not cancel another actor's previously reviewed exception.
+		if b.ActorID != "" {
+			continue
+		}
+		if b.BindingID != p.BindingID || b.RouteID != "" || b.AgentID != "" || b.Model != "" {
 			return limits, nil, nil
 		}
 		ids = append(ids, b.ID)
@@ -343,9 +349,17 @@ func (s *AIStore) buildTransition(ctx context.Context, tx pgx.Tx, actor string, 
 			agent = contract.AgentRevision{}
 		}
 	}
-	budgets, ids, err := transitionLimits(ctx, tx, p, g, a)
+	// None of the review options change the intersection of allowed actors.
+	audience := accessScope(p, g, a, c, agent, nil, false).ActorIDs
+	budgets, ids, err := transitionLimits(ctx, tx, p, g, a, audience)
 	if err != nil {
 		return zero, err
+	}
+	personal := make(map[string]bool)
+	for _, b := range budgets {
+		if b.ActorID != "" {
+			personal[b.ActorID] = true
+		}
 	}
 	v := contract.AccessTransitionPreview{AccessTransitionRequest: req, Available: []string{}, BindingID: p.BindingID, Generation: p.Generation, PolicyRev: p.Revision, RouteRev: g.RouteRev, ExpiresAt: expires.UTC()}
 	snapshot := func() (contract.AccessTransitionScope, error) {
@@ -355,7 +369,8 @@ func (s *AIStore) buildTransition(ctx context.Context, tx pgx.Tx, actor string, 
 		}
 		_, choice, err := selectedAccess(current, k)
 		r := reviews[k]
-		optional := slices.Contains(r.Changes, optionalBudget) && ids != nil && slices.Equal(ids, r.BudgetIDs)
+		optional := slices.Contains(r.Changes, optionalBudget) && ids != nil && slices.Equal(ids, r.BudgetIDs) &&
+			(len(audience) == 0 || len(personal) < len(audience))
 		return accessScope(p, g, choice, c, agent, budgets, optional), err
 	}
 	v.Before, err = snapshot()
@@ -372,7 +387,7 @@ func (s *AIStore) buildTransition(ctx context.Context, tx pgx.Tx, actor string, 
 		// Rule changes apply to read-only assignments only. They cannot widen
 		// a write, a higher-level permission or a default on another assignment.
 		if a.ID != "" && g.Workload == nil && v.Before.Level == 1 {
-			if ids != nil {
+			if ids != nil && len(personal) == 0 {
 				v.Available = append(v.Available, optionalBudget)
 			}
 			if !a.AutoReadWorkload {

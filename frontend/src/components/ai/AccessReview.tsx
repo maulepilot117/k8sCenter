@@ -67,17 +67,24 @@ function describe(id: string, reverse: boolean) {
 }
 function rows(s: Scope): Record<string, string> {
   const now = Date.now();
-  const hasWindow = s.budgets?.some(
-    (b) => Date.parse(b.startsAt) <= now && now < Date.parse(b.endsAt),
-  );
+  const active =
+    s.budgets?.filter(
+      (b) => Date.parse(b.startsAt) <= now && now < Date.parse(b.endsAt),
+    ) ?? [];
+  const individual = [
+    ...new Set(s.budgets?.flatMap((b) => (b.actorId ? [b.actorId] : []))),
+  ];
+  const sharedWindow = active.some((b) => !b.actorId);
   const list = (values: string[], fallback = "None") =>
     values?.join(", ") || fallback;
   return {
     Access: s.blocked
       ? "Blocked by existing restrictions"
-      : s.budgetRequired && !hasWindow
+      : s.budgetRequired && !active.length
         ? "Blocked until a spending window is active"
-        : "Subject to Kubernetes permissions and remaining checks",
+        : !sharedWindow && individual.length
+          ? "Check each user's active windows below. One user's window cannot cover another user."
+          : "Subject to Kubernetes permissions and remaining checks",
     Destination: [s.provider, s.endpoint || "Unavailable", s.model].join(" · "),
     Agent: `${s.agentId} (revision ${s.agentRev})`,
     Users: list(s.actorIds, "No additional user restriction"),
@@ -98,7 +105,9 @@ function rows(s: Scope): Record<string, string> {
     "Access ends": s.expiresAt,
     "Spending window": s.budgetRequired
       ? "Required"
-      : "Optional for reviewed investigations only",
+      : individual.length
+        ? `Required for ${individual.join(", ")}. Optional for other users' reviewed investigations only.`
+        : "Optional for reviewed investigations only",
     Limits:
       s.budgets
         ?.map((b) =>

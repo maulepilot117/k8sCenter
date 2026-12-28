@@ -186,10 +186,27 @@ func TestAccessTransition(t *testing.T) {
 	other.Model += "x"
 	checkBudget(other, false)
 	req.Reverse, req.Changes = true, nil
+	// An unrelated actor's expired window has no bearing on this user's
+	// admission or on what the administrator is restoring.
+	unrelated := b
+	unrelated.ID, unrelated.ActorID = uuid.NewString(), "another-user"
+	must(s.CreateBudget(ctx, unrelated))
+	checkBudget(scope, true)
 	undo := preview()
+	if undo.Before.BudgetRequired || len(undo.Before.Budgets) != 1 || undo.Before.Budgets[0].ID != b.ID {
+		t.Fatalf("preview included an unrelated user's window: %+v", undo.Before)
+	}
 	if !slices.Contains(undo.Changes, "restore") || undo.After.AutomaticWorkload || !undo.After.BudgetRequired || len(undo.After.Targets) != 1 {
 		t.Fatalf("restore %+v", undo)
 	}
+	personal := b
+	personal.ID, personal.ActorID = uuid.NewString(), scope.ActorID
+	must(s.CreateBudget(ctx, personal))
+	checkBudget(scope, false)
+	if current := preview(); !current.Before.BudgetRequired || len(current.Before.Budgets) != 2 {
+		t.Fatal("personal window did not supersede optional access for the affected user")
+	}
+	undo = preview()
 	b.ID, b.BindingID = uuid.NewString(), ""
 	b.EndsAt, b.Calls = time.Now().Add(time.Hour), 1
 	must(s.CreateBudget(ctx, b))
