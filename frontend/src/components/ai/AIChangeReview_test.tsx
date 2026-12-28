@@ -582,8 +582,10 @@ test("scale review shows exact counts, impact and expiry and can only cancel or 
   expect(dismiss).toHaveBeenCalledTimes(1);
 });
 
-for (const matches of [true, false]) {
-  test(`a governed draft only offers the conversation workload (matching grant available: ${matches})`, async () => {
+for (const scenario of ["Deployment", "Service", "unavailable"]) {
+  test(`a governed draft requires the conversation target (${scenario})`, async () => {
+    const matches = scenario !== "unavailable";
+    const isService = scenario === "Service";
     const choice = {
       grantId: "allowed",
       model: "model",
@@ -591,6 +593,7 @@ for (const matches of [true, false]) {
       workload: {
         namespace: "shop",
         deployment: "cart",
+        service: "storefront",
         images: ["demo"],
         ports: [80],
         maxReplicas: 2,
@@ -604,17 +607,38 @@ for (const matches of [true, false]) {
       grantId: "other",
       workload: { ...choice.workload, deployment: "wrong" },
     };
-    globalThis.fetch = (async () =>
-      json({
+    const name = isService
+      ? "core/v1/services/shop/storefront"
+      : plan.items[0].target;
+    const target = `${name}/uid`;
+    let stale = true;
+    const previews: unknown[] = [];
+    globalThis.fetch = (async (input: string, init: RequestInit) => {
+      if (String(input).endsWith("/ai/plans")) {
+        previews.push(JSON.parse(String(init.body)));
+        const item: AIPlan["items"][number] = {
+          ...plan.items[0],
+          target: name,
+          operationId: isService ? service : deployment,
+          verb: "update",
+          expectedAbsence: false,
+          uid: stale ? "replacement" : "uid",
+        };
+        const items = isService ? [...plan.items] : [];
+        if (!isService || !stale) items.push(item);
+        return json({ ...plan, items });
+      }
+      return json({
         generation: "local",
         incomplete: false,
         choices: matches ? [unrelated, choice] : [unrelated],
-      })) as unknown as typeof fetch;
+      });
+    }) as unknown as typeof fetch;
     const { container } = render(
       <WorkloadReview
         conversation={{
           grantId: "allowed",
-          target: "apps/v1/deployments/shop/cart/uid",
+          target,
         }}
       />,
     );
@@ -623,10 +647,31 @@ for (const matches of [true, false]) {
     );
     await settle();
     expect(container.textContent).not.toContain("wrong");
-    if (matches) expect(container.textContent).toContain("shop / cart");
-    else {
+    if (!matches) {
       expect(container.textContent).toContain("No matching workload");
       expect(container.querySelector("select")).toBeNull();
+      return;
     }
+    expect(container.textContent).toContain("shop / cart");
+    fireEvent.click(
+      body().getByRole("button", { name: "Generate Deployment" }),
+    );
+    const preview = () =>
+      fireEvent.click(body().getByRole("button", { name: "Preview change" }));
+    preview();
+    await settle();
+    expect(previews).toEqual([
+      expect.objectContaining({
+        grantId: "allowed",
+        expectedTarget: target,
+        yaml: expect.stringContaining(`kind: ${scenario}`),
+      }),
+    ]);
+    expect(body().getByRole("alert").textContent).toContain("target");
+    expect(body().queryByRole("button", { name: "Approve change" })).toBeNull();
+    stale = false;
+    preview();
+    await settle();
+    expect(body().getByRole("button", { name: "Approve change" })).toBeTruthy();
   });
 }

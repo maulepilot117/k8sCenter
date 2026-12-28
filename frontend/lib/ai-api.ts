@@ -431,7 +431,12 @@ export function changeAPI(clusterId: string, signal: AbortSignal) {
         )
       ).data;
     },
-    preview: async (choice: WorkloadChoice, generation: string, yaml: string) =>
+    preview: async (
+      choice: WorkloadChoice,
+      generation: string,
+      yaml: string,
+      expectedTarget?: string,
+    ) =>
       (
         await apiPost<AIPlan>(
           "/v1/ai/plans",
@@ -441,6 +446,7 @@ export function changeAPI(clusterId: string, signal: AbortSignal) {
             assignmentId: choice.assignmentId,
             generation,
             yaml,
+            expectedTarget,
           },
           opts,
         )

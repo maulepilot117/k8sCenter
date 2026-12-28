@@ -130,6 +130,42 @@ spec:
 	if len(db.saved) != 1 {
 		t.Fatal("invalid request saved")
 	}
+
+	t.Run("conversation target must survive grant and plan checks", func(t *testing.T) {
+		srv, _, user := aiAuditServer(t, svc)
+		const deployment = "apps/v1/deployments/dev/web/"
+		const service = "core/v1/services/dev/web-svc/uid-s"
+		g.Workload.Service = "web-svc"
+		g.Rules[0].Targets = []string{deployment + "uid-b", service}
+		live := &unstructured.Unstructured{}
+		if err := live.UnmarshalJSON(p.Items[0].Request); err != nil {
+			t.Fatal(err)
+		}
+		live.SetUID("uid-b")
+		live.SetResourceVersion("7")
+		clients.dyn = dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), live)
+		preview := func(expected any, want int) {
+			t.Helper()
+			raw, _ := json.Marshal(map[string]any{"operationId": uuid.NewString(), "generation": "local", "grantId": g.ID, "yaml": manifest, "expectedTarget": expected})
+			if got := aiRequest(t, srv, user, "POST", path, string(raw)); got.Code != want {
+				t.Fatalf("expected target %v: got %d want %d: %s", expected, got.Code, want, got.Body)
+			}
+		}
+		preview(nil, 400)
+		preview("", 400)
+		preview(deployment+"uid-a", 409)
+		if len(clients.dyn.Actions()) != 0 {
+			t.Fatal("stale conversation reached the planner")
+		}
+		preview(service, 409) // The grant covers the Service, but the manifest omits it.
+		if len(db.saved) != 1 {
+			t.Fatal("saved a plan without the conversation target")
+		}
+		preview(deployment+"uid-b", 200)
+		if len(db.saved) != 2 || db.saved[1].Items[0].UID != "uid-b" {
+			t.Fatal("matching conversation preview missing")
+		}
+	})
 }
 
 func TestScalePreviewInput(t *testing.T) {

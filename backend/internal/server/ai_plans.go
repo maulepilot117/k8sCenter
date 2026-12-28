@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,17 +11,19 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/change"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/auth"
 )
 
 type aiPlanRequest struct {
-	OperationID  contract.PolicyOperationID `json:"operationId"`
-	GrantID      string                     `json:"grantId"`
-	AssignmentID string                     `json:"assignmentId,omitempty"`
-	Generation   string                     `json:"generation"`
-	YAML         string                     `json:"yaml"`
+	OperationID    contract.PolicyOperationID `json:"operationId"`
+	GrantID        string                     `json:"grantId"`
+	AssignmentID   string                     `json:"assignmentId,omitempty"`
+	Generation     string                     `json:"generation"`
+	ExpectedTarget json.RawMessage            `json:"expectedTarget,omitempty"`
+	YAML           string                     `json:"yaml"`
 }
 
 type planWriter interface {
@@ -34,6 +37,17 @@ func (s *Server) handleAIPlan(w http.ResponseWriter, r *http.Request) {
 			len(in.YAML) == 0 || len(in.YAML) > change.MaxInput {
 			return nil, errAIInvalid
 		}
+		// Only standalone drafts omit the pin. Explicit null must not opt out.
+		var expected string
+		if in.ExpectedTarget != nil {
+			if json.Unmarshal(in.ExpectedTarget, &expected) != nil {
+				return nil, errAIInvalid
+			}
+			_, _, _, uid, kind := ai.NativeTarget(expected)
+			if uid == "" || uid == "absent" || (kind != "Deployment" && kind != "Service") {
+				return nil, errAIInvalid
+			}
+		}
 		if u.Scope != "" || u.SessionID == "" {
 			return nil, contract.ErrDispatchDenied
 		}
@@ -44,6 +58,9 @@ func (s *Server) handleAIPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		if !d.Allowed {
 			return nil, contract.ErrDispatchDenied
+		}
+		if expected != "" && !slices.Contains(d.Scope.Targets, expected) {
+			return nil, contract.ErrConflict
 		}
 		store, ok := s.AI.Store.(planWriter)
 		if !ok {
@@ -63,6 +80,12 @@ func (s *Server) handleAIPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		// A Service may be authorized but missing from a Deployment-only draft.
+		if expected != "" && !slices.ContainsFunc(p.Items, func(item contract.PlanItem) bool {
+			return !item.ExpectedAbsence && item.Target+"/"+item.UID == expected
+		}) {
+			return nil, contract.ErrConflict
 		}
 		var targets []string
 		for _, item := range p.Items {

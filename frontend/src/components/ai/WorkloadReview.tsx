@@ -172,7 +172,9 @@ function Composer({
   const choice = choices?.[index];
   const sourceGrant = conversation?.grantId,
     sourceAssignment = conversation?.assignmentId,
-    sourceTarget = conversation?.target;
+    sourceTarget = conversation ? (conversation.target ?? "") : undefined;
+  const serviceRequired =
+    sourceTarget?.startsWith("core/v1/services/") ?? false;
   const workload = choice?.workload;
   const request = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -201,10 +203,11 @@ function Composer({
                     assignmentId !== sourceAssignment
                   )
                     return false;
-                  const target = sourceTarget.slice(
-                    0,
-                    sourceTarget.lastIndexOf("/"),
-                  );
+                  // Choices expose names only. Preview verifies the complete pin.
+                  const parts = sourceTarget.split("/");
+                  const uid = parts.pop();
+                  if (!uid || uid === "absent") return false;
+                  const target = parts.join("/");
                   return (
                     target ===
                       `apps/v1/deployments/${workload.namespace}/${workload.deployment}` ||
@@ -291,6 +294,7 @@ function Composer({
         choice,
         scope.generation,
         yaml,
+        sourceTarget,
       );
       if (signal.aborted) return;
       if (
@@ -299,6 +303,21 @@ function Composer({
         !validThread(next.id)
       )
         throw new Error();
+      if (
+        sourceTarget !== undefined &&
+        !next.items.some(
+          (item) =>
+            item.verb === "update" &&
+            !item.expectedAbsence &&
+            item.uid &&
+            `${item.target}/${item.uid}` === sourceTarget,
+        )
+      ) {
+        setError(
+          "The preview does not match the conversation target. Start a new investigation.",
+        );
+        return;
+      }
       setPlan(next);
       show(next.id);
     } catch (err) {
@@ -321,7 +340,7 @@ function Composer({
   }
   function generate() {
     if (!workload) return;
-    setYaml(template(workload, includeService));
+    setYaml(template(workload, serviceRequired || includeService));
     setAdapted(false);
     setReplace(false);
     setError("");
@@ -437,7 +456,8 @@ function Composer({
                         <label className="flex items-center gap-2">
                           <input
                             type="checkbox"
-                            checked={includeService}
+                            checked={serviceRequired || includeService}
+                            disabled={serviceRequired}
                             onChange={(e) => setService(e.target.checked)}
                           />
                           Include Service {workload.service} in template
