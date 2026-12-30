@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -42,6 +43,7 @@ func simpleScaleFixture(t *testing.T) (*AIStore, contract.ModelAccess, contract.
 func TestScaleApprovalStore(t *testing.T) {
 	ctx := t.Context()
 	s, _, p := simpleScaleFixture(t)
+	ctx = auth.ContextWithUser(ctx, &auth.User{ID: p.Initiator, SessionID: p.Scope.SessionID})
 	got, err := s.ApprovalPlan(ctx, p.Initiator, "local", p.ID, p.Digest)
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +73,7 @@ func TestScaleApprovalStore(t *testing.T) {
 func TestScaleApprovalRevokedModel(t *testing.T) {
 	ctx := t.Context()
 	s, a, p := simpleScaleFixture(t)
+	ctx = auth.ContextWithUser(ctx, &auth.User{ID: p.Initiator, SessionID: p.Scope.SessionID})
 	a.Audience = []string{"other"}
 	if _, err := s.SaveModelAccess(ctx, &auth.User{ID: a.OwnerID, Roles: []string{"admin"}}, "local", a); err != nil {
 		t.Fatal(err)
@@ -86,6 +89,7 @@ func TestScaleApprovalRevokedModel(t *testing.T) {
 func TestScaleApprovalGovernedReceipt(t *testing.T) {
 	ctx := t.Context()
 	s, p := approvalFixture(t, time.Minute)
+	ctx = auth.ContextWithUser(ctx, &auth.User{ID: p.Initiator, SessionID: p.Scope.SessionID})
 	p.ID, p.OperationID, p.ConversationJobID = uuid.NewString(), uuid.NewString(), uuid.NewString()
 	p.ConversationRevision, p.ScaleLevel = 1, 3
 	p.Scope.InvestigationID = uuid.NewString()
@@ -111,6 +115,16 @@ func TestScaleApprovalGovernedReceipt(t *testing.T) {
 	if err := s.SetApprovalItem(ctx, id, item); err != nil {
 		t.Fatal(err)
 	}
+	checkIsolation := func() {
+		t.Helper()
+		other := auth.ContextWithUser(t.Context(), &auth.User{ID: p.Initiator, SessionID: uuid.NewString()})
+		for _, unauthorized := range []context.Context{t.Context(), other} {
+			if got, err := s.ApprovalOperation(unauthorized, p.Initiator, "local", id.String()); !errors.Is(err, contract.ErrConflict) || got.ID != "" || len(got.Items) > 0 {
+				t.Errorf("receipt exposed across sessions: %+v %v", got, err)
+			}
+		}
+	}
+	checkIsolation()
 	item.Status, item.ReceiptID, item.UID = "succeeded", item.OperationID, p.Items[0].UID
 	if err := s.SetApprovalItem(ctx, id, item); err != nil {
 		t.Fatal(err)
@@ -122,15 +136,25 @@ func TestScaleApprovalGovernedReceipt(t *testing.T) {
 	if _, err := s.ApprovalPlan(ctx, p.Initiator, "local", p.ID, ""); !errors.Is(err, contract.ErrConflict) {
 		t.Fatalf("expired snapshot: %v", err)
 	}
+	checkIsolation()
 	op, err := s.ApprovalOperation(ctx, p.Initiator, "local", id.String())
 	if err != nil || op.PlanID != p.ID || len(op.Items) != 1 || op.Items[0] != item {
 		t.Fatalf("receipt: %+v, %v", op, err)
 	}
+	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	if err := RollbackAIScaleApprovalMigration(ctx, url); !isPgError(err, "P0001") {
+		t.Fatal("rollback removed scale receipt protection")
+	}
+	if _, err := s.ApprovalOperation(ctx, p.Initiator, "local", id.String()); err != nil {
+		t.Fatal(err)
+	}
+	checkIsolation()
 }
 
 func TestScaleApprovalPolicyChange(t *testing.T) {
 	ctx := t.Context()
 	s, _, p := simpleScaleFixture(t)
+	ctx = auth.ContextWithUser(ctx, &auth.User{ID: p.Initiator, SessionID: p.Scope.SessionID})
 	policy, err := s.Policies(ctx, "local")
 	if err != nil {
 		t.Fatal(err)

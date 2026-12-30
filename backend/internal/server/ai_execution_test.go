@@ -293,6 +293,9 @@ func testScaleApproval(t *testing.T, cfg *rest.Config, uid string) {
 	srv.Config.AI.DisableScaleApproval = false
 	post(user, path+"/approve", body, 200)
 	reject(user, body)
+	if res := aiRequest(t, srv, &other, "GET", base+"operations/"+op, ""); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), op) {
+		t.Fatal("other session could locate receipt", res.Code)
+	}
 	srv.Config.AI.DisableScaleApproval = true
 	for range 2 {
 		res := aiRequest(t, srv, user, "GET", base+"operations/"+op, "")
