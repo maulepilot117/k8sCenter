@@ -63,6 +63,32 @@ test("AI rail opens Workspace and keeps the active link on each destination", as
   }
 });
 
+test("a cancelled Governance close keeps the connection draft and its deep link", async ({ page }) => {
+  await setup(page);
+  await page.route("**/api/v1/ai/admin/**", (route) => {
+    const name = new URL(route.request().url()).pathname.split("/admin/")[1];
+    const data: Record<string, unknown> = {
+      models: { capabilities: [] },
+      policies: { clusterId: "local", generation: "local", revision: 1, grants: [] },
+    };
+    return route.fulfill({ json: { data: data[name] ?? [] } });
+  });
+  await page.goto("/ai/operations#governance");
+  const panel = page.getByRole("tabpanel");
+  await panel.getByRole("button", { name: "Add connection" }).click();
+  const provider = panel.getByRole("combobox", { name: "Provider", exact: true });
+  await provider.selectOption("litellm");
+  const toggle = page.getByRole("button", { name: "Governance", exact: true });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await toggle.click();
+  await expect(provider).toHaveValue("litellm");
+  await expect(page).toHaveURL(/#governance$/);
+  page.once("dialog", (dialog) => dialog.accept());
+  await toggle.click();
+  await expect(panel).toHaveCount(0);
+  await expect(page).toHaveURL(/\/ai\/operations$/);
+});
+
 test("mobile drawer opens on AI for bookmarked preferences", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const link = await setup(page);

@@ -992,3 +992,109 @@ test("an admin governance deep link loads on demand and closes on role loss", as
   expect(body().queryByText(/Model access could not be checked/)).toBeNull();
   expect(body().queryByText("Governance")).toBeNull();
 });
+
+function markGovernanceEdited() {
+  // Exercise the same dirty-form contract as the real editors, independent of which tab loads.
+  const panel = document.createElement("div");
+  panel.id = "ai-panel";
+  const form = document.createElement("form");
+  form.dataset.edited = "true";
+  panel.append(form);
+  document.getElementById("governance")?.append(panel);
+}
+
+test("dirty governance survives canceled collapse, hash navigation and overview refresh", async () => {
+  const previous = window.confirm;
+  const auth = useAuth();
+  const user = auth.user.value;
+  if (!user) throw new Error("Missing test user");
+  let prompts = 0;
+  let discard = false;
+  window.confirm = () => {
+    prompts++;
+    return discard;
+  };
+  history.replaceState(null, "", "/ai/operations#governance");
+  const view = render(<AIOperations />);
+  try {
+    await settle();
+    await settle();
+    const toggle = body().getByRole("button", { name: "Governance" });
+    markGovernanceEdited();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(location.hash).toBe("#governance");
+    act(() => {
+      history.replaceState(null, "", "/ai/operations#other");
+      window.dispatchEvent(new Event("hashchange"));
+    });
+    expect(location.hash).toBe("#governance");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(body().getByRole("button", { name: "Refresh" }));
+    await settle();
+    expect(calls.filter((c) => c.path === "operations")).toHaveLength(1);
+    expect(prompts).toBe(3);
+    discard = true;
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(location.hash).toBe("");
+    expect(prompts).toBe(4);
+    fireEvent.click(toggle);
+    act(() => {
+      auth.user.value = { ...user, roles: [] };
+    });
+    await settle();
+    expect(prompts).toBe(4);
+    expect(body().queryByText("Governance")).toBeNull();
+  } finally {
+    view.unmount();
+    window.confirm = previous;
+  }
+});
+
+test("dirty governance cannot block emergency Stop or global pause", async () => {
+  const previous = window.confirm;
+  let prompts = 0;
+  window.confirm = () => {
+    prompts++;
+    return false;
+  };
+  const posts: string[] = [];
+  globalThis.fetch = (async (input: string, init: RequestInit) => {
+    if (init.method === "POST") posts.push(input);
+    if (input.endsWith("/operations"))
+      return json({
+        ...overview,
+        canary: { requested: true, state: "running" },
+      });
+    if (input.endsWith("/stop"))
+      return json({
+        requested: true,
+        state: "stopped",
+        reason: "operator_stop",
+      });
+    if (input.endsWith("/pause"))
+      return json({ paused: true, canceled: 1, submittedWrites: [] });
+    return json({}, 404);
+  }) as unknown as typeof fetch;
+  history.replaceState(null, "", "/ai/operations#governance");
+  const view = render(<AIOperations />);
+  try {
+    await settle();
+    await settle();
+    markGovernanceEdited();
+    fireEvent.click(body().getByRole("button", { name: "Stop canary" }));
+    await settle();
+    fireEvent.click(body().getByRole("button", { name: "Global pause" }));
+    fireEvent.click(body().getByRole("button", { name: "Confirm pause" }));
+    await settle();
+    expect(posts).toEqual([
+      "/api/v1/ai/admin/remediation/stop",
+      "/api/v1/ai/admin/pause",
+    ]);
+    expect(prompts).toBe(0);
+  } finally {
+    view.unmount();
+    window.confirm = previous;
+  }
+});

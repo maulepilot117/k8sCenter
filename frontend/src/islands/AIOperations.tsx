@@ -20,6 +20,7 @@ import { ApiError } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { useExpired } from "@/src/components/ai/ConsentReview.tsx";
 import { Glyph } from "@/src/components/ai/Conversation.tsx";
+import { confirmDiscard } from "@/src/components/ai/confirmDiscard.ts";
 import {
   MonitorEditor,
   type MonitorFilter,
@@ -44,10 +45,17 @@ const Governance = lazy(async () => ({
 function GovernancePanel({ scope }: { scope: PinnedScope }) {
   const [open, setOpen] = useState(() => location.hash === "#governance");
   useEffect(() => {
-    const follow = () => setOpen(location.hash === "#governance");
+    const follow = () => {
+      const next = location.hash === "#governance";
+      if (open && !next && !confirmDiscard()) {
+        history.replaceState(history.state, "", "#governance");
+        return;
+      }
+      setOpen(next);
+    };
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
-  }, []);
+  }, [open]);
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
     if (open) section.current?.scrollIntoView({ block: "start" });
@@ -58,6 +66,7 @@ function GovernancePanel({ scope }: { scope: PinnedScope }) {
         variant="secondary"
         aria-expanded={open}
         onClick={() => {
+          if (open && !confirmDiscard()) return;
           history.replaceState(
             history.state,
             "",
@@ -431,7 +440,9 @@ function Operations({
           <Button
             variant="secondary"
             disabled={busy}
-            onClick={() => void refresh()}
+            onClick={() => {
+              if (confirmDiscard()) void refresh();
+            }}
           >
             Refresh
           </Button>
@@ -472,6 +483,8 @@ function Operations({
             variant={pause ? "primary" : "danger"}
             onClick={() =>
               void run(async (api, signal) => {
+                // Global pause must remain available even with unsaved edits.
+                if (pause && !confirmDiscard()) return;
                 setResult(undefined);
                 const response = await api.pause(!pause);
                 signal.throwIfAborted();
@@ -559,6 +572,7 @@ function Operations({
               busy={busy}
               activate={() =>
                 void run(async (api, signal) => {
+                  if (!confirmDiscard()) return;
                   if (
                     monitor.state !== "draft" ||
                     !(Date.parse(monitor.preview?.expiresAt ?? "") > Date.now())
@@ -578,6 +592,7 @@ function Operations({
               }
               disable={() =>
                 void run(async (api, signal) => {
+                  if (!confirmDiscard()) return;
                   await api.disable(monitor);
                   signal.throwIfAborted();
                   setNotice("Monitor disabled.");
@@ -639,6 +654,7 @@ function Operations({
               disabled={busy || !!pause}
               approve={() =>
                 void run(async (api, signal) => {
+                  if (!confirmDiscard()) return;
                   if (!(Date.parse(finding.expiresAt) > Date.now()))
                     throw new ApiError(409, 409, "Approval expired");
                   await api.approve(finding);

@@ -973,12 +973,18 @@ test("governed Settings keeps connections and links to Operations without loadin
   expect(calls.map((c) => c.path)).toEqual(["me/models", "admin/connections"]);
 });
 
-test("optional governance keeps the checklist off on fresh installs and defers optional editors", async () => {
+test("fresh governance reads grant catalogs but defers optional editors and skips setup", async () => {
   data["me/models"] = { governed: false, models: [], defaultRevision: 0 };
   render(<GovernanceHarness />);
   await settle();
   expect(body().queryByText("AI setup")).toBeNull();
   expect(body().getByRole("tab", { name: "Diagnostics" })).toBeTruthy();
+  // Grant editing needs both read-only catalogs before custom editors open.
+  for (const path of ["admin/agents", "admin/tools"]) {
+    expect(calls.filter((c) => c.path === path).map((c) => c.body)).toEqual([
+      null,
+    ]);
+  }
   for (const name of ["Agents", "Tools", "Workflows"])
     expect(body().queryByRole("tab", { name })).toBeNull();
   click("Show optional features");
@@ -1034,3 +1040,37 @@ test("losing the admin role before catalog resolution prevents governance reads"
   expect(calls.map((c) => c.path)).toEqual(["me/models"]);
   expect(body().queryByRole("tab")).toBeNull();
 });
+
+test("a catalog outage lets administrators explicitly open only disable controls", async () => {
+  data["me/models"] = unavailable(503);
+  render(<GovernanceHarness />);
+  await settle();
+  expect(calls.map((c) => c.path)).toEqual(["me/models"]);
+  click("Show disable controls");
+  await settle();
+  expect(calls.map((c) => c.path).sort()).toEqual([
+    "admin/tools/mcp",
+    "admin/workflows",
+    "me/models",
+  ]);
+  expect(body().queryByRole("tab")).toBeNull();
+  for (const name of ["New workflow", "Review new tool"])
+    expect(body().getByRole("button", { name }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  expect(document.body.textContent).not.toContain("sensitive-error-canary");
+});
+
+for (const status of [403, 429, "malformed"] as const)
+  test(`catalog ${status} keeps recovery and normal editors closed`, async () => {
+    data["me/models"] =
+      status === "malformed" ? { governed: "true" } : unavailable(status);
+    render(<GovernanceHarness />);
+    await settle();
+    expect(body().getByText(/Model access could not be checked/)).toBeTruthy();
+    expect(
+      body().queryByRole("button", { name: "Show disable controls" }),
+    ).toBeNull();
+    expect(body().queryByRole("tab")).toBeNull();
+    expect(calls.map((c) => c.path)).toEqual(["me/models"]);
+  });

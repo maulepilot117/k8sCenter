@@ -32,6 +32,7 @@ import { AgentDefaults } from "@/src/components/ai/AgentDefaults.tsx";
 import { AgentEditor } from "@/src/components/ai/AgentEditor.tsx";
 import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
 import { Connections } from "@/src/components/ai/Connections.tsx";
+import { confirmDiscard as discard } from "@/src/components/ai/confirmDiscard.ts";
 import {
   type GrantSelection,
   GrantSetup,
@@ -215,33 +216,34 @@ function Workspace({
     const controller = new AbortController();
     const { signal } = controller;
     async function load() {
-      if (admin) {
-        try {
+      let checkingCatalog = admin;
+      try {
+        if (admin) {
           const catalog = await modelCatalog(scope.clusterId, signal);
-          if (!signal.aborted) setGoverned(catalog.governed);
-        } catch {
-          if (!signal.aborted)
-            setResult(
-              "Model access could not be checked. Refresh to try again.",
-            );
-          return;
+          if (signal.aborted) return;
+          setGoverned(catalog.governed);
+          checkingCatalog = false;
         }
-      }
-      return loadAISettings(signal, admin);
-    }
-    void load().then(
-      (data) => {
-        if (data && !signal.aborted) setResult(data);
-      },
-      (error) => {
-        if (!signal.aborted) {
-          if (admin && error instanceof ApiError && error.status >= 500)
-            setRecovery("available");
-          setResult(settingsError(error));
-        }
+        const data = await loadAISettings(signal, admin);
+        if (!signal.aborted) setResult(data);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (
+          admin &&
+          error instanceof ApiError &&
+          error.status >= 500 &&
+          error.status < 600
+        )
+          setRecovery("available");
+        setResult(
+          checkingCatalog
+            ? "Model access could not be checked. Refresh to try again."
+            : settingsError(error),
+        );
         controller.abort();
-      },
-    );
+      }
+    }
+    void load();
     return () => controller.abort();
   }, [admin, result, scope.clusterId]);
   if (typeof result === "string")
@@ -281,12 +283,6 @@ function Workspace({
   const sharedModels = result.models.filter(
     (m) => !result.connections.some((c) => !c.shared && c.id === m.routeId),
   );
-  function discard() {
-    return (
-      !document.querySelector("#ai-panel form[data-edited]") ||
-      window.confirm("Discard your unsaved changes?")
-    );
-  }
   function go(title: string) {
     const next = admin
       ? [...adminTabs, ...optionalTabs].indexOf(title)
