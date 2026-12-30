@@ -32,7 +32,7 @@ func (s *AIStore) SavePlan(ctx context.Context, p contract.Plan) (contract.Plan,
 	q := p.Scope
 	scale := p.ConversationJobID != ""
 	if scale && (p.ConversationRevision < 1 || !validBudgetID(p.ConversationJobID) || !validBudgetID(q.InvestigationID) ||
-		len(p.Items) != 1 || p.ApprovalEligible || len(q.Targets) != 1 || q.Targets[0] != q.ContextTarget) {
+		len(p.Items) != 1 || len(q.Targets) != 1 || q.Targets[0] != q.ContextTarget) {
 		return out, contract.ErrConflict
 	}
 	simple := hasReadSelection(q)
@@ -99,8 +99,7 @@ func (s *AIStore) SavePlan(ctx context.Context, p contract.Plan) (contract.Plan,
 		var now time.Time
 		var live bool
 		if simple {
-			// Simple access can store a non-executable preview only. Resolve
-			// the current audience, payer and template under the registration lock.
+			// Resolve the current audience, payer and template under the registration lock.
 			a, _, err := s.resolveModelTx(ctx, tx, q.ActorID, q.ClusterID, q.AccessID, false)
 			if err != nil {
 				return err

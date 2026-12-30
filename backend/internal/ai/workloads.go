@@ -130,8 +130,8 @@ grants:
 	return out, nil
 }
 
-// ScaleDecision returns a preview-only decision derived from a completed
-// investigation. No target, model selector or agent comes from the caller.
+// ScaleDecision derives the maximum human approval level from the completed
+// investigation. It never changes the model's read scope or registered tools.
 func (i *Investigations) ScaleDecision(ctx context.Context, u *auth.User, cluster, id, job string, revision int64) (contract.Decision, contract.WorkloadConstraints, string, error) {
 	var limits contract.WorkloadConstraints
 	if i == nil || i.svc == nil || i.store == nil || i.Session == nil {
@@ -151,6 +151,9 @@ func (i *Investigations) ScaleDecision(ctx context.Context, u *auth.User, cluste
 	source := v.scaleSource
 	q := source.Scope
 	q.Groups = slices.Clone(live.KubernetesGroups)
+	// Simple access relies on the user's live Kubernetes permissions and
+	// explicit approval. A governed workload also needs a level-three grant.
+	level := 3
 	if q.AccessID != "" {
 		if source.Grant != "" || i.svc.RecheckRead(ctx, live, q) != nil {
 			return denied(), limits, "", contract.ErrDispatchDenied
@@ -166,13 +169,12 @@ func (i *Investigations) ScaleDecision(ctx context.Context, u *auth.User, cluste
 			return denied(), limits, "", contract.ErrDispatchDenied
 		}
 		limits = c
+		level = d.Level
 		q.Targets = []string{q.ContextTarget}
 		q.Namespaces = []string{c.Namespace}
 		if a.ExpiresAt.Before(q.ExpiresAt) {
 			q.ExpiresAt = a.ExpiresAt
 		}
 	}
-	// Level 2 permits a human-requested dry run only. It cannot approve or
-	// expand the model's read envelope or the investigation's registered tools.
-	return contract.Decision{Allowed: true, Scope: q, Level: 2}, limits, source.Grant, nil
+	return contract.Decision{Allowed: true, Scope: q, Level: level}, limits, source.Grant, nil
 }

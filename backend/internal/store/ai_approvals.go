@@ -53,6 +53,11 @@ func (s *AIStore) readApprovalPlan(ctx context.Context, tx pgx.Tx, owner, cluste
 	if p.Advisory || !p.ApprovalEligible || digest != "" && digest != p.Digest {
 		return contract.Plan{}, contract.ErrConflict
 	}
+	if p.ConversationJobID != "" {
+		if expected, err := contract.ScaleDigest(p); err != nil || expected != p.Digest {
+			return contract.Plan{}, contract.ErrConflict
+		}
+	}
 	return p, nil
 }
 
@@ -215,11 +220,27 @@ func (s *AIStore) ConsumeApproval(ctx context.Context, p contract.Plan, id uuid.
 			return contract.ErrConflict
 		}
 
+		// A grant-free claim is only possible for an exact conversational
+		// scale plan. Recheck the saved selection under the registration lock.
+		if p.GrantID == "" {
+			if p.ConversationJobID == "" || !q.ModelRead() || q.Intent != "investigate" {
+				return contract.ErrConflict
+			}
+			a, _, err := s.resolveModelTx(ctx, tx, q.ActorID, q.ClusterID, q.AccessID, false)
+			if err != nil {
+				return err
+			}
+			if !a.MatchesRead(q) {
+				return contract.ErrConflict
+			}
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_approvals(plan_id,plan_revision,approver_id,operation_id,digest,cluster_id,cluster_generation,binding_id)
 			SELECT id,revision,owner_id,$2,digest,$3,$4,$5 FROM ai_plans WHERE id=$1
 			AND EXISTS(SELECT FROM ai_pause WHERE singleton AND NOT paused FOR SHARE)
-			AND EXISTS(SELECT FROM ai_policies p JOIN ai_export_grants g ON g.policy_id=p.id
-				WHERE p.binding_id=$5 AND g.id=$6 AND g.route_id=$7 AND g.route_revision=$8 AND g.expires_at>clock_timestamp())
+			AND EXISTS(SELECT FROM ai_policies p WHERE p.binding_id=$5 AND
+				CASE WHEN $6::text='' THEN NOT EXISTS(SELECT FROM ai_export_grants WHERE policy_id=p.id)
+				ELSE EXISTS(SELECT FROM ai_export_grants g WHERE g.policy_id=p.id AND g.id=$6::text::uuid
+					AND g.route_id=$7 AND g.route_revision=$8 AND g.expires_at>clock_timestamp()) END)
 			AND EXISTS(SELECT FROM ai_agents a JOIN ai_agent_revisions r ON r.agent_id=a.id
 				WHERE a.id=$9 AND r.revision=$10 AND r.state='published' AND a.active>=r.revision AND a.disable_epoch=r.disable_epoch)
 			AND EXISTS(SELECT 1`+liveConnections+` AND c.id=$7::text::uuid AND c.revision=$8 AND k.connection_id IS NOT NULL

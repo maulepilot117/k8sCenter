@@ -91,6 +91,7 @@ def check_profile(values, slots, replicas, upgrade=False):
                    "KUBECENTER_AI_CONTENTQUOTAMIB": str(values.get("ai.contentQuotaMiB", 0)),
                    "KUBECENTER_AI_GATEWAYONLY": values.get("ai.gatewayOnly", "false"),
                    "KUBECENTER_AI_SIMULATION": values.get("ai.simulation", "false"),
+                   "KUBECENTER_AI_DISABLESCALEAPPROVAL": values.get("ai.disableScaleApproval", "false"),
                    "KUBECENTER_AI_REMEDIATIONCANARY": values.get("ai.remediationCanary", "false"),
                    "KUBECENTER_AI_PRIVATEONLY": values.get("ai.privateOnly", "false"),
                    "KUBECENTER_AI_KEYFILE": "/etc/kubecenter/ai-key/keys.json",
@@ -173,6 +174,7 @@ restricted = {**home, "ai.gatewayOnly": "true", "ai.privateOnly": "true", "ai.de
 check_disabled(render({**restricted, "ai.enabled": "false"}))
 check_profile(restricted, {"shared": 1}, {"shared": 1})
 check_profile({**home, "ai.simulation": "true", "ai.monitorIdentitiesSecret": "delegations"}, {"shared": 1}, {"shared": 1})
+check_profile({**home, "ai.disableScaleApproval": "true"}, {"shared": 1}, {"shared": 1})
 check_disabled(render({**home, "ai.simulation": "true", "ai.enabled": "false"}))
 check_profile({**home, "ai.remediationCanary": "true"}, {"shared": 1}, {"shared": 1})
 check_disabled(render({**home, "ai.remediationCanary": "true", "ai.enabled": "false"}))

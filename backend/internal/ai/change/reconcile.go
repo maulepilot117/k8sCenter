@@ -12,6 +12,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/changes"
 	"github.com/kubecenter/kubecenter/internal/store"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 )
@@ -70,6 +71,12 @@ func (e *Executor) Operation(ctx context.Context, u *auth.User, id string) (cont
 			return op, nil
 		}
 		s, err := e.currentDecision(ctx, u, p)
+		if err != nil && p.ScaleLevel != 0 {
+			// A disabled execution switch must not hide a durable receipt.
+			// Without current permission, never infer success from live state.
+			op.Items[i].Status = "uncertain"
+			return op, nil
+		}
 		if err != nil {
 			return zero, err
 		}
@@ -125,7 +132,12 @@ func (e *Executor) verifiedReceipt(ctx context.Context, p Plan, item Item, expec
 	if len(r.Objects) != 1 {
 		return "uncertain", nil
 	}
-	obj, err := approvedRequest(item)
+	var obj *unstructured.Unstructured
+	if item.Verb == "scale" {
+		obj, err = scaleTarget(item)
+	} else {
+		obj, err = approvedRequest(item)
+	}
 	if err != nil {
 		return "uncertain", nil
 	}

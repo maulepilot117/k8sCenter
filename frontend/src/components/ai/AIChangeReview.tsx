@@ -44,16 +44,27 @@ function matches(plan: AIPlan, id: string, scope: PinnedScope) {
 }
 function eligible(plan: AIPlan) {
   return (
-    plan.approvalEligible &&
+    plan.approvalEligible === true &&
     !plan.advisory &&
     /^[a-f0-9]{64}$/.test(plan.digest) &&
     plan.items.every(
       (item) =>
-        item.verb !== "scale" &&
-        !item.scale &&
         item.dryRun &&
         item.request &&
-        item.operationId,
+        item.operationId &&
+        (item.verb === "scale"
+          ? plan.items.length === 1 &&
+            item.uid &&
+            item.resourceVersion &&
+            item.scale &&
+            Number.isInteger(item.scale.current) &&
+            item.scale.current >= 0 &&
+            Number.isInteger(item.scale.desired) &&
+            item.scale.desired >= 0 &&
+            item.scale.desired <= 2147483647 &&
+            item.request.replicas === item.scale.desired &&
+            item.dryRun.replicas === item.scale.desired
+          : !item.scale),
     )
   );
 }
@@ -229,6 +240,10 @@ function Review({
         setProblem(
           "Rejection was not confirmed. Check the original preview and any pending operation before editing.",
         );
+      } else if (scale && id) {
+        // A conflict or denial can occur after consumption. Preserve the
+        // locator even when the server can't confirm the write.
+        setOperationId(id);
       } else if (
         error instanceof ApiError &&
         error.reason === "plan_conflict"
@@ -327,10 +342,10 @@ function Review({
               {plan.items.map((item) => (
                 <ObjectPreview key={item.operationId} item={item} />
               ))}
-              {scale ? (
+              {scale && !eligible(plan) ? (
                 <p role="status" className="text-text-secondary">
-                  Preview only. No replicas have been changed. Scaling cannot be
-                  approved here yet.
+                  Preview only. No replicas have been changed. This preview
+                  cannot be approved.
                 </p>
               ) : !eligible(plan) ? (
                 <p role="status" className="text-warning">
@@ -360,24 +375,28 @@ function Review({
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        {onDismiss && (!scale || expired || retired || problem) && (
-          <Button
-            variant="ghost"
-            disabled={busy || (!plan && !blocked)}
-            onClick={onDismiss}
-          >
-            Close
-          </Button>
-        )}
-        {plan && !retired && (!expired || operationId) && (
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={() => decide("reject")}
-          >
-            {scale ? "Cancel" : "Reject"}
-          </Button>
-        )}
+        {onDismiss &&
+          (!scale || expired || retired || problem || operationId) && (
+            <Button
+              variant="ghost"
+              disabled={busy || (!plan && !blocked)}
+              onClick={onDismiss}
+            >
+              Close
+            </Button>
+          )}
+        {plan &&
+          !retired &&
+          !(scale && operationId) &&
+          (!expired || operationId) && (
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => decide("reject")}
+            >
+              {scale ? "Cancel" : "Reject"}
+            </Button>
+          )}
         {expired && !operationId && (!scale || initialPlan) && onStartOver && (
           <Button
             variant="secondary"
@@ -389,7 +408,7 @@ function Review({
         )}
         {onEdit &&
           plan &&
-          (!scale || initialPlan) &&
+          (!scale || (initialPlan && !operationId)) &&
           (!expired || operationId) && (
             <Button
               variant="secondary"
@@ -399,7 +418,7 @@ function Review({
               {blocked || operationId ? "Re-preview" : "Edit draft"}
             </Button>
           )}
-        {plan && !operationId && !scale && (
+        {plan && !operationId && (!scale || eligible(plan)) && (
           <Button
             disabled={!!blocked || busy || !!problem || !eligible(plan)}
             onClick={() => decide("approve")}
@@ -512,6 +531,7 @@ function Results({
   const [snapshot, setSnapshot] = useState<AIVerification>();
   const [unknown, setUnknown] = useState(false);
   useEffect(() => {
+    if (unknown) return;
     const c = new AbortController();
     const stop = watchScope(scope.key, c);
     const api = changeAPI(scope.clusterId, c.signal);
@@ -564,7 +584,7 @@ function Results({
       clearTimeout(deadline);
       clearTimeout(next);
     };
-  }, [id, plan, planID, scope, onConsumed]);
+  }, [id, plan, planID, scope, onConsumed, unknown]);
 
   const items = plan?.items ?? operation?.items ?? [];
   const changed =
@@ -581,11 +601,23 @@ function Results({
       {changed > 0 && changed < items.length && (
         <strong className="text-warning">Partial execution</strong>
       )}
-      {unknown && (
-        <p className="text-warning">
-          Verification unavailable or timed out. Check live resources before
-          deciding what to do next.
-        </p>
+      {unknown && !operation ? (
+        <div className="space-y-2">
+          <p className="text-warning">
+            Execution unknown. The operation record is unavailable. Check the
+            live resource before making another change.
+          </p>
+          <Button variant="secondary" onClick={() => setUnknown(false)}>
+            Check operation again
+          </Button>
+        </div>
+      ) : (
+        unknown && (
+          <p className="text-warning">
+            Verification unavailable or timed out. Check live resources before
+            deciding what to do next.
+          </p>
+        )
       )}
       {items.map((item, index) => {
         const target = plan?.items[index].target;

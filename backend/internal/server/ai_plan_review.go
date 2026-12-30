@@ -101,7 +101,7 @@ func (s *Server) authorizePlanRead(r *http.Request, u *auth.User, p contract.Pla
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	policy := executionPolicy{s, token}
 	if p.ConversationJobID != "" {
-		if p.ApprovalEligible || len(p.Items) != 1 || p.Items[0].Scale == nil {
+		if len(p.Items) != 1 || p.Items[0].Scale == nil || p.Items[0].Verb != "scale" {
 			return contract.ErrDispatchDenied
 		}
 		scope, err := s.currentScaleScope(ctx, u, q.ClusterID, q.InvestigationID, p.ConversationJobID, p.OperationID, p.ConversationRevision)

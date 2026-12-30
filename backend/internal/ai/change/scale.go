@@ -16,6 +16,7 @@ import (
 	autoscaling "k8s.io/api/autoscaling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
 	kjson "sigs.k8s.io/json"
 )
@@ -61,7 +62,7 @@ func (p *Planner) scaleAccess(ctx context.Context, s Scope, desired int32) (scal
 		return out, contract.ErrDispatchDenied
 	}
 	if s.GrantID == "" {
-		if !q.ModelRead() || q.ReadPrincipal != u.KubernetesUsername || d.Level != 2 {
+		if !q.ModelRead() || q.ReadPrincipal != u.KubernetesUsername || (d.Level != 2 && d.Level != 3) {
 			return out, contract.ErrDispatchDenied
 		}
 	} else if q.AccessID != "" || q.AccessRev != 0 || q.AgentID != "deployment" || q.AgentRev < 1 || d.Level < 2 || d.Level > 3 ||
@@ -159,7 +160,7 @@ func (p *Planner) CheckScale(ctx context.Context, s Scope, item contract.PlanIte
 	return nil
 }
 
-// PreviewScale never enables approval, even for a level-three deployment grant.
+// Only a level-three decision and a successful dry run permit approval.
 func (p *Planner) PreviewScale(ctx context.Context, s Scope, draft ScaleDraft) (Plan, error) {
 	snapshot, err := p.scaleAccess(ctx, s, draft.Replicas)
 	if err != nil {
@@ -211,10 +212,49 @@ func (p *Planner) PreviewScale(ctx context.Context, s Scope, draft ScaleDraft) (
 	if q.ExpiresAt.Before(plan.ExpiresAt) {
 		plan.ExpiresAt = q.ExpiresAt
 	}
+	plan.ApprovalEligible = !plan.Advisory && plan.ScaleLevel == 3
 	plan.Items[0].OperationID = uuid.NewString()
 	plan.Digest, err = contract.ScaleDigest(plan)
 	if err != nil {
 		return Plan{}, ErrInvalid
 	}
 	return plan, nil
+}
+
+// ScaleScope resolves the original conversation and live authorization. An
+// executor configured only for workload bundles cannot approve a scale.
+type scalePolicy interface {
+	ScaleScope(context.Context, *auth.User, Plan) (Scope, error)
+}
+
+func (e *Executor) recheckScale(ctx context.Context, p Plan, s Scope) error {
+	fresh, err := (&Planner{Clients: e.Clients}).PreviewScale(ctx, s, ScaleDraft{Replicas: p.Items[0].Scale.Desired})
+	if err != nil {
+		return err
+	}
+	// Rebuilding must never extend the original five-minute review window.
+	if !fresh.ApprovalEligible || p.ExpiresAt.After(fresh.ExpiresAt) || !p.ExpiresAt.After(time.Now()) {
+		return contract.ErrConflict
+	}
+	fresh.ExpiresAt = p.ExpiresAt
+	digest, err := contract.ScaleDigest(fresh)
+	if err != nil || digest != p.Digest {
+		return contract.ErrConflict
+	}
+	return nil
+}
+
+// Keep the parent Deployment identity in the change receipt. Only the
+// autoscaling/v1 representation goes to the scale subresource.
+func scaleTarget(item Item) (*unstructured.Unstructured, error) {
+	_, ns, name, uid, kind := ai.NativeTarget(item.Target + "/" + item.UID)
+	if kind != "Deployment" || uid == "" || uid == "absent" || item.ResourceVersion == "" || item.Scale == nil || item.ExpectedAbsence {
+		return nil, ErrInvalid
+	}
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": name, "namespace": ns, "uid": uid, "resourceVersion": item.ResourceVersion},
+		"spec":     map[string]any{"replicas": int64(item.Scale.Desired)},
+	}}
+	return obj, nil
 }

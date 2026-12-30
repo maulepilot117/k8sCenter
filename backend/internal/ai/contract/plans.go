@@ -53,7 +53,9 @@ type ScaleChange struct {
 // server-generated identifiers and creation time may differ on a retry.
 func ScaleDigest(p Plan) (string, error) {
 	if len(p.Items) != 1 || p.Items[0].Verb != "scale" || p.Items[0].Scale == nil ||
-		p.ScaleLevel != 2 && (p.ScaleLevel != 3 || p.GrantID == "") {
+		p.ScaleLevel != 2 && p.ScaleLevel != 3 ||
+		p.ApprovalEligible && (p.ScaleLevel != 3 || p.Advisory || p.Items[0].Ownership != "unmanaged" || len(p.Items[0].DryRun) == 0) ||
+		p.ScaleLevel == 3 && p.GrantID == "" && (!p.Scope.ModelRead() || p.Scope.Intent != "investigate") {
 		return "", ErrConflict
 	}
 	p.ID, p.Digest, p.CreatedAt = "", "", time.Time{}

@@ -82,6 +82,7 @@ ai:
   # to approve private endpoints alongside public providers.
   gatewayOnly: false   # Allow approved LiteLLM or OpenRouter gateways only
   simulation: false    # Manual Deployment replays only. Never enables writes.
+  disableScaleApproval: false # Stop new conversational scale approvals and keep receipts readable.
   remediationCanary: false  # Request only. Installed builds stay locked pending independent review.
   privateOnly: false   # Require approved private addresses
   destinationsSecret: ""  # destinations.json (backend only)

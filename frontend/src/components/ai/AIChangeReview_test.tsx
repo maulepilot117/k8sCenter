@@ -675,3 +675,96 @@ for (const scenario of ["Deployment", "Service", "unavailable"]) {
     expect(body().getByRole("button", { name: "Approve change" })).toBeTruthy();
   });
 }
+
+const scalePlan: AIPlan = {
+  ...plan,
+  items: [
+    {
+      ...plan.items[0],
+      verb: "scale",
+      expectedAbsence: false,
+      uid: "uid",
+      resourceVersion: "27",
+      ownership: "unmanaged",
+      scale: { current: 1, desired: 2 },
+      request: { replicas: 2 },
+      dryRun: { replicas: 2 },
+    },
+  ],
+};
+test.each([true, false])(
+  "eligible scale keeps only receipt reads after submission (lost %s)",
+  async (lost) => {
+    current = scalePlan;
+    lostResponse = lost;
+    operationMissing = true;
+    const locate = mock();
+    render(
+      <AIChangeReview
+        planID={plan.id}
+        initialPlan={scalePlan}
+        onComplete={mock()}
+        onSubmitting={locate}
+        onEdit={mock()}
+        onDismiss={mock()}
+      />,
+    );
+    approve();
+    approve();
+    await settle();
+    expect(locate).toHaveBeenCalledWith(operationId);
+    expect(calls.filter((c) => c.payload).map((c) => c.payload)).toEqual([
+      { operationId, digest: plan.digest },
+    ]);
+    expect(calls.at(-1)?.path).toBe(`ai/operations/${operationId}`);
+    expect(
+      body().queryByRole("button", { name: /approve|cancel|edit|re-preview/i }),
+    ).toBeNull();
+    expect(body().getByRole("button", { name: "Close" })).toBeTruthy();
+  },
+);
+test("scale admission must match the displayed count even on a fresh read", async () => {
+  current = {
+    ...scalePlan,
+    items: [{ ...scalePlan.items[0], dryRun: { replicas: 4 } }],
+  };
+  render(
+    <AIChangeReview
+      planID={plan.id}
+      initialPlan={scalePlan}
+      onComplete={mock()}
+    />,
+  );
+  approve();
+  await settle();
+  expect(calls.map((c) => c.path)).toEqual([`ai/plans/${plan.id}`]);
+  expect(body().getByText(/preview is stale/)).toBeTruthy();
+});
+
+test("a scale denial after submission still checks the original operation", async () => {
+  current = scalePlan;
+  approveStatus = 403;
+  operationMissing = true;
+  const locate = mock();
+  render(
+    <AIChangeReview
+      planID={plan.id}
+      initialPlan={scalePlan}
+      onComplete={mock()}
+      onSubmitting={locate}
+    />,
+  );
+  approve();
+  await settle();
+  expect(locate).toHaveBeenCalledTimes(1);
+  expect(calls.at(-1)?.path).toBe(`ai/operations/${operationId}`);
+  expect(body().queryByRole("button", { name: /approve|cancel/i })).toBeNull();
+  fireEvent.click(
+    body().getByRole("button", { name: "Check operation again" }),
+  );
+  await settle();
+  expect(calls.filter((c) => c.payload)).toHaveLength(1);
+  expect(
+    calls.filter((c) => c.path === `ai/operations/${operationId}`),
+  ).toHaveLength(2);
+});

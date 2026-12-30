@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Conversation } from "@/src/components/ai/Conversation.tsx";
+import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
 import {
   type AIContext,
   investigationEvent,
@@ -9,7 +10,13 @@ import { type PinnedScope, useAIScope } from "@/src/lib/ai-session.ts";
 
 export default function AIAssistant() {
   const scope = useAIScope();
-  return scope ? <Panel key={scope.key} scope={scope} /> : null;
+  return scope ? (
+    <>
+      {/* Simple workspaces and resource pages both host this island, even with the panel closed. */}
+      <WorkloadReview recoverScale />
+      <Panel key={scope.key} scope={scope} />
+    </>
+  ) : null;
 }
 
 function Panel({ scope }: { scope: PinnedScope }) {

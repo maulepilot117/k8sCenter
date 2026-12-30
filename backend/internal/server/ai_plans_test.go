@@ -207,7 +207,7 @@ func (c scaleClients) ClientForCluster(_ context.Context, cluster, username stri
 	return c.client, nil
 }
 
-func TestScalePreviewAPI(t *testing.T) {
+func scaleAPI(t *testing.T) (*Server, *auth.User, *aiClients, *scaleHistory, contract.ModelAccess, *store.DB) {
 	ctx := t.Context()
 	db := modelChoiceDB(t)
 	must := func(err error) {
@@ -236,6 +236,19 @@ func TestScalePreviewAPI(t *testing.T) {
 	must(err)
 	a, err := sql.SaveModelChoice(ctx, admin, "local", contract.ModelAccess{RouteID: c.ID, RouteRev: c.Revision, Model: "meta/model", DataScope: contract.ModelSummaries, Billing: contract.SharedCredential, Audience: []string{user.ID}})
 	must(err)
+	return srv, user, clients, threads, a, db
+}
+
+func TestScalePreviewAPI(t *testing.T) {
+	ctx := t.Context()
+	srv, user, clients, threads, a, _ := scaleAPI(t)
+	svc, sql := srv.AI, threads.AIStore
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	meta := metav1.ObjectMeta{Name: "web", Namespace: "dev", UID: "uid", ResourceVersion: "7"}
 	dep := &apps.Deployment{ObjectMeta: meta, Spec: apps.DeploymentSpec{Replicas: new(int32(1))}}
 	live := &autoscaling.Scale{ObjectMeta: meta, Spec: autoscaling.ScaleSpec{Replicas: 1}}
