@@ -6,14 +6,23 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
+	"github.com/kubecenter/kubecenter/internal/store"
+	apps "k8s.io/api/apps/v1"
 	authv1 "k8s.io/api/authorization/v1"
+	autoscaling "k8s.io/api/autoscaling/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	ktest "k8s.io/client-go/testing"
@@ -120,5 +129,225 @@ spec:
 	}
 	if len(db.saved) != 1 {
 		t.Fatal("invalid request saved")
+	}
+
+	t.Run("conversation target must survive grant and plan checks", func(t *testing.T) {
+		srv, _, user := aiAuditServer(t, svc)
+		const deployment = "apps/v1/deployments/dev/web/"
+		const service = "core/v1/services/dev/web-svc/uid-s"
+		g.Workload.Service = "web-svc"
+		g.Rules[0].Targets = []string{deployment + "uid-b", service}
+		live := &unstructured.Unstructured{}
+		if err := live.UnmarshalJSON(p.Items[0].Request); err != nil {
+			t.Fatal(err)
+		}
+		live.SetUID("uid-b")
+		live.SetResourceVersion("7")
+		clients.dyn = dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), live)
+		preview := func(expected any, want int) {
+			t.Helper()
+			raw, _ := json.Marshal(map[string]any{"operationId": uuid.NewString(), "generation": "local", "grantId": g.ID, "yaml": manifest, "expectedTarget": expected})
+			if got := aiRequest(t, srv, user, "POST", path, string(raw)); got.Code != want {
+				t.Fatalf("expected target %v: got %d want %d: %s", expected, got.Code, want, got.Body)
+			}
+		}
+		preview(nil, 400)
+		preview("", 400)
+		preview(deployment+"uid-a", 409)
+		if len(clients.dyn.Actions()) != 0 {
+			t.Fatal("stale conversation reached the planner")
+		}
+		preview(service, 409) // The grant covers the Service, but the manifest omits it.
+		if len(db.saved) != 1 {
+			t.Fatal("saved a plan without the conversation target")
+		}
+		preview(deployment+"uid-b", 200)
+		if len(db.saved) != 2 || db.saved[1].Items[0].UID != "uid-b" {
+			t.Fatal("matching conversation preview missing")
+		}
+	})
+}
+
+func TestScalePreviewInput(t *testing.T) {
+	svc, _ := aiFixture(t)
+	srv, _, user := aiAuditServer(t, svc)
+	path := "/api/v1/ai/investigations/" + uuid.NewString() + "/scale-preview"
+	prefix := `{"operationId":"` + uuid.NewString() + `","threadRevision":1,"jobId":"` + uuid.NewString() + `"`
+	for _, body := range []string{prefix + "}", prefix + `,"draft":null}`, prefix + `,"draft":{}}`, prefix + `,"draft":{"replicas":-1}}`, prefix + `,"draft":{"replicas":0,"replicas":4}}`, prefix + `,"draft":{"replicas":2,"target":"other"}}`, prefix + `,"draft":{"replicas":2},"yaml":"kind: Secret"}`, prefix + `,"draft":{"replicas":2},"grantId":"forged"}`, `{"message":"yes"}`} {
+		// Each negative case gets its own rate limiter.
+		isolated, _, who := aiAuditServer(t, svc)
+		if res := aiRequest(t, isolated, who, "POST", path, body); res.Code != 400 {
+			t.Fatalf("accepted %s: %d", body, res.Code)
+		}
+	}
+	if res := aiRequest(t, srv, user, "POST", path, prefix+`,"draft":{"replicas":0}}`); res.Code != 503 {
+		t.Fatalf("zero should reach unavailable history: %d", res.Code)
+	}
+}
+
+type scaleHistory struct {
+	*store.AIStore
+	data     []byte
+	revision int64
+}
+
+func (h *scaleHistory) LoadThread(context.Context, string, string, string) (contract.Thread, error) {
+	return contract.Thread{Data: h.data, Revision: h.revision}, nil
+}
+
+type scaleClients struct {
+	planClientFixture
+	client *fake.Clientset
+}
+
+func (c scaleClients) ClientForCluster(_ context.Context, cluster, username string, groups []string) (kubernetes.Interface, error) {
+	if cluster != "local" || username != "alice" || len(groups) != 1 || groups[0] != "ops" {
+		return nil, contract.ErrDispatchDenied
+	}
+	return c.client, nil
+}
+
+func TestScalePreviewAPI(t *testing.T) {
+	ctx := t.Context()
+	db := modelChoiceDB(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(store.NewClusterStore(db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"))
+	sql := store.NewAIStore(db, "local", strings.Repeat("k", 32))
+	svc, clients := aiFixture(t)
+	svc.Store, svc.Audit = sql, sql
+	svc.Router = &ai.Router{Store: sql, Policies: sql, Destinations: &ai.DestinationPolicy{}}
+	svc.Agents = &ai.Registry{Store: sql, Tools: ai.NativeTools()}
+	threads := &scaleHistory{AIStore: sql, revision: 1}
+	svc.Investigations = ai.NewInvestigations(svc, threads)
+	srv, admin, user := aiAuditServer(t, svc)
+	svc.Session = func(_ context.Context, id, sid string) (*auth.User, time.Time, error) {
+		if id != user.ID || sid != user.SessionID {
+			return nil, time.Time{}, contract.ErrDispatchDenied
+		}
+		return user, time.Now().Add(time.Hour), nil
+	}
+	svc.Investigations.Session = svc.Session
+	c, err := sql.SaveConnection(ctx, admin.ID, contract.Connection{Shared: true, Kind: "litellm", Endpoint: "https://gateway.example"}, []byte("key-canary"))
+	must(err)
+	a, err := sql.SaveModelChoice(ctx, admin, "local", contract.ModelAccess{RouteID: c.ID, RouteRev: c.Revision, Model: "meta/model", DataScope: contract.ModelSummaries, Billing: contract.SharedCredential, Audience: []string{user.ID}})
+	must(err)
+	meta := metav1.ObjectMeta{Name: "web", Namespace: "dev", UID: "uid", ResourceVersion: "7"}
+	dep := &apps.Deployment{ObjectMeta: meta, Spec: apps.DeploymentSpec{Replicas: new(int32(1))}}
+	live := &autoscaling.Scale{ObjectMeta: meta, Spec: autoscaling.ScaleSpec{Replicas: 1}}
+	root := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "web", "namespace": "dev", "uid": "uid", "resourceVersion": "7"}}}
+	clients.dyn = dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), root)
+	client := fake.NewClientset(dep)
+	svc.Clients = scaleClients{planClientFixture{clients}, client}
+	allowed := true
+	runs := 0
+	client.PrependReactor("*", "*", func(action ktest.Action) (bool, runtime.Object, error) {
+		switch {
+		case action.Matches("create", "selfsubjectaccessreviews"):
+			return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: allowed}}, nil
+		case action.GetSubresource() == "scale" && action.GetVerb() == "get":
+			return true, live.DeepCopy(), nil
+		case action.GetSubresource() == "scale" && action.GetVerb() == "update":
+			update := action.(ktest.UpdateActionImpl)
+			dry := update.GetUpdateOptions().DryRun
+			if len(dry) != 1 || dry[0] != "All" {
+				t.Fatal("persistent write")
+			}
+			runs++
+			return true, update.GetObject(), nil
+		case action.GetVerb() != "get" && action.GetVerb() != "list":
+			t.Fatalf("unexpected action: %v", action)
+		}
+		return false, nil, nil
+	})
+	const target = "apps/v1/deployments/dev/web/uid"
+	d, err := svc.ResolveRead(ctx, user, "local", ai.InvestigationInput{Intent: "investigate", Target: target, Generation: "local", AccessID: a.ID, AccessRev: a.Revision})
+	must(err)
+	if !d.Allowed {
+		t.Fatal("fixture not eligible")
+	}
+	id, job := uuid.NewString(), uuid.NewString()
+	d.Scope.InvestigationID, d.Scope.AgentPin = id, uuid.NewString()
+	threads.data, err = json.Marshal(map[string]any{"ID": id, "JobID": job, "State": "complete", "KubernetesUsername": "alice", "Level": 1, "Sources": []any{map[string]any{"Scope": d.Scope}}, "Messages": []any{map[string]string{"role": "assistant", "content": "kind: Secret\nreplicas: 999"}, map[string]string{"role": "user", "content": "yes"}}})
+	must(err)
+	const path = "/api/v1/ai/"
+	operation := uuid.NewString()
+	preview := func(job string, want int) map[string]any {
+		t.Helper()
+		raw := `{"operationId":"` + operation + `","threadRevision":1,"jobId":"` + job + `","draft":{"replicas":2}}`
+		rec := aiRequest(t, srv, user, "POST", path+"investigations/"+id+"/scale-preview", raw)
+		if rec.Code != want || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("preview %d %s", rec.Code, rec.Body)
+		}
+		if want != 200 {
+			return nil
+		}
+		if strings.Contains(rec.Body.String(), "canary") || strings.Contains(rec.Body.String(), "Secret") || strings.Contains(rec.Body.String(), user.SessionID) {
+			t.Fatalf("unsafe response %s", rec.Body)
+		}
+		var result struct{ Data map[string]any }
+		must(json.Unmarshal(rec.Body.Bytes(), &result))
+		return result.Data
+	}
+	preview(uuid.NewString(), 403)
+	denied := *user
+	denied.SessionID = "other"
+	if res := aiRequest(t, srv, &denied, "GET", path+"investigations/"+id, ""); res.Code == 200 {
+		t.Fatal("wrong session")
+	}
+	if runs != 0 {
+		t.Fatal("chat text or stale job initiated a preview")
+	}
+	v := preview(job, 200)
+	planID, digest := v["id"].(string), v["digest"].(string)
+	if !d.Scope.ExpiresAt.After(time.Now().Add(5 * time.Minute)) {
+		t.Fatal("fixture requires a long-lived scope")
+	}
+	retry := preview(job, 200)
+	if retry["id"] != planID || retry["digest"] != digest || retry["expiresAt"] != v["expiresAt"] {
+		t.Fatal("retry replaced preview or extended deadline")
+	}
+	plan, err := sql.ReviewPlan(ctx, user.ID, user.SessionID, "local", planID)
+	must(err)
+	if plan.ApprovalEligible || plan.Scope.AccessID != a.ID || plan.ConversationJobID != job || plan.ConversationRevision != 1 || plan.Items[0].Scale.Desired != 2 || plan.Items[0].Scale.Current != 1 || plan.Items[0].UID != "uid" || plan.Items[0].ResourceVersion != "7" {
+		t.Fatal("incorrect stored plan")
+	}
+	if _, err := sql.ApprovalPlan(ctx, user.ID, "local", planID, digest); err == nil {
+		t.Fatal("executable preview")
+	}
+	planPath := path + "plans/" + planID
+	if rec := aiRequest(t, srv, user, "POST", planPath+"/approve", `{"operationId":"`+uuid.NewString()+`","digest":"`+digest+`"}`); rec.Code < 400 {
+		t.Fatal("approved a scale")
+	}
+	read := func(who *auth.User, want int) {
+		t.Helper()
+		rec := aiRequest(t, srv, who, "GET", planPath, "")
+		if rec.Code != want {
+			t.Fatalf("read %d %s", rec.Code, rec.Body)
+		}
+	}
+	read(user, 200)
+	read(&denied, 404)
+	threads.revision++
+	read(user, 404)
+	preview(job, 403)
+	threads.revision--
+	live.ResourceVersion = "8"
+	read(user, 404)
+	live.ResourceVersion = "7"
+	allowed = false
+	read(user, 404)
+	preview(job, 403)
+	allowed = true
+	if res := aiRequest(t, srv, user, "POST", planPath+"/reject", `{"digest":"`+digest+`"}`); res.Code != 200 {
+		t.Fatalf("cancel: %d %s", res.Code, res.Body)
+	}
+	read(user, 404)
+	if runs != 2 {
+		t.Fatal("unexpected extra dry run", runs)
 	}
 }

@@ -47,7 +47,14 @@ function eligible(plan: AIPlan) {
     plan.approvalEligible &&
     !plan.advisory &&
     /^[a-f0-9]{64}$/.test(plan.digest) &&
-    plan.items.every((item) => item.dryRun && item.request && item.operationId)
+    plan.items.every(
+      (item) =>
+        item.verb !== "scale" &&
+        !item.scale &&
+        item.dryRun &&
+        item.request &&
+        item.operationId,
+    )
   );
 }
 
@@ -251,6 +258,7 @@ function Review({
     }
   }
 
+  const scale = plan?.items.some((item) => item.verb === "scale" || item.scale);
   const blocked =
     message ||
     (expired &&
@@ -319,7 +327,12 @@ function Review({
               {plan.items.map((item) => (
                 <ObjectPreview key={item.operationId} item={item} />
               ))}
-              {!eligible(plan) ? (
+              {scale ? (
+                <p role="status" className="text-text-secondary">
+                  Preview only. No replicas have been changed. Scaling cannot be
+                  approved here yet.
+                </p>
+              ) : !eligible(plan) ? (
                 <p role="status" className="text-warning">
                   Advisory only. This preview cannot be approved.
                 </p>
@@ -347,7 +360,7 @@ function Review({
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        {onDismiss && (
+        {onDismiss && (!scale || expired || retired || problem) && (
           <Button
             variant="ghost"
             disabled={busy || (!plan && !blocked)}
@@ -362,10 +375,10 @@ function Review({
             disabled={busy}
             onClick={() => decide("reject")}
           >
-            Reject
+            {scale ? "Cancel" : "Reject"}
           </Button>
         )}
-        {expired && !operationId && onStartOver && (
+        {expired && !operationId && (!scale || initialPlan) && onStartOver && (
           <Button
             variant="secondary"
             disabled={busy}
@@ -374,16 +387,19 @@ function Review({
             Start new draft
           </Button>
         )}
-        {onEdit && plan && (!expired || operationId) && (
-          <Button
-            variant="secondary"
-            disabled={busy}
-            onClick={() => (retired ? onEdit(plan) : decide("edit"))}
-          >
-            {blocked || operationId ? "Re-preview" : "Edit draft"}
-          </Button>
-        )}
-        {plan && !operationId && (
+        {onEdit &&
+          plan &&
+          (!scale || initialPlan) &&
+          (!expired || operationId) && (
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => (retired ? onEdit(plan) : decide("edit"))}
+            >
+              {blocked || operationId ? "Re-preview" : "Edit draft"}
+            </Button>
+          )}
+        {plan && !operationId && !scale && (
           <Button
             disabled={!!blocked || busy || !!problem || !eligible(plan)}
             onClick={() => decide("approve")}
@@ -398,6 +414,31 @@ function Review({
 
 function ObjectPreview({ item }: { item: AIPlanItem }) {
   const [, , kind, namespace, name] = item.target.split("/");
+  if (item.verb === "scale" && item.scale)
+    return (
+      <article className="space-y-2 rounded-lg border border-border-primary bg-surface p-3">
+        <h4 className="m-0 font-medium">
+          Deployment · {namespace}/{name}
+        </h4>
+        <p className="m-0 text-lg font-semibold tabular-nums">
+          Replicas {item.scale.current} → {item.scale.desired}
+        </p>
+        <p className="text-xs text-text-secondary">
+          {item.dryRun
+            ? "Kubernetes dry run passed"
+            : item.ownership === "autoscaled"
+              ? "Autoscaler detected · no dry run"
+              : "Ownership uncertain · no dry run"}{" "}
+          · Version {item.resourceVersion}
+        </p>
+        <h5 className="m-0 font-medium">Expected impact</h5>
+        {item.risks?.map((risk) => (
+          <p key={risk} className="m-0 text-text-secondary">
+            {risk}
+          </p>
+        ))}
+      </article>
+    );
   const href = resourceHref(kind, namespace, name);
   return (
     <article className="min-w-0 space-y-3 rounded-lg border border-border-subtle bg-surface p-3">

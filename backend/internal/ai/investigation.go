@@ -53,6 +53,11 @@ type InvestigationInput struct {
 }
 
 type InvestigationView struct {
+	WorkloadGrantID      string `json:"workloadGrantId,omitempty"`
+	WorkloadAssignmentID string `json:"workloadAssignmentId,omitempty"`
+
+	ScalePreview      int64               `json:"scalePreview,omitempty"`
+	scaleSource       sourceGrant         // server-only, never sent to the browser
 	DiagnosticCode    DiagnosticCode      `json:"diagnosticCode,omitempty"`
 	RequestID         string              `json:"requestId,omitempty"`
 	ContextOmitted    bool                `json:"contextOmitted,omitempty"`

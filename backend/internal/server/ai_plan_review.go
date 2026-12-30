@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/ai"
+	"github.com/kubecenter/kubecenter/internal/ai/change"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
 	"github.com/kubecenter/kubecenter/internal/ai/native"
 	"github.com/kubecenter/kubecenter/internal/auth"
@@ -99,6 +100,23 @@ func (s *Server) authorizePlanRead(r *http.Request, u *auth.User, p contract.Pla
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	policy := executionPolicy{s, token}
+	if p.ConversationJobID != "" {
+		if p.ApprovalEligible || len(p.Items) != 1 || p.Items[0].Scale == nil {
+			return contract.ErrDispatchDenied
+		}
+		scope, err := s.currentScaleScope(ctx, u, q.ClusterID, q.InvestigationID, p.ConversationJobID, p.OperationID, p.ConversationRevision)
+		if err != nil {
+			return err
+		}
+		if !sameScaleScope(scope, p) {
+			return contract.ErrConflict
+		}
+		planner := change.Planner{Clients: s.AI.Clients}
+		if err := planner.CheckScale(ctx, scope, p.Items[0]); err != nil {
+			return err
+		}
+		return s.checkScaleSource(ctx, u, p)
+	}
 	decision := func() (contract.Decision, error) {
 		d, _, err := policy.PlanDecision(ctx, u, q.ClusterID, q.Generation, p.GrantID, q.AssignmentID)
 		if err != nil {

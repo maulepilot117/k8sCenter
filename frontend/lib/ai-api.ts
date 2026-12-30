@@ -280,6 +280,9 @@ export type DiagnosticCode =
   | "delivery_uncertain";
 
 export interface Investigation extends ThreadSummary {
+  scalePreview?: number;
+  workloadGrantId?: string;
+  workloadAssignmentId?: string;
   diagnosticCode?: DiagnosticCode;
   requestId?: string;
   contextOmitted?: boolean;
@@ -335,7 +338,8 @@ export interface WorkloadChoice {
 
 export interface AIPlanItem {
   operationId: string;
-  verb: "create" | "update";
+  verb: "create" | "update" | "scale";
+  scale?: { current: number; desired: number };
   target: string;
   uid?: string;
   resourceVersion?: string;
@@ -403,7 +407,36 @@ export function changeAPI(clusterId: string, signal: AbortSignal) {
           incomplete: boolean;
         }>("/v1/ai/workloads", opts)
       ).data,
-    preview: async (choice: WorkloadChoice, generation: string, yaml: string) =>
+    previewScale: async (
+      id: string,
+      jobId: string,
+      threadRevision: number,
+      replicas: number,
+    ) => {
+      if (
+        !validThread(id) ||
+        !validThread(jobId) ||
+        !Number.isSafeInteger(threadRevision) ||
+        threadRevision < 1 ||
+        !Number.isInteger(replicas) ||
+        replicas < 0 ||
+        replicas > 2147483647
+      )
+        throw new Error("Invalid scale draft");
+      return (
+        await apiPost<AIPlan>(
+          `/v1/ai/investigations/${id}/scale-preview`,
+          { operationId: uuidv4(), jobId, threadRevision, draft: { replicas } },
+          opts,
+        )
+      ).data;
+    },
+    preview: async (
+      choice: WorkloadChoice,
+      generation: string,
+      yaml: string,
+      expectedTarget?: string,
+    ) =>
       (
         await apiPost<AIPlan>(
           "/v1/ai/plans",
@@ -413,6 +446,7 @@ export function changeAPI(clusterId: string, signal: AbortSignal) {
             assignmentId: choice.assignmentId,
             generation,
             yaml,
+            expectedTarget,
           },
           opts,
         )

@@ -413,6 +413,22 @@ func (i *Investigations) readAuthorized(ctx context.Context, u *auth.User, clust
 		v.State = "running"
 	}
 	v.ContextOmitted = h.ContextOmitted
+	// This is a UI hint, never a change capability. Only the original
+	// Deployment can become the target, even with a larger dependency graph.
+	if v.State == "complete" && !v.Temporary && q.SessionID == u.SessionID && rev > 0 &&
+		(q.Intent == "investigate" || q.AccessID == "" && q.Intent == "review-change") &&
+		q.ExpiresAt.After(time.Now()) && slices.Contains(q.Targets, q.ContextTarget) &&
+		(q.AccessID != "" || q.AgentID == "deployment" && h.Level >= 2) {
+		_, _, _, uid, kind := NativeTarget(q.ContextTarget)
+		if q.AccessID == "" && (kind == "Deployment" || kind == "Service") {
+			v.WorkloadGrantID = h.Sources[len(h.Sources)-1].Grant
+			v.WorkloadAssignmentID = q.AssignmentID
+		}
+		if kind == "Deployment" && uid != "absent" {
+			v.ScalePreview = rev
+			v.scaleSource = h.Sources[len(h.Sources)-1]
+		}
+	}
 	h.showDiagnostic(&v)
 	for _, e := range h.Evidence {
 		v.Evidence = append(v.Evidence, Observation{ID: e.ID, Kind: e.Kind, Target: e.Target, ObservedAt: e.ObservedAt, Text: string(e.Sanitized), Incomplete: e.Incomplete, Truncated: e.Truncated})

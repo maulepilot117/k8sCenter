@@ -30,6 +30,7 @@ func (s *Server) registerAIRoutes(ar chi.Router) {
 	ar.Get("/ai/operations", aiAdmission(2, 8, s.handleAIOverview))
 	ar.Get("/ai/findings/{id}", aiAdmission(4, 16, s.handleAIFinding))
 	ar.Post("/ai/plans", aiAdmission(1, 5, s.aiWork(s.handleAIPlan)))
+	ar.Post("/ai/investigations/{id}/scale-preview", aiAdmission(1, 5, s.aiWork(s.handleAIScalePreview)))
 	ar.Get("/ai/workloads", aiAdmission(2, 10, s.handleAIWorkloads))
 	ar.Get("/ai/plans/{id}", aiAdmission(4, 10, s.handleAIPlanRead))
 	ar.Post("/ai/plans/{id}/reject", aiAdmission(1, 5, s.handleAIPlanReject))
@@ -215,6 +216,8 @@ func (s *Server) aiAudited(w http.ResponseWriter, r *http.Request, action string
 			entry.OperationID, entry.Tool = string(p.OperationID), "model.default"
 		case *aiPlanRequest:
 			entry.OperationID = string(p.OperationID)
+		case *aiScaleRequest:
+			entry.OperationID, entry.Tool = string(p.OperationID), "scale.preview"
 		case *aiExecutionRequest:
 			entry.OperationID = string(p.OperationID)
 		case *aiPolicyWrite:

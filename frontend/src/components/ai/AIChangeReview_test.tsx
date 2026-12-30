@@ -12,6 +12,7 @@ import {
 
 const fetchBefore = globalThis.fetch;
 setupDom({ browser: true });
+const { WorkloadReview } = await import("./WorkloadReview.tsx");
 const { AIChangeReview } = await import("./AIChangeReview.tsx");
 const { setAccessToken } = await import("@/lib/api.ts");
 const { useAuth } = await import("@/lib/auth.ts");
@@ -536,3 +537,141 @@ test("drifted rollout is terminal and never implicitly reverted", async () => {
   expect(calls.filter((c) => c.path.endsWith("/verify"))).toHaveLength(1);
   expect(calls.filter((c) => c.payload)).toHaveLength(1);
 });
+
+test("scale review shows exact counts, impact and expiry and can only cancel or edit", async () => {
+  const dismiss = jest.fn();
+  const scaled: AIPlan = {
+    ...plan,
+    approvalEligible: false,
+    items: [
+      {
+        ...plan.items[0],
+        verb: "scale",
+        scale: { current: 1, desired: 0 },
+        expectedAbsence: false,
+        request: { replicas: 0 },
+        dryRun: { replicas: 0 },
+        risks: ["No replicas will serve requests."],
+      },
+    ],
+  };
+  render(
+    <AIChangeReview
+      planID={plan.id}
+      initialPlan={scaled}
+      onDismiss={dismiss}
+      onComplete={() => {
+        throw Error("unexpected approval");
+      }}
+    />,
+  );
+  await settle();
+  for (const text of [
+    "local",
+    "shop",
+    "cart",
+    "1 → 0",
+    "No replicas will serve requests.",
+    "Expires",
+  ])
+    expect(document.body.textContent).toContain(text);
+  expect(body().queryByRole("button", { name: "Approve change" })).toBeNull();
+  fireEvent.click(body().getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(calls.map((c) => c.path)).toEqual(["ai/plans/" + plan.id + "/reject"]);
+  expect(dismiss).toHaveBeenCalledTimes(1);
+});
+
+for (const scenario of ["Deployment", "Service", "unavailable"]) {
+  test(`a governed draft requires the conversation target (${scenario})`, async () => {
+    const matches = scenario !== "unavailable";
+    const isService = scenario === "Service";
+    const choice = {
+      grantId: "allowed",
+      model: "model",
+      level: 2,
+      workload: {
+        namespace: "shop",
+        deployment: "cart",
+        service: "storefront",
+        images: ["demo"],
+        ports: [80],
+        maxReplicas: 2,
+        maxCpuMillis: 100,
+        maxMemoryBytes: 1048576,
+        serviceAccount: "default",
+      },
+    };
+    const unrelated = {
+      ...choice,
+      grantId: "other",
+      workload: { ...choice.workload, deployment: "wrong" },
+    };
+    const name = isService
+      ? "core/v1/services/shop/storefront"
+      : plan.items[0].target;
+    const target = `${name}/uid`;
+    let stale = true;
+    const previews: unknown[] = [];
+    globalThis.fetch = (async (input: string, init: RequestInit) => {
+      if (String(input).endsWith("/ai/plans")) {
+        previews.push(JSON.parse(String(init.body)));
+        const item: AIPlan["items"][number] = {
+          ...plan.items[0],
+          target: name,
+          operationId: isService ? service : deployment,
+          verb: "update",
+          expectedAbsence: false,
+          uid: stale ? "replacement" : "uid",
+        };
+        const items = isService ? [...plan.items] : [];
+        if (!isService || !stale) items.push(item);
+        return json({ ...plan, items });
+      }
+      return json({
+        generation: "local",
+        incomplete: false,
+        choices: matches ? [unrelated, choice] : [unrelated],
+      });
+    }) as unknown as typeof fetch;
+    const { container } = render(
+      <WorkloadReview
+        conversation={{
+          grantId: "allowed",
+          target,
+        }}
+      />,
+    );
+    fireEvent.click(
+      body().getByRole("button", { name: "Review workload draft" }),
+    );
+    await settle();
+    expect(container.textContent).not.toContain("wrong");
+    if (!matches) {
+      expect(container.textContent).toContain("No matching workload");
+      expect(container.querySelector("select")).toBeNull();
+      return;
+    }
+    expect(container.textContent).toContain("shop / cart");
+    fireEvent.click(
+      body().getByRole("button", { name: "Generate Deployment" }),
+    );
+    const preview = () =>
+      fireEvent.click(body().getByRole("button", { name: "Preview change" }));
+    preview();
+    await settle();
+    expect(previews).toEqual([
+      expect.objectContaining({
+        grantId: "allowed",
+        expectedTarget: target,
+        yaml: expect.stringContaining(`kind: ${scenario}`),
+      }),
+    ]);
+    expect(body().getByRole("alert").textContent).toContain("target");
+    expect(body().queryByRole("button", { name: "Approve change" })).toBeNull();
+    stale = false;
+    preview();
+    await settle();
+    expect(body().getByRole("button", { name: "Approve change" })).toBeTruthy();
+  });
+}

@@ -129,3 +129,50 @@ grants:
 	}
 	return out, nil
 }
+
+// ScaleDecision returns a preview-only decision derived from a completed
+// investigation. No target, model selector or agent comes from the caller.
+func (i *Investigations) ScaleDecision(ctx context.Context, u *auth.User, cluster, id, job string, revision int64) (contract.Decision, contract.WorkloadConstraints, string, error) {
+	var limits contract.WorkloadConstraints
+	if i == nil || i.svc == nil || i.store == nil || i.Session == nil {
+		return denied(), limits, "", contract.ErrDispatchUnavailable
+	}
+	v, err := i.Detail(ctx, u, cluster, id)
+	if err != nil || revision < 1 || v.ScalePreview != revision || job != v.JobID {
+		return denied(), limits, "", contract.ErrDispatchDenied
+	}
+	live, _, err := i.live(ctx, u.ID, u.SessionID)
+	if err != nil {
+		return denied(), limits, "", err
+	}
+	if !sameReadIdentity(live, u) {
+		return denied(), limits, "", contract.ErrDispatchDenied
+	}
+	source := v.scaleSource
+	q := source.Scope
+	q.Groups = slices.Clone(live.KubernetesGroups)
+	if q.AccessID != "" {
+		if source.Grant != "" || i.svc.RecheckRead(ctx, live, q) != nil {
+			return denied(), limits, "", contract.ErrDispatchDenied
+		}
+	} else {
+		d, c, err := i.svc.PlanDecision(ctx, live, cluster, q.Generation, source.Grant, q.AssignmentID)
+		if err != nil {
+			return denied(), limits, "", err
+		}
+		a := d.Scope
+		if !d.Allowed || d.Level < 2 || a.PolicyRev != q.PolicyRev || a.BindingID != q.BindingID || a.AgentID != q.AgentID || a.AgentRev != q.AgentRev ||
+			a.RouteID != q.RouteID || a.RouteRev != q.RouteRev || a.Model != q.Model || !slices.Contains(a.Targets, q.ContextTarget) {
+			return denied(), limits, "", contract.ErrDispatchDenied
+		}
+		limits = c
+		q.Targets = []string{q.ContextTarget}
+		q.Namespaces = []string{c.Namespace}
+		if a.ExpiresAt.Before(q.ExpiresAt) {
+			q.ExpiresAt = a.ExpiresAt
+		}
+	}
+	// Level 2 permits a human-requested dry run only. It cannot approve or
+	// expand the model's read envelope or the investigation's registered tools.
+	return contract.Decision{Allowed: true, Scope: q, Level: 2}, limits, source.Grant, nil
+}
