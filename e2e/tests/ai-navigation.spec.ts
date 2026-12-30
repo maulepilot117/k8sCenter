@@ -40,13 +40,17 @@ test("AI rail opens Workspace and keeps the active link on each destination", as
   await expect(page.getByRole("heading", { name: "AI workspace" })).toBeVisible();
   await expect(link("Workspace")).toHaveAttribute("aria-current", "page");
   await expect(link("AI Settings")).toHaveAttribute("href", "/settings/ai");
+  await expect(link("Monitors")).toHaveCount(0);
+  await expect(link("Workflows")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Memory", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Remote tools" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Optional features" }).click();
+  await expect(page.getByRole("link", { name: "All workflows" })).toHaveAttribute("href", "/ai/workflows");
   await expect(page.getByRole("button", { name: "AI assistant", exact: true })).toBeVisible();
 
   for (const [name, heading] of [
     ["Investigations", "AI Investigations"],
     ["Operations", "AI Operations"],
-    ["Monitors", "AI Monitors"],
-    ["Workflows", "AI Workflows"],
     ["Approvals", "AI Approvals"],
     ["My Preferences", "AI Preferences"],
   ]) {
@@ -67,7 +71,10 @@ test("mobile drawer opens on AI for bookmarked preferences", async ({ page }) =>
   await page.getByRole("button", { name: "Toggle navigation panel" }).click();
   await expect(link("AI")).toHaveAttribute("aria-current", "page");
   await expect(link("My Preferences")).toHaveAttribute("aria-current", "page");
-  await link("Workflows").click();
+  await link("Operations").click();
+  await page.getByRole("link", { name: "Monitors", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "AI Monitors" })).toBeVisible();
+  await page.goto("/ai/workflows");
   await expect(page.getByText("No workflows available for this account.")).toBeVisible();
   await expect(page.locator("#nav-drawer")).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

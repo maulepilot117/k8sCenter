@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { mockAIOverview } from "./ai-governance.ts";
 import type { Page } from "@playwright/test";
 import { expect, test as base } from "./base.ts";
 import {
@@ -282,6 +283,7 @@ function setupAISettingsFixture() {
       }
       throw new Error(`Unexpected AI request: ${method} ${path}`);
     });
+    await mockAIOverview(page, actor === "admin");
   }
   return { installAIRoutes, counts, templateId: template.id, personalId };
 }

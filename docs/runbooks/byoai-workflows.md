@@ -12,7 +12,7 @@ nests workflows or performs writes. Models and monitors cannot start runs.
    each remote tool. Verify the operation, destination and account lists.
    The server must enforce read-only permissions. Recheck this out of band
    when the service changes.
-2. Select the intended cluster. In **AI Settings → Workflows**, choose
+2. Select the intended cluster. In **Operations → Governance → Show optional features → Workflows**, choose
    **New workflow**. Enter a stable ID such as `metrics-check`. Workflow and
    step IDs start with a lowercase letter and contain up to 48 lowercase
    letters, digits or hyphens. Start at version 1. List exact account IDs,
@@ -44,7 +44,7 @@ may see the count. The first approval cannot authorize the second transfer.
 
 ## Run and stop
 
-- In **AI workspace → Remote tools**, set a dedicated personal credential
+- In **AI workspace → Optional features → Remote tools**, set a dedicated personal credential
   for each tool. Open **Workflows** and select **Start run**. Starting
   alone sends nothing to the remote services.
 - Choose **Preview step** to see the exact values and destination. **Send

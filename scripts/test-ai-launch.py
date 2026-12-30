@@ -10,6 +10,37 @@ launch = importlib.import_module("ai-launch")
 
 
 class LaunchTests(unittest.TestCase):
+    @patch.object(launch, "run")
+    def test_required_go_scenarios(self, run):
+        env = dict(KUBECENTER_TEST_DATABASE_URL="postgresql://localhost/launch?sslmode=disable")
+        scenarios = {"TestModelChoiceAPI", "TestModelAccessMigration/fresh",
+                     "TestModelAccessMigration/populated", "TestModelAccessGovernance",
+                     "TestAccessTransitionHomelab", "TestAIGatewayMatrix/lm-studio/success",
+                     "TestAISharedGateway", "TestAIGatewayMatrix/litellm/success",
+                     "TestAIOptionalGovernance"}
+        passed = set(launch.REQUIRED) | scenarios | {
+            "TestAILaunchClusters/TestAIRealAdmission", "TestAILaunchClusters/TestAICanaryScale"}
+        for missing in [None, *sorted(scenarios)]:
+            with self.subTest(missing=missing):
+                run.return_value = "\n".join(json.dumps(dict(Action="pass", Test=name))
+                                             for name in passed if name != missing)
+                if missing:
+                    with self.assertRaisesRegex(launch.Blocked, "required Go gate missing"):
+                        launch.gates(env, {})
+                else:
+                    report = {}
+                    launch.gates(env, report)
+                    self.assertTrue(scenarios <= set(report["gates"]))
+
+    @patch.object(launch, "run", side_effect=AssertionError("started build with missing spec"))
+    def test_required_setup_and_navigation(self, _run):
+        specs = list(launch.Path("e2e/tests").glob("ai-*.spec.ts"))
+        for missing in ("ai-navigation.spec.ts", "ai-setup.spec.ts"):
+            with self.subTest(missing=missing), patch.object(
+                    launch.Path, "glob", return_value=[p for p in specs if p.name != missing]):
+                with self.assertRaisesRegex(launch.Blocked, "AI specs missing"):
+                    launch.browser({}, {}, launch.Path("/fixture"))
+
     def test_isolation(self):
         with patch.dict(os.environ, dict(BACKEND_URL="https://remote.invalid",
                                          KUBECONFIG="production", KUBECENTER_AI_SMOKE="dedicated-test-only",

@@ -557,3 +557,22 @@ test("a saved chat model sends only its pinned choice and offers temporary histo
   expect(document.body.textContent).not.toContain("unconfirmed");
   expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
 });
+
+test("optional features stay dormant until requested in a governed workspace", async () => {
+  await openThread({});
+  const count = calls.length;
+  for (const name of ["Memory", "Remote tools", "Workflows"])
+    expect(body().queryByRole("button", { name })).toBeNull();
+  fireEvent.click(body().getByRole("button", { name: "Optional features" }));
+  await settle();
+  for (const name of ["Memory", "Remote tools", "Workflows"])
+    expect(body().getByRole("button", { name })).toBeTruthy();
+  expect(
+    body().getByRole("link", { name: "All workflows" }).getAttribute("href"),
+  ).toBe("/ai/workflows");
+  expect(calls).toHaveLength(count);
+  act(() => {
+    useAuth().user.value = null;
+  });
+  expect(body().queryByRole("button", { name: "Memory" })).toBeNull();
+});

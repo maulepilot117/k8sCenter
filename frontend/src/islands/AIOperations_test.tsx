@@ -897,3 +897,98 @@ test("simulation rejects future replay locally and clears results on a stale mon
     "registration changed",
   );
 });
+
+test("optional governance needs both admin checks even on a deep link", async () => {
+  history.replaceState(null, "", "/ai/operations#governance");
+  const auth = useAuth();
+  const user = auth.user.value;
+  if (!user) throw new Error("Missing test user");
+  for (const [admin, roles] of [
+    [false, ["admin"]],
+    [true, []],
+  ] as const) {
+    auth.user.value = { ...user, roles: [...roles] };
+    const paths: string[] = [];
+    globalThis.fetch = (async (input: string) => {
+      paths.push(String(input).split("/v1/ai/")[1]);
+      return json({ ...overview, admin });
+    }) as unknown as typeof fetch;
+    const view = render(<AIOperations />);
+    await settle();
+    body().getByText("Your usage across clusters");
+    expect(paths).toEqual(["operations"]);
+    expect(body().queryByText("Governance")).toBeNull();
+    expect(body().queryByText("Global pause")).toBeNull();
+    view.unmount();
+  }
+});
+test("optional governance waits for an admin to open it and follows hash changes", async () => {
+  history.replaceState(null, "", "/ai/operations");
+  const view = render(<AIOperations />);
+  await settle();
+  const toggle = body().getByRole("button", { name: "Governance" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(calls.map((c) => c.path)).toEqual(["operations"]);
+  expect(
+    body().getByRole("link", { name: "Monitors" }).getAttribute("href"),
+  ).toBe("/ai/monitors");
+  act(() => {
+    fireEvent.click(toggle);
+  });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(location.hash).toBe("#governance");
+  await settle();
+  act(() => {
+    history.replaceState(null, "", "/ai/operations");
+    window.dispatchEvent(new Event("hashchange"));
+  });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  view.unmount();
+});
+test("disabled monitoring hides monitor controls and skips linked finding reads", async () => {
+  const paths: string[] = [];
+  globalThis.fetch = (async (input: string) => {
+    paths.push(String(input).split("/v1/ai/")[1]);
+    return json({
+      ...overview,
+      monitoring: false,
+      activityLimited: true,
+      approvals: [{ id, kind: "monitor" }],
+    });
+  }) as unknown as typeof fetch;
+  const view = render(<AIOperations />);
+  await settle();
+  body().getByText("Your usage across clusters");
+  expect(document.body.textContent).not.toMatch(
+    /monitor|findings|review transfer/i,
+  );
+  view.unmount();
+  history.replaceState(null, "", `/ai/monitors?finding=${id}`);
+  render(<AIOperations view="monitors" />);
+  await settle();
+  body().getByText(/Monitoring unavailable/);
+  expect(paths).toEqual(["operations", "operations"]);
+});
+
+test("an admin governance deep link loads on demand and closes on role loss", async () => {
+  history.replaceState(null, "", "/ai/operations#governance");
+  const auth = useAuth();
+  const user = auth.user.value;
+  if (!user) throw new Error("Missing test user");
+  render(<AIOperations />);
+  await settle();
+  expect(
+    body()
+      .getByRole("button", { name: "Governance" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  await settle();
+  body().getByText(/Model access could not be checked/);
+  expect(calls.map((c) => c.path)).toEqual(["operations", "me/models"]);
+  act(() => {
+    auth.user.value = { ...user, roles: [] };
+  });
+  await settle();
+  expect(body().queryByText(/Model access could not be checked/)).toBeNull();
+  expect(body().queryByText("Governance")).toBeNull();
+});

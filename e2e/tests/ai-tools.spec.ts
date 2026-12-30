@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { mockAIWorkspace } from "../fixtures/ai-workspace.ts";
+import { mockAIOverview } from "../fixtures/ai-governance.ts";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -127,8 +128,10 @@ test("Remote tools require two reviews and explicit consent for the exact reques
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   const field = (name: string) => page.getByLabel(name, { exact: true });
+  await mockAIOverview(page);
   const settings = async () => {
-    await page.goto("/settings/ai");
+    await page.goto("/ai/operations#governance");
+    await button("Show optional features").click();
     await page.getByRole("tab", { name: "Tools", exact: true }).click();
   };
   await settings();
@@ -149,6 +152,7 @@ test("Remote tools require two reviews and explicit consent for the exact reques
   const history = page.locator("summary").filter({ hasText: "status" });
   await expect(history).toContainText(/active/i);
   await page.goto("/ai");
+  await button("Optional features").click();
   await button("Remote tools").click();
   await field("Dedicated bearer token").fill(token);
   await button("Save credential").click();

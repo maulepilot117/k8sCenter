@@ -144,6 +144,7 @@ test("AI Collaboration keeps private instructions and partial evidence out of a 
   }
   try {
     await owner.goto("/ai");
+    await button(owner, "Optional features").click();
     const mem = button(owner, "Memory");
     await mem.focus();
     await owner.keyboard.press("Enter");
@@ -166,6 +167,7 @@ test("AI Collaboration keeps private instructions and partial evidence out of a 
     await button(owner, "Send").click();
     await button(owner, "Allow").click();
     await expect(owner.getByText("prior-user-canary")).toBeVisible();
+    await button(owner, "Optional features").click();
     await button(owner, "Share investigation").click();
     await owner
       .getByRole("textbox", { name: "Reviewed summary" })
@@ -177,6 +179,7 @@ test("AI Collaboration keeps private instructions and partial evidence out of a 
     await expect.poll(() => share?.audience.groups).toEqual(["oncall"]);
     expect(invitationKey).toMatch(/^\d{13}\.[a-f0-9-]{36}$/);
     await viewer.goto("/ai");
+    await button(viewer, "Optional features").click();
     await button(viewer, "Memory").click();
     await viewer.getByRole("button", { name: /Web pod restarted/ }).click();
     await viewer
@@ -209,6 +212,7 @@ test("AI Collaboration keeps private instructions and partial evidence out of a 
     ).toHaveCount(0);
     await expect(button(viewer, "Export report")).toHaveCount(0);
     await viewer.goto("/ai");
+    await button(viewer, "Optional features").click();
     await button(viewer, "Memory").click();
     await viewer
       .getByRole("searchbox", { name: "Search memory" })
@@ -225,6 +229,7 @@ test("AI Collaboration keeps private instructions and partial evidence out of a 
     ).toHaveCount(0);
     await expect(button(viewer, "Use in temporary chat")).toHaveCount(0);
     await owner.goto("/ai");
+    await button(owner, "Optional features").click();
     await button(owner, "Memory").click();
     await owner.getByRole("button", { name: /Web pod restarted/ }).click();
     await button(owner, "Revoke access").click();

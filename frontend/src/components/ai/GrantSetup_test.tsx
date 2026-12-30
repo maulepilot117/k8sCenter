@@ -12,10 +12,12 @@ import {
 } from "@/src/test-utils/render.tsx";
 
 setupDom({ browser: true });
+const { GovernanceHarness } = await import(
+  "@/src/test-utils/GovernanceHarness.tsx"
+);
 const { useAuth } = await import("@/lib/auth.ts");
 const { setAccessToken } = await import("@/lib/api.ts");
 const { currentTarget, switchCluster } = await import("@/lib/cluster.ts");
-const { default: AISettings } = await import("@/src/islands/AISettings.tsx");
 const { loadAISettings } = await import("@/lib/ai-api.ts");
 const { GrantSetup, guidedEdit } = await import("./GrantSetup.tsx");
 const original = currentTarget();
@@ -142,7 +144,7 @@ const click = (name: string) =>
 const check = (label: string | RegExp) =>
   fireEvent.click(body().getByLabelText(label));
 async function open() {
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
   click("Add grant");
@@ -290,7 +292,7 @@ for (const mode of ["new", "edit"]) {
           },
         ],
       };
-      render(<AISettings admin />);
+      render(<GovernanceHarness />);
       await settle();
       fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
       click("Edit grant");
@@ -454,7 +456,7 @@ const prior = {
 } satisfies Grant;
 async function existing() {
   responses["ai/admin/policies"] = { ...policy, grants: [prior] };
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
 }
@@ -502,7 +504,7 @@ test("workload default and approval exception are explicit, separate and scoped 
   const local = addLocalSRE();
   const grant = { ...prior, assignments: [...prior.assignments, local] };
   responses["ai/admin/policies"] = { ...policy, grants: [grant] };
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
   const selector = body().getByLabelText(
@@ -550,7 +552,7 @@ test("removing a workload default also revokes automatic reads", async () => {
       },
     ],
   };
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
   expect(
@@ -585,7 +587,7 @@ for (const mode of ["guided", "advanced", "append"]) {
         { ...prior, rules: [prior.rules[0], rule], assignments: [active] },
       ],
     };
-    render(<AISettings admin />);
+    render(<GovernanceHarness />);
     await settle();
     fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
     if (mode === "append") {

@@ -31,8 +31,6 @@ export function aiSectionForRole(
         header: "Operations",
         items: [
           { label: "Operations", href: "/ai/operations" },
-          { label: "Monitors", href: "/ai/monitors" },
-          { label: "Workflows", href: "/ai/workflows" },
           { label: "Approvals", href: "/ai/approvals" },
         ],
       },
