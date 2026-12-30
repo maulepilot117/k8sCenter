@@ -16,7 +16,10 @@ import {
 import { AIChangeReview } from "./AIChangeReview.tsx";
 import { editable, template, wizardDraft } from "./workload-draft.ts";
 
+const scaleReceipt = "#scale-operation-";
+
 interface EntryProps {
+  recoverScale?: boolean;
   conversation?: { target: string; grantId: string; assignmentId?: string };
   workspace?: boolean;
   wizard?: boolean;
@@ -39,6 +42,7 @@ export function WorkloadReview(props: EntryProps) {
 }
 
 function Entry({
+  recoverScale,
   conversation,
   scope,
   workspace,
@@ -49,15 +53,16 @@ function Entry({
   const [open, setOpen] = useState(false);
   const [linked, setLinked] = useState("");
   const [operation, setOperation] = useState("");
+  const prefix = recoverScale ? scaleReceipt : "#operation-";
   const previous = useRef("");
   useEffect(() => {
     if (conversation) return;
     function follow() {
       const hash = window.location.hash;
       if (workspace && validThread(hash.slice(1))) previous.current = hash;
-      const [op, plan, ...extra] = hash.slice("#operation-".length).split(".");
+      const [op, plan, ...extra] = hash.slice(prefix.length).split(".");
       if (
-        hash.startsWith("#operation-") &&
+        hash.startsWith(prefix) &&
         !extra.length &&
         validThread(op) &&
         validThread(plan)
@@ -78,7 +83,7 @@ function Entry({
     window.addEventListener("hashchange", follow);
     const guard = new AbortController();
     const detach = () => {
-      if (location.hash.startsWith("#operation-"))
+      if (location.hash.startsWith(prefix))
         history.replaceState(
           history.state,
           "",
@@ -92,9 +97,9 @@ function Entry({
       guard.signal.removeEventListener("abort", detach);
       stop();
     };
-  }, [workspace, scope.key, conversation]);
+  }, [workspace, scope.key, conversation, prefix]);
   const close = () => {
-    if (workspace || location.hash.startsWith("#operation-"))
+    if (workspace || location.hash.startsWith(prefix))
       history.replaceState(
         history.state,
         "",
@@ -106,7 +111,7 @@ function Entry({
   };
   return (
     <>
-      {(!wizard || source !== undefined) && (
+      {!recoverScale && (!wizard || source !== undefined) && (
         <Button
           variant="secondary"
           size="sm"
@@ -582,6 +587,7 @@ export function ScalePreview({
   const [plan, setPlan] = useState<AIPlan>();
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
+  const priorHash = useRef("");
   const pending = useRef(false);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -603,7 +609,19 @@ export function ScalePreview({
     return null;
   const hint = suggestedCount(view);
   const valid = /^(0|[1-9]\d{0,9})$/.test(value) && Number(value) <= 2147483647;
+  function locate(id?: string) {
+    if (id) priorHash.current = location.hash;
+    else if (!location.hash.startsWith(scaleReceipt)) return;
+    history.replaceState(
+      history.state,
+      "",
+      location.pathname +
+        location.search +
+        (id ? `${scaleReceipt}${id}.${plan?.id}` : priorHash.current),
+    );
+  }
   function dismiss() {
+    locate();
     setPlan(undefined);
     setValue("");
     setProblem("");
@@ -628,7 +646,7 @@ export function ScalePreview({
         !validThread(result.id) ||
         result.clusterId !== scope.clusterId ||
         result.generation !== scope.generation ||
-        result.approvalEligible !== false ||
+        typeof result.approvalEligible !== "boolean" ||
         result.items.length !== 1 ||
         item?.verb !== "scale" ||
         item.target + "/" + item.uid !== view.target ||
@@ -668,7 +686,8 @@ export function ScalePreview({
         key={plan.id}
         planID={plan.id}
         initialPlan={plan}
-        onComplete={dismiss}
+        onSubmitting={locate}
+        onComplete={() => {}}
         onDismiss={dismiss}
         onEdit={() => setPlan(undefined)}
         onStartOver={() => setPlan(undefined)}

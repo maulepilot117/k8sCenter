@@ -141,7 +141,7 @@ func TestScalePreview(t *testing.T) {
 			if tc == "simple" {
 				wantExpiry = plan.CreatedAt.Add(5 * time.Minute)
 			}
-			if plan.Advisory != advisory || plan.ApprovalEligible || len(plan.Items) != 1 || len(plan.Digest) != 64 || plan.ConversationJobID != s.ConversationJobID || !plan.ExpiresAt.Equal(wantExpiry) || !slices.Equal(verbs, []string{"get", "update"}) {
+			if plan.Advisory != advisory || plan.ApprovalEligible != (tc == "governed") || len(plan.Items) != 1 || len(plan.Digest) != 64 || plan.ConversationJobID != s.ConversationJobID || !plan.ExpiresAt.Equal(wantExpiry) || !slices.Equal(verbs, []string{"get", "update"}) {
 				t.Fatalf("bad plan %+v reviews %v", plan, verbs)
 			}
 			item := plan.Items[0]

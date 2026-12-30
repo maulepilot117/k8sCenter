@@ -75,8 +75,14 @@ func (e *Executor) Approve(ctx context.Context, u *auth.User, planID, digest str
 	if p.ID != planID || p.Digest != digest || !p.ApprovalEligible || p.Advisory || p.Revision != 1 || len(p.Items) < 1 || len(p.Items) > 2 {
 		return uuid.Nil, contract.ErrConflict
 	}
-	if _, err = e.currentDecision(ctx, u, p); err != nil {
+	s, err := e.currentDecision(ctx, u, p)
+	if err != nil {
 		return uuid.Nil, err
+	}
+	if p.ScaleLevel != 0 {
+		if err = e.recheckScale(ctx, p, s); err != nil {
+			return uuid.Nil, err
+		}
 	}
 	if err = e.Store.ConsumeApproval(ctx, p, id); err != nil {
 		return uuid.Nil, err
@@ -114,10 +120,36 @@ func (e *Executor) currentDecision(ctx context.Context, u *auth.User, p Plan) (S
 	if err := e.approvalIdentity(ctx, u); err != nil {
 		return Scope{}, err
 	}
-	if u.ID != p.Initiator || u.ID != q.ActorID || u.SessionID != q.SessionID || !slices.Equal(u.KubernetesGroups, q.Groups) || q.ClusterID != e.ClusterID || q.AgentID != "deployment" {
+	if u.ID != p.Initiator || u.ID != q.ActorID || u.SessionID != q.SessionID || !slices.Equal(u.KubernetesGroups, q.Groups) || q.ClusterID != e.ClusterID {
 		return Scope{}, contract.ErrDispatchDenied
 	}
-	d, c, err := e.Policy.PlanDecision(ctx, u, q.ClusterID, q.Generation, p.GrantID, q.AssignmentID)
+	var s Scope
+	var err error
+	if p.ScaleLevel != 0 {
+		policy, ok := e.Policy.(scalePolicy)
+		if !ok || p.ScaleLevel != 3 || !p.ApprovalEligible || p.Advisory {
+			return Scope{}, contract.ErrDispatchDenied
+		}
+		if digest, err := contract.ScaleDigest(p); err != nil || digest != p.Digest {
+			return Scope{}, contract.ErrConflict
+		}
+		s, err = policy.ScaleScope(ctx, u, p)
+		if err == nil && (s.GrantID != p.GrantID || s.OperationID != p.OperationID || s.ConversationJobID != p.ConversationJobID || s.ConversationRevision != p.ConversationRevision) {
+			return Scope{}, contract.ErrConflict
+		}
+	} else {
+		if q.AgentID != "deployment" {
+			return Scope{}, contract.ErrDispatchDenied
+		}
+		for _, item := range p.Items {
+			if item.Verb == "scale" || item.Scale != nil {
+				return Scope{}, contract.ErrConflict
+			}
+		}
+		s.GrantID, s.OperationID = p.GrantID, p.OperationID
+		s.Decision, s.Constraints, err = e.Policy.PlanDecision(ctx, u, q.ClusterID, q.Generation, p.GrantID, q.AssignmentID)
+	}
+	d := s.Decision
 	if err != nil {
 		return Scope{}, err
 	}
@@ -132,7 +164,8 @@ func (e *Executor) currentDecision(ctx context.Context, u *auth.User, p Plan) (S
 	if !reflect.DeepEqual(d.Scope, q) || !p.ExpiresAt.After(time.Now()) || p.ExpiresAt.After(q.ExpiresAt) {
 		return Scope{}, contract.ErrConflict
 	}
-	return Scope{Decision: d, Constraints: c, GrantID: p.GrantID, OperationID: p.OperationID}, nil
+	s.Decision = d
+	return s, nil
 }
 
 func approvalResource(o *unstructured.Unstructured) schema.GroupVersionResource {
@@ -229,7 +262,15 @@ func (e *Executor) applyApproved(ctx context.Context, u *auth.User, p Plan, i in
 	item := p.Items[i]
 	id, err := uuid.Parse(item.OperationID)
 	obj := &unstructured.Unstructured{}
-	if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 || id.String() != item.OperationID || obj.UnmarshalJSON(item.Request) != nil {
+	if err != nil || id.Version() != 4 || id.Variant() != uuid.RFC4122 || id.String() != item.OperationID {
+		return ErrInvalid
+	}
+	if item.Verb == "scale" {
+		obj, err = scaleTarget(item)
+		if err != nil {
+			return err
+		}
+	} else if obj.UnmarshalJSON(item.Request) != nil {
 		return ErrInvalid
 	}
 	req := changes.TrackedApplyRequest{OperationID: id, User: u, ClusterID: p.Scope.ClusterID, ClusterGen: p.Scope.Generation, RawBody: item.Request, Docs: []*unstructured.Unstructured{obj}}
@@ -283,7 +324,12 @@ func (e *Executor) writeApproved(ctx context.Context, u *auth.User, p Plan, i in
 	if err != nil || dyn == nil {
 		return contract.ErrDispatchUnavailable
 	}
-	if err = e.recheckApproval(ctx, u, p, i, dyn, s); err != nil {
+	if p.ScaleLevel != 0 {
+		err = e.recheckScale(ctx, p, s)
+	} else {
+		err = e.recheckApproval(ctx, u, p, i, dyn, s)
+	}
+	if err != nil {
 		return err
 	}
 	target, err := e.Clients.TargetSchemaFor(ctx, p.Scope.ClusterID, u.KubernetesUsername, u.KubernetesGroups)
@@ -301,7 +347,13 @@ func (e *Executor) writeApproved(ctx context.Context, u *auth.User, p Plan, i in
 	client := dyn.Resource(approvalResource(obj)).Namespace(obj.GetNamespace())
 	var admitted *unstructured.Unstructured
 	ctx = k8s.WithSingleWrite(ctx)
-	if item.ExpectedAbsence {
+	if item.Verb == "scale" {
+		// Only the dynamic execution client carries the single-write transport.
+		scale := obj.DeepCopy()
+		scale.SetAPIVersion("autoscaling/v1")
+		scale.SetKind("Scale")
+		admitted, err = client.Update(ctx, scale, metav1.UpdateOptions{FieldValidation: metav1.FieldValidationStrict}, "scale")
+	} else if item.ExpectedAbsence {
 		admitted, err = client.Create(ctx, obj, metav1.CreateOptions{FieldValidation: metav1.FieldValidationStrict})
 	} else {
 		admitted, err = client.Update(ctx, obj, metav1.UpdateOptions{FieldValidation: metav1.FieldValidationStrict})
@@ -324,7 +376,7 @@ func (e *Executor) writeApproved(ctx context.Context, u *auth.User, p Plan, i in
 	}
 	obs.UID = string(admitted.GetUID())
 	result.UID = obs.UID
-	if !matchesAdmission(item, admitted, s.Constraints) {
+	if item.Verb == "scale" && (admitted.GetKind() != "Scale" || admitted.GetAPIVersion() != "autoscaling/v1") || !matchesAdmission(item, admitted, s.Constraints) {
 		result.Status = "diverged"
 		return contract.ErrConflict
 	}
@@ -333,6 +385,17 @@ func (e *Executor) writeApproved(ctx context.Context, u *auth.User, p Plan, i in
 }
 
 func matchesAdmission(item Item, o *unstructured.Unstructured, c contract.WorkloadConstraints) bool {
+	if item.Verb == "scale" {
+		replicas, found, err := unstructured.NestedInt64(o.Object, "spec", "replicas")
+		// ScaleSpec.Replicas is omitted at its default of zero. A live
+		// Deployment, in contrast, must have an explicit replica count.
+		if !found && err == nil && o.GetKind() == "Scale" && o.GetAPIVersion() == "autoscaling/v1" {
+			spec, ok := o.Object["spec"].(map[string]any)
+			_, explicit := spec["replicas"]
+			found = ok && !explicit
+		}
+		return err == nil && found && item.Scale != nil && replicas == int64(item.Scale.Desired) && string(o.GetUID()) == item.UID && item.Target == "apps/v1/deployments/"+o.GetNamespace()+"/"+o.GetName()
+	}
 	if !standalone(o) || validateWorkload(c, o, true) != nil || !item.ExpectedAbsence && string(o.GetUID()) != item.UID {
 		return false
 	}

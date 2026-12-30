@@ -41,6 +41,8 @@ type Config struct {
 // KUBECENTER_AI_ENABLED defaults to false. Missing
 // dependencies disable only AI, so recovery and cluster management still work.
 type AIConfig struct {
+	DisableScaleApproval bool `koanf:"disablescaleapproval"`
+
 	ModelConnectTimeout       time.Duration `koanf:"modelconnecttimeout"`
 	ModelFirstResponseTimeout time.Duration `koanf:"modelfirstresponsetimeout"`
 	ModelIdleTimeout          time.Duration `koanf:"modelidletimeout"`

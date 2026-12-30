@@ -20,11 +20,15 @@ import (
 	"github.com/kubecenter/kubecenter/internal/changes"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/store"
+	apps "k8s.io/api/apps/v1"
 	authv1 "k8s.io/api/authorization/v1"
+	autoscaling "k8s.io/api/autoscaling/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	ktest "k8s.io/client-go/testing"
@@ -398,6 +402,143 @@ func TestAIApprovedOnce(t *testing.T) {
 				op, err = e.Operation(ctx, u, f.op.ID)
 				if err != nil || op.Items[0].Status == "succeeded" || writes.Load() != 1 {
 					t.Fatalf("recovered by name: %+v %v", op, err)
+				}
+			}
+		})
+	}
+}
+
+func (f *approvalFixture) ScaleScope(context.Context, *auth.User, Plan) (Scope, error) {
+	if f.revoked.Load() {
+		return Scope{}, contract.ErrDispatchDenied
+	}
+	return f.scope, nil
+}
+
+func TestScaleApproval(t *testing.T) {
+	for _, tc := range []string{"concurrent", "zero", "session", "expired", "edited", "policy", "admission", "revoked", "revoked after claim", "concurrent edit", "timeout", "diverged", "audit lost"} {
+		t.Run(tc, func(t *testing.T) {
+			u := &auth.User{ID: "human", SessionID: "session", KubernetesUsername: "alice", KubernetesGroups: []string{"team"}}
+			ctx := auth.ContextWithUser(t.Context(), u)
+			q, _ := contract.ReadSelectors("investigate", "apps/v1/deployments/team/web/uid1")
+			q.ActorID, q.SessionID, q.Groups, q.ReadPrincipal = u.ID, u.SessionID, u.KubernetesGroups, u.KubernetesUsername
+			q.ClusterID, q.Generation, q.BindingID, q.PolicyRev = "staging", "gen", uuid.NewString(), 3
+			q.AccessID, q.AccessRev, q.InvestigationID, q.AgentPin = uuid.NewString(), 1, uuid.NewString(), uuid.NewString()
+			q.RouteID, q.RouteRev, q.Model = uuid.NewString(), 1, "model"
+			q.ExpiresAt = time.Now().UTC().Add(time.Hour)
+			f := &approvalFixture{scope: Scope{OperationID: uuid.NewString(), ConversationJobID: uuid.NewString(), ConversationRevision: 1, Decision: contract.Decision{Allowed: true, Level: 3, Scope: q}}, receipts: map[uuid.UUID]*store.ChangeReceipt{}}
+			meta := metav1.ObjectMeta{Name: "web", Namespace: "team", UID: "uid1", ResourceVersion: "7"}
+			current, desired := int32(1), int32(2)
+			if tc == "zero" {
+				desired = 0
+			}
+			typed := fake.NewClientset(&apps.Deployment{ObjectMeta: meta, Spec: apps.DeploymentSpec{Replicas: &current}})
+			var reviewing bool
+			typed.PrependReactor("create", "selfsubjectaccessreviews", func(ktest.Action) (bool, runtime.Object, error) {
+				return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: !reviewing || tc != "revoked"}}, nil
+			})
+			typed.PrependReactor("get", "deployments/scale", func(ktest.Action) (bool, runtime.Object, error) {
+				return true, &autoscaling.Scale{ObjectMeta: meta, Spec: autoscaling.ScaleSpec{Replicas: current}}, nil
+			})
+			typed.PrependReactor("update", "deployments/scale", func(a ktest.Action) (bool, runtime.Object, error) {
+				update := a.(ktest.UpdateActionImpl)
+				if !slices.Equal(update.GetUpdateOptions().DryRun, []string{"All"}) {
+					t.Error("unguarded typed write")
+				}
+				o := update.GetObject().(*autoscaling.Scale)
+				if reviewing && tc == "admission" {
+					o.Spec.Replicas++
+				}
+				return true, o, nil
+			})
+			dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+			var writes atomic.Int32
+			dyn.PrependReactor("update", "*", func(a ktest.Action) (bool, runtime.Object, error) {
+				writes.Add(1)
+				obj := a.(ktest.UpdateAction).GetObject().(*unstructured.Unstructured)
+				count, found, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+				if !f.consumed.Load() || f.op.Items[0].ReceiptID == "" || a.GetSubresource() != "scale" || obj.GetAPIVersion() != "autoscaling/v1" || obj.GetKind() != "Scale" || obj.GetName() != "web" || obj.GetNamespace() != "team" || obj.GetUID() != "uid1" || obj.GetResourceVersion() != "7" || !found || count != int64(desired) {
+					t.Errorf("unsafe write %v", obj)
+				}
+				if tc == "zero" {
+					unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+				}
+				if tc == "timeout" {
+					return true, nil, context.DeadlineExceeded
+				}
+				if tc == "diverged" {
+					_ = unstructured.SetNestedField(obj.Object, int64(4), "spec", "replicas")
+				}
+				return true, obj, nil
+			})
+			dyn.PrependReactor("get", "deployments", func(ktest.Action) (bool, runtime.Object, error) {
+				return true, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"namespace": "team", "name": "web", "uid": "uid1", "generation": int64(3)}, "spec": map[string]any{"replicas": int64(2)}}}, nil
+			})
+			clients := previewClients{typed: typed, dyn: dyn, target: &k8s.TargetSchema{ClusterID: "staging", Generation: "gen"}}
+			plan, err := (&Planner{Clients: clients}).PreviewScale(ctx, f.scope, ScaleDraft{Replicas: desired})
+			if err != nil || !plan.ApprovalEligible {
+				t.Fatalf("scale disabled %v", err)
+			}
+			f.plan = plan
+			reviewing = true
+			e := Executor{Store: f, Policy: f, Clients: clients, Changes: f, OperationID: uuid.New(), ClusterID: "staging", Audit: func(_ context.Context, _ *auth.User, _ Plan, _ *contract.OperationItem, apply func() error) error {
+				err := apply()
+				if tc == "audit lost" {
+					return context.DeadlineExceeded
+				}
+				return err
+			}}
+			var want string
+			var n int32
+			switch tc {
+			case "session":
+				u.SessionID = "other"
+			case "expired":
+				f.plan.ExpiresAt = time.Now().Add(-time.Minute)
+				f.plan.Digest, _ = contract.ScaleDigest(f.plan)
+			case "edited":
+				f.plan.Items[0].Scale.Desired++
+			case "policy":
+				f.scope.Decision.Scope.PolicyRev++
+			case "revoked after claim":
+				f.beforeApply = func() { f.revoked.Store(true) }
+				want = "failed"
+			case "concurrent edit":
+				f.beforeApply = func() { meta.ResourceVersion = "8" }
+				want = "failed"
+			case "timeout":
+				want, n = "uncertain", 1
+			case "diverged":
+				want, n = "diverged", 1
+			case "concurrent", "audit lost", "zero":
+				want, n = "succeeded", 1
+			}
+			approve := func() error { _, err := e.Approve(ctx, u, plan.ID, f.plan.Digest); return err }
+			if tc == "concurrent" {
+				ch := make(chan error, 2)
+				for range 2 {
+					go func() { ch <- approve() }()
+				}
+				if (<-ch == nil) == (<-ch == nil) {
+					t.Fatal("expected one approval")
+				}
+			} else if err := approve(); (err == nil) != (tc == "zero") {
+				t.Fatalf("unexpected approval result %v", err)
+			}
+			if approve() == nil || writes.Load() != n || f.consumed.Load() != (want != "") {
+				t.Fatalf("writes %d consumed %t", writes.Load(), f.consumed.Load())
+			}
+			if want == "" {
+				return
+			}
+			op, err := e.Operation(ctx, u, e.OperationID.String())
+			if err != nil || len(op.Items) != 1 || op.Items[0].Status != want || writes.Load() != n {
+				t.Fatalf("reload %+v %v", op, err)
+			}
+			if tc == "concurrent" {
+				v, err := e.VerifyRollout(ctx, u, e.OperationID.String())
+				if err != nil || len(v.Items) != 1 || v.Items[0].Status != "progressing" {
+					t.Fatalf("verify %+v %v", v, err)
 				}
 			}
 		})

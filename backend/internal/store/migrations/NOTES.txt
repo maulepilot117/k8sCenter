@@ -1776,3 +1776,25 @@ KUBECENTER_ROLLBACK_DATABASE_URL as for 000045 before running from backend/
 
 Unset the variable and verify one clean version 66 row. The rollback refuses
 when any receipt exists, including receipts for reversed reviews.
+
+000068 Conversational scale approval receipts
+
+This additive migration binds each new conversational scale operation to
+the approving session. Other workload receipts keep their existing access
+rules. A scale receipt remains readable in that session after the encrypted
+preview expires. Signing out ends access to the session's scale receipts.
+
+For a rolling upgrade, set ai.disableScaleApproval=true until all backend
+replicas are upgraded. Older readers cannot enforce the session binding.
+To stop new scale approvals independently, set this value or configure
+KUBECENTER_AI_DISABLESCALEAPPROVAL=true and restart all backend replicas.
+This preserves receipt access and leaves applied changes in Kubernetes.
+
+Keep version 68 and compatible readers after any scale approval. If none
+have been claimed, stop writers, back up PostgreSQL and set
+KUBECENTER_ROLLBACK_DATABASE_URL as for 000045 before running from backend/
+
+    go run ./cmd/rollback-ai-policy -from 68
+
+Unset the variable and verify one clean version 67 row. Rollback refuses
+to remove the binding while any session-bound approval exists.

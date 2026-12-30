@@ -128,3 +128,8 @@ func RollbackAIModelAccessMigration(ctx context.Context, databaseURL string) err
 func RollbackAIAccessTransitionMigration(ctx context.Context, databaseURL string) error {
 	return rollbackAI(ctx, databaseURL, 67, "migrations/000067_ai_access_transition.down.sql")
 }
+
+// RollbackAIScaleApprovalMigration refuses to discard receipt session bindings.
+func RollbackAIScaleApprovalMigration(ctx context.Context, databaseURL string) error {
+	return rollbackAI(ctx, databaseURL, 68, "migrations/000068_ai_scale_approval.down.sql")
+}

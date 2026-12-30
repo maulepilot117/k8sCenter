@@ -1,3 +1,4 @@
+import { mockAIInvestigation } from "../fixtures/ai-investigate.ts";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { mockAIWorkspace } from "../fixtures/ai-workspace.ts";
@@ -231,3 +232,198 @@ test("AI Approval invalidates an edited preview in two tabs and reports failed r
   ).toBe("demo/web:2");
   expect([staleSubmits, implicitRollbacks]).toEqual([0, 0]);
 });
+
+for (const mode of ["panel", "workspace"])
+  test(
+    "Scale approval recovers the original receipt from " + mode,
+    async ({ page }) => {
+      const ai = await mockAIInvestigation(page);
+      const id = randomUUID(),
+        jobId = randomUUID(),
+        planID = randomUUID(),
+        itemID = randomUUID();
+      const target = "apps/v1/deployments/dev/web";
+      const choice = {
+        accessId: "choice",
+        accessRev: 2,
+        model: "local-sre",
+        endpoint: "https://local.example/v1",
+        billing: "shared_credential",
+        dataScope: "summaries",
+      };
+      const expiresAt = new Date(Date.now() + 300000).toISOString();
+      const plan = {
+        id: planID,
+        digest: "d".repeat(64),
+        operationId: randomUUID(),
+        clusterId: "local",
+        generation: "local",
+        revision: 1,
+        policyRev: 1,
+        agentId: "sre",
+        agentRev: 1,
+        expiresAt,
+        approvalEligible: true,
+        advisory: false,
+        items: [
+          {
+            operationId: itemID,
+            verb: "scale",
+            target,
+            uid: "local-deploy-uid",
+            resourceVersion: "27",
+            ownership: "unmanaged",
+            scale: { current: 1, desired: 2 },
+            request: { replicas: 2 },
+            dryRun: { replicas: 2 },
+            risks: ["Capacity may change."],
+          },
+        ],
+      };
+      const writes: string[] = [];
+      let reads = 0;
+      await page.route("**/api/v1/ai/me/models", (route) =>
+        route.fulfill({
+          json: {
+            data: {
+              models: [choice],
+              defaultRevision: 4,
+              defaultAccessId: "choice",
+              defaultAccessRev: 2,
+              governed: false,
+            },
+          },
+        }),
+      );
+      await page.route("**/api/v1/ai/investigations", (route) => {
+        if (route.request().method() === "GET")
+          return route.fulfill({
+            json: {
+              data: [{ id, state: "complete", agentId: "sre", agentRev: 1 }],
+            },
+          });
+        if (route.request().method() === "POST")
+          return route.fulfill({ json: { data: { id } } });
+        return route.fallback();
+      });
+      const thread = "**/api/v1/ai/investigations/" + id;
+      await page.route(thread + "/events?*", (route) =>
+        route.fulfill({ status: 204 }),
+      );
+      await page.route(thread, (route) =>
+        route.fulfill({
+          json: {
+            data: {
+              id,
+              jobId,
+              target: target + "/local-deploy-uid",
+              state: "complete",
+              intent: "investigate",
+              agentId: "sre",
+              agentRev: 1,
+              level: 1,
+              scalePreview: 1,
+              canFollowUp: true,
+              scope: {
+                simple: true,
+                clusterId: "local",
+                generation: "local",
+                namespaces: ["dev"],
+                model: choice.model,
+                expiresAt,
+                tools: ["deployment-status"],
+              },
+              messages: [
+                { role: "assistant", content: "Scale to 2 replicas." },
+              ],
+            },
+          },
+        }),
+      );
+      await page.route(thread + "/scale-preview", (route) => {
+        const payload = route.request().postDataJSON();
+        expect(payload).toEqual({
+          jobId,
+          threadRevision: 1,
+          operationId: expect.any(String),
+          draft: { replicas: 2 },
+        });
+        plan.operationId = payload.operationId;
+        return route.fulfill({ json: { data: plan } });
+      });
+      await page.route("**/api/v1/ai/plans/" + planID, (route) =>
+        route.fulfill({ json: { data: plan } }),
+      );
+      await page.route("**/api/v1/ai/plans/" + planID + "/approve", (route) => {
+        const payload = route.request().postDataJSON();
+        expect(payload).toEqual({
+          digest: plan.digest,
+          operationId: expect.any(String),
+        });
+        writes.push(payload.operationId);
+        return route.abort();
+      });
+      await page.route("**/api/v1/ai/operations/**", (route) => {
+        expect(route.request().method()).toBe("GET");
+        const operationId = writes[0];
+        const path = new URL(route.request().url()).pathname;
+        if (path === "/api/v1/ai/operations/" + operationId + "/verify")
+          return route.fulfill({
+            json: {
+              data: {
+                operationId,
+                items: [
+                  {
+                    operationId: itemID,
+                    status: "healthy",
+                    generation: 2,
+                    desiredReplicas: 2,
+                    availableReplicas: 2,
+                  },
+                ],
+              },
+            },
+          });
+        expect(path).toBe("/api/v1/ai/operations/" + operationId);
+        reads++;
+        return route.fulfill({
+          json: {
+            data: {
+              operationId,
+              planId: planID,
+              clusterId: "local",
+              generation: "local",
+              items: [{ operationId: itemID, status: "succeeded" }],
+            },
+          },
+        });
+      });
+      const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+      if (mode === "panel") {
+        await page.goto("/workloads/deployments/dev/web");
+        await button("Investigate").click();
+        await button("Send").click();
+      } else await page.goto("/ai#" + id);
+      await button("Preview scaling").click();
+      await page.getByLabel("Desired replicas").fill("2");
+      await button("Preview change").click();
+      await expect(page.getByText("Replicas 1 → 2")).toBeVisible();
+      expect(writes).toEqual([]);
+      await button("Approve change").evaluate((el) => {
+        (el as HTMLElement).click();
+        (el as HTMLElement).click();
+      });
+      await expect(page.getByText("Rollout healthy")).toBeVisible();
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).not.toBe(plan.operationId);
+      expect(page.url()).toContain(writes[0] + "." + planID);
+      const before = reads;
+      await page.reload();
+      await expect(page.getByText("Rollout healthy")).toBeVisible();
+      expect(reads).toBeGreaterThan(before);
+      await expect(button("Approve change")).toHaveCount(0);
+      expect(writes).toHaveLength(1);
+      expect(ai.unexpected).toEqual([]);
+    },
+  );

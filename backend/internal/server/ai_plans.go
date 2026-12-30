@@ -121,11 +121,15 @@ func (s *Server) currentScaleScope(ctx context.Context, u *auth.User, cluster, i
 	if err != nil {
 		return change.Scope{}, err
 	}
+	if s.Config.AI.DisableScaleApproval || !s.ChangesService.Available() || s.TokenValidator == nil || s.AI.Session == nil {
+		d.Level = 2
+	}
 	return change.Scope{Decision: d, Constraints: limits, GrantID: grant, ConversationJobID: job, ConversationRevision: revision, OperationID: op}, nil
 }
 
 func sameScaleScope(scope change.Scope, p contract.Plan) bool {
-	return scope.GrantID == p.GrantID && contract.SameScope(scope.Decision.Scope, p.Scope) && slices.Equal(scope.Decision.Scope.Groups, p.Scope.Groups)
+	return (!p.ApprovalEligible || scope.Decision.Level == 3 && p.ScaleLevel == 3) &&
+		scope.GrantID == p.GrantID && contract.SameScope(scope.Decision.Scope, p.Scope) && slices.Equal(scope.Decision.Scope.Groups, p.Scope.Groups)
 }
 
 func (s *Server) checkScaleSource(ctx context.Context, u *auth.User, p contract.Plan) error {

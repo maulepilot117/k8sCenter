@@ -42,6 +42,17 @@ func (p executionPolicy) PlanDecision(ctx context.Context, u *auth.User, cluster
 	return p.server.AI.PlanDecision(ctx, current, cluster, generation, grant, assignment)
 }
 
+// ScaleScope is consulted before claiming an approval and immediately before
+// writing. Disabling new scale approvals leaves operation receipts readable.
+func (p executionPolicy) ScaleScope(ctx context.Context, u *auth.User, plan contract.Plan) (change.Scope, error) {
+	live, err := p.liveUser(ctx, u)
+	if err != nil {
+		return change.Scope{}, err
+	}
+	q := plan.Scope
+	return p.server.currentScaleScope(ctx, live, q.ClusterID, q.InvestigationID, plan.ConversationJobID, plan.OperationID, plan.ConversationRevision)
+}
+
 func (p executionPolicy) liveUser(ctx context.Context, u *auth.User) (*auth.User, error) {
 	if p.server.TokenValidator == nil || p.server.AI == nil || p.server.AI.Session == nil {
 		return nil, contract.ErrDispatchUnavailable

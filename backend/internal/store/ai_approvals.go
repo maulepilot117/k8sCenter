@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
 )
 
 // RollbackAIApprovalsMigration preserves all execution and related audit history.
@@ -52,6 +54,11 @@ func (s *AIStore) readApprovalPlan(ctx context.Context, tx pgx.Tx, owner, cluste
 	}
 	if p.Advisory || !p.ApprovalEligible || digest != "" && digest != p.Digest {
 		return contract.Plan{}, contract.ErrConflict
+	}
+	if p.ConversationJobID != "" {
+		if expected, err := contract.ScaleDigest(p); err != nil || expected != p.Digest {
+			return contract.Plan{}, contract.ErrConflict
+		}
 	}
 	return p, nil
 }
@@ -161,6 +168,28 @@ func (s *AIStore) readLockedPlan(ctx context.Context, tx pgx.Tx, owner, cluster,
 	return p, nil
 }
 
+// Only the prehash reaches receipt queries. Persist only the operation-specific
+// digest so the approval table cannot link sessions across operations.
+func scaleSessionKey(ctx context.Context) (string, []byte) {
+	u, ok := auth.UserFromContext(ctx)
+	if !ok || u == nil || u.ID == "" || u.Scope != "" || u.SessionID == "" {
+		return "", nil
+	}
+	key := sha256.Sum256([]byte("ai-scale-receipt:v1\x00" + u.ID + "\x00" + u.SessionID))
+	return u.ID, key[:]
+}
+
+func scaleSessionHash(ctx context.Context, owner, operation string) []byte {
+	actor, key := scaleSessionKey(ctx)
+	id, err := uuid.Parse(operation)
+	if err != nil || actor != owner || key == nil {
+		return nil
+	}
+	// Matches PostgreSQL sha256(uuid_send(operation_id) || key).
+	sum := sha256.Sum256(append(id[:], key...))
+	return sum[:]
+}
+
 // ConsumeApproval commits the single-use intent before any external write.
 // Follow SavePlan's lock order so policy changes and rotation cannot race
 // the final snapshot check. The insert trigger checks expiry once more.
@@ -169,6 +198,17 @@ func (s *AIStore) ConsumeApproval(ctx context.Context, p contract.Plan, id uuid.
 		return contract.ErrConflict
 	}
 	q := p.Scope
+	var binding []byte
+	if p.ConversationJobID != "" {
+		u, _ := auth.UserFromContext(ctx)
+		if u == nil || u.SessionID != q.SessionID {
+			return contract.ErrConflict
+		}
+		binding = scaleSessionHash(ctx, p.Initiator, id.String())
+		if binding == nil {
+			return contract.ErrConflict
+		}
+	}
 	err := s.queueTx(ctx, func(tx pgx.Tx) error {
 		if _, err := s.lockGrantKeys(ctx, tx); err != nil {
 			return err
@@ -215,16 +255,32 @@ func (s *AIStore) ConsumeApproval(ctx context.Context, p contract.Plan, id uuid.
 			return contract.ErrConflict
 		}
 
-		tag, err := tx.Exec(ctx, `INSERT INTO ai_approvals(plan_id,plan_revision,approver_id,operation_id,digest,cluster_id,cluster_generation,binding_id)
-			SELECT id,revision,owner_id,$2,digest,$3,$4,$5 FROM ai_plans WHERE id=$1
+		// A grant-free claim is only possible for an exact conversational
+		// scale plan. Recheck the saved selection under the registration lock.
+		if p.GrantID == "" {
+			if p.ConversationJobID == "" || !q.ModelRead() || q.Intent != "investigate" {
+				return contract.ErrConflict
+			}
+			a, _, err := s.resolveModelTx(ctx, tx, q.ActorID, q.ClusterID, q.AccessID, false)
+			if err != nil {
+				return err
+			}
+			if !a.MatchesRead(q) {
+				return contract.ErrConflict
+			}
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO ai_approvals(plan_id,plan_revision,approver_id,operation_id,digest,cluster_id,cluster_generation,binding_id,scale_session_hash)
+			SELECT id,revision,owner_id,$2,digest,$3,$4,$5,$12 FROM ai_plans WHERE id=$1
 			AND EXISTS(SELECT FROM ai_pause WHERE singleton AND NOT paused FOR SHARE)
-			AND EXISTS(SELECT FROM ai_policies p JOIN ai_export_grants g ON g.policy_id=p.id
-				WHERE p.binding_id=$5 AND g.id=$6 AND g.route_id=$7 AND g.route_revision=$8 AND g.expires_at>clock_timestamp())
+			AND EXISTS(SELECT FROM ai_policies p WHERE p.binding_id=$5 AND
+				CASE WHEN $6::text='' THEN NOT EXISTS(SELECT FROM ai_export_grants WHERE policy_id=p.id)
+				ELSE EXISTS(SELECT FROM ai_export_grants g WHERE g.policy_id=p.id AND g.id=$6::text::uuid
+					AND g.route_id=$7 AND g.route_revision=$8 AND g.expires_at>clock_timestamp()) END)
 			AND EXISTS(SELECT FROM ai_agents a JOIN ai_agent_revisions r ON r.agent_id=a.id
 				WHERE a.id=$9 AND r.revision=$10 AND r.state='published' AND a.active>=r.revision AND a.disable_epoch=r.disable_epoch)
 			AND EXISTS(SELECT 1`+liveConnections+` AND c.id=$7::text::uuid AND c.revision=$8 AND k.connection_id IS NOT NULL
 				AND (c.shared OR c.owner_id=$11))`, p.ID, id, q.ClusterID, q.Generation, q.BindingID, p.GrantID,
-			q.RouteID, q.RouteRev, q.AgentID, q.AgentRev, p.Initiator)
+			q.RouteID, q.RouteRev, q.AgentID, q.AgentRev, p.Initiator, binding)
 		if err != nil {
 			return err
 		}
@@ -282,9 +338,10 @@ func (s *AIStore) ApprovalOperation(ctx context.Context, owner, cluster, id stri
 		FROM ai_approvals a JOIN ai_plan_items i ON i.plan_id=a.plan_id
 		JOIN clusters c ON c.ai_binding_id=a.binding_id
 		WHERE a.approver_id=$1 AND a.cluster_id=$2 AND a.operation_id=$3
+            AND (a.scale_session_hash IS NULL OR a.scale_session_hash=$5)
 			AND c.id=CASE WHEN $2='local' THEN $4 ELSE $2 END AND c.is_local=($2='local')
 			AND CASE WHEN c.is_local THEN a.cluster_generation='local' ELSE c.created_at=a.cluster_generation::timestamptz END
-		ORDER BY i.position`, owner, cluster, id, s.localID)
+		ORDER BY i.position`, owner, cluster, id, s.localID, scaleSessionHash(ctx, owner, id))
 	if err != nil {
 		return zero, err
 	}

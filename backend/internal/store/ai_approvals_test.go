@@ -189,7 +189,22 @@ func TestAIApprovalValidation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if _, err := s.db.Pool.Exec(ctx, "DELETE FROM clusters WHERE is_local"); err != nil {
+			t.Fatal(err)
+		}
+		if err := NewClusterStore(s.db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ApprovalOperation(ctx, "owner", "local", id.String()); !errors.Is(err, contract.ErrConflict) {
+			t.Fatalf("old operation after re-registration: %v", err)
+		}
+		if _, err := s.ApprovalPlan(ctx, "owner", "local", p.ID, ""); !errors.Is(err, contract.ErrConflict) {
+			t.Fatalf("old reconciliation data after re-registration: %v", err)
+		}
 		url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+		if err := RollbackAIScaleApprovalMigration(ctx, url); err != nil {
+			t.Fatal(err)
+		}
 		if err := RollbackAIAccessTransitionMigration(ctx, url); err != nil {
 			t.Fatal(err)
 		}
@@ -229,18 +244,7 @@ func TestAIApprovalValidation(t *testing.T) {
 		if err := RollbackAIApprovalsMigration(ctx, url); !isPgError(err, "P0001") {
 			t.Fatalf("discarded execution history: %v", err)
 		}
-		if _, err := s.db.Pool.Exec(ctx, "DELETE FROM clusters WHERE is_local"); err != nil {
-			t.Fatal(err)
-		}
-		if err := NewClusterStore(s.db.Pool, "").EnsureLocal(ctx, "local", "in-cluster"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.ApprovalOperation(ctx, "owner", "local", id.String()); !errors.Is(err, contract.ErrConflict) {
-			t.Fatalf("old operation after re-registration: %v", err)
-		}
-		if _, err := s.ApprovalPlan(ctx, "owner", "local", p.ID, ""); !errors.Is(err, contract.ErrConflict) {
-			t.Fatalf("old reconciliation data after re-registration: %v", err)
-		}
+
 	})
 
 	t.Run("status survives expiry", func(t *testing.T) {
@@ -289,9 +293,15 @@ func TestAIApprovalMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		db.Close()
-		if v, dirty, err := m.Version(); err != nil || dirty || v != 67 {
+		if v, dirty, err := m.Version(); err != nil || dirty || v != 68 {
 			t.Fatalf("startup left version %d dirty=%v: %v", v, dirty, err)
 		}
+	}
+	if err := RollbackAIScaleApprovalMigration(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if columnExists(t, pool, "ai_approvals", "scale_session_hash") {
+		t.Fatal("scale session binding survived rollback")
 	}
 	if err := RollbackAIAccessTransitionMigration(ctx, url); err != nil {
 		t.Fatal(err)
