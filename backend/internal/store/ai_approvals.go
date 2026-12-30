@@ -168,14 +168,25 @@ func (s *AIStore) readLockedPlan(ctx context.Context, tx pgx.Tx, owner, cluster,
 	return p, nil
 }
 
-// Bind the receipt to the authenticated session without persisting a raw
-// session ID or a stable identifier shared across operations.
-func scaleSessionHash(ctx context.Context, owner, operation string) []byte {
+// Only the prehash reaches receipt queries. Persist only the operation-specific
+// digest so the approval table cannot link sessions across operations.
+func scaleSessionKey(ctx context.Context) (string, []byte) {
 	u, ok := auth.UserFromContext(ctx)
-	if !ok || u == nil || u.ID != owner || u.Scope != "" || u.SessionID == "" {
+	if !ok || u == nil || u.ID == "" || u.Scope != "" || u.SessionID == "" {
+		return "", nil
+	}
+	key := sha256.Sum256([]byte("ai-scale-receipt:v1\x00" + u.ID + "\x00" + u.SessionID))
+	return u.ID, key[:]
+}
+
+func scaleSessionHash(ctx context.Context, owner, operation string) []byte {
+	actor, key := scaleSessionKey(ctx)
+	id, err := uuid.Parse(operation)
+	if err != nil || actor != owner || key == nil {
 		return nil
 	}
-	sum := sha256.Sum256([]byte("ai-scale-receipt:v1\x00" + operation + "\x00" + u.SessionID))
+	// Matches PostgreSQL sha256(uuid_send(operation_id) || key).
+	sum := sha256.Sum256(append(id[:], key...))
 	return sum[:]
 }
 

@@ -296,6 +296,32 @@ func testScaleApproval(t *testing.T, cfg *rest.Config, uid string) {
 	if res := aiRequest(t, srv, &other, "GET", base+"operations/"+op, ""); res.Code != http.StatusNotFound || strings.Contains(res.Body.String(), op) {
 		t.Fatal("other session could locate receipt", res.Code)
 	}
+	// The tracked change has its own ID and is also served by the Changes
+	// routes. Knowing this ID must not be enough to cross sessions.
+	record, err := threads.ApprovalOperation(auth.ContextWithUser(t.Context(), user), user.ID, "local", op)
+	if err != nil || len(record.Items) != 1 || record.Items[0].ReceiptID == "" {
+		t.Fatal("missing tracked change", err)
+	}
+	receipt := record.Items[0].ReceiptID
+	handler := changes.NewHandler(srv.ChangesService, store.NewChangeReceiptStore(db.Pool), nil, nil, nil, nil)
+	history, _ := changesFullServer(t, handler, nil, nil)
+	const list = "/api/v1/changes"
+	for _, url := range []string{list, list + "/" + receipt, list + "/" + receipt + "/verification"} {
+		res := aiRequest(t, history, &other, "GET", url, "")
+		if url == list {
+			if res.Code != 200 || strings.Contains(res.Body.String(), receipt) || !strings.Contains(res.Body.String(), `"data":[]`) {
+				t.Errorf("receipt visible in another session's list: %d %s", res.Code, res.Body)
+			}
+		} else if res.Code != 404 {
+			t.Errorf("other session accessed %s: %d", url, res.Code)
+		}
+	}
+	for _, url := range []string{list, list + "/" + receipt} {
+		res := aiRequest(t, history, user, "GET", url, "")
+		if res.Code != 200 || !strings.Contains(res.Body.String(), receipt) {
+			t.Errorf("approving session cannot find change: %d %s", res.Code, res.Body)
+		}
+	}
 	srv.Config.AI.DisableScaleApproval = true
 	for range 2 {
 		res := aiRequest(t, srv, user, "GET", base+"operations/"+op, "")

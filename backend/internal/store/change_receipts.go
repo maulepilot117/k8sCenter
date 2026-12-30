@@ -428,11 +428,22 @@ func (s *ChangeReceiptStore) SetOwnership(ctx context.Context, id uuid.UUID, pay
 	return nil
 }
 
-// Get returns one receipt by id, or (nil, nil) when it does not exist.
+// Match the indexed operation_id even while execution is in progress, before
+// receipt_id is set (migration 55 constrains it to equal operation_id).
+// Missing session keys must hide scale receipts. Legacy approvals have no hash.
+const receiptSessionFilter = `NOT EXISTS (
+	SELECT FROM ai_plan_items i JOIN ai_approvals a ON a.plan_id = i.plan_id
+	WHERE i.operation_id = change_receipts.id AND a.scale_session_hash IS NOT NULL
+	  AND (a.approver_id <> $1 OR a.approver_id <> change_receipts.owner_id
+	       OR a.scale_session_hash IS DISTINCT FROM sha256(uuid_send(a.operation_id) || $2::bytea))
+)`
+
+// Get returns one receipt by id, or (nil, nil) when absent or session-hidden.
 // Authorization (owner, grant, admin, per-object RBAC) is the caller's job.
 func (s *ChangeReceiptStore) Get(ctx context.Context, id uuid.UUID) (*ChangeReceipt, error) {
+	actor, key := scaleSessionKey(ctx)
 	row := s.pool.QueryRow(ctx,
-		`SELECT `+receiptColumns+` FROM change_receipts WHERE id = $1`, id)
+		`SELECT `+receiptColumns+` FROM change_receipts WHERE id = $3 AND `+receiptSessionFilter, actor, key, id)
 	r, err := scanReceipt(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -455,21 +466,19 @@ func (s *ChangeReceiptStore) ListForOwner(
 	}
 	p.Normalize()
 
+	actor, key := scaleSessionKey(ctx)
+	const filter = ` FROM change_receipts WHERE owner_id = $3 AND ($4 = '' OR cluster_id = $4) AND ` + receiptSessionFilter
 	var total int
-	if err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM change_receipts
-		 WHERE owner_id = $1 AND ($2 = '' OR cluster_id = $2)`,
-		p.OwnerID, p.ClusterID).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*)`+filter,
+		actor, key, p.OwnerID, p.ClusterID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count change_receipts: %w", err)
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT `+receiptColumns+`
-		  FROM change_receipts
-		 WHERE owner_id = $1 AND ($2 = '' OR cluster_id = $2)
+		SELECT `+receiptColumns+filter+`
 		 ORDER BY created_at DESC, id DESC
-		 LIMIT $3 OFFSET $4`,
-		p.OwnerID, p.ClusterID, p.PageSize, p.Offset())
+		 LIMIT $5 OFFSET $6`,
+		actor, key, p.OwnerID, p.ClusterID, p.PageSize, p.Offset())
 	if err != nil {
 		return nil, 0, fmt.Errorf("list change_receipts: %w", err)
 	}

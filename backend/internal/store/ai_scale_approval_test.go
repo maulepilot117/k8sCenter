@@ -115,10 +115,29 @@ func TestScaleApprovalGovernedReceipt(t *testing.T) {
 	if err := s.SetApprovalItem(ctx, id, item); err != nil {
 		t.Fatal(err)
 	}
+	receipts := NewChangeReceiptStore(s.db.Pool)
+	scale := newReceipt(p.Initiator)
+	scale.ID = uuid.MustParse(item.OperationID)
+	mustInsertReceipt(t, receipts, scale)
+	ordinary := mustInsertReceipt(t, receipts, newReceipt(p.Initiator))
+	filter := ReceiptQueryParams{OwnerID: p.Initiator, ClusterID: scale.ClusterID}
 	checkIsolation := func() {
 		t.Helper()
+		if got, err := receipts.Get(ctx, scale.ID); err != nil || got == nil || got.ID != scale.ID {
+			t.Errorf("approver cannot read scale receipt: %v", err)
+		}
+		if rows, total, err := receipts.ListForOwner(ctx, filter); err != nil || total != 2 || len(rows) != 2 {
+			t.Errorf("approver list: rows=%d total=%d err=%v", len(rows), total, err)
+		}
 		other := auth.ContextWithUser(t.Context(), &auth.User{ID: p.Initiator, SessionID: uuid.NewString()})
-		for _, unauthorized := range []context.Context{t.Context(), other} {
+		admin := auth.ContextWithUser(t.Context(), &auth.User{ID: "other", SessionID: p.Scope.SessionID, Roles: []string{"admin"}})
+		for _, unauthorized := range []context.Context{t.Context(), other, admin} {
+			if got, err := receipts.Get(unauthorized, scale.ID); err != nil || got != nil {
+				t.Errorf("scale receipt visibility: found=%t err=%v", got != nil, err)
+			}
+			if rows, total, err := receipts.ListForOwner(unauthorized, filter); err != nil || total != 1 || len(rows) != 1 || rows[0].ID != ordinary.ID {
+				t.Errorf("filtered list: rows=%d total=%d err=%v", len(rows), total, err)
+			}
 			if got, err := s.ApprovalOperation(unauthorized, p.Initiator, "local", id.String()); !errors.Is(err, contract.ErrConflict) || got.ID != "" || len(got.Items) > 0 {
 				t.Errorf("receipt exposed across sessions: %+v %v", got, err)
 			}
@@ -149,6 +168,25 @@ func TestScaleApprovalGovernedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkIsolation()
+}
+
+func TestScaleApprovalFilterPreservesLegacyReceipts(t *testing.T) {
+	ctx := t.Context()
+	s, p := approvalFixture(t, time.Minute)
+	if err := s.ConsumeApproval(ctx, p, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	receipts := NewChangeReceiptStore(s.db.Pool)
+	r := newReceipt(p.Initiator)
+	r.ID = uuid.MustParse(p.Items[0].OperationID)
+	mustInsertReceipt(t, receipts, r)
+	if got, err := receipts.Get(ctx, r.ID); err != nil || got == nil || got.ID != r.ID {
+		t.Fatalf("legacy receipt: %v", err)
+	}
+	rows, total, err := receipts.ListForOwner(ctx, ReceiptQueryParams{OwnerID: p.Initiator})
+	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != r.ID {
+		t.Fatalf("legacy list: rows=%d total=%d err=%v", len(rows), total, err)
+	}
 }
 
 func TestScaleApprovalPolicyChange(t *testing.T) {
