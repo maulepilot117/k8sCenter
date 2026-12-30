@@ -12,6 +12,9 @@ import {
 
 const originalFetch = globalThis.fetch;
 setupDom({ browser: true });
+const { GovernanceHarness } = await import(
+  "@/src/test-utils/GovernanceHarness.tsx"
+);
 const { setAccessToken } = await import("@/lib/api.ts");
 const { useAuth } = await import("@/lib/auth.ts");
 const { switchCluster, currentTarget } = await import("@/lib/cluster.ts");
@@ -103,11 +106,10 @@ afterEach(() => {
 const tab = (name: string) =>
   fireEvent.click(body().getByRole("tab", { name }));
 test("an unavailable policy leaves administrators a path to disable tools and workflows", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
   switchCluster("local", "local");
   useAuth().user.value = { ...withSessionToken(admin), aiEnabled: true };
   data["admin/policies"] = unavailable(503);
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   fireEvent.click(
     body().getByRole("button", { name: "Show disable controls" }),
@@ -160,8 +162,7 @@ test("AI Preferences rechecks the reviewed model once and preserves exact person
 });
 
 test("AI Settings saves retention with revision and clears results on role change", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   tab("Retention");
   expect(
@@ -211,7 +212,6 @@ const click = (name: string) =>
   fireEvent.click(body().getByRole("button", { name }));
 
 test("AI Settings stages the publication revision and preserves existing deny rules", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
   const previous = {
     id: "prior",
     routeId: "other",
@@ -262,7 +262,7 @@ test("AI Settings stages the publication revision and preserves existing deny ru
       },
     },
   ];
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
   click("Add grant");
@@ -301,8 +301,7 @@ test("AI Settings stages the publication revision and preserves existing deny ru
 });
 
 test("AI Settings keeps exact budget limits and binds the registration", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   tab("Budgets");
   change("Starts (local time)", "2098-01-01T00:00");
@@ -327,23 +326,21 @@ test("AI Settings keeps exact budget limits and binds the registration", async (
 });
 
 test("AI Settings masks server errors, reports disabled AI and retries explicitly", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
   data["admin/connections"] = new Response(
     JSON.stringify({ error: { message: "other-user-key-canary", code: 404 } }),
     { status: 404 },
   );
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   expect(body().getByText(/AI is disabled/)).toBeTruthy();
   expect(document.body.textContent).not.toContain("other-user-key-canary");
   data["admin/connections"] = [];
   click("Try again");
   await settle();
-  expect(body().getByRole("tab", { name: "Agents" })).toBeTruthy();
+  expect(body().getByRole("tab", { name: "Routing" })).toBeTruthy();
 });
 
 test("Saving an agent preserves its exact user and group names", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
   const { agentConfig } = await import("@/lib/ai-editors.ts");
   const groups = ["CN=review,OU=engineering", "operators"];
   const actorIds = ["ext:user,team"];
@@ -367,8 +364,9 @@ test("Saving an agent preserves its exact user and group names", async () => {
   data["admin/connections"] = [
     { id: "route", revision: 1, shared: true, hasCredential: true },
   ];
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
+  click("Show optional features");
   tab("Agents");
   click("Edit");
   click("Save draft");
@@ -380,7 +378,6 @@ test("Saving an agent preserves its exact user and group names", async () => {
 
 for (const mode of ["selected", "single", "all"] as const) {
   test(`Cluster grants revoke ${mode} routes only after confirmation`, async () => {
-    const { default: AISettings } = await import("./AISettings.tsx");
     const grants = ["personal-a", "personal-b", "valid"].map((routeId) => ({
       id: `grant-${routeId}`,
       routeId,
@@ -391,7 +388,7 @@ for (const mode of ["selected", "single", "all"] as const) {
       rules: [],
     }));
     data["admin/policies"] = { ...policies, grants };
-    render(<AISettings admin />);
+    render(<GovernanceHarness />);
     await settle();
     tab("Cluster grants");
     if (mode === "selected") {
@@ -424,8 +421,76 @@ for (const mode of ["selected", "single", "all"] as const) {
   });
 }
 
+test("refresh guards unsaved automatic workload reads until the checkbox is restored", async () => {
+  const rule = {
+    effect: "allow",
+    profile: "restricted",
+    targets: ["apps/v1/deployments/prod/api/uid"],
+    namespaces: ["prod"],
+    fields: ["prompt", "instructions", "output", "graph"],
+    tools: ["dependency-graph"],
+    expiresAt: model.expiresAt,
+  };
+  data["admin/connections"] = [{ ...routeForRollback, revision: 1 }];
+  data["admin/agents"] = [
+    {
+      id: "sre",
+      revision: 1,
+      activeRev: 1,
+      state: "published",
+      config: { name: "SRE", maxLevel: 1, tools: [{ id: "dependency-graph" }] },
+    },
+  ];
+  data["admin/policies"] = {
+    ...policies,
+    grants: [
+      {
+        id: "g",
+        routeId: "route",
+        routeRev: 1,
+        rules: [rule],
+        assignments: [
+          {
+            id: "a",
+            agentId: "sre",
+            agentRev: 1,
+            model: model.model,
+            defaultFor: ["workload"],
+            autoReadWorkload: true,
+          },
+        ],
+      },
+    ],
+  };
+  render(<GovernanceHarness />);
+  await settle();
+  tab("Cluster grants");
+  const toggle = () =>
+    body().getByLabelText(/Allow read-only workload/) as HTMLInputElement;
+  const previous = window.confirm;
+  let prompts = 0;
+  window.confirm = () => {
+    prompts++;
+    return false;
+  };
+  try {
+    expect(toggle().checked).toBe(true);
+    fireEvent.click(toggle());
+    click("Refresh");
+    await settle();
+    expect(prompts).toBe(1);
+    expect(toggle().checked).toBe(false);
+    fireEvent.click(toggle());
+    click("Refresh");
+    await settle();
+    expect(prompts).toBe(1);
+    expect(calls.filter((c) => c.path === "admin/policies")).toHaveLength(2);
+  } finally {
+    window.confirm = previous;
+  }
+});
+
 test("Changing strict mode preserves workload limits and a group name with commas", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
   const groups = ["CN=review,OU=engineering"];
   const workload = {
     namespace: "prod",
@@ -463,7 +528,7 @@ test("Changing strict mode preserves workload limits and a group name with comma
       },
     ],
   };
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
   click("Edit grant");
@@ -500,7 +565,6 @@ const priorConfig = {
 };
 for (const state of ["disabled", "published"]) {
   test(`Grant staging restores a ${state} agent from a compatible publication only`, async () => {
-    const { default: AISettings } = await import("./AISettings.tsx");
     const head = {
       id: "agent",
       state,
@@ -535,7 +599,7 @@ for (const state of ["disabled", "published"]) {
       },
       { ...historical, revision: 1, state: "draft" },
     ];
-    render(<AISettings admin />);
+    render(<GovernanceHarness />);
     await settle();
     tab("Cluster grants");
     click("Add grant");
@@ -577,7 +641,6 @@ for (const state of ["disabled", "published"]) {
 }
 
 test("Restored built-ins are grantable by stable ID, disabled built-ins and seed lookalikes are not", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
   data["admin/connections"] = [routeForRollback];
   const restored = {
     id: "sre",
@@ -593,7 +656,7 @@ test("Restored built-ins are grantable by stable ID, disabled built-ins and seed
     { ...restored, id: "general", state: "disabled", activeRev: 0 },
     { ...restored, id: "other", action: "seed" },
   ];
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
   click("Add grant");
@@ -608,7 +671,6 @@ test("Restored built-ins are grantable by stable ID, disabled built-ins and seed
 });
 
 test("A different sign-in provider with the same user ID cannot see pending rollback data", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
   const head = {
     id: "agent",
     state: "disabled",
@@ -620,7 +682,7 @@ test("A different sign-in provider with the same user ID cannot see pending roll
   data["admin/connections"] = [routeForRollback];
   data["admin/agents"] = [head];
   data["admin/agents/agent/revisions"] = pending.promise;
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
   click("Add grant");
@@ -641,7 +703,6 @@ test("A different sign-in provider with the same user ID cannot see pending roll
 });
 
 test("A changed agent head blocks staging a rollback against a stale catalog", async () => {
-  const { default: AISettings } = await import("./AISettings.tsx");
   const head = {
     id: "agent",
     state: "disabled",
@@ -655,7 +716,7 @@ test("A changed agent head blocks staging a rollback against a stale catalog", a
     { ...head, revision: 5, state: "published" },
     head,
   ];
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
   click("Add grant");
@@ -967,3 +1028,118 @@ test("cached AI settings drop private drafts and refresh the catalog on restore"
     "fresh-member",
   );
 });
+
+test("governed Settings keeps connections and links to Operations without loading policies", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  render(<AISettings admin />);
+  await settle();
+  expect(
+    body().getByRole("link", { name: "Governance" }).getAttribute("href"),
+  ).toBe("/ai/operations#governance");
+  expect(body().getByRole("button", { name: "Add connection" })).toBeTruthy();
+  expect(body().queryByRole("tab")).toBeNull();
+  expect(body().queryByText("AI setup")).toBeNull();
+  expect(calls.map((c) => c.path)).toEqual(["me/models", "admin/connections"]);
+});
+
+test("fresh governance reads grant catalogs but defers optional editors and skips setup", async () => {
+  data["me/models"] = { governed: false, models: [], defaultRevision: 0 };
+  render(<GovernanceHarness />);
+  await settle();
+  expect(body().queryByText("AI setup")).toBeNull();
+  expect(body().getByRole("tab", { name: "Diagnostics" })).toBeTruthy();
+  // Grant editing needs both read-only catalogs before custom editors open.
+  for (const path of ["admin/agents", "admin/tools"]) {
+    expect(calls.filter((c) => c.path === path).map((c) => c.body)).toEqual([
+      null,
+    ]);
+  }
+  for (const name of ["Agents", "Tools", "Workflows"])
+    expect(body().queryByRole("tab", { name })).toBeNull();
+  click("Show optional features");
+  for (const name of ["Agents", "Tools", "Workflows"])
+    expect(body().getByRole("tab", { name })).toBeTruthy();
+  expect(calls.some((c) => /workflows|mcp|memory|monitor/.test(c.path))).toBe(
+    false,
+  );
+});
+
+test("governance fails closed until the catalog confirms the cluster mode", async () => {
+  data["me/models"] = unavailable(503);
+  render(<GovernanceHarness />);
+  await settle();
+  expect(body().queryByRole("tab")).toBeNull();
+  expect(calls.map((c) => c.path)).toEqual(["me/models"]);
+  data["me/models"] = { governed: true };
+  click("Try again");
+  await settle();
+  expect(body().getByText("AI setup")).toBeTruthy();
+});
+
+test("personal usage and optional memory remain available without legacy setup on a fresh install", async () => {
+  const { default: AISettings } = await import("./AISettings.tsx");
+  useAuth().user.value = withSessionToken(viewer);
+  data["me/models"] = { governed: false, models: [], defaultRevision: 0 };
+  data["me/settings"] = { models: [] };
+  render(<AISettings admin={false} />);
+  await settle();
+  click("Usage and preferences");
+  await settle();
+  expect(document.body.textContent).not.toContain("cluster grant");
+  tab("Preferences");
+  expect(document.body.textContent).not.toContain("No models are available");
+  expect(body().queryByRole("button", { name: "Memory" })).toBeNull();
+  click("Show optional features");
+  expect(body().getByRole("button", { name: "Memory" })).toBeTruthy();
+  tab("Usage");
+  expect(body().getAllByText("9007199254740993")).toHaveLength(3);
+  expect(calls.some((c) => /admin|memory/.test(c.path))).toBe(false);
+});
+
+test("losing the admin role before catalog resolution prevents governance reads", async () => {
+  const late = Promise.withResolvers<unknown>();
+  data["me/models"] = late.promise;
+  render(<GovernanceHarness />);
+  await settle();
+  act(() => {
+    useAuth().user.value = withSessionToken(viewer);
+  });
+  late.resolve({ governed: true });
+  await settle();
+  expect(calls.map((c) => c.path)).toEqual(["me/models"]);
+  expect(body().queryByRole("tab")).toBeNull();
+});
+
+test("a catalog outage lets administrators explicitly open only disable controls", async () => {
+  data["me/models"] = unavailable(503);
+  render(<GovernanceHarness />);
+  await settle();
+  expect(calls.map((c) => c.path)).toEqual(["me/models"]);
+  click("Show disable controls");
+  await settle();
+  expect(calls.map((c) => c.path).sort()).toEqual([
+    "admin/tools/mcp",
+    "admin/workflows",
+    "me/models",
+  ]);
+  expect(body().queryByRole("tab")).toBeNull();
+  for (const name of ["New workflow", "Review new tool"])
+    expect(body().getByRole("button", { name }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  expect(document.body.textContent).not.toContain("sensitive-error-canary");
+});
+
+for (const status of [403, 429, "malformed"] as const)
+  test(`catalog ${status} keeps recovery and normal editors closed`, async () => {
+    data["me/models"] =
+      status === "malformed" ? { governed: "true" } : unavailable(status);
+    render(<GovernanceHarness />);
+    await settle();
+    expect(body().getByText(/Model access could not be checked/)).toBeTruthy();
+    expect(
+      body().queryByRole("button", { name: "Show disable controls" }),
+    ).toBeNull();
+    expect(body().queryByRole("tab")).toBeNull();
+    expect(calls.map((c) => c.path)).toEqual(["me/models"]);
+  });

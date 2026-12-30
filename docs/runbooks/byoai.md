@@ -67,11 +67,56 @@ button in the top bar to chat without leaving the current page.
 Disabling AI hides both the AI section and the assistant button.
 
 - **Workspace** starts a conversation. **Investigations** reopens saved threads.
-- **Operations** shows activity for the selected cluster. Use **Monitors**
-  for monitoring and findings, **Workflows** for approved workflows and run
-  history, and **Approvals** for pending requests.
-- **My Preferences** shows personal connections and shared access.
-  Administrators also see **AI Settings** for installation configuration.
+  On governed clusters, expand **Optional features** to access memory, remote
+  tools and workflows. Existing bookmarks to `/ai/workflows` still work.
+- **Operations** shows your account-wide usage. Activity covers only the
+  selected cluster.
+  Open **Monitors** when monitoring is available. Existing monitor bookmarks
+  use `/ai/monitors`. Creating a monitor requires separate activation and
+  scoped authority. Use **Approvals** for pending requests.
+- **My Preferences** shows personal connections and shared access. Open
+  **Usage and preferences** or the **Usage** tab to inspect personal usage.
+- Administrators manage connections and model sharing in **AI Settings**.
+  Open **Operations → Governance** (`/ai/operations#governance`) for routing,
+  grants and consent, budgets, retention, diagnostics and audit. **Show optional
+  features** reveals Agents, Tools and Workflows. Opening the editors grants
+  no additional access.
+
+## Connect and choose a model
+
+1. Select the cluster. If someone has shared a model with you, use
+   **My Preferences** to select it. Otherwise an administrator can use
+   **AI Settings → Add connection** or reuse a saved provider.
+2. Check the endpoint, select a listed model where available or enter its
+   exact ID. For a private host, first complete steps 1 and 2 under
+   [Local model servers](#local-model-servers). Selecting a model checks
+   metadata without sending an inference prompt. Only run paid tests
+   explicitly. Gateway-only policy still applies to LiteLLM and OpenRouter.
+3. In **Access**, leave the user list empty for yourself or enter user IDs.
+   **Use this connection** bills the connection owner's account.
+   **Require personal key** bills each user's credential on that gateway.
+   Users add their key in **My Preferences**. Check the displayed destination,
+   payer and scope before choosing **Use model**. This saves your default.
+4. Open **Workspace** and send a question. Chat transfers your conversation
+   and assistant instructions to the selected destination. With authorized
+   summaries enabled, investigations can also send resource identity, status,
+   dependency counts and event summaries within your Kubernetes permissions.
+   Keep secrets out of messages. Raw logs and manifests are excluded. A
+   separately authorized log excerpt requires explicit selection. Kubernetes
+   changes still require review and approval.
+
+### Troubleshoot selection
+
+| Reason or status | Next step |
+| --- | --- |
+| `model_auth` | Check which credential pays and update that saved key. |
+| `model_id` | Check the exact model or deployment ID and whether this account can use it. |
+| `model_trust` | Have the operator verify the approved HTTPS destination, pinned address, TLS chain and provider binding. |
+| `model_metadata` | Check reachability from the backend and model listing permissions. |
+| HTTP 403 or 409 | Recheck the cluster, owner, audience, permissions and saved revision. Refresh before retrying. |
+| `ai_unavailable` or a failed policy lookup | Restore service and policy access. Never assume a cluster has no rules because a lookup failed. |
+| `ai_paused` or `ai_rate_limited` | Check Operations for a pause or capacity pressure before retrying. |
+| `ai_thread_quota` or `ai_content_quota` | Check saved conversations or retained content and review retention before deleting anything. |
 
 ## Review a model after upgrading
 
@@ -79,7 +124,7 @@ Upgrading keeps existing access rules in force. On a new installation
 without grants, connect a provider and select a model in **AI → AI Settings**.
 An existing cluster with grants continues to require them.
 
-1. In **AI → AI Settings**, select the existing model and agent on the
+1. In **AI → Operations → Governance**, select the existing model and agent on the
    intended cluster. Choose **Review simpler setup**. The comparison
    reuses the saved connection. It makes no model call and needs no key entry.
 2. Compare the destination, audience, data, tools, resource UIDs, approval
@@ -109,9 +154,11 @@ or receipts. Do not delete history to permit a downgrade.
 
 ## Set up a shared model with advanced controls
 
-With AI enabled, select the intended cluster and open **AI → AI Settings**.
-Expand **AI setup**. A saved shared connection stays on the server. You can
-reuse it without entering the key again or enabling personal credentials.
+Select the intended cluster and open **AI → Operations → Governance**.
+The **AI setup** checklist appears for incomplete governed setups. Use
+**Review readiness** to recheck an already configured setup. A saved shared
+connection stays on the server. You can reuse it without entering the key
+again or enabling personal credentials. These steps apply to governed models.
 
 1. Choose **Find models → Fetch models** in Routing. This contacts the
    provider for a catalog with the saved credential. It sends no prompt.
@@ -165,7 +212,9 @@ reuse it without entering the key again or enabling personal credentials.
    in `ai.destinationsSecret`. Keep the dedicated API token in a password
    manager. Save it in the connection once. Replacing the connection changes
    its revision and invalidates previous approvals.
-3. Under **Routing**, select a verified model or type its exact ID using
+3. For ordinary setup, return to [model selection](#connect-and-choose-a-model).
+   The remaining instructions apply to advanced governed deployments.
+   Under **Routing**, select a verified model or type its exact ID using
    forward slashes for provider paths. Ollama requires an approved private
    destination and a bare local name with an optional tag like `demo:latest`.
    The list comes from imported reports. Opening this page
@@ -176,7 +225,7 @@ reuse it without entering the key again or enabling personal credentials.
 4. Import the verified report and merge the exact route into
    [investigation approvals](../../backend/internal/ai/README.md#private-investigations)
    in `ai.investigationBindingsSecret`. Preserve other entries and use the
-   credential digest only. Restart the backend and refresh AI Settings.
+   credential digest only. Restart the backend and refresh Governance.
    Select **Check access** after configuring a budget and grant. If the
    operator changes the token, repeat verification for the new revision.
 
@@ -192,7 +241,7 @@ Personal keys are optional and require a connection that allows them.
 
 ## Read Operations
 
-Administrators can refresh **AI Settings → Operations**. The audited
+Administrators can refresh **Operations → Governance → Diagnostics**. The audited
 `GET /api/v1/ai/admin/operations` snapshot reports installation totals and
 local backend measurements. A recent poll in `lastWorkerAt` can come from any
 worker pool. Setup requires a shared or interactive poll within the last
@@ -251,6 +300,10 @@ Database tests exercise duplicate suppression for 100 synthetic alerts,
 real monitor admission during a pause, device revocation and gradual
 recovery. The enabled browser pass checks global pause and resume, a
 second account's denial and ordinary Kubernetes reads during a pause.
+Check fresh setup, upgrade and restore, private provider selection and
+shared gateway billing in the same run. The isolated recording fixture
+selects a local model and exercises a real worker with synthetic content.
+Verify the provider call count and the screened answer after reload.
 
 ### Operate monitors
 
@@ -348,6 +401,13 @@ cross-compilation provide no hardware measurements.
 
 ## Pilot and rollback
 
+To restore the previous navigation, pause admissions and drain or cancel
+in-flight work. Preserve uncertain dispatches and receipts. Restore the
+previous schema-compatible application and UI together. This navigation
+change requires no database downgrade. Retain keys, rules, budgets and
+history. Verify admin and viewer access plus ordinary Kubernetes reads before
+resuming. If a compatible release is unavailable, keep AI disabled.
+
 1. Verify the disabled installation, then allow one synthetic route. Test
    revocation, replay, budget exhaustion and cross-cluster denial.
 2. Obtain explicit pilot approval. Enable read-only access for participants,
@@ -401,7 +461,7 @@ calls on their existing limits.
 
 ### Investigation output and progress
 
-In **AI Settings → Agents**, edit a custom agent’s **Output token limit**.
+In **Operations → Governance → Show optional features → Agents**, edit a custom agent’s **Output token limit**.
 Set it to `0` for automatic sizing or choose 1–16,384 tokens per response.
 Automatic sizing requests 4,096 tokens for LM Studio and 1,024 for other
 providers. Existing agents without a saved value use automatic sizing.
@@ -425,7 +485,7 @@ and remaining run budget.
 
 ### Agent execution time and workload defaults
 
-In **AI Settings → Agents**, set the optional active-time limit to `0` for
+In **Operations → Governance → Show optional features → Agents**, set the optional active-time limit to `0` for
 no agent cap or choose 1–900 seconds. Built-in agents and new drafts default
 to zero. Published custom revisions keep their saved limits. The clock runs
 during queueing, evidence collection and model calls. It pauses during
@@ -438,7 +498,7 @@ Each job is bounded by the session, grant, applicable memory expiry and
 24-hour queue limit. Budgets, tool limits, worker concurrency and Stop still
 apply. After an uncertain outcome, inspect usage before trying again.
 
-1. Open **AI Settings → Cluster grants → Default agents**. Choose a published
+1. Open **Operations → Governance → Cluster grants → Default agents**. Choose a published
    assignment for each investigation type. For a Pod or Deployment, choose
    **Workload investigations** and an agent with the dependency graph tool.
 2. To let that assignment send read-only workload evidence without a prompt,

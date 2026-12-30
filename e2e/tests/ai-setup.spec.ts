@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { mockAIInvestigation } from "../fixtures/ai-investigate.ts";
+import { mockAIOverview } from "../fixtures/ai-governance.ts";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -28,7 +29,8 @@ test("Local model setup stays on the approved revision without provider requests
     };
     await req.fulfill({ json: { data: data[path] ?? [] } });
   });
-  await page.goto("/settings/ai");
+  await mockAIOverview(page);
+  await page.goto("/ai/operations#governance");
   await page.getByRole("button", { name: "Change model" }).click();
   await expect(page.getByLabel("Verified models")).toHaveValue("org/demo");
   await expect(page.getByLabel("Verified models")).not.toContainText("retired");
@@ -196,6 +198,7 @@ for (const review of [false, true]) {
         }
       });
       await page.goto("/settings/ai");
+      await page.getByRole("link", { name: "Governance", exact: true }).click();
       const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
       await expect(page.getByText("Key saved", { exact: true })).toBeVisible();
       await click("Find models");
@@ -360,7 +363,8 @@ test("Review saved Local SRE access, investigate and restore without entering a 
    }
    await route.fulfill({json:{data:data[path]??[]}});
  });
- await page.goto("/settings/ai");
+ await mockAIOverview(page);
+ await page.goto("/ai/operations#governance");
  const button=(name:string)=>page.getByRole("button",{name,exact:true});
  await button("Review simpler setup").press("Enter");
  const review=page.getByRole("region",{name:"Existing model access"});
@@ -392,7 +396,7 @@ test("Review saved Local SRE access, investigate and restore without entering a 
  await expect(panel).toContainText("Some dependencies could not be verified");
  await expect(panel.getByRole("region",{name:"Review transfer"})).toHaveCount(0);
  expect(starts).toEqual([expect.objectContaining({grantId,assignmentId,policyRev:2,target})]);
- await page.goto("/settings/ai");
+ await page.goto("/ai/operations#governance");
  await button("Review previous setup").click();
  await review.getByRole("checkbox",{name:/Confirm/}).check();
  await button("Restore previous setup").click();

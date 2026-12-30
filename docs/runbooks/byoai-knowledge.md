@@ -103,7 +103,8 @@ mixed summary. Recreate a summary using newly authorized evidence.
 ## Work with an investigation team
 
 Open **AI workspace** and select an existing, saved investigation.
-Choose **Share investigation**, write the summary you want colleagues to
+In the workspace, expand **Optional features**. Choose **Share investigation**,
+write the summary you want colleagues to
 see and enter account IDs or Kubernetes groups. The recipients open
 **Memory** and select the summary. An invitation conveys no approval rights.
 Only people who can still read every source can see the discussion.

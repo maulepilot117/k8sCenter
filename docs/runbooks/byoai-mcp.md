@@ -1,6 +1,6 @@
 # Review a remote MCP tool
 
-Use this pilot for a named user making a single read in **AI workspace → Remote tools**.
+Use this pilot for a named user making a single read in **AI workspace → Optional features → Remote tools**.
 Nothing runs on a schedule. Agents, chat and monitors cannot call these tools.
 With migration 63, [reviewed workflows](byoai-workflows.md) can pass mapped
 results between tools, including across destinations. Review each destination
@@ -22,7 +22,7 @@ No local process, stdio transport, prompt or resource retrieval is available.
    account to this audience and read scope. A hint or digest cannot prove how
    a remote service behaves. Require the server to validate audience and issuer
    and reject forwarded credentials. Follow the [MCP security guidance](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices).
-4. In **AI Settings → Tools → Review new tool**, verify the selected
+4. In **Operations → Governance → Show optional features → Tools → Review new tool**, verify the selected
    registration. Enter exact account IDs, one per line, for the server and
    the tool. Only accounts on both lists can use this approval. Record
    separate evidence for each decision, such as ticket numbers. Do not
@@ -111,7 +111,7 @@ extra properties and nested structures are unsupported. Return matching
 - Use **Revoke credential** to remove your local credential and previews.
   Revoke the bearer with the remote issuer separately. A global AI pause
   blocks new work and cancels in-flight work. It cannot recall bytes sent.
-- In **AI Settings → Tools**, inspect approval history. **Disable tool**
+- In **Operations → Governance → Show optional features → Tools**, inspect approval history. **Disable tool**
   ends access and removes all credentials and previews for that approval.
   Revocation and disable remain available during a pause.
 - Identity or definition drift and unsafe successful results trigger

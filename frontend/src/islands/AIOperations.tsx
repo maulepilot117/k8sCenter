@@ -1,5 +1,7 @@
 import {
+  lazy,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -18,6 +20,7 @@ import { ApiError } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { useExpired } from "@/src/components/ai/ConsentReview.tsx";
 import { Glyph } from "@/src/components/ai/Conversation.tsx";
+import { confirmDiscard } from "@/src/components/ai/confirmDiscard.ts";
 import {
   MonitorEditor,
   type MonitorFilter,
@@ -34,6 +37,54 @@ import {
 } from "@/src/lib/ai-session.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+
+const Governance = lazy(async () => ({
+  default: (await import("./AISettings.tsx")).Governance,
+}));
+
+function GovernancePanel({ scope }: { scope: PinnedScope }) {
+  const [open, setOpen] = useState(() => location.hash === "#governance");
+  useEffect(() => {
+    const follow = () => {
+      const next = location.hash === "#governance";
+      if (open && !next && !confirmDiscard()) {
+        history.replaceState(history.state, "", "#governance");
+        return;
+      }
+      setOpen(next);
+    };
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, [open]);
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (open) section.current?.scrollIntoView({ block: "start" });
+  }, [open]);
+  return (
+    <section id="governance" ref={section} className={panel}>
+      <Button
+        variant="secondary"
+        aria-expanded={open}
+        onClick={() => {
+          if (open && !confirmDiscard()) return;
+          history.replaceState(
+            history.state,
+            "",
+            location.pathname + location.search + (open ? "" : "#governance"),
+          );
+          setOpen(!open);
+        }}
+      >
+        Governance
+      </Button>
+      {open && (
+        <Suspense fallback={<p role="status">Loading governance…</p>}>
+          <Governance scope={scope} />
+        </Suspense>
+      )}
+    </section>
+  );
+}
 
 type FindingDetail = MonitorFinding & { destination?: string };
 type Client = ReturnType<typeof operationsAPI>;
@@ -231,6 +282,7 @@ function Operations({
       else if (revision === canaryRevision.current) setCanary(next.canary);
       setData(next);
       setUpdated(new Date().toLocaleTimeString());
+      return next;
     },
     [clusterId, generation],
   );
@@ -307,8 +359,9 @@ function Operations({
     () =>
       run(async (api, signal) => {
         setResult(undefined);
-        await snapshot(api, signal);
-        if (findingId) await openFinding(api, signal, findingId);
+        const next = await snapshot(api, signal);
+        if (next.monitoring && findingId)
+          await openFinding(api, signal, findingId);
       }),
     [run, snapshot, findingId, openFinding],
   );
@@ -351,6 +404,10 @@ function Operations({
   const inDetail = editing || !!monitor || !!finding;
   const overview = view === "operations";
   const pause = data?.paused;
+  const admin = administrator && data?.admin === true;
+  const approvals = data?.approvals?.filter(
+    (a) => a.kind !== "monitor" || data.monitoring,
+  );
   return (
     <div className="space-y-4 wrap-anywhere text-sm text-text-primary">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -370,6 +427,11 @@ function Operations({
           <a className={link} href="/ai">
             AI workspace
           </a>
+          {overview && data?.monitoring && (
+            <a className={link} href="/ai/monitors">
+              Monitors
+            </a>
+          )}
           {(!overview || filter || findingId) && (
             <a className={link} href="/ai/operations">
               All operations
@@ -378,11 +440,13 @@ function Operations({
           <Button
             variant="secondary"
             disabled={busy}
-            onClick={() => void refresh()}
+            onClick={() => {
+              if (confirmDiscard()) void refresh();
+            }}
           >
             Refresh
           </Button>
-          {overview && !filter && data?.admin && (
+          {overview && !filter && admin && (
             <Button
               variant={pause ? "primary" : "danger"}
               disabled={busy}
@@ -408,7 +472,7 @@ function Operations({
           }}
         />
       )}
-      {confirm && (
+      {admin && confirm && (
         <div className={panel}>
           <p className="mb-3">
             {pause
@@ -419,6 +483,8 @@ function Operations({
             variant={pause ? "primary" : "danger"}
             onClick={() =>
               void run(async (api, signal) => {
+                // Global pause must remain available even with unsaved edits.
+                if (pause && !confirmDiscard()) return;
                 setResult(undefined);
                 const response = await api.pause(!pause);
                 signal.throwIfAborted();
@@ -460,7 +526,7 @@ function Operations({
           available.
         </p>
       )}
-      {data?.activityLimited && (
+      {data?.monitoring && data.activityLimited && (
         <p role="status">
           Activity counts may be incomplete. Open a{" "}
           <a className={link} href="/ai/monitors">
@@ -469,12 +535,14 @@ function Operations({
           to check current access and runs.
         </p>
       )}
-      {view !== "approvals" && data && !data.monitoring && (
-        <p role="status">
-          Monitoring unavailable. Check installation settings.
-        </p>
-      )}
-      {data && inDetail && (
+      {(view === "monitors" || filter || findingId) &&
+        data &&
+        !data.monitoring && (
+          <p role="status">
+            Monitoring unavailable. Check installation settings.
+          </p>
+        )}
+      {data?.monitoring && inDetail && (
         <div ref={detail} tabIndex={-1} className={panel}>
           {editing && data.monitoring && (
             <MonitorEditor
@@ -504,6 +572,7 @@ function Operations({
               busy={busy}
               activate={() =>
                 void run(async (api, signal) => {
+                  if (!confirmDiscard()) return;
                   if (
                     monitor.state !== "draft" ||
                     !(Date.parse(monitor.preview?.expiresAt ?? "") > Date.now())
@@ -523,6 +592,7 @@ function Operations({
               }
               disable={() =>
                 void run(async (api, signal) => {
+                  if (!confirmDiscard()) return;
                   await api.disable(monitor);
                   signal.throwIfAborted();
                   setNotice("Monitor disabled.");
@@ -533,7 +603,7 @@ function Operations({
           )}
           {monitor?.state === "active" && (
             <>
-              {data.admin === true &&
+              {admin &&
                 data.simulation === true &&
                 data.monitoring &&
                 pause === false &&
@@ -584,6 +654,7 @@ function Operations({
               disabled={busy || !!pause}
               approve={() =>
                 void run(async (api, signal) => {
+                  if (!confirmDiscard()) return;
                   if (!(Date.parse(finding.expiresAt) > Date.now()))
                     throw new ApiError(409, 409, "Approval expired");
                   await api.approve(finding);
@@ -609,12 +680,13 @@ function Operations({
       {data && !filter && !findingId && (
         <>
           {overview && <Overview data={data} />}
+          {overview && admin && <GovernancePanel scope={scope} />}
           <div
             className={
               view === "approvals" ? undefined : "grid gap-4 xl:grid-cols-2"
             }
           >
-            {view !== "approvals" && (
+            {view !== "approvals" && data.monitoring && (
               <>
                 <Section
                   title={overview ? "Monitors" : "Configured monitors"}
@@ -705,9 +777,9 @@ function Operations({
             {view !== "monitors" && (
               <Section
                 title={overview ? "Approvals" : "Pending approvals"}
-                empty={!data.approvals?.length ? "No pending approvals." : ""}
+                empty={!approvals?.length ? "No pending approvals." : ""}
               >
-                {data.approvals?.map((a) => (
+                {approvals?.map((a) => (
                   <div className={row} key={a.id}>
                     <span>
                       {a.kind} · Expires {when(a.expiresAt)}

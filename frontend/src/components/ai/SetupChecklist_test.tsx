@@ -10,6 +10,9 @@ import {
 import { currencyMicros, showMoney } from "./setup.ts";
 
 setupDom({ browser: true });
+const { GovernanceHarness } = await import(
+  "@/src/test-utils/GovernanceHarness.tsx"
+);
 const { useAuth } = await import("@/lib/auth.ts");
 const { setAccessToken } = await import("@/lib/api.ts");
 const { default: AISettings } = await import("@/src/islands/AISettings.tsx");
@@ -159,7 +162,7 @@ test("local routing lists only current verified reports and guides operator appr
       { ...snapshot, model: "demo:" + "a".repeat(252) },
     ],
   };
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   click("Find models");
   const select = body().getByLabelText("Verified models") as HTMLSelectElement;
@@ -196,7 +199,7 @@ test("an incompatible sole report explains the error without an approval templat
   rows["admin/models"] = {
     capabilities: [{ ...snapshot, model: "demo:" + "a".repeat(252) }],
   };
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   click("Change model");
   expect(body().getByText(/256 characters/)).toBeTruthy();
@@ -208,7 +211,7 @@ test("Ollama needs internal trust before generating an approval", async () => {
     { ...route, kind: "ollama", endpoint: "https://model.test" },
   ];
   rows["admin/models"] = { capabilities: [snapshot] };
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   click("Change model");
   expect(
@@ -225,7 +228,7 @@ test("local setup rejects Ollama paths and source overrides and separates operat
       trustRef: "internal",
     },
   ];
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   click("Find models");
   const change = (value: string) =>
@@ -265,7 +268,7 @@ test("local setup rejects Ollama paths and source overrides and separates operat
   expect(body().queryByText("Review test")).toBeNull();
 });
 test("saved connection resumes, catalog only runs on request and suggests a budget", async () => {
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   expect(body().getByText("AI setup")).toBeTruthy();
   expect(calls.some((c) => c.path.includes("discover"))).toBe(false);
@@ -328,7 +331,7 @@ test("expired access or a replaced connection requires a new access check", asyn
     ],
   };
   rows["admin/models"] = { capabilities: [snapshot] };
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
   expect(body().getByText("Check expiry or level")).toBeTruthy();
   expect(
@@ -391,8 +394,9 @@ test("an active grant requires server eligibility, fresh worker, and sufficient 
     },
   };
   rows["admin/models/readiness"] = result;
-  render(<AISettings admin />);
+  render(<GovernanceHarness />);
   await settle();
+  click("Review readiness");
   click("Check access");
   await settle();
   expect(body().getByText(/No recent interactive/)).toBeTruthy();
@@ -437,4 +441,30 @@ test("an active grant requires server eligibility, fresh worker, and sufficient 
   click("Check access");
   await settle();
   expect(body().queryByRole("button", { name: "Open deployment" })).toBeNull();
+});
+
+test("verification keeps the current setup open for the first access check", async () => {
+  rows["admin/policies"] = { ...policies, grants: [grant] };
+  rows["admin/budgets"] = [{ startsAt: "2025-01-01", endsAt: "2099-01-01" }];
+  rows["admin/models/verify"] = {
+    confirmation: "one-use",
+    prompt: "test",
+    destination: route.endpoint,
+    expiresAt: "2099-01-01",
+  };
+  render(<GovernanceHarness />);
+  await settle();
+  click("Verify model");
+  click("Review test");
+  await settle();
+  rows["admin/models/verify"] = { verified: true, usageKnown: true };
+  rows["admin/models"] = { capabilities: [snapshot] };
+  click("Approve and run once");
+  await settle();
+  expect(body().getByText("Streaming verified")).toBeTruthy();
+  expect(body().getByRole("button", { name: "Check access" })).toBeTruthy();
+  click("Refresh");
+  await settle();
+  expect(body().getByText("Streaming verified")).toBeTruthy();
+  expect(calls.filter((c) => c.path === "admin/models/verify")).toHaveLength(2);
 });

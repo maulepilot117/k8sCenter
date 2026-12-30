@@ -112,14 +112,15 @@ export function ModelHome({
     const { signal } = c;
     async function load() {
       const catalog = await modelCatalog(clusterId, signal);
-      const connections = catalog.governed
-        ? []
-        : ((
-            await apiGet<Route[]>(
-              admin ? "/v1/ai/admin/connections" : "/v1/ai/me/connections",
-              { clusterId, signal },
-            )
-          ).data ?? []);
+      const connections =
+        catalog.governed && !admin
+          ? []
+          : ((
+              await apiGet<Route[]>(
+                admin ? "/v1/ai/admin/connections" : "/v1/ai/me/connections",
+                { clusterId, signal },
+              )
+            ).data ?? []);
       if (!signal.aborted) setData({ catalog, connections });
     }
     void load().catch(() => {
@@ -127,15 +128,14 @@ export function ModelHome({
     });
     return () => c.abort();
   }, [admin, clusterId, data, failed]);
-  if (data?.catalog.governed) return children(true);
+  if (data?.catalog.governed && !admin) return children(true);
   if (!data && !failed) return <p role="status">Loading AI settings…</p>;
-  const label = admin ? "Advanced settings" : "Usage and preferences";
+
   return (
     <div className="space-y-5 text-sm text-text-primary">
       {failed ? (
         <p role="alert">
-          Model access could not be checked. Refresh or open{" "}
-          {label.toLowerCase()} to manage connections.
+          Model access could not be checked. Refresh to try again.
         </p>
       ) : (
         data &&
@@ -148,14 +148,21 @@ export function ModelHome({
                   Saved personal key {payer.label} for your default model.
                 </p>
               )}
-            <Picker
-              {...data}
-              admin={admin}
-              clusterId={clusterId}
-              reload={reload}
-            />
+            {data.catalog.governed ? (
+              <p>
+                Cluster policies control model access. Review your allowed
+                models in AI Preferences or manage grants in Governance.
+              </p>
+            ) : (
+              <Picker
+                {...data}
+                admin={admin}
+                clusterId={clusterId}
+                reload={reload}
+              />
+            )}
             <Connections
-              simple
+              simple={!data.catalog.governed}
               admin={admin}
               settings={{
                 connections: data.connections,
@@ -167,16 +174,18 @@ export function ModelHome({
         )
       )}
       <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            if (advanced) reload();
-            setAdvanced(!advanced);
-          }}
-        >
-          {advanced ? "Back to model selection" : label}
-        </Button>
+        {!admin && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              if (advanced) reload();
+              setAdvanced(!advanced);
+            }}
+          >
+            {advanced ? "Back to model selection" : "Usage and preferences"}
+          </Button>
+        )}
         {!advanced && (
           <Button size="sm" variant="ghost" onClick={() => reload()}>
             Refresh

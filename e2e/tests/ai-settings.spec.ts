@@ -47,6 +47,10 @@ test("AI Settings isolates personal keys and restricts administration", async ({
   await expectCleanAIStorage(page);
 
   await page.goto("/settings/ai");
+  await expect(page.getByRole("tab", { name: "Agents" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Governance", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Cluster grants" })).toBeVisible();
+  await page.getByRole("button", { name: "Show optional features" }).click();
   await page.getByRole("tab", { name: "Agents" }).click();
   const published = page.getByRole("row").filter({ hasText: /published/i });
   await published.getByRole("button", { name: "Clone" }).click();
@@ -75,6 +79,14 @@ test("AI Settings isolates personal keys and restricts administration", async ({
   await viewer.goto("/settings/ai");
   await expect(viewer.getByText("Only administrators can manage AI settings.")).toBeVisible();
   await expect(viewer.getByRole("button", { name: /Add connection|Clone|Disable/ })).toHaveCount(0);
+  const adminReads: string[] = [];
+  viewer.on("request", (req) => {
+    if (req.method() === "GET" && req.url().includes("/api/v1/ai/admin/")) adminReads.push(req.url());
+  });
+  await viewer.goto("/ai/operations#governance");
+  await expect(viewer.getByText("Your usage across clusters")).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "Governance" })).toHaveCount(0);
+  expect(adminReads).toEqual([]);
 
   const path = "/api/v1/ai/admin/connections";
   const data = { operationId: randomUUID(), kind: "litellm", endpoint: gateway, allowPersonal: true };

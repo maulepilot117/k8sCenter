@@ -122,6 +122,8 @@ export default function SecondaryNav({ currentPath }: SecondaryNavProps) {
   const totalItems = domain.groups.reduce((sum, g) => sum + g.items.length, 0);
 
   const isActive = (it: NavItem) =>
+    (it.href === "/ai/operations" && /^\/ai\/monitors\/?$/.test(currentPath)) ||
+    (it.href === "/ai" && /^\/ai\/workflows\/?$/.test(currentPath)) ||
     currentPath === it.href ||
     currentPath === `${it.href}/` ||
     (it.href !== "/ai" && currentPath.startsWith(`${it.href}/`));

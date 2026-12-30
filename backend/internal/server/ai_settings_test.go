@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -81,6 +82,54 @@ func settingsFixture(t *testing.T) (*ai.Service, *settingsStore, *aiClients) {
 	svc.Router = &ai.Router{Store: store, Policies: store, Destinations: &ai.DestinationPolicy{}}
 	svc.Agents = &ai.Registry{Store: store, Tools: ai.NativeTools()}
 	return svc, store, clients
+}
+
+func TestAIOptionalGovernance(t *testing.T) {
+	svc, store, clients := settingsFixture(t)
+	srv, admin, user := aiAuditServer(t, svc)
+	disabled := testServer(t)
+	// Direct requests bypass navigation. A missing optional service must not
+	// expose input validation or availability to a non-administrator.
+	for _, route := range []struct{ method, path string }{
+		{"GET", "operations"}, {"GET", "audit"}, {"GET", "policies"},
+		{"PUT", "policies"}, {"POST", "budgets"}, {"GET", "agents"},
+		{"POST", "workflows"}, {"POST", "tools/mcp"}, {"POST", "monitors/id/events"},
+		{"PUT", "model-access"}, {"POST", "model-access/preview"}, {"POST", "model-access/apply"},
+	} {
+		path := "/api/v1/ai/admin/" + route.path
+		if got := aiRequest(t, srv, user, route.method, path, "").Code; got != 403 {
+			t.Errorf("%s %s as user = %d, want 403", route.method, path, got)
+		}
+		if got := aiRequest(t, disabled, admin, route.method, path, "").Code; got != 404 {
+			t.Errorf("%s %s with AI disabled = %d, want 404", route.method, path, got)
+		}
+	}
+	for _, path := range []string{"memory", "monitors", "tools/mcp", "workflows"} {
+		if got := aiRequest(t, srv, user, "GET", "/api/v1/ai/"+path, "").Code; got != 503 {
+			t.Errorf("GET %s without its backing service = %d, want 503", path, got)
+		}
+		if got := aiRequest(t, disabled, user, "GET", "/api/v1/ai/"+path, "").Code; got != 404 {
+			t.Errorf("GET %s with AI disabled = %d, want 404", path, got)
+		}
+	}
+
+	// Fail a policy read after a successful lookup in this same session.
+	if got := aiRequest(t, srv, user, "GET", settingsPath, ""); got.Code != 200 || !strings.Contains(got.Body.String(), `"agentId":"general"`) {
+		t.Fatal("expected a visible governed model before the policy failure")
+	}
+	before := len(clients.dyn.Actions())
+	store.p.ClusterID = "other" // aiMemoryStore.Policies returns an error for local
+	for _, rec := range []*httptest.ResponseRecorder{
+		aiRequest(t, srv, user, "GET", settingsPath, ""),
+		aiRequest(t, srv, admin, "GET", adminPath, ""),
+	} {
+		if rec.Code != 503 || !strings.Contains(rec.Body.String(), "ai_unavailable") || strings.Contains(rec.Body.String(), "general") {
+			t.Errorf("policy failure returned %d %s", rec.Code, rec.Body)
+		}
+	}
+	if len(clients.dyn.Actions()) != before {
+		t.Error("target read despite policy failure")
+	}
 }
 
 func TestAISettingsVisibility(t *testing.T) {

@@ -10,6 +10,7 @@ import {
   createBudget,
   type Grant,
   loadAISettings,
+  modelCatalog,
   type PolicyRule,
   type PolicySet,
   replaceGrants,
@@ -31,6 +32,7 @@ import { AgentDefaults } from "@/src/components/ai/AgentDefaults.tsx";
 import { AgentEditor } from "@/src/components/ai/AgentEditor.tsx";
 import { AIOperations } from "@/src/components/ai/AIOperations.tsx";
 import { Connections } from "@/src/components/ai/Connections.tsx";
+import { confirmDiscard as discard } from "@/src/components/ai/confirmDiscard.ts";
 import {
   type GrantSelection,
   GrantSetup,
@@ -66,16 +68,14 @@ const row =
   "flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle py-3";
 const adminTabs = [
   "Connections",
-  "Agents",
-  "Tools",
-  "Workflows",
   "Routing",
   "Cluster grants",
   "Budgets",
   "Retention",
-  "Operations",
+  "Diagnostics",
   "Audit",
 ];
+const optionalTabs = ["Agents", "Tools", "Workflows"];
 const personalTabs = ["Connections", "Preferences", "Usage"];
 
 export default function AISettings({ admin }: { admin: boolean }) {
@@ -103,6 +103,14 @@ export default function AISettings({ admin }: { admin: boolean }) {
             : "Manage your credentials and check which models you can use."
         }
       >
+        {admin && administrator && (
+          <a
+            href="/ai/operations#governance"
+            className="text-sm font-medium text-accent hover:underline"
+          >
+            Governance
+          </a>
+        )}
         {admin ? (
           <a
             className="text-sm font-medium text-accent hover:underline"
@@ -131,25 +139,47 @@ export default function AISettings({ admin }: { admin: boolean }) {
           admin={admin}
           clusterId={scope.clusterId}
         >
-          {(governed) => (
-            <Workspace admin={admin} governed={governed} scope={scope} />
-          )}
+          {(governed) =>
+            !admin && (
+              <Workspace
+                admin={false}
+                personalGoverned={governed}
+                scope={scope}
+              />
+            )
+          }
         </ModelHome>
       )}
     </>
   );
 }
 
+export function Governance({ scope }: { scope: PinnedScope }) {
+  const user = useSignalValue(useAuth().user);
+  if (!user?.aiEnabled || !user.roles?.includes("admin"))
+    return (
+      <Alert variant="info">Only administrators can manage AI settings.</Alert>
+    );
+  return <Workspace key={scope.key} admin scope={scope} />;
+}
+
 function Workspace({
   admin,
-  governed,
   scope,
+  personalGoverned = false,
 }: {
   admin: boolean;
-  governed: boolean;
   scope: PinnedScope;
+  personalGoverned?: boolean;
 }) {
-  const tabs = admin ? adminTabs : personalTabs;
+  const [optional, setOptional] = useState(false);
+  const [review, setReview] = useState(false);
+  const [governed, setGoverned] = useState(personalGoverned);
+  const tabs = admin
+    ? optional
+      ? [...adminTabs, ...optionalTabs]
+      : adminTabs
+    : personalTabs;
   const [tab, setTab] = useState(0);
   const [pick, setPick] = useState<Choice>(emptyChoice);
   const [usageUnknown, setUsageUnknown] = useState(false);
@@ -160,7 +190,22 @@ function Workspace({
   const [recovery, setRecovery] = useState<"hidden" | "available" | "open">(
     "hidden",
   );
+  const setup =
+    result && typeof result !== "string" ? setupFor(result, pick) : null;
+  const inProgress =
+    admin &&
+    governed &&
+    setup &&
+    !(
+      setup.active &&
+      setup.verified &&
+      setup.budget &&
+      setup.route?.hasCredential
+    );
   const reload = () => {
+    // Finishing verification must leave the first access check in reach.
+    // The scope-keyed workspace forgets this disclosure when the user leaves.
+    if (inProgress) setReview(true);
     setOpening(0);
     setRecovery("hidden");
     setSelection("");
@@ -170,27 +215,37 @@ function Workspace({
     if (result !== null) return;
     const controller = new AbortController();
     const { signal } = controller;
-    loadAISettings(signal, admin).then(
-      (data) => {
-        if (!signal.aborted) setResult(data);
-      },
-      (error) => {
-        if (!signal.aborted) {
-          if (admin && error instanceof ApiError && error.status >= 500)
-            setRecovery("available");
-          setResult(settingsError(error));
+    async function load() {
+      let checkingCatalog = admin;
+      try {
+        if (admin) {
+          const catalog = await modelCatalog(scope.clusterId, signal);
+          if (signal.aborted) return;
+          setGoverned(catalog.governed);
+          checkingCatalog = false;
         }
+        const data = await loadAISettings(signal, admin);
+        if (!signal.aborted) setResult(data);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (
+          admin &&
+          error instanceof ApiError &&
+          error.status >= 500 &&
+          error.status < 600
+        )
+          setRecovery("available");
+        setResult(
+          checkingCatalog
+            ? "Model access could not be checked. Refresh to try again."
+            : settingsError(error),
+        );
         controller.abort();
-      },
-    );
+      }
+    }
+    void load();
     return () => controller.abort();
-  }, [admin, result]);
-  if (result === null)
-    return (
-      <p role="status" className={hint}>
-        Loading AI settings…
-      </p>
-    );
+  }, [admin, result, scope.clusterId]);
   if (typeof result === "string")
     return (
       <>
@@ -217,21 +272,23 @@ function Workspace({
         )}
       </>
     );
+  if (result === null || !setup)
+    return (
+      <p role="status" className={hint}>
+        Loading AI settings…
+      </p>
+    );
   const props = { settings: result, reload, admin };
   const name = tabs[tab];
-  const setup = setupFor(result, pick);
   const sharedModels = result.models.filter(
     (m) => !result.connections.some((c) => !c.shared && c.id === m.routeId),
   );
-  function discard() {
-    return (
-      !document.querySelector("#ai-panel form[data-edited]") ||
-      window.confirm("Discard your unsaved changes?")
-    );
-  }
   function go(title: string) {
-    const next = tabs.indexOf(title);
+    const next = admin
+      ? [...adminTabs, ...optionalTabs].indexOf(title)
+      : tabs.indexOf(title);
     if (next < 0 || !discard()) return;
+    if (optionalTabs.includes(title)) setOptional(true);
     setOpening(title === "Cluster grants" ? (i) => i + 1 : 0);
     setConflict(false);
     setTab(next);
@@ -266,7 +323,12 @@ function Workspace({
             m.policyRev === result.policies?.revision &&
             m.grantId === setup.grant?.id &&
             (m.assignmentId ?? "") === (setup.assignment?.id ?? ""),
-        ) && (
+        ) &&
+        (!review && !inProgress ? (
+          <Button variant="ghost" size="sm" onClick={() => setReview(true)}>
+            Review readiness
+          </Button>
+        ) : (
           <SetupChecklist
             key={choiceKey}
             setup={setup}
@@ -279,7 +341,7 @@ function Workspace({
             }}
             go={go}
           />
-        )}
+        ))}
       {usageUnknown && (
         <Alert variant="warning">
           The model passed the test, but the provider did not report usage. The
@@ -335,6 +397,15 @@ function Workspace({
             </button>
           ))}
         </div>
+        {admin && !optional && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setOptional(true)}
+          >
+            Show optional features
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="sm"
@@ -362,7 +433,7 @@ function Workspace({
       >
         {name === "Connections" && (
           <>
-            {!admin && (
+            {!admin && governed && (
               <section className="space-y-2 rounded-lg border border-border-subtle p-3">
                 <h2 className={heading}>Shared access</h2>
                 {result.modelError || result.incomplete ? (
@@ -490,12 +561,13 @@ function Workspace({
           <Retention retention={result.retention} reload={reload} />
         )}
         {name === "Audit" && <Audit audit={result.audit} />}
-        {admin && name === "Operations" && <AIOperations />}
+        {admin && name === "Diagnostics" && <AIOperations />}
         {name === "Preferences" &&
           (result.modelError ? (
             <Alert variant="warning">{result.modelError}</Alert>
           ) : (
             <Preferences
+              governed={governed}
               scope={scope}
               settings={result}
               selection={selection}
@@ -521,12 +593,14 @@ function Workspace({
 }
 
 function Preferences({
+  governed,
   scope,
   settings,
   selection,
   select,
   invalidate,
 }: {
+  governed: boolean;
   scope: PinnedScope;
   settings: Settings;
   selection: string;
@@ -534,13 +608,20 @@ function Preferences({
   invalidate: (message: string, fatal: boolean) => void;
 }) {
   const [index, setIndex] = useState(selection);
+  const [optional, setOptional] = useState(false);
   const { busy, run } = useEditorRequest();
   const model = index === "" ? undefined : settings.models[Number(index)];
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className={heading}>Model access</h2>
-        <MemoryPanel scope={scope} key={scope.key} />
+        {optional ? (
+          <MemoryPanel scope={scope} key={scope.key} />
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => setOptional(true)}>
+            Show optional features
+          </Button>
+        )}
       </div>
       {settings.incomplete && (
         <Alert variant="warning">
@@ -548,7 +629,12 @@ function Preferences({
           again.
         </Alert>
       )}
-      {!settings.models.length ? (
+      {!governed ? (
+        <p className={hint}>
+          Use Back to model selection to choose your default model and review
+          who pays.
+        </p>
+      ) : !settings.models.length ? (
         <p className={hint}>No models are available for this cluster.</p>
       ) : (
         <>

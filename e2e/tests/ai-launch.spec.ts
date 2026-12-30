@@ -30,7 +30,8 @@ if (process.env.E2E_AI_ENABLED === "1") {
     });
     expect(viewer.status()).toBe(403);
     await page.route(`**${path}`, (route) => route.continue());
-    await page.getByRole("tab", { name: "Operations" }).click();
+    await page.goto("/ai/operations#governance");
+    await page.getByRole("tab", { name: "Diagnostics" }).click();
     await expect(page.getByRole("tabpanel")).toContainText("Worker disabled");
     const list = await page.request.get("/api/v1/resources/namespaces", {
       headers,
@@ -135,7 +136,8 @@ test("AI Launch keeps ordinary reads available through worker, provider and audi
     });
   });
   const panel = page.getByRole("tabpanel");
-  await page.getByRole("tab", { name: "Operations" }).click({ timeout: 6000 });
+  await page.getByRole("link", { name: "Governance", exact: true }).click();
+  await page.getByRole("tab", { name: "Diagnostics" }).click({ timeout: 6000 });
   await expect(panel).toContainText("Pressure normal · recent worker poll");
   for (const [scenario, expected] of [
     ["worker", "No recent worker poll"],
@@ -151,13 +153,14 @@ test("AI Launch keeps ordinary reads available through worker, provider and audi
     await expect(panel).not.toContainText("CANARY");
     if (scenario === "provider") {
       // An operator can still disable the agent during a simulated outage.
+      await page.getByRole("button", { name: "Show optional features" }).click();
       await page.getByRole("tab", { name: "Agents" }).click();
       await page.getByRole("button", { name: "Disable", exact: true }).click();
       await page.getByRole("button", { name: "Confirm disable" }).click();
       await expect(
         page.getByRole("row").filter({ hasText: /disabled/i }),
       ).toContainText("SRE");
-      await page.getByRole("tab", { name: "Operations" }).click();
+      await page.getByRole("tab", { name: "Diagnostics" }).click();
       await expect(panel).toContainText(expected);
     }
     await ordinary();
@@ -171,6 +174,6 @@ test("AI Launch keeps ordinary reads available through worker, provider and audi
     ai.viewer.page.getByText("Only administrators can manage AI settings."),
   ).toBeVisible();
   await expect(
-    ai.viewer.page.getByRole("tab", { name: "Operations" }),
+    ai.viewer.page.getByRole("link", { name: "Governance" }),
   ).toHaveCount(0);
 });

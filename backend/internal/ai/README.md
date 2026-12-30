@@ -43,6 +43,20 @@ identical retries. An empty `grants` array revokes all routes for that registrat
 
 ## Settings
 
+For the [operator walkthrough](../../../docs/runbooks/byoai.md#connect-and-choose-a-model),
+start in AI Settings or My Preferences. `GET /api/v1/ai/me/models` supplies
+the authenticated catalog and governed state for the selected cluster.
+An unavailable catalog must never enable a simpler access path. Connection
+owners manage the audience, payer and evidence scope. Personal defaults
+do not confer access to another user's key or to Kubernetes resources.
+
+Operations exposes personal usage. The Governance panel requires both an
+administrator session and an administrator overview for the current cluster.
+Admin routes enforce authorization independently of the UI. Optional editors
+do not activate monitoring, publish tools, share memory or issue inference
+requests when opened. Existing policy, expiry, budget and approval checks
+continue to apply when the editors are hidden.
+
 `GET /api/v1/ai/me/settings` lists eligible model and agent choices for
 the current user and cluster. It checks current Kubernetes access, agent
 publication and routing policy. It returns the effective fields, tools,

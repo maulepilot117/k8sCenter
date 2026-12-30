@@ -10,6 +10,12 @@ if (endpoint && process.env.E2E_AI_ENABLED === "1" && process.env.CI === "true")
     page,
   }) => {
     test.setTimeout(120_000);
+    const optionalReads: string[] = [];
+    page.on("request", (req) => {
+      const path = new URL(req.url()).pathname;
+      if (/^\/api\/v1\/ai\/(?:admin\/(?:agents|policies|tools|workflows|budgets|audit)|monitors|memory|tools|workflows)(?:\/|$)/.test(path))
+        optionalReads.push(path);
+    });
     await page.goto("/settings/ai");
     const headers = await getAuthHeaders(page);
     await expect
@@ -25,6 +31,7 @@ if (endpoint && process.env.E2E_AI_ENABLED === "1" && process.env.CI === "true")
       .toBe(true);
 
     await page.getByRole("button", { name: "Add connection" }).click();
+    await expect(page.getByRole("tab", { name: "Cluster grants" })).toHaveCount(0);
     await page.getByRole("combobox", { name: "Provider", exact: true }).selectOption("lm-studio");
     await page.getByLabel("Endpoint", { exact: true }).fill(endpoint);
     await page.getByLabel("Trust reference (optional)").fill("internal");
@@ -57,5 +64,6 @@ if (endpoint && process.env.E2E_AI_ENABLED === "1" && process.env.CI === "true")
     const body = await detail.text();
     expect(body).toContain("[Sensitive value removed]");
     expect(body).not.toContain("synthetic-canary");
+    expect(optionalReads).toEqual([]);
   });
 }

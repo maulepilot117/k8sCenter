@@ -14,8 +14,6 @@ const destinations = [
   ["Workspace", "/ai"],
   ["Investigations", "/ai/investigations"],
   ["Operations", "/ai/operations"],
-  ["Monitors", "/ai/monitors"],
-  ["Workflows", "/ai/workflows"],
   ["Approvals", "/ai/approvals"],
   ["My Preferences", "/settings/ai-preferences"],
   ["AI Settings", "/settings/ai"],
@@ -26,6 +24,8 @@ test("AI owns the workspace, focused views and existing configuration links", ()
     expect(getActiveDomain(path)).toBe("ai");
     expect(getActiveDomain(`${path}/`)).toBe("ai");
   }
+  for (const path of ["/ai/monitors", "/ai/workflows/"])
+    expect(getActiveDomain(path)).toBe("ai");
   expect(getActiveDomain("/air")).not.toBe("ai");
   expect(getActiveDomain("/settings/ai-extra")).toBe("settings");
   expect(getActiveDomain("/settings/general")).toBe("settings");
@@ -35,6 +35,12 @@ test("search has one authorized result per destination with AI labels", () => {
   for (const admin of [true, false]) {
     for (const enabled of [true, false]) {
       const index = buildSearchIndex(admin, enabled);
+      expect(
+        index.some(
+          (item) =>
+            item.href === "/ai/monitors" || item.href === "/ai/workflows",
+        ),
+      ).toBe(false);
       for (const [, path] of destinations) {
         const matches = index.filter((item) => item.href === path);
         const visible = enabled && (admin || path !== "/settings/ai");
@@ -97,7 +103,11 @@ test("rail and menu react to access changes and highlight only the current page"
       auth.user.value = { ...user, roles: ["user"], aiEnabled: true };
     });
     expect(link("AI Settings")).toBeNull();
-    expect(link("Monitors")?.getAttribute("aria-current")).toBe("page");
+    expect(link("Monitors")).toBeNull();
+    expect(link("Operations")?.getAttribute("aria-current")).toBe("page");
+    view.rerender(menu("/ai/workflows"));
+    expect(link("Workflows")).toBeNull();
+    expect(link("Workspace")?.getAttribute("aria-current")).toBe("page");
     expect(link("My Preferences")?.getAttribute("href")).toBe(
       "/settings/ai-preferences",
     );

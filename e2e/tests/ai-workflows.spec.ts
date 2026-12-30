@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 import { mockAIWorkspace } from "../fixtures/ai-workspace.ts";
+import { mockAIOverview } from "../fixtures/ai-governance.ts";
 
 test.use({ storageState: { cookies: [], origins: [] } });
 test("Workflows preview mapped values and require fresh consent after a pause", async ({
@@ -205,7 +206,9 @@ test("Workflows preview mapped values and require fresh consent after a pause", 
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   const field = (name: string) => page.getByLabel(name, { exact: true });
-  await page.goto("/settings/ai");
+  await mockAIOverview(page);
+  await page.goto("/ai/operations#governance");
+  await button("Show optional features").click();
   await page.getByRole("tab", { name: "Workflows", exact: true }).click();
   await button("New workflow").click();
   await field("Workflow ID").fill(definition.id);
@@ -224,6 +227,7 @@ test("Workflows preview mapped values and require fresh consent after a pause", 
   ).toBeVisible();
   expect(calls).toBe(0);
   await page.goto("/ai");
+  await button("Optional features").click();
   await button("Workflows").click();
   await button("Start run").click();
   await button("Preview step").click();

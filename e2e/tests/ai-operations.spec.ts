@@ -14,6 +14,10 @@ if (process.env.E2E_AI_ENABLED === "1") {
     const root = "/api/v1/ai";
     const headers = await getAuthHeaders(page);
     const viewer = bearerHeaders(ai.viewer.token);
+    for (const path of ["policies", "agents", "tools", "budgets", "audit", "connections"]) {
+      const direct = await page.request.get(root + "/admin/" + path, { headers: viewer });
+      expect(direct.status(), path).toBe(403);
+    }
     const post = (path: string, auth = headers) =>
       page.request.post(root + path, { headers: auth, data: {} });
     expect((await post("/admin/pause", viewer)).status()).toBe(403);

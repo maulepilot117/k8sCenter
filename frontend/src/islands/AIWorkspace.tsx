@@ -109,6 +109,7 @@ function Workspace({ scope }: { scope: PinnedScope }) {
   const [serial, setSerial] = useState(0);
   const [revision, refresh] = useState(0);
   const [latest, setLatest] = useState<ThreadSummary>();
+  const [optional, setOptional] = useState(false);
   const [mobileHistory, setHistory] = useState(false);
   const [memoryId, setMemoryId] = useState<string>();
   const select = useCallback((id?: string) => {
@@ -160,18 +161,36 @@ function Workspace({ scope }: { scope: PinnedScope }) {
         </h1>
         {simple === false && (
           <div className="flex flex-wrap items-center gap-2">
-            <MemoryPanel
-              key={serial}
-              scope={scope}
-              thread={latest?.id === id ? id : undefined}
-              onUse={(item) => {
-                select();
-                setMemoryId(item);
-              }}
-            />
-            <RemoteTools scope={scope} />
-            <Workflows scope={scope} />
             <WorkloadReview workspace />
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-expanded={optional}
+              onClick={() => setOptional(!optional)}
+            >
+              Optional features
+            </Button>
+            {optional && (
+              <>
+                <MemoryPanel
+                  key={serial}
+                  scope={scope}
+                  thread={latest?.id === id ? id : undefined}
+                  onUse={(item) => {
+                    select();
+                    setMemoryId(item);
+                  }}
+                />
+                <RemoteTools scope={scope} />
+                <Workflows scope={scope} />
+                <a
+                  className="text-sm text-accent hover:underline"
+                  href="/ai/workflows"
+                >
+                  All workflows
+                </a>
+              </>
+            )}
           </div>
         )}
         <button
