@@ -421,6 +421,75 @@ for (const mode of ["selected", "single", "all"] as const) {
   });
 }
 
+test("refresh guards unsaved automatic workload reads until the checkbox is restored", async () => {
+  const rule = {
+    effect: "allow",
+    profile: "restricted",
+    targets: ["apps/v1/deployments/prod/api/uid"],
+    namespaces: ["prod"],
+    fields: ["prompt", "instructions", "output", "graph"],
+    tools: ["dependency-graph"],
+    expiresAt: model.expiresAt,
+  };
+  data["admin/connections"] = [{ ...routeForRollback, revision: 1 }];
+  data["admin/agents"] = [
+    {
+      id: "sre",
+      revision: 1,
+      activeRev: 1,
+      state: "published",
+      config: { name: "SRE", maxLevel: 1, tools: [{ id: "dependency-graph" }] },
+    },
+  ];
+  data["admin/policies"] = {
+    ...policies,
+    grants: [
+      {
+        id: "g",
+        routeId: "route",
+        routeRev: 1,
+        rules: [rule],
+        assignments: [
+          {
+            id: "a",
+            agentId: "sre",
+            agentRev: 1,
+            model: model.model,
+            defaultFor: ["workload"],
+            autoReadWorkload: true,
+          },
+        ],
+      },
+    ],
+  };
+  render(<GovernanceHarness />);
+  await settle();
+  tab("Cluster grants");
+  const toggle = () =>
+    body().getByLabelText(/Allow read-only workload/) as HTMLInputElement;
+  const previous = window.confirm;
+  let prompts = 0;
+  window.confirm = () => {
+    prompts++;
+    return false;
+  };
+  try {
+    expect(toggle().checked).toBe(true);
+    fireEvent.click(toggle());
+    click("Refresh");
+    await settle();
+    expect(prompts).toBe(1);
+    expect(toggle().checked).toBe(false);
+    fireEvent.click(toggle());
+    click("Refresh");
+    await settle();
+    expect(prompts).toBe(1);
+    expect(calls.filter((c) => c.path === "admin/policies")).toHaveLength(2);
+  } finally {
+    window.confirm = previous;
+  }
+});
+
 test("Changing strict mode preserves workload limits and a group name with commas", async () => {
   const groups = ["CN=review,OU=engineering"];
   const workload = {

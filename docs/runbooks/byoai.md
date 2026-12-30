@@ -69,7 +69,8 @@ Disabling AI hides both the AI section and the assistant button.
 - **Workspace** starts a conversation. **Investigations** reopens saved threads.
   On governed clusters, expand **Optional features** to access memory, remote
   tools and workflows. Existing bookmarks to `/ai/workflows` still work.
-- **Operations** shows personal usage and activity for the selected cluster.
+- **Operations** shows your account-wide usage. Activity covers only the
+  selected cluster.
   Open **Monitors** when monitoring is available. Existing monitor bookmarks
   use `/ai/monitors`. Creating a monitor requires separate activation and
   scoped authority. Use **Approvals** for pending requests.

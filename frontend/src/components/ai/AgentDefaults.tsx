@@ -248,6 +248,7 @@ export function AgentDefaults({
   return (
     <fieldset
       className="space-y-3 rounded-lg border border-border-subtle p-4"
+      data-edited={changed || undefined}
       disabled={busy}
     >
       <legend className="px-1 font-semibold">Default agents</legend>
