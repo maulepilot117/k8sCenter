@@ -35,6 +35,11 @@ func queueLogLine(ch chan string, queued *atomic.Int64, line []byte) bool {
 	return true
 }
 
+type logLineFrame struct {
+	Data string `json:"data"`
+	Type string `json:"type"`
+}
+
 // logSubRequest is the filter message sent by the client after auth.
 type logSubRequest struct {
 	Container  string `json:"container"`
@@ -343,10 +348,7 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-			if err := conn.WriteJSON(map[string]any{
-				"type": "log",
-				"data": line,
-			}); err != nil {
+			if err := conn.WriteJSON(logLineFrame{Data: line, Type: "log"}); err != nil {
 				s.Logger.Debug("log ws write failed", "error", err)
 				return
 			}

@@ -64,7 +64,7 @@ const (
 type MemoryStore struct {
 	mu      sync.RWMutex
 	active  map[string]*AlertEvent // keyed by fingerprint
-	history []AlertEvent           // sorted by receivedAt descending
+	history []AlertEvent           // append-only within a backing array, oldest first
 	nextID  int64
 }
 
@@ -129,9 +129,6 @@ func (s *MemoryStore) ActiveAlerts(_ context.Context) ([]AlertEvent, error) {
 
 // List returns paginated alert history matching the given options.
 func (s *MemoryStore) List(_ context.Context, opts ListOptions) ([]AlertEvent, string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = defaultListLimit
@@ -156,16 +153,27 @@ func (s *MemoryStore) List(_ context.Context, opts ListOptions) ([]AlertEvent, s
 		}
 	}
 
+	// Writers only append beyond the snapshot or replace the slice on
+	// prune/eviction. Never compact in place: readers retain the old array.
+	// ReceivedAt is wall time and can regress, so a binary seek is unsafe.
+	s.mu.RLock()
+	history := s.history
+	s.mu.RUnlock()
+
+	name := strings.ToLower(opts.AlertName)
+	var cursorSeq int64
+	if cursorID != "" {
+		cursorSeq = idSeq(cursorID)
+	}
 	var result []AlertEvent
-	// Iterate in reverse (newest first)
-	for i := len(s.history) - 1; i >= 0; i-- {
-		event := s.history[i]
+	for i := len(history) - 1; i >= 0; i-- {
+		event := history[i]
 		// Skip entries at or before cursor (using composite key to handle timestamp collisions)
 		if !cursorTime.IsZero() {
 			if event.ReceivedAt.After(cursorTime) {
 				continue
 			}
-			if event.ReceivedAt.Equal(cursorTime) && (cursorID == "" || idSeq(event.ID) >= idSeq(cursorID)) {
+			if event.ReceivedAt.Equal(cursorTime) && (cursorID == "" || idSeq(event.ID) >= cursorSeq) {
 				continue
 			}
 		}
@@ -177,7 +185,7 @@ func (s *MemoryStore) List(_ context.Context, opts ListOptions) ([]AlertEvent, s
 		if opts.Namespace != "" && event.Namespace != opts.Namespace {
 			continue
 		}
-		if opts.AlertName != "" && !strings.Contains(strings.ToLower(event.AlertName), strings.ToLower(opts.AlertName)) {
+		if name != "" && !strings.Contains(strings.ToLower(event.AlertName), name) {
 			continue
 		}
 		if opts.Severity != "" && event.Severity != opts.Severity {

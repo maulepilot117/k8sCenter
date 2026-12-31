@@ -61,9 +61,16 @@ func TestBroadcastStalledSubscriberDoesNotBlockHealthyPeer(t *testing.T) {
 	key := subKey{Kind: "pods"}
 	h.clients[slow], h.clients[fast] = true, true
 	h.clientCount.Store(2)
-	h.subscriptions[key] = map[*Client]string{slow: "slow", fast: "fast"}
+	// Use the hub's normal registration path so both indexes and
+	// subscription lifetime flags are populated before backpressure.
+	for client, id := range map[*Client]string{slow: "slow", fast: "fast"} {
+		h.applySubChange(subChange{client: client, id: id, key: key, add: true})
+		client.consumed(<-client.send) // subscription acknowledgement
+	}
 	for i := 0; i < cap(slow.send); i++ {
-		slow.send <- outboundFrame{head: []byte("{}")}
+		if !slow.enqueue(outboundFrame{head: []byte("{}")}) {
+			t.Fatal("could not fill queue")
+		}
 	}
 	h.broadcastEvent(ResourceEvent{Kind: "pods", EventType: "MODIFIED", Object: 1})
 	if h.clients[slow] || len(h.subscriptions[key]) != 1 || h.ClientCount() != 1 || len(fast.send) != 1 {

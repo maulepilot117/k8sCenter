@@ -28,7 +28,10 @@ func PreviewDependencies(ctx context.Context, d contract.Decision, dyn dynamic.I
 	defer cancel()
 	target := &diagnostics.DiagnosticTarget{Namespace: root.GetNamespace(), Name: root.GetName(), Kind: "Deployment"}
 	src := ai.Source{Scope: s}
-	n := graphChildren(ctx, dyn, root, &src, target)
+	n, err := graphChildren(ctx, dyn, root, &src, target)
+	if err != nil && ctx.Err() == nil {
+		return ""
+	}
 	result := fmt.Sprintf("Verified controller links: %d. Coverage is partial and pins can be stale.", n)
 	if src.Truncated || ctx.Err() != nil {
 		return result + " Discovery was truncated."

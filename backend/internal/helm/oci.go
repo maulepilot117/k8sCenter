@@ -157,6 +157,10 @@ func FetchOCIChart(ctx context.Context, ref, wantName, wantVersion string, creds
 	case layer.Size < 0 || !strings.HasPrefix(layer.Digest, "sha256:"):
 		return nil, "", fmt.Errorf("%w: bad chart layer descriptor", errChartUnreadable)
 	}
+	if err := chartWork.Acquire(ctx, chartWorkBytes); err != nil {
+		return nil, "", err
+	}
+	defer chartWork.Release(chartWorkBytes)
 	bdesc, brc, err := repo.Blobs().FetchReference(ctx, layer.Digest)
 	if err != nil {
 		return nil, "", ociErr(ctx, "fetching chart layer", err)

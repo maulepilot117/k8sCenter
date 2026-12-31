@@ -144,15 +144,28 @@ func (s *AIStore) SavePlan(ctx context.Context, p contract.Plan) (contract.Plan,
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO ai_plans(id,operation_id,owner_id,revision,digest,created_at,expires_at,approval_eligible,ciphertext,key_version)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, p.ID, p.OperationID, p.Initiator, p.Revision, digest, p.CreatedAt, p.ExpiresAt, p.ApprovalEligible, c, v)
-		if err != nil {
-			return err
-		}
+		// Validation above caps the batch at one header and two items.
+		// pgx executes these in order, in the existing transaction.
+		var batch pgx.Batch
+		batch.Queue(`INSERT INTO ai_plans(id,operation_id,owner_id,revision,digest,created_at,expires_at,approval_eligible,ciphertext,key_version)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, p.ID, p.OperationID, p.Initiator, p.Revision, digest, p.CreatedAt, p.ExpiresAt, p.ApprovalEligible, c, v)
 		for i, item := range p.Items {
-			if _, err := tx.Exec(ctx, `INSERT INTO ai_plan_items(plan_id,position,operation_id) VALUES ($1,$2,$3)`, p.ID, i+1, item.OperationID); err != nil {
+			batch.Queue(`INSERT INTO ai_plan_items(plan_id,position,operation_id) VALUES ($1,$2,$3)`, p.ID, i+1, item.OperationID)
+		}
+		results := tx.SendBatch(ctx, &batch)
+		for range batch.Len() {
+			tag, err := results.Exec()
+			if err != nil {
+				_ = results.Close()
 				return err
 			}
+			if tag.RowsAffected() != 1 {
+				_ = results.Close()
+				return contract.ErrConflict
+			}
+		}
+		if err := results.Close(); err != nil {
+			return err
 		}
 		out = p
 		return nil

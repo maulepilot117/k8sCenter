@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -629,8 +630,8 @@ func overlayEmitsEdgesFor(r servicemesh.TrafficRoute) bool {
 }
 
 // addResourceNodes adds nodes for a list of resources, respecting the node cap.
-func addResourceNodes(graph *Graph, kind string, nameIndex map[string]string, items []resourceMeta, hfn healthFn) {
-	for _, item := range items {
+func addResourceNodes(graph *Graph, kind string, nameIndex map[string]string, items iter.Seq[resourceMeta], hfn healthFn) {
+	for item := range items {
 		if len(graph.Nodes) >= maxNodes {
 			graph.Truncated = true
 			return
@@ -648,13 +649,16 @@ func addResourceNodes(graph *Graph, kind string, nameIndex map[string]string, it
 	}
 }
 
-// toMetas converts a typed slice to []resourceMeta using a mapper function.
-func toMetas[T any](items []T, fn func(T) resourceMeta) []resourceMeta {
-	out := make([]resourceMeta, len(items))
-	for i, item := range items {
-		out[i] = fn(item)
+// Project lazily so hitting the node cap never materializes the rest of
+// the list. Edge builders still receive the full authorized input.
+func toMetas[T any](items []T, fn func(T) resourceMeta) iter.Seq[resourceMeta] {
+	return func(yield func(resourceMeta) bool) {
+		for _, item := range items {
+			if !yield(fn(item)) {
+				return
+			}
+		}
 	}
-	return out
 }
 
 // --- Health computation ---

@@ -51,6 +51,12 @@ function covers(o: RubrikObject): string {
 export function rubrikBackupRows(input: RubrikInput): RubrikBackupRow[] {
   if (input.kind !== "loaded" || input.list.noAccess) return [];
   const { namespaces, objects } = input.list;
+  const panelByObject = new Map<string, string>();
+  for (const row of namespaces) {
+    for (const id of row.objectIds) {
+      if (!panelByObject.has(id)) panelByObject.set(id, row.namespace);
+    }
+  }
   return objects.map((o) => ({
     id: o.id,
     name: o.name,
@@ -64,8 +70,7 @@ export function rubrikBackupRows(input: RubrikInput): RubrikBackupRow[] {
     compliance: o.compliance,
     newestSnapshot: o.newestSnapshot,
     relic: !!o.relic,
-    panelNamespace: namespaces.find((r) => r.objectIds.includes(o.id))
-      ?.namespace,
+    panelNamespace: panelByObject.get(o.id),
   }));
 }
 

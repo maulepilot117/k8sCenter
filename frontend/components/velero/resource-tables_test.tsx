@@ -491,3 +491,18 @@ test("restores: Rubrik restores alone are not an empty table", () => {
   expect(body().queryByText("No restores found.")).toBeNull();
   expect(cellsOfRow(0)[1].textContent).toBe("Rubrik");
 });
+
+test("duplicate membership uses the first currently visible namespace", () => {
+  const list = rubrikList([rubrikObject()]);
+  const other = { ...list.namespaces[0], namespace: "second" };
+  const both = { ...list, namespaces: [...list.namespaces, other] };
+  expect(
+    rubrikBackupRows({ kind: "loaded", list: both })[0].panelNamespace,
+  ).toBe("shop");
+  expect(
+    rubrikBackupRows({
+      kind: "loaded",
+      list: { ...list, namespaces: [other] },
+    })[0].panelNamespace,
+  ).toBe("second");
+});

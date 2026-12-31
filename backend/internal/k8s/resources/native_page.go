@@ -111,7 +111,7 @@ func (h *Handler) listNative(w http.ResponseWriter, r *http.Request, user *auth.
 		}
 	}
 	revision := h.AccessChecker.revision(clusterID)
-	scope, _ := json.Marshal([]any{clusterID, revision, user.ID, user.Provider, user.Username, user.SessionID, user.SessionEpoch, user.Scope, user.KubernetesUsername, sortedGroups(user.KubernetesGroups), adapter.Kind(), params.Namespace, params.Limit, sel.String(), filter, q.Get("table")})
+	scope, _ := json.Marshal([]any{clusterID, revision, user.ID, user.Provider, user.Username, user.SessionID, user.SessionEpoch, user.Scope, user.KubernetesUsername, auth.GroupKey(ctx, user.KubernetesGroups), adapter.Kind(), params.Namespace, params.Limit, sel.String(), filter, q.Get("table")})
 	aead := h.pagingCipher
 	if aead == nil {
 		aead = processPagingCipher

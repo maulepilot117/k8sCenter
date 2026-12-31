@@ -63,6 +63,20 @@ func TestAISavePlan(t *testing.T) {
 			{OperationID: uuid.NewString(), Verb: "create", Target: "deployment/web", ExpectedAbsence: true, Request: []byte(`{"image":"private:v1"}`), DryRun: []byte(`{"uid":"first"}`), Diff: []byte("{}")},
 			{OperationID: uuid.NewString(), Verb: "create", Target: "core/v1/services/apps/web", ExpectedAbsence: true, Request: []byte("{}"), DryRun: []byte(`{"spec":{"clusterIP":"10.0.0.1"}}`), Diff: []byte("{}")},
 		}}
+	// Force a unique violation on the second position, after the
+	// header and first item have executed. Neither may commit.
+	bad := p
+	bad.Items = append([]contract.PlanItem(nil), p.Items...)
+	bad.Items[1].OperationID = bad.Items[0].OperationID
+	if _, err := s.SavePlan(ctx, bad); !errors.Is(err, contract.ErrConflict) {
+		t.Fatalf("duplicate operation: %v", err)
+	}
+	var remaining int
+	if err := s.db.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM ai_plans WHERE id=$1) +
+        (SELECT count(*) FROM ai_plan_items WHERE plan_id=$1)`, bad.ID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("partial plan: %d rows, %v", remaining, err)
+	}
+
 	type result struct {
 		p   contract.Plan
 		err error

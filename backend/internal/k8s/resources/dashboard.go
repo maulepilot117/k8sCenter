@@ -277,8 +277,8 @@ const (
 	resourceKindMemory
 )
 
-// aggregateCounts is pure: no informers, no SARs, no clock, no network. It is
-// shared by the local (informer) and remote (direct list) summary paths.
+// The dashboard passes nil pods here because foldPods computes their
+// summary together with capacity and health.
 func aggregateCounts(nodes []*corev1.Node, pods []*corev1.Pod, serviceCount int) (NodeSummary, PodSummary, ServiceCount) {
 	var ns NodeSummary
 	ns.Total = len(nodes)
@@ -292,21 +292,29 @@ func aggregateCounts(nodes []*corev1.Node, pods []*corev1.Pod, serviceCount int)
 	}
 
 	var ps PodSummary
-	ps.Total = len(pods)
 	for _, p := range pods {
-		switch p.Status.Phase {
-		case corev1.PodRunning:
-			ps.Running++
-		case corev1.PodPending:
-			ps.Pending++
-		case corev1.PodFailed:
-			ps.Failed++
-		case corev1.PodSucceeded:
-			ps.Succeeded++
-		}
+		ps.add(p.Status.Phase)
 	}
 
 	return ns, ps, ServiceCount{Total: serviceCount}
+}
+
+// add records every phase and reports whether the pod still holds capacity.
+func (ps *PodSummary) add(phase corev1.PodPhase) bool {
+	ps.Total++
+	switch phase {
+	case corev1.PodRunning:
+		ps.Running++
+		return true
+	case corev1.PodPending:
+		ps.Pending++
+		return true
+	case corev1.PodFailed:
+		ps.Failed++
+	case corev1.PodSucceeded:
+		ps.Succeeded++
+	}
+	return false
 }
 
 // capacityTotals holds allocatable capacity plus the requests and limits of
@@ -332,22 +340,26 @@ func aggregateCapacity(nodes []*corev1.Node, pods []*corev1.Pod) capacityTotals 
 		if p.Status.Phase != corev1.PodRunning && p.Status.Phase != corev1.PodPending {
 			continue
 		}
-		for _, c := range p.Spec.Containers {
-			if req, ok := c.Resources.Requests[corev1.ResourceCPU]; ok {
-				t.CPURequests.Add(req)
-			}
-			if lim, ok := c.Resources.Limits[corev1.ResourceCPU]; ok {
-				t.CPULimits.Add(lim)
-			}
-			if req, ok := c.Resources.Requests[corev1.ResourceMemory]; ok {
-				t.MemRequests.Add(req)
-			}
-			if lim, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
-				t.MemLimits.Add(lim)
-			}
-		}
+		t.addContainers(p.Spec.Containers)
 	}
 	return t
+}
+
+func (t *capacityTotals) addContainers(containers []corev1.Container) {
+	for _, c := range containers {
+		if req, ok := c.Resources.Requests[corev1.ResourceCPU]; ok {
+			t.CPURequests.Add(req)
+		}
+		if lim, ok := c.Resources.Limits[corev1.ResourceCPU]; ok {
+			t.CPULimits.Add(lim)
+		}
+		if req, ok := c.Resources.Requests[corev1.ResourceMemory]; ok {
+			t.MemRequests.Add(req)
+		}
+		if lim, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
+			t.MemLimits.Add(lim)
+		}
+	}
 }
 
 func formatCPU(q resource.Quantity) string {
@@ -517,12 +529,15 @@ func (h *Handler) HandleDashboardSummary(w http.ResponseWriter, r *http.Request)
 	if allowed["services"] {
 		serviceCount, _ = h.Informers.IndexedCount("services", "")
 	}
-	summary.Nodes, summary.Pods, summary.Services = aggregateCounts(nodes, pods, serviceCount)
+	summary.Nodes, _, summary.Services = aggregateCounts(nodes, nil, serviceCount)
+	podStats := podTotals{capacity: aggregateCapacity(nodes, nil)}
+	foldPods(&podStats, pods)
+	summary.Pods = podStats.summary
 
 	var alerts healthOutcome[alertCounts]
 	summary.Alerts, alerts = h.dashboardAlerts(ctx, allowed["alertmanagers"])
 
-	capacity := aggregateCapacity(nodes, pods)
+	capacity := podStats.capacity
 
 	// Run CPU/memory queries and the control-plane health check concurrently
 	// within a shared 1-second Prometheus budget. We use sync.WaitGroup (not
@@ -595,6 +610,9 @@ func (h *Handler) HandleDashboardSummary(w http.ResponseWriter, r *http.Request)
 
 	// Compute and attach cluster health (always present, never nil). The local
 	// mapper records no failed read, so nothing is ever missing here.
+	if outcomes.pods.state == healthReadOK {
+		outcomes.podStats = &podStats.shape
+	}
 	healthInputs, _ := assembleHealthInputs(outcomes)
 	health := computeClusterHealth(healthInputs)
 	summary.Health = &health

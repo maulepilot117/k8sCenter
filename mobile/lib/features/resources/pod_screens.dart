@@ -24,6 +24,7 @@ import '../../widgets/resource_table.dart';
 import '../mesh/golden_signals_tab.dart';
 import '../observability/metrics/metrics_tab.dart';
 import 'k8s_helpers.dart';
+import 'resource_rows.dart';
 
 /// Read-only thin view over the unstructured Pod map.
 class _PodRow {
@@ -142,7 +143,7 @@ class PodListScreen extends ConsumerWidget {
           namespace: namespace,
         ),
         builder: (context, result) {
-          final rows = result.items.map(_PodRow.new).toList();
+          final rows = ResourceRows(result.items, _PodRow.new);
           return ResourceTable<_PodRow>(
             items: rows,
             columns: [

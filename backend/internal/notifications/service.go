@@ -642,6 +642,39 @@ func nextDigestTime(now time.Time) time.Time {
 	return t
 }
 
+type digestFilters struct {
+	sources, severities []string
+}
+
+// Preserve rule order, duplicate filters, and the existing unfiltered
+// behavior of a channel with no enabled rules. Never share delivery state.
+func groupDigestFilters(channels []Channel, rules []Rule) map[string]digestFilters {
+	filters := make(map[string]digestFilters, len(channels))
+	for i := range channels {
+		if channels[i].Type == ChannelEmail {
+			filters[channels[i].ID] = digestFilters{}
+		}
+	}
+	for i := range rules {
+		r := &rules[i]
+		if !r.Enabled {
+			continue
+		}
+		f, ok := filters[r.ChannelID]
+		if !ok {
+			continue
+		}
+		for _, src := range r.SourceFilter {
+			f.sources = append(f.sources, string(src))
+		}
+		for _, sev := range r.SeverityFilter {
+			f.severities = append(f.severities, string(sev))
+		}
+		filters[r.ChannelID] = f
+	}
+	return filters
+}
+
 func (s *NotificationService) sendDigests(ctx context.Context) {
 	if s.emailSender == nil || !s.emailSender.SMTPConfigured() {
 		return
@@ -652,6 +685,7 @@ func (s *NotificationService) sendDigests(ctx context.Context) {
 	rules := s.rules
 	s.mu.RUnlock()
 
+	filters := groupDigestFilters(channels, rules)
 	for _, ch := range channels {
 		if ch.Type != ChannelEmail {
 			continue
@@ -667,21 +701,8 @@ func (s *NotificationService) sendDigests(ctx context.Context) {
 			since = *ch.LastSentAt
 		}
 
-		// Collect source/severity filters from rules targeting this channel
-		var sourceFilter, sevFilter []string
-		for _, r := range rules {
-			if r.ChannelID != ch.ID || !r.Enabled {
-				continue
-			}
-			for _, src := range r.SourceFilter {
-				sourceFilter = append(sourceFilter, string(src))
-			}
-			for _, sev := range r.SeverityFilter {
-				sevFilter = append(sevFilter, string(sev))
-			}
-		}
-
-		notifications, err := s.store.NotificationsSince(ctx, since, nil, sourceFilter, sevFilter)
+		f := filters[ch.ID]
+		notifications, err := s.store.NotificationsSince(ctx, since, nil, f.sources, f.severities)
 		if err != nil {
 			s.logger.Error("digest query failed", "channel", ch.Name, "error", err)
 			continue

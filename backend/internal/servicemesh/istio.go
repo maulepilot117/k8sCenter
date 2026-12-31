@@ -2,6 +2,7 @@ package servicemesh
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -56,52 +57,50 @@ type IstioListResult struct {
 // in the result's Errors map so partial data still flows to the UI.
 func ListIstio(ctx context.Context, dynClient dynamic.Interface, namespace string) IstioListResult {
 	result := IstioListResult{Errors: map[string]string{}}
-	var mu sync.Mutex
 	var wg sync.WaitGroup
-
-	listOpts := metav1.ListOptions{Limit: meshListCap}
-
-	for _, c := range istioRouteCRDs {
-		wg.Add(1)
-		go func(c istioCRD) {
-			defer wg.Done()
+	routes := make([][]TrafficRoute, len(istioRouteCRDs))
+	policies := make([][]MeshedPolicy, len(istioPolicyCRDs))
+	failures := make([]error, len(routes)+len(policies))
+	opts := metav1.ListOptions{Limit: meshListCap}
+	// Each goroutine owns one result slot until Wait returns.
+	for i, c := range istioRouteCRDs {
+		wg.Go(func() {
 			recoverutil.Safe(nil, "servicemesh istio list routes", func() {
-				items, err := listCRD(ctx, dynClient, c.GVR, namespace, listOpts)
-
-				mu.Lock()
-				defer mu.Unlock()
+				items, err := listCRD(ctx, dynClient, c.GVR, namespace, opts)
 				if err != nil {
-					result.Errors[c.Kind] = err.Error()
+					failures[i] = err
 					return
 				}
-				for i := range items {
-					result.Routes = append(result.Routes, normalizeIstioRoute(&items[i], c.Kind))
+				routes[i] = make([]TrafficRoute, 0, len(items))
+				for j := range items {
+					routes[i] = append(routes[i], normalizeIstioRoute(&items[j], c.Kind))
 				}
 			})
-		}(c)
+		})
 	}
-
-	for _, c := range istioPolicyCRDs {
-		wg.Add(1)
-		go func(c istioCRD) {
-			defer wg.Done()
+	for i, c := range istioPolicyCRDs {
+		wg.Go(func() {
 			recoverutil.Safe(nil, "servicemesh istio list policies", func() {
-				items, err := listCRD(ctx, dynClient, c.GVR, namespace, listOpts)
-
-				mu.Lock()
-				defer mu.Unlock()
+				items, err := listCRD(ctx, dynClient, c.GVR, namespace, opts)
 				if err != nil {
-					result.Errors[c.Kind] = err.Error()
+					failures[len(routes)+i] = err
 					return
 				}
-				for i := range items {
-					result.Policies = append(result.Policies, normalizeIstioPolicy(&items[i], c.Kind))
+				policies[i] = make([]MeshedPolicy, 0, len(items))
+				for j := range items {
+					policies[i] = append(policies[i], normalizeIstioPolicy(&items[j], c.Kind))
 				}
 			})
-		}(c)
+		})
 	}
-
 	wg.Wait()
+	result.Routes = slices.Concat(routes...)
+	result.Policies = slices.Concat(policies...)
+	for i, c := range slices.Concat(istioRouteCRDs, istioPolicyCRDs) {
+		if err := failures[i]; err != nil {
+			result.Errors[c.Kind] = err.Error()
+		}
+	}
 	return result
 }
 

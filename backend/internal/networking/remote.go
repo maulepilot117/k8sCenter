@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sync"
 	"time"
 
@@ -81,6 +82,19 @@ func (h *Handler) EvictRemoteCache(clusterID string) {
 // drops the cluster's cached detection first; it never runs the local
 // Detector. The cached value is shared: callers must not modify it.
 func (h *Handler) remoteCNI(ctx context.Context, user *auth.User, refresh bool) (*CNIInfo, error) {
+	return h.remoteCNIWithProbe(ctx, user, refresh, nil)
+}
+
+// Only the GET that actually performs detection may reuse its read. Neither
+// the shared CNI cache nor a joining request ever receives the ConfigMap.
+type configProbe struct {
+	client    kubernetes.Interface
+	namespace string
+	cm        *corev1.ConfigMap
+	err       error
+}
+
+func (h *Handler) remoteCNIWithProbe(ctx context.Context, user *auth.User, refresh bool, probe *configProbe) (*CNIInfo, error) {
 	if h.Clients == nil {
 		return nil, errRemoteNotConfigured
 	}
@@ -90,7 +104,7 @@ func (h *Handler) remoteCNI(ctx context.Context, user *auth.User, refresh bool) 
 		cache.EvictCluster(clusterID)
 	}
 	return cache.Get(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups, func(ctx context.Context) (*CNIInfo, error) {
-		return h.detectRemote(ctx, clusterID, user)
+		return h.detectRemote(ctx, clusterID, user, probe)
 	})
 }
 
@@ -107,7 +121,7 @@ var errRemoteNotConfigured = errors.New("remote networking is not configured")
 // k8s.TargetError. The one exception is the CRD marker of a CNI found by
 // its DaemonSet: when discovery cannot be read it is reported as
 // CRDsUnknown, so the overview stays readable without claiming absence.
-func (h *Handler) detectRemote(ctx context.Context, clusterID string, user *auth.User) (*CNIInfo, error) {
+func (h *Handler) detectRemote(ctx context.Context, clusterID string, user *auth.User, probe *configProbe) (*CNIInfo, error) {
 	client, err := h.Clients.ClientForCluster(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups)
 	if err != nil {
 		return nil, k8s.TargetError{Err: err}
@@ -180,6 +194,9 @@ func (h *Handler) detectRemote(ctx context.Context, clusterID string, user *auth
 	}
 	if info.Name == CNICilium {
 		cm, err := client.CoreV1().ConfigMaps(info.Namespace).Get(ctx, ciliumConfigMapName, metav1.GetOptions{})
+		if probe != nil {
+			*probe = configProbe{client: client, namespace: info.Namespace, cm: cm, err: err}
+		}
 		switch {
 		case apierrors.IsNotFound(err):
 			// Cilium without its ConfigMap: no features to report.
@@ -286,7 +303,8 @@ func ciliumConfigFrom(cm *corev1.ConfigMap, target *k8s.TargetSchema) *CiliumCon
 func (h *Handler) serveRemoteCNIConfig(w http.ResponseWriter, r *http.Request, user *auth.User) {
 	const what = "Cilium configuration"
 	ctx := r.Context()
-	info, err := h.remoteCNI(ctx, user, false)
+	var probe configProbe
+	info, err := h.remoteCNIWithProbe(ctx, user, false, &probe)
 	if err != nil {
 		h.writeRemoteFailure(w, r, what, err)
 		return
@@ -306,7 +324,14 @@ func (h *Handler) serveRemoteCNIConfig(w http.ResponseWriter, r *http.Request, u
 		h.writeRemoteFailure(w, r, what, k8s.TargetError{Err: err})
 		return
 	}
-	cm, err := remoteCiliumConfigMap(ctx, cs, info)
+	// Always resolve the current client after the target generation. A
+	// replacement, warm cache or joined lookup requires its own live read.
+	var cm *corev1.ConfigMap
+	if probe.client != nil && probe.namespace == info.Namespace && reflect.ValueOf(cs).Kind() == reflect.Pointer && cs == probe.client {
+		cm, err = probe.cm, probe.err
+	} else {
+		cm, err = remoteCiliumConfigMap(ctx, cs, info)
+	}
 	if err != nil {
 		h.writeRemoteFailure(w, r, what, err)
 		return

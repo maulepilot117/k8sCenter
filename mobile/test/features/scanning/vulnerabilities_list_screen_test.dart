@@ -365,6 +365,33 @@ void main() {
             'stacking on subsequent rebuilds.');
   });
 
+  testWidgets('search preserves severity then name order and scanner ties',
+      (tester) async {
+    final mock = MockDioAdapter()
+      ..onJson('GET', '/api/v1/scanning/status', body: _statusBoth())
+      ..onJson(
+        'GET',
+        '/api/v1/scanning/vulnerabilities',
+        body: _vulnEnvelope([
+          _row(name: 'api-z', scanner: 'trivy', high: 2),
+          _row(name: 'api-a', scanner: 'kubescape', high: 2),
+          _row(name: 'api-b', scanner: 'trivy', critical: 1),
+          _row(name: 'api-a', scanner: 'trivy', high: 2),
+          _row(name: 'web', scanner: 'kubescape', critical: 3),
+        ]),
+      );
+    await _pump(tester, mock);
+    for (final term in ['a', 'aP', 'API-']) {
+      await tester.enterText(find.byType(TextField), term);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('web'), findsNothing);
+    expect(find.text('api-a'), findsNWidgets(2));
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    expect(y(find.text('api-b')), lessThan(y(find.text('api-a').first)));
+    expect(y(find.text('api-a').last), lessThan(y(find.text('api-z'))));
+  });
+
   // #29 — free-text search filter.
   testWidgets('free-text search hides non-matching workloads', (tester) async {
     final mock = MockDioAdapter()

@@ -134,16 +134,23 @@ func appendESOChainNodes(
 	nameIndex map[string]string,
 	access esoChainAccess,
 ) {
+	if len(snapshot.Stores)+len(snapshot.ClusterStores)+len(snapshot.ExternalSecrets) == 0 {
+		return
+	}
+	size := len(graph.Nodes) + len(snapshot.Stores) + len(snapshot.ClusterStores) + len(snapshot.ExternalSecrets)
+	ids := make(map[string]struct{}, min(size, maxNodes))
+	for i := range graph.Nodes {
+		ids[graph.Nodes[i].ID] = struct{}{}
+	}
 	addNode := func(node Node, indexKey string) {
 		if node.ID == "" || len(graph.Nodes) >= maxNodes {
 			graph.Truncated = true
 			return
 		}
-		for _, existing := range graph.Nodes {
-			if existing.ID == node.ID {
-				return
-			}
+		if _, exists := ids[node.ID]; exists {
+			return
 		}
+		ids[node.ID] = struct{}{}
 		graph.Nodes = append(graph.Nodes, node)
 		if indexKey != "" {
 			nameIndex[indexKey] = node.ID

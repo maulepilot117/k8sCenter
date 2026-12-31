@@ -377,9 +377,7 @@ type EventCallback func(eventType, kind, namespace, name string, obj any)
 func (m *InformerManager) RegisterEventHandlers(cb EventCallback) {
 	type informerSpec struct {
 		kind     string
-		informer interface {
-			AddEventHandler(handler cache.ResourceEventHandler) (cache.ResourceEventHandlerRegistration, error)
-		}
+		informer cache.SharedIndexInformer
 	}
 
 	specs := []informerSpec{
@@ -439,7 +437,10 @@ func (m *InformerManager) RegisterEventHandlers(cb EventCallback) {
 				m.emitEvent(cb, "DELETED", kind, obj)
 			},
 		}
-		if _, err := spec.informer.AddEventHandler(handler); err != nil {
+		// This listener already drops same-version updates. Opt out of
+		// periodic replay without changing resync for other listeners or
+		// suppressing real updates after a watch reconnect or relist.
+		if _, err := spec.informer.AddEventHandlerWithResyncPeriod(handler, 0); err != nil {
 			m.logger.Error("failed to add event handler", "kind", kind, "error", err)
 		}
 	}
@@ -515,7 +516,7 @@ func (m *InformerManager) WatchCRD(ctx context.Context, gvr schema.GroupVersionR
 		},
 	}
 
-	if _, err := informer.AddEventHandler(handler); err != nil {
+	if _, err := informer.AddEventHandlerWithResyncPeriod(handler, 0); err != nil {
 		cancel()
 		m.crdMu.Unlock()
 		m.logger.Error("failed to add CRD event handler", "gvr", gvr.String(), "error", err)

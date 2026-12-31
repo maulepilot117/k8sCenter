@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	corev1 "k8s.io/api/core/v1"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -274,20 +275,18 @@ func (h *Hub) broadcastEvent(event ResourceEvent) {
 		client *Client
 		subID  string
 	}
-	targets := make(map[*Client]target)
-
 	exactKey := subKey{Kind: event.Kind, Namespace: event.Namespace}
-	for client, subID := range h.subscriptions[exactKey] {
-		targets[client] = target{client: client, subID: subID}
+	allNsKey := subKey{Kind: event.Kind}
+	targets := h.subscriptions[exactKey]
+	wild := h.subscriptions[allNsKey]
+	switch {
+	case len(targets) == 0:
+		targets = wild
+	case exactKey != allNsKey && len(wild) > 0:
+		// Only overlapping routes need a merged set. Never mutate the index.
+		targets = maps.Clone(wild)
+		maps.Copy(targets, h.subscriptions[exactKey])
 	}
-
-	allNsKey := subKey{Kind: event.Kind, Namespace: ""}
-	for client, subID := range h.subscriptions[allNsKey] {
-		if _, exists := targets[client]; !exists {
-			targets[client] = target{client: client, subID: subID}
-		}
-	}
-
 	if len(targets) == 0 {
 		return
 	}
@@ -307,7 +306,7 @@ func (h *Hub) broadcastEvent(event ResourceEvent) {
 			// an exact namespace just as for the primary subscription.
 			var alternate target
 			for id, key := range h.clientSubs[c] {
-				if c.compact[id] == c.compact[selected.subID] {
+				if c.compact[id] == c.compact[selected] {
 					continue
 				}
 				if key == exactKey {
@@ -367,8 +366,8 @@ func (h *Hub) broadcastEvent(event ResourceEvent) {
 				"user", t.client.username(), "kind", event.Kind, "subID", t.subID)
 		}
 	}
-	for _, t := range targets {
-		deliver(t)
+	for c, id := range targets {
+		deliver(target{c, id})
 	}
 	for _, t := range mixed {
 		// A failed resync on the first projection can evict this client.
@@ -555,7 +554,8 @@ func (h *Hub) removeClient(client *Client) {
 	if !h.clients[client] {
 		return
 	}
-	for key, subs := range h.subscriptions {
+	for _, key := range h.clientSubs[client] {
+		subs := h.subscriptions[key]
 		delete(subs, client)
 		if len(subs) == 0 {
 			delete(h.subscriptions, key)

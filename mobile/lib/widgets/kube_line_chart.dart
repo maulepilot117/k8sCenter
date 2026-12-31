@@ -36,6 +36,38 @@ enum KubeChartSeverity { primary, success, warning, error, info, muted }
 /// A single timestamped data point.
 typedef MetricsPoint = ({DateTime t, double v});
 
+/// Extrema for a pinch window over the chart's cleaned, finite samples.
+/// A gap uses the whole series. Extend a flat range for fl_chart.
+(double, double) visibleYRange(
+  List<MetricsPoint> points,
+  double minX,
+  double maxX,
+) {
+  var low = double.infinity;
+  var high = double.negativeInfinity;
+  var allLow = double.infinity;
+  var allHigh = double.negativeInfinity;
+  for (final p in points) {
+    final value = p.v;
+    if (!value.isFinite) continue;
+    final x = p.t.millisecondsSinceEpoch;
+    if (x >= minX && x <= maxX) {
+      if (value < low) low = value;
+      if (value > high) high = value;
+    } else if (low == double.infinity) {
+      // Only needed until the first visible sample.
+      if (value < allLow) allLow = value;
+      if (value > allHigh) allHigh = value;
+    }
+  }
+  if (low == double.infinity) {
+    low = allLow;
+    high = allHigh;
+  }
+  if (!low.isFinite) return (-1, 1);
+  return low == high ? (low - 1, high + 1) : (low, high);
+}
+
 /// One named line in the chart, associated with a display color via
 /// [severity].
 typedef MetricsSeries = ({
@@ -538,14 +570,7 @@ class _LineChartBodyState extends State<_LineChartBody> {
     final colors = widget.colors;
     final showGrid = widget.showGrid;
     final cleanedSeries = widget.cleanedSeries;
-    // The visible-window filter still runs per build because it depends
-    // on minX/maxX which change with every pinch event. Allocation cost
-    // is small (no inner sorts, just a filter pass).
-    final visiblePoints = allPoints.where((p) {
-      final tx = p.t.millisecondsSinceEpoch.toDouble();
-      return tx >= minX && tx <= maxX;
-    }).toList(growable: false);
-    final yPoints = visiblePoints.isEmpty ? allPoints : visiblePoints;
+    final (minY, maxY) = visibleYRange(allPoints, minX, maxX);
 
     final maxTs = DateTime.fromMillisecondsSinceEpoch(maxX.toInt());
     final minTs = DateTime.fromMillisecondsSinceEpoch(minX.toInt());
@@ -553,12 +578,6 @@ class _LineChartBodyState extends State<_LineChartBody> {
     // Short ranges: show HH:mm; longer ranges: include date.
     final labelFmt =
         rangeHours <= 24 ? _LineChartBody._fmtShort : _LineChartBody._fmtLong;
-
-    final yValues = yPoints.map((p) => p.v);
-    final rawMinY = yValues.reduce((a, b) => a < b ? a : b);
-    final rawMaxY = yValues.reduce((a, b) => a > b ? a : b);
-    final minY = rawMinY == rawMaxY ? rawMinY - 1 : rawMinY;
-    final maxY = rawMinY == rawMaxY ? rawMaxY + 1 : rawMaxY;
 
     final cachedSpots = _cachedSpots;
     final barData = List<LineChartBarData>.generate(cleanedSeries.length, (i) {

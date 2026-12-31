@@ -85,20 +85,14 @@ type podTotals struct {
 }
 
 func foldPods(t *podTotals, page []*corev1.Pod) {
-	s := shapePods(page)
-	t.shape.eligible += s.eligible
-	t.shape.crashloop += s.crashloop
-	_, summary, _ := aggregateCounts(nil, page, 0)
-	t.summary.Total += summary.Total
-	t.summary.Running += summary.Running
-	t.summary.Pending += summary.Pending
-	t.summary.Failed += summary.Failed
-	t.summary.Succeeded += summary.Succeeded
-	c := aggregateCapacity(nil, page)
-	t.capacity.CPURequests.Add(c.CPURequests)
-	t.capacity.MemRequests.Add(c.MemRequests)
-	t.capacity.CPULimits.Add(c.CPULimits)
-	t.capacity.MemLimits.Add(c.MemLimits)
+	// Capacity includes terminating active pods and regular containers.
+	// Health excludes terminating pods and checks init-container stalls too.
+	for _, p := range page {
+		if t.summary.add(p.Status.Phase) {
+			t.capacity.addContainers(p.Spec.Containers)
+			t.shape.addActive(p)
+		}
+	}
 }
 
 func foldWorkloads[T any](shape func([]T) workloadShape) func(*workloadShape, []T) {

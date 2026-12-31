@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
+	"github.com/kubecenter/kubecenter/internal/recoverutil"
 	"golang.org/x/sync/singleflight"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
@@ -190,26 +192,18 @@ func (d *CRDDiscovery) IsNamespaced(group, resource string) bool {
 // GetCounts returns cached instance counts for all discovered CRDs. If the cache
 // is older than countCacheTTL, it refreshes counts using bounded concurrency.
 //
-// NOTE: This uses the service account's dynamic client (not user impersonation)
-// for performance — count data is shared across all users via a single cache.
-// Count data is not RBAC-filtered. This is an intentional exception to the
-// "all k8s API calls use impersonation" rule, since counts are non-sensitive
-// metadata and per-user counting would defeat caching.
+// The service account counts once for all users. HandleCRDCounts filters
+// the returned copy by each user's cluster-wide list access.
 func (d *CRDDiscovery) GetCounts(ctx context.Context) map[string]int {
 	d.countMu.RLock()
 	if time.Since(d.countUpdated) < countCacheTTL && len(d.countCache) > 0 {
-		result := make(map[string]int, len(d.countCache))
-		for k, v := range d.countCache {
-			result[k] = v
-		}
+		result := maps.Clone(d.countCache)
 		d.countMu.RUnlock()
 		return result
 	}
 	d.countMu.RUnlock()
 
-	// Use singleflight to coalesce concurrent callers — avoids holding a mutex
-	// for the entire duration of fetchCounts which fires N goroutines.
-	v, _, _ := d.countGroup.Do("counts", func() (interface{}, error) {
+	refresh := func() (any, error) {
 		// Snapshot current CRDs under read lock.
 		d.mu.RLock()
 		gvrs := make(map[string]schema.GroupVersionResource, len(d.crds))
@@ -223,66 +217,78 @@ func (d *CRDDiscovery) GetCounts(ctx context.Context) map[string]int {
 		d.mu.RUnlock()
 
 		counts := d.fetchCounts(ctx, gvrs)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 
+		// A delete or version change may have overtaken a slow list. Keep
+		// the discovery snapshot stable through publication, never across I/O.
+		d.mu.RLock()
+		defer d.mu.RUnlock()
+		for key := range counts {
+			if info := d.crds[key]; info == nil || info.Version != gvrs[key].Version {
+				delete(counts, key)
+			}
+		}
 		d.countMu.Lock()
-		d.countCache = counts
+		// onCRDDelete mutates the cache while waiters copy the flight result.
+		d.countCache = maps.Clone(counts)
 		d.countUpdated = time.Now()
 		d.countMu.Unlock()
 
 		return counts, nil
-	})
-
-	counts := v.(map[string]int)
-	result := make(map[string]int, len(counts))
-	for k, v := range counts {
-		result[k] = v
 	}
-	return result
+
+	// If the leader canceled its batch, live waiters can start a fresh
+	// flight. Ordinary per-resource errors still omit only those resources.
+	for ctx.Err() == nil {
+		v, err, _ := d.countGroup.Do("counts", refresh)
+		if err == nil {
+			return maps.Clone(v.(map[string]int))
+		}
+	}
+	return map[string]int{}
 }
 
 // fetchCounts queries instance counts for the given GVRs with bounded concurrency.
 func (d *CRDDiscovery) fetchCounts(ctx context.Context, gvrs map[string]schema.GroupVersionResource) map[string]int {
-	type countResult struct {
-		key   string
-		count int
+	type request struct {
+		key string
+		gvr schema.GroupVersionResource
 	}
-
-	sem := make(chan struct{}, countConcurrency)
-	results := make(chan countResult, len(gvrs))
-
-	var wg sync.WaitGroup
-	for key, gvr := range gvrs {
-		wg.Add(1)
-		go func(k string, g schema.GroupVersionResource) {
-			defer wg.Done()
-
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
-			}
-
-			count, err := d.countInstances(ctx, g)
-			if err != nil {
-				d.logger.Debug("failed to count CRD instances",
-					"gvr", g.String(), "error", err)
-				return
-			}
-
-			results <- countResult{key: k, count: count}
-		}(key, gvr)
-	}
-
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
-
 	counts := make(map[string]int, len(gvrs))
-	for r := range results {
-		counts[r.key] = r.count
+	var mu sync.Mutex
+	jobs := make(chan request)
+	var wg sync.WaitGroup
+	for range min(countConcurrency, len(gvrs)) {
+		wg.Go(func() {
+			for job := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				recoverutil.Safe(d.logger, "CRD instance count", func() {
+					count, err := d.countInstances(ctx, job.gvr)
+					if err != nil {
+						d.logger.Debug("failed to count CRD instances", "gvr", job.gvr.String(), "error", err)
+						return
+					}
+					mu.Lock()
+					counts[job.key] = count
+					mu.Unlock()
+				})
+			}
+		})
 	}
+send:
+	for k, gvr := range gvrs {
+		select {
+		case <-ctx.Done():
+			break send
+		case jobs <- request{k, gvr}:
+		}
+	}
+	close(jobs)
+	wg.Wait()
 	return counts
 }
 

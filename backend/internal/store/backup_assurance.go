@@ -24,12 +24,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/kubecenter/kubecenter/internal/seek"
 )
 
 // BackupAssuranceExceptionRetention is how long a resolved exception is kept
@@ -180,6 +183,8 @@ type AssuranceExceptionQuery struct {
 	Limit int
 	// Offset skips rows; negative values are treated as 0.
 	Offset int
+	// Cursor opts into seek pagination without a total.
+	Cursor *seek.Page
 }
 
 // Page bounds for ListExceptions.
@@ -513,7 +518,7 @@ func (s *BackupAssuranceStore) ListOpenExceptions(ctx context.Context, clusterID
 }
 
 // ListExceptions returns one page of exceptions for clusterID, newest first,
-// and the total number of rows matching q before paging. RBAC beyond the
+// and (in offset mode) the total number of rows matching q before paging. RBAC beyond the
 // namespace restriction is the caller's job; a caller that filters further
 // must recompute any count it reports.
 func (s *BackupAssuranceStore) ListExceptions(ctx context.Context, clusterID string, q AssuranceExceptionQuery) ([]BackupAssuranceException, int, error) {
@@ -527,36 +532,53 @@ func (s *BackupAssuranceStore) ListExceptions(ctx context.Context, clusterID str
 		limit = AssuranceExceptionDefaultLimit
 	}
 	limit = min(limit, AssuranceExceptionMaxLimit)
-	offset := max(q.Offset, 0)
-	namespaces := q.Namespaces
-	if namespaces == nil {
-		namespaces = []string{}
+	// Omit optional predicates entirely to keep restricted and unrestricted
+	// plans distinct. Only fixed SQL fragments are concatenated.
+	where := " WHERE cluster_id = @cluster"
+	args := pgx.NamedArgs{"cluster": clusterID}
+	if q.Cursor != nil {
+		q.Cursor.Next = ""
 	}
-
-	const where = `
-		WHERE cluster_id = $1
-		  AND ($2 = '' OR state = $2)
-		  AND (NOT $3::boolean OR subject_namespace = ANY($4::text[]))`
+	if q.State != "" {
+		where += " AND state = @state"
+		args["state"] = q.State
+	}
+	if q.RestrictNamespaces {
+		if len(q.Namespaces) == 0 {
+			return []BackupAssuranceException{}, 0, nil
+		}
+		where += " AND subject_namespace = ANY(@namespaces::text[])"
+		args["namespaces"] = q.Namespaces
+	}
 
 	var total int
-	if err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM backup_assurance_exceptions`+where,
-		clusterID, q.State, q.RestrictNamespaces, namespaces).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count backup_assurance_exceptions: %w", err)
+	paging := " LIMIT @limit"
+	if q.Cursor == nil {
+		if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM backup_assurance_exceptions"+where, args).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count backup_assurance_exceptions: %w", err)
+		}
+		paging += " OFFSET @offset"
+		args["offset"], args["limit"] = max(q.Offset, 0), limit
+	} else {
+		if q.Cursor.ID != "" {
+			where += " AND (opened_at,id) < (@opened,@id)"
+			args["opened"], args["id"] = q.Cursor.Time, q.Cursor.ID
+		}
+		args["limit"] = limit + 1
 	}
-
-	rows, err := s.pool.Query(ctx,
-		`SELECT `+assuranceExceptionColumns+`
-		 FROM backup_assurance_exceptions`+where+`
-		 ORDER BY opened_at DESC, id DESC
-		 LIMIT $5 OFFSET $6`,
-		clusterID, q.State, q.RestrictNamespaces, namespaces, limit, offset)
+	rows, err := s.pool.Query(ctx, "SELECT "+assuranceExceptionColumns+" FROM backup_assurance_exceptions"+where+
+		" ORDER BY opened_at DESC, id DESC"+paging, args)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list backup_assurance_exceptions: %w", err)
 	}
 	out, err := collectAssuranceExceptions(rows)
 	if err != nil {
 		return nil, 0, err
+	}
+	if q.Cursor != nil && len(out) > limit {
+		out = out[:limit]
+		last := out[limit-1]
+		q.Cursor.Next = seek.Encode(last.OpenedAt, last.ID.String())
 	}
 	return out, total, nil
 }
@@ -583,29 +605,106 @@ func (s *BackupAssuranceStore) ObserveException(
 	ctx context.Context, id uuid.UUID, observedAt time.Time,
 	severity string, lastSuccessAt *time.Time, detail []byte,
 ) error {
-	if !validAssuranceSeverity(severity) {
-		return fmt.Errorf("%w: unknown severity %q", ErrAssuranceObservationInvalid, severity)
-	}
-	if len(detail) == 0 {
-		detail = []byte(`{}`)
-	} else if !isJSONObject(detail) {
-		return fmt.Errorf("%w: detail must be a JSON object", ErrAssuranceObservationInvalid)
-	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE backup_assurance_exceptions
-		SET last_observed_at = $2, observation_count = observation_count + 1,
-		    severity = $3, last_success_at = COALESCE($4, last_success_at), detail = $5
-		WHERE id = $1 AND state = 'open' AND last_observed_at <= $2`,
-		id, observedAt, severity, lastSuccessAt, detail)
+	results, err := s.ObserveExceptions(ctx, observedAt, []AssuranceObservation{{ID: id, Severity: severity, LastSuccessAt: lastSuccessAt, Detail: detail}})
 	if err != nil {
-		return fmt.Errorf("observe backup_assurance_exceptions: %w", err)
+		return err
 	}
-	if tag.RowsAffected() > 0 {
-		return nil
+	return results[0]
+}
+
+// AssuranceObservation updates an existing exception only. Opening and
+// resolving exceptions still require their own transaction with an intent.
+type AssuranceObservation struct {
+	ID            uuid.UUID
+	Severity      string
+	LastSuccessAt *time.Time
+	Detail        []byte
+}
+
+const AssuranceObservationBatchSize = 64
+
+// The batch holds row locks until commit. Replicas can encounter the
+// same findings in different orders, so acquire locks in UUID order to
+// avoid deadlocks. Keep equal IDs stable and leave the caller's slice alone.
+func observationOrder(items []AssuranceObservation) []int {
+	order := make([]int, len(items))
+	for i := range order {
+		order[i] = i
 	}
+	slices.SortStableFunc(order, func(i, j int) int {
+		return bytes.Compare(items[i].ID[:], items[j].ID[:])
+	})
+	return order
+}
+
+// ObserveExceptions writes a bounded group of independent observations.
+// Invalid inputs and concurrent closes are reported by original position.
+// A database failure aborts the batch and the caller's tick. Never replay
+// in place: after a transport error the commit outcome may be unknown.
+func (s *BackupAssuranceStore) ObserveExceptions(ctx context.Context, at time.Time, items []AssuranceObservation) ([]error, error) {
+	if len(items) > AssuranceObservationBatchSize {
+		return nil, fmt.Errorf("too many backup assurance observations: %d", len(items))
+	}
+	outcomes := make([]error, len(items))
+	var batch pgx.Batch
+	order := observationOrder(items)
+	for _, i := range order {
+		item := items[i]
+		if !validAssuranceSeverity(item.Severity) {
+			outcomes[i] = fmt.Errorf("%w: unknown severity %q", ErrAssuranceObservationInvalid, item.Severity)
+			continue
+		}
+		if len(item.Detail) == 0 {
+			item.Detail = []byte(`{}`)
+		} else if !isJSONObject(item.Detail) {
+			outcomes[i] = fmt.Errorf("%w: detail must be a JSON object", ErrAssuranceObservationInvalid)
+			continue
+		}
+		batch.Queue(`
+        UPDATE backup_assurance_exceptions
+        SET last_observed_at = $2, observation_count = observation_count + 1,
+            severity = $3, last_success_at = COALESCE($4, last_success_at), detail = $5
+        WHERE id = $1 AND state = 'open' AND last_observed_at <= $2`,
+			item.ID, at, item.Severity, item.LastSuccessAt, item.Detail)
+	}
+	if batch.Len() == 0 {
+		return outcomes, nil
+	}
+
+	results := s.pool.SendBatch(ctx, &batch)
+	var skipped []int
+	for _, i := range order {
+		if outcomes[i] != nil {
+			continue
+		}
+		tag, err := results.Exec()
+		if err != nil {
+			_ = results.Close()
+			return nil, fmt.Errorf("observe backup_assurance_exceptions item %d: %w", i, err)
+		}
+		if tag.RowsAffected() == 0 {
+			skipped = append(skipped, i)
+		}
+	}
+	if err := results.Close(); err != nil {
+		return nil, fmt.Errorf("observe backup_assurance_exceptions: %w", err)
+	}
+	// Probe only after releasing the batch connection, including on a
+	// one-connection pool. Stale updates are successful no-ops.
+	for _, i := range skipped {
+		err := s.observationState(ctx, items[i].ID)
+		if err != nil && !errors.Is(err, ErrAssuranceExceptionNotOpen) {
+			return nil, err
+		}
+		outcomes[i] = err
+	}
+	return outcomes, nil
+}
+
+func (s *BackupAssuranceStore) observationState(ctx context.Context, id uuid.UUID) error {
 	// Zero rows: missing, resolved, or a stale observation of an open row.
 	var state string
-	err = s.pool.QueryRow(ctx,
+	err := s.pool.QueryRow(ctx,
 		`SELECT state FROM backup_assurance_exceptions WHERE id = $1`, id).Scan(&state)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

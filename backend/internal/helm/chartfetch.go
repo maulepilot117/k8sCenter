@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/semaphore"
 	"helm.sh/helm/v4/pkg/chart"
 	"helm.sh/helm/v4/pkg/chart/loader/archive"
 	c2load "helm.sh/helm/v4/pkg/chart/v2/loader"
@@ -23,9 +24,16 @@ const (
 	maxChartRedirs = 5
 )
 
+// Both transports reserve the full compressed and expanded limits before
+// downloading. This bounds concurrent archive work, not the heap occupied
+// by callers retaining loaded charts or by Go's allocator.
+const chartWorkBytes = maxChartBytes + 32<<20
+
+var chartWork = semaphore.NewWeighted(2 * chartWorkBytes)
+
 // Test seams.
 var (
-	maxChartDecompressed int64 = 32 << 20 // everything the archive expands to
+	maxChartDecompressed int64 = chartWorkBytes - maxChartBytes // everything the archive expands to
 	chartTimeout               = 2 * time.Minute
 )
 
@@ -90,6 +98,10 @@ func FetchChart(ctx context.Context, chartURL, wantName, wantVersion string, cre
 	if err := checkAddr(ctx, chartURL); err != nil {
 		return nil, "", err
 	}
+	if err := chartWork.Acquire(ctx, chartWorkBytes); err != nil {
+		return nil, "", err
+	}
+	defer chartWork.Release(chartWorkBytes)
 	client := safeClient(maxChartRedirs, chartTimeout)
 	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, chartURL, nil)

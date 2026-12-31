@@ -235,25 +235,24 @@ func (rc *RBACChecker) GetSummary(ctx context.Context, user *User, namespaces []
 	}
 
 	rc.mu.Lock()
-	// Evict expired entries if cache is at capacity
-	if len(rc.cache) >= rbacCacheMaxSize {
-		now := time.Now()
-		for k, v := range rc.cache {
-			if now.After(v.expiresAt) {
-				delete(rc.cache, k)
+	// Sample a bounded number of entries in Go's unspecified map order.
+	// Prefer the earliest expiry in the sample. Global FIFO eviction thrashes
+	// when a recurring scan is just larger than the cache. A concurrent fill
+	// of this same key needs no eviction.
+	if _, exists := rc.cache[cacheKey]; !exists && len(rc.cache) >= rbacCacheMaxSize {
+		var victim string
+		var earliest time.Time
+		checked := 0
+		for k, entry := range rc.cache {
+			if checked == 0 || entry.expiresAt.Before(earliest) {
+				victim, earliest = k, entry.expiresAt
+			}
+			checked++
+			if checked == 8 {
+				break
 			}
 		}
-		// If still at capacity after evicting expired entries, clear the oldest half
-		if len(rc.cache) >= rbacCacheMaxSize {
-			count := 0
-			for k := range rc.cache {
-				delete(rc.cache, k)
-				count++
-				if count >= rbacCacheMaxSize/2 {
-					break
-				}
-			}
-		}
+		delete(rc.cache, victim)
 	}
 	rc.cache[cacheKey] = rbacCacheEntry{
 		summary:   summary,

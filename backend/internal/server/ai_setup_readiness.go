@@ -78,20 +78,34 @@ func (s *Server) handleAISetupReadiness(w http.ResponseWriter, r *http.Request) 
 			if err != nil || client == nil {
 				return nil, contract.ErrDispatchUnavailable
 			}
-			for _, pin := range q.Targets {
+			eligible := make([]bool, len(q.Targets))
+			err = auth.RunPermissionChecks(ctx, len(q.Targets), func(ctx context.Context, i int) error {
+				pin := q.Targets[i]
 				_, ns, name, uid, kind := ai.NativeTarget(pin)
 				if kind != "Pod" {
-					continue
+					return nil
 				}
 				review, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authz.SelfSubjectAccessReview{
 					Spec: authz.SelfSubjectAccessReviewSpec{ResourceAttributes: &authz.ResourceAttributes{Namespace: ns, Name: name, Resource: "pods", Subresource: "log", Verb: "get", Version: "v1"}},
 				}, metav1.CreateOptions{})
 				if err != nil || review == nil || !review.Status.Allowed || review.Status.Denied || review.Status.EvaluationError != "" {
-					continue
+					return nil
 				}
 				pod, err := client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
 				if err == nil && pod != nil && string(pod.UID) == uid && len(pod.Spec.Containers) == 1 {
-					allowedLogs = append(allowedLogs, pin)
+					eligible[i] = true
+				}
+				return nil
+			})
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, contract.ErrDispatchDenied
+				}
+				return nil, contract.ErrDispatchUnavailable
+			}
+			for i, ok := range eligible {
+				if ok {
+					allowedLogs = append(allowedLogs, q.Targets[i])
 				}
 			}
 		}

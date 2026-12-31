@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1
+
 # P2-11 (2026-05-22 audit): pin an exact patch release so stdlib fixes land
 # deterministically; a floating minor tag would lag the patch on hosts with
 # cached layers. 1.27.5 and later clear the release Trivy gate's stdlib HIGHs
@@ -17,9 +19,13 @@ ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 ARG TARGETOS
 ARG TARGETARCH
+ARG BUILD_CACHE_SCOPE=local
 
 # Cross-compile both binaries natively. Only the smoke check needs QEMU.
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
+# Cache compiler objects only on the builder. Release jobs use their own
+# isolated BuildKit builder and scope. Never share builders across trust domains.
+RUN --mount=type=cache,id=kubecenter-${BUILD_CACHE_SCOPE}-go1.27.5-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -ldflags="-s -w \
       -X github.com/kubecenter/kubecenter/pkg/version.Version=${VERSION} \
       -X github.com/kubecenter/kubecenter/pkg/version.Commit=${COMMIT} \

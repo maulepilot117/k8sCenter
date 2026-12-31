@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -1367,35 +1369,57 @@ func (h *Handler) requestBackupLogs(ctx context.Context, client dynamic.Interfac
 		},
 	}
 
-	_, err := client.Resource(DownloadRequestGVR).Namespace(namespace).Create(ctx, downloadReq, metav1.CreateOptions{})
+	created, err := client.Resource(DownloadRequestGVR).Namespace(namespace).Create(ctx, downloadReq, metav1.CreateOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to create download request: %w", err)
 	}
 
 	// Poll for completion for at most logsWait, and no longer than the
 	// request lasts.
-	timeout := time.NewTimer(logsWait)
-	defer timeout.Stop()
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
+	ctx, cancel := context.WithTimeoutCause(ctx, logsWait, errLogsTimeout)
+	defer cancel()
+	delay := 150 * time.Millisecond
+	// Reserve one last GET before the effective deadline. A caller can
+	// have less than logsWait left. Keep the reserve small on short calls.
+	deadline, _ := ctx.Deadline()
+	finalPoll := deadline.Add(-min(200*time.Millisecond, time.Until(deadline)/20))
 	for {
 		req, err := client.Resource(DownloadRequestGVR).Namespace(namespace).Get(ctx, requestName, metav1.GetOptions{})
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
 		if err != nil {
 			return "", err
+		}
+		if uid := created.GetUID(); uid != "" && uid != req.GetUID() {
+			return "", errors.New("download request was replaced")
 		}
 
 		phase, _, _ := unstructured.NestedString(req.Object, "status", "phase")
 		if phase == "Processed" {
-			url, _, _ := unstructured.NestedString(req.Object, "status", "downloadURL")
-			return url, nil
+			raw, _, _ := unstructured.NestedString(req.Object, "status", "downloadURL")
+			u, err := url.Parse(raw)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+				// Never put a signed URL (including a parser error) in the log.
+				return "", errors.New("invalid backup log download URL")
+			}
+			return raw, nil
 		}
 
+		wait := delay
+		if remaining := time.Until(finalPoll); remaining > 0 {
+			wait = min(wait, remaining)
+		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-timeout.C:
-			return "", errLogsTimeout
-		case <-tick.C:
+			return "", context.Cause(ctx)
+		case <-time.After(wait):
+		}
+		// Keep the first polls fast. Spread sustained reads across replicas
+		// without adding more than one second of polling latency.
+		delay *= 2
+		if delay > time.Second {
+			delay = 800*time.Millisecond + rand.N(200*time.Millisecond)
 		}
 	}
 }

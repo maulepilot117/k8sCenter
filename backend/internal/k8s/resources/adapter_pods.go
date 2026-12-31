@@ -19,13 +19,7 @@ func (podAdapter) DisplayName() string { return "Pod" }
 func (podAdapter) ClusterScoped() bool { return false }
 
 func (podAdapter) ListFromCache(inf *k8s.InformerManager, ns string, sel labels.Selector) ([]any, error) {
-	var items []*corev1.Pod
-	var err error
-	if ns != "" {
-		items, err = inf.Pods().Pods(ns).List(sel)
-	} else {
-		items, err = inf.Pods().List(sel)
-	}
+	items, err := cachedPods(inf, ns, sel)
 	if err != nil {
 		return nil, err
 	}
@@ -34,6 +28,13 @@ func (podAdapter) ListFromCache(inf *k8s.InformerManager, ns string, sel labels.
 		out[i] = item
 	}
 	return out, nil
+}
+
+func cachedPods(inf *k8s.InformerManager, ns string, sel labels.Selector) ([]*corev1.Pod, error) {
+	if ns != "" {
+		return inf.Pods().Pods(ns).List(sel)
+	}
+	return inf.Pods().List(sel)
 }
 
 func (podAdapter) GetFromCache(inf *k8s.InformerManager, ns, name string) (any, error) {

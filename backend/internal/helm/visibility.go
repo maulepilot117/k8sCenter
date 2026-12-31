@@ -2,6 +2,7 @@ package helm
 
 import (
 	"context"
+	"slices"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
@@ -26,14 +27,29 @@ func (v *Visibility) SecretNamespaces(ctx context.Context, user *auth.User, cand
 	if auth.IsAdmin(user) {
 		return nil, true, nil
 	}
+	// Check a bounded group at a time. Fold both results and errors in
+	// candidate order so a fast later error cannot mask an earlier one.
+	const width = 4
 	var allowed []string
-	for _, ns := range candidates {
-		ok, err := v.access.CanAccess(ctx, k8s.LocalClusterID, user.KubernetesUsername, user.KubernetesGroups, "list", "secrets", ns)
+	for batch := range slices.Chunk(candidates, width) {
+		var results [width]struct {
+			visible bool
+			err     error
+		}
+		err := auth.RunPermissionChecks(ctx, len(batch), func(ctx context.Context, i int) error {
+			results[i].visible, results[i].err = v.access.CanAccess(ctx, k8s.LocalClusterID, user.KubernetesUsername, user.KubernetesGroups, "list", "secrets", batch[i])
+			return nil
+		})
 		if err != nil {
 			return nil, false, err
 		}
-		if ok {
-			allowed = append(allowed, ns)
+		for i, ns := range batch {
+			if results[i].err != nil {
+				return nil, false, results[i].err
+			}
+			if results[i].visible {
+				allowed = append(allowed, ns)
+			}
 		}
 	}
 	return allowed, false, nil

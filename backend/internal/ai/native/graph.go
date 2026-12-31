@@ -18,6 +18,7 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/ai"
 	"github.com/kubecenter/kubecenter/internal/ai/contract"
+	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/diagnostics"
 	"github.com/kubecenter/kubecenter/internal/topology"
 )
@@ -44,7 +45,14 @@ func graphSource(ctx context.Context, dyn dynamic.Interface, root *unstructured.
 		if src.Scope.AccessID != "" {
 			nodes += scopedChildren(ctx, dyn, root, &src)
 		} else {
-			nodes += graphChildren(ctx, dyn, root, &src, target)
+			children, err := graphChildren(ctx, dyn, root, &src, target)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ai.Source{}, ctx.Err()
+				}
+				return ai.Source{}, contract.ErrDispatchUnavailable
+			}
+			nodes += children
 		}
 	case "Pod":
 		pod := new(corev1.Pod)
@@ -115,11 +123,13 @@ func graphControlledBy(child *unstructured.Unstructured, kind, name string, uid 
 
 // Read ReplicaSets before pods regardless of pin order. Count a child only
 // after the full controller chain back to the exact root has been verified.
-func graphChildren(ctx context.Context, dyn dynamic.Interface, root *unstructured.Unstructured, src *ai.Source, target *diagnostics.DiagnosticTarget) int {
+func graphChildren(ctx context.Context, dyn dynamic.Interface, root *unstructured.Unstructured, src *ai.Source, target *diagnostics.DiagnosticTarget) (int, error) {
 	sets := map[types.UID]string{}
 	seen := map[string]bool{}
 	reason := diagnostics.ReasonSourceUnavailable
 	for _, gvr := range []schema.GroupVersionResource{appsv1.SchemeGroupVersion.WithResource("replicasets"), corev1.SchemeGroupVersion.WithResource("pods")} {
+		var pins []pin
+		cut := false
 		for _, raw := range src.Scope.Targets {
 			if ctx.Err() != nil {
 				break
@@ -129,12 +139,28 @@ func graphChildren(ctx context.Context, dyn dynamic.Interface, root *unstructure
 				continue
 			}
 			if len(seen) >= maxGraphReads {
-				src.Truncated = true
-				reason = diagnostics.ReasonTruncated
+				cut = true
 				break
 			}
 			seen[raw] = true
-			obj, err := dyn.Resource(p.gvr).Namespace(p.namespace).Get(ctx, p.name, metav1.GetOptions{})
+			pins = append(pins, p)
+		}
+		// A phase contains only independently authorized, named reads.
+		// Validate identities and attach children serially in pin order.
+		type read struct {
+			obj *unstructured.Unstructured
+			err error
+		}
+		results := make([]read, len(pins))
+		err := auth.RunPermissionChecks(ctx, len(pins), func(ctx context.Context, i int) error {
+			p := pins[i]
+			results[i].obj, results[i].err = dyn.Resource(p.gvr).Namespace(p.namespace).Get(ctx, p.name, metav1.GetOptions{})
+			return nil
+		})
+		// A canceled preview can still report verified links. Unstarted
+		// slots have nil objects and cannot pass the pin check.
+		for i, p := range pins {
+			obj, err := results[i].obj, results[i].err
 			if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
 				reason = diagnostics.ReasonPermissionDenied
 			}
@@ -156,9 +182,16 @@ func graphChildren(ctx context.Context, dyn dynamic.Interface, root *unstructure
 				target.Pods = append(target.Pods, pod)
 			}
 		}
+		if err != nil {
+			return len(sets) + len(target.Pods), err
+		}
+		if cut {
+			src.Truncated = true
+			reason = diagnostics.ReasonTruncated
+		}
 	}
 	target.Limitations = []diagnostics.Limitation{{Kind: topology.KindPods, Reason: reason}}
-	return len(sets) + len(target.Pods)
+	return len(sets) + len(target.Pods), nil
 }
 
 func graphSummary(src ai.Source, target *diagnostics.DiagnosticTarget, results []diagnostics.Result) (ai.Source, error) {
