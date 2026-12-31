@@ -79,8 +79,8 @@ func (daemonSetAdapter) Update(ctx context.Context, cs kubernetes.Interface, ns,
 	return cs.AppsV1().DaemonSets(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (daemonSetAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.AppsV1().DaemonSets(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (daemonSetAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.AppsV1().DaemonSets(ns).Delete(ctx, name, opts)
 }
 
 // Restart implements Restartable.

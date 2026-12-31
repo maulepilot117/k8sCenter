@@ -343,6 +343,7 @@ func (r *investigation) publishProgress() {
 	var timing InvestigationView
 	r.timing(&timing)
 	r.running.Store(&runningSnapshot{h: r.h, rev: r.rev, activeDeadline: timing.ActiveDeadline, deadline: r.deadline})
+	r.wakeReaders()
 }
 
 // Advance accepts only backend-generated collection tickets. A worker can
@@ -353,6 +354,7 @@ func (i *Investigations) Advance(ctx context.Context, l contract.Lease, e contra
 		return contract.ErrNoJob
 	}
 	r.mu.Lock()
+	defer r.wakeReaders()
 	defer r.mu.Unlock()
 	if e.JobID != l.JobID || e.JobID != r.h.JobID || e.Kind != "collect" || e.Sequence != r.sequence+1 || len(e.Payload) != 0 || len(e.EvidenceIDs) != 0 || r.h.State != "queued" {
 		return contract.ErrInvalidJob
@@ -490,6 +492,9 @@ func (i *Investigations) Next(ctx context.Context, l contract.Lease) (string, er
 	} else {
 		r.parked = true
 	}
+	// The terminal frame can become visible only after Finish and parking.
+	// A reader may have subscribed again since Dispatch last signalled.
+	r.wakeReaders()
 	return "parked", nil
 }
 
@@ -536,6 +541,7 @@ func (i *Investigations) Dispatch(ctx context.Context, l contract.Lease) error {
 		return contract.ErrNoJob
 	}
 	r.mu.Lock()
+	defer r.wakeReaders()
 	defer r.mu.Unlock()
 	if !r.ready(l) {
 		return contract.ErrConsentRequired

@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	authzv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -85,12 +88,15 @@ type StatusChangeFunc func(ctx context.Context, clusterID, oldStatus, newStatus 
 type ClusterStatusStore interface {
 	List(ctx context.Context) ([]store.ClusterRecord, error)
 	Get(ctx context.Context, id string) (*store.ClusterRecord, error)
-	UpdateStatus(ctx context.Context, id, status, message, k8sVersion string, nodeCount int) error
+	UpdateProbeStatus(ctx context.Context, cluster *store.ClusterRecord, status, message, k8sVersion string, nodeCount int) error
 }
 
 // ClusterProber periodically checks the health of registered remote clusters.
 // It also exposes ProbeOne for on-demand testing from the API.
 type ClusterProber struct {
+	mu             sync.Mutex
+	active         map[string]chan struct{}
+	nextProbe      int
 	clusterStore   ClusterStatusStore
 	localClient    kubernetes.Interface
 	encKey         string
@@ -101,12 +107,14 @@ type ClusterProber struct {
 // SetStatusChangeFunc sets the callback for cluster status transitions.
 // This allows late-binding when the notification service isn't available at construction time.
 func (p *ClusterProber) SetStatusChangeFunc(fn StatusChangeFunc) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.onStatusChange = fn
 }
 
 // probeTimeout bounds every probe request at the transport. client-go's
 // ServerVersion takes no context, so only a transport timeout can stop a
-// hung API server from stalling the sequential probe loop.
+// hung API server from tying up a worker.
 const probeTimeout = 10 * time.Second
 
 // SetLocalClient supplies the client used to probe the local cluster record.
@@ -139,17 +147,20 @@ func NewClusterProber(cs ClusterStatusStore, encKey string, onStatusChange Statu
 	}
 }
 
-// Run starts the probing loop. Probes immediately on startup, then every 60s.
+// Run starts the probing loop. Probes immediately on startup, then about every minute.
 // Blocks until ctx is cancelled.
 func (p *ClusterProber) Run(ctx context.Context) {
 	recoverutil.Tick(ctx, p.logger, "k8s cluster probe", p.probeAll)
-	ticker := time.NewTicker(60 * time.Second)
+	// Jitter each cycle to avoid synchronized bursts across replicas.
+	interval := func() time.Duration { return time.Minute - 3*time.Second + rand.N(6*time.Second) }
+	ticker := time.NewTimer(interval())
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			ticker.Reset(interval())
 			recoverutil.Tick(ctx, p.logger, "k8s cluster probe", p.probeAll)
 		}
 	}
@@ -162,23 +173,85 @@ func (p *ClusterProber) probeAll(ctx context.Context) {
 		return
 	}
 
-	for _, c := range clusters {
-		if _, err := p.ProbeOne(ctx, c.ID); err != nil {
-			p.logger.Debug("probe failed", "clusterID", c.ID, "error", err)
+	if len(clusters) == 0 {
+		return
+	}
+	p.mu.Lock()
+	start := p.nextProbe % len(clusters)
+	p.nextProbe = (start + 1) % len(clusters)
+	p.mu.Unlock()
+	var pool errgroup.Group
+	pool.SetLimit(4)
+	for i := range clusters {
+		if ctx.Err() != nil {
+			break
+		}
+		c := clusters[(start+i)%len(clusters)]
+		recoverutil.Go(&pool, p.logger, "cluster probe", func() error {
+			if _, err := p.ProbeOne(ctx, c.ID); err != nil {
+				p.logger.Debug("probe failed", "clusterID", c.ID, "error", err)
+			}
+			return nil
+		})
+	}
+	_ = pool.Wait() // panics logged by recoverutil; failures are per cluster
+}
+
+// acquireProbe serializes background and on-demand probes for each cluster.
+// Waiters re-read the record after acquiring the slot, including credentials.
+func (p *ClusterProber) acquireProbe(ctx context.Context, id string) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		p.mu.Lock()
+		if p.active == nil {
+			p.active = make(map[string]chan struct{})
+		}
+		done := p.active[id]
+		if done == nil {
+			done = make(chan struct{})
+			p.active[id] = done
+			p.mu.Unlock()
+			return func() {
+				p.mu.Lock()
+				delete(p.active, id)
+				close(done)
+				p.mu.Unlock()
+			}, nil
+		}
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-done:
 		}
 	}
+}
+
+// A stale probe must never emit a transition for a replacement record.
+func (p *ClusterProber) recordProbe(ctx context.Context, cluster *store.ClusterRecord, status ClusterStatus, message, version string, nodes int) error {
+	if err := p.clusterStore.UpdateProbeStatus(ctx, cluster, status.String(), message, version, nodes); err != nil {
+		p.logger.Debug("probe status not recorded", "clusterID", cluster.ID, "error", err)
+		return err
+	}
+	p.emitStatusChange(ctx, cluster.ID, cluster.Status, status.String())
+	return nil
 }
 
 // ProbeOne probes a single cluster and updates its status in the database.
 // Returns the updated ClusterRecord. Exported for use by the test endpoint.
 func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.ClusterRecord, error) {
+	release, err := p.acquireProbe(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	// Fetch full record with credentials (List() omits them)
 	cluster, err := p.clusterStore.Get(ctx, clusterID)
 	if err != nil {
 		return nil, fmt.Errorf("cluster %s not found: %w", clusterID, err)
 	}
-
-	oldStatus := cluster.Status
 
 	// The local record carries placeholder credentials ("in-cluster", "{}"),
 	// so it can never go through the remote path below.
@@ -188,16 +261,14 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 
 	// SSRF check — re-resolve DNS at probe time (DNS rebinding defense)
 	if err := ValidateRemoteURL(cluster.APIServerURL); err != nil {
-		_ = p.clusterStore.UpdateStatus(ctx, clusterID, StatusBlocked.String(), "URL resolves to private address", "", 0)
-		p.emitStatusChange(ctx, clusterID, oldStatus, StatusBlocked.String())
+		_ = p.recordProbe(ctx, cluster, StatusBlocked, "URL resolves to private address", "", 0)
 		return nil, fmt.Errorf("SSRF blocked: %w", err)
 	}
 
 	// Decrypt credentials
 	token, err := store.Decrypt(cluster.AuthData, p.encKey)
 	if err != nil {
-		_ = p.clusterStore.UpdateStatus(ctx, clusterID, StatusError.String(), "credential error", "", 0)
-		p.emitStatusChange(ctx, clusterID, oldStatus, StatusError.String())
+		_ = p.recordProbe(ctx, cluster, StatusError, "credential error", "", 0)
 		return nil, fmt.Errorf("decryption failed: %w", err)
 	}
 
@@ -206,8 +277,7 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 		caData, err = store.Decrypt(cluster.CAData, p.encKey)
 		if err != nil {
 			// CA was stored but can't be decrypted — don't auto-downgrade to insecure
-			_ = p.clusterStore.UpdateStatus(ctx, clusterID, StatusError.String(), "credential error", "", 0)
-			p.emitStatusChange(ctx, clusterID, oldStatus, StatusError.String())
+			_ = p.recordProbe(ctx, cluster, StatusError, "credential error", "", 0)
 			return nil, fmt.Errorf("CA decryption failed: %w", err)
 		}
 	}
@@ -227,22 +297,19 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 	cfg.QPS = 10
 	cfg.Burst = 20
 	if err := applyClusterTLS(cfg, clusterID, caData, cluster.AllowInsecureTLS, p.logger); err != nil {
-		_ = p.clusterStore.UpdateStatus(ctx, clusterID, StatusError.String(), "TLS verification required (no CA, AllowInsecureTLS=false)", "", 0)
-		p.emitStatusChange(ctx, clusterID, oldStatus, StatusError.String())
+		_ = p.recordProbe(ctx, cluster, StatusError, "TLS verification required (no CA, AllowInsecureTLS=false)", "", 0)
 		return nil, err
 	}
 
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
-		_ = p.clusterStore.UpdateStatus(ctx, clusterID, StatusError.String(), sanitizeProbeError(err), "", 0)
-		p.emitStatusChange(ctx, clusterID, oldStatus, StatusError.String())
+		_ = p.recordProbe(ctx, cluster, StatusError, sanitizeProbeError(err), "", 0)
 		return nil, err
 	}
 
 	version, err := cs.Discovery().ServerVersion()
 	if err != nil {
-		_ = p.clusterStore.UpdateStatus(ctx, clusterID, StatusDisconnected.String(), sanitizeProbeError(err), "", 0)
-		p.emitStatusChange(ctx, clusterID, oldStatus, StatusDisconnected.String())
+		_ = p.recordProbe(ctx, cluster, StatusDisconnected, sanitizeProbeError(err), "", 0)
 		return nil, err
 	}
 
@@ -251,8 +318,7 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 	// trimmed), surface the gap as a "disconnected" probe rather than letting
 	// the cluster stay "connected" while every actual request 403s.
 	if err := ProbeImpersonateRights(ctx, cs); err != nil {
-		_ = p.clusterStore.UpdateStatus(ctx, clusterID, StatusDisconnected.String(), "credentials cannot impersonate users", "", 0)
-		p.emitStatusChange(ctx, clusterID, oldStatus, StatusDisconnected.String())
+		_ = p.recordProbe(ctx, cluster, StatusDisconnected, "credentials cannot impersonate users", "", 0)
 		return nil, fmt.Errorf("impersonate probe failed: %w", err)
 	}
 
@@ -264,8 +330,9 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 	}
 
 	// Update status
-	_ = p.clusterStore.UpdateStatus(ctx, clusterID, StatusConnected.String(), "", version.GitVersion, nodeCount)
-	p.emitStatusChange(ctx, clusterID, oldStatus, StatusConnected.String())
+	if err := p.recordProbe(ctx, cluster, StatusConnected, "", version.GitVersion, nodeCount); err != nil {
+		return nil, err
+	}
 	p.logger.Debug("cluster probe succeeded", "clusterID", clusterID, "version", version.GitVersion, "nodes", nodeCount)
 
 	updated, _ := p.clusterStore.Get(ctx, clusterID)
@@ -279,12 +346,11 @@ func (p *ClusterProber) probeLocal(ctx context.Context, cluster *store.ClusterRe
 	if p.localClient == nil {
 		return nil, fmt.Errorf("local cluster probing is not configured")
 	}
-	id, oldStatus := cluster.ID, cluster.Status
+	id := cluster.ID
 
 	version, err := p.localClient.Discovery().ServerVersion()
 	if err != nil {
-		_ = p.clusterStore.UpdateStatus(ctx, id, StatusDisconnected.String(), sanitizeProbeError(err), "", 0)
-		p.emitStatusChange(ctx, id, oldStatus, StatusDisconnected.String())
+		_ = p.recordProbe(ctx, cluster, StatusDisconnected, sanitizeProbeError(err), "", 0)
 		return nil, err
 	}
 
@@ -294,8 +360,9 @@ func (p *ClusterProber) probeLocal(ctx context.Context, cluster *store.ClusterRe
 		nodeCount = len(nodes.Items)
 	}
 
-	_ = p.clusterStore.UpdateStatus(ctx, id, StatusConnected.String(), "", version.GitVersion, nodeCount)
-	p.emitStatusChange(ctx, id, oldStatus, StatusConnected.String())
+	if err := p.recordProbe(ctx, cluster, StatusConnected, "", version.GitVersion, nodeCount); err != nil {
+		return nil, err
+	}
 	p.logger.Debug("local cluster probe succeeded", "clusterID", id, "version", version.GitVersion, "nodes", nodeCount)
 
 	updated, _ := p.clusterStore.Get(ctx, id)
@@ -304,10 +371,13 @@ func (p *ClusterProber) probeLocal(ctx context.Context, cluster *store.ClusterRe
 
 // emitStatusChange invokes the status change callback when a cluster transitions state.
 func (p *ClusterProber) emitStatusChange(ctx context.Context, clusterID, oldStatus, newStatus string) {
-	if p.onStatusChange == nil || oldStatus == newStatus {
+	p.mu.Lock()
+	callback := p.onStatusChange
+	p.mu.Unlock()
+	if callback == nil || oldStatus == newStatus {
 		return
 	}
-	p.onStatusChange(ctx, clusterID, oldStatus, newStatus)
+	callback(ctx, clusterID, oldStatus, newStatus)
 }
 
 // sanitizeProbeError strips raw Go error details. Returns only safe categories.

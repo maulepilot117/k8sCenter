@@ -7,7 +7,6 @@ import {
   NOTIFICATIONS_PAGE_HREF,
   notificationsFeedView,
 } from "@/lib/dashboard/platform.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import type { WidgetProps } from "@/lib/dashboard/types.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import {
@@ -194,26 +193,4 @@ function severityOrInfo(value: string): NotifSeverity {
   return KNOWN_SEVERITIES.includes(value) ? (value as NotifSeverity) : "info";
 }
 
-registerWidget({
-  id: "notifications-feed",
-  title: "Notifications",
-  family: "platform",
-  scopes: ["overview"],
-  sources: ["unread-notifications"],
-  // No `familyStatus`: the notification centre is not CRD-discovered. Its
-  // absence is the deployment's missing database, which leaves the routes
-  // unregistered -- see `ABSENT_STATUSES` in lib/dashboard/types.ts.
-  //
-  // No `adminOnly` either: the feed routes are open to every authenticated
-  // account; only the channel and rule management under them is admin-gated,
-  // and this card reads neither.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 6,
-  // Compact renders the unread count alone -- a real rendering rather than a
-  // truncation of this one, which is what the mode is for. There is no third
-  // thing to show at a larger size.
-  modes: ["compact", "normal"],
-  render: (props) => <NotificationsFeed {...props} />,
-});
+export default NotificationsFeed;

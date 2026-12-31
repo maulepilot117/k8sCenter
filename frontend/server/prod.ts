@@ -59,7 +59,7 @@ async function main() {
     ) => void | Promise<void>;
   };
 
-  const serveStatic = createStaticHandler(clientDir);
+  const serveStatic = createStaticHandler(clientDir, true);
   const listener = createRequestListener({
     astroHandler: handler,
     serveStatic,

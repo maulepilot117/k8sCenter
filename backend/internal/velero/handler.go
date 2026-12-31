@@ -1296,13 +1296,9 @@ func namedLists(ctx context.Context, dyn dynamic.Interface, sources []source) []
 // listInto lists gvr in namespace (every namespace when empty) and stores
 // the parsed items in dst, leaving dst untouched on error.
 func listInto[T any](ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, namespace string, parse func(*unstructured.Unstructured) T, dst *[]T) error {
-	list, err := dyn.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	items, err := k8s.ProjectInventory(ctx, dyn.Resource(gvr).Namespace(namespace), parse)
 	if err != nil {
 		return err
-	}
-	items := make([]T, 0, len(list.Items))
-	for i := range list.Items {
-		items = append(items, parse(&list.Items[i]))
 	}
 	*dst = items
 	return nil

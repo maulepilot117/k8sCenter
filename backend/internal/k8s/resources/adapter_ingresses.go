@@ -78,8 +78,8 @@ func (ingressAdapter) Update(ctx context.Context, cs kubernetes.Interface, ns, n
 	return cs.NetworkingV1().Ingresses(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (ingressAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.NetworkingV1().Ingresses(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (ingressAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.NetworkingV1().Ingresses(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(ingressAdapter{}) }

@@ -78,8 +78,8 @@ func (hpaAdapter) Update(ctx context.Context, cs kubernetes.Interface, ns, name 
 	return cs.AutoscalingV2().HorizontalPodAutoscalers(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (hpaAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.AutoscalingV2().HorizontalPodAutoscalers(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (hpaAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.AutoscalingV2().HorizontalPodAutoscalers(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(hpaAdapter{}) }

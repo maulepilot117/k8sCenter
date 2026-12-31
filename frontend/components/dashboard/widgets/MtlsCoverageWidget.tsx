@@ -1,7 +1,6 @@
 import { MeshBadge, MTLSStateBadge } from "@/components/ui/MeshBadges.tsx";
 import { SeverityCount } from "@/components/ui/ScanBadges.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 // The coverage fraction, the meshed/unmeshed split and the percent rounding
 // live in lib/, under test (D-10, KTD8). The rounding especially: plain
 // Math.round prints 0% for a cluster with one strict workload in three hundred
@@ -256,25 +255,4 @@ function WorkloadItem({ row }: { row: MtlsRow }) {
   );
 }
 
-registerWidget({
-  id: "mtls-coverage",
-  title: "mTLS coverage",
-  family: "networking",
-  scopes: ["overview"],
-  // One read, and a cluster-scoped one: the route reads an absent namespace as
-  // cluster-wide, which is what keeps this widget parameterless.
-  sources: ["mesh-mtls"],
-  // A service mesh is CRD-discovered, and this route answers 200 with an empty
-  // workload list when none is installed -- the same response a mesh with
-  // nothing in it sends. Without this the card would report a cluster with no
-  // mesh at all as one with nothing unencrypted (R1, KTD1).
-  familyStatus: "mesh-status",
-  // Pinned on five sides (KTD7). Four columns: a row carries a workload name
-  // beside a posture badge and a mesh/namespace/kind attribution line.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <MtlsCoverage />,
-});
+export default MtlsCoverage;

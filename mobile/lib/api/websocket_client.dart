@@ -18,7 +18,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show compute, kDebugMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -27,14 +27,28 @@ import '../api/auth_token_holder.dart';
 import '../api/dio_client.dart';
 import '../cluster/cluster_provider.dart';
 
-/// Lifecycle states emitted on the [KubeWebSocketClient.state] stream.
-enum WebSocketState {
-  connecting,
-  open,
-  reconnecting,
-  closed,
-  failed,
+// Small log lines stay synchronous. Larger bursts can monopolize the UI
+// isolate, so decode those frames off-thread. Keep this callback top-level
+// so the isolate gets only a frame, never the authenticated client.
+const _largeFrameChars = 64 * 1024;
+
+Map<String, dynamic>? _decodeObject(String raw) {
+  try {
+    final decoded = jsonDecode(raw);
+    return decoded is Map<String, dynamic> ? decoded : null;
+  } on FormatException {
+    return null;
+  }
 }
+
+FutureOr<Map<String, dynamic>?> _decodeFrame(dynamic raw) {
+  if (raw is! String) return null;
+  if (raw.length < _largeFrameChars) return _decodeObject(raw);
+  return compute(_decodeObject, raw, debugLabel: 'socket JSON');
+}
+
+/// Lifecycle states emitted on the [KubeWebSocketClient.state] stream.
+enum WebSocketState { connecting, open, reconnecting, closed, failed }
 
 /// Auth/error reasons the client can surface without leaking JWT material.
 class WebSocketError {
@@ -64,17 +78,17 @@ class KubeWebSocketClient {
     int maxRetries = -1,
     Future<bool> Function()? refreshAccessToken,
     WebSocketChannel Function(Uri, Map<String, String>)? channelFactory,
-  })  : _backendUrl = backendUrl,
-        _refreshAccessToken = refreshAccessToken,
-        _initialBackoff = initialBackoff,
-        _maxBackoff = maxBackoff,
-        _maxRetries = maxRetries,
-        _channelFactory = channelFactory ??
-            ((uri, headers) => IOWebSocketChannel.connect(
-                  uri,
-                  headers: headers,
-                )),
-        _backoff = initialBackoff {
+  }) : _backendUrl = backendUrl,
+       _refreshAccessToken = refreshAccessToken,
+       _initialBackoff = initialBackoff,
+       _maxBackoff = maxBackoff,
+       _maxRetries = maxRetries,
+       _channelFactory =
+           channelFactory ??
+           ((uri, headers) =>
+               IOWebSocketChannel.connect(uri, headers: headers)),
+       _backoff = initialBackoff {
+    tokenHolder.addClearListener(_onLogout);
     _connect();
   }
 
@@ -102,6 +116,12 @@ class KubeWebSocketClient {
   Duration _backoff;
   int _retryCount = 0;
   bool _closed = false;
+  bool _loggedOut = false;
+
+  void _onLogout() {
+    _loggedOut = true;
+    unawaited(close());
+  }
 
   final _messages = StreamController<Map<String, dynamic>>.broadcast();
   final _state = StreamController<WebSocketState>.broadcast();
@@ -109,16 +129,19 @@ class KubeWebSocketClient {
   /// Parsed JSON messages from the server. Each event arrives in the
   /// shape `{"type":"<name>", ...}` (the type field comes from the
   /// backend's MsgType* constants in `internal/websocket/events.go`).
-  Stream<Map<String, dynamic>> get messages => _messages.stream;
+  Stream<Map<String, dynamic>> get messages =>
+      _messages.stream.where((_) => !_loggedOut);
 
   /// Connection lifecycle events.
   Stream<WebSocketState> get state => _state.stream;
 
   void _connect() {
     if (_closed) return;
-    _state.add(_retryCount == 0
-        ? WebSocketState.connecting
-        : WebSocketState.reconnecting);
+    _state.add(
+      _retryCount == 0
+          ? WebSocketState.connecting
+          : WebSocketState.reconnecting,
+    );
 
     // _wsUrl() throws StateError when the backend URL is misconfigured at
     // build time (e.g., http:// in a release build). Retrying such a URL
@@ -142,9 +165,7 @@ class KubeWebSocketClient {
       // backend's cluster-context middleware reads X-Cluster-ID, not a
       // query param. dart:io supports custom WS upgrade headers via
       // IOWebSocketChannel.connect.
-      final channel = _channelFactory(wsUrl, {
-        'X-Cluster-ID': clusterId,
-      });
+      final channel = _channelFactory(wsUrl, {'X-Cluster-ID': clusterId});
       _channel = channel;
 
       // Auth handshake — send JWT first thing on open. The channel
@@ -163,12 +184,24 @@ class KubeWebSocketClient {
       _retryCount = 0;
       _backoff = _initialBackoff;
 
-      _channelSub = channel.stream.listen(
-        _onData,
-        onError: _onError,
-        onDone: _onDone,
-        cancelOnError: false,
-      );
+      // asyncMap pauses the subscription during an isolate decode. A
+      // following log line, error or EOF cannot overtake it.
+      _channelSub = channel.stream
+          .asyncMap(_decodeFrame)
+          .listen(
+            (frame) {
+              if (!_closed && identical(channel, _channel)) _onData(frame);
+            },
+            onError: (Object error, StackTrace stack) {
+              if (!_closed && identical(channel, _channel)) {
+                _onError(error, stack);
+              }
+            },
+            onDone: () {
+              if (!_closed && identical(channel, _channel)) _onDone();
+            },
+            cancelOnError: false,
+          );
     } catch (e) {
       _scheduleReconnect();
     }
@@ -212,15 +245,15 @@ class KubeWebSocketClient {
     );
   }
 
-  void _onData(dynamic raw) {
+  void _onData(Map<String, dynamic>? decoded) {
+    if (decoded == null) return;
     try {
-      final decoded = jsonDecode(raw as String);
-      if (decoded is! Map<String, dynamic>) return;
       // Surface server-side auth/permission failures as fatal — the
       // token won't suddenly become valid on retry.
       if (decoded['type'] == 'error') {
         final message = decoded['message'] as String? ?? 'unknown error';
-        final fatal = message.toLowerCase().contains('auth') ||
+        final fatal =
+            message.toLowerCase().contains('auth') ||
             message.toLowerCase().contains('token') ||
             message.toLowerCase().contains('permission');
         if (fatal) {
@@ -290,12 +323,14 @@ class KubeWebSocketClient {
   }
 
   void _emitFatal(String message) {
+    _closed = true;
+    tokenHolder.removeClearListener(_onLogout);
+    _reconnectTimer?.cancel();
     _channelSub?.cancel();
     _channel?.sink.close();
     _channel = null;
     _state.add(WebSocketState.failed);
     _messages.addError(WebSocketError(message, fatal: true));
-    _closed = true;
     // Close the broadcast streams so subscribers see `done` and
     // their resources release. Without this, subscribers wait forever
     // and the StreamControllers leak until the parent provider tears
@@ -317,9 +352,12 @@ class KubeWebSocketClient {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    tokenHolder.removeClearListener(_onLogout);
     _reconnectTimer?.cancel();
+    final channel = _channel;
+    _channel = null;
     await _channelSub?.cancel();
-    await _channel?.sink.close();
+    await channel?.sink.close();
     _state.add(WebSocketState.closed);
     await _messages.close();
     await _state.close();

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/k8s"
@@ -55,8 +56,7 @@ func (g *GrafanaClient) CreateFolder(ctx context.Context, uid, title string) err
 
 	// 409 = folder already exists, which is fine
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusConflict {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("creating folder: %d %s", resp.StatusCode, body)
+		return fmt.Errorf("creating folder: HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -89,8 +89,7 @@ func (g *GrafanaClient) UpsertDashboard(ctx context.Context, dashboard json.RawM
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("grafana API returned %d: %s", resp.StatusCode, respBody)
+		return fmt.Errorf("grafana API returned HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -105,9 +104,30 @@ type DashboardSearchResult struct {
 
 // SearchDashboards lists dashboards by tag.
 func (g *GrafanaClient) SearchDashboards(ctx context.Context, tag string) ([]DashboardSearchResult, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", g.baseURL+"/api/search?tag="+tag, nil)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	all := make([]DashboardSearchResult, 0)
+	remaining := 16 << 20
+	for page := 1; page <= 21; page++ {
+		batch, size, err := g.searchPage(ctx, tag, page, min(remaining, 4<<20))
+		if err != nil {
+			return nil, err
+		}
+		remaining -= size
+		if len(all)+len(batch) > 10000 {
+			return nil, fmt.Errorf("grafana search exceeds 10000 results")
+		}
+		all = append(all, batch...)
+		if len(batch) < 500 {
+			return all, nil
+		}
+	}
+	return nil, fmt.Errorf("grafana search page limit exceeded")
+}
+func (g *GrafanaClient) searchPage(ctx context.Context, tag string, page, limit int) ([]DashboardSearchResult, int, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/api/search?tag=%s&limit=500&page=%d", g.baseURL, url.QueryEscape(tag), page), nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// Token is optional — anonymous Grafana serves search without auth, and an
 	// empty "Bearer " header is rejected by some Grafana configurations.
@@ -117,19 +137,23 @@ func (g *GrafanaClient) SearchDashboards(ctx context.Context, tag string) ([]Das
 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("grafana search request: %w", err)
+		return nil, 0, fmt.Errorf("grafana search request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("grafana search returned %d", resp.StatusCode)
+		return nil, 0, fmt.Errorf("grafana search returned %d", resp.StatusCode)
 	}
 
-	var results []DashboardSearchResult
-	if err := json.NewDecoder(resp.Body).Decode(&results); err != nil {
-		return nil, fmt.Errorf("decoding search results: %w", err)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if err != nil || len(data) > limit {
+		return nil, 0, fmt.Errorf("incomplete or oversized grafana search response")
 	}
-	return results, nil
+	var results []DashboardSearchResult
+	if json.Unmarshal(data, &results) != nil || results == nil {
+		return nil, 0, fmt.Errorf("invalid grafana search response")
+	}
+	return results, len(data), nil
 }
 
 // ProvisionDashboards loads embedded dashboard JSON files and upserts them

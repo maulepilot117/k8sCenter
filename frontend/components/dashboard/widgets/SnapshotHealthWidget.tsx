@@ -9,7 +9,6 @@ import {
   SNAPSHOTS_PAGE_HREF,
   snapshotHealthView,
 } from "@/lib/dashboard/expiry.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 
 /** How many snapshots the card lists. The counts above them cover every
@@ -198,28 +197,4 @@ function SnapshotItem({ row }: { row: SnapshotRow }) {
   );
 }
 
-registerWidget({
-  id: "snapshot-health",
-  title: "Volume snapshots",
-  family: "data-protection",
-  scopes: ["overview"],
-  sources: ["snapshots-list"],
-  // The eighth family status key, added by this unit. VolumeSnapshot is
-  // CRD-discovered like the other three families here, but the storage routes
-  // publish the discovery answer as `metadata.available` rather than through a
-  // `/status` route -- so `snapshots-status` reads that flag off the cheap
-  // snapshot-classes route and normalises it. Without it the card would report
-  // a cluster with no CSI snapshotter as one whose snapshots are all fine
-  // (R1, KTD1).
-  familyStatus: "snapshots-status",
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once. Wider than
-  // the three-column minimum: a snapshot name carries its source claim and a
-  // date, beside a state badge.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <SnapshotHealth />,
-});
+export default SnapshotHealth;

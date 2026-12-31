@@ -151,3 +151,28 @@ func (a *answerRead) frameAfter(h history, session string, active, parked bool) 
 	a.frame = e
 	return nil
 }
+
+// Progress returns one shared, one-shot wake hint per live investigation.
+// Subscribe before reading the snapshot to avoid missing a concurrent
+// publication. NextEvent always performs fresh authorization.
+func (i *Investigations) Progress(u *auth.User, cluster, id string) <-chan struct{} {
+	r := i.lookup(id)
+	if r == nil || u == nil || u.Scope != "" || r.owner != u.ID || r.session != u.SessionID || r.cluster != cluster {
+		return nil
+	}
+	r.progressMu.Lock()
+	defer r.progressMu.Unlock()
+	if r.progress == nil {
+		r.progress = make(chan struct{})
+	}
+	return r.progress
+}
+
+func (r *investigation) wakeReaders() {
+	r.progressMu.Lock()
+	defer r.progressMu.Unlock()
+	if r.progress != nil {
+		close(r.progress)
+		r.progress = nil
+	}
+}

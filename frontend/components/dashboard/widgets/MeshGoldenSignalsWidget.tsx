@@ -12,7 +12,6 @@ import {
   PARAM_KEY_SERVICE,
   sourceKeyFor,
 } from "@/lib/dashboard/params.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import type { WidgetProps } from "@/lib/dashboard/types.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import { goldenSignalsReasonCopy } from "@/lib/metrics-reasons.ts";
@@ -210,32 +209,4 @@ function Quantile({ label, value }: { label: string; value: number | null }) {
   );
 }
 
-registerWidget({
-  id: "mesh-golden-signals",
-  title: "Golden signals",
-  family: "networking",
-  scopes: ["overview"],
-  sources: ["mesh-golden-signals"],
-  // A service mesh is CRD-discovered, and this route answers 200 with zeroed
-  // signals when none is installed rather than refusing -- the same body a
-  // healthy, idle service produces. Without this the card would report a
-  // cluster with no mesh as a service with no traffic (R1, KTD1).
-  familyStatus: "mesh-status",
-  // Two mandatory parameters, which is what this widget contributes to the
-  // catalog: the route answers 400 with either missing, and the two together
-  // are the cache key its read is issued under. Both value sets are empty --
-  // neither a cluster's namespaces nor a namespace's services are knowable
-  // from a catalog -- but they are NOT bounded the same way: the namespace is
-  // re-authorized against the live cluster on every read (R5), and the service
-  // is bounded by its shape instead, because nothing re-authorizes it. See
-  // PARAM_VALUE_SHAPE in lib/dashboard/params.ts.
-  params: { [PARAM_KEY_NAMESPACE]: [], [PARAM_KEY_SERVICE]: [] },
-  // Pinned on five sides (KTD7). Three columns is enough: the card carries two
-  // numbers over three latency chips, not a list of names.
-  minW: 3,
-  minH: 3,
-  defaultW: 3,
-  defaultH: 4,
-  modes: ["normal"],
-  render: (props) => <MeshGoldenSignals {...props} />,
-});
+export default MeshGoldenSignals;

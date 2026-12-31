@@ -3,6 +3,8 @@ package audit
 import (
 	"context"
 	"fmt"
+	"github.com/kubecenter/kubecenter/internal/seek"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,6 +77,21 @@ func (s *PostgresStore) Query(ctx context.Context, params QueryParams) ([]Entry,
 		argIdx++
 	}
 
+	limit, offset := params.PageSize, params.Offset()
+	if page := params.Cursor; page != nil {
+		page.Next = ""
+		limit++
+		offset = 0
+		if page.ID != "" {
+			id, err := strconv.ParseInt(page.ID, 10, 64)
+			if err != nil {
+				return nil, 0, err
+			}
+			conditions = append(conditions, fmt.Sprintf("(timestamp,id) < ($%d,$%d)", argIdx, argIdx+1))
+			args = append(args, page.Time, id)
+			argIdx += 2
+		}
+	}
 	whereClause := ""
 	if len(conditions) > 0 {
 		whereClause = "WHERE " + strings.Join(conditions, " AND ")
@@ -82,22 +99,24 @@ func (s *PostgresStore) Query(ctx context.Context, params QueryParams) ([]Entry,
 
 	// Get total count
 	var total int
-	countQuery := `SELECT COUNT(*) FROM audit_logs ` + whereClause
-	if err := s.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("counting audit entries: %w", err)
-	}
+	if params.Cursor == nil {
+		countQuery := `SELECT COUNT(*) FROM audit_logs ` + whereClause
+		if err := s.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("counting audit entries: %w", err)
+		}
 
+	}
 	// Get paginated results (newest first). id breaks timestamp ties, so rows
 	// written in the same instant keep one order and no page repeats or
 	// skips one.
 	dataQuery := fmt.Sprintf(
-		`SELECT timestamp, cluster_id, "user", source_ip, action, resource_kind, resource_namespace, resource_name, result, detail
+		`SELECT id, timestamp, cluster_id, "user", source_ip, action, resource_kind, resource_namespace, resource_name, result, detail
 		 FROM audit_logs %s ORDER BY timestamp DESC, id DESC LIMIT $%d OFFSET $%d`,
 		whereClause, argIdx, argIdx+1,
 	)
 	dataArgs := make([]any, 0, len(args)+2)
 	dataArgs = append(dataArgs, args...)
-	dataArgs = append(dataArgs, params.PageSize, params.Offset())
+	dataArgs = append(dataArgs, limit, offset)
 
 	rows, err := s.pool.Query(ctx, dataQuery, dataArgs...)
 	if err != nil {
@@ -106,10 +125,15 @@ func (s *PostgresStore) Query(ctx context.Context, params QueryParams) ([]Entry,
 	defer rows.Close()
 
 	var entries []Entry
+	var id int64
 	for rows.Next() {
+		if params.Cursor != nil && len(entries) == params.PageSize {
+			params.Cursor.Next = seek.Encode(entries[len(entries)-1].Timestamp, strconv.FormatInt(id, 10))
+			break
+		}
 		var e Entry
 		var action, result string
-		if err := rows.Scan(&e.Timestamp, &e.ClusterID, &e.User, &e.SourceIP, &action,
+		if err := rows.Scan(&id, &e.Timestamp, &e.ClusterID, &e.User, &e.SourceIP, &action,
 			&e.ResourceKind, &e.ResourceNamespace, &e.ResourceName, &result, &e.Detail); err != nil {
 			return nil, 0, fmt.Errorf("scanning audit entry: %w", err)
 		}

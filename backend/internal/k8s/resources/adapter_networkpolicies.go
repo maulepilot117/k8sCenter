@@ -78,8 +78,8 @@ func (networkPolicyAdapter) Update(ctx context.Context, cs kubernetes.Interface,
 	return cs.NetworkingV1().NetworkPolicies(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (networkPolicyAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (networkPolicyAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.NetworkingV1().NetworkPolicies(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(networkPolicyAdapter{}) }

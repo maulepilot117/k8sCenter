@@ -12,21 +12,9 @@ setupDom({ browser: true });
 const { dashboardData } = await import("@/lib/dashboard/data.ts");
 const { getWidget } = await import("@/lib/dashboard/registry.ts");
 const { selectedCluster } = await import("@/src/lib/cluster.ts");
-// Single widget files rather than the index, so the test loads just the
-// widgets it checks.
-for (const file of [
-  "CpuTileWidget",
-  "MemoryTileWidget",
-  "NetworkTileWidget",
-  "PodsTileWidget",
-  "ResourceUtilizationWidget",
-  "PodStatusWidget",
-  "ActiveAlertsWidget",
-  "PendingPodsWidget",
-  "PodRestartsWidget",
-]) {
-  await import(`@/components/dashboard/widgets/${file}.tsx`);
-}
+await import("./index.ts");
+const { preloadWidgets } = await import("../optional-widget.tsx");
+await preloadWidgets(["pending-pods", "pod-restarts"]);
 
 const KEYS = ["dashboard-summary", "dashboard-trends", "pods-list"];
 

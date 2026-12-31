@@ -33,6 +33,7 @@ interface Subscription {
   kind: string;
   namespace: string;
   onEvent: EventCallback;
+  projection?: "pod-v1";
 }
 
 let ws: WebSocket | null = null;
@@ -216,6 +217,7 @@ function sendSubscribe(sub: Subscription): void {
         id: sub.id,
         kind: sub.kind,
         namespace: sub.namespace,
+        projection: sub.projection,
       }),
     );
   }
@@ -258,8 +260,9 @@ export function subscribe(
   kind: string,
   namespace: string,
   onEvent: EventCallback,
+  projection?: "pod-v1",
 ): () => void {
-  const sub: Subscription = { id, kind, namespace, onEvent };
+  const sub: Subscription = { id, kind, namespace, onEvent, projection };
   subscriptions.set(id, sub);
 
   // Connect WS if not already connected

@@ -2,7 +2,6 @@ import { GaugeRing } from "@/components/ui/GaugeRing.tsx";
 import { SeverityCount } from "@/components/ui/ScanBadges.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { SEVERITY_COLORS } from "@/lib/badge-colors.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 // The score band, the ungoverned case and the trend delta live in lib/, under
 // test, because none of them is a field read (D-10, KTD8). Do not inline them.
 import {
@@ -197,29 +196,4 @@ function PolicyCompliance() {
   );
 }
 
-registerWidget({
-  id: "policy-compliance",
-  title: "Policy compliance",
-  family: "security",
-  scopes: ["overview"],
-  sources: ["policy-compliance-score", "policy-compliance-history"],
-  // The history read is admin-gated and answers 503 without a database, so on
-  // most accounts it never lands. Gating the card on it would blank a gauge
-  // the compliance endpoint already answered, permanently.
-  optionalSources: ["policy-compliance-history"],
-  // Kyverno and Gatekeeper are CRD-discovered, so an absent engine is a
-  // question only `/v1/policies/status` can answer: the compliance route
-  // returns 200 with a score of 100 whether the cluster is fully compliant or
-  // has no policy engine at all. Declaring the family is what buys the
-  // explicit "not installed" state and keeps that 100 off an unpoliced
-  // cluster's dashboard (R1, KTD1).
-  familyStatus: "policies-status",
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 3,
-  minH: 4,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <PolicyCompliance />,
-});
+export default PolicyCompliance;

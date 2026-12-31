@@ -24,6 +24,17 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
+// Only the scanner produces lines, so once both checks pass there is
+// capacity for the send. Avoid converting the scanner buffer on a drop.
+func queueLogLine(ch chan string, queued *atomic.Int64, line []byte) bool {
+	if len(ch) == cap(ch) || queued.Load()+int64(len(line)) > logQueueBytes {
+		return false
+	}
+	queued.Add(int64(len(line)))
+	ch <- string(line)
+	return true
+}
+
 // logSubRequest is the filter message sent by the client after auth.
 type logSubRequest struct {
 	Container  string `json:"container"`
@@ -35,7 +46,8 @@ type logSubRequest struct {
 const (
 	maxLogConnections = 100        // concurrent log stream WS connections
 	logMaxLineBuffer  = 256 * 1024 // 256KB max line — lines exceeding this are truncated by bufio.Scanner
-	logChannelSize    = 256        // bounded channel for backpressure
+	logQueueBytes     = 4 << 20
+	logChannelSize    = 256 // bounded channel for backpressure
 	logDropBatchEvery = 5 * time.Second
 )
 
@@ -277,7 +289,7 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 	// readErr is written before logCh closes, so the write loop may read it
 	// once it sees the channel closed.
 	logCh := make(chan string, logChannelSize)
-	var droppedCount atomic.Int64
+	var droppedCount, queued atomic.Int64
 	var readErr error
 
 	go func() {
@@ -287,10 +299,10 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 			scanner := bufio.NewScanner(stream)
 			scanner.Buffer(make([]byte, 0, 64*1024), logMaxLineBuffer)
 			for scanner.Scan() {
-				select {
-				case logCh <- scanner.Text():
-				default:
-					// Channel full — drop line (client is slow)
+				if ctx.Err() != nil {
+					return
+				}
+				if !queueLogLine(logCh, &queued, scanner.Bytes()) {
 					droppedCount.Add(1)
 				}
 			}
@@ -306,7 +318,14 @@ func (s *Server) handleWSLogs(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case line, ok := <-logCh:
+			queued.Add(-int64(len(line)))
 			if !ok {
+				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+				if n := droppedCount.Swap(0); n > 0 && ctx.Err() == nil {
+					if err := conn.WriteJSON(map[string]any{"type": "dropped", "count": n}); err != nil {
+						return
+					}
+				}
 				switch {
 				case ctx.Err() != nil:
 					writeStreamEnd(conn, ctx)

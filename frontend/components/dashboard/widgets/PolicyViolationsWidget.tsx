@@ -2,7 +2,6 @@ import { BlockingBadge, SeverityBadge } from "@/components/ui/PolicyBadges.tsx";
 import { SeverityCount } from "@/components/ui/ScanBadges.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { SEVERITY_COLORS } from "@/lib/badge-colors.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 // The severity ranking, the tiebreak and the unreadable-row accounting live
 // in lib/, under test, because none of them is a field read (D-10, KTD8). Do
 // not inline them.
@@ -170,23 +169,4 @@ function ViolationItem({ row }: { row: ViolationRow }) {
   );
 }
 
-registerWidget({
-  id: "policy-violations",
-  title: "Policy violations",
-  family: "security",
-  scopes: ["overview"],
-  sources: ["policy-violations-list"],
-  // The declaration that makes "zero violations" mean zero violations. The
-  // route returns 200 with an empty list whether no engine is installed or
-  // every resource is compliant, so the family's own status route is the only
-  // thing that can tell the two apart (R1, KTD1).
-  familyStatus: "policies-status",
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <PolicyViolations />,
-});
+export default PolicyViolations;

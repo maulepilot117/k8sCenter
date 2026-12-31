@@ -41,6 +41,14 @@ func NewPrometheusClientWithTransport(address string, rt http.RoundTripper) (*Pr
 }
 
 func newPrometheusClient(cfg api.Config) (*PrometheusClient, error) {
+	// Preserve the caller's transport, credentials and redirect policy.
+	if cfg.Client != nil {
+		copyClient := *cfg.Client
+		copyClient.Transport = boundedMetricsTransport{copyClient.Transport}
+		cfg.Client = &copyClient
+	} else {
+		cfg.RoundTripper = boundedMetricsTransport{cfg.RoundTripper}
+	}
 	client, err := api.NewClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating prometheus client: %w", err)
@@ -53,8 +61,8 @@ func newPrometheusClient(cfg api.Config) (*PrometheusClient, error) {
 func (p *PrometheusClient) Query(ctx context.Context, query string, ts time.Time) (model.Value, v1.Warnings, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	val, warnings, _, err := p.api.Query(ctx, query, ts)
-	return val, warnings, err
+	val, warnings, _, err := p.api.Query(ctx, query, ts, v1.WithLimit(maxMetricSeries+1))
+	return checkedMetrics(val, warnings, err)
 }
 
 // QueryRange runs a PromQL range query. Info-level annotations are dropped,
@@ -66,8 +74,47 @@ func (p *PrometheusClient) QueryRange(ctx context.Context, query string, start, 
 		Start: start,
 		End:   end,
 		Step:  step,
-	})
-	return val, warnings, err
+	}, v1.WithLimit(maxMetricSeries+1))
+	return checkedMetrics(val, warnings, err)
+}
+
+const maxMetricSeries = 10000
+
+type boundedMetricsTransport struct{ base http.RoundTripper }
+
+func (t boundedMetricsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.base == nil {
+		return nil, fmt.Errorf("missing metrics transport")
+	}
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	limit := int64(16 << 20)
+	if resp.StatusCode >= 400 {
+		limit = 64 << 10
+	}
+	resp.Body = http.MaxBytesReader(nil, resp.Body, limit)
+	return resp, nil
+}
+
+// Ask for one extra entry on servers supporting limit. Check again for
+// compatible backends that ignore it. Never render a truncated chart.
+func checkedMetrics(v model.Value, w v1.Warnings, err error) (model.Value, v1.Warnings, error) {
+	if err != nil {
+		return nil, w, err
+	}
+	count := 0
+	switch data := v.(type) {
+	case model.Matrix:
+		count = len(data)
+	case model.Vector:
+		count = len(data)
+	}
+	if count > maxMetricSeries {
+		return nil, w, fmt.Errorf("metrics result exceeds %d series, narrow the query", maxMetricSeries)
+	}
+	return v, w, nil
 }
 
 // QueryTemplate is a named PromQL query with variable substitution.

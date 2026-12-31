@@ -196,6 +196,13 @@ jobs:
         # -race and -cover change every object's cache key.
         run: go test ./... -race -cover -count=1
 
+      - name: Check allocation budgets and record samples
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race -cover -run '^$' -bench '^(BenchmarkPodPage|BenchmarkMaskPayload)$' -benchmem -benchtime=500ms -count=3 ./internal/k8s/resources |
+            python3 ../scripts/check-performance.py
+
       - name: Build
         run: go build -o /dev/null ./cmd/kubecenter
 

@@ -3,6 +3,12 @@ import { renderToString } from "react-dom/server";
 import WidgetHost from "@/components/dashboard/WidgetHost.tsx";
 // Registers every widget, so the drift guard below sees the real catalog.
 import "@/components/dashboard/widgets/index.ts";
+
+const { preloadWidgets } = await import(
+  "@/components/dashboard/optional-widget.tsx"
+);
+await preloadWidgets();
+
 import { selectedCluster } from "@/src/lib/cluster.ts";
 import type { CoveredSummary, SectionCoverage } from "./coverage.ts";
 import {

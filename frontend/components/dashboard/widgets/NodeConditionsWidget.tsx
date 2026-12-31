@@ -9,7 +9,6 @@ import {
   nodeConditionsView,
   nodeHref,
 } from "@/lib/dashboard/pressure.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { ResourceListPage } from "@/lib/dashboard/wire-types.ts";
 
@@ -172,25 +171,4 @@ function NodeRow({ node }: { node: NodeIssue }) {
   );
 }
 
-registerWidget({
-  id: "node-conditions",
-  title: "Node conditions",
-  family: "reliability",
-  scopes: ["overview"],
-  sources: ["nodes-list"],
-  // No `familyStatus`. Node is core `v1` and every cluster has some; there is
-  // no discovery route to ask and nothing to be absent.
-  //
-  // Wider and taller than the smallest cards: a row carries a node name plus
-  // up to four condition chips, and a node name is routinely something like
-  // `ip-10-0-42-118.eu-west-1.compute.internal`.
-  //
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 4,
-  minH: 3,
-  defaultW: 6,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <NodeConditions />,
-});
+export default NodeConditions;

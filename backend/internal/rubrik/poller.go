@@ -64,6 +64,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 	"github.com/kubecenter/kubecenter/internal/store"
@@ -139,7 +140,9 @@ type Poller struct {
 	sweepStore SweepStore
 	refresher  operationRefresher
 
-	mu sync.Mutex
+	// Start joins the whole pool before the next tick or lease release.
+	nextMapping int
+	mu          sync.Mutex
 	// held are the clusters whose lease this replica took, released on
 	// shutdown.
 	held map[string]bool
@@ -224,7 +227,7 @@ func (p *Poller) releaseLeases() {
 }
 
 // tick prunes old history when it is due, then ticks every mapped cluster
-// of the connection, one after another, each under its own deadline and
+// of the connection, at most two at once, each under its own deadline and
 // panic recovery.
 func (p *Poller) tick(ctx context.Context) {
 	pruneCtx, cancelPrune := context.WithTimeout(ctx, pollerPruneTimeout)
@@ -236,25 +239,48 @@ func (p *Poller) tick(ctx context.Context) {
 		p.logger.Error("rubrik poller: listing mappings failed", "error", err)
 		return
 	}
-	for _, m := range mappings {
-		if ctx.Err() != nil {
-			return
-		}
-		clusterCtx, cancel := context.WithTimeoutCause(ctx, pollerClusterTimeout, errPollerClusterDeadline)
-		recoverutil.Tick(clusterCtx, p.logger, "rubrik poller cluster tick", func(ctx context.Context) {
-			if err := p.tickCluster(ctx, m.ClusterID); err != nil {
-				p.logger.Warn("rubrik poller: cluster tick failed", "cluster", m.ClusterID, "reason", errorClass(err), "error", err)
-			}
-		})
-		cancel()
-		// Delivery and the sweep run whatever the tick did, under their own
-		// deadline, so a slow RSC read cannot starve them.
-		afterCtx, cancelAfter := context.WithTimeout(ctx, pollerAfterTimeout)
-		recoverutil.Tick(afterCtx, p.logger, "rubrik poller delivery and sweep", func(ctx context.Context) {
-			p.afterTick(ctx, m.ClusterID)
-		})
-		cancelAfter()
+	if len(mappings) == 0 {
+		return
 	}
+	// Rotate the head to distribute queueing delay across long-lived
+	// mappings. One poller owns one connection. Its worker slot spans
+	// the lease, observation, commit, delivery and sweep.
+	start := p.nextMapping % len(mappings)
+	p.nextMapping = (start + 1) % len(mappings)
+	seen := make(map[string]bool, len(mappings))
+	var pool errgroup.Group
+	pool.SetLimit(2)
+	for i := range mappings {
+		if ctx.Err() != nil {
+			break
+		}
+		m := mappings[(start+i)%len(mappings)]
+		if seen[m.ClusterID] {
+			continue
+		}
+		seen[m.ClusterID] = true
+		recoverutil.Go(&pool, p.logger, "rubrik mapping", func() error {
+			if ctx.Err() != nil {
+				return nil
+			}
+			clusterCtx, cancel := context.WithTimeoutCause(ctx, pollerClusterTimeout, errPollerClusterDeadline)
+			recoverutil.Tick(clusterCtx, p.logger, "rubrik poller cluster tick", func(ctx context.Context) {
+				if err := p.tickCluster(ctx, m.ClusterID); err != nil {
+					p.logger.Warn("rubrik poller: cluster tick failed", "cluster", m.ClusterID, "reason", errorClass(err), "error", err)
+				}
+			})
+			cancel()
+			// Delivery and the sweep run whatever the tick did, under their own
+			// deadline, so a slow RSC read cannot starve them.
+			afterCtx, cancelAfter := context.WithTimeout(ctx, pollerAfterTimeout)
+			recoverutil.Tick(afterCtx, p.logger, "rubrik poller delivery and sweep", func(ctx context.Context) {
+				p.afterTick(ctx, m.ClusterID)
+			})
+			cancelAfter()
+			return nil
+		})
+	}
+	_ = pool.Wait() // recoverutil logs panics, other failures are per mapping
 }
 
 // tickCluster runs one cluster's tick. A lease another replica holds, a

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"k8s.io/client-go/kubernetes"
@@ -37,13 +38,14 @@ type Notifier interface {
 // worker goroutine: every checkEvery, on Trigger, and per release on
 // TriggerOne. Only chart names and versions leave the cluster.
 type Checker struct {
-	store    *Store
-	ah       *ArtifactHub
-	repos    repoReader // nil: no admin repositories
-	notif    Notifier
-	sa       kubernetes.Interface // service account; reader namespaces only
-	readerNS []string
-	logger   *slog.Logger
+	store       *Store
+	ah          *ArtifactHub
+	repos       repoReader // nil: no admin repositories
+	notif       Notifier
+	sa          kubernetes.Interface // service account; reader namespaces only
+	readerNS    []string
+	readerCache *summaryCache
+	logger      *slog.Logger
 
 	all chan struct{}
 	one chan ReleaseKey
@@ -54,9 +56,11 @@ type Checker struct {
 // installs there are seen without a page visit; it is used for nothing else.
 func NewChecker(store *Store, ah *ArtifactHub, notif Notifier, sa kubernetes.Interface, readerNamespaces []string, logger *slog.Logger) *Checker {
 	return &Checker{
-		store: store, ah: ah, notif: notif, sa: sa, readerNS: readerNamespaces, logger: logger,
-		all: make(chan struct{}, 1),
-		one: make(chan ReleaseKey, pendingOnes),
+		store: store, ah: ah, notif: notif, sa: sa, logger: logger,
+		readerNS:    slices.Clone(readerNamespaces),
+		readerCache: newSummaryCache(),
+		all:         make(chan struct{}, 1),
+		one:         make(chan ReleaseKey, pendingOnes),
 	}
 }
 
@@ -142,13 +146,27 @@ func (c *Checker) refresh(ctx context.Context, ns string) {
 	}
 	listedAt := time.Now()
 	lctx, cancel := context.WithTimeout(ctx, readTimeout)
-	rels, err := ListReleases(lctx, c.sa.CoreV1(), ns)
+	rels, err := c.readerReleases(lctx, ns)
 	cancel()
 	if err != nil {
 		c.logger.Warn("helm reader namespace refresh failed", "namespace", ns, "error", err)
 		return
 	}
 	recordList(ctx, c.store, c.logger, "", ns, rels, listedAt)
+}
+
+// readerReleases never broadens an empty namespace into a cluster-wide
+// Secret list. Every sweep, including a warm one, verifies list access.
+func (c *Checker) readerReleases(ctx context.Context, ns string) ([]ReleaseSummary, error) {
+	if ns == "" || !slices.Contains(c.readerNS, ns) {
+		return nil, fmt.Errorf("namespace is not enabled for release reads")
+	}
+	core := c.sa.CoreV1()
+	if _, ok := c.sa.(*kubernetes.Clientset); !ok {
+		// Injected clients may only implement the typed API (no RESTClient).
+		return ListReleases(ctx, core, ns)
+	}
+	return c.readerCache.list(ctx, core, "local", ns, listSecretMeta)
 }
 
 type sourceKey struct {

@@ -467,18 +467,20 @@ func (s *ChangeReceiptStore) ListForOwner(
 	p.Normalize()
 
 	actor, key := scaleSessionKey(ctx)
-	const filter = ` FROM change_receipts WHERE owner_id = $3 AND ($4 = '' OR cluster_id = $4) AND ` + receiptSessionFilter
+	// Distinct prepared statements let generic plans use the cluster index.
+	filter := ` FROM change_receipts WHERE owner_id = $3 AND ` + receiptSessionFilter
+	args := []any{actor, key, p.OwnerID}
+	paging := ` LIMIT $4 OFFSET $5`
+	if p.ClusterID != "" {
+		filter += ` AND cluster_id = $4`
+		args = append(args, p.ClusterID)
+		paging = ` LIMIT $5 OFFSET $6`
+	}
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*)`+filter,
-		actor, key, p.OwnerID, p.ClusterID).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*)`+filter, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count change_receipts: %w", err)
 	}
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+receiptColumns+filter+`
-		 ORDER BY created_at DESC, id DESC
-		 LIMIT $5 OFFSET $6`,
-		actor, key, p.OwnerID, p.ClusterID, p.PageSize, p.Offset())
+	rows, err := s.pool.Query(ctx, `SELECT `+receiptColumns+filter+` ORDER BY created_at DESC, id DESC`+paging, append(args, p.PageSize, p.Offset())...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list change_receipts: %w", err)
 	}

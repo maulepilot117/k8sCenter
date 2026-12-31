@@ -289,10 +289,7 @@ func (d *Dispatcher) watchDispatch(ctx context.Context, cancel context.CancelFun
 			return
 		case <-ticker.C:
 			check, stop := context.WithTimeout(ctx, time.Second)
-			err := d.Store.CheckDispatch(check, l, a)
-			if err == nil && a.Consent.Purpose == "investigation" {
-				_, _, err = d.Service.Agents.checkRunFence(check, a.Consent.Scope)
-			}
+			err := d.checkActiveDispatch(check, l, a)
 			stop()
 			if err != nil {
 				cancel()
@@ -300,6 +297,33 @@ func (d *Dispatcher) watchDispatch(ctx context.Context, cancel context.CancelFun
 			}
 		}
 	}
+}
+
+// The settlement wrapper changes EndDispatch only. Other store pairs
+// retain their own fence implementation and ordering.
+func (d *Dispatcher) checkActiveDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt) error {
+	if a.Consent.Purpose != "investigation" {
+		return d.Store.CheckDispatch(ctx, l, a)
+	}
+	if d.Service == nil || d.Service.Agents == nil {
+		return contract.ErrDispatchDenied
+	}
+	store := d.Store
+	if wrapper, ok := store.(*investigationSettlement); ok {
+		store = wrapper.DispatchStore
+	}
+	if combined, ok := store.(interface {
+		CheckDispatchWithRun(context.Context, contract.Lease, contract.DispatchAttempt, any) (bool, error)
+	}); ok {
+		if used, err := combined.CheckDispatchWithRun(ctx, l, a, d.Service.Agents.Store); used {
+			return err
+		}
+	}
+	if err := d.Store.CheckDispatch(ctx, l, a); err != nil {
+		return err
+	}
+	_, _, err := d.Service.Agents.checkRunFence(ctx, a.Consent.Scope)
+	return err
 }
 
 // Only a failed reservation proves that a budget error preceded provider I/O.

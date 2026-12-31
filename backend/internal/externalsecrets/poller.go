@@ -6,8 +6,6 @@ import (
 	"sync"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/notifications"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
@@ -442,13 +440,6 @@ func (p *Poller) Start(ctx context.Context) {
 
 	p.runTickWithRecover(ctx)
 
-	// After the first tick we mark the poller initialized — subsequent
-	// ticks will treat unseen UIDs as genuine creations rather than
-	// startup inventory.
-	p.mu.Lock()
-	p.initialized = true
-	p.mu.Unlock()
-
 	ticker := time.NewTicker(pollerInterval)
 	defer ticker.Stop()
 
@@ -511,6 +502,9 @@ func (p *Poller) tick(ctx context.Context) {
 	// per UID, which Phase D's emitRecord pipeline doesn't carry through
 	// to prune time. Tracked as a Phase D follow-up.
 	p.mu.Lock()
+	// Only a complete inventory establishes the lifecycle baseline. An
+	// unavailable discovery or failed store page must leave it unseeded.
+	p.initialized = true
 	for uid := range p.prevBucket {
 		if !currentUIDs[uid] {
 			delete(p.prevBucket, uid)
@@ -586,32 +580,19 @@ func (p *Poller) fetchExternalSecrets(ctx context.Context) ([]ExternalSecret, er
 		return p.handler.CachedExternalSecrets(ctx)
 	}
 
-	// Fallback: direct list with in-process resolution. Errors degrade
-	// gracefully — a failed store list still produces ESes via the
-	// resolver default path.
+	// Reuse the handler's paged source readers without pulling unrelated
+	// PushSecret or ClusterExternalSecret collections into the fallback.
 	// nolint:cluster-routing carve-out: R14 — the poller observes the local cluster only; remote lists report drift Unknown.
 	dyn := p.k8s.BaseDynamicClient()
-	esList, err := dyn.Resource(ExternalSecretGVR).Namespace("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	ess := make([]ExternalSecret, 0, len(esList.Items))
-	for i := range esList.Items {
-		ess = append(ess, normalizeExternalSecret(&esList.Items[i]))
-	}
-
-	var stores, clusterStores []SecretStore
-	if sList, sErr := dyn.Resource(SecretStoreGVR).Namespace("").List(ctx, metav1.ListOptions{}); sErr == nil {
-		for i := range sList.Items {
-			stores = append(stores, normalizeSecretStore(&sList.Items[i], "Namespaced"))
+	var data cachedData
+	for _, src := range data.sources() {
+		switch src.gvr {
+		case ExternalSecretGVR, SecretStoreGVR, ClusterSecretStoreGVR:
+			if err := src.list(ctx, dyn); err != nil && (src.gvr == ExternalSecretGVR || !k8s.IsResourceGone(err)) {
+				return nil, err
+			}
 		}
 	}
-	if csList, cErr := dyn.Resource(ClusterSecretStoreGVR).Namespace("").List(ctx, metav1.ListOptions{}); cErr == nil {
-		for i := range csList.Items {
-			clusterStores = append(clusterStores, normalizeSecretStore(&csList.Items[i], "Cluster"))
-		}
-	}
-
-	ApplyThresholds(ess, stores, clusterStores, p.logger)
-	return ess, nil
+	data.finish(p.logger)
+	return data.externalSecrets, nil
 }

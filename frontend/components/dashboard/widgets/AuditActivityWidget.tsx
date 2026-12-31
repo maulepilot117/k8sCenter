@@ -9,7 +9,6 @@ import {
   AUDIT_PAGE_HREF,
   auditActivityView,
 } from "@/lib/dashboard/platform.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import { age } from "@/lib/format.ts";
 import { withUniqueKeys } from "@/lib/unique-keys.ts";
@@ -196,30 +195,4 @@ function AuditItem({ row }: { row: AuditRow }) {
   );
 }
 
-registerWidget({
-  id: "audit-activity",
-  title: "Audit activity",
-  family: "platform",
-  scopes: ["overview"],
-  sources: ["audit-log"],
-  // `/v1/audit/logs` is gated by `middleware.RequireAdmin`, so for most
-  // accounts this card's steady state is the permission one. Declaring it here
-  // is what lets the palette say so BEFORE the widget is added (R3); the
-  // rendering itself needs nothing, because the route's 403 already resolves
-  // to the permission state through the failure classifier.
-  //
-  // No `familyStatus`: audit logging is not CRD-discovered. Its absence is the
-  // deployment's missing database, which the handler reports as 503 -- see
-  // `ABSENT_STATUSES` in lib/dashboard/types.ts.
-  adminOnly: true,
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Five columns rather
-  // than four: a row is a user, a verb and a `kind/namespace/name` triple on
-  // one line, which is the longest row in this catalog.
-  minW: 5,
-  minH: 3,
-  defaultW: 5,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <AuditActivity />,
-});
+export default AuditActivity;

@@ -1,4 +1,11 @@
-import { createReadStream, lstatSync, realpathSync, statSync } from "node:fs";
+import {
+  createReadStream,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { acceptedEncodings, hashedBundle } from "./asset-encoding.ts";
@@ -151,6 +158,56 @@ export function cacheControlFor(immutable: boolean): string {
     : "no-cache, no-store, max-age=0, must-revalidate";
 }
 
+interface AssetSnapshot {
+  resolution: StaticResolution;
+  identity: Buffer;
+  gzip?: Buffer;
+}
+
+// Production ships one immutable dist tree per process. Capture the actual
+// bytes, never a path that could later be replaced by a symlink. Bound
+// memory and keep the regular containment checks for misses and aliases.
+function snapshotBundles(root: string) {
+  const snapshots = new Map<string, AssetSnapshot>();
+  let remaining = 8 * 1024 * 1024;
+  let entries: string[];
+  try {
+    entries = readdirSync(join(root, "_astro"));
+  } catch {
+    return snapshots;
+  }
+  for (const name of entries) {
+    if (!hashedBundle.test(name) || !/^[a-zA-Z0-9_.-]+$/.test(name)) continue;
+    const key = "/_astro/" + name;
+    const resolution = resolveStaticFile(root, key, true);
+    if (
+      !resolution.immutable ||
+      !resolution.filePath ||
+      resolution.size === undefined ||
+      resolution.size > remaining
+    )
+      continue;
+    const variant = resolveStaticFile(root, key + ".gz", true);
+    const total = resolution.size + (variant.size ?? 0);
+    if (total > remaining) continue;
+    try {
+      const identity = readFileSync(resolution.filePath);
+      const gzip =
+        variant.status === 200 &&
+        variant.filePath === resolution.filePath + ".gz"
+          ? readFileSync(variant.filePath)
+          : undefined;
+      if (identity.length !== resolution.size || gzip?.length !== variant.size)
+        continue;
+      snapshots.set(key, { resolution, identity, gzip });
+      remaining -= total;
+    } catch {
+      // A missing or unreadable file still takes the ordinary path.
+    }
+  }
+  return snapshots;
+}
+
 /**
  * Returns a request handler that serves dist/client/ for GET/HEAD requests
  * whose path resolves to a real file under it. Returns a boolean from the
@@ -159,7 +216,11 @@ export function cacheControlFor(immutable: boolean): string {
  * SSR route) and for any not-found path, so Astro's own 404 page renders
  * rather than a bare-text one.
  */
-export function createStaticHandler(clientDirAbs: string) {
+export function createStaticHandler(
+  clientDirAbs: string,
+  immutableImage = false,
+) {
+  const bundles = immutableImage ? snapshotBundles(clientDirAbs) : undefined;
   return function serveStatic(
     req: IncomingMessage,
     res: ServerResponse,
@@ -169,7 +230,10 @@ export function createStaticHandler(clientDirAbs: string) {
       return false;
     }
 
-    const resolved = resolveStaticFile(clientDirAbs, urlPath);
+    const cached = bundles?.get(urlPath.split("?")[0]);
+    let content = cached?.identity;
+    const resolved =
+      cached?.resolution ?? resolveStaticFile(clientDirAbs, urlPath);
 
     if (resolved.status === 404) {
       return false;
@@ -203,7 +267,12 @@ export function createStaticHandler(clientDirAbs: string) {
         req.headers?.["accept-encoding"],
       );
       let compressed = false;
-      if (preferGzip) {
+      if (preferGzip && cached?.gzip) {
+        content = cached.gzip;
+        size = content.length;
+        compressed = true;
+        res.setHeader("Content-Encoding", "gzip");
+      } else if (preferGzip && !cached) {
         // Re-run the full containment check on the variant, including
         // realpath, and reject symlinks even within the client directory.
         const variant = resolveStaticFile(
@@ -235,6 +304,11 @@ export function createStaticHandler(clientDirAbs: string) {
 
     if (req.method === "HEAD") {
       res.end();
+      return true;
+    }
+
+    if (content) {
+      res.end(content);
       return true;
     }
 

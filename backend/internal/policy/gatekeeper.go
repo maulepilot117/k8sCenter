@@ -37,7 +37,7 @@ type constraintCRDResult struct {
 func listGatekeeperPoliciesAndViolations(ctx context.Context, dynClient dynamic.Interface, constraintCRDs []*k8s.CRDInfo) ([]NormalizedPolicy, []NormalizedViolation, error) {
 	crds := constraintCRDs
 	if len(crds) > maxConstraintCRDs {
-		crds = crds[:maxConstraintCRDs]
+		return nil, nil, fmt.Errorf("gatekeeper inventory exceeds %d constraint kinds", maxConstraintCRDs)
 	}
 
 	sem := make(chan struct{}, constraintSemaphore)
@@ -48,15 +48,16 @@ func listGatekeeperPoliciesAndViolations(ctx context.Context, dynClient dynamic.
 		wg.Add(1)
 		go func(c *k8s.CRDInfo) {
 			defer wg.Done()
-			// results is buffered at len(crds) and closed by the goroutine below after
-			// wg.Wait(); the range-reader terminates on close, so a missed send on
-			// panic does not deadlock. wg.Done() is kept outside Safe so the closer
-			// goroutine always sees the count reach zero.
+			// Publish exactly one outcome even if normalization panics. An
+			// incomplete inventory must never be scored as compliant.
+			result := constraintCRDResult{err: errFetchPanicked}
+			defer func() { results <- result }()
 			recoverutil.Safe(slog.Default(), "policy normalize-gatekeeper", func() {
 				select {
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
 				case <-ctx.Done():
+					result.err = ctx.Err()
 					return
 				}
 
@@ -69,18 +70,16 @@ func listGatekeeperPoliciesAndViolations(ctx context.Context, dynClient dynamic.
 					Resource: c.Resource,
 				}
 
-				list, err := dynClient.Resource(gvr).List(timeoutCtx, metav1.ListOptions{})
+				var r constraintCRDResult
+				err := k8s.WalkInventory(timeoutCtx, dynClient.Resource(gvr), metav1.ListOptions{}, func(obj *unstructured.Unstructured) {
+					r.policies = append(r.policies, NormalizeGatekeeperConstraint(obj, c.Kind))
+					r.violations = append(r.violations, extractGatekeeperViolations(obj, c.Kind)...)
+				})
 				if err != nil {
-					results <- constraintCRDResult{err: fmt.Errorf("listing %s: %w", c.Resource, err)}
+					result = constraintCRDResult{err: fmt.Errorf("listing %s: %w", c.Resource, err)}
 					return
 				}
-
-				var r constraintCRDResult
-				for i := range list.Items {
-					r.policies = append(r.policies, NormalizeGatekeeperConstraint(&list.Items[i], c.Kind))
-					r.violations = append(r.violations, extractGatekeeperViolations(&list.Items[i], c.Kind)...)
-				}
-				results <- r
+				result = r
 			})
 		}(crd)
 	}
@@ -92,15 +91,21 @@ func listGatekeeperPoliciesAndViolations(ctx context.Context, dynClient dynamic.
 
 	var allPolicies []NormalizedPolicy
 	var allViolations []NormalizedViolation
+	var walkErr error
 	for r := range results {
 		if r.err != nil {
-			// Log but don't fail the entire operation for one CRD type
+			if walkErr == nil {
+				walkErr = r.err
+			}
 			continue
 		}
 		allPolicies = append(allPolicies, r.policies...)
 		allViolations = append(allViolations, r.violations...)
 	}
 
+	if walkErr != nil {
+		return nil, nil, walkErr
+	}
 	return allPolicies, allViolations, nil
 }
 

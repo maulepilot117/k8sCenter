@@ -390,13 +390,17 @@ export default function ResourceDetail({
     runAction(actionId);
   };
 
-  // Generate YAML from resource
+  // Freeze the comparison document for an edit session, even when
+  // navigating between tabs or receiving a later watch snapshot.
+  const [editBaseline, setEditBaseline] = useState("");
+  const showYaml = activeTab === "yaml" && !yamlEditing;
   const yamlContent = useMemo(
-    () => (resource ? resourceToYaml(resource, showManagedFields) : ""),
-    [resource, showManagedFields],
+    () =>
+      showYaml && resource ? resourceToYaml(resource, showManagedFields) : "",
+    [showYaml, resource, showManagedFields],
   );
 
-  useDirtyGuard(yamlEditing && yamlEditContent !== yamlContent);
+  useDirtyGuard(yamlEditing && yamlEditContent !== editBaseline);
 
   // Periodic tick to refresh age displays (every 30s)
   const [, setTick] = useState(0);
@@ -851,9 +855,12 @@ export default function ResourceDetail({
                         // by the API server, so editing always starts from
                         // the manifest without them.
                         setShowManagedFields(false);
-                        setYamlEditContent(
-                          resource ? resourceToYaml(resource, false) : "",
-                        );
+                        const baseline =
+                          showManagedFields && resource
+                            ? resourceToYaml(resource, false)
+                            : yamlContent;
+                        setEditBaseline(baseline);
+                        setYamlEditContent(baseline);
                         setYamlEditing(true);
                         setYamlApplyError(null);
                         setYamlApplySuccess(false);
@@ -959,9 +966,11 @@ export default function ResourceDetail({
                           setYamlApplying(false);
                         }
                       }}
-                      disabled={yamlApplying || yamlEditContent === yamlContent}
+                      disabled={
+                        yamlApplying || yamlEditContent === editBaseline
+                      }
                       style={primaryButtonStyle(
-                        yamlApplying || yamlEditContent === yamlContent,
+                        yamlApplying || yamlEditContent === editBaseline,
                       )}
                     >
                       {yamlApplying ? "Applying…" : "Apply"}

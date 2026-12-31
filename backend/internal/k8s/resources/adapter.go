@@ -60,7 +60,7 @@ type ResourceAdapter interface {
 
 	// Delete removes a resource by namespace and name using an impersonating client.
 	// The context should be the HTTP request context to propagate cancellation and timeouts.
-	Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error
+	Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error
 }
 
 // ReadOnlyAdapter provides default no-op implementations for Create, Update, and Delete
@@ -79,7 +79,7 @@ func (ReadOnlyAdapter) Update(_ context.Context, _ kubernetes.Interface, _, _ st
 }
 
 // Delete is not supported for read-only resources.
-func (ReadOnlyAdapter) Delete(_ context.Context, _ kubernetes.Interface, _, _ string) error {
+func (ReadOnlyAdapter) Delete(_ context.Context, _ kubernetes.Interface, _, _ string, _ metav1.DeleteOptions) error {
 	return errReadOnly
 }
 

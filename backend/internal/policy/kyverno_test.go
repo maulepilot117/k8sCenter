@@ -499,3 +499,31 @@ func TestDoFetch_FailsClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestGatekeeperFailedWalkDoesNotPublishScore(t *testing.T) {
+	for _, failure := range []string{"expired", "panic"} {
+		t.Run(failure, func(t *testing.T) {
+			c := newFakeCluster(nil, nil)
+			h := &Handler{Logger: slog.New(slog.DiscardHandler), Discoverer: NewDiscoverer(nil, nil, nil)}
+			h.Discoverer.status = &EngineStatus{Gatekeeper: &EngineDetail{Available: true}}
+			h.Discoverer.gatekeeperCRDs = []*k8s.CRDInfo{{Resource: requiredLabelsGVR.Resource, Version: requiredLabelsGVR.Version, Kind: "K8sRequiredLabels"}}
+			calls := 0
+			c.dyn.PrependReactor("list", requiredLabelsGVR.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				calls++
+				if calls == 1 {
+					page := &unstructured.UnstructuredList{}
+					page.SetContinue("more")
+					page.Items = []unstructured.Unstructured{{Object: map[string]any{"metadata": map[string]any{"name": "first"}}}}
+					return true, page, nil
+				}
+				if failure == "panic" {
+					panic("simulated second page failure")
+				}
+				return true, nil, apierrors.NewResourceExpired("snapshot gone")
+			})
+			if data, err := h.doFetch(t.Context(), c.dyn); calls != 2 || err == nil || data != nil || h.cachedData != nil {
+				t.Fatalf("calls=%d result=%+v err=%v cached=%+v", calls, data, err, h.cachedData)
+			}
+		})
+	}
+}

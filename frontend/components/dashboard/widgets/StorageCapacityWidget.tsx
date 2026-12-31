@@ -8,7 +8,6 @@ import {
   STORAGE_PAGE_HREF,
   storageCapacityView,
 } from "@/lib/dashboard/pressure.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 
 /** How many volumes and classes the card lists. The slug's `topk` already caps
@@ -250,34 +249,4 @@ function VolumeRow({ row }: { row: VolumePressureRow }) {
   );
 }
 
-registerWidget({
-  id: "storage-capacity",
-  title: "Storage",
-  family: "reliability",
-  scopes: ["overview"],
-  sources: ["storage-classes", "volume-capacity"],
-  // The slug is optional so a Prometheus that is down, absent or refused
-  // leaves the class inventory on screen instead of blanking the card. This
-  // is the mirror of what `top-consumers` does with its memory slug: there,
-  // optionality keeps the tab a viewer is looking at from being blanked by the
-  // other one; here it keeps the half that the API server can answer from
-  // being blanked by the half that Prometheus cannot.
-  optionalSources: ["volume-capacity"],
-  // No `familyStatus`. StorageClass is core `storage.k8s.io/v1`, not a CRD,
-  // and Prometheus is not one of the six discovered families -- the slug route
-  // answers 503 when monitoring was never discovered, which the card's own
-  // degradation copy covers.
-  //
-  // Wider than the smallest cards: a volume row carries a claim name, its
-  // namespace and a figure, and three grid columns truncate claim names to
-  // uselessness.
-  //
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 4,
-  minH: 4,
-  defaultW: 4,
-  defaultH: 7,
-  modes: ["normal"],
-  render: () => <StorageCapacity />,
-});
+export default StorageCapacity;

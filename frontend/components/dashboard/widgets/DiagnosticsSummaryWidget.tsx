@@ -4,7 +4,6 @@ import WidgetShell from "@/components/ui/WidgetShell.tsx";
 // mapping errs in is a judgement an operator acts on. Do not inline them.
 import { rollUpDiagnostics } from "@/lib/dashboard/diagnostics-summary.ts";
 import { PARAM_KEY_NAMESPACE, sourceKeyFor } from "@/lib/dashboard/params.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import type { WidgetProps } from "@/lib/dashboard/types.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { DiagnosticsSummary } from "@/lib/dashboard/wire-types.ts";
@@ -148,31 +147,4 @@ function DiagnosticsSummaryCard({ params }: WidgetProps) {
   );
 }
 
-registerWidget({
-  id: "diagnostics-summary",
-  title: "Namespace diagnostics",
-  family: "reliability",
-  scopes: ["overview"],
-  sources: ["diagnostics-summary"],
-  // No `familyStatus`. Diagnostics is not a CRD-discovered feature -- it is a
-  // first-party route (the informer cache locally, bounded direct reads as
-  // the user on a remote cluster), present on every cluster this server
-  // runs against -- so there is no discovery route to ask and nothing
-  // for the "not installed" state to be true of.
-  //
-  // The namespace declares an EMPTY value set, which is not the same as
-  // declaring nothing: the legal values are the cluster's namespaces and are
-  // not knowable from a catalog, so only the generic bounds apply. Spelled
-  // exactly as the server's `paramKeyNamespace`, which is what makes a stored
-  // value re-authorized on every read (R5); `registerWidget` refuses any other
-  // spelling.
-  params: { [PARAM_KEY_NAMESPACE]: [] },
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 3,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 4,
-  modes: ["normal"],
-  render: (props) => <DiagnosticsSummaryCard {...props} />,
-});
+export default DiagnosticsSummaryCard;

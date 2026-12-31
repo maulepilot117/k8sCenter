@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Conversation } from "@/src/components/ai/Conversation.tsx";
-import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
+import { WorkloadReview } from "@/src/components/ai/WorkloadEntry.tsx";
 import {
   type AIContext,
   investigationEvent,
   normalizeContext,
 } from "@/src/lib/ai-context.ts";
 import { type PinnedScope, useAIScope } from "@/src/lib/ai-session.ts";
+import { loadConversation } from "@/src/lib/load-conversation.ts";
 
 export default function AIAssistant() {
   const scope = useAIScope();
@@ -97,19 +98,24 @@ function Panel({ scope }: { scope: PinnedScope }) {
       }}
       className="fixed inset-x-2 bottom-2 top-[calc(var(--topbar-height)+0.5rem)] z-60 flex flex-col overflow-hidden rounded-2xl border border-border-primary bg-base shadow-2xl outline-none sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-[min(30rem,90vw)]"
     >
-      <Conversation
+      <DeferredPanel
+        label="AI assistant"
+        onDismiss={close}
+        load={loadConversation}
         key={id ?? serial}
-        mode="panel"
-        scope={scope}
-        context={context}
-        investigationId={id}
-        onNew={() => {
-          setContext(undefined);
-          setId(undefined);
-          setSerial((n) => n + 1);
+        panelProps={{
+          mode: "panel" as const,
+          scope,
+          context,
+          investigationId: id,
+          onNew: () => {
+            setContext(undefined);
+            setId(undefined);
+            setSerial((n) => n + 1);
+          },
+          onCreated: created,
+          onClose: close,
         }}
-        onCreated={created}
-        onClose={close}
       />
     </div>
   );

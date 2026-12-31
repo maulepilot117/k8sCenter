@@ -636,27 +636,34 @@ async function personalSection<T>(request: Promise<T>, section: string) {
   }
 }
 
+export async function adminCatalogPage<K extends "agents" | "tools">(
+  kind: K,
+  clusterId: string,
+  offset: number,
+  signal: AbortSignal,
+): Promise<AISettings[K]> {
+  signal.throwIfAborted();
+  const { data } = await apiGet<AISettings[K]>(
+    `/v1/ai/admin/${kind}?limit=100&offset=${offset}`,
+    { signal, clusterId },
+  );
+  signal.throwIfAborted();
+  return data ?? [];
+}
+
 // Use the personal surface unless the caller explicitly requests administration.
 // Pin all pages of a catalog to the same cluster, even during a session refresh.
 export async function loadAISettings(
   signal: AbortSignal,
   admin = false,
+  clusterId = currentTarget().clusterId,
 ): Promise<AISettings> {
-  const { clusterId } = currentTarget();
   const get = async <T>(path: string) => {
     signal.throwIfAborted();
     const { data } = await apiGet<T>(path, { signal, clusterId });
     signal.throwIfAborted();
     return data;
   };
-  async function catalog<T>(path: string) {
-    const all: T[] = [];
-    for (;;) {
-      const page = await get<T[]>(`${path}?limit=100&offset=${all.length}`);
-      all.push(...(page ?? []));
-      if (!page || page.length < 100) return all;
-    }
-  }
   if (!admin) {
     const [prefs, connections, usage] = await Promise.all([
       personalSection(get<Preferences>("/v1/ai/me/settings"), "Model access"),
@@ -681,29 +688,20 @@ export async function loadAISettings(
       usage: usage.data,
     };
   }
-  const [
-    connections,
-    policies,
-    agents,
-    tools,
-    routing,
-    budgets,
-    retention,
-    audit,
-  ] = await Promise.all([
-    get<Connection[]>("/v1/ai/admin/connections"),
-    get<PolicySet>("/v1/ai/admin/policies"),
-    catalog<AgentRevision>("/v1/ai/admin/agents"),
-    catalog<Tool>("/v1/ai/admin/tools"),
-    get<{
-      gatewayOnly: boolean;
-      capabilities: ModelCapability[];
-      reviewed?: ReviewedModel[];
-    }>("/v1/ai/admin/models"),
-    get<Budget[]>("/v1/ai/admin/budgets"),
-    get<Retention>("/v1/ai/admin/retention"),
-    get<AuditRow[]>("/v1/ai/admin/audit"),
-  ]);
+  const [connections, policies, routing, budgets, retention, audit] =
+    await Promise.all([
+      get<Connection[]>("/v1/ai/admin/connections"),
+      get<PolicySet>("/v1/ai/admin/policies"),
+
+      get<{
+        gatewayOnly: boolean;
+        capabilities: ModelCapability[];
+        reviewed?: ReviewedModel[];
+      }>("/v1/ai/admin/models"),
+      get<Budget[]>("/v1/ai/admin/budgets"),
+      get<Retention>("/v1/ai/admin/retention"),
+      get<AuditRow[]>("/v1/ai/admin/audit"),
+    ]);
   if (policies.clusterId !== clusterId) throw new Error("Cluster changed");
   return {
     connections: connections ?? [],
@@ -711,8 +709,8 @@ export async function loadAISettings(
     models: [],
     incomplete: false,
     policies,
-    agents,
-    tools,
+    agents: [],
+    tools: [],
     capabilities: routing.capabilities ?? [],
     reviewed: routing.reviewed ?? [],
     budgets: budgets ?? [],

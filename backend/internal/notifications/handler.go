@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kubecenter/kubecenter/internal/seek"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -114,15 +115,27 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if q := r.URL.Query(); q.Has("cursor") {
+		page, err := seek.Parse(q.Get("cursor"), true)
+		if err != nil || q.Has("offset") || len(q["cursor"]) != 1 {
+			httputil.WriteError(w, 400, "invalid notification cursor", "")
+			return
+		}
+		opts.Cursor = page
+	}
 	notifications, total, err := h.Service.store.ListNotifications(r.Context(), opts)
 	if err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to list notifications", "")
 		return
 	}
 
+	metadata := map[string]any{"total": total}
+	if opts.Cursor != nil {
+		metadata = map[string]any{"continue": opts.Cursor.Next}
+	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
 		"data":     notifications,
-		"metadata": map[string]any{"total": total},
+		"metadata": metadata,
 	})
 }
 

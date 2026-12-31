@@ -94,12 +94,22 @@ func listSecretMeta(ctx context.Context, core corev1client.CoreV1Interface, name
 	if err := json.Unmarshal(b, &list); err != nil {
 		return nil, err
 	}
+	if list.Kind != "PartialObjectMetadataList" || list.APIVersion != "meta.k8s.io/v1" {
+		return nil, fmt.Errorf("unexpected helm metadata response")
+	}
 	return &list, nil
 }
 
 // listReleases answers as ListReleases does, but lists the release Secrets'
 // metadata first and reads the data only of those not already in the cache.
 func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Interface, clusterID, namespace string) ([]ReleaseSummary, error) {
+	return h.summaries.list(ctx, core, clusterID, namespace, h.listMeta)
+}
+
+// Each caller owns its cache. Background service-account summaries never
+// enter the user-facing handler's cache.
+func (cache *summaryCache) list(ctx context.Context, core corev1client.CoreV1Interface, clusterID, namespace string,
+	listMeta func(context.Context, corev1client.CoreV1Interface, string, metav1.ListOptions) (*metav1.PartialObjectMetadataList, error)) ([]ReleaseSummary, error) {
 	sel, err := releaseSelector(labels.Set{"owner": "helm"}, true)
 	if err != nil {
 		return nil, err
@@ -112,12 +122,15 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 	pages := 0
 	for {
 		pages++
-		list, err := h.listMeta(ctx, core, namespace, opts)
+		list, err := listMeta(ctx, core, namespace, opts)
 		if err != nil {
 			return nil, fmt.Errorf("list helm release metadata: %w", err)
 		}
 		for i := range list.Items {
 			m := &list.Items[i].ObjectMeta
+			if m.Namespace == "" || m.Name == "" || (namespace != "" && m.Namespace != namespace) {
+				return nil, fmt.Errorf("invalid release Secret metadata for namespace")
+			}
 			release, rev, uninstalled := releaseOf(m)
 			if cur, ok := latest[release]; ok && rev <= cur.rev {
 				continue
@@ -139,7 +152,7 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 		if ref.uninstalled {
 			continue
 		}
-		if sum, ok := h.summaries.get(ref.key); ok {
+		if sum, ok := cache.get(ref.key); ok {
 			out = append(out, sum)
 		} else {
 			missing = append(missing, ref)
@@ -147,7 +160,7 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 	}
 	full := func() ([]ReleaseSummary, error) {
 		return listFull(ctx, core, namespace, func(s *corev1.Secret, sum ReleaseSummary) {
-			h.summaries.add(keyOf(&s.ObjectMeta), sum)
+			cache.add(keyOf(&s.ObjectMeta), sum)
 		})
 	}
 	// A full read takes as many requests as the metadata did. When little is
@@ -175,7 +188,7 @@ func (h *Handler) listReleases(ctx context.Context, core corev1client.CoreV1Inte
 			return nil, err
 		}
 		sum := summarize(s, rel)
-		h.summaries.add(ref.key, sum)
+		cache.add(ref.key, sum)
 		out = append(out, sum)
 	}
 	sortReleases(out)

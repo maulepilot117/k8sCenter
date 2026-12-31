@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
@@ -78,6 +80,17 @@ func (h *Handler) HandleListResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clusterID := middleware.ClusterIDFromContext(r.Context())
+	native := !k8s.IsLocalClusterID(clusterID) && r.URL.Query().Get("paging") == "native-v1" && adapter.Kind() != "events"
+	if native {
+		h.listNative(w, r, user, clusterID, adapter, sel, params)
+		return
+	}
+	if strings.HasPrefix(params.Continue, nativePrefix) {
+		expiredPage(w)
+		return
+	}
+
 	// An adapter whose list reads query parameters of its own serves the
 	// whole request, on either cluster.
 	if rl, ok := adapter.(requestLister); ok {
@@ -125,6 +138,11 @@ func (h *Handler) HandleGetResource(w http.ResponseWriter, r *http.Request) {
 
 	ns, name := extractNsName(r, adapter)
 
+	// A compact pod row never grants access to the full cached object.
+	// Remote GETs are already authorized live by the impersonated API.
+	if adapter.Kind() == "pods" && k8s.IsLocalClusterID(middleware.ClusterIDFromContext(r.Context())) {
+		r = r.WithContext(context.WithValue(r.Context(), freshAccessKey{}, true))
+	}
 	if !h.checkAccess(w, r, user, "get", adapter.APIResource(), ns) {
 		return
 	}
@@ -271,6 +289,24 @@ func (h *Handler) HandleUpdateResource(w http.ResponseWriter, r *http.Request) {
 	writeData(w, result)
 }
 
+// A paged snapshot can outlive an object. Bind a confirmed row to its UID
+// atomically at the API server. Older callers can still delete by name.
+func deletionOptions(r *http.Request) (metav1.DeleteOptions, bool) {
+	var opts metav1.DeleteOptions
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return opts, false
+	}
+	if values, ok := q["uid"]; ok {
+		if len(values) != 1 || strings.TrimSpace(values[0]) == "" || len(values[0]) > 256 {
+			return opts, false
+		}
+		uid := types.UID(values[0])
+		opts.Preconditions = &metav1.Preconditions{UID: &uid}
+	}
+	return opts, true
+}
+
 // HandleDeleteResource handles DELETE /api/v1/resources/{kind}/{namespace}/{name}
 // For cluster-scoped resources: DELETE /api/v1/resources/{kind}/{name}
 func (h *Handler) HandleDeleteResource(w http.ResponseWriter, r *http.Request) {
@@ -296,13 +332,22 @@ func (h *Handler) HandleDeleteResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = adapter.Delete(r.Context(), cs, ns, name)
+	opts, valid := deletionOptions(r)
+	if !valid {
+		writeError(w, http.StatusBadRequest, "invalid delete precondition", "")
+		return
+	}
+	err = adapter.Delete(r.Context(), cs, ns, name, opts)
 	if err != nil {
 		if errors.Is(err, errReadOnly) {
 			writeError(w, http.StatusMethodNotAllowed, adapter.DisplayName()+" is read-only", "")
 			return
 		}
 		h.auditWrite(r, user, audit.ActionDelete, adapter.DisplayName(), ns, name, audit.ResultFailure)
+		if opts.Preconditions != nil && apierrors.IsConflict(err) {
+			writeError(w, http.StatusConflict, "resource changed since it was listed; refresh before deleting", "")
+			return
+		}
 		mapK8sError(w, err, "delete", adapter.DisplayName(), ns, name)
 		return
 	}
@@ -343,22 +388,7 @@ func (h *Handler) listRemote(
 		// Items read before a failure are discarded: a refusal at a later
 		// page means they may no longer be the user's to see, and a partial
 		// answer would be served as if it were complete.
-		switch {
-		case apierrors.IsForbidden(err):
-			writeError(w, http.StatusForbidden,
-				"you do not have permission to list "+noun+inNamespace(ns)+" on the selected cluster", "")
-		case errors.Is(err, errSecretsNotCached):
-			// The generic route never serves Secrets on any cluster; answer
-			// exactly as the local cluster does.
-			writeError(w, http.StatusInternalServerError, "failed to list "+noun, "")
-		case errors.Is(err, errNotServed):
-			// The cluster is older than the kind, or has its API turned off.
-			httputil.WriteErrorWithReason(w, http.StatusNotFound, err.Error(), "resource_not_served", nil)
-		default:
-			h.Logger.Error("remote list",
-				"cluster", clusterID, "kind", adapter.Kind(), "namespace", ns, "error", err)
-			writeError(w, http.StatusBadGateway, "failed to list "+noun+" on the selected cluster", "")
-		}
+		h.remoteListError(w, clusterID, adapter, noun, ns, err)
 		return nil, false, false
 	}
 	if truncated {
@@ -366,6 +396,28 @@ func (h *Handler) listRemote(
 			"cluster", clusterID, "kind", adapter.Kind(), "namespace", ns, "items", len(items))
 	}
 	return items, truncated, true
+}
+
+func (h *Handler) remoteListError(w http.ResponseWriter, clusterID string, adapter ResourceAdapter, noun, ns string, err error) {
+	switch {
+	case apierrors.IsResourceExpired(err) || apierrors.IsGone(err):
+		expiredPage(w)
+	// A remote 401 denies this list. It must not trigger local session refresh.
+	case apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err):
+		writeError(w, http.StatusForbidden,
+			"you do not have permission to list "+noun+inNamespace(ns)+" on the selected cluster", "")
+	case errors.Is(err, errSecretsNotCached):
+		// The generic route never serves Secrets on any cluster; answer
+		// exactly as the local cluster does.
+		writeError(w, http.StatusInternalServerError, "failed to list "+noun, "")
+	case errors.Is(err, errNotServed):
+		// The cluster is older than the kind, or has its API turned off.
+		httputil.WriteErrorWithReason(w, http.StatusNotFound, err.Error(), "resource_not_served", nil)
+	default:
+		h.Logger.Error("remote list",
+			"cluster", clusterID, "kind", adapter.Kind(), "namespace", ns, "error", err)
+		writeError(w, http.StatusBadGateway, "failed to list "+noun+" on the selected cluster", "")
+	}
 }
 
 // getRemote reads one object of adapter's kind on a remote cluster, as the

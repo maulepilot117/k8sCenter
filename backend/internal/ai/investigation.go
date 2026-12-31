@@ -162,6 +162,8 @@ type runningSnapshot struct {
 }
 
 type investigation struct {
+	progressMu                          sync.Mutex
+	progress                            chan struct{}     // shared wake hint, never carries output
 	terminalOnly                        atomic.Bool       // failed job detached, only a temporary result remains
 	collected                           map[toolRead]bool // successful native reads for this user turn only
 	providerUnavailable                 bool              // authorized local collection only, never prepare a transfer

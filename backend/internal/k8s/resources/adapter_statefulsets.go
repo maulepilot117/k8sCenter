@@ -80,8 +80,8 @@ func (statefulSetAdapter) Update(ctx context.Context, cs kubernetes.Interface, n
 	return cs.AppsV1().StatefulSets(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (statefulSetAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.AppsV1().StatefulSets(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (statefulSetAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.AppsV1().StatefulSets(ns).Delete(ctx, name, opts)
 }
 
 // Scale implements Scalable.

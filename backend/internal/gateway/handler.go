@@ -252,27 +252,21 @@ func (h *Handler) fetchAll(ctx context.Context) (*cachedData, error) {
 // source is one list a snapshot is built from.
 type source struct {
 	gvr schema.GroupVersionResource
-	add func(d *cachedData, list *unstructured.UnstructuredList)
+	add func(d *cachedData, obj *unstructured.Unstructured)
 }
 
 // sourcesFor returns the lists to fetch for a cluster with status: the core
 // kinds, then each installed route kind at the version the cluster serves.
 func sourcesFor(status GatewayAPIStatus) []source {
 	out := []source{
-		{GatewayClassGVR, func(d *cachedData, list *unstructured.UnstructuredList) {
-			for i := range list.Items {
-				d.gatewayClasses = append(d.gatewayClasses, normalizeGatewayClass(&list.Items[i]))
-			}
+		{GatewayClassGVR, func(d *cachedData, obj *unstructured.Unstructured) {
+			d.gatewayClasses = append(d.gatewayClasses, normalizeGatewayClass(obj))
 		}},
-		{GatewayGVR, func(d *cachedData, list *unstructured.UnstructuredList) {
-			for i := range list.Items {
-				d.gateways = append(d.gateways, normalizeGateway(&list.Items[i]))
-			}
+		{GatewayGVR, func(d *cachedData, obj *unstructured.Unstructured) {
+			d.gateways = append(d.gateways, normalizeGateway(obj))
 		}},
-		{HTTPRouteGVR, func(d *cachedData, list *unstructured.UnstructuredList) {
-			for i := range list.Items {
-				d.httpRoutes = append(d.httpRoutes, normalizeHTTPRoute(&list.Items[i]))
-			}
+		{HTTPRouteGVR, func(d *cachedData, obj *unstructured.Unstructured) {
+			d.httpRoutes = append(d.httpRoutes, normalizeHTTPRoute(obj))
 		}},
 	}
 	for _, rk := range routeKindOrder {
@@ -281,10 +275,8 @@ func sourcesFor(status GatewayAPIStatus) []source {
 			continue
 		}
 		kind := routeKindToKind[string(rk)]
-		out = append(out, source{gvr, func(d *cachedData, list *unstructured.UnstructuredList) {
-			for i := range list.Items {
-				d.routes = append(d.routes, normalizeRoute(&list.Items[i], kind))
-			}
+		out = append(out, source{gvr, func(d *cachedData, obj *unstructured.Unstructured) {
+			d.routes = append(d.routes, normalizeRoute(obj, kind))
 		}})
 	}
 	return out
@@ -298,12 +290,13 @@ func (h *Handler) listSources(ctx context.Context, dyn dynamic.Interface, source
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
 
-	lists := make([]*unstructured.UnstructuredList, len(sources))
+	parts := make([]cachedData, len(sources))
 	runs := make([]k8s.NamedList, len(sources))
 	for i, src := range sources {
-		runs[i] = k8s.NamedList{Label: "gateway list " + src.gvr.Resource, Run: func() (err error) {
-			lists[i], err = dyn.Resource(src.gvr).List(ctx, metav1.ListOptions{ResourceVersion: "0"})
-			return err
+		runs[i] = k8s.NamedList{Label: "gateway list " + src.gvr.Resource, Run: func() error {
+			return k8s.WalkInventory(ctx, dyn.Resource(src.gvr), metav1.ListOptions{}, func(obj *unstructured.Unstructured) {
+				src.add(&parts[i], obj)
+			})
 		}}
 	}
 	errs := k8s.RunLists(h.Logger, runs)
@@ -319,7 +312,13 @@ func (h *Handler) listSources(ctx context.Context, dyn dynamic.Interface, source
 	for i, src := range sources {
 		switch err := errs[i]; {
 		case err == nil:
-			src.add(data, lists[i])
+			// Workers only write their own slot. Merge successful sources in
+			// discovery order, independent of completion order.
+			part := &parts[i]
+			data.gatewayClasses = append(data.gatewayClasses, part.gatewayClasses...)
+			data.gateways = append(data.gateways, part.gateways...)
+			data.httpRoutes = append(data.httpRoutes, part.httpRoutes...)
+			data.routes = append(data.routes, part.routes...)
 		case onGone != nil && k8s.IsResourceGone(err):
 			onGone(src.gvr)
 		default:

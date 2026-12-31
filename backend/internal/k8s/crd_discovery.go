@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 )
@@ -70,6 +71,7 @@ type CRDInfo struct {
 type CRDDiscovery struct {
 	informerFactory apiextensionsinformers.SharedInformerFactory
 	dynClient       dynamic.Interface
+	metadataClient  metadata.Interface
 	logger          *slog.Logger
 
 	mu   sync.RWMutex
@@ -89,11 +91,18 @@ func NewCRDDiscovery(restConfig *rest.Config, dynClient dynamic.Interface, logge
 		return nil, fmt.Errorf("creating apiextensions client: %w", err)
 	}
 
+	// The same local service account counts objects. client-go requests
+	// PartialObjectMetadataList with JSON fallback for APIs without negotiation.
+	meta, err := metadata.NewForConfig(restConfig)
+	if err != nil {
+		return nil, fmt.Errorf("creating CRD metadata client: %w", err)
+	}
 	factory := apiextensionsinformers.NewSharedInformerFactory(apiextClient, crdResyncPeriod)
 
 	d := &CRDDiscovery{
 		informerFactory: factory,
 		dynClient:       dynClient,
+		metadataClient:  meta,
 		logger:          logger,
 		crds:            make(map[string]*CRDInfo),
 		countCache:      make(map[string]int),
@@ -254,31 +263,11 @@ func (d *CRDDiscovery) fetchCounts(ctx context.Context, gvrs map[string]schema.G
 				return
 			}
 
-			list, err := d.dynClient.Resource(g).List(ctx, metav1.ListOptions{
-				Limit: 1, // We only need the count from metadata.
-			})
+			count, err := d.countInstances(ctx, g)
 			if err != nil {
 				d.logger.Debug("failed to count CRD instances",
 					"gvr", g.String(), "error", err)
 				return
-			}
-
-			count := len(list.Items)
-			if list.GetContinue() != "" || list.GetRemainingItemCount() != nil {
-				// There are more items; use remainingItemCount if available.
-				if remaining := list.GetRemainingItemCount(); remaining != nil {
-					count = int(*remaining) + len(list.Items)
-				} else {
-					// Fall back to a capped list to avoid OOM on CRDs with
-					// thousands of instances (e.g., CiliumEndpoints).
-					fullList, err := d.dynClient.Resource(g).List(ctx, metav1.ListOptions{Limit: 10000})
-					if err == nil {
-						count = len(fullList.Items)
-						if fullList.GetContinue() != "" {
-							count = 10000 // cap display at 10000+
-						}
-					}
-				}
 			}
 
 			results <- countResult{key: k, count: count}
@@ -295,6 +284,50 @@ func (d *CRDDiscovery) fetchCounts(ctx context.Context, gvrs map[string]schema.G
 		counts[r.key] = r.count
 	}
 	return counts
+}
+
+// countInstances starts cheap. If remainingItemCount is absent, continue
+// that snapshot up to the display cap. Never publish a partial count.
+func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersionResource) (int, error) {
+	const displayCap = 10000
+	opts := metav1.ListOptions{Limit: 1}
+	seen := map[string]bool{}
+	count := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		var n int
+		var next string
+		var remaining *int64
+		if d.metadataClient != nil {
+			list, err := d.metadataClient.Resource(g).List(ctx, opts)
+			if err != nil {
+				return 0, err
+			}
+			n, next, remaining = len(list.Items), list.Continue, list.RemainingItemCount
+		} else {
+			// Injected dynamic clients may not have an associated REST config.
+			list, err := d.dynClient.Resource(g).List(ctx, opts)
+			if err != nil {
+				return 0, err
+			}
+			n, next, remaining = len(list.Items), list.GetContinue(), list.GetRemainingItemCount()
+		}
+		count += n
+		if remaining != nil && *remaining >= 0 {
+			return count + int(*remaining), nil
+		}
+		if next == "" || count >= displayCap {
+			return min(count, displayCap), nil
+		}
+		if seen[next] {
+			return 0, fmt.Errorf("repeated CRD count continuation token")
+		}
+		seen[next] = true
+		opts.Limit = int64(min(inventoryPageSize, displayCap-count))
+		opts.Continue = next
+	}
 }
 
 // onCRDAdd processes a CRD add or update event from the informer.

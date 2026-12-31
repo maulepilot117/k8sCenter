@@ -73,8 +73,8 @@ func (pdbAdapter) Update(_ context.Context, _ kubernetes.Interface, _, _ string,
 	return nil, errReadOnly
 }
 
-func (pdbAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.PolicyV1().PodDisruptionBudgets(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (pdbAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.PolicyV1().PodDisruptionBudgets(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(pdbAdapter{}) }

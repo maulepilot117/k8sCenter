@@ -160,12 +160,17 @@ func (b *Builder) BuildNamespaceGraphWithOverlay(ctx context.Context, namespace 
 	// so node order and nameIndex do not depend on which list finished first.
 	allowed := make(map[string]bool, len(graphKinds))
 	var allowedKinds []string
-	for _, kind := range graphKinds {
-		can, err := canListKind(ctx, user, checker, kind, namespace, remote)
-		if err != nil {
-			return nil, err
-		}
-		if can {
+	decisions := make([]bool, len(graphKinds))
+	err := auth.RunPermissionChecks(ctx, len(graphKinds), func(ctx context.Context, i int) error {
+		var err error
+		decisions[i], err = canListKind(ctx, user, checker, graphKinds[i], namespace, remote)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i, kind := range graphKinds {
+		if decisions[i] {
 			allowed[kind] = true
 			allowedKinds = append(allowedKinds, kind)
 		}

@@ -10,7 +10,6 @@ import {
   CLUSTERS_PAGE_HREF,
   clusterStatusView,
 } from "@/lib/dashboard/platform.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 
 /** How many clusters the card lists. The counts above them cover every cluster
@@ -223,31 +222,4 @@ function ClusterItem({ row }: { row: ClusterRow }) {
   );
 }
 
-registerWidget({
-  id: "cluster-status",
-  title: "Clusters",
-  family: "platform",
-  scopes: ["overview"],
-  sources: ["clusters-list"],
-  // No `familyStatus`: multi-cluster management is not CRD-discovered, so
-  // there is no discovery route to declare. What can be missing is the
-  // deployment's database, which `/v1/clusters` reports as a 503 rather than
-  // as an absent feature -- see `ABSENT_STATUSES` in lib/dashboard/types.ts.
-  //
-  // `/v1/clusters` is gated by `middleware.RequireAdmin`, so the palette can
-  // mark this entry for a non-admin before it is added. That is a session
-  // fact rather than a cluster one, which is why it is declared here instead
-  // of fetched.
-  adminOnly: true,
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once. Four
-  // columns for the reason the data-protection cards are: a row carries a
-  // cluster name beside a state badge, above a probe message that is
-  // routinely a dial error with an address in it.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <ClusterStatus />,
-});
+export default ClusterStatus;

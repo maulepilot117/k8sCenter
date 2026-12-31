@@ -104,7 +104,7 @@ func (h *Handler) HandleListNamespaces(w http.ResponseWriter, r *http.Request) {
 	filtered := h.filterByRBAC(r.Context(), user, summaries)
 
 	// Sort by highest utilization descending
-	sort.Slice(filtered, func(i, j int) bool {
+	sort.SliceStable(filtered, func(i, j int) bool {
 		return filtered[i].HighestUtilization > filtered[j].HighestUtilization
 	})
 
@@ -134,10 +134,12 @@ func (h *Handler) HandleGetNamespace(w http.ResponseWriter, r *http.Request) {
 	clusterID := middleware.ClusterIDFromContext(r.Context())
 	quotaAllowed, err1 := h.AccessChecker.CanAccess(r.Context(), clusterID, user.KubernetesUsername, user.KubernetesGroups, "get", "resourcequotas", namespace)
 	if err1 != nil {
+		quotaAllowed = false
 		h.Logger.Error("RBAC check failed for resourcequotas", "namespace", namespace, "error", err1)
 	}
 	limitRangeAllowed, err2 := h.AccessChecker.CanAccess(r.Context(), clusterID, user.KubernetesUsername, user.KubernetesGroups, "get", "limitranges", namespace)
 	if err2 != nil {
+		limitRangeAllowed = false
 		h.Logger.Error("RBAC check failed for limitranges", "namespace", namespace, "error", err2)
 	}
 
@@ -161,7 +163,7 @@ func (h *Handler) HandleGetNamespace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detail, err := h.getNamespaceDetail(namespace)
+	detail, err := h.getNamespaceDetail(namespace, quotaAllowed, limitRangeAllowed)
 	if err != nil {
 		h.Logger.Error("failed to get namespace limits", "namespace", namespace, "error", err)
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to fetch namespace limits", "")
@@ -303,35 +305,46 @@ func (h *Handler) summarize(quotas []*corev1.ResourceQuota, limitRanges []*corev
 func (h *Handler) filterByRBAC(ctx context.Context, user *auth.User, summaries []NamespaceSummary) []NamespaceSummary {
 	filtered := make([]NamespaceSummary, 0, len(summaries))
 
-	// Cache RBAC results by namespace to avoid O(n) API calls
-	// Check both resourcequotas and limitranges — allow if user has permission for either
-	type accessResult struct {
-		quotaAllowed      bool
-		limitRangeAllowed bool
-	}
-	accessCache := make(map[string]accessResult)
-
-	clusterID := middleware.ClusterIDFromContext(ctx)
+	// One pair of independent decisions per distinct namespace. Do not
+	// expose quota usage through a limit range grant, or vice versa.
+	index := make(map[string]int)
+	var namespaces []string
 	for _, s := range summaries {
-		result, cached := accessCache[s.Namespace]
-		if !cached {
-			quotaAllowed, err1 := h.AccessChecker.CanAccess(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups, "get", "resourcequotas", s.Namespace)
-			if err1 != nil {
-				h.Logger.Warn("RBAC check failed for resourcequotas", "namespace", s.Namespace, "error", err1)
-			}
-			limitRangeAllowed, err2 := h.AccessChecker.CanAccess(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups, "get", "limitranges", s.Namespace)
-			if err2 != nil {
-				h.Logger.Warn("RBAC check failed for limitranges", "namespace", s.Namespace, "error", err2)
-			}
-			result = accessResult{
-				quotaAllowed:      err1 == nil && quotaAllowed,
-				limitRangeAllowed: err2 == nil && limitRangeAllowed,
-			}
-			accessCache[s.Namespace] = result
+		if _, ok := index[s.Namespace]; !ok {
+			index[s.Namespace] = len(namespaces)
+			namespaces = append(namespaces, s.Namespace)
 		}
-
-		// Allow access if user has permission for either resource type
-		if result.quotaAllowed || result.limitRangeAllowed {
+	}
+	clusterID := middleware.ClusterIDFromContext(ctx)
+	grants := make([][2]bool, len(namespaces))
+	err := auth.RunPermissionChecks(ctx, 2*len(namespaces), func(ctx context.Context, i int) error {
+		ns := namespaces[i/2]
+		kind := [2]string{"resourcequotas", "limitranges"}[i%2]
+		ok, err := h.AccessChecker.CanAccess(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups, "get", kind, ns)
+		if err != nil {
+			h.Logger.Warn("RBAC check failed", "kind", kind, "namespace", ns, "error", err)
+			return nil
+		}
+		grants[i/2][i%2] = ok
+		return nil
+	})
+	if err != nil {
+		return filtered
+	}
+	for _, s := range summaries {
+		grant := grants[index[s.Namespace]]
+		if !grant[0] && !grant[1] {
+			continue
+		}
+		if !grant[0] {
+			s = NamespaceSummary{Namespace: s.Namespace, HasLimitRange: s.HasLimitRange, LimitRangeCount: s.LimitRangeCount, Status: ThresholdOK}
+		}
+		if !grant[1] {
+			s.HasLimitRange = false
+			s.LimitRangeCount = 0
+		}
+		// A row with only hidden resources would still disclose their presence.
+		if s.HasQuota || s.HasLimitRange {
 			filtered = append(filtered, s)
 		}
 	}
@@ -339,17 +352,22 @@ func (h *Handler) filterByRBAC(ctx context.Context, user *auth.User, summaries [
 }
 
 // getNamespaceDetail reads one namespace of the LOCAL cluster from informers.
-func (h *Handler) getNamespaceDetail(namespace string) (*NamespaceLimits, error) {
-	quotas, err := h.Informers.ResourceQuotas().ResourceQuotas(namespace).List(labels.Everything())
-	if err != nil {
-		return nil, err
+func (h *Handler) getNamespaceDetail(namespace string, quotaAllowed, limitRangeAllowed bool) (*NamespaceLimits, error) {
+	var quotas []*corev1.ResourceQuota
+	var limitRanges []*corev1.LimitRange
+	var err error
+	if quotaAllowed {
+		quotas, err = h.Informers.ResourceQuotas().ResourceQuotas(namespace).List(labels.Everything())
+		if err != nil {
+			return nil, err
+		}
 	}
-
-	limitRanges, err := h.Informers.LimitRanges().LimitRanges(namespace).List(labels.Everything())
-	if err != nil {
-		return nil, err
+	if limitRangeAllowed {
+		limitRanges, err = h.Informers.LimitRanges().LimitRanges(namespace).List(labels.Everything())
+		if err != nil {
+			return nil, err
+		}
 	}
-
 	return h.buildDetail(namespace, quotas, limitRanges), nil
 }
 

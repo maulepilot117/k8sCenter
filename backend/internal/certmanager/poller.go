@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/notifications"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
@@ -216,10 +214,18 @@ func expiryNotification(rec emitRecord) notifications.Notification {
 	}
 }
 
-// Start runs the poller loop. It fires immediately, then on a 60-second ticker.
+// Start runs the poller loop. Offset the first refresh from the other
+// minute-based inventories. Concurrent local reads coalesce in getCached.
 // It blocks until ctx is cancelled.
 func (p *Poller) Start(ctx context.Context) {
-	p.runTickWithRecover(ctx)
+	first := time.NewTimer(10 * time.Second)
+	defer first.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-first.C:
+		p.runTickWithRecover(ctx)
+	}
 
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
@@ -294,42 +300,9 @@ func (p *Poller) fetchCertificates(ctx context.Context) ([]Certificate, error) {
 	// Fallback: direct list (used in tests or when handler is nil)
 	// nolint:cluster-routing local path: the expiry poller watches the local cluster only.
 	dyn := p.k8s.BaseDynamicClient()
-	list, err := dyn.Resource(CertificateGVR).Namespace("").List(ctx, metav1.ListOptions{})
+	data, err := (&Handler{Logger: p.logger}).listAll(ctx, dyn)
 	if err != nil {
 		return nil, err
 	}
-
-	certs := make([]Certificate, 0, len(list.Items))
-	for i := range list.Items {
-		cert, cerr := normalizeCertificate(&list.Items[i])
-		if cerr != nil {
-			p.logger.Warn("certmanager poller: failed to normalize certificate",
-				"name", list.Items[i].GetName(),
-				"namespace", list.Items[i].GetNamespace(),
-				"error", cerr,
-			)
-			continue
-		}
-		certs = append(certs, cert)
-	}
-
-	// Best-effort issuer fetches — failures fall through to defaults
-	// rather than erroring the whole poll cycle. The poller already
-	// degrades gracefully when fields are missing (thresholdBucket has
-	// belt-and-suspenders defaults), so this just enriches when
-	// possible.
-	var issuers, clusterIssuers []Issuer
-	if iList, ierr := dyn.Resource(IssuerGVR).Namespace("").List(ctx, metav1.ListOptions{}); ierr == nil {
-		for i := range iList.Items {
-			issuers = append(issuers, normalizeIssuer(&iList.Items[i], "Namespaced"))
-		}
-	}
-	if ciList, cerr := dyn.Resource(ClusterIssuerGVR).Namespace("").List(ctx, metav1.ListOptions{}); cerr == nil {
-		for i := range ciList.Items {
-			clusterIssuers = append(clusterIssuers, normalizeIssuer(&ciList.Items[i], "Cluster"))
-		}
-	}
-
-	ApplyThresholds(certs, issuers, clusterIssuers, p.logger)
-	return certs, nil
+	return data.certificates, nil
 }

@@ -81,8 +81,8 @@ func (deploymentAdapter) Update(ctx context.Context, cs kubernetes.Interface, ns
 	return cs.AppsV1().Deployments(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (deploymentAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.AppsV1().Deployments(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (deploymentAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.AppsV1().Deployments(ns).Delete(ctx, name, opts)
 }
 
 // Scale implements Scalable.

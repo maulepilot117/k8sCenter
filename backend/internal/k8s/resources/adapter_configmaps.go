@@ -78,8 +78,8 @@ func (configMapAdapter) Update(ctx context.Context, cs kubernetes.Interface, ns,
 	return cs.CoreV1().ConfigMaps(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (configMapAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.CoreV1().ConfigMaps(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (configMapAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.CoreV1().ConfigMaps(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(configMapAdapter{}) }

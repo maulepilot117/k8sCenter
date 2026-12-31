@@ -30,6 +30,37 @@ var credentialTerm = []string{
 	"cgfzc3dvcm", "c2vjcmv0", "dg9rzw", "qmvhcmvy",
 }
 
+// Group the fixed terms by their first three bytes. A bucket only
+// selects candidates. A full byte match is always required and collisions
+// can only cost an extra comparison. inspectionKey already yields ASCII.
+func prefixBucket(s string) uint16 {
+	return (uint16(s[0])*193 + uint16(s[1])*31 + uint16(s[2])) & 4095
+}
+
+var credentialIndex = func() [4096][]string {
+	var table [4096][]string
+	for _, term := range credentialTerm {
+		if len(term) < 3 {
+			panic("credential terms require at least three bytes")
+		}
+		k := prefixBucket(term)
+		table[k] = append(table[k], term)
+	}
+	return table
+}()
+
+func containsCredential(key string) bool {
+	for len(key) >= 3 {
+		for _, term := range credentialIndex[prefixBucket(key)] {
+			if strings.HasPrefix(key, term) {
+				return true
+			}
+		}
+		key = key[1:]
+	}
+	return false
+}
+
 // A manifest in a prompt or tool response must not bypass the typed source
 // and per-field grants. Reject incomplete JSON and arrays of string fragments
 // whose boundaries may hide otherwise identifiable content.
@@ -150,10 +181,8 @@ func inspectText(raw []byte, checkLength bool) bool {
 		}
 	}
 	key := inspectionKey(text)
-	for _, term := range credentialTerm {
-		if strings.Contains(key, term) {
-			return false
-		}
+	if containsCredential(key) {
+		return false
 	}
 	return !codeLabel.MatchString(text) && !manifestText(raw, text, key) && !opaqueText(text, checkLength)
 }

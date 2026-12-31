@@ -70,8 +70,8 @@ func (clusterRoleBindingAdapter) Update(ctx context.Context, cs kubernetes.Inter
 	return cs.RbacV1().ClusterRoleBindings().Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (clusterRoleBindingAdapter) Delete(ctx context.Context, cs kubernetes.Interface, _, name string) error {
-	return cs.RbacV1().ClusterRoleBindings().Delete(ctx, name, metav1.DeleteOptions{})
+func (clusterRoleBindingAdapter) Delete(ctx context.Context, cs kubernetes.Interface, _, name string, opts metav1.DeleteOptions) error {
+	return cs.RbacV1().ClusterRoleBindings().Delete(ctx, name, opts)
 }
 
 func init() { Register(clusterRoleBindingAdapter{}) }

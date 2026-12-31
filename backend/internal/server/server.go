@@ -481,6 +481,7 @@ func New(deps Deps) *Server {
 			CertExpiry:    certExpiryCounter,
 			ControlPlane:  controlPlaneChecker,
 		}
+		s.ResourceHandler.ConfigureNativePaging(deps.Config.Auth.JWTSecret)
 		s.YAMLHandler = &yamlpkg.Handler{
 			ClusterRouter: deps.ClusterRouter,
 			AuditLogger:   deps.AuditLogger,

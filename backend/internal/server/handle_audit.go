@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/kubecenter/kubecenter/internal/seek"
 	"net/http"
 	"strconv"
 	"time"
@@ -45,6 +46,14 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 		params.PageSize, _ = strconv.Atoi(pageSize)
 	}
 
+	if q.Has("cursor") {
+		page, err := seek.Parse(q.Get("cursor"), false)
+		if err != nil || q.Has("page") || len(q["cursor"]) != 1 {
+			writeJSON(w, 400, api.Response{Error: &api.APIError{Code: 400, Message: "invalid audit cursor"}})
+			return
+		}
+		params.Cursor = page
+	}
 	entries, total, err := queryable.Query(r.Context(), params)
 	if err != nil {
 		s.Logger.Error("failed to query audit logs", "error", err)
@@ -55,6 +64,10 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params.Normalize()
+	if params.Cursor != nil {
+		writeJSON(w, 200, map[string]any{"data": entries, "metadata": map[string]any{"continue": params.Cursor.Next, "pageSize": params.PageSize}})
+		return
+	}
 	writeJSON(w, http.StatusOK, api.Response{
 		Data: entries,
 		Metadata: &api.Metadata{

@@ -35,30 +35,22 @@ var (
 // ListFluxKustomizations lists all Flux Kustomization resources across namespaces
 // and returns them as normalized GitOps applications.
 func ListFluxKustomizations(ctx context.Context, dynClient dynamic.Interface) ([]NormalizedApp, error) {
-	list, err := dynClient.Resource(FluxKustomizationGVR).Namespace("").List(ctx, metav1.ListOptions{})
+	apps, err := k8s.ProjectInventory(ctx, dynClient.Resource(FluxKustomizationGVR).Namespace(""), NormalizeFluxKustomization)
 	if err != nil {
 		return nil, fmt.Errorf("listing flux kustomizations: %w", err)
 	}
 
-	apps := make([]NormalizedApp, 0, len(list.Items))
-	for i := range list.Items {
-		apps = append(apps, NormalizeFluxKustomization(&list.Items[i]))
-	}
 	return apps, nil
 }
 
 // ListFluxHelmReleases lists all Flux HelmRelease resources across namespaces
 // and returns them as normalized GitOps applications.
 func ListFluxHelmReleases(ctx context.Context, dynClient dynamic.Interface) ([]NormalizedApp, error) {
-	list, err := dynClient.Resource(FluxHelmReleaseGVR).Namespace("").List(ctx, metav1.ListOptions{})
+	apps, err := k8s.ProjectInventory(ctx, dynClient.Resource(FluxHelmReleaseGVR).Namespace(""), NormalizeFluxHelmRelease)
 	if err != nil {
 		return nil, fmt.Errorf("listing flux helmreleases: %w", err)
 	}
 
-	apps := make([]NormalizedApp, 0, len(list.Items))
-	for i := range list.Items {
-		apps = append(apps, NormalizeFluxHelmRelease(&list.Items[i]))
-	}
 	return apps, nil
 }
 

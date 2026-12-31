@@ -137,5 +137,16 @@ func (h *Handler) handleListPods(w http.ResponseWriter, r *http.Request, user *a
 
 	items = filter.filterPods(items)
 	page, token := paginateAny(items, params.Limit, params.Continue)
+	projectPodPage(page, r.URL.Query().Get("table"))
 	writeListPage(w, page, len(items), token, truncated)
+}
+
+// Only the response slice is replaced. Informer objects remain read-only.
+func projectPodPage(page []any, table string) {
+	if table != "pod-v1" {
+		return
+	}
+	for i, item := range page {
+		page[i] = k8s.PodTableRow(item.(*corev1.Pod))
+	}
 }

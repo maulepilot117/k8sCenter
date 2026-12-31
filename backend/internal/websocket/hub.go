@@ -3,6 +3,7 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	corev1 "k8s.io/api/core/v1"
 	"log/slog"
 	"strings"
 	"sync"
@@ -24,10 +25,11 @@ type AccessChecker interface {
 }
 
 type subChange struct {
-	client *Client
-	key    subKey
-	add    bool
-	id     string
+	compact bool
+	client  *Client
+	key     subKey
+	add     bool
+	id      string
 }
 
 // MaxClients is the maximum number of concurrent WebSocket connections.
@@ -204,6 +206,16 @@ func (h *Hub) applySubChange(change subChange) {
 		h.clientSubs[change.client] = subs
 	}
 	subs[change.id] = change.key
+	if change.client.invalid == nil {
+		change.client.invalid = make(map[string]*atomic.Bool)
+	}
+	change.client.invalid[change.id] = new(atomic.Bool)
+	if change.compact {
+		if change.client.compact == nil {
+			change.client.compact = make(map[string]bool)
+		}
+		change.client.compact[change.id] = true
+	}
 	if h.subscriptions[change.key] == nil {
 		h.subscriptions[change.key] = make(map[*Client]string)
 	}
@@ -217,6 +229,11 @@ func (h *Hub) removeSub(client *Client, id string) {
 		return
 	}
 	delete(h.clientSubs[client], id)
+	delete(client.compact, id)
+	if flag := client.invalid[id]; flag != nil {
+		flag.Store(true)
+		delete(client.invalid, id)
+	}
 
 	subs := h.subscriptions[key]
 	if subs[client] != id {
@@ -235,7 +252,7 @@ func (h *Hub) removeSub(client *Client, id string) {
 }
 
 // sendTo queues msg for a connected client without blocking the hub loop. A
-// full buffer drops it. Run has no recover, so this checks the marshal error
+// full buffer requires disconnect to avoid losing an authorization change. Run has no recover, so this checks the marshal error
 // rather than using mustJSON.
 func (h *Hub) sendTo(client *Client, msg OutgoingMessage) {
 	data, err := json.Marshal(msg)
@@ -243,9 +260,8 @@ func (h *Hub) sendTo(client *Client, msg OutgoingMessage) {
 		h.logger.Error("marshal message", "error", err, "type", msg.Type)
 		return
 	}
-	select {
-	case client.send <- outboundFrame{head: data}:
-	default:
+	if !client.enqueue(outboundFrame{head: data}) {
+		h.removeClient(client)
 	}
 }
 
@@ -279,32 +295,85 @@ func (h *Hub) broadcastEvent(event ResourceEvent) {
 	// Marshal both halves as objects so all values (including IDs) use
 	// encoding/json escaping. Replace the second opening brace with a comma
 	// once, before publishing. No client owns or modifies the shared tail.
-	tail, err := json.Marshal(struct {
-		Object any `json:"object"`
-	}{event.Object})
-	if err != nil {
-		h.logger.Error("failed to marshal event object", "error", err, "kind", event.Kind)
-		return
+	// Preserve exact-over-wildcard delivery for legacy callers. A table and
+	// detail sharing a socket must each receive their own representation.
+	var mixed []target
+	if event.Kind == "pods" {
+		for c, selected := range targets {
+			if len(c.compact) == 0 {
+				continue
+			}
+			// Select at most one ID for the other representation, preferring
+			// an exact namespace just as for the primary subscription.
+			var alternate target
+			for id, key := range h.clientSubs[c] {
+				if c.compact[id] == c.compact[selected.subID] {
+					continue
+				}
+				if key == exactKey {
+					alternate = target{c, id}
+					break
+				}
+				if key == allNsKey {
+					alternate = target{c, id}
+				}
+			}
+			if alternate.client != nil {
+				mixed = append(mixed, alternate)
+			}
+		}
 	}
-	tail[0] = ','
-	for _, t := range targets {
+	var full, compact []byte
+	deliver := func(t target) {
+		dst := &full
+		obj := event.Object
+		if t.client.compact[t.subID] {
+			dst = &compact
+			if compact == nil {
+				pod, ok := obj.(*corev1.Pod)
+				if !ok || pod == nil {
+					h.sendResync(t.client, t.subID, event.Kind)
+					return
+				}
+				obj = k8s.PodTableRow(pod)
+			}
+		}
+		if *dst == nil {
+			encoded, err := json.Marshal(struct {
+				Object any `json:"object"`
+			}{obj})
+			if err != nil {
+				h.logger.Error("failed to marshal event object", "error", err, "kind", event.Kind)
+				return
+			}
+			encoded[0] = ','
+			*dst = encoded
+		}
+		tail := *dst
 		head, err := json.Marshal(OutgoingMessage{
 			Type: MsgTypeEvent, ID: t.subID, EventType: event.EventType,
 		})
 		if err != nil {
 			h.logger.Error("failed to marshal event wrapper", "error", err, "kind", event.Kind)
-			continue
+			return
 		}
-		frame := outboundFrame{head: head[:len(head)-1], tail: tail}
+		frame := outboundFrame{head: head[:len(head)-1], tail: tail, invalid: t.client.invalid[t.subID]}
 
 		// Non-blocking send — if the client's buffer is full, send a resync
 		// notification instead of disconnecting (P2-078).
-		select {
-		case t.client.send <- frame:
-		default:
+		if !t.client.enqueue(frame) {
 			h.sendResync(t.client, t.subID, event.Kind)
 			h.logger.Warn("event buffer full, sent resync_required",
 				"user", t.client.username(), "kind", event.Kind, "subID", t.subID)
+		}
+	}
+	for _, t := range targets {
+		deliver(t)
+	}
+	for _, t := range mixed {
+		// A failed resync on the first projection can evict this client.
+		if h.clients[t.client] {
+			deliver(t)
 		}
 	}
 }
@@ -473,9 +542,7 @@ func (h *Hub) sendResync(client *Client, subID, kind string) {
 	if err != nil {
 		return
 	}
-	select {
-	case client.send <- outboundFrame{head: data}:
-	default:
+	if !client.enqueue(outboundFrame{head: data}) {
 		// Client is completely stuck — disconnect
 		h.removeClient(client)
 		h.logger.Warn("client unresponsive after resync attempt, disconnected",
@@ -485,6 +552,9 @@ func (h *Hub) sendResync(client *Client, subID, kind string) {
 
 // removeClient removes a client from all subscriptions and closes its send channel.
 func (h *Hub) removeClient(client *Client) {
+	if !h.clients[client] {
+		return
+	}
 	for key, subs := range h.subscriptions {
 		delete(subs, client)
 		if len(subs) == 0 {
@@ -494,7 +564,10 @@ func (h *Hub) removeClient(client *Client) {
 	delete(h.clientSubs, client)
 	delete(h.clients, client)
 	h.clientCount.Add(-1)
-	close(client.send)
+	for _, flag := range client.invalid {
+		flag.Store(true)
+	}
+	client.closeQueue()
 }
 
 // shutdown gracefully closes all client connections.

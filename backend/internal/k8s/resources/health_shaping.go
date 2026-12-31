@@ -414,6 +414,7 @@ type alertCounts struct {
 
 // healthOutcomes holds one outcome per health input.
 type healthOutcomes struct {
+	folded         *healthTotals // page-wise remote reduction; local reads use informer snapshots
 	nodes          healthOutcome[[]*corev1.Node]
 	deployments    healthOutcome[[]*appsv1.Deployment]
 	statefulSets   healthOutcome[[]*appsv1.StatefulSet]
@@ -466,6 +467,33 @@ func (a *healthAssembly) usable(input string, r healthRead) bool {
 	return false
 }
 
+// healthTotals is the reduction shared by local informer snapshots and
+// paginated remote reads. Permission and completeness stay in healthRead.
+type healthTotals struct {
+	nodes                                 nodeShape
+	pods                                  podShape
+	deployments, statefulSets, daemonSets workloadShape
+	violations, pending                   int
+}
+
+func (o *healthOutcomes) totals() healthTotals {
+	if o.folded != nil {
+		return *o.folded
+	}
+	totals := healthTotals{
+		nodes:        shapeNodes(o.nodes.value),
+		pods:         shapePods(o.pods.value),
+		deployments:  shapeDeployments(o.deployments.value),
+		statefulSets: shapeStatefulSets(o.statefulSets.value),
+		daemonSets:   shapeDaemonSets(o.daemonSets.value),
+		violations:   countPDBViolations(o.pdbs.value),
+	}
+	if o.pvcs.state == healthReadOK && o.storageClasses.state == healthReadOK {
+		totals.pending = countPendingPVCs(o.pvcs.value, o.storageClasses.value)
+	}
+	return totals
+}
+
 // assembleHealthInputs turns per-input outcomes into HealthInputs under the
 // local scoring rules (KTD4):
 //
@@ -490,16 +518,17 @@ func (a *healthAssembly) usable(input string, r healthRead) bool {
 func assembleHealthInputs(o healthOutcomes) (inputs HealthInputs, missing []missingHealthInput) {
 	var a healthAssembly
 	var in HealthInputs
+	totals := o.totals()
 
 	// ── Nodes ────────────────────────────────────────────────────────────────
 	nodesDenied := o.nodes.state == healthReadDenied
 	switch {
 	case !a.usable(healthInputNodes, o.nodes.healthRead):
 		in.NodesUnavailableReason = o.nodes.skipReason()
-	case len(o.nodes.value) == 0:
+	case totals.nodes.total == 0:
 		in.NodesUnavailableReason = reasonNoNodesVisible
 	default:
-		s := shapeNodes(o.nodes.value)
+		s := totals.nodes
 		in.NodesAvailable = true
 		in.TotalNodes, in.ReadyNodes, in.PressureNodes = s.total, s.ready, s.pressure
 	}
@@ -532,13 +561,13 @@ func assembleHealthInputs(o healthOutcomes) (inputs HealthInputs, missing []miss
 		default:
 			var s workloadShape
 			if depOK {
-				s = s.plus(shapeDeployments(o.deployments.value))
+				s = s.plus(totals.deployments)
 			}
 			if stsOK {
-				s = s.plus(shapeStatefulSets(o.statefulSets.value))
+				s = s.plus(totals.statefulSets)
 			}
 			if dsOK {
-				s = s.plus(shapeDaemonSets(o.daemonSets.value))
+				s = s.plus(totals.daemonSets)
 			}
 			in.WorkloadsAvailable = true
 			in.WorkloadsDesired, in.WorkloadsActuallyAvailable, in.ProgressingCount = s.desired, s.available, s.progressing
@@ -547,7 +576,7 @@ func assembleHealthInputs(o healthOutcomes) (inputs HealthInputs, missing []miss
 
 	// ── Pods ─────────────────────────────────────────────────────────────────
 	if a.usable(healthInputPods, o.pods.healthRead) {
-		s := shapePods(o.pods.value)
+		s := totals.pods
 		in.PodsAvailable = true
 		in.EligiblePods, in.CrashloopPods = s.eligible, s.crashloop
 	} else {
@@ -557,7 +586,7 @@ func assembleHealthInputs(o healthOutcomes) (inputs HealthInputs, missing []miss
 	// ── PDBs ─────────────────────────────────────────────────────────────────
 	if a.usable(healthInputPDBs, o.pdbs.healthRead) {
 		in.PDBAvailable = true
-		in.PDBViolations = countPDBViolations(o.pdbs.value)
+		in.PDBViolations = totals.violations
 	} else {
 		in.PDBUnavailableReason = o.pdbs.skipReason()
 	}
@@ -589,7 +618,7 @@ func assembleHealthInputs(o healthOutcomes) (inputs HealthInputs, missing []miss
 		in.StorageUnavailableReason = o.storageClasses.skipReason()
 	default:
 		in.StorageAvailable = true
-		in.PendingPVCs = countPendingPVCs(o.pvcs.value, o.storageClasses.value)
+		in.PendingPVCs = totals.pending
 	}
 
 	// ── Control plane ────────────────────────────────────────────────────────

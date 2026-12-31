@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
-	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 	"github.com/kubecenter/kubecenter/pkg/api"
 	"golang.org/x/sync/errgroup"
@@ -142,7 +141,7 @@ const (
 
 // remoteSection is the outcome of reading one live section.
 type remoteSection[T any] struct {
-	items    []T
+	value    T
 	coverage SectionCoverage
 	// denied is set when the permission check refused the list, which the
 	// health score skips or omits as the local path does.
@@ -220,9 +219,9 @@ func (h *Handler) handleRemoteDashboardSummary(w http.ResponseWriter, r *http.Re
 	}
 
 	var (
-		nodes    remoteSection[*corev1.Node]
-		pods     remoteSection[*corev1.Pod]
-		services remoteSection[*corev1.Service]
+		nodes    remoteSection[nodeTotals]
+		pods     remoteSection[podTotals]
+		services remoteSection[int]
 		// The errors start as errRemoteMetricsNotRead so a worker that panics
 		// before reporting leaves an unreachable row, never a zero "ok".
 		cpuPct, memPct float64
@@ -238,8 +237,10 @@ func (h *Handler) handleRemoteDashboardSummary(w http.ResponseWriter, r *http.Re
 	// result is turned into an "unavailable" row by sectionOrFailed below,
 	// and into a not-read input by the health mapper.
 	var g errgroup.Group
+	g.SetLimit(remoteDashboardWorkers)
+	budget := newDashboardBudget(remoteDashboardBytes)
 	h.goSection(&g, clusterID, "nodes", func() {
-		nodes = readRemoteSection(h, ctx, clusterID, user, "nodes", func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.Node, string, error) {
+		nodes = readRemoteSection(h, ctx, clusterID, user, "nodes", budget, foldNodes, func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.Node, string, error) {
 			l, err := cs.CoreV1().Nodes().List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -248,7 +249,7 @@ func (h *Handler) handleRemoteDashboardSummary(w http.ResponseWriter, r *http.Re
 		})
 	})
 	h.goSection(&g, clusterID, "pods", func() {
-		pods = readRemoteSection(h, ctx, clusterID, user, "pods", func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.Pod, string, error) {
+		pods = readRemoteSection(h, ctx, clusterID, user, "pods", budget, foldPods, func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.Pod, string, error) {
 			l, err := cs.CoreV1().Pods("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -257,7 +258,7 @@ func (h *Handler) handleRemoteDashboardSummary(w http.ResponseWriter, r *http.Re
 		})
 	})
 	h.goSection(&g, clusterID, "services", func() {
-		services = readRemoteSection(h, ctx, clusterID, user, "services", func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.Service, string, error) {
+		services = readRemoteSection(h, ctx, clusterID, user, "services", budget, func(n *int, page []*corev1.Service) { *n += len(page) }, func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.Service, string, error) {
 			l, err := cs.CoreV1().Services("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -278,17 +279,21 @@ func (h *Handler) handleRemoteDashboardSummary(w http.ResponseWriter, r *http.Re
 	h.goSection(&g, clusterID, "alerts", func() {
 		alerts = readRemoteAlerts(h, ctx, clusterID, user)
 	})
-	healthReads := h.startRemoteHealthReads(&g, ctx, cs, clusterID, user)
+	healthReads := h.startRemoteHealthReads(&g, ctx, cs, clusterID, user, budget)
 	_ = g.Wait() // recovered panics are already logged by recoverutil
 
 	var summary DashboardSummary
-	summary.Nodes, summary.Pods, summary.Services = aggregateCounts(nodes.items, pods.items, len(services.items))
+	summary.Nodes = NodeSummary{Total: nodes.value.shape.total, Ready: nodes.value.shape.ready}
+	summary.Pods = pods.value.summary
+	summary.Services.Total = services.value
 	summary.Alerts = alerts.counts
 
 	// Requests, limits and allocatable come from the API lists; the usage
 	// percentage comes from the cluster's Prometheus when it could be read,
 	// and otherwise stays at the N/A sentinel.
-	capacity := aggregateCapacity(nodes.items, pods.items)
+	capacity := pods.value.capacity
+	capacity.CPUAllocatable = nodes.value.capacity.CPUAllocatable
+	capacity.MemAllocatable = nodes.value.capacity.MemAllocatable
 	summary.CPU = utilizationFrom(capacity, resourceKindCPU, observedPct(cpuPct, cpuErr))
 	summary.Memory = utilizationFrom(capacity, resourceKindMemory, observedPct(memPct, memErr))
 
@@ -352,59 +357,72 @@ func (h *Handler) remoteClientFor(ctx context.Context, clusterID string, user *a
 
 // readRemoteSection authorizes a cluster-wide list of resource on the remote
 // cluster, then pages through it. Every outcome is reported as a coverage row.
-// Items are returned whenever at least one page was read, unless the API
+// Totals are returned whenever at least one page was read, unless the API
 // server refused the list: a truncated read or a later-page failure is
 // partial, while a refusal at any page is forbidden with no items, since
 // what was read before the refusal may no longer be the user's to see.
-func readRemoteSection[T any](
-	h *Handler, ctx context.Context, clusterID string, user *auth.User, resource string,
+func readRemoteSection[T sizedObject, R any](
+	h *Handler, ctx context.Context, clusterID string, user *auth.User, resource string, budget *dashboardBudget, fold func(*R, []T),
 	list func(context.Context, metav1.ListOptions) ([]T, string, error),
-) remoteSection[T] {
+) remoteSection[R] {
 	allowed, err := h.AccessChecker.CanAccess(ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups, "list", resource, "")
 	if err != nil {
-		return remoteSection[T]{cause: healthCauseAuthzUnknown, coverage: SectionCoverage{
+		return remoteSection[R]{cause: healthCauseAuthzUnknown, coverage: SectionCoverage{
 			Section: resource, Status: coverageUnavailable, ReasonCode: reasonAuthzUnknown,
 			Detail: detailAuthzUnknown,
 		}}
 	}
 	if !allowed {
-		return remoteSection[T]{denied: true, coverage: forbiddenSection(resource)}
+		return remoteSection[R]{denied: true, coverage: forbiddenSection(resource)}
 	}
 
-	items, truncated, err := k8s.PageList(ctx, metav1.ListOptions{}, list)
+	value, count, stopped, err := foldPages(ctx, budget, list, fold)
+	if err != nil && budget.wire.Exceeded() && !apierrors.IsForbidden(err) && !apierrors.IsUnauthorized(err) {
+		stopped, err = healthCauseBudget, nil
+	}
 	if err != nil {
-		if apierrors.IsForbidden(err) {
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
 			// The permission check allowed it, so for health this is an
 			// allowed read that did not complete, not a denial.
-			return remoteSection[T]{cause: healthCauseRefused, coverage: forbiddenSection(resource)}
+			return remoteSection[R]{cause: healthCauseRefused, coverage: forbiddenSection(resource)}
 		}
 		timedOut := readTimedOut(ctx, err)
-		if len(items) > 0 {
+		if count > 0 {
 			cause := healthCausePartial
 			if timedOut {
 				cause = healthCauseTimedOut
 			}
-			return remoteSection[T]{items: items, cause: cause, coverage: SectionCoverage{
+			return remoteSection[R]{value: value, cause: cause, coverage: SectionCoverage{
 				Section: resource, Status: coveragePartial, ReasonCode: reasonUnreachable, ObservedAt: observedNow(),
-				Detail: fmt.Sprintf("list stopped after %d items: a later page failed on the remote cluster", len(items)),
+				Detail: fmt.Sprintf("list stopped after %d items: a later page failed on the remote cluster", count),
 			}}
 		}
 		cause := healthCauseListFailed
 		if timedOut {
 			cause = healthCauseTimedOut
 		}
-		return remoteSection[T]{cause: cause, coverage: SectionCoverage{
+		return remoteSection[R]{cause: cause, coverage: SectionCoverage{
 			Section: resource, Status: coverageUnavailable, ReasonCode: reasonUnreachable,
 			Detail: "list failed on the remote cluster",
 		}}
 	}
-	if truncated {
-		return remoteSection[T]{items: items, cause: healthCauseTruncated, coverage: SectionCoverage{
-			Section: resource, Status: coveragePartial, ReasonCode: reasonOK, ObservedAt: observedNow(),
-			Detail: fmt.Sprintf("list truncated after %d items", k8s.RemoteListPageSize*k8s.RemoteListMaxPages),
+	if stopped == healthCauseBudget {
+		status := coveragePartial
+		if count == 0 {
+			status = coverageUnavailable
+		}
+		return remoteSection[R]{value: value, cause: stopped, coverage: SectionCoverage{
+			Section: resource, Status: status, ReasonCode: reasonUnsupportedPlatform, ObservedAt: observedNow(),
+			Detail: fmt.Sprintf("dashboard byte budget reached after %d items", count),
 		}}
 	}
-	return remoteSection[T]{items: items, coverage: SectionCoverage{
+	if stopped == healthCauseTruncated {
+		return remoteSection[R]{value: value, cause: healthCauseTruncated, coverage: SectionCoverage{
+			Section: resource, Status: coveragePartial, ReasonCode: reasonOK, ObservedAt: observedNow(),
+			Detail: fmt.Sprintf("list truncated after %d items", count),
+		}}
+	}
+	return remoteSection[R]{value: value, coverage: SectionCoverage{
 		Section: resource, Status: coverageOK, ReasonCode: reasonOK, ObservedAt: observedNow(),
 	}}
 }

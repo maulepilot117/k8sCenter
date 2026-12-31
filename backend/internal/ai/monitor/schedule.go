@@ -32,7 +32,11 @@ type Scheduler struct {
 	Paused  func() bool
 }
 
-func (s *Scheduler) Tick(ctx context.Context, now time.Time) (err error) {
+func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
+	var claimed bool
+	return s.tick(ctx, now, &claimed)
+}
+func (s *Scheduler) tick(ctx context.Context, now time.Time, claimed *bool) (err error) {
 	if s == nil || s.Service == nil || s.Store == nil || s.Read == nil || s.Paused == nil || now.IsZero() {
 		return contract.ErrDispatchUnavailable
 	}
@@ -53,6 +57,7 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) (err error) {
 	if err != nil {
 		return err
 	}
+	*claimed = true
 	status := "unavailable"
 	defer func() {
 		save, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -164,19 +169,42 @@ func (s *Scheduler) processWindow(ctx context.Context, m contract.Monitor, start
 	return s.Read(ctx, m, d, start, end)
 }
 
+const collectionInterval = 5 * time.Second
+
+// Never run windows concurrently. Stop on an empty claim, an authority
+// change or an error. No additional work starts past this tick's interval.
+func drainDue(ctx context.Context, limit int, tick func(context.Context, time.Time, *bool) error) error {
+	until := time.Now().Add(collectionInterval)
+	for range limit {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		now := time.Now()
+		if !now.Before(until) {
+			break
+		}
+		work, cancel := context.WithTimeout(ctx, 35*time.Second)
+		claimed := false
+		err := tick(work, now, &claimed)
+		cancel()
+		if err != nil || !claimed {
+			return err
+		}
+	}
+	return nil
+}
+
 // RunCollection is started only for installations with an identity file.
 // A slow window delays the next tick. No goroutines accumulate on a backlog.
 func (s *Scheduler) RunCollection(ctx context.Context, failed func()) {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(collectionInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			tick, cancel := context.WithTimeout(ctx, 35*time.Second)
-			err := s.Tick(tick, time.Now())
-			cancel()
+			err := drainDue(ctx, 4, s.tick)
 			if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 				failed()
 			}

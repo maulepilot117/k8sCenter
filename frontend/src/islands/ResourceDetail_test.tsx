@@ -724,3 +724,47 @@ test("an active Events tab refreshes exactly once on a payload-free resync", asy
   await flush();
   expect(eventReads).toBe(2);
 });
+
+test("Overview skips serialization until YAML activation, and editing keeps the baseline across tabs", async () => {
+  enterBrowser();
+  setAccessToken("test-token");
+  location.hash = "#overview";
+  stubFetch((url) =>
+    url.includes("/v1/resources/deployments/default/web") ? DEPLOYMENT : [],
+  );
+  const clone = globalThis.structuredClone;
+  let serialized = 0;
+  try {
+    globalThis.structuredClone = ((
+      obj: unknown,
+      options?: StructuredSerializeOptions,
+    ) => {
+      if ((obj as typeof DEPLOYMENT)?.metadata?.uid === DEPLOYMENT.metadata.uid)
+        serialized++;
+      return clone(obj, options);
+    }) as typeof clone;
+    host = document.createElement("div");
+    const root = host;
+    document.body.appendChild(root);
+    mount(root, <ResourceDetail {...PROPS} />);
+    await flush();
+    expect(serialized).toBe(0);
+    act(() => button(root, "YAML").click());
+    await flush();
+    expect(serialized).toBe(1);
+    act(() => button(root, "Edit").click());
+    await flush();
+    expect(button(root, "Apply").disabled).toBe(true);
+    act(() => button(root, "Overview").click());
+    await flush();
+    act(() =>
+      detailEvent?.("MODIFIED", { ...DEPLOYMENT, spec: { replicas: 5 } }),
+    );
+    act(() => button(root, "YAML").click());
+    await flush();
+    expect(button(root, "Apply").disabled).toBe(true);
+    expect(serialized).toBe(1);
+  } finally {
+    globalThis.structuredClone = clone;
+  }
+});

@@ -75,8 +75,8 @@ func (cronJobAdapter) Update(_ context.Context, _ kubernetes.Interface, _, _ str
 	return nil, errReadOnly
 }
 
-func (cronJobAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.BatchV1().CronJobs(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (cronJobAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.BatchV1().CronJobs(ns).Delete(ctx, name, opts)
 }
 
 // Suspend implements Suspendable.
@@ -125,8 +125,8 @@ func (cronJobAdapter) Trigger(ctx context.Context, cs kubernetes.Interface, ns, 
 
 // Compile-time interface assertions.
 var (
-	_ Suspendable  = cronJobAdapter{}
-	_ Triggerable  = cronJobAdapter{}
+	_ Suspendable = cronJobAdapter{}
+	_ Triggerable = cronJobAdapter{}
 )
 
 func init() { Register(cronJobAdapter{}) }

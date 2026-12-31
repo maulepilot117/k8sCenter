@@ -1,6 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { setAccessToken } from "@/lib/api.ts";
-import { json, render, settle, setupDom } from "@/src/test-utils/render.tsx";
+import {
+  act,
+  json,
+  render,
+  settle,
+  setupDom,
+  waitFor,
+} from "@/src/test-utils/render.tsx";
 
 const bunFetch = globalThis.fetch;
 setupDom({ browser: true });
@@ -35,6 +42,8 @@ test("each KPI sparkline is named for its KPI and states its latest value", asyn
   const { container } = render(<MetricsRail kind="pods" name="web" />);
   await settle();
 
+  // The sparkline module is deferred and may still be loading on a cold test run.
+  await waitFor(() => expect(imageNames(container)).toHaveLength(4));
   const names = imageNames(container);
   expect(names).toContain("CPU, latest 0.42");
   expect(names).toContain("Memory, latest 2");
@@ -47,5 +56,30 @@ test("a KPI with a single sample still draws its sparkline", async () => {
   const { container } = render(<MetricsRail kind="pods" name="web" />);
   await settle();
 
-  expect(imageNames(container)).toEqual(["CPU, latest 0.42"]);
+  await waitFor(() =>
+    expect(imageNames(container)).toEqual(["CPU, latest 0.42"]),
+  );
+});
+
+test("switching accounts during a status probe cannot start chart requests under the new token", async () => {
+  const token = (sub: string) =>
+    `h.${btoa(JSON.stringify({ sub, provider: "local", sid: "sid" }))}.s`;
+  setAccessToken(token("a"));
+  const pending = Promise.withResolvers<Response>();
+  const requests: AbortSignal[] = [];
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    requests.push(init.signal as AbortSignal);
+    return pending.promise;
+  }) as unknown as typeof fetch;
+  const { container } = render(<MetricsRail kind="pods" name="web" />);
+  await settle();
+  await act(async () => {
+    setAccessToken(token("b"));
+    expect(requests[0].aborted).toBe(true);
+    pending.resolve(json({ prometheus: { available: true } }));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await settle();
+  expect(requests).toHaveLength(1);
+  expect(imageNames(container)).toEqual([]);
 });

@@ -63,8 +63,8 @@ func (replicaSetAdapter) GetDirect(ctx context.Context, cs kubernetes.Interface,
 // an old, scaled-down ReplicaSet is routine cleanup. A ReplicaSet a
 // Deployment still owns is recreated by its controller, which the UI says
 // in the confirmation.
-func (replicaSetAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.AppsV1().ReplicaSets(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (replicaSetAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.AppsV1().ReplicaSets(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(replicaSetAdapter{}) }

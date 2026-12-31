@@ -197,7 +197,13 @@ export async function executeAction(
       await apiPost(`${path}/restart`);
       return "Rolling restart initiated";
     case "delete":
-      await apiDelete(path);
+      if (params?.uid !== undefined) {
+        if (typeof params.uid !== "string" || !params.uid)
+          throw new Error("Missing object UID. Refresh the list.");
+        await apiDelete(`${path}?uid=${encodeURIComponent(params.uid)}`);
+      } else {
+        await apiDelete(path);
+      }
       return `Deleted ${name}`;
     case "suspend": {
       const suspend = params?.suspend;

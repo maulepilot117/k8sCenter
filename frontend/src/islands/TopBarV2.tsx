@@ -9,6 +9,7 @@ import NavToggle from "@/src/islands/NavToggle.tsx";
 import NotificationBell from "@/src/islands/NotificationBell.tsx";
 import ThemeToggle from "@/src/islands/ThemeToggle.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
+import { prefetchConversation } from "@/src/lib/load-conversation.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
@@ -179,6 +180,8 @@ export default function TopBarV2() {
           <button
             type="button"
             aria-label="AI assistant"
+            onPointerEnter={prefetchConversation}
+            onFocus={prefetchConversation}
             aria-keyshortcuts="Control+Shift+A Meta+Shift+A"
             aria-haspopup="dialog"
             title="AI assistant (Ctrl/⌘ + Shift + A)"

@@ -129,6 +129,23 @@ func (s *ClusterStore) Create(ctx context.Context, c ClusterRecord) error {
 	return nil
 }
 
+// UpdateProbeStatus fences a probe against the precise revision it read.
+// A newer probe, an edit or deletion invalidates both the write and the
+// corresponding status-change notification.
+func (s *ClusterStore) UpdateProbeStatus(ctx context.Context, cluster *ClusterRecord, status, message, k8sVersion string, nodeCount int) error {
+	result, err := s.pool.Exec(ctx, `
+ UPDATE clusters SET status=$2,status_message=$3,k8s_version=$4,node_count=$5,
+ last_probed_at=NOW(),updated_at=NOW()
+ WHERE id=$1 AND updated_at=$6 AND created_at=$7`, cluster.ID, status, message, k8sVersion, nodeCount, cluster.UpdatedAt, cluster.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("updating probe status: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return errors.New("cluster changed during probe")
+	}
+	return nil
+}
+
 // UpdateStatus updates a cluster's health status.
 func (s *ClusterStore) UpdateStatus(ctx context.Context, id, status, message, k8sVersion string, nodeCount int) error {
 	_, err := s.pool.Exec(ctx, `

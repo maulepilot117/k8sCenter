@@ -265,6 +265,7 @@ test("AI Settings stages the publication revision and preserves existing deny ru
   render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
+  await settle();
   click("Add grant");
   change("Connection", "route");
   change("Agent revision", "draft");
@@ -368,6 +369,7 @@ test("Saving an agent preserves its exact user and group names", async () => {
   await settle();
   click("Show optional features");
   tab("Agents");
+  await settle();
   click("Edit");
   click("Save draft");
   await settle();
@@ -391,6 +393,7 @@ for (const mode of ["selected", "single", "all"] as const) {
     render(<GovernanceHarness />);
     await settle();
     tab("Cluster grants");
+    await settle();
     if (mode === "selected") {
       for (const grant of grants.slice(0, 2)) {
         fireEvent.click(
@@ -465,6 +468,7 @@ test("refresh guards unsaved automatic workload reads until the checkbox is rest
   render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
+  await settle();
   const toggle = () =>
     body().getByLabelText(/Allow read-only workload/) as HTMLInputElement;
   const previous = window.confirm;
@@ -531,6 +535,7 @@ test("Changing strict mode preserves workload limits and a group name with comma
   render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
+  await settle();
   click("Edit grant");
   fireEvent.click(body().getByLabelText(/Strict mode/));
   click("Save grant");
@@ -602,6 +607,7 @@ for (const state of ["disabled", "published"]) {
     render(<GovernanceHarness />);
     await settle();
     tab("Cluster grants");
+    await settle();
     click("Add grant");
     change("Connection", "route");
     expect(calls.some((c) => c.path.includes("revisions"))).toBe(false);
@@ -659,6 +665,7 @@ test("Restored built-ins are grantable by stable ID, disabled built-ins and seed
   render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
+  await settle();
   click("Add grant");
   change("Connection", "route");
   const picker = body().getByLabelText("Agent revision") as HTMLSelectElement;
@@ -685,6 +692,7 @@ test("A different sign-in provider with the same user ID cannot see pending roll
   render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
+  await settle();
   click("Add grant");
   change("Connection", "route");
   fireEvent.click(body().getByLabelText("Stage a rollback"));
@@ -699,7 +707,7 @@ test("A different sign-in provider with the same user ID cannot see pending roll
   await settle();
   expect(body().queryByLabelText("Published configuration")).toBeNull();
   expect(document.body.textContent).not.toContain("historical-model");
-  expect(calls.filter((c) => c.path === "admin/agents")).toHaveLength(2);
+  expect(calls.filter((c) => c.path === "admin/agents")).toHaveLength(1);
 });
 
 test("A changed agent head blocks staging a rollback against a stale catalog", async () => {
@@ -719,6 +727,7 @@ test("A changed agent head blocks staging a rollback against a stale catalog", a
   render(<GovernanceHarness />);
   await settle();
   tab("Cluster grants");
+  await settle();
   click("Add grant");
   change("Connection", "route");
   fireEvent.click(body().getByLabelText("Stage a rollback"));
@@ -1042,18 +1051,19 @@ test("governed Settings keeps connections and links to Operations without loadin
   expect(calls.map((c) => c.path)).toEqual(["me/models", "admin/connections"]);
 });
 
-test("fresh governance reads grant catalogs but defers optional editors and skips setup", async () => {
+test("fresh governance defers catalogs until the consuming section opens", async () => {
   data["me/models"] = { governed: false, models: [], defaultRevision: 0 };
   render(<GovernanceHarness />);
   await settle();
   expect(body().queryByText("AI setup")).toBeNull();
   expect(body().getByRole("tab", { name: "Diagnostics" })).toBeTruthy();
-  // Grant editing needs both read-only catalogs before custom editors open.
-  for (const path of ["admin/agents", "admin/tools"]) {
-    expect(calls.filter((c) => c.path === path).map((c) => c.body)).toEqual([
-      null,
-    ]);
-  }
+  expect(
+    calls.some((c) => c.path === "admin/agents" || c.path === "admin/tools"),
+  ).toBe(false);
+  tab("Cluster grants");
+  await settle();
+  expect(calls.filter((c) => c.path === "admin/agents")).toHaveLength(1);
+  expect(calls.some((c) => c.path === "admin/tools")).toBe(false);
   for (const name of ["Agents", "Tools", "Workflows"])
     expect(body().queryByRole("tab", { name })).toBeNull();
   click("Show optional features");
@@ -1143,3 +1153,62 @@ for (const status of [403, 429, "malformed"] as const)
     expect(body().queryByRole("tab")).toBeNull();
     expect(calls.map((c) => c.path)).toEqual(["me/models"]);
   });
+
+test("tools page only on request and abort on an identity change", async () => {
+  const tools = Array.from({ length: 100 }, (_, i) => ({
+    id: "tool-" + i,
+    version: 1,
+    effect: "read",
+    field: "status",
+  }));
+  data["admin/tools"] = tools;
+  const original = globalThis.fetch;
+  const pages: { url: string; signal?: AbortSignal | null }[] = [];
+  globalThis.fetch = (async (input: string, init: RequestInit) => {
+    if (input.includes("/ai/admin/tools?"))
+      pages.push({ url: input, signal: init.signal });
+    return original(input, init);
+  }) as unknown as typeof fetch;
+  render(<GovernanceHarness />);
+  await settle();
+  expect(pages).toHaveLength(0);
+  click("Show optional features");
+  tab("Agents");
+  await settle();
+  expect(pages).toHaveLength(1);
+  expect(pages[0].url).toContain("offset=0");
+  const next = Promise.withResolvers<unknown>();
+  data["admin/tools"] = next.promise;
+  click("Load more tools");
+  await settle();
+  expect(pages).toHaveLength(2);
+  expect(pages[1].url).toContain("offset=100");
+  act(() => {
+    useAuth().user.value = withSessionToken(viewer);
+  });
+  expect(pages[1].signal?.aborted).toBe(true);
+  next.resolve([{ ...tools[0], id: "obsolete-tool" }]);
+  await settle();
+  expect(document.body.textContent).not.toContain("obsolete-tool");
+  expect(document.body.textContent).not.toContain("tool-0");
+});
+
+test("a denied next tools page closes the editor with the old catalog", async () => {
+  data["admin/tools"] = Array.from({ length: 100 }, (_, i) => ({
+    id: "tool-" + i,
+    version: 1,
+    effect: "read",
+    field: "status",
+  }));
+  render(<GovernanceHarness />);
+  await settle();
+  click("Show optional features");
+  tab("Agents");
+  await settle();
+  expect(body().getByRole("button", { name: "New agent" })).toBeTruthy();
+  data["admin/tools"] = unavailable(403);
+  click("Load more tools");
+  await settle();
+  expect(!!body().queryByRole("button", { name: "New agent" })).toBe(false);
+  expect(document.body.textContent).not.toContain("sensitive-error-canary");
+});

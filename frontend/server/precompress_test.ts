@@ -129,3 +129,40 @@ test("whitespace and duplicate quality values cannot override an explicit refusa
   expect(head("gzip;q=1, gzip;q=0, *;q=1").encoding).toBeUndefined();
   expect(head("gzip ; q = 0.9,identity;q=0.1").encoding).toBe("gzip");
 });
+
+test("immutable image stores validated bytes and never exposes a compressed sibling", () => {
+  const file = "cached.abcdefgh.js";
+  writeFileSync(join(assets, file), code);
+  writeFileSync(join(assets, file + ".gz"), gzipSync(code));
+  const serve = createStaticHandler(root, true);
+  writeFileSync(join(assets, file), "later file");
+  const result: {
+    statusCode: number;
+    body?: Buffer;
+    end: (value?: Buffer) => void;
+    setHeader: () => void;
+  } = {
+    statusCode: 0,
+    end(value) {
+      this.body = value;
+    },
+    setHeader() {},
+  };
+  const get = (suffix: string, accept: string) =>
+    serve(
+      {
+        url: "/_astro/" + file + suffix,
+        method: "GET",
+        headers: { "accept-encoding": accept },
+      } as never,
+      result as never,
+    );
+  expect(get("?version=2", "identity")).toBe(true);
+  expect(result.body?.toString()).toBe(code);
+  expect(get("", "gzip")).toBe(true);
+  expect(gunzipSync(result.body as Buffer).toString()).toBe(code);
+  expect(get(".gz", "gzip")).toBe(true);
+  expect(result.statusCode).toBe(404);
+  expect(get("/../escape", "gzip")).toBe(true);
+  expect(result.statusCode).toBe(403);
+});

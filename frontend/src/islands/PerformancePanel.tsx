@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { Area, AreaChart } from "recharts";
 import {
   ChartTooltip,
@@ -22,10 +15,12 @@ import {
 } from "@/components/charts/chart-theme.ts";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { apiGet } from "@/lib/api.ts";
+import {
+  type MetricRequest,
+  useMetricSeries,
+} from "@/lib/hooks/use-metric-series.ts";
 import { QUERIES } from "@/src/lib/performance-queries.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
-import { useLatest } from "@/src/lib/use-latest.ts";
-import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
 interface PerformancePanelProps {
   kind: string;
@@ -59,12 +54,6 @@ const EMPTY_HINTS: Record<string, string> = {
     "These charts count the addresses in the Service's EndpointSlices, from kube-state-metrics. Prometheus has no EndpointSlice data for this object.",
 };
 
-interface Resource {
-  kind: string;
-  name: string;
-  namespace?: string;
-}
-
 interface ChartData {
   title: string;
   unit: ValueUnit;
@@ -90,164 +79,116 @@ export default function PerformancePanel({
   namespace,
 }: PerformancePanelProps) {
   const isClient = useIsClient();
-  const [charts, setCharts, chartsRef] = useStateRef<ChartData[]>([]);
-  const [monAvailable, setMonAvailable] = useState<boolean | null>(null);
-  const [refreshInterval, setRefreshInterval, refreshIntervalRef] =
-    useStateRef(30_000);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | undefined>(
-    undefined,
-  );
-  // Bumped whenever the resource changes or the panel unmounts: a response
-  // that arrives after that belongs to a resource no longer on screen.
-  const generationRef = useRef(0);
-  const activeRef = useRef<{ resource: Resource; generation: number } | null>(
-    null,
-  );
-  const startInterval = useCallback(
-    (resource: Resource, generation: number) => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-      if (refreshIntervalRef.current > 0) {
-        intervalRef.current = setInterval(
-          () => loadMetricsRef.current(resource, generation),
-          refreshIntervalRef.current,
-        );
-      }
-    },
-    [],
-  );
+  const [refreshInterval, setRefreshInterval] = useState(30_000);
+  const loadMetrics = useCallback(
+    async (request: MetricRequest): Promise<ChartData[]> => {
+      const slugDefs = QUERIES[kind];
+      if (!slugDefs) return [];
+      const now = new Date();
+      const endMs = now.getTime();
+      const startMs = endMs - HOUR;
+      const end = now.toISOString();
+      const start = new Date(startMs).toISOString();
+      const step = "60s";
 
-  useEffect(() => {
-    const resource = { kind, name, namespace };
-    // Another resource: none of the charts on screen are its data.
-    setCharts([]);
-    const generation = ++generationRef.current;
-    activeRef.current = { resource, generation };
-
-    // Check monitoring availability, then start auto-refresh
-    apiGet<{ prometheus: { available: boolean } }>("/v1/monitoring/status")
-      .then((res) => {
-        if (generation !== generationRef.current) return;
-        setMonAvailable(res.data.prometheus.available);
-        if (res.data.prometheus.available) {
-          loadMetricsRef.current(resource, generation);
-          startInterval(resource, generation);
+      const initial: ChartData[] = slugDefs.map((t) => ({
+        title: t.title,
+        unit: t.unit,
+        start: startMs,
+        end: endMs,
+        values: [],
+        loading: true,
+        error: null,
+      }));
+      // For nodes, resolve the internal IP so the backend slug can match
+      // node-exporter metrics (which use instance=IP:9100, not node name).
+      // Uses the RBAC-gated slug endpoint instead of raw PromQL.
+      let nodeInstance = "";
+      if (kind === "nodes") {
+        try {
+          const nodeInfoRes = await apiGet<QueryRangeResult>(
+            `/v1/monitoring/queries/nodes/info?name=${encodeURIComponent(name)}`,
+            request,
+          );
+          const results = nodeInfoRes.data?.result;
+          if (results && results.length > 0) {
+            const ip = results[0].metric?.internal_ip;
+            if (ip) nodeInstance = `${ip}:9100`;
+          }
+        } catch {
+          // Fall back to name-based matching — node-exporter may use the node name
+          nodeInstance = `${name}`;
         }
-      })
-      .catch(() => {
-        if (generation !== generationRef.current) return;
-        setMonAvailable(false);
-      });
-
-    return () => {
-      generationRef.current++;
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [kind, name, namespace, startInterval]);
-
-  async function loadMetrics(
-    { kind, name, namespace }: Resource,
-    generation: number,
-  ) {
-    const slugDefs = QUERIES[kind];
-    if (!slugDefs || generation !== generationRef.current) return;
-
-    const now = new Date();
-    const endMs = now.getTime();
-    const startMs = endMs - HOUR;
-    const end = now.toISOString();
-    const start = new Date(startMs).toISOString();
-    const step = "60s";
-
-    const initial: ChartData[] = slugDefs.map((t) => ({
-      title: t.title,
-      unit: t.unit,
-      start: startMs,
-      end: endMs,
-      values: [],
-      loading: true,
-      error: null,
-    }));
-    // Spinners only on the first load. A refresh keeps the last results on
-    // screen until the new ones arrive, so the charts (or the "No Metric
-    // Data" message) don't blink every refresh interval.
-    if (chartsRef.current.length === 0) setCharts(initial);
-
-    // For nodes, resolve the internal IP so the backend slug can match
-    // node-exporter metrics (which use instance=IP:9100, not node name).
-    // Uses the RBAC-gated slug endpoint instead of raw PromQL.
-    let nodeInstance = "";
-    if (kind === "nodes") {
-      try {
-        const nodeInfoRes = await apiGet<QueryRangeResult>(
-          `/v1/monitoring/queries/nodes/info?name=${encodeURIComponent(name)}`,
-        );
-        const results = nodeInfoRes.data?.result;
-        if (results && results.length > 0) {
-          const ip = results[0].metric?.internal_ip;
-          if (ip) nodeInstance = `${ip}:9100`;
-        }
-      } catch {
-        // Fall back to name-based matching — node-exporter may use the node name
-        nodeInstance = `${name}`;
       }
-    }
 
-    // Determine the effective name param for node slugs: use the resolved
-    // node-exporter instance (IP:9100) when available, otherwise the node name.
-    const effectiveName =
-      kind === "nodes" && nodeInstance ? nodeInstance : name;
+      request.signal.throwIfAborted();
+      // Determine the effective name param for node slugs: use the resolved
+      // node-exporter instance (IP:9100) when available, otherwise the node name.
+      const effectiveName =
+        kind === "nodes" && nodeInstance ? nodeInstance : name;
 
-    const results = await Promise.allSettled(
-      slugDefs.map(async (t, i) => {
-        // For namespaces, the name IS the namespace — pass as name param only.
-        const params = new URLSearchParams({ start, end, step });
-        if (kind === "namespaces") {
-          params.set("name", name);
+      const results = await Promise.allSettled(
+        slugDefs.map(async (t, i) => {
+          // For namespaces, the name IS the namespace — pass as name param only.
+          const params = new URLSearchParams({ start, end, step });
+          if (kind === "namespaces") {
+            params.set("name", name);
+          } else {
+            params.set("name", effectiveName);
+            if (namespace) params.set("namespace", namespace);
+          }
+
+          const res = await apiGet<QueryRangeResult>(
+            `/v1/monitoring/queries/${t.slug}?${params}`,
+            request,
+          );
+
+          const values =
+            res.data.result?.[0]?.values?.map(
+              ([ts, val]: [number, string]) => ({
+                time: ts * 1000,
+                value: parseFloat(val) * (t.scale ?? 1),
+              }),
+            ) || [];
+
+          return { index: i, values };
+        }),
+      );
+
+      const updated = [...initial];
+      for (const r of results) {
+        if (r.status === "fulfilled") {
+          updated[r.value.index] = {
+            ...updated[r.value.index],
+            values: r.value.values,
+            loading: false,
+          };
         } else {
-          params.set("name", effectiveName);
-          if (namespace) params.set("namespace", namespace);
+          const idx = results.indexOf(r);
+          updated[idx] = {
+            ...updated[idx],
+            loading: false,
+            error: "Query failed",
+          };
         }
-
-        const res = await apiGet<QueryRangeResult>(
-          `/v1/monitoring/queries/${t.slug}?${params}`,
-        );
-
-        const values =
-          res.data.result?.[0]?.values?.map(([ts, val]: [number, string]) => ({
-            time: ts * 1000,
-            value: parseFloat(val) * (t.scale ?? 1),
-          })) || [];
-
-        return { index: i, values };
-      }),
-    );
-
-    const updated = [...initial];
-    for (const r of results) {
-      if (r.status === "fulfilled") {
-        updated[r.value.index] = {
-          ...updated[r.value.index],
-          values: r.value.values,
-          loading: false,
-        };
-      } else {
-        const idx = results.indexOf(r);
-        updated[idx] = {
-          ...updated[idx],
-          loading: false,
-          error: "Query failed",
-        };
       }
-    }
-    // The resource changed while the queries were in flight.
-    if (generation !== generationRef.current) return;
-    setCharts(updated);
-  }
-  const loadMetricsRef = useLatest(loadMetrics);
+      return updated;
+    },
+    [kind, name, namespace],
+  );
+  const result = useMetricSeries(
+    kind,
+    name,
+    namespace,
+    refreshInterval,
+    loadMetrics,
+  );
+  const monAvailable = result?.available ?? null;
+  const charts = result?.data ?? [];
 
   if (!isClient) return null;
 
-  if (monAvailable === null) {
+  if (monAvailable === null || (monAvailable && !result?.data)) {
     return (
       <div className="flex justify-center p-12">
         <Spinner className="text-brand" />
@@ -303,8 +244,6 @@ export default function PerformancePanel({
           onChange={(e) => {
             const next = Number(e.currentTarget.value);
             setRefreshInterval(next);
-            const active = activeRef.current;
-            if (active) startInterval(active.resource, active.generation);
           }}
           className="rounded-md border border-border-primary bg-surface px-2 py-1 text-xs text-text-secondary text-text-secondary"
         >

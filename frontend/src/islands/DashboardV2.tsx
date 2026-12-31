@@ -8,11 +8,9 @@ import {
 } from "react";
 import DashboardGrid from "@/components/dashboard/DashboardGrid.tsx";
 import EditToolbar from "@/components/dashboard/EditToolbar.tsx";
-import LayoutCopyDialog from "@/components/dashboard/LayoutCopyDialog.tsx";
-import WidgetPalette from "@/components/dashboard/WidgetPalette.tsx";
-import WidgetParamDialog from "@/components/dashboard/WidgetParamDialog.tsx";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import { Skeleton } from "@/components/ui/Skeleton.tsx";
 import {
   OperationsLink,
@@ -75,6 +73,13 @@ import { showToast } from "@/src/lib/toast-store.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
+
+const loadWidgetPalette = () =>
+  import("@/components/dashboard/WidgetPalette.tsx");
+const loadWidgetParamDialog = () =>
+  import("@/components/dashboard/WidgetParamDialog.tsx");
+const loadLayoutCopyDialog = () =>
+  import("@/components/dashboard/LayoutCopyDialog.tsx");
 
 /**
  * What Save's title says once a write has been refused.
@@ -501,6 +506,7 @@ export default function DashboardV2() {
   /** Opens a session over the layout on screen, at the revision it loaded at. */
   function startEditing() {
     focus.armToolbarFocus();
+    void loadWidgetPalette().catch(() => {});
     // Never inherited from the last session: these are dialogs, and one that
     // reappears on its own the next time the user presses Edit is a dialog
     // nobody asked for. Warnings go with them -- they describe a gesture in
@@ -1226,14 +1232,19 @@ export default function DashboardV2() {
         rather than a case anyone has to keep arguing about.
       */}
       {paletteOpen && session !== null && !saving && (
-        <WidgetPalette
-          scope={session.working.scope}
-          placed={session.working.items}
-          columns={session.working.columns}
-          familyStatuses={familyStatusValues}
-          viewerIsAdmin={viewerIsAdmin}
-          onAdd={addWidget}
-          onClose={closePalette}
+        <DeferredPanel
+          label="widget palette"
+          load={loadWidgetPalette}
+          onDismiss={closePalette}
+          panelProps={{
+            scope: session.working.scope,
+            placed: session.working.items,
+            columns: session.working.columns,
+            familyStatuses: familyStatusValues,
+            viewerIsAdmin: viewerIsAdmin,
+            onAdd: addWidget,
+            onClose: closePalette,
+          }}
         />
       )}
 
@@ -1243,10 +1254,15 @@ export default function DashboardV2() {
           that came back empty must take the dialog with it rather than leave
           an empty list on screen. */}
       {copyOpen && session !== null && !saving && copyOptions.length > 0 && (
-        <LayoutCopyDialog
-          layouts={copyOptions}
-          onCopy={copyFrom}
-          onClose={closeCopyDialog}
+        <DeferredPanel
+          label="layout copy"
+          load={loadLayoutCopyDialog}
+          onDismiss={closeCopyDialog}
+          panelProps={{
+            layouts: copyOptions,
+            onCopy: copyFrom,
+            onClose: closeCopyDialog,
+          }}
         />
       )}
 
@@ -1255,12 +1271,17 @@ export default function DashboardV2() {
           collecting values for a layout that is being written, or for a
           session that has closed underneath it, would confirm into nothing. */}
       {paramTarget !== null && session !== null && !saving && (
-        <WidgetParamDialog
-          def={paramTarget.def}
-          placed={session.working.items}
-          editing={paramTarget.editing}
-          onConfirm={confirmParams}
-          onCancel={cancelParams}
+        <DeferredPanel
+          label="widget settings"
+          load={loadWidgetParamDialog}
+          onDismiss={cancelParams}
+          panelProps={{
+            def: paramTarget.def,
+            placed: session.working.items,
+            editing: paramTarget.editing,
+            onConfirm: confirmParams,
+            onCancel: cancelParams,
+          }}
         />
       )}
 

@@ -66,8 +66,8 @@ func (namespaceAdapter) Update(_ context.Context, _ kubernetes.Interface, _, _ s
 	return nil, errReadOnly
 }
 
-func (namespaceAdapter) Delete(ctx context.Context, cs kubernetes.Interface, _, name string) error {
-	return cs.CoreV1().Namespaces().Delete(ctx, name, metav1.DeleteOptions{})
+func (namespaceAdapter) Delete(ctx context.Context, cs kubernetes.Interface, _, name string, opts metav1.DeleteOptions) error {
+	return cs.CoreV1().Namespaces().Delete(ctx, name, opts)
 }
 
 func init() { Register(namespaceAdapter{}) }
