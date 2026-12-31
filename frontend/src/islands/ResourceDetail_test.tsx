@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, expect, jest, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, type ReactNode } from "react";
 import { createRoot, hydrateRoot } from "react-dom/client";
@@ -384,6 +384,53 @@ test("a #logs link opens a pod on its Logs tab", async () => {
   // would stream a container named "default" that the pod does not have.
   expect(logViewerContainers.length).toBeGreaterThan(0);
   expect(logViewerContainers.every((c) => c.join() === "app")).toBe(true);
+});
+
+test("pod age updates on ticks and visibility return without rendering the log viewer", async () => {
+  const root = await renderDetail(
+    { kind: "pods", title: "Pod", namespace: "default", name: "web-0" },
+    "#logs",
+  );
+  function visibility(value: DocumentVisibilityState) {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value,
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+  jest.useFakeTimers();
+  try {
+    act(() =>
+      detailEvent?.("MODIFIED", {
+        metadata: { uid: "u", creationTimestamp: new Date().toISOString() },
+        spec: { containers: [{ name: "app" }] },
+      }),
+    );
+    const renders = logViewerContainers.length;
+    expect(root.textContent).toContain("age 0s");
+    act(() => {
+      jest.advanceTimersByTime(30_000);
+    });
+    expect(root.textContent).toContain("age 30s");
+    visibility("hidden");
+    act(() => {
+      jest.advanceTimersByTime(300_000);
+    });
+    expect(root.textContent).toContain("age 30s");
+    visibility("visible");
+    expect(root.textContent).toContain("age 5m");
+    act(() => {
+      jest.advanceTimersByTime(30_000);
+    });
+    expect(root.textContent).toContain("age 6m");
+    expect(logViewerContainers).toHaveLength(renders);
+  } finally {
+    unmount(root);
+    Reflect.deleteProperty(document, "visibilityState");
+    jest.useRealTimers();
+  }
 });
 
 test("a #terminal link waits for the pod's containers before connecting", async () => {

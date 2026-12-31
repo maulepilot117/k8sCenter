@@ -1,6 +1,6 @@
 import { SectionHeader } from "@/components/ui/Field.tsx";
-import { age } from "@/lib/format.ts";
 import { conditionVariant, statusColor } from "@/lib/status-colors.ts";
+import { DetailAge } from "./DetailAge.tsx";
 
 interface Condition {
   type: string;
@@ -63,7 +63,11 @@ export function ConditionsTable({ conditions }: ConditionsTableProps) {
                   {c.message ?? "-"}
                 </td>
                 <td className="px-3 py-1.5 text-text-muted">
-                  {c.lastTransitionTime ? age(c.lastTransitionTime) : "-"}
+                  {c.lastTransitionTime ? (
+                    <DetailAge iso={c.lastTransitionTime} />
+                  ) : (
+                    "-"
+                  )}
                 </td>
               </tr>
             ))}

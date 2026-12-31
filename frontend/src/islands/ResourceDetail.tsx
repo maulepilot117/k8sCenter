@@ -10,6 +10,7 @@ import {
 } from "react";
 import { stringify } from "yaml";
 import DetailShell, { type DetailTab } from "@/components/k8s/DetailShell.tsx";
+import { DetailAge } from "@/components/k8s/detail/DetailAge.tsx";
 import { MetadataSection } from "@/components/k8s/detail/MetadataSection.tsx";
 import { ResourceIcon } from "@/components/k8s/ResourceIcon.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
@@ -31,7 +32,6 @@ import {
   RESOURCE_API_KINDS,
   RESOURCE_DETAIL_PATHS,
 } from "@/lib/constants.ts";
-import { age } from "@/lib/format.ts";
 import { useDirtyGuard } from "@/lib/hooks/use-dirty-guard.ts";
 import type {
   DaemonSet,
@@ -216,7 +216,7 @@ function deriveSubtitle(
   kind: string,
   namespace: string | undefined,
   resource: K8sResource,
-): string {
+): ReactNode {
   const parts: string[] = [title];
   if (namespace) parts.push(`namespace ${namespace}`);
 
@@ -238,7 +238,12 @@ function deriveSubtitle(
   } else if (kind === "pods") {
     const pod = resource as Pod;
     const created = pod.metadata.creationTimestamp;
-    if (created) parts.push(`age ${age(created)}`);
+    if (created)
+      return (
+        <>
+          {parts.join(" · ")} · age <DetailAge iso={created} />
+        </>
+      );
   }
 
   return parts.join(" · ");
@@ -401,15 +406,6 @@ export default function ResourceDetail({
   );
 
   useDirtyGuard(yamlEditing && yamlEditContent !== editBaseline);
-
-  // Periodic tick to refresh age displays (every 30s)
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => {
-      setTick((t) => t + 1);
-    }, 30_000);
-    return () => clearInterval(id);
-  }, []);
 
   // Which tabs exist for this resource. Logs and Terminal open sockets, so
   // they join the list below only once the page is on the client.
@@ -1639,7 +1635,7 @@ function EventsTable({ events }: { events: K8sEvent[] }) {
                   fontSize: "13px",
                 }}
               >
-                {e.lastTimestamp ? age(e.lastTimestamp) : "-"}
+                {e.lastTimestamp ? <DetailAge iso={e.lastTimestamp} /> : "-"}
               </td>
             </tr>
           ))}

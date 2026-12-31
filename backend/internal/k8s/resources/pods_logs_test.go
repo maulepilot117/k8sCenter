@@ -23,7 +23,7 @@ const noPreviousStatus = `{"kind":"Status","apiVersion":"v1","status":"Failure",
 
 // logsHandler routes the typed client to a stub API server that answers every
 // request with status and body.
-func logsHandler(t *testing.T, status int, body string) *Handler {
+func logsHandler(t testing.TB, status int, body string) *Handler {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -31,7 +31,7 @@ func logsHandler(t *testing.T, status int, body string) *Handler {
 		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
-	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	cs, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL, QPS: -1})
 	if err != nil {
 		t.Fatalf("clientset: %v", err)
 	}

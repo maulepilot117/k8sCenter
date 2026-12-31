@@ -1,8 +1,8 @@
 import { Field, SectionHeader } from "@/components/ui/Field.tsx";
-import { age } from "@/lib/format.ts";
 import type { K8sResource, PersistentVolumeClaim } from "@/lib/k8s-types.ts";
 import { statusColor } from "@/lib/status-colors.ts";
 import { ConditionsTable } from "./ConditionsTable.tsx";
+import { DetailAge } from "./DetailAge.tsx";
 
 export function PVCOverview({ resource }: { resource: K8sResource }) {
   const pvc = resource as PersistentVolumeClaim;
@@ -12,11 +12,17 @@ export function PVCOverview({ resource }: { resource: K8sResource }) {
   // The Unused condition (1.35+) is True while no running pod mounts the claim.
   const unused = status?.conditions?.find((c) => c.type === "Unused");
   const usage =
-    unused?.status === "True"
-      ? `Unused${unused.lastTransitionTime ? ` for ${age(unused.lastTransitionTime)}` : ""}`
-      : unused?.status === "False"
-        ? "In use"
-        : undefined;
+    unused?.status === "True" ? (
+      unused.lastTransitionTime ? (
+        <>
+          Unused for <DetailAge iso={unused.lastTransitionTime} />
+        </>
+      ) : (
+        "Unused"
+      )
+    ) : unused?.status === "False" ? (
+      "In use"
+    ) : undefined;
 
   return (
     <div className="space-y-4">

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/maphash"
 	"net"
 	"net/http"
 	"sync"
@@ -25,14 +26,20 @@ type bucket struct {
 	lastReset time.Time
 }
 
+// Keep a fixed number of locks so a sweep need only block one shard at a time.
+type rateShard struct {
+	mu      sync.Mutex
+	buckets map[string]*bucket
+}
+
 // RateLimiter tracks request counts per IP using a fixed-window algorithm.
 //
 // Optional [audit.Logger] hook surfaces 429 rejections in the audit table.
 // Set via [RateLimiter.SetAuditLogger] at server construction; nil logger
 // means rate-limit hits are silent (the legacy behavior).
 type RateLimiter struct {
-	mu          sync.Mutex
-	buckets     map[string]*bucket
+	seed        maphash.Seed
+	shards      [16]rateShard
 	rate        int
 	window      time.Duration
 	auditLogger audit.Logger
@@ -46,9 +53,9 @@ func NewRateLimiter() *RateLimiter {
 // NewRateLimiterWithRate creates a rate limiter with the specified rate and window.
 func NewRateLimiterWithRate(rate int, window time.Duration) *RateLimiter {
 	return &RateLimiter{
-		buckets: make(map[string]*bucket),
-		rate:    rate,
-		window:  window,
+		seed:   maphash.MakeSeed(),
+		rate:   rate,
+		window: window,
 	}
 }
 
@@ -69,19 +76,23 @@ func (rl *RateLimiter) SetAuditLogger(logger audit.Logger) {
 // The key is opaque — IP-based throttles pass the raw IP, account
 // throttles pass a namespaced username like "login:alice" or
 // "setup:bob" (audit finding P2-1 part 2, 2026-05-22). Callers are
-// responsible for choosing non-colliding namespaces; the same bucket
-// map backs every keyspace, so a careless "alice"/"login:alice"/
+// responsible for choosing non-colliding namespaces; the same limiter
+// backs every keyspace, so a careless "alice"/"login:alice"/
 // "10.0.0.1" mix would have shared accounting. The convention in this
 // codebase is: bare IPs for IP throttles, "<purpose>:<account>" for
 // account throttles.
 func (rl *RateLimiter) CheckKey(key string) (allowed bool, retryAfterSec int) {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
+	// The seeded hash selects a lock only. The full key identifies the budget.
+	shard := &rl.shards[maphash.String(rl.seed, key)%uint64(len(rl.shards))]
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	if shard.buckets == nil {
+		shard.buckets = make(map[string]*bucket)
+	}
 	now := time.Now()
-	b, ok := rl.buckets[key]
+	b, ok := shard.buckets[key]
 	if !ok || now.Sub(b.lastReset) >= rl.window {
-		rl.buckets[key] = &bucket{tokens: 1, lastReset: now}
+		shard.buckets[key] = &bucket{tokens: 1, lastReset: now}
 		return true, 0
 	}
 
@@ -114,14 +125,16 @@ func (rl *RateLimiter) StartCleanup(ctx context.Context) {
 }
 
 func (rl *RateLimiter) cleanup() {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
 	now := time.Now()
-	for ip, b := range rl.buckets {
-		if now.Sub(b.lastReset) >= rl.window*2 {
-			delete(rl.buckets, ip)
+	for i := range rl.shards {
+		shard := &rl.shards[i]
+		shard.mu.Lock()
+		for key, b := range shard.buckets {
+			if now.Sub(b.lastReset) >= rl.window*2 {
+				delete(shard.buckets, key)
+			}
 		}
+		shard.mu.Unlock()
 	}
 }
 

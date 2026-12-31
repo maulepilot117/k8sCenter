@@ -1,9 +1,10 @@
-import { Field, SectionHeader, Timestamp } from "@/components/ui/Field.tsx";
+import { Field, SectionHeader } from "@/components/ui/Field.tsx";
 import {
   CLUSTER_SCOPED_KINDS,
   RESOURCE_DETAIL_PATHS,
 } from "@/lib/constants.ts";
 import type { K8sResource } from "@/lib/k8s-types.ts";
+import { DetailTimestamp } from "./DetailAge.tsx";
 import { KeyValueTable } from "./KeyValueTable.tsx";
 
 interface MetadataSectionProps {
@@ -22,7 +23,7 @@ export function MetadataSection({ resource }: MetadataSectionProps) {
         <Field label="UID" value={meta.uid} mono />
         <Field
           label="Created"
-          value={<Timestamp iso={meta.creationTimestamp} />}
+          value={<DetailTimestamp iso={meta.creationTimestamp} />}
         />
         {meta.resourceVersion && (
           <Field label="Resource version" value={meta.resourceVersion} />
@@ -30,7 +31,7 @@ export function MetadataSection({ resource }: MetadataSectionProps) {
         {meta.deletionTimestamp && (
           <Field
             label="Deletion deadline"
-            value={<Timestamp iso={meta.deletionTimestamp} />}
+            value={<DetailTimestamp iso={meta.deletionTimestamp} />}
           />
         )}
       </div>

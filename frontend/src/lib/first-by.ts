@@ -11,6 +11,15 @@ export function firstBy<T, K>(
   return index;
 }
 
+/** Avoid allocating a map for the usual handful of containers or metrics. */
+export function statusIndex<T, Index>(
+  rows: readonly T[] | undefined,
+  lookups: number,
+  build: (rows: readonly T[]) => Index,
+): Index | undefined {
+  return rows && rows.length >= 64 && lookups >= 64 ? build(rows) : undefined;
+}
+
 /** Both identity and revision must match the selected grant. */
 export function byRevision<T extends { id: string; revision: number }>(
   rows: readonly T[],

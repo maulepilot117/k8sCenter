@@ -27,6 +27,15 @@ export type SavedViewRecord = PreferenceRecord<SavedViewConfig>;
 export type PinRecord = PreferenceRecord<PinConfig>;
 export type LayoutRecord = PreferenceRecord<DashboardLayoutConfig>;
 
+// Compact lists keep the full stored config, including its schema version.
+// Full create/update responses are also valid list items.
+type PreferenceListItem<C> = Pick<
+  PreferenceRecord<C>,
+  "id" | "name" | "clusterId" | "revision" | "config"
+>;
+export type SavedViewListItem = PreferenceListItem<SavedViewConfig>;
+export type PinListItem = PreferenceListItem<PinConfig>;
+
 /**
  * What every layout endpoint returns: the stored record, plus anything the
  * server removed from it on the way out.
@@ -69,8 +78,16 @@ const PINS = "/v1/preferences/pins";
 const LAYOUTS = "/v1/preferences/layouts";
 
 export const preferencesApi = {
-  listViews: async (signal?: AbortSignal): Promise<SavedViewRecord[]> =>
-    (await api<SavedViewRecord[]>(VIEWS, { method: "GET", signal })).data ?? [],
+  listViews: async (
+    resourceKind: string,
+    signal?: AbortSignal,
+  ): Promise<SavedViewListItem[]> =>
+    (
+      await api<SavedViewListItem[]>(
+        `${VIEWS}?compact=true&resourceKind=${encodeURIComponent(resourceKind)}`,
+        { method: "GET", signal },
+      )
+    ).data ?? [],
 
   createView: async (
     name: string,
@@ -108,8 +125,13 @@ export const preferencesApi = {
     });
   },
 
-  listPins: async (signal?: AbortSignal): Promise<PinRecord[]> =>
-    (await api<PinRecord[]>(PINS, { method: "GET", signal })).data ?? [],
+  listPins: async (signal?: AbortSignal): Promise<PinListItem[]> =>
+    (
+      await api<PinListItem[]>(`${PINS}?compact=true`, {
+        method: "GET",
+        signal,
+      })
+    ).data ?? [],
 
   createPin: async (
     name: string,

@@ -33,6 +33,7 @@ import type {
   StatefulSet,
   StorageClass,
 } from "@/lib/k8s-types.ts";
+import { firstBy, statusIndex } from "@/src/lib/first-by.ts";
 
 interface Column<T> {
   key: string;
@@ -829,12 +830,20 @@ const hpaColumns: Column<K8sResource>[] = [
       const hpa = r as HorizontalPodAutoscaler;
       const metrics = hpa.spec?.metrics;
       if (!metrics?.length) return "-";
+      const statuses = hpa.status?.currentMetrics;
+      // External and value-only targets display their type without a lookup.
+      let byResource:
+        | ReadonlyMap<string | undefined, NonNullable<typeof statuses>[number]>
+        | undefined;
       return metrics
         .map((m) => {
           if (m.resource?.target?.averageUtilization) {
-            const current = hpa.status?.currentMetrics?.find(
-              (cm) => cm.resource?.name === m.resource?.name,
+            byResource ??= statusIndex(statuses, metrics.length, (rows) =>
+              firstBy(rows, (cm) => cm.resource?.name),
             );
+            const current = byResource
+              ? byResource.get(m.resource.name)
+              : statuses?.find((cm) => cm.resource?.name === m.resource?.name);
             const currentVal = current?.resource?.current?.averageUtilization;
             return `${
               currentVal ?? "<unknown>"

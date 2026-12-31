@@ -93,6 +93,85 @@ test("HPAOverview shows scale to zero, tolerance, metrics and conditions", () =>
   expect(text).toContain("ScaledToZero");
 });
 
+test("wide HPA detail tolerates an unrelated partial metric status", () => {
+  const metrics = Array.from({ length: 64 }, (_, i) => ({
+    type: "Resource",
+    resource: { name: `device-${i}`, target: { averageUtilization: 55 } },
+  }));
+  const currentMetrics = metrics.map(({ type, resource }) => ({
+    type,
+    resource: { name: resource.name, current: { averageUtilization: 45 } },
+  }));
+  const { container } = render(
+    <HPAOverview
+      resource={res({
+        spec: { metrics },
+        status: {
+          currentMetrics: [
+            ...currentMetrics,
+            { type: "External", external: {} },
+          ],
+        },
+      })}
+    />,
+  );
+  const values = [...container.querySelectorAll("tbody tr td:nth-child(3)")];
+  expect(values.map((cell) => cell.textContent)).toEqual(
+    metrics.map(() => "45%"),
+  );
+});
+
+test("wide HPA detail matches metric type and container, preserving the first duplicate", () => {
+  const metrics = Array.from({ length: 80 }, (_, i) => ({
+    type: "ContainerResource",
+    containerResource: {
+      name: "cpu",
+      container: `c-${i}`,
+      target: { averageUtilization: 55 },
+    },
+  }));
+  const currentMetrics = metrics
+    .slice(1)
+    .map(({ type, containerResource }, i) => ({
+      type,
+      containerResource: {
+        ...containerResource,
+        current: { averageUtilization: i },
+      },
+    }))
+    .reverse();
+  const { container } = render(
+    <HPAOverview
+      resource={res({
+        spec: { metrics },
+        status: {
+          currentMetrics: [
+            {
+              type: "External",
+              external: {
+                metric: { name: "cpu (c-0)" },
+                current: { value: "wrong" },
+              },
+            },
+            ...currentMetrics,
+            {
+              ...currentMetrics[0],
+              containerResource: {
+                ...currentMetrics[0].containerResource,
+                current: { averageUtilization: 99 },
+              },
+            },
+          ],
+        },
+      })}
+    />,
+  );
+  const current = [
+    ...container.querySelectorAll("tbody tr td:nth-child(3)"),
+  ].map((cell) => cell.textContent);
+  expect(current).toEqual(["-", ...metrics.slice(1).map((_, i) => `${i}%`)]);
+});
+
 test("HPAOverview on an older cluster hides tolerance and the scale-to-zero badge", () => {
   const { container } = render(
     <HPAOverview

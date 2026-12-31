@@ -6,6 +6,7 @@ import type {
   HPAMetricValue,
   K8sResource,
 } from "@/lib/k8s-types.ts";
+import { statusIndex } from "@/src/lib/first-by.ts";
 import { ConditionsTable } from "./ConditionsTable.tsx";
 
 type Metric = NonNullable<HorizontalPodAutoscaler["spec"]["metrics"]>[number];
@@ -26,8 +27,22 @@ function metricName(m: Metric | Current): string {
     return `${m.containerResource.name} (${m.containerResource.container})`;
   }
   return (
-    m.resource?.name ?? (m.external ?? m.pods ?? m.object)?.metric.name ?? "-"
+    m.resource?.name ?? (m.external ?? m.pods ?? m.object)?.metric?.name ?? "-"
   );
+}
+
+function metricsByType(rows: readonly Current[]) {
+  const index = new Map<string, Map<string, Current>>();
+  for (const row of rows) {
+    let names = index.get(row.type);
+    if (!names) {
+      names = new Map();
+      index.set(row.type, names);
+    }
+    const name = metricName(row);
+    if (!names.has(name)) names.set(name, row);
+  }
+  return index;
 }
 
 function formatValue(v: HPAMetricValue | undefined): string {
@@ -59,6 +74,8 @@ export function HPAOverview({ resource }: { resource: K8sResource }) {
   const scaleUp = tolerancePercent(spec?.behavior?.scaleUp?.tolerance);
   const scaleDown = tolerancePercent(spec?.behavior?.scaleDown?.tolerance);
   const metrics = spec?.metrics ?? [];
+  const statuses = status?.currentMetrics;
+  const byMetric = statusIndex(statuses, metrics.length, metricsByType);
 
   return (
     <div className="space-y-4">
@@ -135,9 +152,11 @@ export function HPAOverview({ resource }: { resource: K8sResource }) {
               <tbody className="divide-y divide-border-subtle">
                 {metrics.map((m) => {
                   const name = metricName(m);
-                  const cur = status?.currentMetrics?.find(
-                    (c) => c.type === m.type && metricName(c) === name,
-                  );
+                  const cur = byMetric
+                    ? byMetric.get(m.type)?.get(name)
+                    : statuses?.find(
+                        (c) => c.type === m.type && metricName(c) === name,
+                      );
                   return (
                     // The whole spec: two metrics can share type and name.
                     <tr key={JSON.stringify(m)}>

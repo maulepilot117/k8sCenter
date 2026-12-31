@@ -161,15 +161,19 @@ func (s *SessionStore) StartCleanup(ctx context.Context, interval time.Duration)
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				now := time.Now()
-				s.sessions.Range(func(key, val any) bool {
-					session := val.(RefreshSession)
-					if now.After(session.ExpiresAt) {
-						s.sessions.Delete(key)
-					}
-					return true
-				})
+				s.sweepExpired()
 			}
 		}
 	}()
+}
+
+func (s *SessionStore) sweepExpired() {
+	now := time.Now()
+	s.sessions.Range(func(key, val any) bool {
+		session := val.(RefreshSession)
+		if now.After(session.ExpiresAt) {
+			s.sessions.Delete(key)
+		}
+		return true
+	})
 }

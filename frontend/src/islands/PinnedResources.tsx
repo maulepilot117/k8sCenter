@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ApiError } from "@/lib/api.ts";
 import { resourceHref } from "@/lib/k8s-links.ts";
-import type { PinRecord } from "@/lib/preferences.ts";
+import type { PinListItem } from "@/lib/preferences.ts";
 import { selectedCluster } from "@/src/lib/cluster.ts";
 import {
   activeClusterPins,
@@ -60,7 +60,7 @@ export default function PinnedResources({ currentPath }: PinnedResourcesProps) {
     };
   }, []);
 
-  const unpin = async (record: PinRecord) => {
+  const unpin = async (record: PinListItem) => {
     setBusyId(record.id);
     setRemoveError(null);
     try {

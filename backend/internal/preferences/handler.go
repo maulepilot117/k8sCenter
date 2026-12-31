@@ -869,8 +869,23 @@ func (h *Handler) requireStore(w http.ResponseWriter) bool {
 	return true
 }
 
-// list is the shared body of the two GET endpoints.
+// list serves views and pins. Only clients opting in to compact lists
+// receive a projection and can narrow it to a table's resource kind.
 func (h *Handler) list(w http.ResponseWriter, r *http.Request, kind store.PreferenceKind) {
+	if query := r.URL.Query(); query.Get("compact") == "true" {
+		user, ok := h.begin(w, r)
+		if !ok {
+			return
+		}
+		items, err := h.Store.ListCompact(r.Context(), user.ID, kind, query.Get("resourceKind"))
+		if err != nil {
+			h.logger().Error("preferences: compact list failed", "kind", kind, "error", err)
+			httputil.WriteError(w, http.StatusInternalServerError, "failed to list preferences", "")
+			return
+		}
+		writeList(w, items)
+		return
+	}
 	records, ok := h.ownedRecords(w, r, kind, "failed to list preferences")
 	if !ok {
 		return

@@ -121,8 +121,8 @@ class KubeLineChartState extends State<KubeLineChart> {
   // range comes from min/max across all points. Both are pure
   // functions of widget.series, so the cache is invalidated only when
   // widget.series identity changes (see didUpdateWidget). Without the
-  // cache, every pinch-induced setState would re-run the sort + flat
-  // pass at 60-120 Hz.
+  // cache, every pinch-induced setState would re-run the sort at
+  // 60-120 Hz.
   List<MetricsSeries> _cachedCleanedSeries = const [];
   double? _cachedInitialMinX;
   double? _cachedInitialMaxX;
@@ -184,27 +184,26 @@ class KubeLineChartState extends State<KubeLineChart> {
   /// sort/filter/min-max work doesn't run on pinch-induced setState
   /// rebuilds.
   void _recomputeSeriesCache() {
-    final cleaned = widget.series
-        .map((s) => (
-              label: s.label,
-              points: _sortByTime(
-                  s.points.where((p) => p.v.isFinite).toList()),
-              severity: s.severity,
-            ))
-        .toList();
-    _cachedCleanedSeries = cleaned;
+    _cachedCleanedSeries = widget.series.map((s) {
+      // fl_chart connects spots in array order. Sort the new filtered
+      // list, leaving the provider's samples in their original order.
+      final points = s.points.where((p) => p.v.isFinite).toList()
+        ..sort((a, b) => a.t.compareTo(b.t));
+      return (label: s.label, points: points, severity: s.severity);
+    }).toList();
 
-    final allPoints = cleaned.expand((s) => s.points).toList();
-    if (allPoints.isEmpty) {
+    // Each sorted series contributes only its endpoints to the X range.
+    final nonEmpty = _cachedCleanedSeries.where((s) => s.points.isNotEmpty);
+    if (nonEmpty.isEmpty) {
       _cachedInitialMinX = null;
       _cachedInitialMaxX = null;
       return;
     }
-    final minTs = allPoints
-        .map((p) => p.t)
+    final minTs = nonEmpty
+        .map((s) => s.points.first.t)
         .reduce((a, b) => a.isBefore(b) ? a : b);
-    final maxTs = allPoints
-        .map((p) => p.t)
+    final maxTs = nonEmpty
+        .map((s) => s.points.last.t)
         .reduce((a, b) => a.isAfter(b) ? a : b);
     final rawMinX = minTs.millisecondsSinceEpoch.toDouble();
     final rawMaxX = maxTs.millisecondsSinceEpoch.toDouble();
@@ -400,15 +399,6 @@ class KubeLineChartState extends State<KubeLineChart> {
           _Legend(series: widget.series, colors: colors),
       ],
     );
-  }
-
-  /// Sorts points by timestamp ascending. fl_chart connects spots in
-  /// array order — out-of-order timestamps (Prometheus federated merge,
-  /// Loki shard interleave) render as visible "backwards" segments.
-  List<MetricsPoint> _sortByTime(List<MetricsPoint> points) {
-    if (points.length <= 1) return points;
-    final sorted = [...points]..sort((a, b) => a.t.compareTo(b.t));
-    return sorted;
   }
 }
 

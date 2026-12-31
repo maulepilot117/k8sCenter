@@ -1,6 +1,6 @@
 import { SectionHeader } from "@/components/ui/Field.tsx";
-import { age } from "@/lib/format.ts";
 import { conditionVariant } from "@/lib/status-colors.ts";
+import { DetailAge } from "./DetailAge.tsx";
 
 export interface ConditionsGridProps {
   conditions: {
@@ -71,7 +71,11 @@ export function ConditionsGrid({ conditions }: ConditionsGridProps) {
                 fontFamily: "var(--font-mono)",
               }}
             >
-              {c.lastTransitionTime ? age(c.lastTransitionTime) : "-"}
+              {c.lastTransitionTime ? (
+                <DetailAge iso={c.lastTransitionTime} />
+              ) : (
+                "-"
+              )}
             </span>
           </div>
         ))}

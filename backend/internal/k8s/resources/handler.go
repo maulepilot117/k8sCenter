@@ -187,7 +187,8 @@ type ListParams struct {
 
 // parseListParams extracts list query parameters from the request.
 func parseListParams(r *http.Request) ListParams {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	query := r.URL.Query()
+	limit, _ := strconv.Atoi(query.Get("limit"))
 	if limit <= 0 {
 		limit = 100
 	}
@@ -196,9 +197,9 @@ func parseListParams(r *http.Request) ListParams {
 	}
 	return ListParams{
 		Namespace:     chi.URLParam(r, "namespace"),
-		LabelSelector: r.URL.Query().Get("labelSelector"),
+		LabelSelector: query.Get("labelSelector"),
 		Limit:         limit,
-		Continue:      r.URL.Query().Get("continue"),
+		Continue:      query.Get("continue"),
 	}
 }
 

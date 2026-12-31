@@ -2,6 +2,7 @@
 // threading, wire-type parsing, status-on-5xx fallback, composite-ID
 // URL encoding round-trip.
 
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -39,6 +40,46 @@ ResponseBody _json(Object body, {int status = 200}) {
 }
 
 void main() {
+  test('app lists accept mixed map types and snapshot source fields', () {
+    final source = <String, dynamic>{'path': 'apps/api'};
+    final app = <String, dynamic>{'name': 'api', 'source': source};
+    final input = [app, null, <dynamic, dynamic>{'name': 'web'}];
+    final result = AppListResponse.fromJson({'applications': input});
+    app['name'] = 'changed';
+    source['path'] = 'changed';
+    input.clear();
+    expect(result.applications.map((a) => a.name), ['api', 'web']);
+    expect(result.applications.first.source.path, 'apps/api');
+  });
+
+  test('app lists still reject non-string keys and wrong field types', () {
+    for (final app in [
+      <dynamic, dynamic>{'name': 'api', 1: 'bad'},
+      <String, dynamic>{'source': <dynamic, dynamic>{1: 'bad'}},
+      <String, dynamic>{'name': 45},
+    ]) {
+      expect(
+        () => AppListResponse.fromJson({'applications': [app]}),
+        throwsA(isA<TypeError>()),
+      );
+    }
+  });
+
+  test('app and source fields use JSON key equality for custom maps', () {
+    final source = LinkedHashMap<String, dynamic>(
+      equals: (a, b) => a.toLowerCase() == b.toLowerCase(),
+      hashCode: (key) => key.toLowerCase().hashCode,
+    )..['PATH'] = 'wrong case';
+    final app = LinkedHashMap<String, dynamic>.identity()
+      ..[String.fromCharCodes('name'.codeUnits)] = 'api'
+      ..['source'] = source;
+    final result = AppListResponse.fromJson({
+      'applications': [app],
+    }).applications.single;
+    expect(result.name, 'api');
+    expect(result.source.path, isNull);
+  });
+
   group('GitOpsRepository.status', () {
     test('parses argocd-only detection with appSetsAvailable', () async {
       final (:container, :mock) = _make();

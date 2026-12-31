@@ -11,7 +11,7 @@ import {
   type PreferenceReason,
   preferenceReason,
   preferencesApi,
-  type SavedViewRecord,
+  type SavedViewListItem,
 } from "@/lib/preferences.ts";
 import { selectedCluster } from "@/src/lib/cluster.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
@@ -30,9 +30,9 @@ interface SavedViewsProps {
 type Mode =
   | { kind: "idle" }
   | { kind: "saving" }
-  | { kind: "renaming"; record: SavedViewRecord }
+  | { kind: "renaming"; record: SavedViewListItem }
   /** A save collided with an existing name; the user chooses overwrite or cancel. */
-  | { kind: "overwrite"; name: string; existing: SavedViewRecord };
+  | { kind: "overwrite"; name: string; existing: SavedViewListItem };
 
 /**
  * Human text for the reason codes this control can provoke. Anything not named
@@ -60,12 +60,26 @@ function reasonMessage(reason: PreferenceReason | undefined): string | null {
   }
 }
 
-export default function SavedViews({
+export default function SavedViews(props: SavedViewsProps) {
+  const cluster = useSignalValue(selectedCluster);
+  // A pending confirmation belongs to the table that opened it. In particular,
+  // Replace must never send a new table's filters to a previous table's view.
+  return (
+    <SavedViewsMenu
+      key={`${cluster}/${props.resourceKind}`}
+      cluster={cluster}
+      {...props}
+    />
+  );
+}
+
+function SavedViewsMenu({
+  cluster,
   resourceKind,
   current,
   onApply,
-}: SavedViewsProps) {
-  const [views, setViews] = useState<SavedViewRecord[]>([]);
+}: SavedViewsProps & { cluster: string }) {
+  const [views, setViews] = useState<SavedViewListItem[]>([]);
   const [loading, setLoading] = useState(true);
   /**
    * Why the list is not usable, when it is not. Kept separate from `views` so
@@ -81,31 +95,30 @@ export default function SavedViews({
   const [nameDraft, setNameDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<SavedViewRecord | null>(
+  const [deleteTarget, setDeleteTarget] = useState<SavedViewListItem | null>(
     null,
   );
 
   const listAbort = useRef<AbortController | null>(null);
-  // The list as last loaded. A write handler reads it after awaiting a reload,
-  // when the `views` it closed over is already out of date.
-  const viewsRef = useRef<SavedViewRecord[]>([]);
-  const cluster = useSignalValue(selectedCluster);
+  const mounted = useRef(false);
 
   const load = useCallback(async () => {
-    // Cancel any in-flight list so a slow response for the previous cluster
-    // cannot land late and render another cluster's views as this one's.
+    // A write can finish after the user has left this table.
+    if (!mounted.current) return;
+
+    // A refresh supersedes any earlier request for this table.
     listAbort.current?.abort();
     const ac = new AbortController();
     listAbort.current = ac;
 
     setLoading(true);
     try {
-      const records = await preferencesApi.listViews(ac.signal);
+      const records = await preferencesApi.listViews(resourceKind, ac.signal);
       if (ac.signal.aborted) return;
-      viewsRef.current = records;
       setViews(records);
       setUnavailable(undefined);
       setLoadFailed(false);
+      return records;
     } catch (err) {
       if (
         ac.signal.aborted ||
@@ -120,16 +133,13 @@ export default function SavedViews({
         setLoading(false);
       }
     }
-  }, []);
+  }, [resourceKind]);
 
-  // `subscribe` runs the callback now (the first load) and on every cluster
-  // switch, so the list is always the active cluster's.
   useEffect(() => {
-    const unsubscribe = selectedCluster.subscribe(() => {
-      load();
-    });
+    mounted.current = true;
+    load();
     return () => {
-      unsubscribe();
+      mounted.current = false;
       listAbort.current?.abort();
     };
   }, [load]);
@@ -165,7 +175,7 @@ export default function SavedViews({
     );
   };
 
-  const apply = (record: SavedViewRecord) => {
+  const apply = (record: SavedViewListItem) => {
     const { state, warnings } = applyViewState(record.config);
     onApply(state, warnings);
     closeMenu();
@@ -195,8 +205,8 @@ export default function SavedViews({
         // view was saved in another tab, or after this menu loaded — then
         // searching the cache would miss it and the user would get a generic
         // failure instead of the choice they are owed.
-        await load();
-        const existing = viewsRef.current.find(
+        const records = await load();
+        const existing = records?.find(
           (v) =>
             v.clusterId === cluster &&
             v.config.resourceKind === resourceKind &&
@@ -214,7 +224,7 @@ export default function SavedViews({
     }
   };
 
-  const overwrite = async (name: string, existing: SavedViewRecord) => {
+  const overwrite = async (name: string, existing: SavedViewListItem) => {
     setBusy(true);
     setActionError(null);
     try {
@@ -240,7 +250,7 @@ export default function SavedViews({
     }
   };
 
-  const rename = async (record: SavedViewRecord) => {
+  const rename = async (record: SavedViewListItem) => {
     const name = nameDraft.trim();
     if (!name) {
       setActionError("Give the view a name.");
@@ -268,7 +278,7 @@ export default function SavedViews({
     }
   };
 
-  const remove = async (record: SavedViewRecord) => {
+  const remove = async (record: SavedViewListItem) => {
     setBusy(true);
     try {
       await preferencesApi.deleteView(record.id);
