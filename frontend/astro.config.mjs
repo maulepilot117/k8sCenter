@@ -1,8 +1,26 @@
+import { fileURLToPath } from "node:url";
 import node from "@astrojs/node";
 import react from "@astrojs/react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "astro/config";
 import { bunServerDevPlugin } from "./server/dev-plugin.ts";
+
+// Resolve against the config, including when Docker builds under /app.
+const sharedHelpers = new Set(
+  [
+    "format",
+    "fuzzy-search",
+    "status-colors",
+    "timeAgo",
+    "uuid",
+    "wizard-constants",
+  ].map((name) =>
+    fileURLToPath(new URL(`./lib/${name}.ts`, import.meta.url)).replaceAll(
+      "\\",
+      "/",
+    ),
+  ),
+);
 
 // U3 stands up the toolchain only -- the outer Bun server that actually
 // mounts this adapter's middleware-mode handler is U5's job (KTD2), and the
@@ -25,6 +43,27 @@ export default defineConfig({
   adapter: node({ mode: "middleware" }),
   integrations: [react()],
   vite: {
+    // Small leaf helpers shared by both the dashboard and resource pages.
+    // Only group client modules without runtime imports. Transitive
+    // imports could pull React or shared stores into this chunk.
+    environments: {
+      client: {
+        build: {
+          rolldownOptions: {
+            output: {
+              codeSplitting: {
+                groups: [
+                  {
+                    name: "shared-helpers",
+                    test: (id) => sharedHelpers.has(id.replaceAll("\\", "/")),
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
     // U5: wires the same headers/malformed-guard/ws-proxy dispatch used by
     // the built server (frontend/server/prod.ts) into `astro dev`'s own
     // Vite dev server, so dev and prod never diverge on /ws again (R18).

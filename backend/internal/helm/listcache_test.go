@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -33,6 +34,7 @@ import (
 // list without data, pages and selects by label as a real one does, and
 // counts the Secrets whose data it sent.
 type secretAPI struct {
+	mu        sync.Mutex
 	onByName  func() // runs before a by-name list is answered
 	secrets   []*corev1.Secret
 	forbidden bool
@@ -43,6 +45,8 @@ type secretAPI struct {
 }
 
 func (a *secretAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	a.verbs = append(a.verbs, r.Method+" "+r.URL.Path)
 	if a.forbidden {

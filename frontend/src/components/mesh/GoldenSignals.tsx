@@ -24,10 +24,13 @@
  *  hooks hydrate without needing a separate islands/ entry.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useAuth } from "@/lib/auth.ts";
+import { useReadScope } from "@/lib/hooks/use-read-scope.ts";
 import { meshApi } from "@/lib/mesh-api.ts";
-import type { GoldenSignals, MeshType } from "@/lib/mesh-types.ts";
+import type { GoldenSignals } from "@/lib/mesh-types.ts";
 import { goldenSignalsReasonCopy } from "@/lib/metrics-reasons.ts";
+import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
 const REFRESH_INTERVAL_MS = 30_000;
 
@@ -45,13 +48,26 @@ interface Props {
 }
 
 export function MeshGoldenSignals({ namespace, service }: Props) {
-  // null = not yet decided / hidden; populated only when we have something
-  // worth rendering. We never set this to a zero-valued meshed signal
-  // (see header comment) — those services hide instead.
-  const [view, setView] = useState<View>(HIDDEN);
+  const scope = useReadScope();
+  const rbac = useSignalValue(useAuth().rbac);
+  const target = useMemo(
+    () => ({ namespace, service, scope, rbac }),
+    [namespace, service, scope, rbac],
+  );
+  const [current, setCurrent] = useState<{
+    target: typeof target;
+    view: View;
+  }>();
+  // Never show the previous target's values while the next read starts.
+  const view = current?.target === target ? current.view : HIDDEN;
 
   useEffect(() => {
-    let cancelled = false;
+    if (target.scope.signedOut || target.scope.signal.aborted) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, target.scope.signal]);
+    const request = { signal, clusterId: target.scope.clusterId };
+    const setView = (view: View) => setCurrent({ target, view });
+    let detectedUntil = 0;
     // inFlight protects against re-entry: if a load() is still awaiting
     // when the 30s tick fires, we skip rather than stack concurrent
     // fetches. On slow networks or during a Prometheus restart the
@@ -60,30 +76,27 @@ export function MeshGoldenSignals({ namespace, service }: Props) {
     let inFlight = false;
 
     async function load() {
-      if (inFlight) return;
+      if (inFlight || signal.aborted || document.hidden) return;
       inFlight = true;
       try {
-        const status = await meshApi.status();
-        if (cancelled) return;
-        const detected: MeshType = status.data.status.detected;
-        if (!detected) {
-          // No mesh installed — hide.
-          setView(HIDDEN);
-          return;
+        // Only reuse positive detection within this target. The signals
+        // endpoint rechecks mesh selection and pod RBAC on every request.
+        // Never guess between two meshes or cache a missing installation.
+        if (performance.now() >= detectedUntil) {
+          const status = await meshApi.status(request);
+          if (signal.aborted || document.hidden) return;
+          const detected = status.data.status.detected;
+          if (!detected || detected === "both") {
+            setView(HIDDEN);
+            return;
+          }
+          detectedUntil = performance.now() + 3 * REFRESH_INTERVAL_MS;
         }
-
-        // When both meshes are installed the backend requires an
-        // explicit ?mesh= disambiguator. In v1 we can't infer which
-        // mesh manages this specific service from the frontend, so we
-        // hide rather than guess. (Future enhancement: pass workload
-        // context from ServiceOverview.)
-        if (detected === "both") {
-          setView(HIDDEN);
-          return;
-        }
-
-        const res = await meshApi.goldenSignals({ namespace, service });
-        if (cancelled) return;
+        const res = await meshApi.goldenSignals(
+          { namespace: target.namespace, service: target.service },
+          request,
+        );
+        if (signal.aborted || document.hidden) return;
 
         const signals = res.data.signals;
 
@@ -125,19 +138,26 @@ export function MeshGoldenSignals({ namespace, service }: Props) {
         // 4xx (no mesh detected, validation, RBAC denial) — hide
         // silently. The Service detail page must not surface a toast
         // for an optional enrichment that didn't apply.
-        if (!cancelled) setView(HIDDEN);
+        detectedUntil = 0;
+        if (!signal.aborted) setView(HIDDEN);
       } finally {
         inFlight = false;
       }
     }
 
-    load();
-    const id = setInterval(load, REFRESH_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
+    const onVisibility = () => {
+      detectedUntil = 0;
+      if (!document.hidden) void load();
     };
-  }, [namespace, service]);
+    void load();
+    const id = setInterval(load, REFRESH_INTERVAL_MS);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      controller.abort();
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [target]);
 
   if (view.offline) {
     return (

@@ -221,47 +221,44 @@ func (rm *RulesManager) List(ctx context.Context, username string, groups []stri
 		return nil, err
 	}
 
-	var list *unstructured.UnstructuredList
-	listOpts := metav1.ListOptions{
-		LabelSelector: managedByLabel + "=" + managedByValue,
-	}
-
-	if namespace != "" {
-		list, err = dynClient.Resource(prometheusRuleGVR).Namespace(namespace).List(ctx, listOpts)
-	} else {
-		list, err = dynClient.Resource(prometheusRuleGVR).List(ctx, listOpts)
-	}
-	if err != nil {
-		return nil, rm.callErr(ctx, username, groups, err, "listing PrometheusRules")
-	}
-
-	summaries := make([]RuleSummary, 0, len(list.Items))
-	for _, item := range list.Items {
-		rulesCount := 0
-		if groups, found, _ := unstructured.NestedSlice(item.Object, "spec", "groups"); found {
-			for _, g := range groups {
-				if gMap, ok := g.(map[string]interface{}); ok {
-					if rules, found, _ := unstructured.NestedSlice(gMap, "rules"); found {
-						rulesCount += len(rules)
-					}
-				}
+	// Namespace("") is the all-namespace endpoint. Keep the caller's
+	// impersonating client and selector fixed across continuations.
+	rules := dynClient.Resource(prometheusRuleGVR).Namespace(namespace)
+	opts := metav1.ListOptions{LabelSelector: managedByLabel + "=" + managedByValue, Limit: 100}
+	summaries := make([]RuleSummary, 0)
+	seen := make(map[string]bool)
+	for {
+		list, err := rules.List(ctx, opts)
+		if err != nil {
+			// Never return a partial inventory, even on an expired cursor.
+			return nil, rm.callErr(ctx, username, groups, err, "listing PrometheusRules")
+		}
+		for i := range list.Items {
+			item := &list.Items[i]
+			count := 0
+			// Count read-only. NestedSlice deep copies every expression.
+			raw, _, _ := unstructured.NestedFieldNoCopy(item.Object, "spec", "groups")
+			groups, _ := raw.([]any)
+			for _, group := range groups {
+				g, _ := group.(map[string]any)
+				entries, _ := g["rules"].([]any)
+				count += len(entries)
 			}
+			summaries = append(summaries, RuleSummary{
+				Name: item.GetName(), Namespace: item.GetNamespace(), RulesCount: count,
+				CreatedAt: item.GetCreationTimestamp().Format("2006-01-02T15:04:05Z"),
+				ManagedBy: item.GetLabels()[managedByLabel],
+			})
 		}
-
-		managedBy := ""
-		if labels := item.GetLabels(); labels != nil {
-			managedBy = labels[managedByLabel]
+		opts.Continue = list.GetContinue()
+		if opts.Continue == "" {
+			break
 		}
-
-		summaries = append(summaries, RuleSummary{
-			Name:       item.GetName(),
-			Namespace:  item.GetNamespace(),
-			RulesCount: rulesCount,
-			CreatedAt:  item.GetCreationTimestamp().Format("2006-01-02T15:04:05Z"),
-			ManagedBy:  managedBy,
-		})
+		if seen[opts.Continue] {
+			return nil, errors.New("listing PrometheusRules: repeated continuation")
+		}
+		seen[opts.Continue] = true
 	}
-
 	return summaries, nil
 }
 

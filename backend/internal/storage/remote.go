@@ -138,7 +138,7 @@ func (h *Handler) fetchRemoteSnapshotDrivers(ctx context.Context, clusterID stri
 	}
 	listCtx, cancel := context.WithTimeout(ctx, remoteListTimeout)
 	defer cancel()
-	list, err := dyn.Resource(volumeSnapshotClassGVR).List(listCtx, metav1.ListOptions{})
+	drivers, err := snapshotDriverNames(listCtx, dyn.Resource(volumeSnapshotClassGVR))
 	if err != nil {
 		if k8s.IsResourceGone(err) {
 			// The CRD went away after discovery was cached: re-read it, and
@@ -150,10 +150,5 @@ func (h *Handler) fetchRemoteSnapshotDrivers(ctx context.Context, clusterID stri
 		}
 		return nil, err
 	}
-	for _, item := range list.Items {
-		if driver, ok := item.Object["driver"].(string); ok {
-			result[driver] = true
-		}
-	}
-	return result, nil
+	return drivers, nil
 }

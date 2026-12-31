@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
+
+	"github.com/kubecenter/kubecenter/internal/recoverutil"
+	"golang.org/x/sync/errgroup"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -172,24 +176,47 @@ func (cache *summaryCache) list(ctx context.Context, core corev1client.CoreV1Int
 	if len(missing) > singles {
 		return full()
 	}
-	for _, ref := range missing {
-		s, err := secretByList(ctx, core, ref.namespace, ref.name)
-		if err != nil {
-			return nil, err
+	// Limit the number of Secret bodies resident at a time, even if the
+	// metadata spans many pages. Reconcile in the original order and
+	// join the whole batch before falling back to an authoritative list.
+	for batch := range slices.Chunk(missing, 3) {
+		var reads [3]struct {
+			secret *corev1.Secret
+			err    error
 		}
-		// Changed since the metadata list. The release may live on under a
-		// revision that list did not see, and leaving it out would prune its
-		// tracking and links, so take selection and data from one read.
-		if s == nil || keyOf(&s.ObjectMeta) != ref.key {
-			return full()
+		if len(batch) == 1 {
+			reads[0].secret, reads[0].err = secretByList(ctx, core, batch[0].namespace, batch[0].name)
+		} else {
+			var group errgroup.Group
+			for i, ref := range batch {
+				recoverutil.Go(&group, nil, "helm release read", func() error {
+					reads[i].secret, reads[i].err = secretByList(ctx, core, ref.namespace, ref.name)
+					return nil
+				})
+			}
+			if err := group.Wait(); err != nil {
+				return nil, err
+			}
 		}
-		rel, err := readRelease(ctx, s)
-		if err != nil {
-			return nil, err
+		for i, ref := range batch {
+			s, err := reads[i].secret, reads[i].err
+			if err != nil {
+				return nil, err
+			}
+			// Changed since the metadata list. The release may live on under a
+			// revision that list did not see, and leaving it out would prune its
+			// tracking and links, so take selection and data from one read.
+			if s == nil || keyOf(&s.ObjectMeta) != ref.key {
+				return full()
+			}
+			rel, err := readRelease(ctx, s)
+			if err != nil {
+				return nil, err
+			}
+			sum := summarize(s, rel)
+			cache.add(ref.key, sum)
+			out = append(out, sum)
 		}
-		sum := summarize(s, rel)
-		cache.add(ref.key, sum)
-		out = append(out, sum)
 	}
 	sortReleases(out)
 	return out, nil

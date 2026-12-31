@@ -20,6 +20,7 @@ import '../../widgets/resource_table.dart';
 import '../mesh/golden_signals_tab.dart';
 import '../observability/metrics/metrics_tab.dart';
 import 'k8s_helpers.dart';
+import 'resource_rows.dart';
 
 class _DeploymentRow {
   _DeploymentRow(this.raw) : meta = K8sMeta.from(raw);
@@ -71,7 +72,7 @@ class DeploymentListScreen extends ConsumerWidget {
           namespace: namespace,
         ),
         builder: (context, result) {
-          final rows = result.items.map(_DeploymentRow.new).toList();
+          final rows = ResourceRows(result.items, _DeploymentRow.new);
           return ResourceTable<_DeploymentRow>(
             items: rows,
             columns: [

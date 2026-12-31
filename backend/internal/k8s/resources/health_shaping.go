@@ -184,19 +184,22 @@ type podShape struct {
 func shapePods(pods []*corev1.Pod) podShape {
 	var s podShape
 	for _, p := range pods {
-		if p.DeletionTimestamp != nil {
-			continue
-		}
 		if p.Status.Phase != corev1.PodRunning && p.Status.Phase != corev1.PodPending {
 			continue
 		}
-		s.eligible++
-		if hasCrashloopWaiting(p.Status.ContainerStatuses) ||
-			hasCrashloopWaiting(p.Status.InitContainerStatuses) {
-			s.crashloop++
-		}
+		s.addActive(p)
 	}
 	return s
+}
+
+func (s *podShape) addActive(p *corev1.Pod) {
+	if p.DeletionTimestamp != nil {
+		return
+	}
+	s.eligible++
+	if hasCrashloopWaiting(p.Status.ContainerStatuses) || hasCrashloopWaiting(p.Status.InitContainerStatuses) {
+		s.crashloop++
+	}
 }
 
 // workloadShape is one workload kind's contribution to the workloads signal.
@@ -414,6 +417,7 @@ type alertCounts struct {
 
 // healthOutcomes holds one outcome per health input.
 type healthOutcomes struct {
+	podStats       *podShape     // precomputed only for a synced, authorized local pod read
 	folded         *healthTotals // page-wise remote reduction; local reads use informer snapshots
 	nodes          healthOutcome[[]*corev1.Node]
 	deployments    healthOutcome[[]*appsv1.Deployment]
@@ -482,11 +486,15 @@ func (o *healthOutcomes) totals() healthTotals {
 	}
 	totals := healthTotals{
 		nodes:        shapeNodes(o.nodes.value),
-		pods:         shapePods(o.pods.value),
 		deployments:  shapeDeployments(o.deployments.value),
 		statefulSets: shapeStatefulSets(o.statefulSets.value),
 		daemonSets:   shapeDaemonSets(o.daemonSets.value),
 		violations:   countPDBViolations(o.pdbs.value),
+	}
+	if o.podStats != nil {
+		totals.pods = *o.podStats
+	} else {
+		totals.pods = shapePods(o.pods.value)
 	}
 	if o.pvcs.state == healthReadOK && o.storageClasses.state == healthReadOK {
 		totals.pending = countPendingPVCs(o.pvcs.value, o.storageClasses.value)

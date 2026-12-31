@@ -3,6 +3,10 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 )
 
 // User represents an authenticated user with Kubernetes identity mappings.
@@ -92,5 +96,49 @@ func UserFromContext(ctx context.Context) (*User, bool) {
 
 // ContextWithUser returns a new context carrying the authenticated user.
 func ContextWithUser(ctx context.Context, user *User) context.Context {
+	if user != nil && len(user.KubernetesGroups) > 1 {
+		ctx = context.WithValue(ctx, groupMemoKey{}, &groupMemo{})
+	}
 	return context.WithValue(ctx, userContextKey, user)
+}
+
+type groupMemoKey struct{}
+type groupMemo struct {
+	once   sync.Once
+	groups []string
+	key    string
+}
+
+// GroupKey encodes a group multiset without delimiter ambiguity. Batch
+// reviews share only the encoding, never an authorization decision. Check
+// against a private snapshot since callers may request another identity.
+func GroupKey(ctx context.Context, groups []string) string {
+	if len(groups) == 0 {
+		return ""
+	}
+	if len(groups) == 1 {
+		return strconv.Itoa(len(groups[0])) + ":" + groups[0]
+	}
+	if m, ok := ctx.Value(groupMemoKey{}).(*groupMemo); ok {
+		m.once.Do(func() {
+			m.groups = slices.Clone(groups)
+			m.key = sortedGroups(m.groups)
+		})
+		if slices.Equal(m.groups, groups) {
+			return m.key
+		}
+	}
+	return sortedGroups(groups)
+}
+
+func sortedGroups(groups []string) string {
+	sorted := slices.Clone(groups)
+	slices.Sort(sorted)
+	var key strings.Builder
+	for _, group := range sorted {
+		key.WriteString(strconv.Itoa(len(group)))
+		key.WriteByte(':')
+		key.WriteString(group)
+	}
+	return key.String()
 }

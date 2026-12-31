@@ -3,12 +3,14 @@ package audit
 import (
 	"context"
 	"fmt"
-	"github.com/kubecenter/kubecenter/internal/seek"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/kubecenter/kubecenter/internal/retention"
+	"github.com/kubecenter/kubecenter/internal/seek"
 )
 
 // PostgresStore provides persistent audit log storage backed by PostgreSQL.
@@ -161,19 +163,8 @@ func (s *PostgresStore) Cleanup(ctx context.Context, retentionDays int) (int64, 
 	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
-	var total int64
-	for {
-		result, err := s.pool.Exec(ctx,
-			`DELETE FROM audit_logs WHERE id IN (
-			     SELECT id FROM audit_logs WHERE timestamp < $1 ORDER BY timestamp LIMIT $2)`,
-			cutoff, cleanupBatchSize)
-		if err != nil {
-			return total, fmt.Errorf("cleaning up audit entries: %w", err)
-		}
-		n := result.RowsAffected()
-		total += n
-		if n < cleanupBatchSize {
-			return total, nil
-		}
-	}
+	return retention.Sweep(ctx, s.pool,
+		`DELETE FROM audit_logs WHERE id IN (
+            SELECT id FROM audit_logs WHERE timestamp < $1 ORDER BY timestamp LIMIT $2)`,
+		cutoff, cleanupBatchSize)
 }

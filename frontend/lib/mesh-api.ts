@@ -7,7 +7,7 @@
  *  - GET /mesh/routing/{id} returns a bare TrafficRoute (NOT enveloped).
  *  - All other endpoints embed `status` in their response body. */
 
-import { apiGet } from "@/lib/api.ts";
+import { apiGet, type RequestTargeting } from "@/lib/api.ts";
 import type {
   GoldenSignalsParams,
   GoldenSignalsResponse,
@@ -35,7 +35,8 @@ function goldenSignalsQueryString(params: GoldenSignalsParams): string {
 
 export const meshApi = {
   /** Detected mesh installations (returns `{ status }` envelope). */
-  status: () => apiGet<MeshStatusResponse>("/v1/mesh/status"),
+  status: (target?: RequestTargeting) =>
+    apiGet<MeshStatusResponse>("/v1/mesh/status", target),
 
   /** Traffic-routing CRDs across both meshes; `?namespace=` scopes the list. */
   routes: (opts?: NamespaceScope) =>
@@ -51,8 +52,9 @@ export const meshApi = {
 
   /** Per-service golden signals (RPS, error rate, latency quantiles).
    *  Wired in Phase C; consumed by Phase D's service-detail integration. */
-  goldenSignals: (params: GoldenSignalsParams) =>
+  goldenSignals: (params: GoldenSignalsParams, target?: RequestTargeting) =>
     apiGet<GoldenSignalsResponse>(
       `/v1/mesh/golden-signals${goldenSignalsQueryString(params)}`,
+      target,
     ),
 };

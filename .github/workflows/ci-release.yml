@@ -221,6 +221,7 @@ jobs:
             VERSION=${{ needs.version-tag.outputs.tag }}
             COMMIT=${{ steps.meta.outputs.commit }}
             BUILD_DATE=${{ steps.meta.outputs.date }}
+            BUILD_CACHE_SCOPE=release
           cache-from: type=gha,scope=backend
 
       - name: Scan backend image with Trivy
@@ -274,6 +275,7 @@ jobs:
             VERSION=${{ needs.version-tag.outputs.tag }}
             COMMIT=${{ steps.meta.outputs.commit }}
             BUILD_DATE=${{ steps.meta.outputs.date }}
+            BUILD_CACHE_SCOPE=release
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
 

@@ -40,6 +40,7 @@ import type {
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { FORM_CONTROL_CLASS } from "@/lib/wizard-constants.ts";
 import { LOCAL_CLUSTER_ID } from "@/src/lib/cluster.ts";
+import { firstBy } from "@/src/lib/first-by.ts";
 import {
   ensureRubrikStatus,
   reloadRubrikStatus,
@@ -494,7 +495,7 @@ function ConnectionForm({
 
 interface Lists {
   clusters: ClusterRecord[];
-  mappings: RubrikMapping[];
+  mappings: ReadonlyMap<string, RubrikMapping>;
   rsc: RscCluster[] | null;
   rscError: string | null;
 }
@@ -543,7 +544,7 @@ function Mappings({
     }
     setLists({
       clusters: clusters.value.data ?? [],
-      mappings: mappings.value.data ?? [],
+      mappings: firstBy(mappings.value.data ?? [], (m) => m.clusterId),
       rsc: rsc.status === "fulfilled" ? (rsc.value.data ?? []) : null,
       rscError:
         rsc.status === "rejected"
@@ -609,9 +610,7 @@ function Mappings({
               <MappingRow
                 key={mappingId(c)}
                 cluster={c}
-                mapping={lists.mappings.find(
-                  (m) => m.clusterId === mappingId(c),
-                )}
+                mapping={lists.mappings.get(mappingId(c))}
                 rsc={lists.rsc}
                 labels={labels}
                 revision={connection.revision ?? 0}

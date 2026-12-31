@@ -42,6 +42,7 @@ import (
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
+	"github.com/kubecenter/kubecenter/internal/seek"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
 	"github.com/kubecenter/kubecenter/internal/store"
 	"github.com/kubecenter/kubecenter/pkg/api"
@@ -536,6 +537,9 @@ func timePtr(t time.Time) *time.Time {
 // caller may see, newest first.
 //
 //	GET /velero/assurance/exceptions?state=open|resolved&limit=50&offset=0
+//
+// Alternatively supply cursor=start then metadata.continue to skip totals.
+// The access checks run again for every page.
 func (h *Handler) HandleListAssuranceExceptions(w http.ResponseWriter, r *http.Request) {
 	t, ok := h.assuranceGate(w, r)
 	if !ok {
@@ -598,6 +602,13 @@ func (h *Handler) HandleListAssuranceExceptions(w http.ResponseWriter, r *http.R
 		total = len(views)
 	}
 
+	if q.Cursor != nil {
+		if dropped {
+			q.Cursor.Next = ""
+		}
+		httputil.WriteJSON(w, http.StatusOK, map[string]any{"data": views, "metadata": map[string]string{"continue": q.Cursor.Next}})
+		return
+	}
 	httputil.WriteJSON(w, http.StatusOK, api.Response{Data: views, Metadata: &api.Metadata{Total: total}})
 }
 
@@ -626,6 +637,16 @@ func parseExceptionQuery(r *http.Request) (store.AssuranceExceptionQuery, string
 			return q, "offset must be a non-negative integer"
 		}
 		q.Offset = n
+	}
+	if v.Has("cursor") {
+		if v.Has("offset") {
+			return q, "cursor and offset cannot be combined"
+		}
+		page, err := seek.Parse(v.Get("cursor"), true)
+		if err != nil {
+			return q, "invalid page cursor"
+		}
+		q.Cursor = page
 	}
 	return q, ""
 }

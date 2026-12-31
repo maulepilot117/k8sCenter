@@ -115,30 +115,43 @@ func (h *Handler) handleListPods(w http.ResponseWriter, r *http.Request, user *a
 		return
 	}
 
-	var (
-		items     []any
-		truncated bool
-	)
+	var page []any
+	var token string
+	var total int
+	var truncated bool
 	clusterID := middleware.ClusterIDFromContext(r.Context())
 	if k8s.IsLocalClusterID(clusterID) {
-		items, err = podAdapter{}.ListFromCache(h.Informers, ns, sel)
+		items, err := cachedPods(h.Informers, ns, sel)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to list Pod", err.Error())
 			return
 		}
+		if filter.active() {
+			// Listers return a private slice of shared, read-only objects.
+			kept := items[:0]
+			for _, p := range items {
+				if filter[p.Status.Phase] {
+					kept = append(kept, p)
+				}
+			}
+			items = kept
+		}
+		total = len(items)
+		page, token = sortedPage(items, params.Limit, params.Continue)
 	} else {
 		var ok bool
+		var items []any
 		items, truncated, ok = h.listRemote(w, r, user, clusterID, podAdapter{}, podAdapter{}.DisplayName(), ns,
 			metav1.ListOptions{LabelSelector: sel.String(), FieldSelector: filter.fieldSelector()})
 		if !ok {
 			return
 		}
+		items = filter.filterPods(items)
+		total = len(items)
+		page, token = paginateAny(items, params.Limit, params.Continue)
 	}
-
-	items = filter.filterPods(items)
-	page, token := paginateAny(items, params.Limit, params.Continue)
 	projectPodPage(page, r.URL.Query().Get("table"))
-	writeListPage(w, page, len(items), token, truncated)
+	writeListPage(w, page, total, token, truncated)
 }
 
 // Only the response slice is replaced. Informer objects remain read-only.

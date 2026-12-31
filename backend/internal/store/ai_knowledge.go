@@ -398,26 +398,52 @@ func (s *AIStore) PurgeKnowledge(ctx context.Context) error {
 }
 
 func rewrapKnowledge(ctx context.Context, tx pgx.Tx, ring aiKeyring, limit int) (int, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text FROM ai_knowledge WHERE key_version<$1
-	    AND deleted_at IS NULL AND expires_at>statement_timestamp() ORDER BY key_version,id LIMIT $2 FOR UPDATE`, ring.Active, limit)
+	type lockedRow struct {
+		ID      string
+		Version int
+	}
+	rows, err := tx.Query(ctx, `SELECT id::text,key_version FROM ai_knowledge WHERE key_version<$1
+        AND deleted_at IS NULL AND expires_at>statement_timestamp() ORDER BY key_version,id LIMIT $2 FOR UPDATE`, ring.Active, limit)
 	if err != nil {
 		return 0, err
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	ids, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lockedRow])
 	if err != nil {
 		return 0, err
 	}
-	for _, id := range ids {
-		m, err := ring.knowledgeMeta(tx.QueryRow(ctx, "SELECT "+knowledgeFields+" FROM ai_knowledge WHERE id=$1", id))
-		if err != nil {
+	// Keep the original row locks and transaction across all chunks.
+	// Bound the decrypted working set even when rotating a thousand rows.
+	for chunk := range slices.Chunk(ids, 8) {
+		var batch pgx.Batch
+		for _, row := range chunk {
+			batch.Queue("SELECT "+knowledgeFields+" FROM ai_knowledge WHERE id=$1", row.ID)
+			batch.Queue(knowledgeBodySQL+" FOR UPDATE", row.ID, row.Version)
+		}
+		results := tx.SendBatch(ctx, &batch)
+		records := make([]knowledge.Memory, len(chunk))
+		for i, row := range chunk {
+			m, err := ring.knowledgeMeta(results.QueryRow())
+			if err == nil && (m.ID != row.ID || m.KeyVersion != row.Version) {
+				err = errAIRecord
+			}
+			if err == nil {
+				err = ring.loadKnowledgeBody(results.QueryRow(), &m)
+			}
+			if err != nil {
+				_ = results.Close()
+				return 0, err
+			}
+			records[i] = m
+		}
+		if err := results.Close(); err != nil {
 			return 0, err
 		}
-		if err := ring.loadKnowledgeBody(tx.QueryRow(ctx, knowledgeBodySQL, id, m.KeyVersion), &m); err != nil {
-			return 0, err
+		for i := range records {
+			if err := ring.writeKnowledge(ctx, tx, records[i], false); err != nil {
+				return 0, err
+			}
 		}
-		if err := ring.writeKnowledge(ctx, tx, m, false); err != nil {
-			return 0, err
-		}
+		clear(records)
 	}
 	return len(ids), nil
 }

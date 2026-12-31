@@ -196,3 +196,67 @@ test("unmounting stops the 30s refresh", async () => {
     globalThis.clearInterval = realClear;
   }
 });
+
+test("polling reuses positive detection, pauses hidden tabs and rechecks after errors", async () => {
+  const original = globalThis.setInterval;
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  let tick: () => Promise<void> = async () => {};
+  globalThis.setInterval = ((fn: () => Promise<void>, ms: number) => {
+    if (ms === 30_000) tick = fn;
+    return original(fn, ms);
+  }) as unknown as typeof setInterval;
+  try {
+    const options = {
+      detected: "both",
+      signals: (): Signals | Response => live,
+    };
+    const urls = stubFetch(options);
+    const view = render(<MeshGoldenSignals namespace="shop" service="web" />);
+    await waitFor(() => expect(urls.length).toBe(1));
+    expect(view.container.innerHTML).toBe("");
+    options.detected = "linkerd";
+    await act(async () => {
+      await tick();
+    });
+    await waitFor(() => body().getByText("13 req/s"));
+    await act(async () => {
+      await tick();
+    });
+    const probes = () => urls.filter((u) => u.includes("/mesh/status")).length;
+    expect(probes()).toBe(2);
+    const before = urls.length;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: true,
+    });
+    await act(async () => {
+      await tick();
+    });
+    expect(urls.length).toBe(before);
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: false,
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(probes()).toBe(3));
+    options.signals = () =>
+      Response.json({ error: { message: "denied" } }, { status: 403 });
+    await act(async () => {
+      await tick();
+    });
+    expect(view.container.innerHTML).toBe("");
+    options.detected = "";
+    await act(async () => {
+      await tick();
+    });
+    expect(probes()).toBe(4);
+    expect(view.container.innerHTML).toBe("");
+    view.unmount();
+  } finally {
+    globalThis.setInterval = original;
+    if (hidden) Object.defineProperty(document, "hidden", hidden);
+    else Reflect.deleteProperty(document, "hidden");
+  }
+});

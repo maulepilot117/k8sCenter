@@ -619,3 +619,29 @@ test("saving the pre-filled form shows the saved URL without the Helm note", asy
   body().getByText("Secret set.");
   unmount();
 });
+
+test("same-name clusters bind by id and retain the first duplicate mapping", async () => {
+  defaults(connection(), [
+    mapping(),
+    mapping({ rscClusterName: "later" }),
+    mapping({
+      clusterId: "c-2",
+      rscClusterId: RSC_B,
+      rscClusterName: "prod-west",
+    }),
+  ]);
+  routes["GET /api/v1/clusters"] = () =>
+    ok([
+      { id: "home", name: "edge", displayName: "", isLocal: true },
+      { id: "c-2", name: "edge", displayName: "", isLocal: false },
+    ]);
+  const view = render(<RubrikSettings />);
+  await settle();
+  expect(body().getByTestId("rubrik-mapping-local").textContent).toContain(
+    "Mapped to prod-east",
+  );
+  expect(body().getByTestId("rubrik-mapping-c-2").textContent).toContain(
+    "Mapped to prod-west",
+  );
+  view.unmount();
+});

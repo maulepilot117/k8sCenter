@@ -513,12 +513,52 @@ func (a *AssuranceService) reconcile(ctx context.Context, now time.Time, obs Obs
 	}
 	matched := make(map[uuid.UUID]bool, len(open))
 
+	// Only consecutive, independent repeats share a batch. Flush before
+	// a transition or a duplicate so failures never reorder writes.
+	batcher, _ := a.store.(interface {
+		ObserveExceptions(context.Context, time.Time, []store.AssuranceObservation) ([]error, error)
+	})
+	var pending []store.AssuranceObservation
+	var conditions []store.AssuranceCondition
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		outcomes, err := batcher.ObserveExceptions(ctx, now, pending)
+		if err != nil {
+			return err
+		}
+		for i, item := range pending {
+			if err := a.observationResult(item.ID, conditions[i], outcomes[i]); err != nil {
+				return err
+			}
+		}
+		clear(pending)
+		pending = pending[:0]
+		conditions = conditions[:0]
+		return nil
+	}
+
 	for _, f := range findings {
 		detail, err := json.Marshal(f.Detail)
 		if err != nil {
 			return fmt.Errorf("encode finding detail: %w", err)
 		}
 		if e, ok := openByKey[exceptionKey{Subject: f.Subject, Condition: f.Condition}]; ok {
+			if batcher != nil && !matched[e.ID] {
+				matched[e.ID] = true
+				pending = append(pending, store.AssuranceObservation{ID: e.ID, Severity: f.Severity, LastSuccessAt: f.Detail.LastSuccessAt, Detail: detail})
+				conditions = append(conditions, f.Condition)
+				if len(pending) == store.AssuranceObservationBatchSize {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if err := flush(); err != nil {
+				return err
+			}
 			matched[e.ID] = true
 			if err := a.observe(ctx, e.ID, now, f, detail); err != nil {
 				return err
@@ -527,6 +567,9 @@ func (a *AssuranceService) reconcile(ctx context.Context, now time.Time, obs Obs
 		}
 		if f.Hold {
 			continue
+		}
+		if err := flush(); err != nil {
+			return err
 		}
 		got, opened, err := a.store.OpenExceptionAndEnqueue(ctx, store.BackupAssuranceException{
 			ID:               uuid.New(),
@@ -570,16 +613,25 @@ func (a *AssuranceService) reconcile(ctx context.Context, now time.Time, obs Obs
 		}
 	}
 
+	if err := flush(); err != nil {
+		return err
+	}
 	if obs.Collection != CollectionOK {
 		return nil
 	}
+	var schedules map[Subject]struct{}
 	for _, e := range open {
 		if matched[e.ID] {
 			continue
 		}
 		reason := store.AssuranceResolutionConditionCleared
-		if e.SubjectKind == store.ScopeSchedule && !scheduleObserved(obs, e) {
-			reason = store.AssuranceResolutionSubjectAbsent
+		if e.SubjectKind == store.ScopeSchedule {
+			if schedules == nil {
+				schedules = observedSchedules(obs)
+			}
+			if _, ok := schedules[keyOfException(e).Subject]; !ok {
+				reason = store.AssuranceResolutionSubjectAbsent
+			}
 		}
 		resolved, err := a.store.ResolveExceptionAndEnqueue(ctx, e.ID, now, reason)
 		if err != nil {
@@ -602,28 +654,30 @@ func (a *AssuranceService) reconcile(ctx context.Context, now time.Time, obs Obs
 // resolution and the delivery drain on every tick.
 func (a *AssuranceService) observe(ctx context.Context, id uuid.UUID, now time.Time, f Finding, detail []byte) error {
 	err := a.store.ObserveException(ctx, id, now, f.Severity, f.Detail.LastSuccessAt, detail)
+	return a.observationResult(id, f.Condition, err)
+}
+
+func (a *AssuranceService) observationResult(id uuid.UUID, condition store.AssuranceCondition, err error) error {
 	switch {
 	case errors.Is(err, store.ErrAssuranceExceptionNotOpen):
 		a.logger.Debug("backup assurance: exception closed before observation", "id", id)
 		return nil
 	case errors.Is(err, store.ErrAssuranceObservationInvalid):
-		a.logger.Error("backup assurance: evaluator produced an unstorable observation", "id", id, "condition", f.Condition, "error", err)
+		a.logger.Error("backup assurance: evaluator produced an unstorable observation", "id", id, "condition", condition, "error", err)
 		return nil
 	}
 	return err
 }
 
-// scheduleObserved reports whether e's schedule subject, by namespace, name
-// AND uid, is in the inventory. A recreated schedule has a new uid and so
-// does not keep its predecessor's exception alive (R1 / KTD3).
-func scheduleObserved(obs Observation, e store.BackupAssuranceException) bool {
+// Include UID so a recreated schedule does not keep its predecessor's
+// exception alive. Only build the index for a complete collection.
+func observedSchedules(obs Observation) map[Subject]struct{} {
+	set := make(map[Subject]struct{}, len(obs.Schedules))
 	for i := range obs.Schedules {
 		s := &obs.Schedules[i]
-		if s.Namespace == e.SubjectNamespace && s.Name == e.SubjectName && s.UID == e.SubjectUID {
-			return true
-		}
+		set[Subject{Kind: store.ScopeSchedule, Namespace: s.Namespace, Name: s.Name, UID: s.UID}] = struct{}{}
 	}
-	return false
+	return set
 }
 
 // drainDeliveries claims up to a batch of pending intents and sends each

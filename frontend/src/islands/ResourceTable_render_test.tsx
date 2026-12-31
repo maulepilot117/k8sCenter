@@ -3,6 +3,7 @@ import { within } from "@testing-library/react";
 import { setAccessToken } from "@/lib/api.ts";
 import type { K8sResource } from "@/lib/k8s-types.ts";
 import { disconnectWS } from "@/src/lib/ws.ts";
+import { hydrate } from "@/src/test-utils/hydrate.tsx";
 import {
   act,
   body,
@@ -100,6 +101,52 @@ afterAll(() => {
   globalThis.requestAnimationFrame = bunRaf;
   globalThis.cancelAnimationFrame = bunCancelRaf;
   setAccessToken(null);
+});
+
+test("permissions restored before hydration update controls without replacing the table", async () => {
+  const { useAuth } = await import("@/lib/auth.ts");
+  const { rbac } = useAuth();
+  const original = rbac.peek();
+  stubList([pod("alpha")]);
+  try {
+    for (const createHref of [undefined, "/new"]) {
+      rbac.value = null;
+      const page = await hydrate(
+        () => (
+          <ResourceTable
+            kind="pods"
+            title="Pods"
+            enableWS={false}
+            createHref={createHref}
+          />
+        ),
+        {
+          restore: () => {
+            rbac.value = { clusterScoped: {}, namespaces: {} };
+          },
+        },
+      );
+      try {
+        expect(page.errors).toEqual([]);
+        const table = within(page.container);
+        await waitFor(() => table.getByText("alpha"));
+        expect(table.queryByTitle("Actions")).toBeNull();
+        expect(table.queryByText("New Pod")).toBeNull();
+        await act(async () => {
+          rbac.value = {
+            clusterScoped: {},
+            namespaces: { default: { pods: ["delete", "create"] } },
+          };
+        });
+        table.getByTitle("Actions");
+        if (createHref) table.getByText("New Pod");
+      } finally {
+        page.done();
+      }
+    }
+  } finally {
+    rbac.value = original;
+  }
 });
 
 test("the toolbar count reads N of M match only while a filter narrows the list", async () => {
@@ -554,4 +601,24 @@ test("sparse remote pages remain pageable and a capped list warns instead of rep
   } finally {
     switchCluster(original.clusterId, original.generation);
   }
+});
+
+test("rapid mixed-case searches pick up a replaced row with the same UID", async () => {
+  const { view, sock } = await mountWithSocket(
+    names(0, 300).map((n) => pod(n)),
+  );
+  const search = view.getByPlaceholderText("Search pods...");
+  await act(async () => {
+    fireEvent.input(search, { target: { value: "DeFaUlt" } });
+  });
+  await waitFor(() => view.getByText("burst-000"));
+  await act(async () => {
+    fireEvent.input(search, { target: { value: "NE" } });
+    sock.receive(event("MODIFIED", pod("New-Name", "burst-000")));
+    flushFrame();
+    fireEvent.input(search, { target: { value: " nEW-N " } });
+  });
+  await waitFor(() => view.getByText("New-Name"));
+  expect(view.queryByText("burst-000")).toBeNull();
+  expect(view.getByTestId("toolbar-count").textContent).toBe("1 of 300 match");
 });

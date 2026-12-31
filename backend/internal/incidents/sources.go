@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/kubecenter/kubecenter/internal/diagnostics"
+	"github.com/kubecenter/kubecenter/internal/eventwindow"
 	"github.com/kubecenter/kubecenter/internal/k8s/resources"
 	"github.com/kubecenter/kubecenter/internal/topology"
 )
@@ -523,11 +524,11 @@ func (s *eventsSource) Collect(ctx context.Context, req CaptureRequest) (SourceR
 	}
 	opts := metav1.ListOptions{FieldSelector: selector.String(), Limit: maxEventsPerCapture}
 	var (
-		window      []corev1.Event // the newest maxEventsPerCapture seen so far
-		tuples      []string       // digest input over every matching event fetched
-		matched     int            // matching events fetched, before the window cut
-		more        bool           // stopped at the ceiling or the deadline
-		interrupted bool           // the continue token expired mid-paging
+		window      = eventwindow.New(maxEventsPerCapture, false)
+		tuples      []string // digest input over every matching event fetched
+		matched     int      // matching events fetched, before the window cut
+		more        bool     // stopped at the ceiling or the deadline
+		interrupted bool     // the continue token expired mid-paging
 		pages       int
 	)
 	for pages < maxEventPages {
@@ -554,6 +555,7 @@ func (s *eventsSource) Collect(ctx context.Context, req CaptureRequest) (SourceR
 			break
 		}
 		pages++
+		window.Reserve(len(list.Items))
 		// The server applied the selector; it is re-applied here so a list
 		// that ignores field selectors (a fake, a lenient proxy) can never
 		// attach another object's events to this target.
@@ -566,10 +568,9 @@ func (s *eventsSource) Collect(ctx context.Context, req CaptureRequest) (SourceR
 				continue
 			}
 			tuples = append(tuples, eventTuple(ev))
-			window = append(window, *ev)
+			window.Add(ev, eventObservedAt(ev))
 			matched++
 		}
-		window = newestEvents(window, maxEventsPerCapture)
 		if list.Continue == "" {
 			break
 		}
@@ -587,7 +588,7 @@ func (s *eventsSource) Collect(ctx context.Context, req CaptureRequest) (SourceR
 	// storm may not dedupe (a different prefix was fetched); the page
 	// ceiling keeps the common case deterministic.
 	windowCut := matched > maxEventsPerCapture
-	projected := projectEvents(s.redactor, window, tuples, more || interrupted || windowCut, secretDerived)
+	projected := projectEvents(s.redactor, window.Events(), tuples, more || interrupted || windowCut, secretDerived)
 	var causes []string
 	if interrupted {
 		causes = append(causes, detailListInterrupted)
@@ -740,6 +741,18 @@ func projectEvents(r *Redactor, events []corev1.Event, tuples []string, more, se
 	truncated = truncated || tm.truncated
 	sizeCut = tm.truncated
 	payload := eventListPayload{Events: summaries, Observed: len(events), Truncated: truncated}
+	// The redacted strings alone are a lower bound on their JSON size:
+	// escaping can only grow them. Skip only provably impossible rungs
+	// of the original halving ladder. The final marshal remains authoritative.
+	var minimum [maxEventsPerCapture + 1]int
+	for i, s := range summaries {
+		ref := s.InvolvedObject
+		minimum[i+1] = minimum[i] + len(s.Type) + len(s.Reason) + len(s.Message) + len(s.SourceComponent) + len(ref.Kind) + len(ref.Name) + len(ref.UID)
+	}
+	for len(payload.Events) > 0 && minimum[len(payload.Events)] > r.maxBytes {
+		truncated, sizeCut = true, true
+		payload.Events = payload.Events[:len(payload.Events)/2]
+	}
 	var b []byte
 	for {
 		payload.Truncated = truncated

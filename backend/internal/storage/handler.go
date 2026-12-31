@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -317,7 +318,10 @@ func (h *Handler) HandleListSnapshots(w http.ResponseWriter, r *http.Request) {
 		res = dynClient.Resource(volumeSnapshotGVR)
 	}
 
-	list, err := res.List(r.Context(), metav1.ListOptions{})
+	snapshots := []SnapshotInfo{}
+	err := walkSnapshotPages(r.Context(), res, func(item *unstructured.Unstructured) {
+		snapshots = append(snapshots, buildSnapshotInfo(item.Object))
+	})
 	if err != nil {
 		if h.resourceRemoved(r, user, err, volumeSnapshotGVR) {
 			writeSnapshotsUnavailable(w, string(k8s.ReasonDiscoveryMissing))
@@ -326,11 +330,6 @@ func (h *Handler) HandleListSnapshots(w http.ResponseWriter, r *http.Request) {
 		h.Logger.Error("failed to list volume snapshots", "error", err, "namespace", ns)
 		writeClusterError(w, r, err, http.StatusBadGateway, "failed to list volume snapshots")
 		return
-	}
-
-	snapshots := make([]SnapshotInfo, 0, len(list.Items))
-	for _, item := range list.Items {
-		snapshots = append(snapshots, buildSnapshotInfo(item.Object))
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
@@ -396,14 +395,9 @@ func (h *Handler) getSnapshotDrivers(r *http.Request) map[string]bool {
 	if dynClient == nil {
 		return result
 	}
-	list, err := dynClient.Resource(volumeSnapshotClassGVR).List(r.Context(), metav1.ListOptions{})
-	if err != nil {
-		return result
-	}
-	for _, item := range list.Items {
-		if driver, ok := item.Object["driver"].(string); ok {
-			result[driver] = true
-		}
+	drivers, err := snapshotDriverNames(r.Context(), dynClient.Resource(volumeSnapshotClassGVR))
+	if err == nil {
+		return drivers
 	}
 	return result
 }
@@ -734,19 +728,8 @@ func (h *Handler) HandleListSnapshotClasses(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	list, err := dynClient.Resource(volumeSnapshotClassGVR).List(r.Context(), metav1.ListOptions{})
-	if err != nil {
-		if h.resourceRemoved(r, user, err, volumeSnapshotClassGVR) {
-			writeSnapshotsUnavailable(w, string(k8s.ReasonDiscoveryMissing))
-			return
-		}
-		h.Logger.Error("failed to list volume snapshot classes", "error", err)
-		writeClusterError(w, r, err, http.StatusBadGateway, "failed to list volume snapshot classes")
-		return
-	}
-
-	classes := make([]map[string]any, 0, len(list.Items))
-	for _, item := range list.Items {
+	classes := []map[string]any{}
+	err := walkSnapshotPages(r.Context(), dynClient.Resource(volumeSnapshotClassGVR), func(item *unstructured.Unstructured) {
 		name, _, _ := unstructured.NestedString(item.Object, "metadata", "name")
 		driver, _, _ := unstructured.NestedString(item.Object, "driver")
 		deletionPolicy, _, _ := unstructured.NestedString(item.Object, "deletionPolicy")
@@ -761,10 +744,62 @@ func (h *Handler) HandleListSnapshotClasses(w http.ResponseWriter, r *http.Reque
 			"deletionPolicy": deletionPolicy,
 			"isDefault":      isDefault,
 		})
+	})
+	if err != nil {
+		if h.resourceRemoved(r, user, err, volumeSnapshotClassGVR) {
+			writeSnapshotsUnavailable(w, string(k8s.ReasonDiscoveryMissing))
+			return
+		}
+		h.Logger.Error("failed to list volume snapshot classes", "error", err)
+		writeClusterError(w, r, err, http.StatusBadGateway, "failed to list volume snapshot classes")
+		return
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
 		"data":     classes,
 		"metadata": map[string]any{"total": len(classes), "available": true},
 	})
+}
+
+// walkSnapshotPages retains one raw page at a time. The caller owns the
+// projected output and discards it on any error, including expired cursors.
+func walkSnapshotPages(ctx context.Context, res dynamic.ResourceInterface, visit func(*unstructured.Unstructured)) error {
+	opts := metav1.ListOptions{Limit: k8s.RemoteListPageSize}
+	seen := make(map[string]struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		page, err := res.List(ctx, opts)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for i := range page.Items {
+			visit(&page.Items[i])
+		}
+		opts.Continue = page.GetContinue()
+		if opts.Continue == "" {
+			return ctx.Err()
+		}
+		if _, ok := seen[opts.Continue]; ok {
+			return errors.New("snapshot list returned a repeated continuation token")
+		}
+		seen[opts.Continue] = struct{}{}
+	}
+}
+
+func snapshotDriverNames(ctx context.Context, res dynamic.ResourceInterface) (map[string]bool, error) {
+	drivers := map[string]bool{}
+	err := walkSnapshotPages(ctx, res, func(item *unstructured.Unstructured) {
+		if driver, ok := item.Object["driver"].(string); ok {
+			drivers[driver] = true
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return drivers, nil
 }

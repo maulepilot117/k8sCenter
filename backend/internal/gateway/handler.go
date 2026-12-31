@@ -868,12 +868,17 @@ const maxResolveConcurrency = 10
 // specifies. Best effort: bounded by a 2s timeout and maxResolveConcurrency,
 // and a lookup that fails leaves its ref unresolved.
 func (h *Handler) resolveRelationships(ctx context.Context, user *auth.User, dynClient dynamic.Interface, routeNs string, parentRefs []ParentRef, backendRefs ...[]BackendRef) {
+	if ctx.Err() != nil {
+		return
+	}
 	// Resolve a typed client only when there is a Service to look up.
-	var serviceRefs []*BackendRef
+	type target struct{ namespace, name string }
+	serviceRefs := make(map[target][]*BackendRef)
 	for _, refs := range backendRefs {
 		for i := range refs {
 			if refs[i].Kind == "Service" || refs[i].Kind == "" {
-				serviceRefs = append(serviceRefs, &refs[i])
+				key := target{cmp.Or(refs[i].Namespace, routeNs), refs[i].Name}
+				serviceRefs[key] = append(serviceRefs[key], &refs[i])
 			}
 		}
 	}
@@ -893,32 +898,48 @@ func (h *Handler) resolveRelationships(ctx context.Context, user *auth.User, dyn
 	sem := make(chan struct{}, maxResolveConcurrency)
 	var wg sync.WaitGroup
 	run := func(label string, fn func()) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			recoverutil.Safe(h.Logger, label, func() {
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				fn()
-			})
-		}()
-	}
-
-	for i := range parentRefs {
-		ref := &parentRefs[i]
-		run("gateway resolve-parent-gateway", func() {
-			gw, err := dynClient.Resource(GatewayGVR).Namespace(cmp.Or(ref.Namespace, routeNs)).Get(ctx, ref.Name, metav1.GetOptions{})
-			if err == nil {
-				ref.GatewayConditions = extractConditions(gw.Object, "status", "conditions")
+		// Reserve a slot before spawning, so distinct targets do not
+		// accumulate waiting goroutines after the request times out.
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case sem <- struct{}{}:
+		}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			if ctx.Err() == nil {
+				recoverutil.Safe(h.Logger, label, fn)
 			}
 		})
 	}
 
-	for _, ref := range serviceRefs {
-		run("gateway resolve-backend-service", func() {
-			_, err := cs.CoreV1().Services(cmp.Or(ref.Namespace, routeNs)).Get(ctx, ref.Name, metav1.GetOptions{})
+	gateways := make(map[target][]*ParentRef)
+	for i := range parentRefs {
+		ref := &parentRefs[i]
+		key := target{cmp.Or(ref.Namespace, routeNs), ref.Name}
+		gateways[key] = append(gateways[key], ref)
+	}
+	for key, refs := range gateways {
+		run("gateway resolve-parent-gateway", func() {
+			gw, err := dynClient.Resource(GatewayGVR).Namespace(key.namespace).Get(ctx, key.name, metav1.GetOptions{})
 			if err == nil {
-				ref.Resolved = true
+				conditions := extractConditions(gw.Object, "status", "conditions")
+				for _, ref := range refs {
+					ref.GatewayConditions = conditions
+				}
+			}
+		})
+	}
+	for key, refs := range serviceRefs {
+		run("gateway resolve-backend-service", func() {
+			_, err := cs.CoreV1().Services(key.namespace).Get(ctx, key.name, metav1.GetOptions{})
+			if err == nil {
+				for _, ref := range refs {
+					ref.Resolved = true
+				}
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 import {
   type ReactNode,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -53,6 +54,7 @@ import { eventScope } from "@/src/lib/operations-link.ts";
 import { getCount, resourceCounts } from "@/src/lib/resource-counts.ts";
 import { batch } from "@/src/lib/signals.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
+import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
@@ -700,20 +702,10 @@ export default function ResourceTableIsland({
     [kind],
   );
 
-  // Client-side filter + sort
-  const displayed = useMemo(() => {
+  // Sorting is independent of the query. Keep scope, status, and live row
+  // replacements synchronous, deferring only the text on large tables.
+  const sorted = useMemo(() => {
     let filtered = items;
-
-    // Search filter
-    const q = search.toLowerCase().trim();
-    if (q) {
-      filtered = filtered.filter((r) => {
-        const name = r.metadata.name.toLowerCase();
-        const namespace = (r.metadata.namespace ?? "").toLowerCase();
-        return name.includes(q) || namespace.includes(q);
-      });
-    }
-
     // Status filter
     if (statusFilter !== "all" && showFilterChips) {
       filtered = filtered.filter((r) => getResourceStatus(r) === statusFilter);
@@ -741,13 +733,39 @@ export default function ResourceTableIsland({
     });
   }, [
     items,
-    search,
     statusFilter,
     showFilterChips,
     getResourceStatus,
     sortKey,
     sortDir,
   ]);
+
+  // Scope changes discard the index. Live updates replace immutable rows,
+  // letting the weak keys for old versions be collected.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: explicitly reset on scope and permission changes
+  const fields = useMemo(
+    () => new WeakMap<K8sResource, [string, string]>(),
+    [kind, ns, cluster, epoch, rbacValue],
+  );
+  const immediate = items.length <= 250;
+  const deferred = useDeferredValue(immediate ? null : search);
+  const query = (immediate ? search : (deferred ?? search))
+    .toLowerCase()
+    .trim();
+  const displayed = useMemo(() => {
+    if (!query) return sorted;
+    return sorted.filter((row) => {
+      let text = fields.get(row);
+      if (!text) {
+        text = [
+          row.metadata.name.toLowerCase(),
+          (row.metadata.namespace ?? "").toLowerCase(),
+        ];
+        fields.set(row, text);
+      }
+      return text[0].includes(query) || text[1].includes(query);
+    });
+  }, [sorted, fields, query]);
 
   // Navigate to detail page on row click
   const handleRowClick = useCallback(
@@ -923,10 +941,15 @@ export default function ResourceTableIsland({
         title,
       });
 
-  // Filter actions by k8s permissions for the current namespace
+  // The session may restore permissions before this island hydrates. Keep
+  // permission-dependent controls out of both initial renders so the table
+  // has the same columns until React takes over.
+  const isClient = useIsClient();
+  const canCreate =
+    isClient && createHref && canPerformCheck(rbacValue, kind, "create", ns);
   const actions = useMemo(
-    () => getVisibleActions(kind, ns, rbacValue),
-    [kind, ns, rbacValue],
+    () => (isClient ? getVisibleActions(kind, ns, rbacValue) : []),
+    [isClient, kind, ns, rbacValue],
   );
 
   // The aggregate grant controls the presence of a column, never the
@@ -1160,7 +1183,7 @@ export default function ResourceTableIsland({
               <path d="M14 2v4h-4" />
             </svg>
           </button>
-          {createHref && canPerformCheck(rbacValue, kind, "create", ns) && (
+          {canCreate && (
             <a
               href={createHref}
               style={{

@@ -490,7 +490,10 @@ func TestESOHistory_QueryPage_ContextCancelled(t *testing.T) {
 // "$3 IS NULL OR (attempt_at, id) < (...)", whose generic plan moved the row
 // comparison into a post-scan Filter.
 func TestESOHistory_PageSQL_KeysetUnderGenericPlan(t *testing.T) {
-	pool := testDB(t)
+	// Statistics on the tiny shared table vary with prior test runs. A bitmap
+	// scan on attempt_at can legitimately win there even for seekable SQL.
+	// Exercise the real migrated indexes with long histories in isolation.
+	m, pool := migrationScratchDB(t)
 	ctx := t.Context()
 
 	var serverVersion int
@@ -499,6 +502,19 @@ func TestESOHistory_PageSQL_KeysetUnderGenericPlan(t *testing.T) {
 	}
 	if serverVersion < 160000 {
 		t.Skipf("EXPLAIN (GENERIC_PLAN) needs PostgreSQL 16+; server is %d", serverVersion)
+	}
+
+	if err := m.Up(); err != nil {
+		t.Fatalf("migrating history fixture: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO eso_sync_history (cluster_id, uid, namespace, name, attempt_at, outcome)
+		SELECT 'local', 'uid-' || n, 'apps', 'db', now() - i * interval '1 minute', 'success'
+		FROM generate_series(1, 10) AS n CROSS JOIN generate_series(1, 1000) AS i`); err != nil {
+		t.Fatalf("seeding history fixture: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "ANALYZE eso_sync_history"); err != nil {
+		t.Fatalf("analyzing history fixture: %v", err)
 	}
 
 	tests := []struct {
@@ -519,10 +535,7 @@ func TestESOHistory_PageSQL_KeysetUnderGenericPlan(t *testing.T) {
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
 
-			// The shared test table is small, so a sequential scan is the
-			// cheapest plan and would hide the question. Disabling it asks
-			// what the planner does when it must use an index, which is the
-			// production situation for an object with a long history.
+			// Check index eligibility without ruling out competing indexes.
 			if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
 				t.Fatalf("disabling seqscan: %v", err)
 			}

@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
@@ -141,6 +142,11 @@ func ApplyDocumentsObserved(
 		Results: make([]ApplyResult, 0, len(docs)),
 	}
 	observed := observe != nil
+	// Keep only the last successful core/v1 mapping in this apply. Any
+	// other lookup (including a CRD or a discovery miss) invalidates it.
+	if len(docs) > 1 {
+		mapper = &batchMapper{RESTMapper: mapper}
+	}
 
 	// stopText is the error every document from the stop point on carries;
 	// empty while the apply is running.
@@ -176,6 +182,26 @@ func ApplyDocumentsObserved(
 	resp.Summary.Total = len(resp.Results)
 
 	return resp
+}
+
+type batchMapper struct {
+	meta.RESTMapper
+	last *meta.RESTMapping
+}
+
+func (m *batchMapper) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
+	stable := gk.Group == "" && len(versions) == 1 && versions[0] == "v1"
+	if stable && m.last != nil && m.last.GroupVersionKind == gk.WithVersion("v1") {
+		copy := *m.last
+		return &copy, nil
+	}
+	m.last = nil
+	mapping, err := m.RESTMapper.RESTMapping(gk, versions...)
+	if err == nil && stable && mapping != nil {
+		copy := *mapping
+		m.last = &copy
+	}
+	return mapping, err
 }
 
 // notAppliedResult reports a document the apply never sent to the cluster.

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 )
@@ -209,7 +208,7 @@ func (ac *AccessChecker) check(ctx context.Context, key accessCacheKey, groups [
 	if fresh, _ := ctx.Value(freshAccessKey{}).(bool); fresh {
 		return ac.review(ctx, key, groups)
 	}
-	key.groups = sortedGroups(groups)
+	key.groups = auth.GroupKey(ctx, groups)
 	ac.flightMu.Lock()
 	key.revision = ac.revisions[key.clusterID]
 	if val, ok := ac.cache.Load(key); ok {
@@ -420,24 +419,6 @@ func (ac *AccessChecker) StartCacheSweeper(ctx context.Context) {
 			}
 		}
 	}()
-}
-
-// sortedGroups returns a deterministic string representation of a groups slice
-// for use as a cache key. Groups are sorted to ensure consistent keying.
-func sortedGroups(groups []string) string {
-	if len(groups) == 0 {
-		return ""
-	}
-	sorted := make([]string, len(groups))
-	copy(sorted, groups)
-	sort.Strings(sorted)
-	var key strings.Builder
-	for _, group := range sorted {
-		key.WriteString(strconv.Itoa(len(group)))
-		key.WriteByte(':')
-		key.WriteString(group)
-	}
-	return key.String()
 }
 
 // apiGroupForResource returns the API group for common resource types.

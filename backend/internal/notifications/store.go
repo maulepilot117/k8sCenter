@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/kubecenter/kubecenter/internal/seek"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
+	"github.com/kubecenter/kubecenter/internal/retention"
+	"github.com/kubecenter/kubecenter/internal/seek"
 	"github.com/kubecenter/kubecenter/internal/store"
 )
 
@@ -536,21 +538,10 @@ var pruneBatchSize int64 = 5000
 // batches. Returns count deleted.
 func (s *Store) PruneOlderThan(ctx context.Context, age time.Duration) (int64, error) {
 	cutoff := time.Now().Add(-age)
-	var total int64
-	for {
-		tag, err := s.pool.Exec(ctx,
-			`DELETE FROM nc_notifications WHERE id IN (
-			     SELECT id FROM nc_notifications WHERE created_at < $1 ORDER BY created_at LIMIT $2)`,
-			cutoff, pruneBatchSize)
-		if err != nil {
-			return total, fmt.Errorf("prune notifications: %w", err)
-		}
-		n := tag.RowsAffected()
-		total += n
-		if n < pruneBatchSize {
-			return total, nil
-		}
-	}
+	return retention.Sweep(ctx, s.pool,
+		`DELETE FROM nc_notifications WHERE id IN (
+            SELECT id FROM nc_notifications WHERE created_at < $1 ORDER BY created_at LIMIT $2)`,
+		cutoff, pruneBatchSize)
 }
 
 // RecentBySource returns the most-recent persisted notification per

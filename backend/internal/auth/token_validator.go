@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // EpochCacheTTL bounds how long a cached session epoch is trusted.
@@ -63,7 +65,8 @@ type TokenValidator struct {
 	cache map[string]epochEntry
 	// gen counts InvalidateEpoch calls. A lookup that overlapped one may
 	// have read the value from before the write, so it is not cached.
-	gen uint64
+	gen   uint64
+	reads singleflight.Group
 }
 
 type epochEntry struct {
@@ -170,20 +173,36 @@ func (v *TokenValidator) currentEpoch(ctx context.Context, userID string) (epoch
 		return e.epoch, e.gone, nil
 	}
 
+	// Invalidation changes the flight key under the cache lock. A request
+	// starting after sign-out must never join a pre-sign-out read. Only
+	// the account read is shared; each caller checks its own token.
+	key := fmt.Sprintf("%d:%s", startGen, userID)
+	result, err, _ := v.reads.Do(key, func() (any, error) {
+		return v.lookupEpoch(ctx, userID, startGen, now)
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	entry := result.(epochEntry)
+	return entry.epoch, entry.gone, nil
+}
+
+func (v *TokenValidator) lookupEpoch(ctx context.Context, userID string, startGen uint64, now time.Time) (epochEntry, error) {
 	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), epochLookupTimeout)
 	defer cancel()
-	epoch, err = v.epochs.SessionEpoch(lookupCtx, userID)
+	epoch, err := v.epochs.SessionEpoch(lookupCtx, userID)
+	entry := epochEntry{epoch: epoch, fetched: now}
 	switch {
 	case errors.Is(err, ErrUserNotFound):
-		gone = true
+		entry.gone = true
 	case err != nil:
-		return 0, false, fmt.Errorf("%w: %w", ErrSessionCheckUnavailable, err)
+		return epochEntry{}, fmt.Errorf("%w: %w", ErrSessionCheckUnavailable, err)
 	}
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.gen != startGen {
-		return epoch, gone, nil
+		return entry, nil
 	}
 	if len(v.cache) >= maxEpochCacheEntries {
 		for id, old := range v.cache {
@@ -192,6 +211,6 @@ func (v *TokenValidator) currentEpoch(ctx context.Context, userID string) (epoch
 			}
 		}
 	}
-	v.cache[userID] = epochEntry{epoch: epoch, gone: gone, fetched: now}
-	return epoch, gone, nil
+	v.cache[userID] = entry
+	return entry, nil
 }

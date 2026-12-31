@@ -192,6 +192,7 @@ class _ListBodyState extends ConsumerState<_ListBody> with RefreshGuardMixin {
   // field changes (items identity / namespace / severity / scanner /
   // search).
   List<WorkloadVulnSummary>? _lastItems;
+  late List<int> _orderedIndices;
   List<String>? _haystacks;
   List<WorkloadVulnSummary>? _cachedFiltered;
   SeverityFilter? _cachedFilterSeverity;
@@ -337,6 +338,17 @@ class _ListBodyState extends ConsumerState<_ListBody> with RefreshGuardMixin {
 
     if (!identical(_lastItems, items)) {
       _lastItems = items;
+      // Keep the web severity and name ordering for the whole snapshot.
+      // Equal keys retain their source order across scanner/search changes.
+      _orderedIndices = List<int>.generate(items.length, (i) => i)
+        ..sort((i, j) {
+          final a = items[i];
+          final b = items[j];
+          final score = b.total.severityScore.compareTo(a.total.severityScore);
+          if (score != 0) return score;
+          final name = a.name.compareTo(b.name);
+          return name != 0 ? name : i.compareTo(j);
+        });
       _haystacks = items.map((w) {
         final imgs = w.images.map((i) => i.image).join(' ');
         return '${w.namespace} ${w.kind} ${w.name} $imgs'.toLowerCase();
@@ -353,7 +365,7 @@ class _ListBodyState extends ConsumerState<_ListBody> with RefreshGuardMixin {
 
     final hs = _haystacks!;
     final out = <WorkloadVulnSummary>[];
-    for (var i = 0; i < items.length; i++) {
+    for (final i in _orderedIndices) {
       final w = items[i];
       if (widget.scannerFilter != null && w.scanner != widget.scannerFilter) {
         continue;
@@ -362,15 +374,6 @@ class _ListBodyState extends ConsumerState<_ListBody> with RefreshGuardMixin {
       if (q.isNotEmpty && !hs[i].contains(q)) continue;
       out.add(w);
     }
-
-    // Sort by critical+high descending — same comparator as the web's
-    // `frontend/islands/VulnerabilityDashboard.tsx`. Tiebreaker on name
-    // for deterministic test fixtures.
-    out.sort((a, b) {
-      final c = b.total.severityScore.compareTo(a.total.severityScore);
-      if (c != 0) return c;
-      return a.name.compareTo(b.name);
-    });
 
     _cachedFiltered = out;
     _cachedFilterSeverity = widget.severityFilter;

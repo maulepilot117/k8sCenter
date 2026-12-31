@@ -8,12 +8,14 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/kubecenter/kubecenter/internal/audit"
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/k8s"
+	"github.com/kubecenter/kubecenter/internal/recoverutil"
 	"github.com/kubecenter/kubecenter/internal/server/middleware"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -233,35 +235,33 @@ func (h *GenericCRDHandler) batchCRDListAccess(ctx context.Context, user *auth.U
 	allowed := make(map[string]bool, len(keys))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, crdAccessConcurrency)
-
-	for _, k := range keys {
-		wg.Add(1)
-		go func(k crdAccessKey) {
-			defer wg.Done()
-
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				return
+	var next atomic.Int64
+	for range min(crdAccessConcurrency, len(keys)) {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				i := int(next.Add(1) - 1)
+				if i >= len(keys) {
+					return
+				}
+				k := keys[i]
+				recoverutil.Safe(h.Logger, "CRD list access", func() {
+					ok, err := h.AccessChecker.CanAccessGroupResource(
+						ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups,
+						"list", k.group, k.resource, "",
+					)
+					if err != nil {
+						h.Logger.Warn("CRD RBAC check failed; omitting",
+							"group", k.group, "resource", k.resource, "error", err)
+						return
+					}
+					if ok {
+						mu.Lock()
+						allowed[k.group+"/"+k.resource] = true
+						mu.Unlock()
+					}
+				})
 			}
-
-			ok, err := h.AccessChecker.CanAccessGroupResource(
-				ctx, clusterID, user.KubernetesUsername, user.KubernetesGroups,
-				"list", k.group, k.resource, "",
-			)
-			if err != nil {
-				h.Logger.Warn("CRD RBAC check failed; omitting",
-					"group", k.group, "resource", k.resource, "error", err)
-				return
-			}
-			if ok {
-				mu.Lock()
-				allowed[k.group+"/"+k.resource] = true
-				mu.Unlock()
-			}
-		}(k)
+		})
 	}
 	wg.Wait()
 	return allowed

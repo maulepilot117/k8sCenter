@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
@@ -57,6 +57,7 @@ import {
 import { ToolRegistry } from "@/src/components/ai/ToolRegistry.tsx";
 import { WorkflowEditor } from "@/src/components/ai/WorkflowEditor.tsx";
 import { type PinnedScope, useAIScope } from "@/src/lib/ai-session.ts";
+import { byRevision } from "@/src/lib/first-by.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
@@ -1298,6 +1299,14 @@ function Grants({
 }) {
   const agents = useAdminCatalog("agents", policy.clusterId);
   const settings = { ...base, agents: agents.rows ?? [] };
+  const routes = useMemo(
+    () => byRevision(base.connections),
+    [base.connections],
+  );
+  const agentsByRevision = useMemo(
+    () => byRevision((agents.rows ?? []).map((a) => a.publication ?? a)),
+    [agents.rows],
+  );
   // Default selection and grant replacement must see every assignment.
   // Revocation still uses the complete policy, even on a failed catalog.
   const ready = !!agents.rows && !agents.more;
@@ -1425,9 +1434,7 @@ function Grants({
         ? [existing, ...policy.grants.filter((g) => g !== existing)]
         : policy.grants
       ).map((g) => {
-        const route = settings.connections.find(
-          (c) => c.id === g.routeId && c.revision === g.routeRev,
-        );
+        const route = routes.get(g.routeId)?.get(g.routeRev);
         const choices = g.assignments ?? [
           {
             id: g.id,
@@ -1498,13 +1505,11 @@ function Grants({
               <div key={choice.id}>
                 <span>
                   {choice.model} →{" "}
-                  {settings.agents
-                    .map((a) => a.publication ?? a)
-                    .find(
-                      (a) =>
-                        a.id === choice.agentId &&
-                        a.revision === choice.agentRev,
-                    )?.config.name ?? choice.agentId}{" "}
+                  {(choice.agentId !== undefined &&
+                  choice.agentRev !== undefined
+                    ? agentsByRevision.get(choice.agentId)?.get(choice.agentRev)
+                        ?.config.name
+                    : undefined) ?? choice.agentId}{" "}
                   v{choice.agentRev}
                   {"autoReadWorkload" in choice &&
                     choice.autoReadWorkload &&

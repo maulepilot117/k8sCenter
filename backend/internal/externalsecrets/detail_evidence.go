@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 
+	"github.com/kubecenter/kubecenter/internal/eventwindow"
 	"github.com/kubecenter/kubecenter/internal/httputil"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/k8s/resources"
@@ -271,8 +270,9 @@ func (h *Handler) HandleGetEvidenceEvents(w http.ResponseWriter, r *http.Request
 	// client-go-named events (<obj>.<hex UnixNano>) is oldest first — a
 	// single page would silently hand back the OLDEST evidenceEventsListLimit
 	// events for an object with more than that many. Page up to
-	// evidenceEventsMaxPages, accumulate, then sort and cut to newest.
-	var items []corev1.Event
+	// evidenceEventsMaxPages, retaining only the newest matching events.
+	window := eventwindow.New(evidenceEventsListLimit, true)
+	matched := 0
 	continueToken := ""
 	for page := 0; page < evidenceEventsMaxPages; page++ {
 		list, err := kube.CoreV1().Events(ns).List(ctx, metav1.ListOptions{
@@ -291,24 +291,23 @@ func (h *Handler) HandleGetEvidenceEvents(w http.ResponseWriter, r *http.Request
 			httputil.WriteError(w, http.StatusInternalServerError, "failed to list events", "")
 			return
 		}
-		items = append(items, list.Items...)
+		window.Reserve(len(list.Items))
+		// Repeat the server-side UID check before admitting any event.
+		for i := range list.Items {
+			ev := &list.Items[i]
+			if string(ev.InvolvedObject.UID) != uid {
+				continue
+			}
+			matched++
+			window.Add(ev, eventLastSeen(ev))
+		}
 		continueToken = list.Continue
 		if continueToken == "" {
 			break
 		}
 	}
-	pagesRemain := continueToken != ""
-
-	// The field selector already filtered server-side; this repeats it so the
-	// UID boundary does not rest on one API-server feature alone.
-	items = slices.DeleteFunc(items, func(ev corev1.Event) bool { return string(ev.InvolvedObject.UID) != uid })
-	slices.SortStableFunc(items, compareEventsNewestFirst)
-
-	truncated := pagesRemain
-	if len(items) > evidenceEventsListLimit {
-		truncated = true
-		items = items[:evidenceEventsListLimit]
-	}
+	items := window.Events()
+	truncated := continueToken != "" || matched > evidenceEventsListLimit
 
 	resp := evidenceEventsResponse{
 		UID:        uid,
@@ -542,13 +541,4 @@ func optionalTime(primary, fallback time.Time) *time.Time {
 	}
 	t = t.UTC()
 	return &t
-}
-
-// compareEventsNewestFirst orders by last occurrence, newest first; events
-// with no time sort last, and the name breaks ties for a stable order.
-func compareEventsNewestFirst(a, b corev1.Event) int {
-	if c := eventLastSeen(&b).Compare(eventLastSeen(&a)); c != 0 {
-		return c
-	}
-	return strings.Compare(a.Name, b.Name)
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import {
   type AIOperation,
@@ -19,6 +19,7 @@ import {
   useAIScope,
   watchScope,
 } from "@/src/lib/ai-session.ts";
+import { firstBy } from "@/src/lib/first-by.ts";
 import { TrackedApplyPanel } from "../changes/TrackedApplyPanel.tsx";
 import { UnifiedDiff } from "../UnifiedDiff.tsx";
 import { useExpired } from "./ConsentReview.tsx";
@@ -589,6 +590,14 @@ function Results({
     };
   }, [id, plan, planID, scope, onConsumed, unknown]);
 
+  const results = useMemo(
+    () => firstBy(operation?.items ?? [], (item) => item.operationId),
+    [operation],
+  );
+  const observed = useMemo(
+    () => firstBy(snapshot?.items ?? [], (item) => item.operationId),
+    [snapshot],
+  );
   const items = plan?.items ?? operation?.items ?? [];
   const changed =
     operation?.items.filter((item) =>
@@ -624,12 +633,8 @@ function Results({
       )}
       {items.map((item, index) => {
         const target = plan?.items[index].target;
-        const result = operation?.items.find(
-          (i) => i.operationId === item.operationId,
-        );
-        const live = snapshot?.items.find(
-          (i) => i.operationId === item.operationId,
-        );
+        const result = results.get(item.operationId);
+        const live = observed.get(item.operationId);
         const lastObserved =
           unknown &&
           live &&

@@ -24,16 +24,29 @@ type NotificationEmitter interface {
 
 // Checker monitors ResourceQuotas and dispatches notifications when thresholds are crossed.
 type Checker struct {
-	handler  *Handler
-	notifier NotificationEmitter
-	interval time.Duration
-	logger   *slog.Logger
+	// Owned by the serial reconciliation loop. Replace on each complete
+	// pass so deleted quotas and old revisions are promptly released.
+	utilization map[quotaRevision][]quotaUsage
+	handler     *Handler
+	notifier    NotificationEmitter
+	interval    time.Duration
+	logger      *slog.Logger
 
 	mu        sync.Mutex
 	lastState map[string]ThresholdStatus // key: stateKey(namespace, quotaName, quotaUID, resource)
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
+}
+
+type quotaRevision struct {
+	uid, version      string
+	warning, critical float64
+}
+
+type quotaUsage struct {
+	key, resource string
+	util          ResourceUtilization
 }
 
 // NewChecker creates a Checker that monitors quotas and dispatches threshold notifications.
@@ -101,14 +114,26 @@ func (c *Checker) check(ctx context.Context) {
 	// Track current keys to prune stale entries after iteration
 	currentKeys := make(map[string]struct{}, len(quotas)*8)
 
+	next := make(map[quotaRevision][]quotaUsage, len(quotas))
 	for _, quota := range quotas {
 		warn, critical := ParseThresholdAnnotations(quota)
-		utilization := c.handler.computeUtilization(quota)
-
-		for resName, util := range utilization {
-			key := stateKey(quota.Namespace, quota.Name, string(quota.UID), resName)
+		revision := quotaRevision{string(quota.UID), quota.ResourceVersion, warn, critical}
+		usage, ok := c.utilization[revision]
+		if !ok {
+			usages := c.handler.computeUtilization(quota)
+			usage = make([]quotaUsage, 0, len(usages))
+			for resource, util := range usages {
+				key := stateKey(quota.Namespace, quota.Name, string(quota.UID), resource)
+				usage = append(usage, quotaUsage{key, resource, util})
+			}
+		}
+		if revision.uid != "" && revision.version != "" {
+			next[revision] = usage
+		}
+		for _, entry := range usage {
+			key, resName, util := entry.key, entry.resource, entry.util
 			currentKeys[key] = struct{}{}
-			currentStatus := computeStatus(util.Percentage, warn, critical)
+			currentStatus := util.Status
 
 			// Only dispatch if status changed
 			c.dispatchIfChanged(ctx, key, currentStatus, QuotaThresholdEvent{
@@ -125,6 +150,7 @@ func (c *Checker) check(ctx context.Context) {
 		}
 	}
 
+	c.utilization = next
 	// Prune stale entries for deleted quotas/resources (prevents memory leak)
 	c.mu.Lock()
 	for key := range c.lastState {

@@ -528,6 +528,11 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 // Items are sorted by namespace/name for deterministic ordering.
 // Returns the page of items and the next continue token (empty if no more items).
 func paginateAny(items []any, limit int, continueToken string) ([]any, string) {
+	return sortedPage(items, limit, continueToken)
+}
+
+// sortedPage keeps typed items in the sort buffer and boxes just the response.
+func sortedPage[T any](items []T, limit int, continueToken string) ([]any, string) {
 	// The token is an offset this function minted; anything that is not a
 	// positive integer (a negative or garbled token) starts at the first page.
 	start := 0
@@ -543,7 +548,7 @@ func paginateAny(items []any, limit int, continueToken string) ([]any, string) {
 	// Extract once per object instead of allocating two strings per comparison.
 	type keyed struct {
 		key  string
-		item any
+		item T
 	}
 	ordered := make([]keyed, len(items))
 	for i, item := range items {
