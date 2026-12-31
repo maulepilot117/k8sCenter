@@ -50,11 +50,17 @@ const closeInvalidToken = 4001
 // reconnects; a revoked user's refresh fails and that reconnect gets 4001.
 const closeTokenExpired = 4002
 
+// outboundFrame holds immutable bytes for one text message. Controls use
+// head alone. For events only the JSON header varies by subscription.
+type outboundFrame struct {
+	head, tail []byte
+}
+
 // Client represents a single WebSocket connection.
 type Client struct {
 	hub  *Hub
 	conn *websocket.Conn
-	send chan []byte
+	send chan outboundFrame
 	// user is set once, by ReadPump after the auth message, and read by the
 	// hub's goroutine too: the hub registers a client before it authenticates.
 	user atomic.Pointer[auth.User]
@@ -70,7 +76,7 @@ func NewClient(hub *Hub, conn *websocket.Conn, tv TokenValidator, logger *slog.L
 	return &Client{
 		hub:            hub,
 		conn:           conn,
-		send:           make(chan []byte, sendBufferSize),
+		send:           make(chan outboundFrame, sendBufferSize),
 		tokenValidator: tv,
 		logger:         logger,
 	}
@@ -161,7 +167,7 @@ func (c *Client) WritePump() {
 				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
 				return
 			}
-			if err := c.conn.WriteMessage(websocket.TextMessage, message); err != nil {
+			if err := c.writeFrame(message); err != nil {
 				return
 			}
 
@@ -172,6 +178,25 @@ func (c *Client) WritePump() {
 			}
 		}
 	}
+}
+
+// Keep one writer per client. A failed segment ends WritePump and closes
+// the connection rather than flushing a partial message as a complete one.
+func (c *Client) writeFrame(frame outboundFrame) error {
+	if frame.tail == nil {
+		return c.conn.WriteMessage(websocket.TextMessage, frame.head)
+	}
+	w, err := c.conn.NextWriter(websocket.TextMessage)
+	if err != nil {
+		return err
+	}
+	if _, err = w.Write(frame.head); err != nil {
+		return err
+	}
+	if _, err = w.Write(frame.tail); err != nil {
+		return err
+	}
+	return w.Close()
 }
 
 // waitForAuth reads the first message and validates the JWT token.
@@ -354,7 +379,7 @@ func (c *Client) sendError(id string, code int, message string) {
 		Message: message,
 	})
 	select {
-	case c.send <- data:
+	case c.send <- outboundFrame{head: data}:
 	default:
 	}
 }

@@ -825,6 +825,44 @@ func buildOwnerEdges(pods []*corev1.Pod, replicaSets []*appsv1.ReplicaSet, jobs 
 func buildServiceSelectorEdges(services []*corev1.Service, pods []*corev1.Pod, nodeMap map[string]*Node) []Edge {
 	var edges []Edge
 
+	// Index only label pairs requested by visible services. Every bucket
+	// keeps pod order, so choosing a different equally rare pair is harmless.
+	type pair struct{ key, value string }
+	// Reserve only for visible pods that match at least one requested
+	// pair. A single service uses the scan path and grows on actual hits.
+	edgeHint := 0
+	var index map[pair][]*corev1.Pod
+	if len(services) > 1 {
+		index = make(map[pair][]*corev1.Pod, min(len(services), maxNodes))
+		for _, svc := range services {
+			if _, ok := nodeMap[string(svc.UID)]; !ok {
+				continue
+			}
+			for k, v := range svc.Spec.Selector {
+				index[pair{k, v}] = nil
+			}
+		}
+		if len(index) == 0 {
+			return nil
+		}
+		for _, pod := range pods {
+			if _, ok := nodeMap[string(pod.UID)]; !ok {
+				continue
+			}
+			indexed := false
+			for k, v := range pod.Labels {
+				key := pair{k, v}
+				if list, ok := index[key]; ok {
+					index[key] = append(list, pod)
+					indexed = true
+				}
+			}
+			if indexed {
+				edgeHint++
+			}
+		}
+	}
+
 	for _, svc := range services {
 		if len(svc.Spec.Selector) == 0 {
 			continue
@@ -833,19 +871,30 @@ func buildServiceSelectorEdges(services []*corev1.Service, pods []*corev1.Pod, n
 		if _, ok := nodeMap[svcUID]; !ok {
 			continue
 		}
-
-		selector := labels.Set(svc.Spec.Selector).AsSelector()
-		for _, pod := range pods {
+		candidates := pods
+		if index != nil {
+			for k, v := range svc.Spec.Selector {
+				if list := index[pair{k, v}]; len(list) < len(candidates) {
+					candidates = list
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+		// Service selectors are immutable equality maps from the API server.
+		// Match all entries, including the distinction between absent and empty.
+		selector := labels.ValidatedSetSelector(svc.Spec.Selector)
+		for _, pod := range candidates {
 			podUID := string(pod.UID)
 			if _, ok := nodeMap[podUID]; !ok {
 				continue
 			}
 			if selector.Matches(labels.Set(pod.Labels)) {
-				edges = append(edges, Edge{
-					Source: svcUID,
-					Target: podUID,
-					Type:   EdgeSelector,
-				})
+				if edges == nil && edgeHint > 0 {
+					edges = make([]Edge, 0, min(edgeHint, maxNodes))
+				}
+				edges = append(edges, Edge{Source: svcUID, Target: podUID, Type: EdgeSelector})
 			}
 		}
 	}

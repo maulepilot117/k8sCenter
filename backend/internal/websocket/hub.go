@@ -244,7 +244,7 @@ func (h *Hub) sendTo(client *Client, msg OutgoingMessage) {
 		return
 	}
 	select {
-	case client.send <- data:
+	case client.send <- outboundFrame{head: data}:
 	default:
 	}
 }
@@ -276,38 +276,31 @@ func (h *Hub) broadcastEvent(event ResourceEvent) {
 		return
 	}
 
-	// Pre-serialize the object once for all clients (this is the expensive part).
-	rawObj, err := json.Marshal(event.Object)
+	// Marshal both halves as objects so all values (including IDs) use
+	// encoding/json escaping. Replace the second opening brace with a comma
+	// once, before publishing. No client owns or modifies the shared tail.
+	tail, err := json.Marshal(struct {
+		Object any `json:"object"`
+	}{event.Object})
 	if err != nil {
 		h.logger.Error("failed to marshal event object", "error", err, "kind", event.Kind)
 		return
 	}
-
-	// rawOutgoing is a lightweight wrapper that uses pre-serialized object bytes.
-	type rawOutgoing struct {
-		Type      string          `json:"type"`
-		ID        string          `json:"id,omitempty"`
-		EventType string          `json:"eventType,omitempty"`
-		Object    json.RawMessage `json:"object,omitempty"`
-	}
-
+	tail[0] = ','
 	for _, t := range targets {
-		msg := rawOutgoing{
-			Type:      MsgTypeEvent,
-			ID:        t.subID,
-			EventType: event.EventType,
-			Object:    rawObj,
-		}
-		data, err := json.Marshal(msg)
+		head, err := json.Marshal(OutgoingMessage{
+			Type: MsgTypeEvent, ID: t.subID, EventType: event.EventType,
+		})
 		if err != nil {
 			h.logger.Error("failed to marshal event wrapper", "error", err, "kind", event.Kind)
 			continue
 		}
+		frame := outboundFrame{head: head[:len(head)-1], tail: tail}
 
 		// Non-blocking send — if the client's buffer is full, send a resync
 		// notification instead of disconnecting (P2-078).
 		select {
-		case t.client.send <- data:
+		case t.client.send <- frame:
 		default:
 			h.sendResync(t.client, t.subID, event.Kind)
 			h.logger.Warn("event buffer full, sent resync_required",
@@ -481,7 +474,7 @@ func (h *Hub) sendResync(client *Client, subID, kind string) {
 		return
 	}
 	select {
-	case client.send <- data:
+	case client.send <- outboundFrame{head: data}:
 	default:
 		// Client is completely stuck — disconnect
 		h.removeClient(client)

@@ -20,14 +20,20 @@ const lastAppliedConfigAnnotation = "kubectl.kubernetes.io/last-applied-configur
 // and the kubectl.kubernetes.io/last-applied-configuration annotation stripped
 // to prevent leaking plaintext secret values.
 func maskedSecret(s *corev1.Secret) *corev1.Secret {
-	cp := s.DeepCopy()
-	if cp.Data != nil {
-		for k := range cp.Data {
+	// Deep-copy metadata and other pointer fields without duplicating
+	// secret values. Construct independent maps from keys alone.
+	header := *s
+	header.Data, header.StringData = nil, nil
+	cp := header.DeepCopy()
+	if s.Data != nil {
+		cp.Data = make(map[string][]byte, len(s.Data))
+		for k := range s.Data {
 			cp.Data[k] = []byte("****")
 		}
 	}
-	if cp.StringData != nil {
-		for k := range cp.StringData {
+	if s.StringData != nil {
+		cp.StringData = make(map[string]string, len(s.StringData))
+		for k := range s.StringData {
 			cp.StringData[k] = "****"
 		}
 	}
@@ -154,4 +160,3 @@ func (h *Handler) HandleRevealSecret(w http.ResponseWriter, r *http.Request) {
 		"value": base64.StdEncoding.EncodeToString(val),
 	})
 }
-
