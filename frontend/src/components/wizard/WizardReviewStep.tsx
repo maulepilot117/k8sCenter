@@ -10,7 +10,7 @@ import { apiPostRaw } from "@/lib/api.ts";
 import { withUniqueKeys } from "@/lib/unique-keys.ts";
 import { wizardBusy } from "@/lib/wizard-busy.ts";
 import { WizardPrimaryActionContext } from "@/lib/wizard-primary-action.ts";
-import { CodeMirrorEditor } from "@/src/components/ui/CodeMirrorEditor.tsx";
+import { DeferredYamlEditor } from "@/src/components/ui/DeferredYamlEditor.tsx";
 import { useLatest } from "@/src/lib/use-latest.ts";
 
 interface ApplyResult {
@@ -289,7 +289,7 @@ export function WizardReviewStep({
       </div>
 
       <div className="flex-1 min-h-60">
-        <CodeMirrorEditor
+        <DeferredYamlEditor
           value={masked ? maskValues(yaml) : yaml}
           onChange={onYamlChange}
           readOnly={masked}

@@ -141,6 +141,42 @@ const lastList = () => new URL(lists().at(-1)?.url ?? "", "http://localhost/");
 const titles = (root: HTMLElement) =>
   dataRows(root).map((r) => cellsOf(r)[2].textContent);
 
+test("cursor pages refetch on back and discard anchors on filter changes", async () => {
+  hold = (url) => {
+    const cursor = url.searchParams.get("cursor");
+    expect(url.searchParams.has("offset")).toBe(false);
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          data: [note(cursor === "start" ? 1 : 2)],
+          metadata: { continue: cursor === "start" ? "tied+id" : "" },
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+    );
+  };
+  const root = await mount();
+  const click = async (name: string) => {
+    await act(async () => {
+      fireEvent.click(body().getByRole("button", { name }));
+    });
+    await settle();
+  };
+  await click("Next");
+  expect(lastList().searchParams.get("cursor")).toBe("tied+id");
+  expect(titles(root)[0]).toBe("Notification 02");
+  await click("Previous");
+  expect(lastList().searchParams.get("cursor")).toBe("start");
+  await click("Next");
+  await choose("Status", "unread");
+  expect(lastList().searchParams.get("cursor")).toBe("start");
+  expect(lastList().searchParams.get("read")).toBe("unread");
+  hold = () => null;
+  await click("Show exact total");
+  expect(lastList().searchParams.get("offset")).toBe("0");
+  expect(root.textContent).toContain("of 60");
+});
+
 const choose = async (label: string, value: string) => {
   const select = [...document.querySelectorAll("label")]
     .find((l) => l.firstChild?.textContent === label)
@@ -158,7 +194,8 @@ test("shows the first page with its range and total", async () => {
   expect(root.textContent).toContain("Showing 1-25 of 60");
   const url = lastList();
   expect(url.searchParams.get("limit")).toBe("25");
-  expect(url.searchParams.get("offset")).toBe("0");
+  expect(url.searchParams.get("cursor")).toBe("start");
+  expect(url.searchParams.has("offset")).toBe(false);
   expect(url.searchParams.has("source")).toBe(false);
 });
 
@@ -329,6 +366,11 @@ test("clicking an unread row marks it read at once and sends one keepalive reque
 });
 
 test("admin-only destinations link for an admin and not for a viewer", async () => {
+  // Match the synthetic /auth/me response across the bootstrap render.
+  const identity = { sub: "u1", provider: "local", sid: "feed-test" };
+  setAccessToken(
+    `fixture.${btoa(JSON.stringify(identity)).replaceAll("=", "")}.fixture`,
+  );
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
     if (url.includes("/auth/me") || url.includes("/auth/")) {
@@ -642,4 +684,16 @@ test("every notification link leads to a page this build serves", async () => {
     );
     expect([source, url, found.includes(true)]).toEqual([source, url, true]);
   }
+});
+
+test("a smaller exact total returns the feed to a populated page", async () => {
+  const root = await mount();
+  total = 2;
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Next" }));
+  });
+  await settle();
+  expect(lastList().searchParams.get("offset")).toBe("0");
+  expect(titles(root)).toHaveLength(2);
+  expect(root.textContent).toContain("Showing 1-2 of 2");
 });

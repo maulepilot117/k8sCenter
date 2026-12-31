@@ -1,7 +1,5 @@
-import {
-  CodeMirrorEditor,
-  type CodeMirrorEditorProps,
-} from "@/src/components/ui/CodeMirrorEditor.tsx";
+import type { CodeMirrorEditorProps } from "@/src/components/ui/CodeMirrorEditor.tsx";
+import { DeferredYamlEditor } from "@/src/components/ui/DeferredYamlEditor.tsx";
 
 interface YamlEditorProps extends CodeMirrorEditorProps {
   /** Editor height (CSS value); the editor fills it. */
@@ -20,7 +18,7 @@ export default function YamlEditor({
 }: YamlEditorProps) {
   return (
     <div style={{ height }}>
-      <CodeMirrorEditor {...props} />
+      <DeferredYamlEditor {...props} />
     </div>
   );
 }

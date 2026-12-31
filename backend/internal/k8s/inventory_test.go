@@ -37,7 +37,7 @@ func TestWalkInventorySnapshot(t *testing.T) {
 			calls := 0
 			res := inventoryResource{list: func(opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 				calls++
-				if opts.Limit != inventoryPageSize || calls > 3 {
+				if opts.Limit != projectedPageSize || calls > 3 {
 					t.Fatalf("invalid request %d: %+v", calls, opts)
 				}
 				page := &unstructured.UnstructuredList{}
@@ -96,7 +96,7 @@ func TestWalkInventorySnapshot(t *testing.T) {
 }
 
 func TestCRDMetadataCountMissingRemaining(t *testing.T) {
-	for _, mode := range []string{"count", "expired", "full-json"} {
+	for _, mode := range []string{"count", "expired", "full-json", "changed"} {
 		t.Run(mode, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -109,13 +109,14 @@ func TestCRDMetadataCountMissingRemaining(t *testing.T) {
 					kind = "WidgetList"
 					version = "example.io/v1"
 				}
+				rv := "1"
 				next := "cursor"
 				if r.URL.Query().Get("continue") == "" {
 					if r.URL.Query().Get("limit") != "1" {
 						t.Errorf("first limit %v", r.URL)
 					}
 				} else {
-					if r.URL.Query().Get("continue") != "cursor" || r.URL.Query().Get("limit") != "250" {
+					if r.URL.Query().Get("continue") != "cursor" || r.URL.Query().Get("limit") != "500" {
 						t.Errorf("page %v", r.URL)
 					}
 					if mode == "expired" {
@@ -124,8 +125,11 @@ func TestCRDMetadataCountMissingRemaining(t *testing.T) {
 						return
 					}
 					next = ""
+					if mode == "changed" {
+						rv = "2"
+					}
 				}
-				fmt.Fprintf(w, `{"kind":%q,"apiVersion":%q,"metadata":{"continue":%q},"items":[{"metadata":{"name":"widget"}}]}`, kind, version, next)
+				fmt.Fprintf(w, `{"kind":%q,"apiVersion":%q,"metadata":{"continue":%q,"resourceVersion":%q},"items":[{"metadata":{"name":"widget"}}]}`, kind, version, next, rv)
 			}))
 			defer server.Close()
 			client, err := metadata.NewForConfig(&rest.Config{Host: server.URL})
@@ -134,7 +138,7 @@ func TestCRDMetadataCountMissingRemaining(t *testing.T) {
 			}
 			d := CRDDiscovery{metadataClient: client, logger: slog.Default()}
 			counts := d.fetchCounts(t.Context(), map[string]schema.GroupVersionResource{"widgets": {Group: "example.io", Version: "v1", Resource: "widgets"}})
-			if mode == "expired" {
+			if mode == "expired" || mode == "changed" {
 				if len(counts) != 0 {
 					t.Fatalf("partial count %v", counts)
 				}

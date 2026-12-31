@@ -764,7 +764,11 @@ func (h *Handler) HandleListSnapshotClasses(w http.ResponseWriter, r *http.Reque
 // walkSnapshotPages retains one raw page at a time. The caller owns the
 // projected output and discards it on any error, including expired cursors.
 func walkSnapshotPages(ctx context.Context, res dynamic.ResourceInterface, visit func(*unstructured.Unstructured)) error {
-	opts := metav1.ListOptions{Limit: k8s.RemoteListPageSize}
+	// Snapshot walks retain projections only. Eight 625-item pages for
+	// 5,000 snapshots, with less than 5 MiB of 8 KiB payload per page.
+	const snapshotPageSize = 625
+	opts := metav1.ListOptions{Limit: snapshotPageSize}
+	var version string
 	seen := make(map[string]struct{})
 	for {
 		if err := ctx.Err(); err != nil {
@@ -777,7 +781,14 @@ func walkSnapshotPages(ctx context.Context, res dynamic.ResourceInterface, visit
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if opts.Continue != "" && page.GetResourceVersion() != version {
+			return errors.New("snapshot resource version changed between pages")
+		}
+		version = page.GetResourceVersion()
 		for i := range page.Items {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			visit(&page.Items[i])
 		}
 		opts.Continue = page.GetContinue()

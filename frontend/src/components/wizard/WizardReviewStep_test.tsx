@@ -309,3 +309,19 @@ test("every wizard's review link leads to a page this build serves", async () =>
   expect(checked).toBeGreaterThan(20);
   expect(dead).toEqual([]);
 });
+
+test("masking again replaces the editable view and its undo state", async () => {
+  mount({ yaml: SECRET_YAML, maskValues: maskSecret });
+  await waitFor(() => expect(editor().readOnly).toBe(true));
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Show values" }));
+  });
+  const editable = editor();
+  expect(editable.value).toBe(SECRET_YAML);
+  await act(async () => {
+    fireEvent.click(body().getByRole("button", { name: "Hide values" }));
+  });
+  expect(editor()).not.toBe(editable);
+  expect(editor().readOnly).toBe(true);
+  expect(editor().value).toBe(MASKED_YAML);
+});

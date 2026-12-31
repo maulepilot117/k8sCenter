@@ -110,6 +110,32 @@ void main() {
     },
   );
 
+  test('logout during a full decode group discards the entire queue', () async {
+    final events = client.messages.toList();
+    final channel = channels.single;
+    for (var i = 0; i < 8; i++) {
+      channel.frames.add(large);
+    }
+    expect(channel.frames.isPaused, isTrue);
+    holder.clear();
+    holder.set('next');
+    expect(await events, isEmpty);
+    expect(channel.sink.closed, isTrue);
+    expect(channels, hasLength(1));
+  });
+
+  test('ordered groups cross the byte bound and drain before EOF', () async {
+    final frames = channels.single.frames;
+    final items = client.messages.take(11).map((e) => e['seq']).toList();
+    for (var i = 0; i < 11; i++) {
+      frames.add(
+        jsonEncode({'seq': i, 'data': 'x' * (i == 5 ? 1090000 : 80000)}),
+      );
+    }
+    unawaited(frames.close());
+    expect(await items, List.generate(11, (i) => i));
+  });
+
   test('fatal auth frame closes the socket without retry', () async {
     final result = expectLater(
       client.messages,
@@ -125,6 +151,7 @@ void main() {
         'pad': 'x' * 80000,
       }),
     );
+    channels.single.frames.add(large);
     await result;
     await pumpEventQueue();
     expect(channels, hasLength(1));

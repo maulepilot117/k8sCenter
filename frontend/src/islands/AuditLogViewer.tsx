@@ -8,6 +8,13 @@ import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { StatusDot } from "@/components/ui/StatusDot.tsx";
 import { api } from "@/lib/api.ts";
+import {
+  CursorPages,
+  PageMode,
+  type PageScope,
+  ScopedPages,
+  usePageRequest,
+} from "@/src/components/ui/CursorPaging.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
 
@@ -25,8 +32,17 @@ interface AuditEntry {
 }
 
 export default function AuditLogViewer() {
+  return (
+    <ScopedPages>{(scope) => <AuditLogViewerBody {...scope} />}</ScopedPages>
+  );
+}
+
+function AuditLogViewerBody({ clusterId, signal: session }: PageScope) {
+  const startRequest = usePageRequest(session);
+  const [history] = useState(() => new CursorPages());
+  const [more, setMore] = useState(false);
   const [entries, setEntries] = useState<AuditEntry[]>([]);
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
   const [page, setPage, pageRef] = useStateRef(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,11 +62,14 @@ export default function AuditLogViewer() {
     fetchLogs(pageRef.current);
   }, []);
 
-  async function fetchLogs(forPage: number) {
+  async function fetchLogs(forPage: number): Promise<void> {
+    const signal = startRequest();
     setLoading(true);
     try {
       const params = new URLSearchParams();
-      params.set("page", String(forPage));
+      const cursor = history.cursor(forPage - 1);
+      if (cursor !== undefined) params.set("cursor", cursor);
+      else params.set("page", String(forPage));
       params.set("pageSize", String(pageSize));
       for (const [key, value] of Object.entries(applied.current)) {
         if (value) params.set(key, value);
@@ -58,16 +77,31 @@ export default function AuditLogViewer() {
 
       const res = await api<AuditEntry[]>(
         `/v1/audit/logs?${params.toString()}`,
-        { method: "GET" },
+        { method: "GET", signal, clusterId },
       );
+      if (signal.aborted) return;
+      history.record(forPage - 1, res.metadata?.continue);
+      const count = res.metadata?.total;
+      if (
+        count !== undefined &&
+        forPage > 1 &&
+        (forPage - 1) * pageSize >= count
+      ) {
+        // Retention may have removed the requested page. Page one is
+        // always valid, even if another cleanup runs during this read.
+        setPage(1);
+        return fetchLogs(1);
+      }
+      setMore(!!res.metadata?.continue);
       setEntries(res.data ?? []);
-      setTotal(res.metadata?.total ?? 0);
+      setTotal(res.metadata?.total ?? null);
       setError(null);
     } catch (err) {
+      if (signal.aborted) return;
       setEntries([]);
       setError(err instanceof Error ? err.message : "Request failed");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }
 
@@ -77,12 +111,17 @@ export default function AuditLogViewer() {
       action: filterAction,
       kind: filterKind,
     };
+    history.reset();
     setPage(1);
     fetchLogs(1);
   }
 
   function nextPage() {
-    if (pageRef.current * pageSize < total) {
+    if (
+      total === null
+        ? more && pageRef.current === page
+        : pageRef.current * pageSize < total
+    ) {
       setPage(pageRef.current + 1);
       fetchLogs(pageRef.current);
     }
@@ -95,7 +134,7 @@ export default function AuditLogViewer() {
     }
   }
 
-  const totalPages = Math.ceil(total / pageSize) || 1;
+  const totalPages = total === null ? null : Math.ceil(total / pageSize) || 1;
 
   const columns: Column[] = [
     { key: "time", label: "Time", width: "210px" },
@@ -277,18 +316,36 @@ export default function AuditLogViewer() {
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            flexWrap: "wrap",
           }}
         >
           <span className="text-[13px] tabular-nums text-text-muted">
-            {total} {total === 1 ? "entry" : "entries"} · Page {page} of{" "}
-            {totalPages}
+            {total === null ? (
+              <>Page {page}</>
+            ) : (
+              <>
+                {total} {total === 1 ? "entry" : "entries"} · Page {page} of{" "}
+                {totalPages}
+              </>
+            )}
           </span>
+          {!loading && (
+            <PageMode
+              page={page}
+              pages={totalPages}
+              go={(target, numbered) => {
+                history.reset(numbered);
+                setPage(target);
+                fetchLogs(target);
+              }}
+            />
+          )}
           <div style={{ display: "flex", gap: "8px" }}>
             <Button
               type="button"
               variant="ghost"
               onClick={prevPage}
-              disabled={page <= 1}
+              disabled={loading || page <= 1}
             >
               Previous
             </Button>
@@ -296,7 +353,9 @@ export default function AuditLogViewer() {
               type="button"
               variant="ghost"
               onClick={nextPage}
-              disabled={page >= totalPages}
+              disabled={
+                loading || (totalPages === null ? !more : page >= totalPages)
+              }
             >
               Next
             </Button>

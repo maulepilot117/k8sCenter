@@ -9,13 +9,24 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-const inventoryPageSize = 250
+const (
+	// Keep large policy and scanner reports on smaller pages. For projected
+	// inventories 350 bounds the 8 KiB fixture to <3 MiB of payload per page.
+	inventoryPageSize = 250
+	projectedPageSize = 350
+)
 
 // WalkInventory visits one consistent LIST, without the truncation allowed by
 // PageList. Keep results private until it succeeds. An expired cursor or a
 // later denial invalidates the entire source, including previously read pages.
 func WalkInventory(ctx context.Context, resource dynamic.ResourceInterface, opts metav1.ListOptions, visit func(*unstructured.Unstructured)) error {
-	opts.Limit, opts.Continue = inventoryPageSize, ""
+	// Pin the limit for the entire walk. A continuation belongs to the
+	// original query and is never reused with a different selector.
+	if opts.Limit <= 0 {
+		opts.Limit = inventoryPageSize
+	}
+	opts.Limit = min(opts.Limit, projectedPageSize)
+	opts.Continue = ""
 	var version string
 	seen := make(map[string]struct{})
 	for {
@@ -54,7 +65,7 @@ func WalkInventory(ctx context.Context, resource dynamic.ResourceInterface, opts
 // Successful empty lists serialize as [].
 func ProjectInventory[T any](ctx context.Context, resource dynamic.ResourceInterface, project func(*unstructured.Unstructured) T) ([]T, error) {
 	items := []T{}
-	err := WalkInventory(ctx, resource, metav1.ListOptions{}, func(item *unstructured.Unstructured) { items = append(items, project(item)) })
+	err := WalkInventory(ctx, resource, metav1.ListOptions{Limit: projectedPageSize}, func(item *unstructured.Unstructured) { items = append(items, project(item)) })
 	if err != nil {
 		return nil, err
 	}
