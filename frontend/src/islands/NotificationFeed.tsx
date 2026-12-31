@@ -24,6 +24,13 @@ import {
 } from "@/lib/notif-center-types.ts";
 import { timeAgo } from "@/lib/timeAgo.ts";
 import { useWsRefetch } from "@/lib/useWsRefetch.ts";
+import {
+  CursorPages,
+  PageMode,
+  type PageScope,
+  ScopedPages,
+  usePageRequest,
+} from "@/src/components/ui/CursorPaging.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
@@ -49,9 +56,18 @@ interface FeedQuery {
 }
 
 export default function NotificationFeed() {
+  return (
+    <ScopedPages>{(scope) => <NotificationFeedBody {...scope} />}</ScopedPages>
+  );
+}
+
+function NotificationFeedBody({ clusterId, signal: session }: PageScope) {
+  const startRequest = usePageRequest(session);
+  const [history] = useState(() => new CursorPages());
+  const [more, setMore] = useState(false);
   const isClient = useIsClient();
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [page, setPage] = useState(0);
@@ -70,42 +86,65 @@ export default function NotificationFeed() {
     read: filterRead,
   });
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
-
-  const fetchData = useCallback(async (query: FeedQuery) => {
-    const seq = ++fetchSeq.current;
-    try {
-      const params: Record<string, string | number> = {
-        limit: PAGE_SIZE,
-        offset: query.page * PAGE_SIZE,
-      };
-      if (query.source !== "all") params.source = query.source;
-      if (query.severity !== "all") {
-        params.severity = query.severity;
-      }
-      if (query.read !== "all") params.read = query.read;
-
-      const res = await notifApi.list(
-        params as unknown as Parameters<typeof notifApi.list>[0],
-      );
-      if (seq !== fetchSeq.current || !mounted.current) return; // stale response
-      setNotifications(res.data ?? []);
-      setTotal(res.metadata?.total ?? 0);
-      setFailed(false);
-    } catch {
-      if (seq !== fetchSeq.current || !mounted.current) return;
-      setNotifications([]);
-      setTotal(0);
-      setFailed(true);
-    } finally {
-      if (seq === fetchSeq.current) setLoading(false);
-    }
+      ++fetchSeq.current;
+    };
   }, []);
+
+  const fetchData = useCallback(
+    async (query: FeedQuery) => {
+      const seq = ++fetchSeq.current;
+      const signal = startRequest();
+      try {
+        const cursor = history.cursor(query.page);
+        const params: Record<string, string | number> = {
+          limit: PAGE_SIZE,
+          ...(cursor === undefined
+            ? { offset: query.page * PAGE_SIZE }
+            : { cursor }),
+        };
+        if (query.source !== "all") params.source = query.source;
+        if (query.severity !== "all") {
+          params.severity = query.severity;
+        }
+        if (query.read !== "all") params.read = query.read;
+
+        const res = await notifApi.list(
+          params as unknown as Parameters<typeof notifApi.list>[0],
+          { clusterId, signal },
+        );
+        if (seq !== fetchSeq.current || !mounted.current || signal.aborted)
+          return; // stale response
+        history.record(query.page, res.metadata?.continue);
+        const count = res.metadata?.total;
+        if (
+          count !== undefined &&
+          query.page > 0 &&
+          query.page * PAGE_SIZE >= count
+        ) {
+          setPage(0);
+          return;
+        }
+        setMore(!!res.metadata?.continue);
+        setNotifications(res.data ?? []);
+        setTotal(res.metadata?.total ?? null);
+        setFailed(false);
+      } catch {
+        if (seq !== fetchSeq.current || !mounted.current || signal.aborted)
+          return;
+        setNotifications([]);
+        setTotal(0);
+        setFailed(true);
+      } finally {
+        if (seq === fetchSeq.current && mounted.current && !signal.aborted)
+          setLoading(false);
+      }
+    },
+    [history, clusterId, startRequest],
+  );
 
   // Fetch on mount + re-fetch when filters or page change
   useEffect(() => {
@@ -127,6 +166,8 @@ export default function NotificationFeed() {
   );
 
   function resetAndFilter() {
+    ++fetchSeq.current;
+    history.reset();
     setPage(0);
   }
 
@@ -170,8 +211,11 @@ export default function NotificationFeed() {
   if (!isClient) return null;
 
   const start = page * PAGE_SIZE;
-  const end = Math.min(start + PAGE_SIZE, total);
-  const hasNext = end < total;
+  const end =
+    total === null
+      ? start + notifications.length
+      : Math.min(start + PAGE_SIZE, total);
+  const hasNext = total === null ? more : end < total;
   const hasPrev = page > 0;
 
   const filtered =
@@ -315,33 +359,58 @@ export default function NotificationFeed() {
         />
       )}
 
-      {!loading && !failed && (total > 0 || hasPrev) && (
-        <div className="mt-4 flex items-center justify-between text-[13px] text-text-muted">
-          <span className="tabular-nums">
-            Showing {Math.min(start + 1, total)}-{end} of {total}
-          </span>
-          {(hasPrev || hasNext) && (
-            <div className="flex gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!hasPrev}
-                onClick={() => setPage(page - 1)}
-              >
-                Previous
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={!hasNext}
-                onClick={() => setPage(page + 1)}
-              >
-                Next
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
+      {!loading &&
+        !failed &&
+        ((total ?? notifications.length) > 0 || hasPrev) && (
+          <div className="mt-4 flex flex-wrap items-center justify-between text-[13px] text-text-muted">
+            <span className="tabular-nums">
+              {total === null ? (
+                <>Page {page + 1}</>
+              ) : (
+                <>
+                  Showing {Math.min(start + 1, total)}-{end} of {total}
+                </>
+              )}
+            </span>
+            <PageMode
+              page={page + 1}
+              pages={
+                total === null
+                  ? null
+                  : Math.max(1, Math.ceil(total / PAGE_SIZE))
+              }
+              go={(target, exact) => {
+                ++fetchSeq.current;
+                history.reset(exact);
+                setPage(target - 1);
+                if (target === page + 1) {
+                  setLoading(true);
+                  fetchData(queryRef.current);
+                }
+              }}
+            />
+            {(hasPrev || hasNext) && (
+              <div className="flex gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!hasPrev}
+                  onClick={() => setPage(page - 1)}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!hasNext}
+                  onClick={() => setPage(page + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
     </div>
   );
 }

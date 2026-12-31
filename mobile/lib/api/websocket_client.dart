@@ -41,10 +41,102 @@ Map<String, dynamic>? _decodeObject(String raw) {
   }
 }
 
-FutureOr<Map<String, dynamic>?> _decodeFrame(dynamic raw) {
-  if (raw is! String) return null;
-  if (raw.length < _largeFrameChars) return _decodeObject(raw);
-  return compute(_decodeObject, raw, debugLabel: 'socket JSON');
+// Each half of a burst shares one isolate startup and ownership transfer.
+// Only raw strings cross the isolate boundary. A normal log line needs
+// neither a batch nor a worker.
+List<Map<String, dynamic>?> _decodeBatch(List<String> raw) =>
+    raw.map(_decodeObject).toList(growable: false);
+
+Future<List<Map<String, dynamic>?>> _decodeGroup(List<String> frames) async {
+  if (frames.length < 2) {
+    return compute(_decodeBatch, frames, debugLabel: 'socket JSON');
+  }
+  final mid = frames.length ~/ 2;
+  final halves = await Future.wait([
+    compute(_decodeBatch, frames.sublist(0, mid), debugLabel: 'socket JSON'),
+    compute(_decodeBatch, frames.sublist(mid), debugLabel: 'socket JSON'),
+  ]);
+  return [...halves.first, ...halves.last];
+}
+
+Stream<Map<String, dynamic>?> _decodeFrames(Stream<dynamic> input) {
+  // Group only large frames already arriving in the same turn. A lone
+  // oversized frame runs by itself. Only one group runs at a time.
+  const maxChars = 1024 * 1024;
+  const maxFrames = 4;
+  var pending = <String>[];
+  var chars = 0;
+  Timer? flushTimer;
+  bool cancelled = false;
+  StreamSubscription<dynamic>? upstream;
+  late final StreamController<Object> batches;
+
+  void flush() {
+    if (cancelled || pending.isEmpty) return;
+    flushTimer?.cancel();
+    final frames = pending;
+    pending = [];
+    chars = 0;
+    batches.add(frames);
+  }
+
+  void receive(dynamic raw) {
+    if (raw is! String) return;
+    if (raw.length < _largeFrameChars) {
+      flush();
+      batches.add(raw);
+      return;
+    }
+    if (chars + raw.length > maxChars) flush();
+    if (pending.isEmpty) flushTimer = Timer(Duration.zero, flush);
+    pending.add(raw);
+    chars += raw.length;
+    if (pending.length == maxFrames || chars >= maxChars) flush();
+  }
+
+  batches = StreamController<Object>(
+    sync: true,
+    onListen: () {
+      upstream = input.listen(
+        receive,
+        onError: (Object error, StackTrace trace) {
+          flush();
+          batches.addError(error, trace);
+        },
+        onDone: () {
+          flush();
+          unawaited(batches.close());
+        },
+      );
+    },
+    onPause: () => upstream?.pause(),
+    onResume: () => upstream?.resume(),
+    onCancel: () async {
+      cancelled = true;
+      flushTimer?.cancel();
+      pending.clear();
+      await upstream?.cancel();
+    },
+  );
+  return batches.stream
+      .asyncMap<Object?>((event) {
+        if (event is String) return _decodeObject(event);
+        return _decodeGroup(event as List<String>);
+      })
+      .transform(
+        StreamTransformer<Object?, Map<String, dynamic>?>.fromHandlers(
+          handleData: (event, sink) {
+            if (event is List<Map<String, dynamic>?>) {
+              for (final frame in event) {
+                if (cancelled) break;
+                sink.add(frame);
+              }
+            } else {
+              sink.add(event as Map<String, dynamic>?);
+            }
+          },
+        ),
+      );
 }
 
 /// Lifecycle states emitted on the [KubeWebSocketClient.state] stream.
@@ -186,22 +278,20 @@ class KubeWebSocketClient {
 
       // asyncMap pauses the subscription during an isolate decode. A
       // following log line, error or EOF cannot overtake it.
-      _channelSub = channel.stream
-          .asyncMap(_decodeFrame)
-          .listen(
-            (frame) {
-              if (!_closed && identical(channel, _channel)) _onData(frame);
-            },
-            onError: (Object error, StackTrace stack) {
-              if (!_closed && identical(channel, _channel)) {
-                _onError(error, stack);
-              }
-            },
-            onDone: () {
-              if (!_closed && identical(channel, _channel)) _onDone();
-            },
-            cancelOnError: false,
-          );
+      _channelSub = _decodeFrames(channel.stream).listen(
+        (frame) {
+          if (!_closed && identical(channel, _channel)) _onData(frame);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!_closed && identical(channel, _channel)) {
+            _onError(error, stack);
+          }
+        },
+        onDone: () {
+          if (!_closed && identical(channel, _channel)) _onDone();
+        },
+        cancelOnError: false,
+      );
     } catch (e) {
       _scheduleReconnect();
     }

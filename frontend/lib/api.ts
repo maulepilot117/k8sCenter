@@ -582,7 +582,8 @@ function notifQueryString(params: NotifListParams): string {
   if (params.since) p.set("since", params.since);
   if (params.until) p.set("until", params.until);
   if (params.limit !== undefined) p.set("limit", String(params.limit));
-  if (params.offset !== undefined) p.set("offset", String(params.offset));
+  if (params.cursor !== undefined) p.set("cursor", params.cursor);
+  else if (params.offset !== undefined) p.set("offset", String(params.offset));
   const qs = p.toString();
   return qs ? `?${qs}` : "";
 }
@@ -592,9 +593,10 @@ function notifQueryString(params: NotifListParams): string {
 // each type parameter is the payload itself, read as `res.data`.
 export const notifApi = {
   // Feed
-  list: (params: NotifListParams = {}) =>
+  list: (params: NotifListParams = {}, opts?: RequestTargeting) =>
     apiGet<AppNotification[] | null>(
       `/v1/notifications${notifQueryString(params)}`,
+      opts,
     ),
   unreadCount: () =>
     apiGet<{ count: number }>("/v1/notifications/unread-count"),

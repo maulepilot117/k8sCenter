@@ -100,6 +100,7 @@ export interface NotifRuleInput {
 
 /** Query parameters for the notification feed endpoint. */
 export interface NotifListParams {
+  cursor?: string;
   source?: NotifSource;
   severity?: NotifSeverity;
   read?: "read" | "unread";

@@ -33,15 +33,16 @@ func TestSnapshotPageCancellation(t *testing.T) {
 
 func TestSnapshotDriversRequireCompletePages(t *testing.T) {
 	denied := errors.New("denied")
-	for _, mode := range []string{"ok", "denied", "repeat"} {
+	for _, mode := range []string{"ok", "denied", "repeat", "changed"} {
 		t.Run(mode, func(t *testing.T) {
 			pages := 0
 			c := snapshotPageClient{list: func(opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
 				pages++
-				if opts.Limit <= 0 || pages > 2 {
+				if opts.Limit != 625 || pages > 2 {
 					t.Fatalf("invalid request %d: %+v", pages, opts)
 				}
 				page := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*snapshotClass("a", "one")}}
+				page.SetResourceVersion("1")
 				if pages == 1 {
 					page.SetContinue("next")
 					return page, nil
@@ -51,6 +52,9 @@ func TestSnapshotDriversRequireCompletePages(t *testing.T) {
 				}
 				if mode == "denied" {
 					return nil, denied
+				}
+				if mode == "changed" {
+					page.SetResourceVersion("2")
 				}
 				if mode == "repeat" {
 					page.SetContinue("next")

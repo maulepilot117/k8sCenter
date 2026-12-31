@@ -299,18 +299,20 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 	opts := metav1.ListOptions{Limit: 1}
 	seen := map[string]bool{}
 	count := 0
+	var version string
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
 		var n int
-		var next string
+		var next, pageVersion string
 		var remaining *int64
 		if d.metadataClient != nil {
 			list, err := d.metadataClient.Resource(g).List(ctx, opts)
 			if err != nil {
 				return 0, err
 			}
+			pageVersion = list.ResourceVersion
 			n, next, remaining = len(list.Items), list.Continue, list.RemainingItemCount
 		} else {
 			// Injected dynamic clients may not have an associated REST config.
@@ -318,8 +320,16 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 			if err != nil {
 				return 0, err
 			}
+			pageVersion = list.GetResourceVersion()
 			n, next, remaining = len(list.Items), list.GetContinue(), list.GetRemainingItemCount()
 		}
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if opts.Continue != "" && pageVersion != version {
+			return 0, fmt.Errorf("CRD resource version changed between pages")
+		}
+		version = pageVersion
 		count += n
 		if remaining != nil && *remaining >= 0 {
 			return count + int(*remaining), nil
@@ -331,7 +341,13 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 			return 0, fmt.Errorf("repeated CRD count continuation token")
 		}
 		seen[next] = true
-		opts.Limit = int64(min(inventoryPageSize, displayCap-count))
+		// Keep the single-object remainingItemCount probe. Only the fallback
+		// walks pages. Full unstructured objects need a smaller bound.
+		limit := projectedPageSize
+		if d.metadataClient != nil {
+			limit = RemoteListPageSize
+		}
+		opts.Limit = int64(min(limit, displayCap-count))
 		opts.Continue = next
 	}
 }
