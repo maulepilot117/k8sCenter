@@ -48,11 +48,22 @@ mockIsBrowser();
 mock.module("./MetricsRail.tsx", () => ({
   default: () => (useIsClient() ? <aside data-testid="rail" /> : null),
 }));
+let detailEvent: ((type: string, object: unknown) => void) | undefined;
 mock.module("../lib/ws.ts", () => ({
   EVENT_DELETED: "DELETED",
   EVENT_MODIFIED: "MODIFIED",
   EVENT_RESYNC: "RESYNC",
-  subscribe: () => () => {},
+  subscribe: (
+    _id: string,
+    _kind: string,
+    _ns: string,
+    listener: typeof detailEvent,
+  ) => {
+    detailEvent = listener;
+    return () => {
+      detailEvent = undefined;
+    };
+  },
 }));
 // CodeMirror needs layout a test DOM does not have; a textarea honours the
 // same value/onChange/readOnly contract.
@@ -580,4 +591,136 @@ test("change review pins the live Deployment and excludes an edited YAML draft",
     auth.user.value = original;
     switchCluster(cluster.clusterId, cluster.generation);
   }
+});
+
+test("an editor opened on a different cluster epoch cannot submit its draft", async () => {
+  const { currentTarget, switchCluster } = await import("@/src/lib/cluster.ts");
+  const original = currentTarget();
+  try {
+    const { root, applied } = await editAndApply(true);
+    expect(applied).toHaveLength(1);
+    const apply = button(root, "Apply");
+    act(() => {
+      switchCluster("other-cluster", "2026-10-01T00:00:00Z");
+      apply.click();
+    });
+    await flush();
+    expect(applied).toHaveLength(1);
+    expect(root.textContent).toContain("Cluster changed");
+    expect(root.querySelector("textarea")?.value).toContain("replicas: 3");
+  } finally {
+    if (host) unmount(host);
+    switchCluster(original.clusterId, original.generation);
+  }
+});
+
+test("payload-free resync refreshes the detail and preserves a dirty YAML editor", async () => {
+  enterBrowser();
+  setAccessToken("test-token");
+  location.hash = "#yaml";
+  let reads = 0;
+  stubFetch((url) => {
+    if (url.includes("/v1/resources/deployments/default/web")) {
+      reads++;
+      return DEPLOYMENT;
+    }
+    return [];
+  });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  mount(host, <ResourceDetail {...PROPS} />);
+  await flush();
+  act(() => detailEvent?.("RESYNC", null));
+  await flush();
+  expect(reads).toBe(2);
+  act(() => button(host as HTMLElement, "Edit").click());
+  await flush();
+  const editor = host.querySelector(
+    "[data-testid=yaml]",
+  ) as HTMLTextAreaElement;
+  act(() => {
+    editor.value += "\n# pending";
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => detailEvent?.("RESYNC", null));
+  await flush();
+  expect(reads).toBe(2);
+  expect(host.textContent).toContain("Resource was updated externally");
+  expect(
+    (host.querySelector("[data-testid=yaml]") as HTMLTextAreaElement).value,
+  ).toContain("# pending");
+});
+
+test("a late detail response cannot replace a newer resync", async () => {
+  enterBrowser();
+  setAccessToken("test-token");
+  location.hash = "#yaml";
+  let reads = 0;
+  let release: () => void = () => {};
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const deployment = String(input).includes(
+      "/v1/resources/deployments/default/web",
+    );
+    if (!deployment) return Response.json({ data: [] });
+    if (++reads === 1)
+      return new Promise<Response>((resolve) => {
+        release = () => resolve(Response.json({ data: DEPLOYMENT }));
+      });
+    return Response.json({ data: { ...DEPLOYMENT, spec: { replicas: 42 } } });
+  }) as typeof fetch;
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  mount(host, <ResourceDetail {...PROPS} />);
+  await flush();
+  act(() => detailEvent?.("RESYNC", null));
+  await flush();
+  release();
+  await flush();
+  expect(
+    (host.querySelector("[data-testid=yaml]") as HTMLTextAreaElement).value,
+  ).toContain("replicas: 42");
+});
+test("a denied resync clears the previous YAML and controls", async () => {
+  enterBrowser();
+  setAccessToken("test-token");
+  location.hash = "#yaml";
+  let reads = 0;
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (!String(input).includes("/v1/resources/deployments/default/web"))
+      return Response.json({ data: [] });
+    if (++reads === 1) return Response.json({ data: DEPLOYMENT });
+    return Response.json({ error: { message: "forbidden" } }, { status: 403 });
+  }) as typeof fetch;
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  mount(host, <ResourceDetail {...PROPS} />);
+  await flush();
+  expect(Boolean(host.querySelector("[data-testid=yaml]"))).toBe(true);
+  act(() => detailEvent?.("RESYNC", null));
+  await flush();
+  expect(Boolean(host.querySelector("[data-testid=yaml]"))).toBe(false);
+  expect(host.textContent).toContain("permission");
+});
+
+test("an active Events tab refreshes exactly once on a payload-free resync", async () => {
+  enterBrowser();
+  setAccessToken("test-token");
+  location.hash = "#events";
+  let eventReads = 0;
+  stubFetch((url) => {
+    if (url.includes("/v1/resources/deployments/default/web"))
+      return DEPLOYMENT;
+    if (url.includes("/v1/resources/events/")) eventReads++;
+    return [];
+  });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  mount(host, <ResourceDetail {...PROPS} />);
+  await flush();
+  expect(eventReads).toBe(1);
+  act(() => detailEvent?.("RESYNC", null));
+  await flush();
+  expect(eventReads).toBe(2);
 });

@@ -28,6 +28,7 @@ import {
   unavailableLogMessage,
 } from "@/src/lib/ai-context.ts";
 import { type ClusterTarget, currentTarget } from "@/src/lib/cluster.ts";
+import { PendingLogs } from "@/src/lib/pending-logs.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
@@ -159,12 +160,12 @@ export default function LogViewer({
   const resumeAfter = useRef<Map<number, [string, number] | null>>(new Map());
 
   // RAF batching — accumulate incoming lines, flush once per animation frame
-  const pendingLines = useRef<Map<number, (string | LogLine)[]>>(new Map());
+  const [pendingLines] = useState(() => new PendingLogs());
   const pendingDrops = useRef<Map<number, number>>(new Map());
   const flushRafId = useRef(0);
-  // Bumped by each snapshot fetch and by the Previous toggle; a snapshot
-  // answer from an older generation is dropped.
-  const snapshotGen = useRef(0);
+  // Each pane owns its request. A reply cannot replace a newer instance,
+  // overwrite live output after switching modes, or cancel its sibling.
+  const snapshots = useRef(new Map<number, AbortController>());
   const scrollRafId = useRef(0);
 
   // Load ansi_up dynamically (browser-only)
@@ -209,14 +210,13 @@ export default function LogViewer({
     flushRafId.current = 0;
 
     const batches: [number, LogLine[]][] = [];
-    for (const [idx, rawLines] of pendingLines.current) {
+    for (const [idx, rawLines] of pendingLines.drain()) {
       if (rawLines.length === 0) continue;
       batches.push([
         idx,
         rawLines.map((l) => (typeof l === "string" ? toLogLine(l) : l)),
       ]);
     }
-    pendingLines.current.clear();
 
     const drops: [number, number][] = [];
     for (const [idx, count] of pendingDrops.current) {
@@ -281,9 +281,12 @@ export default function LogViewer({
   };
 
   const queueLine = (tabIdx: number, line: string | LogLine) => {
-    const pending = pendingLines.current.get(tabIdx) ?? [];
-    pending.push(line);
-    pendingLines.current.set(tabIdx, pending);
+    const dropped = pendingLines.push(tabIdx, line);
+    if (dropped)
+      pendingDrops.current.set(
+        tabIdx,
+        (pendingDrops.current.get(tabIdx) ?? 0) + dropped,
+      );
     if (!flushRafId.current) {
       flushRafId.current = requestAnimationFrame(flushPendingLines);
     }
@@ -485,7 +488,10 @@ export default function LogViewer({
     const container = live.current.allContainers[tabIdx]?.name;
     if (!container) return;
     const { namespace: ns, pod: podName } = live.current;
-    const gen = ++snapshotGen.current;
+    snapshots.current.get(tabIdx)?.abort();
+    const request = new AbortController();
+    snapshots.current.set(tabIdx, request);
+    pinRef.current ??= currentTarget();
     setLoading(true);
     updateTabState(tabIdx, { error: "" });
     try {
@@ -497,10 +503,12 @@ export default function LogViewer({
       });
       const res = await apiGet<LogResponse>(
         `/v1/resources/pods/${ns}/${podName}/logs?${params}`,
+        { clusterId: pinRef.current.clusterId, signal: request.signal },
       );
-      if (gen !== snapshotGen.current) return;
+      if (request.signal.aborted) return;
       updateTabState(tabIdx, {
         lines: (res.data.lines ?? []).map(toLogLine),
+        droppedCount: 0,
       });
       setLoading(false);
       // Scroll to bottom
@@ -509,15 +517,18 @@ export default function LogViewer({
         if (pre) pre.scrollTop = pre.scrollHeight;
       });
     } catch (err) {
-      if (gen !== snapshotGen.current) return;
+      if (request.signal.aborted) return;
       const message =
         err instanceof ApiError && err.body?.error?.message
           ? err.body.error.message
           : err instanceof Error
             ? err.message
             : "Failed to fetch logs";
-      updateTabState(tabIdx, { lines: [], error: message });
+      updateTabState(tabIdx, { lines: [], error: message, droppedCount: 0 });
       setLoading(false);
+    } finally {
+      if (snapshots.current.get(tabIdx) === request)
+        snapshots.current.delete(tabIdx);
     }
   };
 
@@ -559,9 +570,14 @@ export default function LogViewer({
         });
       }
       run.fetchSnapshot(activeTab);
+      if (splitViewRef.current && splitTabRef.current !== activeTab) {
+        run.fetchSnapshot(splitTabRef.current);
+      }
     }
 
     return () => {
+      for (const req of snapshots.current.values()) req.abort();
+      snapshots.current.clear();
       // Cleanup all WS and pending resumes on unmount or dependency change
       for (const [, ws] of wsRefs.current) {
         ws.close();
@@ -575,10 +591,10 @@ export default function LogViewer({
       if (scrollRafId.current) cancelAnimationFrame(scrollRafId.current);
       flushRafId.current = 0;
       scrollRafId.current = 0;
-      pendingLines.current.clear();
+      pendingLines.clear();
       pendingDrops.current.clear();
     };
-  }, [activeTab, mode, previous]);
+  }, [activeTab, mode, previous, pendingLines]);
 
   // Scroll detection for auto-scroll pause
   const handleScroll = (tabIdx: number) => {
@@ -694,6 +710,9 @@ export default function LogViewer({
               key={c.name}
               type="button"
               onClick={() => {
+                // Selecting the right pane swaps the two live containers.
+                // Never connect both panes to the same tab or hide its drops.
+                if (splitView && idx === splitTab) setSplitTab(activeTab);
                 setActiveTab(idx);
               }}
               className={`px-3 py-1.5 text-sm font-medium border-b-2 transition-colors ${
@@ -754,11 +773,12 @@ export default function LogViewer({
               // cleanup a frame later: its socket, its buffered lines and a
               // snapshot still in flight would land in the cleared tabs.
               for (const i of [...wsRefs.current.keys()]) closeTabWS(i);
-              pendingLines.current.clear();
+              pendingLines.clear();
               pendingDrops.current.clear();
               if (flushRafId.current) cancelAnimationFrame(flushRafId.current);
               flushRafId.current = 0;
-              snapshotGen.current++;
+              for (const req of snapshots.current.values()) req.abort();
+              snapshots.current.clear();
               lastTimestamp.current.clear();
               resumeAfter.current.clear();
               setTabStates((prev) =>
@@ -791,6 +811,8 @@ export default function LogViewer({
                   else fetchSnapshot(other);
                 } else {
                   // Close the split tab's WS when disabling split view
+                  snapshots.current.get(splitTab)?.abort();
+                  snapshots.current.delete(splitTab);
                   closeTabWS(splitTab);
                   updateTabState(splitTab, { connected: false });
                 }
@@ -805,7 +827,10 @@ export default function LogViewer({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => fetchSnapshot(activeTab)}
+            onClick={() => {
+              fetchSnapshot(activeTab);
+              if (splitView) fetchSnapshot(splitTab);
+            }}
           >
             Refresh
           </Button>
@@ -840,7 +865,7 @@ export default function LogViewer({
                 : "Disconnected"}
           </span>
         )}
-        {mode === "follow" && pinRef.current && (
+        {pinRef.current && (
           <SessionClusterBadge clusterId={pinRef.current.clusterId} />
         )}
         {mode === "follow" &&
@@ -931,6 +956,11 @@ export default function LogViewer({
           <div>
             <div className="mb-1 text-xs font-medium text-text-muted">
               {allContainers[splitTab]?.name}
+              {getTabState(splitTab).error && (
+                <ErrorBanner message={getTabState(splitTab).error} />
+              )}
+              {getTabState(splitTab).droppedCount > 0 &&
+                ` (${getTabState(splitTab).droppedCount} dropped)`}
             </div>
             {renderLogPanel(splitTab, splitHtml)}
           </div>

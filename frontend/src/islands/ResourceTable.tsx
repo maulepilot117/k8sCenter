@@ -28,6 +28,7 @@ import {
   CLUSTER_SCOPED_KINDS,
   RESOURCE_DETAIL_PATHS,
 } from "@/lib/constants.ts";
+import { age } from "@/lib/format.ts";
 import type { K8sEvent, K8sResource, Pod } from "@/lib/k8s-types.ts";
 import { canPerform as canPerformCheck } from "@/lib/permissions.ts";
 import {
@@ -50,13 +51,8 @@ import { showToast } from "@/src/lib/toast-store.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
-import {
-  EVENT_ADDED,
-  EVENT_DELETED,
-  EVENT_MODIFIED,
-  EVENT_RESYNC,
-  subscribe,
-} from "@/src/lib/ws.ts";
+import { applyWatchBatch, type WSEvent } from "@/src/lib/watch-batch.ts";
+import { EVENT_RESYNC, subscribe } from "@/src/lib/ws.ts";
 
 interface ResourceTableIslandProps {
   /** API kind string matching backend route, e.g."pods","deployments" */
@@ -293,8 +289,6 @@ interface ConfirmState {
   resource: K8sResource;
   params?: Record<string, unknown>;
 }
-
-type WSEvent = { eventType: string; object: unknown };
 
 const FILTER_CHIP_KINDS = new Set([
   "deployments",
@@ -562,36 +556,7 @@ export default function ResourceTableIsland({
     }
 
     // Apply all events in a single update, on the rows as they are now
-    setItems((prev) => {
-      let current = prev;
-      for (const { eventType, object } of pending) {
-        if (!object || typeof object !== "object") continue;
-        const resource = object as K8sResource;
-        const uid = resource.metadata?.uid;
-        if (!uid) continue;
-
-        switch (eventType) {
-          case EVENT_ADDED:
-            if (!current.some((r) => r.metadata.uid === uid)) {
-              current = [...current, resource];
-            }
-            break;
-          case EVENT_MODIFIED:
-            // Known limitation (todo-095): no resourceVersion comparison — if events
-            // arrive out of order during reconnection, an older version could overwrite
-            // a newer one. Acceptable for now since the server delivers events in order
-            // and reconnection triggers a full REST re-fetch via RESYNC.
-            current = current.map((r) =>
-              r.metadata.uid === uid ? resource : r,
-            );
-            break;
-          case EVENT_DELETED:
-            current = current.filter((r) => r.metadata.uid !== uid);
-            break;
-        }
-      }
-      return current;
-    });
+    setItems((prev) => applyWatchBatch(prev, pending));
   }, [fetchResources]);
 
   // A pod chip is a server-side filter (?phase=), so changing it reloads the
@@ -636,6 +601,9 @@ export default function ResourceTableIsland({
 
     return () => {
       unsubscribe?.();
+      setConfirmAction(null);
+      setScaleTarget(null);
+      setActionMenuUid(null);
       fetchAbort.current?.abort();
       if (rafId.current) {
         cancelAnimationFrame(rafId.current);
@@ -771,13 +739,43 @@ export default function ResourceTableIsland({
     else setActionMenuUid(null);
   }, [menuIsOpen, displayed]);
 
+  // A modal can outlive a watch deletion or permission refresh. Names
+  // can be reused, so check the observed UID before dispatching by name.
+  const canAct = useCallback(
+    (id: ActionId, target: K8sResource, permissions = rbac.peek()) => {
+      const meta = target.metadata;
+      return (
+        selectedCluster.peek() === cluster &&
+        getVisibleActions(kind, meta.namespace ?? "", permissions).includes(
+          id,
+        ) &&
+        items.some(
+          ({ metadata }) =>
+            metadata.uid === meta.uid &&
+            metadata.name === meta.name &&
+            metadata.namespace === meta.namespace,
+        )
+      );
+    },
+    [cluster, kind, items, rbac],
+  );
+  useEffect(() => {
+    if (
+      confirmAction &&
+      !canAct(confirmAction.actionId, confirmAction.resource, rbacValue)
+    )
+      setConfirmAction(null);
+    if (scaleTarget && !canAct("scale", scaleTarget, rbacValue))
+      setScaleTarget(null);
+  }, [canAct, confirmAction, scaleTarget, rbacValue]);
+
   // Action execution — guarded against concurrent invocation
   const runAction = async (
     actionId: ActionId,
     resource: K8sResource,
     params?: Record<string, unknown>,
   ) => {
-    if (actionBusy.current) return;
+    if (actionBusy.current || !canAct(actionId, resource)) return;
     actionBusy.current = true;
     setActionLoading(true);
     try {
@@ -857,6 +855,23 @@ export default function ResourceTableIsland({
     [kind, ns, rbacValue],
   );
 
+  // The aggregate grant controls the presence of a column, never the
+  // actions of a specific row. Scope cached arrays to this RBAC snapshot.
+  const rowActions = useMemo(() => {
+    if (ns || clusterScoped || !rbacValue) return () => actions;
+    const byNamespace = new Map<string, ActionId[]>();
+    return (resource: K8sResource) => {
+      const name = resource.metadata.namespace;
+      if (!name) return actions;
+      let granted = byNamespace.get(name);
+      if (!granted) {
+        granted = getVisibleActions(kind, name, rbacValue);
+        byNamespace.set(name, granted);
+      }
+      return granted;
+    };
+  }, [ns, clusterScoped, rbacValue, actions, kind]);
+
   // Map RESOURCE_COLUMNS (the Column shape in lib/resource-columns.ts) →
   // UIColumn[] for ResourceTable
   const uiColumns = useMemo<UIColumn[]>(
@@ -887,9 +902,25 @@ export default function ResourceTableIsland({
 
   // The per-row cells that do not depend on which menu is open, so opening a
   // menu or typing in a dialog does not re-render every cell of every row.
+  // Pod updates replace whole resources. Key by object, never UID, so
+  // replacement or deletion cannot reuse stale values. Age is the one pod
+  // column that changes independently of the resource. Other kinds can
+  // have additional dependencies and retain their existing render path.
+  const podRows = useMemo(
+    () =>
+      kind === "pods"
+        ? new WeakMap<K8sResource, { age: string; row: UIRow }>()
+        : null,
+    [kind],
+  );
   const baseRows = useMemo(
     () =>
       displayed.map((resource) => {
+        const currentAge = podRows
+          ? age(resource.metadata.creationTimestamp)
+          : "";
+        const hit = podRows?.get(resource);
+        if (hit && hit.age === currentAge) return hit.row;
         const cells: Record<string, ReactNode> = {};
         for (const col of columns) {
           cells[col.key] = col.render
@@ -907,13 +938,15 @@ export default function ResourceTableIsland({
             </>
           );
         }
-        return {
+        const row = {
           id: resource.metadata.uid,
           cells,
           onClick: () => handleRowClick(resource),
         };
+        podRows?.set(resource, { age: currentAge, row });
+        return row;
       }),
-    [displayed, columns, handleRowClick, kind, operationsPin],
+    [displayed, columns, handleRowClick, kind, operationsPin, podRows],
   );
 
   const handleActionClickRef = useLatest(handleActionClick);
@@ -923,28 +956,51 @@ export default function ResourceTableIsland({
     [],
   );
 
+  // Only reuse closed menus with the very same permission-derived actions.
+  const closedRows = useMemo(
+    () =>
+      kind === "pods"
+        ? new WeakMap<UIRow, { actions: ActionId[]; row: UIRow }>()
+        : null,
+    [kind],
+  );
   // Inject kebab menu as last "actions" cell when there are actions.
   const uiRows = useMemo<UIRow[]>(() => {
     if (actions.length === 0) return baseRows;
     return baseRows.map((row, i) => {
       const resource = displayed[i] as K8sResource;
-      return {
+      const permitted = rowActions(resource);
+      if (!permitted.length) return row;
+      const closed = row.id !== actionMenuUid;
+      const hit = closedRows?.get(row);
+      if (closed && hit?.actions === permitted) return hit.row;
+      const withMenu = {
         ...row,
         cells: {
           ...row.cells,
           _actions: (
             <KebabCell
               resource={resource}
-              actions={actions}
-              openUid={actionMenuUid}
+              actions={permitted}
+              openUid={closed ? null : actionMenuUid}
               setOpenUid={setActionMenuUid}
               onAction={onRowAction}
             />
           ),
         },
       };
+      if (closed) closedRows?.set(row, { actions: permitted, row: withMenu });
+      return withMenu;
     });
-  }, [baseRows, displayed, actions, actionMenuUid, onRowAction]);
+  }, [
+    baseRows,
+    displayed,
+    actions,
+    actionMenuUid,
+    onRowAction,
+    closedRows,
+    rowActions,
+  ]);
 
   // Columns including optional actions column
   const uiColumnsWithActions = useMemo<UIColumn[]>(
@@ -1196,6 +1252,7 @@ export default function ResourceTableIsland({
         <ResourceTable
           columns={uiColumnsWithActions}
           rows={finalRows}
+          immutableRows={kind === "pods"}
           chevron
           sortKey={sortKey}
           sortDir={sortDir}

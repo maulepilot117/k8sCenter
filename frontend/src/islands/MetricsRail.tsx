@@ -11,12 +11,14 @@
  * - Uses the same RBAC-gated slug API as PerformancePanel — no raw PromQL.
  */
 import { useEffect, useRef, useState } from "react";
-import Sparkline from "@/components/charts/Sparkline.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import GlassCard from "@/components/ui/GlassCard.tsx";
 import { apiGet } from "@/lib/api.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 // ── types ─────────────────────────────────────────────────────────────────────
+
+const loadSparkline = () => import("@/components/charts/Sparkline.tsx");
 
 interface MetricsRailProps {
   kind: string;
@@ -279,12 +281,16 @@ function KpiTile({ kpi }: { kpi: KpiState }) {
         )}
       </div>
       {kpi.series.length > 0 && (
-        <Sparkline
-          data={kpi.series}
-          name={kpi.label}
-          height={32}
-          stroke="var(--accent)"
-          fill="color-mix(in srgb, var(--accent) 14%, transparent)"
+        <DeferredPanel
+          label="sparkline"
+          load={loadSparkline}
+          panelProps={{
+            data: kpi.series,
+            name: kpi.label,
+            height: 32,
+            stroke: "var(--accent)",
+            fill: "color-mix(in srgb, var(--accent) 14%, transparent)",
+          }}
         />
       )}
     </div>
