@@ -2,6 +2,7 @@ package resources
 
 import (
 	"context"
+	"crypto/cipher"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,9 +41,9 @@ type UtilizationProvider interface {
 }
 
 // HeartbeatAlertNames are always-firing alerts that signal a healthy alerting
-// pipeline, not a problem. Neither the alert tile nor the health score counts
-// them, on the local cluster or a remote one. The remote Alertmanager read
-// adds RemoteOnlyHeartbeatAlertNames.
+// pipeline, not a problem. Local health excludes them while the local alert
+// tile reports the raw total. Remote tiles and health also exclude
+// RemoteOnlyHeartbeatAlertNames.
 var HeartbeatAlertNames = []string{"Watchdog", "DeadMansSwitch"}
 
 // RemoteOnlyHeartbeatAlertNames are heartbeat alerts only a remote read sees.
@@ -149,6 +150,7 @@ type ControlPlaneChecker interface {
 
 // Handler provides HTTP handler methods for Kubernetes resource operations.
 type Handler struct {
+	pagingCipher  cipher.AEAD
 	K8sClient     *k8s.ClientFactory
 	ClusterRouter *k8s.ClusterRouter
 	Informers     *k8s.InformerManager

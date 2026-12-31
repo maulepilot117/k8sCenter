@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kubecenter/kubecenter/internal/seek"
 	"strings"
 	"time"
 
@@ -215,15 +216,27 @@ func (s *Store) ListNotifications(ctx context.Context, opts ListOpts) ([]Notific
 		where += " AND nr.notification_id IS NULL"
 	}
 
-	countQuery := fmt.Sprintf(`
+	var total int
+	limit, offset := opts.Limit, opts.Offset
+	if page := opts.Cursor; page != nil {
+		page.Next = ""
+		limit++
+		offset = 0
+		if page.ID != "" {
+			where += fmt.Sprintf(" AND (n.created_at,n.id)<($%d,$%d)", argIdx, argIdx+1)
+			args = append(args, page.Time, page.ID)
+			argIdx += 2
+		}
+	} else {
+		countQuery := fmt.Sprintf(`
 		SELECT COUNT(*) FROM nc_notifications n
 		LEFT JOIN nc_reads nr ON nr.notification_id = n.id AND nr.user_id = $1
 		%s`, where)
-	var total int
-	if err := s.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count notifications: %w", err)
-	}
+		if err := s.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count notifications: %w", err)
+		}
 
+	}
 	listQuery := fmt.Sprintf(`
 		SELECT n.id, n.source, n.severity, n.title, n.message,
 		       n.resource_kind, n.resource_ns, n.resource_name, n.resource_uid, n.cluster_id, n.created_at,
@@ -231,10 +244,10 @@ func (s *Store) ListNotifications(ctx context.Context, opts ListOpts) ([]Notific
 		FROM nc_notifications n
 		LEFT JOIN nc_reads nr ON nr.notification_id = n.id AND nr.user_id = $1
 		%s
-		ORDER BY n.created_at DESC
+		ORDER BY n.created_at DESC,n.id DESC
 		LIMIT $%d OFFSET $%d`,
 		where, argIdx, argIdx+1)
-	args = append(args, opts.Limit, opts.Offset)
+	args = append(args, limit, offset)
 
 	rows, err := s.pool.Query(ctx, listQuery, args...)
 	if err != nil {
@@ -244,6 +257,11 @@ func (s *Store) ListNotifications(ctx context.Context, opts ListOpts) ([]Notific
 
 	var notifications []Notification
 	for rows.Next() {
+		if opts.Cursor != nil && len(notifications) == opts.Limit {
+			last := notifications[len(notifications)-1]
+			opts.Cursor.Next = seek.Encode(last.CreatedAt, last.ID)
+			break
+		}
 		var n Notification
 		if err := rows.Scan(
 			&n.ID, &n.Source, &n.Severity, &n.Title, &n.Message,

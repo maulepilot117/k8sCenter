@@ -771,3 +771,45 @@ test("two snapshot panes remain independent and use the original log cluster", a
   expect(host?.textContent).toContain("snapshot-app");
   expect(host?.textContent).toContain("snapshot-sidecar");
 });
+
+test("stream segments retain stable nodes, inert markup, and exact search matches across boundaries", async () => {
+  jest.useFakeTimers();
+  try {
+    const ws = mountViewer();
+    deliver(ws, { type: "subscribed" });
+    await deliverLines(
+      ws,
+      Array.from({ length: 270 }, (_, i) =>
+        i === 127 || i === 128 ? "<img src=x> needle" : "line " + i,
+      ),
+    );
+    const first = host?.querySelector("[data-log-segment]");
+    expect(first).toBeTruthy();
+    await deliverLines(ws, ["tail"]);
+    expect(host?.querySelector("[data-log-segment]")).toBe(first);
+    expect(host?.querySelector("pre img")).toBeNull();
+    expect(shownLines()).toHaveLength(271);
+    const search = host?.querySelector(
+      '[placeholder="Search logs..."]',
+    ) as HTMLInputElement;
+    act(() => {
+      fireEvent.input(search, { target: { value: "needle" } });
+    });
+    await settle();
+    expect(shownLines()).toEqual(["<img src=x> needle", "<img src=x> needle"]);
+    expect(host?.querySelectorAll("pre mark")).toHaveLength(2);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+test("the retained tail evicts exactly the oldest lines and preserves untouched chunks", async () => {
+  const { appendLogChunks } = await import("./LogViewer.tsx");
+  const lines = Array.from({ length: 10004 }, (_, i) => ({
+    raw: String(i),
+    html: String(i),
+  }));
+  const before = appendLogChunks([], lines.slice(0, 10000));
+  const after = appendLogChunks(before, lines.slice(10000));
+  expect(after[1]).toBe(before[1]);
+  expect(after.flatMap((c) => c.lines)).toEqual(lines.slice(4));
+});

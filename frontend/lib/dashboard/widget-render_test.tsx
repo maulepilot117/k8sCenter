@@ -3,6 +3,12 @@ import { renderToString } from "react-dom/server";
 // Registers every widget. Without it the registry is empty and each lookup
 // below would return undefined, so these tests would pass vacuously.
 import "@/components/dashboard/widgets/index.ts";
+
+const { preloadWidgets } = await import(
+  "@/components/dashboard/optional-widget.tsx"
+);
+await preloadWidgets();
+
 import WidgetHost from "@/components/dashboard/WidgetHost.tsx";
 import { selectedCluster } from "@/src/lib/cluster.ts";
 import type { CoveredSummary } from "./coverage.ts";

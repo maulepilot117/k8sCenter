@@ -1,6 +1,5 @@
 import { useState } from "react";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 // The vector parsing, the ranking and the unit arithmetic live in lib/, under
 // test, because none of them is a field read (D-10, KTD8). The slug names live
 // there too, so this file holds no route knowledge at all.
@@ -185,33 +184,4 @@ function TopConsumers() {
   );
 }
 
-registerWidget({
-  id: "top-consumers",
-  title: "Top consumers",
-  family: "workloads",
-  scopes: ["overview"],
-  // Both slugs, because the toggle is a view choice rather than stored state
-  // and either tab must be able to render without a round trip.
-  sources: ["top-consumers-cpu", "top-consumers-memory"],
-  // Memory is optional so that a failure on the tab nobody is looking at does
-  // not blank the tab they are. CPU stays required: it is the default view,
-  // and it is what gives the card its loading, error and permission states.
-  optionalSources: ["top-consumers-memory"],
-  // No `familyStatus`. Prometheus is not one of the six CRD-discovered
-  // families, and the slug route answers 503 when it was never discovered —
-  // which the shell renders as an error carrying that message, not as a card
-  // of zeros.
-  //
-  // Wider than the other workload cards: each row carries a pod name, its
-  // namespace and a value, and three columns inside three grid columns
-  // truncate the names to uselessness.
-  //
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 4,
-  minH: 4,
-  defaultW: 4,
-  defaultH: 6,
-  modes: ["normal"],
-  render: () => <TopConsumers />,
-});
+export default TopConsumers;

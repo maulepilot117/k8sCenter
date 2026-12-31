@@ -6,7 +6,6 @@ import {
   PREFERENCES_START_HREF,
   savedViewsView,
 } from "@/lib/dashboard/platform.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 
 /** How many views the card lists. The count beside them covers every view the
@@ -159,25 +158,4 @@ function SavedViewItem({ row }: { row: SavedViewRow }) {
   );
 }
 
-registerWidget({
-  id: "saved-views",
-  title: "Saved views",
-  family: "platform",
-  scopes: ["overview"],
-  sources: ["preference-views"],
-  // No `familyStatus` and no `adminOnly`: preferences are per-user and open to
-  // every authenticated account, and their absence is the deployment's missing
-  // database rather than a missing operator -- see `ABSENT_STATUSES` in
-  // lib/dashboard/types.ts.
-  //
-  // Pinned on five sides (KTD7). Three columns is enough here where the
-  // data-protection cards need four: a row is a user-chosen name beside a
-  // resource kind, and both are short by construction -- the name is capped at
-  // MAX_RECORD_NAME_LEN and the kind is an adapter slug.
-  minW: 3,
-  minH: 3,
-  defaultW: 3,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <SavedViews />,
-});
+export default SavedViews;

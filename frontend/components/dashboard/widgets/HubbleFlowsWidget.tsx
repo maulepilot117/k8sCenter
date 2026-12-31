@@ -11,7 +11,6 @@ import {
   hubbleFlowsView,
 } from "@/lib/dashboard/networking.ts";
 import { PARAM_KEY_NAMESPACE, sourceKeyFor } from "@/lib/dashboard/params.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import type { WidgetProps } from "@/lib/dashboard/types.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import { withUniqueKeys } from "@/lib/unique-keys.ts";
@@ -237,36 +236,4 @@ function FlowItem({ row }: { row: FlowRow }) {
   );
 }
 
-registerWidget({
-  id: "hubble-flows",
-  title: "Network flows",
-  family: "networking",
-  scopes: ["overview"],
-  // The REST route. `/ws/flows` exists and is deliberately not read here --
-  // see the source's comment in lib/dashboard/types.ts.
-  sources: ["hubble-flows"],
-  // Hubble is a Cilium feature rather than a CRD, and the flow route cannot
-  // answer whether it is present: it answers 200 with an empty list for a
-  // quiet namespace. `hubble-status` reads the CNI detector's own flag
-  // instead, which is the only signal that separates "nothing was blocked"
-  // from "nothing is watching" (R1, KTD1).
-  //
-  // On a remote cluster the route reads that cluster's own relay, and names
-  // the relay's state by reason (`REASON_KINDS` in types.ts): no relay found
-  // renders as not installed, a TLS relay as unsupported with the server's
-  // message saying so, and a relay not yet ready as a failure with a retry.
-  familyStatus: "hubble-status",
-  // Mandatory rather than a scoping choice: the handler answers 400 without
-  // `?namespace=`. The key is spelled exactly as the server's
-  // `paramKeyNamespace`, which is what re-authorizes a stored value on every
-  // read (R5).
-  params: { [PARAM_KEY_NAMESPACE]: [] },
-  // Pinned on five sides (KTD7). Four columns: a row carries two endpoint
-  // names separated by an arrow, and either one can be `prod/checkout-abc123`.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: (props) => <HubbleFlows {...props} />,
-});
+export default HubbleFlows;

@@ -49,9 +49,10 @@ type crdWatch struct {
 
 // InformerManager wraps typed and dynamic informer factories and manages their lifecycle.
 type InformerManager struct {
-	factory   informers.SharedInformerFactory
-	dynClient dynamic.Interface
-	logger    *slog.Logger
+	factory      informers.SharedInformerFactory
+	countIndexes map[string]cache.Indexer
+	dynClient    dynamic.Interface
+	logger       *slog.Logger
 
 	crdMu      sync.RWMutex
 	crdWatches map[schema.GroupVersionResource]*crdWatch
@@ -63,54 +64,55 @@ type InformerManager struct {
 func NewInformerManager(clientset kubernetes.Interface, dynClient dynamic.Interface, logger *slog.Logger) *InformerManager {
 	factory := informers.NewSharedInformerFactory(clientset, defaultResyncPeriod)
 
+	indexes := make(map[string]cache.Indexer)
 	// Pre-register informers so the factory knows what to start.
 	// Core resources
-	factory.Core().V1().Pods().Informer()
-	factory.Core().V1().Services().Informer()
-	factory.Core().V1().ConfigMaps().Informer()
+	indexes["pods"] = factory.Core().V1().Pods().Informer().GetIndexer()
+	indexes["services"] = factory.Core().V1().Services().Informer().GetIndexer()
+	indexes["configmaps"] = factory.Core().V1().ConfigMaps().Informer().GetIndexer()
 	// Secrets are intentionally NOT cached in the informer. They are fetched
 	// on-demand via the impersonated client to avoid holding all cluster
 	// secrets in process memory.
-	factory.Core().V1().Namespaces().Informer()
-	factory.Core().V1().Nodes().Informer()
-	factory.Core().V1().PersistentVolumeClaims().Informer()
-	factory.Core().V1().PersistentVolumes().Informer()
+	indexes["namespaces"] = factory.Core().V1().Namespaces().Informer().GetIndexer()
+	indexes["nodes"] = factory.Core().V1().Nodes().Informer().GetIndexer()
+	indexes["persistentvolumeclaims"] = factory.Core().V1().PersistentVolumeClaims().Informer().GetIndexer()
+	indexes["persistentvolumes"] = factory.Core().V1().PersistentVolumes().Informer().GetIndexer()
 	factory.Core().V1().Events().Informer()
-	factory.Core().V1().ResourceQuotas().Informer()
-	factory.Core().V1().LimitRanges().Informer()
-	factory.Core().V1().ServiceAccounts().Informer()
+	indexes["resourcequotas"] = factory.Core().V1().ResourceQuotas().Informer().GetIndexer()
+	indexes["limitranges"] = factory.Core().V1().LimitRanges().Informer().GetIndexer()
+	indexes["serviceaccounts"] = factory.Core().V1().ServiceAccounts().Informer().GetIndexer()
 
 	// Apps resources
-	factory.Apps().V1().Deployments().Informer()
-	factory.Apps().V1().ReplicaSets().Informer()
-	factory.Apps().V1().StatefulSets().Informer()
-	factory.Apps().V1().DaemonSets().Informer()
+	indexes["deployments"] = factory.Apps().V1().Deployments().Informer().GetIndexer()
+	indexes["replicasets"] = factory.Apps().V1().ReplicaSets().Informer().GetIndexer()
+	indexes["statefulsets"] = factory.Apps().V1().StatefulSets().Informer().GetIndexer()
+	indexes["daemonsets"] = factory.Apps().V1().DaemonSets().Informer().GetIndexer()
 
 	// Batch resources
-	factory.Batch().V1().Jobs().Informer()
-	factory.Batch().V1().CronJobs().Informer()
+	indexes["jobs"] = factory.Batch().V1().Jobs().Informer().GetIndexer()
+	indexes["cronjobs"] = factory.Batch().V1().CronJobs().Informer().GetIndexer()
 
 	// Policy resources
-	factory.Policy().V1().PodDisruptionBudgets().Informer()
+	indexes["poddisruptionbudgets"] = factory.Policy().V1().PodDisruptionBudgets().Informer().GetIndexer()
 
 	// Networking resources
-	factory.Networking().V1().Ingresses().Informer()
-	factory.Networking().V1().NetworkPolicies().Informer()
+	indexes["ingresses"] = factory.Networking().V1().Ingresses().Informer().GetIndexer()
+	indexes["networkpolicies"] = factory.Networking().V1().NetworkPolicies().Informer().GetIndexer()
 
 	// Discovery resources
-	factory.Discovery().V1().EndpointSlices().Informer()
+	indexes["endpointslices"] = factory.Discovery().V1().EndpointSlices().Informer().GetIndexer()
 
 	// RBAC resources (read-only viewer)
-	factory.Rbac().V1().Roles().Informer()
-	factory.Rbac().V1().ClusterRoles().Informer()
-	factory.Rbac().V1().RoleBindings().Informer()
-	factory.Rbac().V1().ClusterRoleBindings().Informer()
+	indexes["roles"] = factory.Rbac().V1().Roles().Informer().GetIndexer()
+	indexes["clusterroles"] = factory.Rbac().V1().ClusterRoles().Informer().GetIndexer()
+	indexes["rolebindings"] = factory.Rbac().V1().RoleBindings().Informer().GetIndexer()
+	indexes["clusterrolebindings"] = factory.Rbac().V1().ClusterRoleBindings().Informer().GetIndexer()
 
 	// Autoscaling resources
-	factory.Autoscaling().V2().HorizontalPodAutoscalers().Informer()
+	indexes["horizontalpodautoscalers"] = factory.Autoscaling().V2().HorizontalPodAutoscalers().Informer().GetIndexer()
 
 	// Storage resources (cluster-scoped)
-	factory.Storage().V1().StorageClasses().Informer()
+	indexes["storageclasses"] = factory.Storage().V1().StorageClasses().Informer().GetIndexer()
 	factory.Storage().V1().CSIDrivers().Informer()
 
 	// Admission registration resources (cluster-scoped, read-only)
@@ -118,10 +120,11 @@ func NewInformerManager(clientset kubernetes.Interface, dynClient dynamic.Interf
 	factory.Admissionregistration().V1().MutatingWebhookConfigurations().Informer()
 
 	mgr := &InformerManager{
-		factory:    factory,
-		dynClient:  dynClient,
-		logger:     logger,
-		crdWatches: make(map[schema.GroupVersionResource]*crdWatch),
+		factory:      factory,
+		countIndexes: indexes,
+		dynClient:    dynClient,
+		logger:       logger,
+		crdWatches:   make(map[schema.GroupVersionResource]*crdWatch),
 	}
 
 	logger.Info("informer manager created",
@@ -130,6 +133,22 @@ func NewInformerManager(clientset kubernetes.Interface, dynClient dynamic.Interf
 	)
 
 	return mgr
+}
+
+// IndexedCount reads the live store after the caller's authorization gate.
+// ListKeys skips object lookup. For a single namespace ByIndex takes one
+// snapshot of references; IndexKeys would sort every key. Neither path
+// allocates a typed list or maintains an asynchronously stale second count.
+func (m *InformerManager) IndexedCount(kind, namespace string) (int, bool) {
+	idx := m.countIndexes[kind]
+	if idx == nil {
+		return 0, false
+	}
+	if namespace == "" {
+		return len(idx.ListKeys()), true
+	}
+	items, err := idx.ByIndex(cache.NamespaceIndex, namespace)
+	return len(items), err == nil
 }
 
 // Start begins all registered informers. Call this once after creating the manager.

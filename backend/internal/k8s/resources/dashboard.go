@@ -108,23 +108,17 @@ type DashboardTrends struct {
 // syncing, an alert query error, a cold or failing certificate read) are
 // unavailable outcomes, so a local score is always drawn from what resolved.
 //
-// canListNodes is the pre-resolved result of h.canList(ctx, user, "nodes", ""),
-// hoisted by HandleDashboardSummary so a single SAR decision is reused across
-// the nodes signal, the workloads guard, and the control-plane gate. nodes and
-// pods are the slices the tile counts were computed from (R8).
-//
-// The control-plane goroutine is dispatched immediately after the nodes decision
-// so it runs concurrently with remaining per-signal SARs rather than after them.
-// It joins the caller-provided promCtx (the 1-second shared Prometheus budget)
-// and WaitGroup wg; the caller must Wait() on wg and then record the
-// control-plane outcome from cpResult and cpErr.
+// The counts and health signals share one set of permission decisions,
+// node and pod lists, and alert snapshot. The caller waits for the optional
+// control plane query on the shared Prometheus budget.
 //
 // Readiness is consulted per resource through h.isSyncedFn(), which tests
 // override via h.isSynced (see Handler field).
 func (h *Handler) gatherHealthInputs(
 	ctx context.Context,
 	user *auth.User,
-	canListNodes bool,
+	allowed map[string]bool,
+	alerts healthOutcome[alertCounts],
 	nodes []*corev1.Node,
 	pods []*corev1.Pod,
 	wg *sync.WaitGroup,
@@ -133,6 +127,7 @@ func (h *Handler) gatherHealthInputs(
 	cpErr *error,
 ) healthOutcomes {
 	synced := h.isSyncedFn()
+	canListNodes := allowed["nodes"]
 	var o healthOutcomes
 
 	// ── Nodes ────────────────────────────────────────────────────────────────
@@ -146,12 +141,6 @@ func (h *Handler) gatherHealthInputs(
 	}
 
 	// ── Control-plane signal ─────────────────────────────────────────────────
-	// Dispatched immediately after the nodes decision so the goroutine runs
-	// concurrently with the remaining per-signal SAR round-trips rather than
-	// after them. The 1-second promCtx budget starts at the top of
-	// HandleDashboardSummary; dispatching here maximises the time the goroutine
-	// has to complete before the WaitGroup is joined. Gated on canListNodes
-	// (infrastructure visibility — same guard as the nodes signal).
 	if canListNodes && h.ControlPlane != nil {
 		wg.Add(1)
 		go func() {
@@ -166,7 +155,7 @@ func (h *Handler) gatherHealthInputs(
 
 	// ── Pods ─────────────────────────────────────────────────────────────────
 	switch {
-	case !h.canList(ctx, user, "pods", ""):
+	case !allowed["pods"]:
 		o.pods.setDenied()
 	case !synced("pods"):
 		o.pods.setUnavailable(SignalStatusUnknown, reasonCacheSyncing)
@@ -179,9 +168,9 @@ func (h *Handler) gatherHealthInputs(
 	// the workloads signal on the nodes permission. Any workload informer
 	// still syncing holds back every kind the user may list.
 	if canListNodes {
-		canDeploy := h.canList(ctx, user, "deployments", "")
-		canSTS := h.canList(ctx, user, "statefulsets", "")
-		canDS := h.canList(ctx, user, "daemonsets", "")
+		canDeploy := allowed["deployments"]
+		canSTS := allowed["statefulsets"]
+		canDS := allowed["daemonsets"]
 		syncing := !synced("deployments") || !synced("statefulsets") || !synced("daemonsets")
 
 		o.deployments = localListOutcome(canDeploy, syncing, SignalStatusUnknown, h.Informers.Deployments().List)
@@ -191,7 +180,7 @@ func (h *Handler) gatherHealthInputs(
 
 	// ── PDBs ─────────────────────────────────────────────────────────────────
 	o.pdbs = localListOutcome(
-		h.canList(ctx, user, "poddisruptionbudgets", ""),
+		allowed["poddisruptionbudgets"],
 		!synced("poddisruptionbudgets"),
 		SignalStatusSkipped,
 		h.Informers.PodDisruptionBudgets().List,
@@ -202,7 +191,7 @@ func (h *Handler) gatherHealthInputs(
 	// has no per-user gate locally. Either informer still syncing holds back both.
 	storageSyncing := !synced("persistentvolumeclaims") || !synced("storageclasses")
 	o.pvcs = localListOutcome(
-		h.canList(ctx, user, "persistentvolumeclaims", ""),
+		allowed["persistentvolumeclaims"],
 		storageSyncing,
 		SignalStatusSkipped,
 		h.Informers.PersistentVolumeClaims().List,
@@ -210,20 +199,7 @@ func (h *Handler) gatherHealthInputs(
 	o.storageClasses = localListOutcome(true, storageSyncing, SignalStatusSkipped, h.Informers.StorageClasses().List)
 
 	// ── Alerts ───────────────────────────────────────────────────────────────
-	switch {
-	case h.Alerts == nil:
-		o.alerts.setNoSource("alerting not configured")
-	case !h.canList(ctx, user, "alertmanagers", ""):
-		o.alerts.setDenied()
-	default:
-		active, critical, err := h.Alerts.ActiveAlertCountsExcluding(ctx, HeartbeatAlertNames...)
-		if err != nil {
-			// A query error maps to unknown rather than skipped.
-			o.alerts.setUnavailable(SignalStatusUnknown, "alerting unavailable")
-		} else {
-			o.alerts.setOK(alertCounts{active: active, critical: critical})
-		}
-	}
+	o.alerts = alerts
 
 	// ── Certificates ─────────────────────────────────────────────────────────
 	if h.CertExpiry == nil {
@@ -435,6 +411,62 @@ func utilizationFrom(t capacityTotals, kind resourceKind, pct *float64) *Utiliza
 	}
 }
 
+func (h *Handler) dashboardPermissions(ctx context.Context, user *auth.User) map[string]bool {
+	// Workload checks depend on the nodes grant. All other reviews are
+	// independent, including the single decision shared by both pod reads.
+	kinds := []string{"pods", "services", "poddisruptionbudgets", "persistentvolumeclaims"}
+	if h.Alerts != nil {
+		kinds = append(kinds, "alertmanagers")
+	}
+	nodes := h.canList(ctx, user, "nodes", "")
+	if nodes {
+		kinds = append(kinds, "deployments", "statefulsets", "daemonsets")
+	}
+	decisions := make([]bool, len(kinds))
+	err := auth.RunPermissionChecks(ctx, len(kinds), func(ctx context.Context, i int) error {
+		decisions[i] = h.canList(ctx, user, kinds[i], "")
+		return nil
+	})
+	if err != nil {
+		return nil
+	}
+	allowed := map[string]bool{"nodes": nodes}
+	for i, k := range kinds {
+		allowed[k] = decisions[i]
+	}
+	return allowed
+}
+
+func (h *Handler) dashboardAlerts(ctx context.Context, allowed bool) (tile AlertSummary, health healthOutcome[alertCounts]) {
+	if h.Alerts == nil {
+		health.setNoSource("alerting not configured")
+		return
+	}
+	if !allowed {
+		health.setDenied()
+		return
+	}
+	var active, critical int
+	var err error
+	if source, ok := h.Alerts.(interface {
+		DashboardAlertCounts(context.Context, ...string) (int, int, int, int, error)
+	}); ok {
+		tile.Active, tile.Critical, active, critical, err = source.DashboardAlertCounts(ctx, HeartbeatAlertNames...)
+	} else {
+		// Keep legacy AlertCounter implementations working.
+		if a, c, e := h.Alerts.ActiveAlertCounts(ctx); e == nil {
+			tile.Active, tile.Critical = a, c
+		}
+		active, critical, err = h.Alerts.ActiveAlertCountsExcluding(ctx, HeartbeatAlertNames...)
+	}
+	if err != nil {
+		health.setUnavailable(SignalStatusUnknown, "alerting unavailable")
+	} else {
+		health.setOK(alertCounts{active: active, critical: critical})
+	}
+	return
+}
+
 // HandleDashboardSummary returns aggregated cluster health data from the informer cache.
 // Prometheus metrics (CPU/Memory) are fetched asynchronously with a 1-second timeout.
 //
@@ -462,11 +494,8 @@ func (h *Handler) HandleDashboardSummary(w http.ResponseWriter, r *http.Request)
 	summary := DashboardSummary{}
 	ctx := r.Context()
 
-	// Resolve canListNodes once here so the same SAR decision is shared by the
-	// informer fetch, the health-input gathering, and the control-plane signal
-	// resolution below — preventing a second SAR call if the 60s cache expires
-	// mid-request. FIX 7: single SAR decision per request.
-	canListNodes := h.canList(ctx, user, "nodes", "")
+	allowed := h.dashboardPermissions(ctx, user)
+	canListNodes := allowed["nodes"]
 
 	// Fetch nodes and pods once from informer cache — reused for both counts and utilization.
 	var nodes []*corev1.Node
@@ -477,7 +506,7 @@ func (h *Handler) HandleDashboardSummary(w http.ResponseWriter, r *http.Request)
 			nodes = n
 		}
 	}
-	if h.canList(ctx, user, "pods", "") {
+	if allowed["pods"] {
 		if p, err := h.Informers.Pods().List(labels.Everything()); err == nil {
 			pods = p
 		}
@@ -485,23 +514,13 @@ func (h *Handler) HandleDashboardSummary(w http.ResponseWriter, r *http.Request)
 
 	// Service count
 	serviceCount := 0
-	if h.canList(ctx, user, "services", "") {
-		if services, err := h.Informers.Services().List(labels.Everything()); err == nil {
-			serviceCount = len(services)
-		}
+	if allowed["services"] {
+		serviceCount, _ = h.Informers.IndexedCount("services", "")
 	}
 	summary.Nodes, summary.Pods, summary.Services = aggregateCounts(nodes, pods, serviceCount)
 
-	// Alert counts
-	if h.Alerts != nil {
-		if h.canList(ctx, user, "alertmanagers", "") {
-			active, critical, err := h.Alerts.ActiveAlertCounts(ctx)
-			if err == nil {
-				summary.Alerts.Active = active
-				summary.Alerts.Critical = critical
-			}
-		}
-	}
+	var alerts healthOutcome[alertCounts]
+	summary.Alerts, alerts = h.dashboardAlerts(ctx, allowed["alertmanagers"])
 
 	capacity := aggregateCapacity(nodes, pods)
 
@@ -535,7 +554,7 @@ func (h *Handler) HandleDashboardSummary(w http.ResponseWriter, r *http.Request)
 
 		// Gather health inputs — the control-plane goroutine (if any) is added
 		// to wg inside gatherHealthInputs. canListNodes is pre-resolved above.
-		outcomes = h.gatherHealthInputs(ctx, user, canListNodes, nodes, pods, &wg, promCtx, &cpResult, &cpErr)
+		outcomes = h.gatherHealthInputs(ctx, user, allowed, alerts, nodes, pods, &wg, promCtx, &cpResult, &cpErr)
 
 		wg.Wait()
 
@@ -554,7 +573,7 @@ func (h *Handler) HandleDashboardSummary(w http.ResponseWriter, r *http.Request)
 		var wg sync.WaitGroup
 		dummyCtx, dummyCancel := context.WithCancel(ctx)
 		dummyCancel() // immediately cancelled — control-plane goroutine won't be started
-		outcomes = h.gatherHealthInputs(ctx, user, canListNodes, nodes, pods, &wg, dummyCtx, &cpResult, &cpErr)
+		outcomes = h.gatherHealthInputs(ctx, user, allowed, alerts, nodes, pods, &wg, dummyCtx, &cpResult, &cpErr)
 		wg.Wait()
 	}
 

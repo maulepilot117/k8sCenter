@@ -315,3 +315,74 @@ test("a refresh in flight keeps the previous axes and line", async () => {
     timer.restore();
   }
 });
+
+test("slow charts skip overlapping ticks, abort on hide, and resume only on the current cluster", async () => {
+  const { currentTarget, switchCluster } = await import("@/lib/cluster.ts");
+  const { default: Rail } = await import("./MetricsRail.tsx");
+  const original = currentTarget();
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  let background = false;
+  Object.defineProperty(document, "hidden", {
+    configurable: true,
+    get: () => background,
+  });
+  const timer = captureRefreshTimer();
+  try {
+    for (const Panel of [PerformancePanel, Rail]) {
+      const calls: {
+        cluster: string | null;
+        signal: AbortSignal;
+        url: string;
+      }[] = [];
+      setAccessToken("t");
+      globalThis.fetch = (async (url: string, init: RequestInit) => {
+        calls.push({
+          cluster: new Headers(init.headers).get("X-Cluster-ID"),
+          signal: init.signal as AbortSignal,
+          url,
+        });
+        if (url.endsWith("/status"))
+          return json({ prometheus: { available: true } });
+        return new Promise(() => {});
+      }) as unknown as typeof fetch;
+      const view = render(<Panel kind="pods" name="p" namespace="shop" />);
+      await settle();
+      const count = calls.length;
+      expect(count).toBeGreaterThan(1);
+      act(() => {
+        timer.captured.fire?.();
+        timer.captured.fire?.();
+      });
+      await settle();
+      expect(calls).toHaveLength(count);
+      background = true;
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(calls.every((c) => c.signal.aborted)).toBe(true);
+      act(() => {
+        switchCluster("new-cluster", "generation");
+        for (let i = 0; i < 20; i++) timer.captured.fire?.();
+      });
+      await settle();
+      expect(calls).toHaveLength(count);
+      background = false;
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await settle();
+      expect(calls[count].url).toContain("/status");
+      expect(calls.slice(count).every((c) => c.cluster === "new-cluster")).toBe(
+        true,
+      );
+      view.unmount();
+      expect(calls.every((c) => c.signal.aborted)).toBe(true);
+      switchCluster(original.clusterId, original.generation);
+    }
+  } finally {
+    if (hidden) Object.defineProperty(document, "hidden", hidden);
+    else Reflect.deleteProperty(document, "hidden");
+    timer.restore();
+    switchCluster(original.clusterId, original.generation);
+  }
+});

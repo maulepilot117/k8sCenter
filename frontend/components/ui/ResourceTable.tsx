@@ -1,4 +1,5 @@
-import { type CSSProperties, memo, type ReactNode } from "react";
+import { type CSSProperties, Fragment, memo, type ReactNode } from "react";
+import type { useRowWindow } from "@/lib/hooks/use-row-window.ts";
 
 export interface Column {
   key: string;
@@ -21,6 +22,7 @@ interface ResourceTableProps {
   rows: Row[];
   /** Opt in only if a changed row always gets a new object. */
   immutableRows?: boolean;
+  windowing?: ReturnType<typeof useRowWindow>["windowing"];
   /** show the trailing chevron affordance (default true when rows are clickable) */
   chevron?: boolean;
   /** active sort column key (enables header sort affordance with onSort) */
@@ -49,6 +51,7 @@ export default function ResourceTable({
   columns,
   rows,
   immutableRows = false,
+  windowing,
   chevron = true,
   sortKey,
   sortDir,
@@ -71,6 +74,9 @@ export default function ResourceTable({
   return (
     <div
       role="table"
+      ref={windowing?.table}
+      aria-rowcount={windowing ? windowing.total + 1 : undefined}
+      style={windowing ? { maxHeight: "70vh", overflowY: "auto" } : undefined}
       aria-busy={busy ? "true" : undefined}
       className="overflow-x-auto overflow-y-hidden rounded-2xl border border-border-primary bg-surface"
     >
@@ -83,6 +89,7 @@ export default function ResourceTable({
         {/* header */}
         <div
           role="row"
+          aria-rowindex={windowing ? 1 : undefined}
           style={{
             display: "grid",
             gridTemplateColumns: grid,
@@ -146,15 +153,36 @@ export default function ResourceTable({
         </div>
 
         {/* rows */}
-        {rows.map((r) => (
-          <BodyRow
-            key={r.id}
-            r={r}
-            columns={columns}
-            grid={grid}
-            chevron={chevron}
+        {rows.map((r, i) => {
+          const index = windowing?.indices[i];
+          const gap =
+            windowing && index !== undefined
+              ? windowing.offsets[index] -
+                windowing.offsets[(windowing.indices[i - 1] ?? -1) + 1]
+              : 0;
+          return (
+            <Fragment key={r.id}>
+              {gap > 0 && <div aria-hidden="true" style={{ height: gap }} />}
+              <BodyRow
+                r={r}
+                index={index}
+                columns={columns}
+                grid={grid}
+                chevron={chevron}
+              />
+            </Fragment>
+          );
+        })}
+        {windowing && (
+          <div
+            aria-hidden="true"
+            style={{
+              height:
+                windowing.offsets[windowing.total] -
+                windowing.offsets[(windowing.indices.at(-1) ?? -1) + 1],
+            }}
           />
-        ))}
+        )}
       </div>
     </div>
   );
@@ -162,11 +190,13 @@ export default function ResourceTable({
 
 function TableRow({
   r,
+  index,
   columns,
   grid,
   chevron,
 }: {
   r: Row;
+  index?: number;
   columns: Column[];
   grid: string;
   chevron: boolean;
@@ -174,6 +204,8 @@ function TableRow({
   return (
     <div
       role="row"
+      aria-rowindex={index === undefined ? undefined : index + 2}
+      data-window-uid={index === undefined ? undefined : r.id}
       onClick={r.onClick}
       onMouseEnter={(e) =>
         ((e.currentTarget as HTMLElement).style.background = "var(--bg-hover)")

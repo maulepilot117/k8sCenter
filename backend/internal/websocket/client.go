@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,8 @@ const (
 	maxMessageSize = 64 * 1024
 	authTimeout    = 5 * time.Second
 	sendBufferSize = 256
+	maxWatchBytes  = 8 << 20
+	controlReserve = 64 << 10
 )
 
 // TokenValidator validates JWT tokens and returns user info, and re-checks
@@ -54,6 +57,7 @@ const closeTokenExpired = 4002
 // head alone. For events only the JSON header varies by subscription.
 type outboundFrame struct {
 	head, tail []byte
+	invalid    *atomic.Bool // unique per subscription lifetime
 }
 
 // Client represents a single WebSocket connection.
@@ -61,6 +65,12 @@ type Client struct {
 	hub  *Hub
 	conn *websocket.Conn
 	send chan outboundFrame
+	// ReadPump can send errors concurrently with the hub closing the queue.
+	sendMu      sync.Mutex
+	closed      bool
+	queuedBytes int
+	invalid     map[string]*atomic.Bool // hub-owned, each flag shared with WritePump
+	compact     map[string]bool         // hub goroutine only, keyed by subscription ID
 	// user is set once, by ReadPump after the auth message, and read by the
 	// hub's goroutine too: the hub registers a client before it authenticates.
 	user atomic.Pointer[auth.User]
@@ -69,6 +79,49 @@ type Client struct {
 	expiresAt      time.Time
 	tokenValidator TokenValidator
 	logger         *slog.Logger
+}
+
+// enqueue accounts for the serialized payload, including shared tails, before
+// publication. Leave room for resync and revocation controls.
+func (c *Client) enqueue(f outboundFrame) bool {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	limit := maxWatchBytes
+	if len(f.tail) > 0 {
+		limit -= controlReserve
+	}
+	n := len(f.head) + len(f.tail)
+	if c.closed || n > limit-c.queuedBytes {
+		return false
+	}
+	select {
+	case c.send <- f:
+		c.queuedBytes += n
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) consumed(f outboundFrame) {
+	c.sendMu.Lock()
+	c.queuedBytes -= len(f.head) + len(f.tail)
+	c.sendMu.Unlock()
+}
+
+func (c *Client) closeQueue() {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closed {
+		return
+	}
+	c.closed = true
+	close(c.send)
+	// Discard pending data on revocation or disconnect, even if WritePump
+	// has already exited. A frame in progress belongs to its writer.
+	for f := range c.send {
+		c.queuedBytes -= len(f.head) + len(f.tail)
+	}
 }
 
 // NewClient creates a new Client for a WebSocket connection.
@@ -167,6 +220,7 @@ func (c *Client) WritePump() {
 				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
 				return
 			}
+			c.consumed(message)
 			if err := c.writeFrame(message); err != nil {
 				return
 			}
@@ -183,6 +237,9 @@ func (c *Client) WritePump() {
 // Keep one writer per client. A failed segment ends WritePump and closes
 // the connection rather than flushing a partial message as a complete one.
 func (c *Client) writeFrame(frame outboundFrame) error {
+	if frame.invalid != nil && frame.invalid.Load() {
+		return nil // revoked, replaced or unsubscribed while queued
+	}
 	if frame.tail == nil {
 		return c.conn.WriteMessage(websocket.TextMessage, frame.head)
 	}
@@ -355,7 +412,7 @@ func (c *Client) handleSubscribe(msg IncomingMessage) {
 	}
 
 	key := subKey{Kind: normalizedKind, Namespace: msg.Namespace}
-	c.hub.subChanges <- subChange{client: c, key: key, add: true, id: msg.ID}
+	c.hub.subChanges <- subChange{client: c, key: key, add: true, id: msg.ID, compact: normalizedKind == "pods" && msg.Projection == "pod-v1"}
 
 	c.logger.Debug("subscription requested",
 		"user", user.Username, "id", msg.ID,
@@ -378,9 +435,8 @@ func (c *Client) sendError(id string, code int, message string) {
 		Code:    code,
 		Message: message,
 	})
-	select {
-	case c.send <- outboundFrame{head: data}:
-	default:
+	if !c.enqueue(outboundFrame{head: data}) && c.conn != nil {
+		_ = c.conn.Close()
 	}
 }
 

@@ -3,7 +3,6 @@ import WidgetShell from "@/components/ui/WidgetShell.tsx";
 // with pending-pods so the two cards cannot disagree about the same pod
 // (D-10, KTD8). Do not inline them.
 import { podRestartsView } from "@/lib/dashboard/pod-health.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { ResourceListPage } from "@/lib/dashboard/wire-types.ts";
 
@@ -129,21 +128,4 @@ function PodRestarts() {
   );
 }
 
-registerWidget({
-  id: "pod-restarts",
-  title: "Pod restarts",
-  family: "workloads",
-  scopes: ["overview"],
-  // The same source pending-pods reads, which is the point of sharing the
-  // classification: the cache fetches `pods-list` once and both cards select
-  // over it.
-  sources: ["pods-list"],
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 3,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <PodRestarts />,
-});
+export default PodRestarts;

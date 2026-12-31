@@ -5,7 +5,6 @@ import {
 } from "@/components/ui/GitOpsBadges.tsx";
 import { SeverityCount } from "@/components/ui/ScanBadges.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 // The fold from two independent status fields to one bucket per application,
 // the severity ordering behind it and the per-tool tallies live in lib/, under
 // test, because none of them is a field read (D-10, KTD8). Do not inline them.
@@ -256,27 +255,4 @@ function ApplicationItem({ row }: { row: AppHealthRow }) {
   );
 }
 
-registerWidget({
-  id: "gitops-app-health",
-  title: "GitOps applications",
-  family: "delivery",
-  scopes: ["overview"],
-  // One read, shared with `gitops-recent-syncs`: the cache issues it once per
-  // cycle however many of the two cards are on the layout.
-  sources: ["gitops-applications"],
-  // GitOps is CRD-discovered, so a cluster with neither Argo CD nor Flux and a
-  // cluster with both and nothing to report send the same 200 with the same
-  // empty result. Without this the card would report a cluster with no
-  // continuous delivery at all as one where everything is in sync (R1, KTD1).
-  familyStatus: "gitops-status",
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once. Four
-  // columns because a row carries an application name beside two badges and an
-  // attribution line, and an Argo CD application name is routinely long.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <GitOpsAppHealth />,
-});
+export default GitOpsAppHealth;

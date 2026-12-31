@@ -1,5 +1,4 @@
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type {
   ResourceCounts,
@@ -179,33 +178,4 @@ function KindRow({
   );
 }
 
-registerWidget({
-  id: "workload-health",
-  title: "Workload health",
-  family: "workloads",
-  scopes: ["overview"],
-  sources: [
-    "resource-counts",
-    "deployments-list",
-    "statefulsets-list",
-    "daemonsets-list",
-  ],
-  // See the component docstring: the three lists are optional so one kind's
-  // refusal costs one row rather than the card, and counts stays required so
-  // the card never paints three "not visible" rows before anything has
-  // answered.
-  optionalSources: ["deployments-list", "statefulsets-list", "daemonsets-list"],
-  // No `familyStatus`. None of these three kinds is CRD-discovered -- they are
-  // core `apps/v1` and present on every cluster -- so there is no discovery
-  // route to ask and nothing for the "not installed" state to be true of.
-  // Per-kind invisibility is an RBAC fact, and counts reports it directly.
-  //
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 3,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <WorkloadHealth />,
-});
+export default WorkloadHealth;

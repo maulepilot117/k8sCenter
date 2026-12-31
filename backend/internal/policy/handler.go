@@ -209,7 +209,7 @@ func (h *Handler) doFetch(ctx context.Context, dynClient dynamic.Interface) (*ca
 	kr := <-kyvernoCh
 	gr := <-gatekeeperCh
 
-	// Gatekeeper drops the constraint lists it had no time left for.
+	// Never cache or score a partial inventory from either engine.
 	if err := errors.Join(kr.err, gr.err, ctx.Err()); err != nil {
 		return nil, err
 	}

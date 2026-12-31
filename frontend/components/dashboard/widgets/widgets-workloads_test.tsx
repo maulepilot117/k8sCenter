@@ -9,14 +9,16 @@ const { PARAM_KEY_NAMESPACE, sourceKeyFor } = await import(
 );
 const { getWidget } = await import("@/lib/dashboard/registry.ts");
 const { selectedCluster } = await import("@/src/lib/cluster.ts");
-await import("@/components/dashboard/widgets/NodesWidget.tsx");
-await import("@/components/dashboard/widgets/DiagnosticsSummaryWidget.tsx");
-await import("@/components/dashboard/widgets/RecentEventsWidget.tsx");
-await import("@/components/dashboard/widgets/SavedViewsWidget.tsx");
-await import("@/components/dashboard/widgets/PinnedResourcesWidget.tsx");
-await import("@/components/dashboard/widgets/PolicyViolationsWidget.tsx");
-await import("@/components/dashboard/widgets/GitOpsRecentSyncsWidget.tsx");
-await import("@/components/dashboard/widgets/PDBRiskWidget.tsx");
+await import("./index.ts");
+const { preloadWidgets } = await import("../optional-widget.tsx");
+await preloadWidgets([
+  "diagnostics-summary",
+  "gitops-recent-syncs",
+  "pdb-risk",
+  "pinned-resources",
+  "policy-violations",
+  "saved-views",
+]);
 
 const SEEDED = new Set<string>();
 

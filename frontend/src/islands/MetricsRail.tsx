@@ -10,10 +10,14 @@
  * - Auto-refreshes every 30 s; clears the interval on unmount.
  * - Uses the same RBAC-gated slug API as PerformancePanel — no raw PromQL.
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback } from "react";
 import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import GlassCard from "@/components/ui/GlassCard.tsx";
 import { apiGet } from "@/lib/api.ts";
+import {
+  type MetricRequest,
+  useMetricSeries,
+} from "@/lib/hooks/use-metric-series.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 // ── types ─────────────────────────────────────────────────────────────────────
@@ -96,27 +100,10 @@ export default function MetricsRail({
 }: MetricsRailProps) {
   // ── all hooks must run unconditionally before any early return ───────────
   const isClient = useIsClient();
-  const [available, setAvailable] = useState<boolean | null>(null);
-  // The 30 s timer reads availability through a ref.
-  const availableRef = useRef<boolean | null>(null);
-  // Start with skeleton tiles for known kinds, empty for unknown
-  const [kpis, setKpis] = useState<KpiState[]>(
-    (RAIL_KPIS[kind] ?? []).map((k) => ({
-      label: k.label,
-      value: "–",
-      series: [],
-      loading: true,
-      error: false,
-    })),
-  );
-
-  useEffect(() => {
-    const kpiDefs = RAIL_KPIS[kind];
-    if (!kpiDefs) return;
-    // Set on cleanup: a response for a previous resource is dropped.
-    let cancelled = false;
-
-    async function load() {
+  const defs = RAIL_KPIS[kind];
+  const load = useCallback(
+    async (request: MetricRequest): Promise<KpiState[]> => {
+      const kpiDefs = defs ?? [];
       const now = new Date();
       const end = now.toISOString();
       const start = new Date(now.getTime() - 30 * 60 * 1000).toISOString();
@@ -128,60 +115,49 @@ export default function MetricsRail({
           if (namespace) params.set("namespace", namespace);
           const res = await apiGet<QueryRangeResult>(
             `/v1/monitoring/queries/${def.slug}?${params}`,
+            request,
           );
           return res.data;
         }),
       );
 
-      if (cancelled) return;
-      setKpis(
-        kpiDefs.map((def, i) => {
-          const r = results[i];
-          if (r.status === "rejected") {
-            return {
-              label: def.label,
-              value: "–",
-              series: [],
-              loading: false,
-              error: true,
-            };
-          }
-          const series = (r.value.result?.[0]?.values ?? []).map(
-            ([, v]: [number, string]) => parseFloat(v),
-          );
-          const last = series.length > 0 ? series[series.length - 1] : NaN;
+      return kpiDefs.map((def, i) => {
+        const r = results[i];
+        if (r.status === "rejected") {
           return {
             label: def.label,
-            value: Number.isFinite(last) ? def.format(last) : "–",
-            series,
+            value: "–",
+            series: [],
             loading: false,
-            error: false,
+            error: true,
           };
-        }),
-      );
-    }
-
-    apiGet<{ prometheus: { available: boolean } }>("/v1/monitoring/status")
-      .then((res) => {
-        if (cancelled) return;
-        availableRef.current = res.data.prometheus.available;
-        setAvailable(res.data.prometheus.available);
-        if (res.data.prometheus.available) load();
-      })
-      .catch(() => {
-        if (cancelled) return;
-        availableRef.current = false;
-        setAvailable(false);
+        }
+        const series = (r.value.result?.[0]?.values ?? []).map(
+          ([, v]: [number, string]) => parseFloat(v),
+        );
+        const last = series.length > 0 ? series[series.length - 1] : NaN;
+        return {
+          label: def.label,
+          value: Number.isFinite(last) ? def.format(last) : "–",
+          series,
+          loading: false,
+          error: false,
+        };
       });
-
-    const id = setInterval(() => {
-      if (availableRef.current) load();
-    }, 30_000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [kind, name, namespace]);
+    },
+    [defs, name, namespace],
+  );
+  const result = useMetricSeries(kind, name, namespace, 30_000, load, !!defs);
+  const available = result?.available;
+  const kpis =
+    result?.data ??
+    (defs ?? []).map(({ label }) => ({
+      label,
+      value: "–",
+      series: [],
+      loading: true,
+      error: false,
+    }));
 
   // ── early returns after all hooks ────────────────────────────────────────
   if (!isClient) return null;

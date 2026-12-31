@@ -78,8 +78,8 @@ func (roleBindingAdapter) Update(ctx context.Context, cs kubernetes.Interface, n
 	return cs.RbacV1().RoleBindings(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (roleBindingAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.RbacV1().RoleBindings(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (roleBindingAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.RbacV1().RoleBindings(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(roleBindingAdapter{}) }

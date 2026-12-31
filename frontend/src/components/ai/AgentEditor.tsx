@@ -30,7 +30,11 @@ const outputLimit = (tokens?: number) =>
     ? `${tokens.toLocaleString("en-US")} output ${tokens === 1 ? "token" : "tokens"}`
     : "Automatic output limit";
 
-export function AgentEditor({ settings, reload }: Props) {
+export function AgentEditor({
+  settings,
+  reload,
+  moreTools = false,
+}: Props & { moreTools?: boolean }) {
   const { run, error, busy, setError } = useEditorRequest();
   const [edit, setEdit] = useState<AgentRevision | null>();
   const [disable, setDisable] = useState<string>();
@@ -113,6 +117,14 @@ export function AgentEditor({ settings, reload }: Props) {
           <tbody className="max-sm:block">
             {settings.agents.map((a) => {
               const builtIn = !!builtinAgentName(a.id);
+              // A reference on a later page is not a removed tool. Do not
+              // initialize editable fields from an incomplete set of refs.
+              const pendingTools =
+                moreTools &&
+                a.config.tools?.some(
+                  (ref) =>
+                    !settings.tools.some((t) => toolKey(t) === toolKey(ref)),
+                );
               const other =
                 !!a.config.bindingId &&
                 (a.config.bindingId !== settings.policies?.bindingId ||
@@ -180,7 +192,12 @@ export function AgentEditor({ settings, reload }: Props) {
                           {!builtIn && !other && (
                             <Button
                               size="sm"
-                              disabled={busy || !!disable}
+                              disabled={busy || !!disable || pendingTools}
+                              title={
+                                pendingTools
+                                  ? "Load more tools to resolve this revision"
+                                  : undefined
+                              }
                               variant="secondary"
                               onClick={() => {
                                 setError("");

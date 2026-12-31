@@ -8,7 +8,6 @@ import {
 } from "react";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import type { SourceState } from "@/lib/dashboard/data.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 // The joins, the health grading, the layout and the per-row coverage live in
 // lib/, under test (D-10, KTD8). This file only draws what they return.
 import type {
@@ -745,38 +744,4 @@ function CoverageNotes({ view }: { view: TopologyView }) {
   );
 }
 
-registerWidget({
-  id: "cluster-topology",
-  title: "Cluster topology",
-  family: "cluster",
-  scopes: ["overview"],
-  sources: [
-    "pods-list",
-    "nodes-list",
-    "services-list",
-    "deployments-list",
-    "statefulsets-list",
-    "daemonsets-list",
-    "pvcs-list",
-  ],
-  // Everything but pods. Each row is separately RBAC-gated, and nodes are
-  // cluster-scoped, so gating the card on all seven would blank the whole map
-  // for an account that can see six of them. The card names each missing row.
-  optionalSources: [
-    "nodes-list",
-    "services-list",
-    "deployments-list",
-    "statefulsets-list",
-    "daemonsets-list",
-    "pvcs-list",
-  ],
-  // Wide and tall: five rows of labelled shapes, a legend and up to three
-  // coverage notes. Narrower than six columns and the labels overlap before
-  // the cluster is even mid-sized.
-  minW: 6,
-  minH: 4,
-  defaultW: 8,
-  defaultH: 6,
-  modes: ["normal"],
-  render: () => <ClusterTopology />,
-});
+export default ClusterTopology;

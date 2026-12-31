@@ -5,9 +5,9 @@ setupDom({ browser: true });
 
 const { dashboardData } = await import("@/lib/dashboard/data.ts");
 const { getWidget } = await import("@/lib/dashboard/registry.ts");
-// The single widget file, not the index: other widgets could read the same
-// signals and mask a missing subscription in this one.
-await import("@/components/dashboard/widgets/ClusterTopologyWidget.tsx");
+await import("./index.ts");
+const { preloadWidgets } = await import("../optional-widget.tsx");
+await preloadWidgets(["cluster-topology"]);
 
 const KEYS = [
   "nodes-list",

@@ -159,6 +159,7 @@ func (h *Handler) clientForRequest(ctx context.Context, user *auth.User) (kubern
 // cleanly. Surfaced separately from the per-CRD slice so a failed CRD
 // preserves the last-known-good slice rather than collapsing to empty.
 type cachedData struct {
+	pollIncomplete         bool // never advance UID state from a degraded snapshot
 	externalSecrets        []ExternalSecret
 	clusterExternalSecrets []ClusterExternalSecret
 	stores                 []SecretStore
@@ -375,6 +376,9 @@ func (h *Handler) fetchAll(ctx context.Context, gen uint64) (*cachedData, error)
 		if err == nil {
 			continue
 		}
+		if src.gvr == ExternalSecretGVR || ((src.gvr == SecretStoreGVR || src.gvr == ClusterSecretStoreGVR) && !apierrors.IsNotFound(err)) {
+			data.pollIncomplete = true
+		}
 		if apierrors.IsNotFound(err) {
 			h.Logger.Debug("eso kind not served", "resource", src.gvr.Resource, "version", src.gvr.Version)
 			continue
@@ -386,6 +390,10 @@ func (h *Handler) fetchAll(ctx context.Context, gen uint64) (*cachedData, error)
 		data.errors[src.gvr.Resource] = err.Error()
 		if prior != nil {
 			src.keep(prior)
+			// finish resolves thresholds in place. Never mutate a published snapshot.
+			if src.gvr == ExternalSecretGVR {
+				data.externalSecrets = append([]ExternalSecret(nil), data.externalSecrets...)
+			}
 		}
 	}
 
@@ -492,17 +500,11 @@ func namedLists(ctx context.Context, dyn dynamic.Interface, sources []source) []
 }
 
 // listInto lists gvr across every namespace and stores the normalized items
-// in dst, leaving dst untouched on error. ResourceVersion "0" serves the list
-// from the API server's watch cache rather than etcd: same freshness, lower
-// etcd cost.
+// in dst, leaving dst untouched on error.
 func listInto[T any](ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource, normalize func(*unstructured.Unstructured) T, dst *[]T) error {
-	list, err := dyn.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{ResourceVersion: "0"})
+	items, err := k8s.ProjectInventory(ctx, dyn.Resource(gvr).Namespace(""), normalize)
 	if err != nil {
 		return err
-	}
-	items := make([]T, 0, len(list.Items))
-	for i := range list.Items {
-		items = append(items, normalize(&list.Items[i]))
 	}
 	*dst = items
 	return nil
@@ -515,6 +517,9 @@ func (h *Handler) CachedExternalSecrets(ctx context.Context) ([]ExternalSecret, 
 	data, err := h.getCached(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if data.pollIncomplete {
+		return nil, fmt.Errorf("incomplete external secret or store inventory")
 	}
 	return data.externalSecrets, nil
 }

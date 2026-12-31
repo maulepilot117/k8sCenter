@@ -287,6 +287,7 @@ test("confirming a row delete twice before the request resolves sends one DELETE
     fireEvent.click(confirm);
   });
   expect(deletes.length).toBe(1);
+  expect(deletes[0]).toContain("/alpha?uid=uid-a");
   await act(async () => {
     release();
   });
@@ -418,4 +419,139 @@ test("a replacement pod with the same name cannot inherit a pending deletion", a
   });
   expect(Boolean(view.queryByRole("dialog"))).toBe(false);
   expect(deletes.length).toBe(0);
+});
+
+test("pod list and subscription opt into table rows together", async () => {
+  const { sock } = await mountWithSocket([pod("alpha")]);
+  expect(requests.some((r) => r.url.includes("table=pod-v1"))).toBe(true);
+  expect(
+    sock.sent.map((s) => JSON.parse(s)).find((s) => s.type === "subscribe"),
+  ).toMatchObject({ kind: "pods", projection: "pod-v1" });
+});
+
+test("a large window keeps focus, row positions, and the complete filtered set", async () => {
+  const rows = names(0, 500).map((n) => pod(n));
+  const { view } = await mountWithSocket(rows);
+  const table = view.getByRole("table");
+  expect(table.getAttribute("aria-rowcount")).toBe("501");
+  const first = view
+    .getByText("burst-000")
+    .closest('[role="row"]')
+    ?.querySelector("button") as HTMLButtonElement;
+  await act(async () => first.focus());
+  await act(async () => {
+    table.scrollTop = 500 * 48;
+    fireEvent.scroll(table);
+  });
+  expect(document.activeElement).toBe(first);
+  expect(
+    view
+      .getByText("burst-499")
+      .closest('[role="row"]')
+      ?.getAttribute("aria-rowindex"),
+  ).toBe("501");
+  expect(table.querySelectorAll('[role="row"]').length).toBeLessThan(60);
+  await act(async () => {
+    fireEvent.input(view.getByPlaceholderText("Search pods..."), {
+      target: { value: "burst-200" },
+    });
+  });
+  expect(view.getByText("burst-200")).toBeTruthy();
+  expect(table.getAttribute("aria-rowcount")).toBeNull();
+});
+
+test("watch denial clears queued rows and an older in-flight reload cannot restore them", async () => {
+  const { view, sock } = await mountWithSocket([pod("gone")]);
+  const pending = Promise.withResolvers<Response>();
+  let signal: AbortSignal | undefined;
+  globalThis.fetch = ((_url: string, init: RequestInit) => {
+    signal = init.signal as AbortSignal;
+    return pending.promise;
+  }) as unknown as typeof fetch;
+  await act(async () => {
+    fireEvent.click(view.getByLabelText("Refresh"));
+  });
+  await act(async () => {
+    deliver(sock, ["queued"]);
+    sock.receive({ type: "error", id: "pods-all", code: 403 });
+    flushFrame();
+  });
+  expect(signal?.aborted).toBe(true);
+  await act(async () => {
+    pending.resolve(
+      new Response(
+        JSON.stringify({ data: [pod("later")], metadata: { continue: "bad" } }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    deliver(sock, ["late-watch"]);
+    flushFrame();
+  });
+  expect(view.queryByText("Load more")).toBeNull();
+  expect(view.queryByTitle("Actions")).toBeNull();
+  expect(view.queryByText("queued")).toBeNull();
+  expect(view.queryByText("gone")).toBeNull();
+  expect(view.queryByText("later")).toBeNull();
+  expect(view.queryByText("late-watch")).toBeNull();
+});
+test("denied continuation drops earlier rows, menus and the old cursor", async () => {
+  globalThis.fetch = (async (url: string) => {
+    if (!url.includes("/resources/"))
+      return new Response(JSON.stringify({ data: [] }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    const page = url.includes("continue=");
+    const metadata = { continue: "old" };
+    const body = page
+      ? { error: { message: "Denied", code: 403 } }
+      : { data: [pod("gone")], metadata };
+    return new Response(JSON.stringify(body), {
+      status: page ? 403 : 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  const view = render(
+    <ResourceTable kind="pods" title="Pods" enableWS={false} />,
+  );
+  await waitFor(() => view.getByText("gone"));
+  await act(async () => {
+    fireEvent.click(view.getByText("Load more"));
+  });
+  await waitFor(() => expect(view.queryByText("gone")).toBeNull());
+  expect(view.queryByTitle("Actions")).toBeNull();
+  expect(view.queryByText("Load more")).toBeNull();
+});
+
+test("sparse remote pages remain pageable and a capped list warns instead of reporting no resources", async () => {
+  const { switchCluster, currentTarget } = await import("@/lib/cluster.ts");
+  const original = currentTarget();
+  const urls: string[] = [];
+  switchCluster("remote", "generation");
+  try {
+    globalThis.fetch = (async (url: string) => {
+      const resource = url.includes("/resources/");
+      if (resource) urls.push(url);
+      const metadata = !resource
+        ? {}
+        : url.includes("continue=")
+          ? { truncated: true }
+          : { continue: "opaque/+" };
+      return new Response(JSON.stringify({ data: [], metadata }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    const view = render(<ResourceTable kind="pods" title="Pods" />);
+    await waitFor(() => view.getByText("Load more"));
+    expect(view.queryByText("No pods found")).toBeNull();
+    expect(urls[0]).toContain("paging=native-v1");
+    await act(async () => {
+      fireEvent.click(view.getByText("Load more"));
+    });
+    await waitFor(() => view.getByText(/list limit/));
+    expect(urls[1]).toContain("continue=opaque%2F%2B");
+    expect(view.queryByText("No pods found")).toBeNull();
+    view.unmount();
+  } finally {
+    switchCluster(original.clusterId, original.generation);
+  }
 });

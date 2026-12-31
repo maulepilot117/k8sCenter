@@ -814,3 +814,58 @@ test("a scale denial after submission still checks the original operation", asyn
     calls.filter((c) => c.path === `ai/operations/${operationId}`),
   ).toHaveLength(2);
 });
+
+test("closed assistant prefetch performs no private reads and scale recovery works before opening", async () => {
+  const { default: Assistant } = await import("@/src/islands/AIAssistant.tsx");
+  const { prefetchConversation } = await import(
+    "@/src/lib/load-conversation.ts"
+  );
+  const previous = location.hash;
+  try {
+    render(<Assistant />);
+    prefetchConversation();
+    await settle();
+    expect(calls).toHaveLength(0);
+    operationId = deployment;
+    act(() => {
+      location.hash = "#scale-operation-" + operationId + "." + plan.id;
+      window.dispatchEvent(new Event("hashchange"));
+    });
+    await settle();
+    expect(
+      calls.some(
+        (c) => c.path.includes(operationId) || c.path.includes(plan.id),
+      ),
+    ).toBe(true);
+  } finally {
+    location.hash = previous;
+  }
+});
+test("a context event opens the deferred assistant and rejects a mismatched cluster", async () => {
+  const { default: Assistant } = await import("@/src/islands/AIAssistant.tsx");
+  const { makeTarget, investigationEvent } = await import(
+    "@/src/lib/ai-context.ts"
+  );
+  const target = makeTarget(
+    currentTarget(),
+    "deployments",
+    "shop",
+    "cart",
+    "abc",
+  );
+  render(<Assistant />);
+  const dispatch = (clusterId: string) =>
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(investigationEvent, {
+          detail: { target: { ...target, clusterId }, intent: "investigate" },
+        }),
+      );
+    });
+  dispatch("other");
+  expect(document.querySelector('[aria-label="AI assistant"]')).toBeNull();
+  dispatch("local");
+  expect(document.querySelector('[aria-label="AI assistant"]')).toBeTruthy();
+  await settle();
+  expect(calls.length).toBeGreaterThan(0);
+});

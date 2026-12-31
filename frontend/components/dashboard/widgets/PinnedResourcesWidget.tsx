@@ -7,7 +7,6 @@ import {
   PREFERENCES_START_HREF,
   pinnedResourcesView,
 } from "@/lib/dashboard/platform.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
@@ -169,27 +168,4 @@ function PinnedItem({ row }: { row: PinnedRow }) {
   );
 }
 
-registerWidget({
-  id: "pinned-resources",
-  title: "Pinned",
-  family: "platform",
-  scopes: ["overview"],
-  sources: ["preference-pins"],
-  // No `familyStatus` and no `adminOnly`, for the reasons `saved-views`
-  // carries: pins are per-user, open to every authenticated account, and their
-  // absence is the deployment's missing database.
-  //
-  // No `params` either, although the card is cluster-scoped. The cluster comes
-  // from `selectedCluster` -- the one the whole dashboard is pointed at -- not
-  // from a stored value, so there is nothing for the server to validate and
-  // nothing to go stale when the user switches clusters.
-  //
-  // Pinned on five sides (KTD7). Three columns: a row is an object name beside
-  // its kind, both short.
-  minW: 3,
-  minH: 3,
-  defaultW: 3,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <PinnedResources />,
-});
+export default PinnedResources;

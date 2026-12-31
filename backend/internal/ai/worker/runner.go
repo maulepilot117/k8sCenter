@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"sync/atomic"
 	"time"
 
@@ -46,11 +47,19 @@ func Run(ctx context.Context, client Client, pool string) error {
 			delay = time.Second
 			continue
 		}
+		// Empty claims are healthy. Spread idle workers over a small
+		// interval, keeping exponential backoff for failures only.
+		wait := delay
+		if err == nil && grant == nil {
+			wait = 1800*time.Millisecond + rand.N(400*time.Millisecond)
+			delay = time.Second
+		} else {
+			delay = min(8*time.Second, delay*2)
+		}
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
-		case <-time.After(delay):
-			delay = min(8*time.Second, delay*2)
+		case <-time.After(wait):
 		}
 	}
 	return context.Cause(ctx)

@@ -34,11 +34,12 @@ const (
 
 // IncomingMessage is the envelope for client-to-server messages.
 type IncomingMessage struct {
-	Type      string `json:"type"`
-	Token     string `json:"token,omitempty"`     // auth
-	ID        string `json:"id,omitempty"`        // subscribe/unsubscribe
-	Kind      string `json:"kind,omitempty"`      // subscribe
-	Namespace string `json:"namespace,omitempty"` // subscribe
+	Projection string `json:"projection,omitempty"`
+	Type       string `json:"type"`
+	Token      string `json:"token,omitempty"`     // auth
+	ID         string `json:"id,omitempty"`        // subscribe/unsubscribe
+	Kind       string `json:"kind,omitempty"`      // subscribe
+	Namespace  string `json:"namespace,omitempty"` // subscribe
 }
 
 // OutgoingMessage is the envelope for server-to-client messages.

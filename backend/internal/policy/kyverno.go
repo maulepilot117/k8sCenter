@@ -50,16 +50,17 @@ func listKyvernoPolicies(ctx context.Context, dynClient dynamic.Interface) ([]No
 	var policies []NormalizedPolicy
 
 	for _, gvr := range KyvernoPolicyGVRs {
-		list, err := dynClient.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
+		var batch []NormalizedPolicy
+		err := k8s.WalkInventory(ctx, dynClient.Resource(gvr).Namespace(""), metav1.ListOptions{}, func(obj *unstructured.Unstructured) {
+			batch = append(batch, NormalizeKyverno(obj))
+		})
 		if k8s.IsResourceGone(err) {
 			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("listing kyverno %s: %w", gvr.Resource, err)
 		}
-		for i := range list.Items {
-			policies = append(policies, NormalizeKyverno(&list.Items[i]))
-		}
+		policies = append(policies, batch...)
 	}
 
 	return policies, nil
@@ -250,16 +251,17 @@ func listKyvernoViolations(ctx context.Context, dynClient dynamic.Interface) ([]
 	var violations []NormalizedViolation
 
 	for _, gvr := range []schema.GroupVersionResource{PolicyReportGVR, ClusterPolicyReportGVR} {
-		list, err := dynClient.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
+		var batch []NormalizedViolation
+		err := k8s.WalkInventory(ctx, dynClient.Resource(gvr).Namespace(""), metav1.ListOptions{}, func(obj *unstructured.Unstructured) {
+			batch = append(batch, extractKyvernoViolations(obj)...)
+		})
 		if k8s.IsResourceGone(err) {
 			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("listing kyverno %s: %w", gvr.Resource, err)
 		}
-		for i := range list.Items {
-			violations = append(violations, extractKyvernoViolations(&list.Items[i])...)
-		}
+		violations = append(violations, batch...)
 	}
 
 	return violations, nil

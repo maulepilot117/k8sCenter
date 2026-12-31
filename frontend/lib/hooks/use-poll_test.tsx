@@ -211,3 +211,63 @@ test("the interval does not restart when only shouldContinuePolling changes", as
   }
   expect(calls).toBeLessThanOrEqual(3);
 });
+
+test("manual refresh joins a slow poll, target switches abort, and a late response cannot overwrite the next URL", async () => {
+  const old = Promise.withResolvers<Response>();
+  const requests: AbortSignal[] = [];
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    requests.push(init.signal as AbortSignal);
+    return url.endsWith("/old") ? old.promise : okResponse();
+  }) as unknown as typeof fetch;
+  const view = render(<Probe url="/v1/old" />);
+  await act(() => wait(INTERVAL * 2));
+  const refresh = latest?.refetch();
+  expect(requests).toHaveLength(1);
+  await act(async () => view.rerender(<Probe url="/v1/new" />));
+  expect(requests[0].aborted).toBe(true);
+  await act(async () => {
+    old.resolve(okResponse(false));
+    await refresh;
+  });
+  expect(latest?.data).toEqual({ ok: true });
+  await act(async () => setAccessToken(null));
+  expect(requests.at(-1)?.aborted).toBe(true);
+  const count = requests.length;
+  await act(async () => {
+    await latest?.refetch();
+    await wait(INTERVAL * 2);
+  });
+  expect(requests).toHaveLength(count);
+  expect(latest?.data).toBeNull();
+});
+test("manual refresh cannot retry a terminal refusal", async () => {
+  respond = () => errorResponse(403, "forbidden");
+  await mount();
+  await act(async () => {
+    await latest?.refetch();
+  });
+  expect(calls).toBe(1);
+});
+
+test("polls survive renewal but abort immediately when the session changes", async () => {
+  const token = (sid: string, nonce: number) =>
+    `h.${btoa(JSON.stringify({ sub: "alice", provider: "local", sid, nonce }))}.s`;
+  setAccessToken(token("first", 1));
+  const pending = Promise.withResolvers<Response>();
+  const signals: AbortSignal[] = [];
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    signals.push(init.signal as AbortSignal);
+    return pending.promise;
+  }) as unknown as typeof fetch;
+  await mount();
+  await act(async () => {
+    setAccessToken(token("first", 2));
+    expect(signals[0].aborted).toBe(false);
+    setAccessToken(token("second", 3));
+    expect(signals[0].aborted).toBe(true);
+    pending.resolve(okResponse());
+  });
+  await becomeVisible();
+  expect(signals).toHaveLength(1);
+  expect(latest?.data).toBeNull();
+});

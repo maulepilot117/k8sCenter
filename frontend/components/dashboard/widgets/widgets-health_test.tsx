@@ -9,18 +9,18 @@ const { getWidget } = await import("@/lib/dashboard/registry.ts");
 const { PARAM_KEY_NAMESPACE, sourceKeyFor } = await import(
   "@/lib/dashboard/params.ts"
 );
-for (const widget of [
-  "QuotaPressure",
-  "WorkloadHealth",
-  "NodeConditions",
-  "NotificationsFeed",
-  "PolicyCompliance",
-  "VulnerabilitySeverity",
-  "AuditActivity",
-  "SnapshotHealth",
-]) {
-  await import(`./${widget}Widget.tsx`);
-}
+await import("./index.ts");
+const { preloadWidgets } = await import("../optional-widget.tsx");
+await preloadWidgets([
+  "audit-activity",
+  "node-conditions",
+  "notifications-feed",
+  "policy-compliance",
+  "quota-pressure",
+  "snapshot-health",
+  "vulnerability-severity",
+  "workload-health",
+]);
 
 const seeded = new Set<string>();
 

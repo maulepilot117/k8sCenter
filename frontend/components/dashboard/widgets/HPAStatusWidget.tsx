@@ -9,7 +9,6 @@ import {
   hpaHref,
   hpaStatusView,
 } from "@/lib/dashboard/autoscaling.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { ResourceListPage } from "@/lib/dashboard/wire-types.ts";
 
@@ -199,23 +198,4 @@ function HPARow({ hpa }: { hpa: HPAStatus }) {
   );
 }
 
-registerWidget({
-  id: "hpa-status",
-  title: "Autoscalers",
-  family: "workloads",
-  scopes: ["overview"],
-  sources: ["hpas-list"],
-  // No `familyStatus`. HorizontalPodAutoscaler is core `autoscaling/v2`, not a
-  // CRD, so there is no discovery route to ask and nothing for the "not
-  // installed" state to be true of. A cluster with no autoscalers renders the
-  // empty copy, which says so in as many words.
-  //
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 3,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <Autoscalers />,
-});
+export default Autoscalers;

@@ -9,7 +9,6 @@ import {
   GATEWAY_API_PAGE_HREF,
   gatewayRoutesView,
 } from "@/lib/dashboard/networking.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 
 /** How many gateways the card lists. The counts above them cover all of
@@ -218,31 +217,4 @@ function GatewayItem({ row }: { row: GatewayRow }) {
   );
 }
 
-registerWidget({
-  id: "gateway-routes",
-  title: "Gateway API",
-  family: "networking",
-  scopes: ["overview"],
-  // Gateways and routes together, which is two reads rather than one: the
-  // per-gateway count comes from each Gateway's own status and the unattached
-  // count can only come from the route list. See the two source comments in
-  // lib/dashboard/types.ts.
-  sources: ["gateway-gateways", "gateway-httproutes"],
-  // Gateway API is CRD-discovered, and every one of its list routes returns a
-  // literal empty array when the CRDs are absent -- byte-identical to a
-  // cluster that has Gateway API and no Gateways. Without this the card would
-  // report the first as the second (R1, KTD1).
-  familyStatus: "gateway-status",
-  // Parameterless, and that is a consequence rather than a decision: both
-  // routes are cluster-wide and already RBAC-filtered, so there is no scope to
-  // collect and nothing for the server to re-authorize.
-  //
-  // Pinned on five sides (KTD7). Four columns: a row carries a gateway name
-  // beside a readiness word and a namespace/class/listener/route line.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <GatewayRoutes />,
-});
+export default GatewayRoutes;

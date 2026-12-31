@@ -45,6 +45,8 @@ type ClusterRouter struct {
 	localFactory   *ClientFactory
 	clusterStore   clusterGetter // nil for local-only deployments (no database)
 	encryptionKey  string
+	revisionMu     sync.RWMutex
+	revisions      map[string]uint64
 	remoteCache    sync.Map // map[string]cachedClient
 	remoteDynCache sync.Map // map[string]cachedDynClient
 	// schemaCache holds per-(cluster, identity) discovery + RESTMapper pairs
@@ -500,12 +502,25 @@ func normalizedClusterID(clusterID string) string {
 	return NormalizedClusterID(clusterID)
 }
 
+// remoteRevision fences a cold client build against deletion or credential
+// replacement. Never hold the lock over remote I/O or eviction callbacks.
+func (cr *ClusterRouter) remoteRevision(clusterID string) uint64 {
+	cr.revisionMu.RLock()
+	defer cr.revisionMu.RUnlock()
+	return cr.revisions[clusterID]
+}
+
 // EvictCluster removes all cached clients for a cluster (call on cluster
 // deletion). F#8 (round-3) — also invokes every
 // registered RegisterEvictHook callback so subsystems that hold their own
 // per-cluster caches (cert-manager remote cache, future ESO/policy caches)
 // drop their entries in the same operation.
 func (cr *ClusterRouter) EvictCluster(clusterID string) {
+	cr.revisionMu.Lock()
+	if cr.revisions == nil {
+		cr.revisions = make(map[string]uint64)
+	}
+	cr.revisions[clusterID]++
 	prefix := clusterID + "\x00"
 	cr.remoteCache.Range(func(key, _ any) bool {
 		if k, ok := key.(string); ok && strings.HasPrefix(k, prefix) {
@@ -519,6 +534,7 @@ func (cr *ClusterRouter) EvictCluster(clusterID string) {
 		}
 		return true
 	})
+	cr.revisionMu.Unlock()
 	cr.schemaCache.evictCluster(clusterID)
 
 	// F#8 — fan out to registered hooks. Each callback is responsible for
@@ -592,6 +608,7 @@ func (cr *ClusterRouter) StartCacheSweeper(ctx context.Context) {
 }
 
 func (cr *ClusterRouter) remoteTypedClient(ctx context.Context, clusterID, username string, groups []string) (kubernetes.Interface, error) {
+	revision := cr.remoteRevision(clusterID)
 	key := clusterID + "\x00" + cacheKey(username, groups)
 
 	// Check cache
@@ -608,11 +625,19 @@ func (cr *ClusterRouter) remoteTypedClient(ctx context.Context, clusterID, usern
 		return nil, err
 	}
 
+	// The shared transport observes a response budget only on explicitly
+	// marked GETs. Never capture a caller's context in this cached client.
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return budgetTransport{base: rt} })
 	cs, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating remote clientset for cluster %s: %w", clusterID, err)
 	}
 
+	cr.revisionMu.RLock()
+	defer cr.revisionMu.RUnlock()
+	if cr.revisions[clusterID] != revision {
+		return nil, fmt.Errorf("cluster %s changed during client creation", clusterID)
+	}
 	cr.remoteCache.Store(key, cachedClient{
 		clientset: cs,
 		expiresAt: time.Now().Add(clientCacheTTL),
@@ -621,6 +646,7 @@ func (cr *ClusterRouter) remoteTypedClient(ctx context.Context, clusterID, usern
 }
 
 func (cr *ClusterRouter) remoteDynamicClient(ctx context.Context, clusterID, username string, groups []string) (dynamic.Interface, error) {
+	revision := cr.remoteRevision(clusterID)
 	key := clusterID + "\x00" + cacheKey(username, groups)
 
 	if val, ok := cr.remoteDynCache.Load(key); ok {
@@ -641,6 +667,11 @@ func (cr *ClusterRouter) remoteDynamicClient(ctx context.Context, clusterID, use
 		return nil, fmt.Errorf("creating remote dynamic client for cluster %s: %w", clusterID, err)
 	}
 
+	cr.revisionMu.RLock()
+	defer cr.revisionMu.RUnlock()
+	if cr.revisions[clusterID] != revision {
+		return nil, fmt.Errorf("cluster %s changed during client creation", clusterID)
+	}
 	cr.remoteDynCache.Store(key, cachedDynClient{
 		client:    dc,
 		expiresAt: time.Now().Add(clientCacheTTL),
@@ -678,7 +709,8 @@ func (cr *ClusterRouter) remoteConfig(ctx context.Context, clusterID, username s
 	if username == "" {
 		return nil, fmt.Errorf("cluster %s: refusing to build a remote client with no user to impersonate", clusterID)
 	}
-	sfKey := clusterID + "\x00" + cacheKey(username, groups)
+	revision := cr.remoteRevision(clusterID)
+	sfKey := fmt.Sprintf("%s\x00%d\x00%s", clusterID, revision, cacheKey(username, groups))
 	val, err, _ := cr.configSF.Do(sfKey, func() (any, error) {
 		// Preserve caller context VALUES (request_id, trace span) but
 		// drop the cancel signal so one caller's disconnect doesn't
@@ -701,6 +733,9 @@ func (cr *ClusterRouter) remoteConfig(ctx context.Context, clusterID, username s
 	})
 	if err != nil {
 		return nil, err
+	}
+	if cr.remoteRevision(clusterID) != revision {
+		return nil, fmt.Errorf("cluster %s changed during config resolution", clusterID)
 	}
 	cfg, ok := val.(*rest.Config)
 	if !ok {

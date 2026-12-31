@@ -26,27 +26,38 @@ func (a *AlertCountAdapter) ActiveAlertCounts(ctx context.Context) (active int, 
 // This is used by the cluster health signal to filter always-firing heartbeat
 // alerts (e.g. Watchdog, DeadMansSwitch) so they don't depress the health score.
 func (a *AlertCountAdapter) ActiveAlertCountsExcluding(ctx context.Context, excludeAlertNames ...string) (active int, critical int, err error) {
+	_, _, active, critical, err = a.DashboardAlertCounts(ctx, excludeAlertNames...)
+	return
+}
+
+// DashboardAlertCounts computes the tile and heartbeat-filtered health
+// totals over a single authorized snapshot.
+func (a *AlertCountAdapter) DashboardAlertCounts(ctx context.Context, excludeAlertNames ...string) (raw, rawCritical, active, critical int, err error) {
 	user, ok := auth.UserFromContext(ctx)
 	if !ok {
-		return 0, 0, errors.New("alert counts need a signed-in user")
+		return 0, 0, 0, 0, errors.New("alert counts need a signed-in user")
 	}
 	visible, err := visibleNamespaces(ctx, a.ReadableNamespaces, user)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, 0, err
 	}
 	alerts, err := a.Store.ActiveAlerts(ctx)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, 0, err
 	}
 	excluded := make(map[string]struct{}, len(excludeAlertNames))
 	for _, name := range excludeAlertNames {
 		excluded[name] = struct{}{}
 	}
 	for _, alert := range alerts {
-		if _, skip := excluded[alert.AlertName]; skip {
+		if visible != nil && !visible(alert.Namespace) {
 			continue
 		}
-		if visible != nil && !visible(alert.Namespace) {
+		raw++
+		if alert.Severity == "critical" {
+			rawCritical++
+		}
+		if _, skip := excluded[alert.AlertName]; skip {
 			continue
 		}
 		active++
@@ -54,5 +65,5 @@ func (a *AlertCountAdapter) ActiveAlertCountsExcluding(ctx context.Context, excl
 			critical++
 		}
 	}
-	return active, critical, nil
+	return raw, rawCritical, active, critical, nil
 }

@@ -3,6 +3,7 @@ import { ApiError, apiGet } from "@/lib/api.ts";
 import { failureOf } from "@/lib/networking-state.ts";
 import { hasDom } from "@/src/lib/has-dom.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
+import { useReadScope } from "./use-read-scope.ts";
 
 interface UsePollOptions<T> {
   /** Polling interval in milliseconds. */
@@ -48,6 +49,7 @@ export function usePoll<T>(
   url: string,
   opts: UsePollOptions<T>,
 ): UsePollResult<T> {
+  const scope = useReadScope();
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +65,17 @@ export function usePoll<T>(
 
   useEffect(() => {
     if (!hasDom()) return;
-    if (opts.enabled === false) return;
+    setData(null);
+    setError(null);
+    setFailure(null);
+    setLastFetchedAt(null);
+    setLoading(opts.enabled !== false && !scope.signedOut);
+    if (opts.enabled === false || scope.signedOut || scope.signal.aborted)
+      return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, scope.signal]);
+    let pending: Promise<void> | undefined;
+    let forbidden = false;
 
     // A new url starts from a clean slate: a refusal or failures recorded
     // for the previous one say nothing about this one.
@@ -79,9 +91,21 @@ export function usePoll<T>(
       }, opts.interval) as unknown as number;
     };
 
-    const doFetch = async () => {
+    function doFetch(): Promise<void> {
+      if (!active || forbidden || signal.aborted) return Promise.resolve();
+      pending ??= request().finally(() => {
+        pending = undefined;
+      });
+      return pending;
+    }
+
+    async function request() {
       try {
-        const resp = await apiGet<T>(url);
+        const resp = await apiGet<T>(url, {
+          signal,
+          clusterId: scope.clusterId,
+        });
+        if (!active || signal.aborted) return;
         setData(resp.data);
         setError(null);
         setFailure(null);
@@ -104,12 +128,16 @@ export function usePoll<T>(
           startPolling();
         }
       } catch (err) {
+        if (!active || signal.aborted) return;
         setError(err instanceof Error ? err.message : "Failed to fetch data");
         setFailure(failureOf(err));
         failureCount.current++;
 
         // A 403 is final: stop, and do not resume on visibility change.
         if (err instanceof ApiError && err.status === 403) {
+          setData(null);
+          setLastFetchedAt(null);
+          forbidden = true;
           stoppedRef.current = true;
         }
 
@@ -124,9 +152,9 @@ export function usePoll<T>(
           }
         }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
-    };
+    }
 
     doFetchRef.current = doFetch;
 
@@ -152,13 +180,15 @@ export function usePoll<T>(
 
     return () => {
       active = false;
+      doFetchRef.current = null;
+      controller.abort();
       if (intervalRef.current !== null) {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
       }
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [url, opts.interval, opts.enabled]);
+  }, [url, opts.interval, opts.enabled, scope]);
 
   const refetch = useCallback(async () => {
     if (doFetchRef.current) await doFetchRef.current();

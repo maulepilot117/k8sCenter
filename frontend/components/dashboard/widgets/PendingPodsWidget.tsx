@@ -3,7 +3,6 @@ import WidgetShell from "@/components/ui/WidgetShell.tsx";
 // with pod-restarts so the two cards cannot disagree about the same pod
 // (D-10, KTD8). Do not inline them.
 import { pendingPodsView } from "@/lib/dashboard/pod-health.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { ResourceListPage } from "@/lib/dashboard/wire-types.ts";
 import { durationShort } from "@/lib/format.ts";
@@ -136,22 +135,4 @@ function PendingPods() {
   );
 }
 
-registerWidget({
-  id: "pending-pods",
-  title: "Pending pods",
-  family: "workloads",
-  scopes: ["overview"],
-  sources: ["pods-list"],
-  // No `familyStatus`: pods are core, present on every cluster, and a
-  // refusal to list them is a permission fact the source state already
-  // carries.
-  //
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 3,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <PendingPods />,
-});
+export default PendingPods;

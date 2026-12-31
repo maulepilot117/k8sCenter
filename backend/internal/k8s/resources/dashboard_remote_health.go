@@ -34,6 +34,7 @@ const (
 	healthCauseListFailed   healthCause = "list failed"
 	// healthCausePartial: a later page failed after earlier pages were read.
 	healthCausePartial healthCause = "stopped after a page failed"
+	healthCauseBudget  healthCause = "dashboard byte budget reached"
 	// healthCauseTruncated: the list still had more pages at the remote list
 	// cap. Clusters that large get no remote score (plan scope boundary).
 	healthCauseTruncated healthCause = "truncated at the remote list cap"
@@ -72,12 +73,12 @@ var healthInputLabels = map[string]string{
 // remoteHealthReads holds the reads that only the health score uses. The
 // nodes, pods and alerts reads are the tile sections' own (R8).
 type remoteHealthReads struct {
-	deployments    remoteSection[*appsv1.Deployment]
-	statefulSets   remoteSection[*appsv1.StatefulSet]
-	daemonSets     remoteSection[*appsv1.DaemonSet]
-	pdbs           remoteSection[*policyv1.PodDisruptionBudget]
-	pvcs           remoteSection[*corev1.PersistentVolumeClaim]
-	storageClasses remoteSection[*storagev1.StorageClass]
+	deployments    remoteSection[workloadShape]
+	statefulSets   remoteSection[workloadShape]
+	daemonSets     remoteSection[workloadShape]
+	pdbs           remoteSection[int]
+	pvcs           remoteSection[pendingClaims]
+	storageClasses remoteSection[bindingClasses]
 	// certificates and controlPlane are written once their read returns, so
 	// a worker that panics leaves them unset, which the assembly counts as
 	// not read.
@@ -90,10 +91,10 @@ type remoteHealthReads struct {
 // The workload and control-plane reads are not held back on the nodes
 // permission as the local path holds them: they run concurrently with the
 // nodes check, and the assembly ignores them when nodes are denied.
-func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context, cs kubernetes.Interface, clusterID string, user *auth.User) *remoteHealthReads {
+func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context, cs kubernetes.Interface, clusterID string, user *auth.User, budget *dashboardBudget) *remoteHealthReads {
 	r := &remoteHealthReads{}
 	h.goSection(g, clusterID, "deployments", func() {
-		r.deployments = readRemoteSection(h, ctx, clusterID, user, "deployments", func(ctx context.Context, opts metav1.ListOptions) ([]*appsv1.Deployment, string, error) {
+		r.deployments = readRemoteSection(h, ctx, clusterID, user, "deployments", budget, foldWorkloads(shapeDeployments), func(ctx context.Context, opts metav1.ListOptions) ([]*appsv1.Deployment, string, error) {
 			l, err := cs.AppsV1().Deployments("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -102,7 +103,7 @@ func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context,
 		})
 	})
 	h.goSection(g, clusterID, "statefulsets", func() {
-		r.statefulSets = readRemoteSection(h, ctx, clusterID, user, "statefulsets", func(ctx context.Context, opts metav1.ListOptions) ([]*appsv1.StatefulSet, string, error) {
+		r.statefulSets = readRemoteSection(h, ctx, clusterID, user, "statefulsets", budget, foldWorkloads(shapeStatefulSets), func(ctx context.Context, opts metav1.ListOptions) ([]*appsv1.StatefulSet, string, error) {
 			l, err := cs.AppsV1().StatefulSets("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -111,7 +112,7 @@ func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context,
 		})
 	})
 	h.goSection(g, clusterID, "daemonsets", func() {
-		r.daemonSets = readRemoteSection(h, ctx, clusterID, user, "daemonsets", func(ctx context.Context, opts metav1.ListOptions) ([]*appsv1.DaemonSet, string, error) {
+		r.daemonSets = readRemoteSection(h, ctx, clusterID, user, "daemonsets", budget, foldWorkloads(shapeDaemonSets), func(ctx context.Context, opts metav1.ListOptions) ([]*appsv1.DaemonSet, string, error) {
 			l, err := cs.AppsV1().DaemonSets("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -120,7 +121,7 @@ func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context,
 		})
 	})
 	h.goSection(g, clusterID, "poddisruptionbudgets", func() {
-		r.pdbs = readRemoteSection(h, ctx, clusterID, user, "poddisruptionbudgets", func(ctx context.Context, opts metav1.ListOptions) ([]*policyv1.PodDisruptionBudget, string, error) {
+		r.pdbs = readRemoteSection(h, ctx, clusterID, user, "poddisruptionbudgets", budget, func(n *int, page []*policyv1.PodDisruptionBudget) { *n += countPDBViolations(page) }, func(ctx context.Context, opts metav1.ListOptions) ([]*policyv1.PodDisruptionBudget, string, error) {
 			l, err := cs.PolicyV1().PodDisruptionBudgets("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -129,7 +130,7 @@ func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context,
 		})
 	})
 	h.goSection(g, clusterID, "persistentvolumeclaims", func() {
-		r.pvcs = readRemoteSection(h, ctx, clusterID, user, "persistentvolumeclaims", func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.PersistentVolumeClaim, string, error) {
+		r.pvcs = readRemoteSection(h, ctx, clusterID, user, "persistentvolumeclaims", budget, foldClaims, func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.PersistentVolumeClaim, string, error) {
 			l, err := cs.CoreV1().PersistentVolumeClaims("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -140,7 +141,7 @@ func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context,
 	// Read as the user, unlike the local path's service-account informer, so
 	// a denied StorageClass check skips storage (KTD4 difference 3).
 	h.goSection(g, clusterID, "storageclasses", func() {
-		r.storageClasses = readRemoteSection(h, ctx, clusterID, user, "storageclasses", func(ctx context.Context, opts metav1.ListOptions) ([]*storagev1.StorageClass, string, error) {
+		r.storageClasses = readRemoteSection(h, ctx, clusterID, user, "storageclasses", budget, foldClasses, func(ctx context.Context, opts metav1.ListOptions) ([]*storagev1.StorageClass, string, error) {
 			l, err := cs.StorageV1().StorageClasses().List(ctx, opts)
 			if err != nil {
 				return nil, "", err
@@ -159,40 +160,39 @@ func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context,
 
 // outcomes maps every remote read to its health outcome. nodes, pods and
 // alerts are the reads the tiles were drawn from (R8).
-func (r *remoteHealthReads) outcomes(nodes remoteSection[*corev1.Node], pods remoteSection[*corev1.Pod], alerts remoteAlerts) healthOutcomes {
-	return healthOutcomes{
-		nodes:          listOutcome(nodes),
-		deployments:    listOutcome(r.deployments),
-		statefulSets:   listOutcome(r.statefulSets),
-		daemonSets:     listOutcome(r.daemonSets),
-		pods:           listOutcome(pods),
-		pdbs:           listOutcome(r.pdbs),
-		pvcs:           listOutcome(r.pvcs),
-		storageClasses: listOutcome(r.storageClasses),
-		alerts:         remoteAlertsOutcome(alerts),
-		certificates:   r.certificates,
-		controlPlane:   r.controlPlane,
-	}
-}
-
-// listOutcome maps one list section to its outcome: denied when the
-// permission check refused it, failed with its cause when an allowed read
-// did not complete (a refusal by the API server included), and ok only for
-// a complete read. A section whose worker never reported (a recovered
-// panic) is failed as not read.
-func listOutcome[T any](s remoteSection[T]) healthOutcome[[]T] {
-	var o healthOutcome[[]T]
-	switch {
-	case s.coverage.Section == "":
-		o.setFailed(healthCauseNotRead)
-	case s.denied:
-		o.setDenied()
-	case s.cause != "":
-		o.setFailed(s.cause)
-	default:
-		o.setOK(s.items)
+func (r *remoteHealthReads) outcomes(nodes remoteSection[nodeTotals], pods remoteSection[podTotals], alerts remoteAlerts) healthOutcomes {
+	var o healthOutcomes
+	o.nodes.healthRead = listOutcome(nodes)
+	o.deployments.healthRead = listOutcome(r.deployments)
+	o.statefulSets.healthRead = listOutcome(r.statefulSets)
+	o.daemonSets.healthRead = listOutcome(r.daemonSets)
+	o.pods.healthRead = listOutcome(pods)
+	o.pdbs.healthRead = listOutcome(r.pdbs)
+	o.pvcs.healthRead = listOutcome(r.pvcs)
+	o.storageClasses.healthRead = listOutcome(r.storageClasses)
+	o.alerts = remoteAlertsOutcome(alerts)
+	o.certificates = r.certificates
+	o.controlPlane = r.controlPlane
+	o.folded = &healthTotals{
+		nodes: nodes.value.shape, pods: pods.value.shape,
+		deployments: r.deployments.value, statefulSets: r.statefulSets.value, daemonSets: r.daemonSets.value,
+		violations: r.pdbs.value, pending: r.pvcs.value.pending(r.storageClasses.value),
 	}
 	return o
+}
+
+// A partial aggregate may feed a labelled tile, never a health score.
+func listOutcome[T any](s remoteSection[T]) healthRead {
+	switch {
+	case s.coverage.Section == "":
+		return healthRead{state: healthReadFailed, cause: healthCauseNotRead}
+	case s.denied:
+		return healthRead{state: healthReadDenied}
+	case s.cause != "":
+		return healthRead{state: healthReadFailed, cause: s.cause}
+	default:
+		return healthRead{state: healthReadOK}
+	}
 }
 
 // remoteAlertsOutcome maps the alerts section's one read to its outcome. A
@@ -328,7 +328,7 @@ func healthCauseReason(c healthCause) string {
 		return reasonForbidden
 	case healthCauseAuthzUnknown:
 		return reasonAuthzUnknown
-	case healthCauseTruncated:
+	case healthCauseTruncated, healthCauseBudget:
 		return reasonUnsupportedPlatform
 	default:
 		return reasonUnreachable

@@ -49,7 +49,7 @@ func (s *Server) handleAIEvents() http.HandlerFunc {
 		reader := func(ctx context.Context, after int64, cursor string) (contract.AnswerEvent, bool, error) {
 			return engine.NextEvent(ctx, u, cluster, id, after, cursor)
 		}
-		streamAIEvents(w, r, guardAnswerSession(s.Sessions, u, reader))
+		streamWithProgress(w, r, guardAnswerSession(s.Sessions, u, reader), func() <-chan struct{} { return engine.Progress(u, cluster, id) })
 	}
 }
 
@@ -76,6 +76,10 @@ func guardAnswerSession(sessions *auth.SessionStore, u *auth.User, next answerNe
 }
 
 func streamAIEvents(w http.ResponseWriter, r *http.Request, next answerNext) {
+	streamWithProgress(w, r, next, nil)
+}
+
+func streamWithProgress(w http.ResponseWriter, r *http.Request, next answerNext, wake func() <-chan struct{}) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	raw := strings.TrimPrefix(r.URL.RawQuery, "after=")
@@ -100,6 +104,10 @@ func streamAIEvents(w http.ResponseWriter, r *http.Request, next answerNext) {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	sent := false
 	for ctx.Err() == nil {
+		var changed <-chan struct{}
+		if wake != nil {
+			changed = wake()
+		}
 		frame, done, err := next(ctx, after, cursor)
 		if ctx.Err() != nil {
 			return
@@ -130,6 +138,8 @@ func streamAIEvents(w http.ResponseWriter, r *http.Request, next answerNext) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-changed:
+				continue
 			case <-time.After(750 * time.Millisecond):
 				continue
 			}

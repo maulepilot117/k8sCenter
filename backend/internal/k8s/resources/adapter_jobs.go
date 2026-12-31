@@ -75,9 +75,10 @@ func (jobAdapter) Update(_ context.Context, _ kubernetes.Interface, _, _ string,
 	return nil, errReadOnly
 }
 
-func (jobAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
+func (jobAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
 	propagation := metav1.DeletePropagationBackground
-	return cs.BatchV1().Jobs(ns).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &propagation})
+	opts.PropagationPolicy = &propagation
+	return cs.BatchV1().Jobs(ns).Delete(ctx, name, opts)
 }
 
 // Suspend implements Suspendable.

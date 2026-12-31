@@ -89,14 +89,16 @@ func (s *AIStore) CheckAgentRun(ctx context.Context, q contract.Scope) (time.Tim
 		return end, 0, contract.ErrDispatchDenied
 	}
 	key, hash := agentRunKey(q)
-	err := s.db.Pool.QueryRow(ctx, `SELECT r.deadline,r.max_level FROM ai_agent_runs r
- JOIN ai_agents a ON a.id=r.agent_id
- JOIN ai_agent_revisions v ON v.agent_id=r.agent_id AND v.revision=r.revision
- WHERE r.run_key=$1 AND r.scope_hash=$2 AND r.pin=$3 AND r.agent_id=$4 AND r.revision=$5
- AND r.deadline>clock_timestamp() AND v.state='published'
- AND a.active>=r.revision AND v.disable_epoch=a.disable_epoch`, key, hash, q.AgentPin, q.AgentID, q.AgentRev).Scan(&end, &level)
+	err := s.db.Pool.QueryRow(ctx, checkAgentRunSQL, key, hash, q.AgentPin, q.AgentID, q.AgentRev).Scan(&end, &level)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return end, 0, contract.ErrDispatchDenied
 	}
 	return end, level, err
 }
+
+const checkAgentRunSQL = `SELECT r.deadline,r.max_level FROM ai_agent_runs r
+ JOIN ai_agents a ON a.id=r.agent_id
+ JOIN ai_agent_revisions v ON v.agent_id=r.agent_id AND v.revision=r.revision
+ WHERE r.run_key=$1 AND r.scope_hash=$2 AND r.pin=$3 AND r.agent_id=$4 AND r.revision=$5
+ AND r.deadline>clock_timestamp() AND v.state='published'
+ AND a.active>=r.revision AND v.disable_epoch=a.disable_epoch`

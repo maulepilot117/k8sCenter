@@ -10,7 +10,6 @@ import {
   certificateHref,
   certsExpiringView,
 } from "@/lib/dashboard/expiry.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 
 /** How many certificates the card lists. The counts above them cover every
@@ -239,31 +238,4 @@ function CertificateItem({ row }: { row: CertExpiryRow }) {
   );
 }
 
-registerWidget({
-  id: "certs-expiring",
-  title: "Certificate expiry",
-  family: "security",
-  scopes: ["overview"],
-  // The full inventory rather than `/v1/certificates/expiring`: the expiring
-  // route carries a pre-computed severity string instead of the thresholds
-  // behind it, and returns nothing at all for a healthy fleet -- so a card
-  // built on it could tell neither "every certificate is healthy" from
-  // "cert-manager manages nothing", nor which threshold a classification came
-  // from. See `certificates-list` in lib/dashboard/types.ts.
-  sources: ["certificates-list"],
-  // cert-manager is CRD-discovered, so an absent operator and a cluster with
-  // no certificates produce the same 200 with the same empty array. Without
-  // this the card would report an unprotected cluster as a well-managed one
-  // (R1, KTD1).
-  familyStatus: "certificates-status",
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once. Wider than
-  // its minimum neighbours: a row carries a certificate name beside a
-  // days-left badge and a threshold attribution line.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <CertsExpiring />,
-});
+export default CertsExpiring;

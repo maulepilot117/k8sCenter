@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/kubecenter/kubecenter/internal/k8s"
+	"github.com/kubecenter/kubecenter/internal/recoverutil"
 )
 
 const accessCacheTTL = 60 * time.Second
@@ -24,12 +27,15 @@ const accessCacheTTL = 60 * time.Second
 // silently leak into a remote check that should have denied. F#9 security
 // audit 2026-05-22.
 type accessCacheKey struct {
-	clusterID string // "" / "local" for the local cluster, otherwise the remote ID
-	username  string
-	groups    string // sorted, comma-joined for deterministic keying
-	resource  string
-	namespace string
-	verb      string
+	clusterID   string // "" / "local" for the local cluster, otherwise the remote ID
+	username    string
+	groups      string // sorted, length-prefixed for deterministic keying
+	revision    uint64
+	apiGroup    string
+	subresource string
+	resource    string
+	namespace   string
+	verb        string
 }
 
 type accessCacheEntry struct {
@@ -53,6 +59,9 @@ type AccessChecker struct {
 	// clusterID is supplied. nil is fine — callers always passing local
 	// clusterID get the pre-F#9 behavior. F#9 security audit 2026-05-22.
 	clusterRouter *k8s.ClusterRouter
+	flightMu      sync.Mutex
+	revisions     map[string]uint64
+	flights       map[accessCacheKey]*accessFlight
 	cache         sync.Map // map[accessCacheKey]accessCacheEntry
 	logger        *slog.Logger
 	alwaysAllow   bool            // for testing only
@@ -88,6 +97,9 @@ func NewAccessChecker(clientFactory interface {
 // concurrently with CanAccess. F#9 security audit 2026-05-22.
 func (ac *AccessChecker) SetClusterRouter(cr *k8s.ClusterRouter) {
 	ac.clusterRouter = cr
+	if cr != nil {
+		cr.RegisterEvictHook(ac.invalidateCluster)
+	}
 }
 
 // CanAccess checks if a user has a specific verb permission on a resource in a namespace.
@@ -125,69 +137,8 @@ func (ac *AccessChecker) CanAccess(ctx context.Context, clusterID, username stri
 	if ac.predicate != nil || ac.checkFn != nil {
 		return true, nil
 	}
-	key := accessCacheKey{
-		clusterID: clusterID,
-		username:  username,
-		groups:    sortedGroups(groups),
-		resource:  resource,
-		namespace: namespace,
-		verb:      verb,
-	}
-
-	if val, ok := ac.cache.Load(key); ok {
-		entry := val.(accessCacheEntry)
-		if time.Now().Before(entry.expiresAt) {
-			return entry.allowed, nil
-		}
-		ac.cache.Delete(key)
-	}
-
-	cs, err := ac.clientForCluster(ctx, clusterID, username, groups)
-	if err != nil {
-		return false, fmt.Errorf("creating client for access check: %w", err)
-	}
-
-	// Split resource/subresource (e.g., "pods/log" → resource="pods", subresource="log")
-	res := resource
-	subres := ""
-	if idx := strings.Index(resource, "/"); idx > 0 {
-		res = resource[:idx]
-		subres = resource[idx+1:]
-	}
-
-	review := &authorizationv1.SelfSubjectAccessReview{
-		Spec: authorizationv1.SelfSubjectAccessReviewSpec{
-			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Namespace:   namespace,
-				Verb:        verb,
-				Resource:    res,
-				Subresource: subres,
-				Group:       apiGroupForResource(res),
-			},
-		},
-	}
-
-	result, err := cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
-	if err != nil {
-		return false, fmt.Errorf("SelfSubjectAccessReview for %s/%s in %q on cluster %q: %w", verb, resource, namespace, clusterID, err)
-	}
-
-	allowed := result.Status.Allowed
-	ac.cache.Store(key, accessCacheEntry{
-		allowed:   allowed,
-		expiresAt: time.Now().Add(accessCacheTTL),
-	})
-
-	ac.logger.Debug("access check",
-		"cluster", clusterID,
-		"user", username,
-		"verb", verb,
-		"resource", resource,
-		"namespace", namespace,
-		"allowed", allowed,
-	)
-
-	return allowed, nil
+	res, sub, _ := strings.Cut(resource, "/")
+	return ac.check(ctx, accessCacheKey{clusterID: clusterID, username: username, verb: verb, resource: res, subresource: sub, apiGroup: apiGroupForResource(res), namespace: namespace}, groups)
 }
 
 // CanAccessGroupResource checks if a user has a specific verb permission on a
@@ -214,60 +165,130 @@ func (ac *AccessChecker) CanAccessGroupResource(ctx context.Context, clusterID, 
 		return ac.checkFn(verb, apiGroup, resource, namespace)
 	}
 
-	key := accessCacheKey{
-		clusterID: clusterID,
-		username:  username,
-		groups:    sortedGroups(groups),
-		resource:  apiGroup + "/" + resource,
-		namespace: namespace,
-		verb:      verb,
-	}
+	return ac.check(ctx, accessCacheKey{clusterID: clusterID, username: username, verb: verb, resource: resource, apiGroup: apiGroup, namespace: namespace}, groups)
+}
 
+// A flight lasts until the review finishes or the last caller leaves. No
+// caller owns another caller's cancellation or deadline.
+type accessFlight struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	allowed bool
+	err     error
+}
+
+func (ac *AccessChecker) invalidateCluster(clusterID string) {
+	ac.flightMu.Lock()
+	defer ac.flightMu.Unlock()
+	if ac.revisions == nil {
+		ac.revisions = make(map[string]uint64)
+	}
+	ac.revisions[clusterID]++
+	for key, f := range ac.flights {
+		if key.clusterID == clusterID {
+			f.cancel()
+		}
+	}
+	// Prior-revision cache entries become unreachable and the ordinary
+	// sweeper reclaims them at TTL, without scanning the cache on eviction.
+}
+
+func (ac *AccessChecker) revision(clusterID string) uint64 {
+	ac.flightMu.Lock()
+	defer ac.flightMu.Unlock()
+	return ac.revisions[clusterID]
+}
+
+type freshAccessKey struct{}
+
+func (ac *AccessChecker) check(ctx context.Context, key accessCacheKey, groups []string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if fresh, _ := ctx.Value(freshAccessKey{}).(bool); fresh {
+		return ac.review(ctx, key, groups)
+	}
+	key.groups = sortedGroups(groups)
+	ac.flightMu.Lock()
+	key.revision = ac.revisions[key.clusterID]
 	if val, ok := ac.cache.Load(key); ok {
 		entry := val.(accessCacheEntry)
 		if time.Now().Before(entry.expiresAt) {
+			ac.flightMu.Unlock()
 			return entry.allowed, nil
 		}
-		ac.cache.Delete(key)
 	}
+	f := ac.flights[key]
+	if f == nil {
+		if ac.flights == nil {
+			ac.flights = make(map[accessCacheKey]*accessFlight)
+		}
+		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), accessCacheTTL)
+		f = &accessFlight{done: make(chan struct{}), cancel: cancel}
+		ac.flights[key] = f
+		go ac.runReview(work, key, slices.Clone(groups), f)
+	}
+	f.waiters++
+	ac.flightMu.Unlock()
+	select {
+	case <-ctx.Done():
+		ac.flightMu.Lock()
+		f.waiters--
+		if f.waiters == 0 && ac.flights[key] == f {
+			delete(ac.flights, key)
+			f.cancel()
+		}
+		ac.flightMu.Unlock()
+		return false, ctx.Err()
+	case <-f.done:
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if ac.revision(key.clusterID) != key.revision {
+			return false, context.Canceled
+		}
+		return f.allowed, f.err
+	}
+}
 
-	cs, err := ac.clientForCluster(ctx, clusterID, username, groups)
+func (ac *AccessChecker) runReview(ctx context.Context, key accessCacheKey, groups []string, f *accessFlight) {
+	defer f.cancel()
+	f.err = fmt.Errorf("access review failed")
+	recoverutil.Safe(ac.logger, "access review", func() {
+		f.allowed, f.err = ac.review(ctx, key, groups)
+	})
+	ac.flightMu.Lock()
+	defer ac.flightMu.Unlock()
+	if ac.flights[key] == f {
+		delete(ac.flights, key)
+	}
+	if ctx.Err() != nil || ac.revisions[key.clusterID] != key.revision {
+		f.allowed, f.err = false, context.Canceled
+	} else if f.err == nil {
+		ac.cache.Store(key, accessCacheEntry{allowed: f.allowed, expiresAt: time.Now().Add(accessCacheTTL)})
+	}
+	close(f.done)
+}
+
+func (ac *AccessChecker) review(ctx context.Context, key accessCacheKey, groups []string) (bool, error) {
+	cs, err := ac.clientForCluster(ctx, key.clusterID, key.username, groups)
 	if err != nil {
 		return false, fmt.Errorf("creating client for access check: %w", err)
 	}
-
 	review := &authorizationv1.SelfSubjectAccessReview{
 		Spec: authorizationv1.SelfSubjectAccessReviewSpec{
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Namespace: namespace,
-				Verb:      verb,
-				Resource:  resource,
-				Group:     apiGroup,
+				Namespace: key.namespace, Verb: key.verb, Group: key.apiGroup, Resource: key.resource, Subresource: key.subresource,
 			},
 		},
 	}
-
 	result, err := cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
 	if err != nil {
-		return false, fmt.Errorf("SelfSubjectAccessReview for %s %s/%s in %q on cluster %q: %w", verb, apiGroup, resource, namespace, clusterID, err)
+		return false, fmt.Errorf("SelfSubjectAccessReview for %s %s/%s in %q on cluster %q: %w", key.verb, key.apiGroup, key.resource, key.namespace, key.clusterID, err)
 	}
-
 	allowed := result.Status.Allowed
-	ac.cache.Store(key, accessCacheEntry{
-		allowed:   allowed,
-		expiresAt: time.Now().Add(accessCacheTTL),
-	})
-
-	ac.logger.Debug("access check (group resource)",
-		"cluster", clusterID,
-		"user", username,
-		"verb", verb,
-		"group", apiGroup,
-		"resource", resource,
-		"namespace", namespace,
-		"allowed", allowed,
-	)
-
+	ac.logger.Debug("access check", "cluster", key.clusterID, "user", key.username, "verb", key.verb, "group", key.apiGroup, "resource", key.resource, "subresource", key.subresource, "namespace", key.namespace, "allowed", allowed)
 	return allowed, nil
 }
 
@@ -410,7 +431,13 @@ func sortedGroups(groups []string) string {
 	sorted := make([]string, len(groups))
 	copy(sorted, groups)
 	sort.Strings(sorted)
-	return strings.Join(sorted, ",")
+	var key strings.Builder
+	for _, group := range sorted {
+		key.WriteString(strconv.Itoa(len(group)))
+		key.WriteByte(':')
+		key.WriteString(group)
+	}
+	return key.String()
 }
 
 // apiGroupForResource returns the API group for common resource types.

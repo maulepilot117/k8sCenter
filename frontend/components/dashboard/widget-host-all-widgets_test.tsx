@@ -5,6 +5,10 @@ setupDom({ browser: true });
 
 // Registers every real widget.
 await import("@/components/dashboard/widgets/index.ts");
+const { preloadWidgets } = await import(
+  "@/components/dashboard/optional-widget.tsx"
+);
+await preloadWidgets();
 const { default: WidgetHost } = await import(
   "@/components/dashboard/WidgetHost.tsx"
 );

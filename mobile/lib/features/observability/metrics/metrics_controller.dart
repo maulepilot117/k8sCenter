@@ -103,10 +103,7 @@ class PanelFailed extends PanelStatus {
 /// supersession resolves (without it, a fast-tapping operator can
 /// queue six concurrent fetches that all land in the wrong order).
 class MetricsState {
-  const MetricsState({
-    required this.range,
-    required this.panels,
-  });
+  const MetricsState({required this.range, required this.panels});
 
   final ({DateTime start, DateTime end, MetricsPreset preset}) range;
   final Map<String, PanelStatus> panels;
@@ -131,8 +128,7 @@ class MetricsController
   String get pinnedClusterId => _target.clusterId;
 
   @override
-  String currentActiveClusterId(Ref ref) =>
-      ref.read(activeClusterProvider);
+  String currentActiveClusterId(Ref ref) => ref.read(activeClusterProvider);
 
   @override
   MetricsState build(MetricsTarget arg) {
@@ -144,7 +140,7 @@ class MetricsController
       for (final p in panels) p.id: const PanelLoading(),
     };
     // Schedule the fetch via microtask so Riverpod has committed the
-    // initial state before `_writePanel` reads it back. Without this
+    // initial state before panel completions read it back. Without this
     // yield, the first await in `_fetchAll` can land before `state` is
     // observable, and the per-panel writes silently drop.
     //
@@ -197,8 +193,10 @@ class MetricsController
     if (panels.isEmpty) return;
     final captured = capturedOverride ?? captureDispatchId();
     final repo = ref.read(monitoringRepositoryProvider);
-    final rangeSec =
-        range.end.difference(range.start).inSeconds.clamp(1, 365 * 24 * 3600);
+    final rangeSec = range.end
+        .difference(range.start)
+        .inSeconds
+        .clamp(1, 365 * 24 * 3600);
     final step = MonitoringRepository.computeStep(rangeSec);
 
     // F#4 — slug endpoint accepts only `namespace` + `name` params; the
@@ -210,45 +208,82 @@ class MetricsController
     // below covers everything wired into `metricPanelsByKind`.
     final params = _slugParams();
 
-    await Future.wait(panels.map((panel) async {
-      try {
-        final result = await repo.queryRangeSlug(
-          slug: panel.slug,
-          namespace: params.namespace,
-          name: params.name,
-          start: range.start,
-          end: range.end,
-          stepSeconds: step,
-          clusterIdOverride: _target.clusterId,
-          cancelToken: currentCancelToken,
-        );
-        // Pin re-check at result arrival — defends against the
-        // cluster-switch-mid-fetch race even though the wire request
-        // already carried the pinned X-Cluster-ID header.
-        if (!clusterStillPinned(ref)) {
-          _writePanel(
-            panel.id,
-            PanelFailed(pinnedMismatchMessage(PinPhase.postEmission)),
-            captured,
-          );
-          return;
-        }
-        _writePanel(panel.id, PanelLoaded(result), captured);
-      } on DioException catch (e) {
-        if (RefreshableController.isCancelException(e)) return;
-        final err = e.error;
-        final apiErr = err is ApiError ? err : ApiError.fromDio(e);
-        _writePanel(
-          panel.id,
-          PanelFailed(_humanize(apiErr)),
-          captured,
-        );
-      } on ApiError catch (e) {
-        _writePanel(panel.id, PanelFailed(_humanize(e)), captured);
-      } catch (e) {
-        _writePanel(panel.id, PanelFailed(e.toString()), captured);
+    // Both refresh gestures start at the top of the vertical chart list.
+    // Start its first two cards immediately. Each free worker then takes
+    // the next card in display order without waiting for the slower one.
+    final token = currentCancelToken;
+    final pending = <String, PanelStatus>{};
+    Future<void>? published;
+    var next = 0;
+
+    void publish(String id, PanelStatus value) {
+      if (!isFresh(captured)) return;
+      if (pending.isEmpty) {
+        published = Future<void>.microtask(() {
+          if (!isFresh(captured)) return;
+          if (!clusterStillPinned(ref)) {
+            for (final id in pending.keys.toList()) {
+              if (pending[id] is PanelLoaded) {
+                pending[id] = PanelFailed(
+                  pinnedMismatchMessage(PinPhase.postEmission),
+                );
+              }
+            }
+          }
+          state = state.copyWith(panels: {...state.panels, ...pending});
+          pending.clear();
+        });
       }
-    }));
+      pending[id] = value;
+    }
+
+    Future<void> worker() async {
+      while (next < panels.length && isFresh(captured) && !token.isCancelled) {
+        final panel = panels[next++];
+        if (!clusterStillPinned(ref)) {
+          final message = pinnedMismatchMessage(PinPhase.preEmission);
+          publish(
+            panel.id,
+            PanelFailed('$message This chart was pinned to $pinnedClusterId.'),
+          );
+          continue;
+        }
+
+        PanelStatus status;
+        try {
+          final result = await repo.queryRangeSlug(
+            slug: panel.slug,
+            namespace: params.namespace,
+            name: params.name,
+            start: range.start,
+            end: range.end,
+            stepSeconds: step,
+            clusterIdOverride: _target.clusterId,
+            cancelToken: token,
+          );
+          status = PanelLoaded(result);
+        } on DioException catch (e) {
+          if (RefreshableController.isCancelException(e)) return;
+          final err = e.error;
+          status = PanelFailed(
+            _humanize(err is ApiError ? err : ApiError.fromDio(e)),
+          );
+        } on ApiError catch (e) {
+          status = PanelFailed(_humanize(e));
+        } catch (e) {
+          status = PanelFailed(e.toString());
+        }
+        if (!isFresh(captured) || token.isCancelled) return;
+        if (!clusterStillPinned(ref)) {
+          status = PanelFailed(pinnedMismatchMessage(PinPhase.postEmission));
+        }
+        publish(panel.id, status);
+      }
+    }
+
+    await Future.wait([worker(), worker()]);
+    // Pull-to-refresh completes only after the final batch reaches state.
+    await published;
   }
 
   /// Maps the controller target into the (namespace, name) tuple the slug
@@ -258,16 +293,6 @@ class MetricsController
       return (namespace: null, name: _target.name);
     }
     return (namespace: _target.namespace, name: _target.name);
-  }
-
-  void _writePanel(String panelId, PanelStatus status, int captured) {
-    // `isFresh` already short-circuits when `_disposed` is true, so a
-    // separate `isDisposed` check would be dead code.
-    if (!isFresh(captured)) return;
-    final current = state;
-    final next = Map<String, PanelStatus>.from(current.panels);
-    next[panelId] = status;
-    state = current.copyWith(panels: next);
   }
 
   String _humanize(ApiError e) {
@@ -291,8 +316,9 @@ class MetricsController
   }
 }
 
-final metricsControllerProvider = AutoDisposeNotifierProvider.family<
-    MetricsController, MetricsState, MetricsTarget>(
-  MetricsController.new,
-);
-
+final metricsControllerProvider =
+    AutoDisposeNotifierProvider.family<
+      MetricsController,
+      MetricsState,
+      MetricsTarget
+    >(MetricsController.new);

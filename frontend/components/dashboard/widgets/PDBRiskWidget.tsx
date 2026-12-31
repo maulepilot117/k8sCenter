@@ -8,7 +8,6 @@ import {
   pdbHref,
   pdbRiskView,
 } from "@/lib/dashboard/autoscaling.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { ResourceListPage } from "@/lib/dashboard/wire-types.ts";
 
@@ -162,22 +161,4 @@ function PDBRow({ pdb }: { pdb: PDBStatus }) {
   );
 }
 
-registerWidget({
-  id: "pdb-risk",
-  title: "Disruption budgets",
-  family: "workloads",
-  scopes: ["overview"],
-  sources: ["pdbs-list"],
-  // No `familyStatus`. PodDisruptionBudget is core `policy/v1`, not a CRD, so
-  // there is no discovery route to ask. A cluster with no budgets renders the
-  // empty copy, which says so.
-  //
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 3,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <PDBRisk />,
-});
+export default PDBRisk;

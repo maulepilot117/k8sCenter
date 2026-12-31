@@ -11,7 +11,6 @@ import {
   QUOTA_PAGE_HREF,
   quotaPressureView,
 } from "@/lib/dashboard/pressure.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 
 /** How many rows the card lists. The header counts cover every quota'd
@@ -186,22 +185,4 @@ function QuotaRow({ row }: { row: QuotaPressureRow }) {
   );
 }
 
-registerWidget({
-  id: "quota-pressure",
-  title: "Quota pressure",
-  family: "reliability",
-  scopes: ["overview"],
-  sources: ["limits-namespaces"],
-  // No `familyStatus`. ResourceQuota and LimitRange are core `v1`, not CRDs,
-  // so there is no discovery route to ask and nothing to be absent. A cluster
-  // with no quotas renders the empty copy, which says so in as many words.
-  //
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once.
-  minW: 3,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 6,
-  modes: ["normal"],
-  render: () => <QuotaPressure />,
-});
+export default QuotaPressure;

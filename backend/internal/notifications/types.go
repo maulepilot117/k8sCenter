@@ -1,6 +1,7 @@
 package notifications
 
 import (
+	"github.com/kubecenter/kubecenter/internal/seek"
 	"strconv"
 	"time"
 )
@@ -322,6 +323,7 @@ type HelmScope struct {
 // Namespaces, AllNamespaces, Rubrik, Helm and SecurityUser fields are the
 // FeedScope.
 type ListOpts struct {
+	Cursor        *seek.Page
 	UserID        string
 	Namespaces    []string
 	AllNamespaces bool

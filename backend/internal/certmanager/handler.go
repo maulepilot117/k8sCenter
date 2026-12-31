@@ -218,41 +218,30 @@ func newCachedData() *cachedData {
 func (d *cachedData) sources() []source {
 	return []source{
 		{CertificateGVR, func(ctx context.Context, dyn dynamic.Interface) error {
-			list, err := dyn.Resource(CertificateGVR).Namespace("").List(ctx, metav1.ListOptions{})
+			certificates := []Certificate{}
+			err := k8s.WalkInventory(ctx, dyn.Resource(CertificateGVR).Namespace(""), metav1.ListOptions{}, func(obj *unstructured.Unstructured) {
+				if c, err := normalizeCertificate(obj); err == nil {
+					certificates = append(certificates, c)
+				}
+			})
 			if err != nil {
 				return fmt.Errorf("list certificates: %w", err)
-			}
-			certificates := make([]Certificate, 0, len(list.Items))
-			for i := range list.Items {
-				c, err := normalizeCertificate(&list.Items[i])
-				if err != nil {
-					continue
-				}
-				certificates = append(certificates, c)
 			}
 			d.certificates = certificates
 			return nil
 		}},
 		{IssuerGVR, func(ctx context.Context, dyn dynamic.Interface) error {
-			list, err := dyn.Resource(IssuerGVR).Namespace("").List(ctx, metav1.ListOptions{})
+			issuers, err := k8s.ProjectInventory(ctx, dyn.Resource(IssuerGVR).Namespace(""), func(obj *unstructured.Unstructured) Issuer { return normalizeIssuer(obj, "Namespaced") })
 			if err != nil {
 				return fmt.Errorf("list issuers: %w", err)
-			}
-			issuers := make([]Issuer, 0, len(list.Items))
-			for i := range list.Items {
-				issuers = append(issuers, normalizeIssuer(&list.Items[i], "Namespaced"))
 			}
 			d.issuers = issuers
 			return nil
 		}},
 		{ClusterIssuerGVR, func(ctx context.Context, dyn dynamic.Interface) error {
-			list, err := dyn.Resource(ClusterIssuerGVR).Namespace("").List(ctx, metav1.ListOptions{})
+			clusterIssuers, err := k8s.ProjectInventory(ctx, dyn.Resource(ClusterIssuerGVR).Namespace(""), func(obj *unstructured.Unstructured) Issuer { return normalizeIssuer(obj, "Cluster") })
 			if err != nil {
 				return fmt.Errorf("list clusterissuers: %w", err)
-			}
-			clusterIssuers := make([]Issuer, 0, len(list.Items))
-			for i := range list.Items {
-				clusterIssuers = append(clusterIssuers, normalizeIssuer(&list.Items[i], "Cluster"))
 			}
 			d.clusterIssuers = clusterIssuers
 			return nil

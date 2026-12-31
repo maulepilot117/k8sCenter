@@ -192,6 +192,10 @@ jobs:
         timeout-minutes: 6
         run: npx playwright install chromium
 
+      - name: Check cold route JavaScript budgets
+        if: matrix.slug == 'main-1'
+        run: node e2e/performance.cjs
+
       - name: Run E2E tests
         working-directory: e2e
         env:

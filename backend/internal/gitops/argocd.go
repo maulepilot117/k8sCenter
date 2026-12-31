@@ -31,14 +31,9 @@ var ArgoApplicationSetGVR = schema.GroupVersionResource{
 // ListArgoApplications fetches all Argo CD Applications across namespaces
 // and returns them as normalized app objects.
 func ListArgoApplications(ctx context.Context, dynClient dynamic.Interface) ([]NormalizedApp, error) {
-	list, err := dynClient.Resource(ArgoApplicationGVR).Namespace("").List(ctx, metav1.ListOptions{})
+	apps, err := k8s.ProjectInventory(ctx, dynClient.Resource(ArgoApplicationGVR).Namespace(""), NormalizeArgoApp)
 	if err != nil {
 		return nil, fmt.Errorf("listing argo cd applications: %w", err)
-	}
-
-	apps := make([]NormalizedApp, 0, len(list.Items))
-	for i := range list.Items {
-		apps = append(apps, NormalizeArgoApp(&list.Items[i]))
 	}
 
 	return apps, nil
@@ -359,14 +354,9 @@ func ResumeArgoApp(ctx context.Context, dynClient dynamic.Interface, ns, name st
 // ListArgoAppSets fetches all Argo CD ApplicationSets across namespaces
 // and returns them as normalized objects.
 func ListArgoAppSets(ctx context.Context, dynClient dynamic.Interface) ([]NormalizedAppSet, error) {
-	list, err := dynClient.Resource(ArgoApplicationSetGVR).Namespace("").List(ctx, metav1.ListOptions{})
+	appSets, err := k8s.ProjectInventory(ctx, dynClient.Resource(ArgoApplicationSetGVR).Namespace(""), NormalizeArgoAppSet)
 	if err != nil {
 		return nil, fmt.Errorf("listing argo cd applicationsets: %w", err)
-	}
-
-	appSets := make([]NormalizedAppSet, 0, len(list.Items))
-	for i := range list.Items {
-		appSets = append(appSets, NormalizeArgoAppSet(&list.Items[i]))
 	}
 
 	return appSets, nil

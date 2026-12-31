@@ -159,8 +159,19 @@ func TestAIInvestigationLifecycle(t *testing.T) {
 			t.Fatal("stale event replayed or no collection")
 		}
 		checkRunning(id, "before consent parks")
+		other := *u
+		other.SessionID += "-other"
+		if i.Progress(&other, "local", id) != nil || i.Progress(u, "other", id) != nil {
+			t.Fatal("progress leaked across session or cluster")
+		}
+		progress := i.Progress(u, "local", id)
 		if a, e := i.Next(ctx, l); e != nil || a != "parked" {
 			t.Fatal(a, e)
+		}
+		select {
+		case <-progress:
+		default:
+			t.Fatal("park failed to wake answer stream")
 		}
 		return id, l.JobID
 	}

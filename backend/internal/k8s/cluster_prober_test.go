@@ -75,6 +75,13 @@ func (f *fakeProbeStore) Get(_ context.Context, id string) (*store.ClusterRecord
 	return &c, nil
 }
 
+func (f *fakeProbeStore) UpdateProbeStatus(ctx context.Context, cluster *store.ClusterRecord, status, message, k8sVersion string, nodeCount int) error {
+	if current := f.records[cluster.ID]; current == nil || !cluster.UpdatedAt.Equal(current.UpdatedAt) {
+		return fmt.Errorf("cluster changed")
+	}
+	return f.UpdateStatus(ctx, cluster.ID, status, message, k8sVersion, nodeCount)
+}
+
 func (f *fakeProbeStore) UpdateStatus(_ context.Context, id, status, message, k8sVersion string, nodeCount int) error {
 	r, ok := f.records[id]
 	if !ok {

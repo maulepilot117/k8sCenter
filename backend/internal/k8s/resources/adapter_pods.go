@@ -68,8 +68,8 @@ func (podAdapter) Update(_ context.Context, _ kubernetes.Interface, _, _ string,
 	return nil, errReadOnly
 }
 
-func (podAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.CoreV1().Pods(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (podAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.CoreV1().Pods(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(podAdapter{}) }

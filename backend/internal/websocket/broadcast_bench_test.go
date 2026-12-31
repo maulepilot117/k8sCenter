@@ -18,7 +18,7 @@ func BenchmarkReviewHub(b *testing.B) {
 			for b.Loop() {
 				h.broadcastEvent(e)
 				for c := range subs {
-					<-c.send
+					c.consumed(<-c.send)
 				}
 			}
 		})

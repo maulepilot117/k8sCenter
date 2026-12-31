@@ -14,24 +14,20 @@ import { act, body, render, setupDom } from "@/src/test-utils/render.tsx";
 
 setupDom({ browser: true });
 
-// Registers the widgets under test; a lookup below would return undefined
-// without these. Only these files, so nothing else in the widget set loads a
-// signals integration that would mask a missing subscription.
-await Promise.all(
-  [
-    "VeleroBackups",
-    "ClusterHealth",
-    "HPAStatus",
-    "MeshGoldenSignals",
-    "EsoHealth",
-    "ClusterStatus",
-    "GatewayRoutes",
-    "GitOpsAppHealth",
-    "GitOpsRecentSyncs",
-    "CertsExpiring",
-    "NotificationsFeed",
-  ].map((name) => import(`./${name}Widget.tsx`)),
-);
+await import("./index.ts");
+const { preloadWidgets } = await import("../optional-widget.tsx");
+await preloadWidgets([
+  "certs-expiring",
+  "cluster-status",
+  "eso-health",
+  "gateway-routes",
+  "gitops-app-health",
+  "gitops-recent-syncs",
+  "hpa-status",
+  "mesh-golden-signals",
+  "notifications-feed",
+  "velero-backups",
+]);
 
 /** Every key a test seeded, so afterEach can put it back. */
 const seeded = new Set<string>();

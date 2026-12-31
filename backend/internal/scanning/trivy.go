@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kubecenter/kubecenter/internal/k8s"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -38,11 +40,6 @@ var trivyVulnReportGVR = schema.GroupVersionResource{
 // ListTrivyVulnSummaries fetches Trivy VulnerabilityReports in the given namespace
 // and returns scanner-agnostic summaries grouped by workload.
 func ListTrivyVulnSummaries(ctx context.Context, dynClient dynamic.Interface, namespace string) ([]WorkloadVulnSummary, error) {
-	list, err := dynClient.Resource(trivyVulnReportGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("listing trivy vulnerability reports in %s: %w", namespace, err)
-	}
-
 	// Group reports by workload key (kind/name).
 	type workloadKey struct {
 		Kind string
@@ -60,8 +57,7 @@ func ListTrivyVulnSummaries(ctx context.Context, dynClient dynamic.Interface, na
 	grouped := make(map[workloadKey]*workloadAccum)
 	order := make([]workloadKey, 0)
 
-	for i := range list.Items {
-		obj := &list.Items[i]
+	err := k8s.WalkInventory(ctx, dynClient.Resource(trivyVulnReportGVR).Namespace(namespace), metav1.ListOptions{}, func(obj *unstructured.Unstructured) {
 		labels := obj.GetLabels()
 
 		wlKind := labels["trivy-operator.resource.kind"]
@@ -112,6 +108,9 @@ func ListTrivyVulnSummaries(ctx context.Context, dynClient dynamic.Interface, na
 		if scanTime > acc.LastScanned {
 			acc.LastScanned = scanTime
 		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing trivy vulnerability reports in %s: %w", namespace, err)
 	}
 
 	// Build result slice preserving insertion order.

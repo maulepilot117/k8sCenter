@@ -8,7 +8,6 @@ import { isDeniedList } from "@/lib/dashboard/data.ts";
 // (D-10, KTD8). Do not inline them.
 import type { BackupRow } from "@/lib/dashboard/expiry.ts";
 import { BACKUPS_PAGE_HREF, backupsView } from "@/lib/dashboard/expiry.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import { age } from "@/lib/format.ts";
 
@@ -218,25 +217,4 @@ function BackupItem({ row }: { row: BackupRow }) {
   );
 }
 
-registerWidget({
-  id: "velero-backups",
-  title: "Backups",
-  family: "data-protection",
-  scopes: ["overview"],
-  sources: ["velero-backups-list"],
-  // Velero is CRD-discovered, so an absent operator and a cluster nobody has
-  // backed up produce the same 200 with the same empty array. Without this the
-  // card would report a cluster with no backup tooling at all as one with
-  // nothing failing (R1, KTD1).
-  familyStatus: "velero-status",
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once. Wider than
-  // the three-column minimum: a Velero backup name is routinely
-  // `daily-full-20260920010000`, beside a phase badge.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <VeleroBackups />,
-});
+export default VeleroBackups;

@@ -18,8 +18,9 @@ var migrationsFS embed.FS
 
 // DB wraps a pgxpool.Pool with migration support.
 type DB struct {
-	Pool   *pgxpool.Pool
-	logger *slog.Logger
+	Pool     *pgxpool.Pool
+	pressure *poolPressure
+	logger   *slog.Logger
 }
 
 // New creates a new database connection pool and runs migrations.
@@ -44,6 +45,8 @@ func New(ctx context.Context, connString string, maxConns, minConns int32, logge
 		config.MinConns = 2
 	}
 
+	pressure := &poolPressure{logger: logger}
+	config.ConnConfig.Tracer = pressure
 	// Retry connection with backoff — PostgreSQL may still be starting
 	var pool *pgxpool.Pool
 	const maxRetries = 10
@@ -80,7 +83,7 @@ func New(ctx context.Context, connString string, maxConns, minConns int32, logge
 		break // connected successfully
 	}
 
-	db := &DB{Pool: pool, logger: logger}
+	db := &DB{Pool: pool, logger: logger, pressure: pressure}
 
 	// Run migrations
 	if err := db.migrate(connString); err != nil {

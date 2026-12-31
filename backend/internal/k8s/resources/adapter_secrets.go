@@ -63,8 +63,8 @@ func (secretAdapter) Update(ctx context.Context, cs kubernetes.Interface, ns, na
 	return cs.CoreV1().Secrets(ns).Update(ctx, &obj, metav1.UpdateOptions{})
 }
 
-func (secretAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string) error {
-	return cs.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{})
+func (secretAdapter) Delete(ctx context.Context, cs kubernetes.Interface, ns, name string, opts metav1.DeleteOptions) error {
+	return cs.CoreV1().Secrets(ns).Delete(ctx, name, opts)
 }
 
 func init() { Register(secretAdapter{}) }

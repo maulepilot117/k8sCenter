@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/kubecenter/kubecenter/internal/k8s"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -19,14 +21,8 @@ var kubescapeVulnSummaryGVR = schema.GroupVersionResource{
 // ListKubescapeVulnSummaries fetches Kubescape VulnerabilitySummary objects
 // in the given namespace and returns scanner-agnostic summaries per workload.
 func ListKubescapeVulnSummaries(ctx context.Context, dynClient dynamic.Interface, namespace string) ([]WorkloadVulnSummary, error) {
-	list, err := dynClient.Resource(kubescapeVulnSummaryGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("listing kubescape vulnerability summaries in %s: %w", namespace, err)
-	}
-
-	results := make([]WorkloadVulnSummary, 0, len(list.Items))
-	for i := range list.Items {
-		obj := &list.Items[i]
+	results := []WorkloadVulnSummary{}
+	err := k8s.WalkInventory(ctx, dynClient.Resource(kubescapeVulnSummaryGVR).Namespace(namespace), metav1.ListOptions{}, func(obj *unstructured.Unstructured) {
 		labels := obj.GetLabels()
 
 		wlKind := labels["kubescape.io/workload-kind"]
@@ -64,6 +60,9 @@ func ListKubescapeVulnSummaries(ctx context.Context, dynClient dynamic.Interface
 			LastScanned: scanTime,
 			Scanner:     ScannerKubescape,
 		})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing kubescape vulnerability summaries in %s: %w", namespace, err)
 	}
 
 	return results, nil

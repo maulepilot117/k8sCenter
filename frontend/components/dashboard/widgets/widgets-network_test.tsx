@@ -13,13 +13,15 @@ setupDom({ browser: true });
 
 const { dashboardData } = await import("@/lib/dashboard/data.ts");
 const { getWidget } = await import("@/lib/dashboard/registry.ts");
-// Only the widgets under test, not index.ts, so the test loads just the cards
-// it checks.
-await import("@/components/dashboard/widgets/StorageCapacityWidget.tsx");
-await import("@/components/dashboard/widgets/HubbleFlowsWidget.tsx");
-await import("@/components/dashboard/widgets/CertsExpiringWidget.tsx");
-await import("@/components/dashboard/widgets/MtlsCoverageWidget.tsx");
-await import("@/components/dashboard/widgets/TopConsumersWidget.tsx");
+await import("./index.ts");
+const { preloadWidgets } = await import("../optional-widget.tsx");
+await preloadWidgets([
+  "certs-expiring",
+  "hubble-flows",
+  "mtls-coverage",
+  "storage-capacity",
+  "top-consumers",
+]);
 
 const seeded = new Set<string>();
 

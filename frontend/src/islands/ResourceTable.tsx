@@ -22,14 +22,15 @@ import {
   getActionMeta,
   getVisibleActions,
 } from "@/lib/action-handlers.ts";
-import { apiGet } from "@/lib/api.ts";
+import { ApiError, apiGet } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import {
   CLUSTER_SCOPED_KINDS,
   RESOURCE_DETAIL_PATHS,
 } from "@/lib/constants.ts";
 import { age } from "@/lib/format.ts";
-import type { K8sEvent, K8sResource, Pod } from "@/lib/k8s-types.ts";
+import { useRowWindow } from "@/lib/hooks/use-row-window.ts";
+import type { CronJob, K8sEvent, K8sResource, Pod } from "@/lib/k8s-types.ts";
 import { canPerform as canPerformCheck } from "@/lib/permissions.ts";
 import {
   SAVED_VIEW_SORT_KEYS,
@@ -41,7 +42,11 @@ import {
   useOperationsPin,
 } from "@/src/components/ai/OperationsLink.tsx";
 import SavedViews from "@/src/islands/SavedViews.tsx";
-import { LOCAL_CLUSTER_ID, selectedCluster } from "@/src/lib/cluster.ts";
+import {
+  clusterEpoch,
+  LOCAL_CLUSTER_ID,
+  selectedCluster,
+} from "@/src/lib/cluster.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { eventScope } from "@/src/lib/operations-link.ts";
@@ -52,7 +57,7 @@ import { useLatest } from "@/src/lib/use-latest.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
 import { applyWatchBatch, type WSEvent } from "@/src/lib/watch-batch.ts";
-import { EVENT_RESYNC, subscribe } from "@/src/lib/ws.ts";
+import { EVENT_RBAC_DENIED, EVENT_RESYNC, subscribe } from "@/src/lib/ws.ts";
 
 interface ResourceTableIslandProps {
   /** API kind string matching backend route, e.g."pods","deployments" */
@@ -327,6 +332,7 @@ export default function ResourceTableIsland({
   const [restoreWarnings, setRestoreWarnings] = useState<string[]>([]);
   const [continueToken, setContinueToken] = useState<string | null>(null);
   const continueTokenRef = useLatest(continueToken);
+  const [truncated, setTruncated] = useState(false);
   const [totalCount, setTotalCount] = useState<number | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
 
@@ -342,6 +348,7 @@ export default function ResourceTableIsland({
   const rbacValue = useSignalValue(rbac);
   const namespace = useSignalValue(selectedNamespace);
   const cluster = useSignalValue(selectedCluster);
+  const epoch = useSignalValue(clusterEpoch);
   const counts = useSignalValue(resourceCounts);
 
   const columns = useMemo(() => RESOURCE_COLUMNS[kind] ?? [], [kind]);
@@ -463,10 +470,32 @@ export default function ResourceTableIsland({
     return selected === "all" ? "" : selected;
   }, [clusterScoped]);
 
-  // Fetch resources via REST with pagination
   const fetchAbort = useRef<AbortController | null>(null);
+  const eventQueue = useRef<WSEvent[]>([]);
+  const refused = useRef(false);
+  const clearList = useCallback(() => {
+    setItems([]);
+    setContinueToken(null);
+    setTotalCount(null);
+    setTruncated(false);
+    setActionMenuUid(null);
+    setConfirmAction(null);
+    setScaleTarget(null);
+  }, []);
+  const denyList = useCallback(() => {
+    refused.current = true;
+    eventQueue.current.length = 0;
+    fetchAbort.current?.abort();
+    clearList();
+    setLoading(false);
+    setLoadingMore(false);
+    setError("You no longer have permission to list these resources.");
+  }, [clearList]);
+
+  // Fetch resources via REST with pagination
   const fetchResources = useCallback(
     async (append = false) => {
+      if (epoch !== clusterEpoch.peek() || ns !== liveNamespace()) return;
       // Cancel any in-flight fetch so a slow response for a previous
       // namespace/cluster can't land late and overwrite current data.
       fetchAbort.current?.abort();
@@ -485,7 +514,9 @@ export default function ResourceTableIsland({
           ? `/v1/resources/${kind}/${liveNs}`
           : `/v1/resources/${kind}`;
         const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
+        if (cluster !== LOCAL_CLUSTER_ID) params.set("paging", "native-v1");
         if (kind === "pods") {
+          params.set("table", "pod-v1");
           for (const phase of podPhasesForChip(
             filtersRef.current.statusFilter,
           )) {
@@ -497,9 +528,15 @@ export default function ResourceTableIsland({
         }
         const res = await apiGet<K8sResource[]>(
           `${basePath}?${params.toString()}`,
-          ac.signal,
+          { signal: ac.signal, clusterId: cluster },
         );
-        if (ac.signal.aborted) return;
+        if (ac.signal.aborted || epoch !== clusterEpoch.peek()) return;
+        if (res.metadata?.accessDenied) {
+          denyList();
+          return;
+        }
+        refused.current = false;
+        setTruncated(!!res.metadata?.truncated);
         const newItems = Array.isArray(res.data) ? res.data : [];
         if (append) {
           // Deduplicate by UID when appending
@@ -523,12 +560,23 @@ export default function ResourceTableIsland({
         ) {
           return;
         }
+        if (
+          err instanceof ApiError &&
+          (err.status === 401 || err.status === 403)
+        ) {
+          denyList();
+          return;
+        }
+        if (append && err instanceof ApiError && err.status === 410) {
+          showToast("This page expired. Reloading the resource list.", "info");
+          setContinueToken(null);
+          void fetchResources(false);
+          return;
+        }
         setError(
           err instanceof Error ? err.message : "Failed to load resources",
         );
-        if (!append) {
-          setItems([]);
-        }
+        if (!append) clearList();
       } finally {
         // Only the latest fetch owns the loading flags.
         if (fetchAbort.current === ac) {
@@ -537,11 +585,10 @@ export default function ResourceTableIsland({
         }
       }
     },
-    [kind, liveNamespace],
+    [kind, liveNamespace, cluster, epoch, ns, clearList, denyList],
   );
 
   // Batched WS event queue — accumulate events and apply once per animation frame (P2-084).
-  const eventQueue = useRef<WSEvent[]>([]);
   const rafId = useRef<number>(0);
 
   const flushEvents = useCallback(() => {
@@ -588,12 +635,24 @@ export default function ResourceTableIsland({
     // therefore local-only; a remote cluster shows fetched data without them.
     if (enableWS && cluster === LOCAL_CLUSTER_ID) {
       const subId = `${kind}-${ns || "all"}`;
-      unsubscribe = subscribe(subId, kind, ns, (eventType, object) => {
-        eventQueue.current.push({ eventType, object });
-        if (!rafId.current) {
-          rafId.current = requestAnimationFrame(flushEvents);
-        }
-      });
+      unsubscribe = subscribe(
+        subId,
+        kind,
+        ns,
+        (eventType, object) => {
+          if (epoch !== clusterEpoch.peek()) return;
+          if (eventType === EVENT_RBAC_DENIED) {
+            denyList();
+            return;
+          }
+          if (refused.current && eventType !== EVENT_RESYNC) return;
+          eventQueue.current.push({ eventType, object });
+          if (!rafId.current) {
+            rafId.current = requestAnimationFrame(flushEvents);
+          }
+        },
+        kind === "pods" ? "pod-v1" : undefined,
+      );
     }
 
     // Fetch after subscribing — any events during the fetch are captured above
@@ -601,9 +660,7 @@ export default function ResourceTableIsland({
 
     return () => {
       unsubscribe?.();
-      setConfirmAction(null);
-      setScaleTarget(null);
-      setActionMenuUid(null);
+      clearList();
       fetchAbort.current?.abort();
       if (rafId.current) {
         cancelAnimationFrame(rafId.current);
@@ -616,6 +673,9 @@ export default function ResourceTableIsland({
     ns,
     enableWS,
     cluster,
+    epoch,
+    clearList,
+    denyList,
     podChip,
     flushEvents,
     fetchResources,
@@ -737,7 +797,7 @@ export default function ResourceTableIsland({
     const menu = rowMenu();
     if (menu) placeMenu(menu);
     else setActionMenuUid(null);
-  }, [menuIsOpen, displayed]);
+  }, [menuIsOpen, displayed, rbacValue]);
 
   // A modal can outlive a watch deletion or permission refresh. Names
   // can be reused, so check the observed UID before dispatching by name.
@@ -745,6 +805,10 @@ export default function ResourceTableIsland({
     (id: ActionId, target: K8sResource, permissions = rbac.peek()) => {
       const meta = target.metadata;
       return (
+        !refused.current &&
+        (id !== "delete" || !!meta.uid) &&
+        ns === liveNamespace() &&
+        epoch === clusterEpoch.peek() &&
         selectedCluster.peek() === cluster &&
         getVisibleActions(kind, meta.namespace ?? "", permissions).includes(
           id,
@@ -757,7 +821,7 @@ export default function ResourceTableIsland({
         )
       );
     },
-    [cluster, kind, items, rbac],
+    [cluster, epoch, kind, items, rbac, ns, liveNamespace],
   );
   useEffect(() => {
     if (
@@ -784,12 +848,20 @@ export default function ResourceTableIsland({
         kind,
         resource.metadata.namespace ?? "",
         resource.metadata.name,
-        params,
+        actionId === "delete" ? { uid: resource.metadata.uid } : params,
       );
       showToast(message, "success");
       setConfirmAction(null);
       setScaleTarget(null);
     } catch (err) {
+      if (
+        actionId === "delete" &&
+        err instanceof ApiError &&
+        err.status === 409
+      ) {
+        setConfirmAction(null);
+        void fetchResources();
+      }
       const msg = err instanceof Error ? err.message : "Action failed";
       showToast(msg, "error");
     } finally {
@@ -828,6 +900,8 @@ export default function ResourceTableIsland({
   let itemCountText: string;
   if (loading) {
     itemCountText = "Loading...";
+  } else if (truncated || (continueToken && totalCount === null)) {
+    itemCountText = `${displayed.length} shown`;
   } else if (totalCount !== null && totalCount > items.length) {
     itemCountText =
       displayed.length === items.length
@@ -902,24 +976,30 @@ export default function ResourceTableIsland({
 
   // The per-row cells that do not depend on which menu is open, so opening a
   // menu or typing in a dialog does not re-render every cell of every row.
-  // Pod updates replace whole resources. Key by object, never UID, so
-  // replacement or deletion cannot reuse stale values. Age is the one pod
-  // column that changes independently of the resource. Other kinds can
-  // have additional dependencies and retain their existing render path.
-  const podRows = useMemo(
-    () =>
-      kind === "pods"
-        ? new WeakMap<K8sResource, { age: string; row: UIRow }>()
-        : null,
-    [kind],
+  const { large, all, setAll, visible, windowing } = useRowWindow(
+    displayed,
+    !loading,
+  );
+  // A watch MODIFIED replaces the resource object. Columns also read
+  // wall-clock ages, including last schedule and last seen.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: invalidate rows on every scope or renderer change.
+  const cache = useMemo(
+    () => new WeakMap<K8sResource, { age: string; row: UIRow }>(),
+    [columns, kind, cluster, ns, operationsPin, handleRowClick],
   );
   const baseRows = useMemo(
     () =>
-      displayed.map((resource) => {
-        const currentAge = podRows
-          ? age(resource.metadata.creationTimestamp)
-          : "";
-        const hit = podRows?.get(resource);
+      visible.map((resource) => {
+        const timestamp =
+          kind === "events"
+            ? (resource as K8sEvent).lastTimestamp
+            : kind === "cronjobs"
+              ? (resource as CronJob).status?.lastScheduleTime
+              : undefined;
+        const currentAge =
+          age(resource.metadata.creationTimestamp) +
+          (timestamp ? "/" + age(timestamp) : "");
+        const hit = cache.get(resource);
         if (hit && hit.age === currentAge) return hit.row;
         const cells: Record<string, ReactNode> = {};
         for (const col of columns) {
@@ -943,10 +1023,10 @@ export default function ResourceTableIsland({
           cells,
           onClick: () => handleRowClick(resource),
         };
-        podRows?.set(resource, { age: currentAge, row });
+        cache.set(resource, { age: currentAge, row });
         return row;
       }),
-    [displayed, columns, handleRowClick, kind, operationsPin, podRows],
+    [visible, columns, handleRowClick, kind, operationsPin, cache],
   );
 
   const handleActionClickRef = useLatest(handleActionClick);
@@ -958,21 +1038,18 @@ export default function ResourceTableIsland({
 
   // Only reuse closed menus with the very same permission-derived actions.
   const closedRows = useMemo(
-    () =>
-      kind === "pods"
-        ? new WeakMap<UIRow, { actions: ActionId[]; row: UIRow }>()
-        : null,
-    [kind],
+    () => new WeakMap<UIRow, { actions: ActionId[]; row: UIRow }>(),
+    [],
   );
   // Inject kebab menu as last "actions" cell when there are actions.
   const uiRows = useMemo<UIRow[]>(() => {
     if (actions.length === 0) return baseRows;
     return baseRows.map((row, i) => {
-      const resource = displayed[i] as K8sResource;
+      const resource = visible[i] as K8sResource;
       const permitted = rowActions(resource);
       if (!permitted.length) return row;
       const closed = row.id !== actionMenuUid;
-      const hit = closedRows?.get(row);
+      const hit = closedRows.get(row);
       if (closed && hit?.actions === permitted) return hit.row;
       const withMenu = {
         ...row,
@@ -989,12 +1066,12 @@ export default function ResourceTableIsland({
           ),
         },
       };
-      if (closed) closedRows?.set(row, { actions: permitted, row: withMenu });
+      if (closed) closedRows.set(row, { actions: permitted, row: withMenu });
       return withMenu;
     });
   }, [
     baseRows,
-    displayed,
+    visible,
     actions,
     actionMenuUid,
     onRowAction,
@@ -1110,6 +1187,12 @@ export default function ResourceTableIsland({
 
       {/* Error state */}
       {error && <ErrorBanner message={error} />}
+      {!loading && truncated && (
+        <p role="status" className="text-sm text-warning">
+          The cluster reached its list limit. Some resources may be missing.
+          Choose a narrower namespace where possible.
+        </p>
+      )}
 
       {/* What a restored view could not honour, and what it changed beyond
           this table. Dismissible, but never auto-cleared: the user decides
@@ -1217,6 +1300,15 @@ export default function ResourceTableIsland({
             })}
           </div>
         )}
+        {large && (
+          <button
+            type="button"
+            className="text-xs text-accent"
+            onClick={() => setAll(!all)}
+          >
+            {all ? "Window large table" : "Show all loaded rows"}
+          </button>
+        )}
         {toolbarCount !== null && (
           <span
             data-testid="toolbar-count"
@@ -1246,13 +1338,18 @@ export default function ResourceTableIsland({
             fontSize: "13px",
           }}
         >
-          No {title.toLowerCase()} found
+          {continueToken || truncated
+            ? "No matches in the loaded pages."
+            : error
+              ? "List unavailable."
+              : `No ${title.toLowerCase()} found`}
         </div>
       ) : (
         <ResourceTable
           columns={uiColumnsWithActions}
           rows={finalRows}
-          immutableRows={kind === "pods"}
+          immutableRows
+          windowing={windowing}
           chevron
           sortKey={sortKey}
           sortDir={sortDir}
@@ -1262,7 +1359,7 @@ export default function ResourceTableIsland({
       )}
 
       {/* Load More */}
-      {continueToken && (
+      {continueToken && !loading && (
         <div className="flex justify-center">
           <button
             type="button"

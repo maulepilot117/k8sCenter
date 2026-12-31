@@ -18,7 +18,7 @@ const { GovernanceHarness } = await import(
 const { useAuth } = await import("@/lib/auth.ts");
 const { setAccessToken } = await import("@/lib/api.ts");
 const { currentTarget, switchCluster } = await import("@/lib/cluster.ts");
-const { loadAISettings } = await import("@/lib/ai-api.ts");
+const { loadAISettings, adminCatalogPage } = await import("@/lib/ai-api.ts");
 const { GrantSetup, guidedEdit } = await import("./GrantSetup.tsx");
 const original = currentTarget();
 const originalFetch = globalThis.fetch;
@@ -147,6 +147,7 @@ async function open() {
   render(<GovernanceHarness />);
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+  await settle();
   click("Add grant");
   expect(body().queryByLabelText("Purpose")).toBeTruthy();
   change("Model", "approved");
@@ -295,6 +296,7 @@ for (const mode of ["new", "edit"]) {
       render(<GovernanceHarness />);
       await settle();
       fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+      await settle();
       click("Edit grant");
       check(/Strict mode/);
     } else {
@@ -459,6 +461,7 @@ async function existing() {
   render(<GovernanceHarness />);
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+  await settle();
 }
 
 function addLocalSRE() {
@@ -507,6 +510,7 @@ test("workload default and approval exception are explicit, separate and scoped 
   render(<GovernanceHarness />);
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+  await settle();
   const selector = body().getByLabelText(
     "Workload investigations",
   ) as HTMLSelectElement;
@@ -555,6 +559,7 @@ test("removing a workload default also revokes automatic reads", async () => {
   render(<GovernanceHarness />);
   await settle();
   fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+  await settle();
   expect(
     (body().getByLabelText(/Allow read-only workload/) as HTMLInputElement)
       .checked,
@@ -590,6 +595,7 @@ for (const mode of ["guided", "advanced", "append"]) {
     render(<GovernanceHarness />);
     await settle();
     fireEvent.click(body().getByRole("tab", { name: "Cluster grants" }));
+    await settle();
     if (mode === "append") {
       click("Add assignment");
       change("Model", "other");
@@ -681,7 +687,9 @@ test("missing logs support explains staging and the operator report before publi
 
 for (const mode of ["create", "append", "edit"]) {
   test(`${mode} sends the exact reviewed assignment back to setup`, async () => {
-    const settings = await loadAISettings(new AbortController().signal, true);
+    const { signal } = new AbortController();
+    const settings = await loadAISettings(signal, true);
+    settings.agents = await adminCatalogPage("agents", "local", 0, signal);
     const grant = {
       ...prior,
       assignments: [

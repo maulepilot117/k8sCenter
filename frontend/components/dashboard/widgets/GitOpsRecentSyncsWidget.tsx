@@ -1,7 +1,6 @@
 import { gitopsCoverageGap } from "@/components/dashboard/widgets/GitOpsAppHealthWidget.tsx";
 import { SyncStatusBadge, ToolBadge } from "@/components/ui/GitOpsBadges.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 // The ranking, the never-synced accounting and the revision shortening live in
 // lib/, under test (D-10, KTD8). The revision shortening in particular is not
 // a substring: Flux writes `{branch}@sha1:{sha}`, and a blind truncation to
@@ -185,29 +184,4 @@ function SyncItem({ row }: { row: RecentSyncRow }) {
   );
 }
 
-registerWidget({
-  id: "gitops-recent-syncs",
-  title: "Recent syncs",
-  family: "delivery",
-  scopes: ["overview"],
-  // The same single read as `gitops-app-health`. Two widgets declaring one key
-  // is one request: the cache fetches each key at most once per cycle.
-  //
-  // `/v1/gitops/commits` is deliberately absent. It requires a repository URL
-  // and a set of shas, and answers with a neutral empty shape when no Git
-  // provider token is configured -- so it is an enhancement layered on top of
-  // a row, never the row's source. Declaring it here would also make a card
-  // that must be useful without it depend on it to render at all.
-  sources: ["gitops-applications"],
-  // Same reasoning as its sibling: an absent tool and a quiet one send the
-  // same empty result (R1, KTD1).
-  familyStatus: "gitops-status",
-  // Pinned on five sides (KTD7). Four columns: a row carries an application
-  // name, a tool badge, a relative time and a revision.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <GitOpsRecentSyncs />,
-});
+export default GitOpsRecentSyncs;

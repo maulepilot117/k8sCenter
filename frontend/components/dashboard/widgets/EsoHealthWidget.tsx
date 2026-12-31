@@ -10,7 +10,6 @@ import {
   esoHealthView,
   externalSecretHref,
 } from "@/lib/dashboard/expiry.ts";
-import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { Status } from "@/lib/eso-types.ts";
 
@@ -211,27 +210,4 @@ function ExternalSecretItem({ row }: { row: EsoRow }) {
   );
 }
 
-registerWidget({
-  id: "eso-health",
-  title: "Secret sync",
-  family: "security",
-  scopes: ["overview"],
-  // One read. Drift and sync state ride inline on each item, so the card needs
-  // no second call and the browser re-derives neither.
-  sources: ["external-secrets-list"],
-  // ESO is CRD-discovered, so an absent operator and a cluster with no
-  // ExternalSecrets produce the same 200 with the same empty array. Without
-  // this the card would report a cluster with no secret management at all as
-  // one where every secret is in order (R1, KTD1).
-  familyStatus: "external-secrets-status",
-  // Pinned on five sides -- here, two literals in registry_test.ts, the Go
-  // catalog and two literals in parity_test.go (KTD7). Chosen once. Wider than
-  // its minimum neighbours: a row carries a name beside a status badge and a
-  // namespace/store attribution line.
-  minW: 4,
-  minH: 3,
-  defaultW: 4,
-  defaultH: 5,
-  modes: ["normal"],
-  render: () => <EsoHealth />,
-});
+export default EsoHealth;

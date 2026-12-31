@@ -59,7 +59,7 @@ func TestReadOnlyAdaptersRejectWrites(t *testing.T) {
 		if _, err := a.Update(ctx, nil, "default", "test", []byte(`{}`)); err == nil {
 			t.Errorf("%s: Update should return error for read-only adapter", kind)
 		}
-		if err := a.Delete(ctx, nil, "default", "test"); err == nil {
+		if err := a.Delete(ctx, nil, "default", "test", metav1.DeleteOptions{}); err == nil {
 			t.Errorf("%s: Delete should return error for read-only adapter", kind)
 		}
 	}
@@ -76,7 +76,7 @@ func TestReplicaSetAdapterDeletes(t *testing.T) {
 	if _, err := a.Create(ctx, cs, "default", []byte(`{}`)); err == nil {
 		t.Error("Create should stay unsupported for replicasets")
 	}
-	if err := a.Delete(ctx, cs, "default", "web-1"); err != nil {
+	if err := a.Delete(ctx, cs, "default", "web-1", metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := cs.AppsV1().ReplicaSets("default").Get(ctx, "web-1", metav1.GetOptions{}); err == nil {

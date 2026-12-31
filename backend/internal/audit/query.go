@@ -1,6 +1,9 @@
 package audit
 
-import "time"
+import (
+	"github.com/kubecenter/kubecenter/internal/seek"
+	"time"
+)
 
 const (
 	DefaultPageSize = 50
@@ -9,6 +12,7 @@ const (
 
 // QueryParams defines filters and pagination for audit log queries.
 type QueryParams struct {
+	Cursor       *seek.Page
 	User         string
 	Action       string
 	ResourceKind string

@@ -504,7 +504,25 @@ func (s *AIStore) checkAttempt(ctx context.Context, tx pgx.Tx, l contract.Lease,
 }
 
 func (s *AIStore) CheckDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt) error {
-	return s.queueTx(ctx, func(tx pgx.Tx) error {
+	return s.checkDispatch(ctx, l, a, false)
+}
+
+// CheckDispatchWithRun is restricted to a common dispatch and agent store.
+// Keep separate checks when a registry uses another authority.
+func (s *AIStore) CheckDispatchWithRun(ctx context.Context, l contract.Lease, a contract.DispatchAttempt, registry any) (bool, error) {
+	if registry != s || a.Consent.Purpose != "investigation" {
+		return false, nil
+	}
+	if !validBudgetID(a.Consent.Scope.AgentPin) {
+		return true, contract.ErrDispatchDenied
+	}
+	return true, s.checkDispatch(ctx, l, a, true)
+}
+
+func (s *AIStore) checkDispatch(ctx context.Context, l contract.Lease, a contract.DispatchAttempt, withRun bool) error {
+	var end time.Time
+	var level int
+	err := s.queueTx(ctx, func(tx pgx.Tx) error {
 		if err := s.checkConsentAuthority(ctx, tx, a.Consent); err != nil {
 			return err
 		}
@@ -515,17 +533,48 @@ func (s *AIStore) CheckDispatch(ctx context.Context, l contract.Lease, a contrac
 		if !live {
 			return contract.ErrLeaseLost
 		}
-		tag, err := tx.Exec(ctx, `SELECT 1 FROM ai_jobs WHERE `+liveJob+` AND attempt_id=$4
-		    AND $5::timestamptz>clock_timestamp() AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=$6)`,
-			l.JobID, l.WorkerID, l.Epoch, a.AttemptID, a.Consent.ExpiresAt, consentKey(a.Consent.Scope))
+		const liveSQL = `SELECT 1 FROM ai_jobs WHERE ` + liveJob + ` AND attempt_id=$4
+		    AND $5::timestamptz>clock_timestamp() AND NOT EXISTS(SELECT FROM ai_consent_stops WHERE stop_key=$6)`
+		args := []any{l.JobID, l.WorkerID, l.Epoch, a.AttemptID, a.Consent.ExpiresAt, consentKey(a.Consent.Scope)}
+		if !withRun {
+			tag, err := tx.Exec(ctx, liveSQL, args...)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return contract.ErrConsentRequired
+			}
+			return nil
+		}
+		// Batch only the final reads. The consent and encrypted-job checks
+		// above still run before these queries, in the same transaction.
+		q := a.Consent.Scope
+		key, hash := agentRunKey(q)
+		var batch pgx.Batch
+		batch.Queue(liveSQL, args...)
+		batch.Queue(checkAgentRunSQL, key, hash, q.AgentPin, q.AgentID, q.AgentRev)
+		results := tx.SendBatch(ctx, &batch)
+		defer results.Close()
+		tag, err := results.Exec()
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() != 1 {
 			return contract.ErrConsentRequired
 		}
-		return nil
+		err = results.QueryRow().Scan(&end, &level)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return contract.ErrDispatchDenied
+		}
+		if err != nil {
+			return err
+		}
+		return results.Close()
 	})
+	if err == nil && withRun && (level < 1 || level > 3 || !end.After(time.Now())) {
+		return contract.ErrDispatchDenied
+	}
+	return err
 }
 
 // EndDispatch commits settlement, outcome and marker release together. Lost

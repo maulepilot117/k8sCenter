@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
 import {
+  adminCatalogPage,
   builtinAgentName,
   changeRetention,
   checkModel,
@@ -163,6 +164,96 @@ export function Governance({ scope }: { scope: PinnedScope }) {
   return <Workspace key={scope.key} admin scope={scope} />;
 }
 
+// Mounted only for the consuming section. Closing it, switching
+// identity, or refreshing policy unmounts the whole paging session.
+function useAdminCatalog<K extends "agents" | "tools">(
+  kind: K,
+  clusterId: string,
+) {
+  const [rows, setRows] = useState<Settings[K]>();
+  const [offset, setOffset] = useState<number | null>(0);
+  const [error, setError] = useState("");
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    if (offset === null) return;
+    const controller = new AbortController();
+    adminCatalogPage(kind, clusterId, offset, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        setRows((prev) => [...(prev ?? []), ...page] as Settings[K]);
+        setMore(page.length === 100);
+        setOffset(null);
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        // A refusal applies to the full catalog. Drop earlier pages and
+        // unmount editors that still hold the previous selection.
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+          setRows(undefined);
+          setMore(false);
+        }
+        setError(settingsError(e));
+        setOffset(null);
+      });
+    return () => controller.abort();
+  }, [offset, kind, clusterId]);
+  const pending = offset !== null;
+  const paging = (
+    <>
+      {error && <Alert>{error}</Alert>}
+      {pending ? (
+        <p role="status">Loading {kind}…</p>
+      ) : (
+        (more || error) && (
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setError("");
+              setOffset(rows?.length ?? 0);
+            }}
+          >
+            {error ? "Retry" : "Load more"} {kind}
+          </Button>
+        )
+      )}
+    </>
+  );
+  return { rows, more, paging };
+}
+
+function AgentCatalog({
+  clusterId,
+  settings,
+  reload,
+}: {
+  clusterId: string;
+  settings: Settings;
+  reload: () => void;
+}) {
+  const agents = useAdminCatalog("agents", clusterId);
+  const tools = useAdminCatalog("tools", clusterId);
+  return (
+    <>
+      {agents.paging}
+      {tools.paging}
+      {agents.rows?.some((a) => a.id === "cost-optimization") && (
+        <Alert variant="info">
+          Security and Compliance inspect authorized evidence. Cost Optimization
+          reviews resource requests. Without pricing data it cannot estimate
+          savings.
+        </Alert>
+      )}
+      {agents.rows && tools.rows && (
+        <AgentEditor
+          settings={{ ...settings, agents: agents.rows, tools: tools.rows }}
+          reload={reload}
+          moreTools={tools.more}
+        />
+      )}
+    </>
+  );
+}
+
 function Workspace({
   admin,
   scope,
@@ -224,7 +315,7 @@ function Workspace({
           setGoverned(catalog.governed);
           checkingCatalog = false;
         }
-        const data = await loadAISettings(signal, admin);
+        const data = await loadAISettings(signal, admin, scope.clusterId);
         if (!signal.aborted) setResult(data);
       } catch (error) {
         if (signal.aborted) return;
@@ -488,17 +579,12 @@ function Workspace({
         {admin && name === "Workflows" && (
           <WorkflowEditor policies={result.policies} />
         )}
-        {name === "Agents" && (
-          <>
-            {result.agents.some((a) => a.id === "cost-optimization") && (
-              <Alert variant="info">
-                Security and Compliance inspect authorized evidence. Cost
-                Optimization reviews resource requests. Without pricing data it
-                cannot estimate savings.
-              </Alert>
-            )}
-            <AgentEditor {...props} />
-          </>
+        {admin && name === "Agents" && result.policies && (
+          <AgentCatalog
+            clusterId={result.policies.clusterId}
+            settings={result}
+            reload={reload}
+          />
         )}
         {name === "Routing" && (
           <>
@@ -1194,7 +1280,7 @@ function ruleScope(rule: PolicyRule) {
 }
 
 function Grants({
-  settings,
+  settings: base,
   policy,
   reload,
   onSaved,
@@ -1210,6 +1296,11 @@ function Grants({
   onAgents?: () => void;
   onConflict?: () => void;
 }) {
+  const agents = useAdminCatalog("agents", policy.clusterId);
+  const settings = { ...base, agents: agents.rows ?? [] };
+  // Default selection and grant replacement must see every assignment.
+  // Revocation still uses the complete policy, even on a failed catalog.
+  const ready = !!agents.rows && !agents.more;
   const { busy, error, run, setError } = useEditorRequest();
   const [selected, setSelected] = useState<Grant[]>([]);
   const [remove, setRemove] = useState<Grant[] | "all">();
@@ -1240,7 +1331,7 @@ function Grants({
     setAppend(add);
     setEdit(grant);
   }
-  if (edit !== undefined)
+  if (edit !== undefined && ready)
     return (
       <GrantForm
         settings={settings}
@@ -1294,7 +1385,7 @@ function Grants({
             </Button>
           )}
           <Button
-            disabled={busy || policy.grants.length >= 64}
+            disabled={busy || !ready || policy.grants.length >= 64}
             onClick={() => open(null)}
           >
             Add grant
@@ -1309,13 +1400,21 @@ function Grants({
       {!policy.grants.length && (
         <p className={hint}>No export grants for this cluster registration.</p>
       )}
-      <AgentDefaults
-        key={policy.revision}
-        settings={settings}
-        policy={policy}
-        busy={busy}
-        save={save}
-      />
+      {agents.paging}
+      {agents.more && (
+        <p className={hint}>
+          Load the remaining agents before editing grants or defaults.
+        </p>
+      )}
+      {ready && (
+        <AgentDefaults
+          key={policy.revision}
+          settings={settings}
+          policy={policy}
+          busy={busy}
+          save={save}
+        />
+      )}
       {existing && setup?.open && (
         <p className={hint} role="status">
           This connection revision already has a grant. Review its rules before
@@ -1369,13 +1468,19 @@ function Grants({
                   <Button
                     size="sm"
                     variant="secondary"
+                    disabled={!ready || busy}
                     onClick={() => open(g, true)}
                   >
                     Add assignment
                   </Button>
                 )}
                 {g.rules.some((r) => r.effect === "allow") && (
-                  <Button size="sm" variant="secondary" onClick={() => open(g)}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!ready || busy}
+                    onClick={() => open(g)}
+                  >
                     Edit grant
                   </Button>
                 )}

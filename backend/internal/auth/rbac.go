@@ -209,26 +209,28 @@ func (rc *RBACChecker) GetSummary(ctx context.Context, user *User, namespaces []
 		}
 	}
 
-	// Check namespace-scoped permissions, filtering system namespaces
-	for _, ns := range namespaces {
+	// Keep the cluster review first. Each worker writes only its own slot.
+	// A failed namespace is omitted. Never cache a cancelled partial walk.
+	results := make([]map[string][]string, len(namespaces))
+	err = RunPermissionChecks(ctx, len(namespaces), func(ctx context.Context, i int) error {
+		ns := namespaces[i]
 		if isSystemNamespace(ns) {
-			continue
+			return nil
 		}
-
-		nsRules, err := rc.getRulesForNamespace(ctx, cs, ns)
+		rules, err := rc.getRulesForNamespace(ctx, cs, ns)
 		if err != nil {
 			rc.logger.Debug("failed to get rules for namespace", "namespace", ns, "error", err)
-			continue
+			return nil
 		}
-
-		nsPerms := make(map[string][]string)
-		for resource, verbs := range nsRules {
-			if len(verbs) > 0 {
-				nsPerms[resource] = verbs
-			}
-		}
-		if len(nsPerms) > 0 {
-			summary.Namespaces[ns] = nsPerms
+		results[i] = rules
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i, perms := range results {
+		if len(perms) > 0 {
+			summary.Namespaces[namespaces[i]] = perms
 		}
 	}
 

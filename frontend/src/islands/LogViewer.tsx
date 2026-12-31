@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
@@ -54,8 +54,49 @@ interface LogLine {
   html: string; // pre-computed ANSI HTML (cached at ingestion time)
 }
 
-interface TabState {
+interface LogChunk {
+  start: number;
   lines: LogLine[];
+}
+const CHUNK_SIZE = 128;
+function retained(chunks: LogChunk[]) {
+  const last = chunks.at(-1);
+  return last ? last.start + last.lines.length - chunks[0].start : 0;
+}
+
+// Preserve every whole interior segment by reference. Only the two
+// boundaries change when appending at the retention limit.
+export function appendLogChunks(before: LogChunk[], lines: LogLine[]) {
+  const chunks = before.slice();
+  const last = chunks.at(-1);
+  let offset = 0;
+  let start = last ? last.start + last.lines.length : 0;
+  if (last && last.lines.length < CHUNK_SIZE) {
+    offset = Math.min(CHUNK_SIZE - last.lines.length, lines.length);
+    chunks[chunks.length - 1] = {
+      start: last.start,
+      lines: last.lines.concat(lines.slice(0, offset)),
+    };
+    start += offset;
+  }
+  for (; offset < lines.length; offset += CHUNK_SIZE, start += CHUNK_SIZE) {
+    chunks.push({ start, lines: lines.slice(offset, offset + CHUNK_SIZE) });
+  }
+  let excess = retained(chunks) - MAX_LINES;
+  if (excess <= 0) return chunks;
+  let first = 0;
+  while (excess >= chunks[first].lines.length)
+    excess -= chunks[first++].lines.length;
+  if (excess > 0)
+    chunks[first] = {
+      start: chunks[first].start + excess,
+      lines: chunks[first].lines.slice(excess),
+    };
+  return chunks.slice(first);
+}
+
+interface TabState {
+  lines: LogChunk[];
   droppedCount: number;
   connected: boolean;
   /** Waiting out a backoff before resuming after a retryable end. */
@@ -230,13 +271,10 @@ export default function LogViewer({
       const states = [...prev];
       for (const [idx, logLines] of batches) {
         const current = states[idx] ?? EMPTY_TAB;
-        const merged = [...current.lines, ...logLines];
+
         states[idx] = {
           ...current,
-          lines:
-            merged.length > MAX_LINES
-              ? merged.slice(merged.length - MAX_LINES)
-              : merged,
+          lines: appendLogChunks(current.lines, logLines),
         };
       }
       for (const [idx, count] of drops) {
@@ -507,7 +545,7 @@ export default function LogViewer({
       );
       if (request.signal.aborted) return;
       updateTabState(tabIdx, {
-        lines: (res.data.lines ?? []).map(toLogLine),
+        lines: appendLogChunks([], (res.data.lines ?? []).map(toLogLine)),
         droppedCount: 0,
       });
       setLoading(false);
@@ -609,7 +647,9 @@ export default function LogViewer({
   // Download logs
   const downloadLogs = (tabIdx: number) => {
     const state = getTabState(tabIdx);
-    const content = state.lines.map((l) => l.raw).join("\n");
+    const content = state.lines
+      .flatMap((c) => c.lines.map((l) => l.raw))
+      .join("\n");
     const blob = new Blob([content], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -626,14 +666,6 @@ export default function LogViewer({
   const splitLines = splitView
     ? (tabStates[splitTab] ?? EMPTY_TAB).lines
     : EMPTY_TAB.lines;
-  const activeFiltered = useMemo(
-    () => filterLines(activeLines, search),
-    [activeLines, search],
-  );
-  const splitFiltered = useMemo(
-    () => filterLines(splitLines, search),
-    [splitLines, search],
-  );
   const selectionReason =
     containers.length !== 1 || activeTab !== 0 || splitView
       ? "Only the current logs of a single application container can be reviewed."
@@ -646,7 +678,13 @@ export default function LogViewer({
   const [windowRange, setWindowRange] =
     useState<ReturnType<typeof logWindow>>(null);
   const unavailableWindow =
-    windowRange && logSelectionUnavailable(windowRange.since, activeLines);
+    windowRange &&
+    logSelectionUnavailable(
+      windowRange.since,
+      activeLines
+        .slice(-Math.ceil((maxSelectedLines + 1) / CHUNK_SIZE) - 1)
+        .flatMap((c) => c.lines),
+    );
   const linesRef = useLatest(activeLines);
   useEffect(() => {
     setWindowRange(null);
@@ -662,7 +700,13 @@ export default function LogViewer({
       }
       const start = lineIndex(pre, r.startContainer, r.startOffset, false);
       const end = lineIndex(pre, r.endContainer, r.endOffset, true);
-      setWindowRange(logWindow(linesRef.current, start, end));
+      setWindowRange(
+        logWindow(
+          linesRef.current.flatMap((c) => c.lines),
+          start,
+          end,
+        ),
+      );
     }
     document.addEventListener("selectionchange", readSelection);
     return () => document.removeEventListener("selectionchange", readSelection);
@@ -670,33 +714,37 @@ export default function LogViewer({
   const podTarget =
     pinRef.current &&
     makeTarget(pinRef.current, "pods", namespace, pod, podUID);
-  const activeHtml = useMemo(
-    () => logPanelHtml(activeFiltered, search, loading, selectable),
-    [activeFiltered, search, loading, selectable],
-  );
-  const splitHtml = useMemo(
-    () => logPanelHtml(splitFiltered, search, loading),
-    [splitFiltered, search, loading],
-  );
+  const activeHtml = useSegments(activeLines, search, selectable);
+  const splitHtml = useSegments(splitLines, search, false);
 
   if (!isClient) return null;
 
   const currentState = getTabState(activeTab);
-  const matchCount = search.trim() ? activeFiltered.length : 0;
+  const matchCount = search.trim()
+    ? activeHtml.reduce((n, c) => n + c.count, 0)
+    : 0;
 
-  const renderLogPanel = (tabIdx: number, html: string) => {
+  const renderLogPanel = (tabIdx: number, chunks: Segment[]) => {
     return (
       <pre
         ref={(el) => {
           preRefs.current[tabIdx] = el;
         }}
-        // ANSI colour rendering needs markup; ansi_up runs with escape_html
-        // set, so the log text itself is escaped before any span is added.
-        // biome-ignore lint/security/noDangerouslySetInnerHtml: escaped by ansi_up, see above
-        dangerouslySetInnerHTML={{ __html: html }}
+        data-log-start={getTabState(tabIdx).lines[0]?.start ?? 0}
         className="h-[600px] overflow-auto rounded-lg bg-base p-4 font-mono text-xs leading-5 text-text-primary"
         onScroll={() => handleScroll(tabIdx)}
-      />
+      >
+        {chunks.length
+          ? chunks.map((chunk, i) => (
+              <Fragment key={chunk.start}>
+                {i > 0 ? "\n" : null}
+                <LogSegment chunk={chunk} />
+              </Fragment>
+            ))
+          : loading
+            ? "Loading logs..."
+            : "No log output"}
+      </pre>
     );
   };
 
@@ -882,7 +930,7 @@ export default function LogViewer({
           )}
 
         <span className="text-xs text-text-muted">
-          {getTabState(activeTab).lines.length} lines
+          {retained(getTabState(activeTab).lines)} lines
           {currentState.droppedCount > 0 &&
             ` (${currentState.droppedCount} dropped)`}
         </span>
@@ -1006,13 +1054,23 @@ function lineIndex(
   end: boolean,
 ) {
   let leaf: Node | null = node;
-  if (node === pre) leaf = pre.childNodes.item(end ? offset - 1 : offset);
-  if (leaf?.nodeType === Node.TEXT_NODE && leaf.parentNode === pre)
+  if (
+    node === pre ||
+    (node instanceof HTMLElement && node.hasAttribute("data-log-segment"))
+  )
+    leaf = node.childNodes.item(end ? offset - 1 : offset);
+  if (
+    leaf?.nodeType === Node.TEXT_NODE &&
+    (leaf.parentNode === pre ||
+      leaf.parentElement?.hasAttribute("data-log-segment"))
+  )
     leaf = end ? leaf.previousSibling : leaf.nextSibling;
+  if (leaf instanceof HTMLElement && leaf.hasAttribute("data-log-segment"))
+    leaf = end ? leaf.lastElementChild : leaf.firstElementChild;
   const el = leaf instanceof Element ? leaf : leaf?.parentElement;
   const line = el?.closest<HTMLElement>("[data-log-line]");
-  if (!line || line.parentElement !== pre) return -1;
-  const index = Number(line.dataset.logLine);
+  if (!line || line.parentElement?.parentElement !== pre) return -1;
+  const index = Number(line.dataset.logLine) - Number(pre.dataset.logStart);
   // A drag may terminate at the first column of the following row or
   // begin after the last character of the previous row, even inside ANSI spans.
   if (leaf === node) {
@@ -1035,20 +1093,15 @@ function lineIndex(
 function logPanelHtml(
   filteredLines: LogLine[],
   search: string,
-  loading: boolean,
+  start: number,
   selectable = false,
 ): string {
-  if (filteredLines.length === 0) {
-    if (loading) return "Loading logs...";
-    return "No log output";
-  }
-
   const q = search.trim().toLowerCase();
 
   if (!q) {
     if (selectable)
       return filteredLines
-        .map((l, i) => `<span data-log-line="${i}">${l.html}</span>`)
+        .map((l, i) => `<span data-log-line="${start + i}">${l.html}</span>`)
         .join("\n");
     // Fast path: no search, just join pre-computed HTML
     return filteredLines.map((l) => l.html).join("\n");
@@ -1081,3 +1134,40 @@ function escapeHtml(s: string): string {
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+interface Segment {
+  start: number;
+  count: number;
+  html: string;
+}
+function useSegments(chunks: LogChunk[], search: string, selectable: boolean) {
+  const render = useMemo(() => {
+    const cache = new WeakMap<LogChunk, Segment>();
+    return (chunk: LogChunk) => {
+      const hit = cache.get(chunk);
+      if (hit) return hit;
+      const lines = filterLines(chunk.lines, search);
+      const segment = {
+        start: chunk.start,
+        count: lines.length,
+        html: logPanelHtml(lines, search, chunk.start, selectable),
+      };
+      cache.set(chunk, segment);
+      return segment;
+    };
+  }, [search, selectable]);
+  return useMemo(
+    () => chunks.map(render).filter((c) => c.count),
+    [chunks, render],
+  );
+}
+const LogSegment = memo(function LogSegment({ chunk }: { chunk: Segment }) {
+  // ansi_up uses escape_html. Search only adds static markup to text.
+  return (
+    <span
+      data-log-segment=""
+      // biome-ignore lint/security/noDangerouslySetInnerHtml: escaped at ingestion, see above
+      dangerouslySetInnerHTML={{ __html: chunk.html }}
+    />
+  );
+});
