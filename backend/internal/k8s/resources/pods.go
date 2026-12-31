@@ -100,13 +100,13 @@ func (h *Handler) HandlePodLogs(w http.ResponseWriter, r *http.Request) {
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	// Use only complete lines already buffered on the first successful
-	// scan as a size hint. A large requested tail can return very few lines.
+	// scan as a size hint. Keep allocation independent of the requested tail.
 	// Leave an empty stream nil and keep the standard ScanLines semantics.
 	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
 		advance, token, err := bufio.ScanLines(data, atEOF)
 		if lines == nil && token != nil {
 			hint := bytes.Count(data, []byte{'\n'})
-			lines = make([]string, 0, min(int(tailLines), 1024, max(1, hint)))
+			lines = make([]string, 0, min(1024, max(1, hint)))
 		}
 		return advance, token, err
 	})
