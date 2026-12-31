@@ -128,7 +128,8 @@ func (h *Handler) listNative(w http.ResponseWriter, r *http.Request, user *auth.
 		return
 	}
 	const maxItems = k8s.RemoteListPageSize * k8s.RemoteListMaxPages
-	page := make([]any, 0, params.Limit)
+	// Allocate only for rows returned by the bounded upstream lists.
+	page := []any{}
 	truncated := false
 	for range k8s.RemoteListMaxPages {
 		opts := metav1.ListOptions{Continue: cursor.Continue, Limit: int64(min(params.Limit-len(page), maxItems-cursor.Read)), LabelSelector: sel.String(), FieldSelector: filter.fieldSelector()}

@@ -22,6 +22,37 @@ import (
 	kt "k8s.io/client-go/testing"
 )
 
+func TestNativePageLimitAndEmptyResults(t *testing.T) {
+	for _, tc := range []struct {
+		limit string
+		want  int64
+	}{
+		{"-1", 100},
+		{"0", 100},
+		{"1", 1},
+		{"500", 500},
+		{"2147483647", 500},
+	} {
+		t.Run(tc.limit, func(t *testing.T) {
+			h, cs := remoteDashboardHandler(t, nil)
+			var upstreamLimit int64
+			cs.PrependReactor("list", "pods", func(a kt.Action) (bool, runtime.Object, error) {
+				upstreamLimit = a.(kt.ListActionImpl).GetListOptions().Limit
+				return true, &corev1.PodList{}, nil
+			})
+			q := url.Values{"paging": {"native-v1"}, "limit": {tc.limit}}
+			rr := listResource(h, remoteTestClusterID, "pods", q, "ns")
+			var page struct{ Data []objectMeta }
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &page) != nil || page.Data == nil || len(page.Data) != 0 {
+				t.Fatalf("expected empty array, got %d %s", rr.Code, rr.Body)
+			}
+			if upstreamLimit != tc.want {
+				t.Fatalf("upstream limit = %d, want %d", upstreamLimit, tc.want)
+			}
+		})
+	}
+}
+
 func TestNativePodWalk(t *testing.T) {
 	h, cs := remoteDashboardHandler(t, nil)
 	h.ConfigureNativePaging("fixture-shared-secret")
