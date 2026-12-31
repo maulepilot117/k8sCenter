@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -474,10 +476,6 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 // Items are sorted by namespace/name for deterministic ordering.
 // Returns the page of items and the next continue token (empty if no more items).
 func paginateAny(items []any, limit int, continueToken string) ([]any, string) {
-	sort.Slice(items, func(i, j int) bool {
-		return objectKey(items[i]) < objectKey(items[j])
-	})
-
 	// The token is an offset this function minted; anything that is not a
 	// positive integer (a negative or garbled token) starts at the first page.
 	start := 0
@@ -489,6 +487,18 @@ func paginateAny(items []any, limit int, continueToken string) ([]any, string) {
 		return []any{}, ""
 	}
 
+	// Preserve joined-key ordering (not tuple ordering) for existing cursors.
+	// Extract once per object instead of allocating two strings per comparison.
+	type keyed struct {
+		key  string
+		item any
+	}
+	ordered := make([]keyed, len(items))
+	for i, item := range items {
+		ordered[i] = keyed{objectKey(item), item}
+	}
+	slices.SortFunc(ordered, func(a, b keyed) int { return strings.Compare(a.key, b.key) })
+
 	end := start + limit
 	if end > len(items) {
 		end = len(items)
@@ -499,7 +509,11 @@ func paginateAny(items []any, limit int, continueToken string) ([]any, string) {
 		nextToken = fmt.Sprintf("%d", end)
 	}
 
-	return items[start:end], nextToken
+	page := make([]any, end-start)
+	for i, entry := range ordered[start:end] {
+		page[i] = entry.item
+	}
+	return page, nextToken
 }
 
 // ---------------------------------------------------------------------------

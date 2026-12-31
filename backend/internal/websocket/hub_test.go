@@ -42,7 +42,7 @@ func TestHub_ClientRegistration(t *testing.T) {
 	// Create a fake client (no actual WebSocket connection needed for registration test)
 	client := &Client{
 		hub:  hub,
-		send: make(chan []byte, 256),
+		send: make(chan outboundFrame, 256),
 	}
 
 	hub.register <- client
@@ -70,7 +70,7 @@ func TestHub_EventBroadcast(t *testing.T) {
 	// Register a client with a subscription
 	client := &Client{
 		hub:  hub,
-		send: make(chan []byte, 256),
+		send: make(chan outboundFrame, 256),
 	}
 	hub.register <- client
 	time.Sleep(50 * time.Millisecond)
@@ -97,7 +97,7 @@ func TestHub_EventBroadcast(t *testing.T) {
 	// Client should have received a message
 	select {
 	case msg := <-client.send:
-		if len(msg) == 0 {
+		if len(msg.head) == 0 {
 			t.Error("received empty message")
 		}
 	default:
@@ -194,7 +194,7 @@ func connect(t *testing.T, hub *Hub, name string) *Client {
 	t.Helper()
 	c := &Client{
 		hub:    hub,
-		send:   make(chan []byte, sendBufferSize),
+		send:   make(chan outboundFrame, sendBufferSize),
 		logger: hub.logger,
 	}
 	c.user.Store(&auth.User{Username: name, KubernetesUsername: name})
@@ -213,10 +213,11 @@ func unsub(c *Client, id string) {
 func next(t *testing.T, c *Client) frame {
 	t.Helper()
 	select {
-	case data, ok := <-c.send:
+	case message, ok := <-c.send:
 		if !ok {
 			t.Fatal("send channel closed")
 		}
+		data := append(append([]byte(nil), message.head...), message.tail...)
 		var f frame
 		if err := json.Unmarshal(data, &f); err != nil {
 			t.Fatalf("decode frame %q: %v", data, err)
@@ -241,7 +242,7 @@ func expectNone(t *testing.T, c *Client) {
 	t.Helper()
 	select {
 	case data := <-c.send:
-		t.Fatalf("unexpected frame %s", data)
+		t.Fatalf("unexpected frame %v", data)
 	default:
 	}
 }
@@ -407,7 +408,7 @@ func TestHub_ClientsChangesAreIndependent(t *testing.T) {
 func TestHub_ChangeAfterDisconnectIsDropped(t *testing.T) {
 	hub := startHub(t)
 	control := watcher(t, hub)
-	gone := &Client{hub: hub, send: make(chan []byte, sendBufferSize)}
+	gone := &Client{hub: hub, send: make(chan outboundFrame, sendBufferSize)}
 	hub.Register(gone)
 	hub.unregister <- gone // closes gone.send
 
@@ -433,7 +434,7 @@ func TestHub_RevocationRemovesEveryIDOnTheKeyAndFreesTheCap(t *testing.T) {
 	// Calls the hub's handlers on this goroutine, as Run would.
 	checker := &toggleChecker{}
 	hub := NewHub(testHub().logger, checker)
-	c := &Client{hub: hub, send: make(chan []byte, 64)}
+	c := &Client{hub: hub, send: make(chan outboundFrame, 64)}
 	c.user.Store(&auth.User{Username: "alice"})
 	hub.clients[c] = true
 	key := subKey{Kind: "pods", Namespace: "default"}

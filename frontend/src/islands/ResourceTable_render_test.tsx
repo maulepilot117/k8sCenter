@@ -341,3 +341,81 @@ test("the row menu closes on Escape and on scroll", async () => {
   });
   expect(view.queryByText("Delete")).toBeNull();
 });
+
+test("a new watch frame refreshes the age of an unchanged pod", async () => {
+  const original = Date.now;
+  const start = Date.parse("2026-01-01T00:05:20Z");
+  try {
+    Date.now = () => start;
+    const { view, sock } = await mountWithSocket([
+      pod("static"),
+      pod("changing"),
+    ]);
+    view.getAllByText("5m");
+    Date.now = () => start + 60000;
+    await act(async () => {
+      sock.receive(event("MODIFIED", pod("changed", "changing")));
+      flushFrame();
+    });
+    view.getByText("changed");
+    expect(view.getAllByText("6m")).toHaveLength(2);
+  } finally {
+    Date.now = original;
+  }
+});
+
+test("pod actions in all namespaces track each row's grants after a permission refresh", async () => {
+  const { useAuth } = await import("@/lib/auth.ts");
+  const { rbac } = useAuth();
+  const original = rbac.peek();
+  const second = pod("beta");
+  second.metadata.namespace = "other";
+  try {
+    rbac.value = {
+      clusterScoped: {},
+      namespaces: { default: { pods: ["delete"] } },
+    };
+    const { view, sock } = await mountWithSocket([pod("alpha"), second]);
+    const menu = (name: string) =>
+      view
+        .getByText(name)
+        .closest('[role="row"]')
+        ?.querySelector('[title="Actions"]');
+    expect(menu("alpha")).toBeTruthy();
+    expect(Boolean(menu("beta"))).toBe(false);
+    await act(async () => {
+      rbac.value = {
+        clusterScoped: {},
+        namespaces: { other: { pods: ["delete"] } },
+      };
+    });
+    await act(async () => {
+      sock.receive(event("ADDED", pod("gamma")));
+      flushFrame();
+    });
+    expect(Boolean(menu("alpha"))).toBe(false);
+    expect(menu("beta")).toBeTruthy();
+  } finally {
+    await act(async () => {
+      rbac.value = original;
+    });
+  }
+});
+
+test("a replacement pod with the same name cannot inherit a pending deletion", async () => {
+  const { view, sock } = await mountWithSocket([pod("alpha", "original")]);
+  await act(async () => {
+    fireEvent.click(view.getByTitle("Actions"));
+  });
+  await act(async () => {
+    fireEvent.click(view.getByText("Delete"));
+  });
+  expect(view.queryByRole("dialog")).toBeTruthy();
+  await act(async () => {
+    sock.receive(event("DELETED", pod("alpha", "original")));
+    sock.receive(event("ADDED", pod("alpha", "replacement")));
+    flushFrame();
+  });
+  expect(Boolean(view.queryByRole("dialog"))).toBe(false);
+  expect(deletes.length).toBe(0);
+});

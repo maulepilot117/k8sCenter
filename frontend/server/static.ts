@@ -1,6 +1,7 @@
-import { createReadStream, existsSync, realpathSync, statSync } from "node:fs";
+import { createReadStream, lstatSync, realpathSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
+import { acceptedEncodings, hashedBundle } from "./asset-encoding.ts";
 
 /**
  * Serves dist/client/ with path containment and cache headers equivalent to
@@ -42,6 +43,7 @@ export interface StaticResolution {
   filePath?: string;
   immutable?: boolean;
   contentType?: string;
+  size?: number;
 }
 
 /**
@@ -66,6 +68,7 @@ function realClientDir(dir: string): string {
 export function resolveStaticFile(
   clientDirAbs: string,
   rawUrlPath: string,
+  sidecar = false,
 ): StaticResolution {
   const rawPath = (rawUrlPath ?? "/").split("?")[0] ?? "/";
 
@@ -95,11 +98,15 @@ export function resolveStaticFile(
     return { status: 403 };
   }
 
-  if (!existsSync(target)) {
-    return { status: 404 };
-  }
-  const stat = statSync(target);
-  if (!stat.isFile()) {
+  // A rollout can remove either file between requests. Only use the
+  // metadata obtained during this resolution, never stat again outside
+  // the error boundary. A gzip variant must itself be a regular file.
+  let size: number;
+  try {
+    const stat = sidecar ? lstatSync(target) : statSync(target);
+    if (!stat.isFile()) return { status: 404 };
+    size = stat.size;
+  } catch {
     return { status: 404 };
   }
 
@@ -131,10 +138,11 @@ export function resolveStaticFile(
   // equivalent of Fresh's hashed `_fresh/js/<BUILD_ID>/` bucket is the
   // `_astro/` output directory — every filename in it already embeds a
   // content hash, so it is safe to cache forever.
-  const normalizedDecoded = decoded.replace(/^\/+/, "");
-  const immutable = normalizedDecoded.startsWith("_astro/");
+  // Use the canonical URL target, so /./_astro/ and /_astro/ cannot
+  // disagree about cache policy or whether a sidecar is public.
+  const immutable = target.startsWith(join(clientDirResolved, "_astro") + sep);
 
-  return { status: 200, filePath: target, immutable, contentType };
+  return { status: 200, filePath: target, immutable, contentType, size };
 }
 
 export function cacheControlFor(immutable: boolean): string {
@@ -178,14 +186,51 @@ export function createStaticHandler(clientDirAbs: string) {
       return true;
     }
 
-    const filePath = resolved.filePath as string;
-    const stat = statSync(filePath);
+    let filePath = resolved.filePath as string;
+    let size = resolved.size;
+    if (
+      resolved.immutable &&
+      filePath.endsWith(".gz") &&
+      hashedBundle.test(filePath.slice(0, -3))
+    ) {
+      res.statusCode = 404;
+      res.end();
+      return true;
+    }
+    if (resolved.immutable && hashedBundle.test(filePath)) {
+      res.setHeader("Vary", "Accept-Encoding");
+      const { preferGzip, allowIdentity } = acceptedEncodings(
+        req.headers?.["accept-encoding"],
+      );
+      let compressed = false;
+      if (preferGzip) {
+        // Re-run the full containment check on the variant, including
+        // realpath, and reject symlinks even within the client directory.
+        const variant = resolveStaticFile(
+          clientDirAbs,
+          `${urlPath.split("?")[0]}.gz`,
+          true,
+        );
+        if (variant.status === 200 && variant.filePath === `${filePath}.gz`) {
+          filePath = variant.filePath;
+          size = variant.size;
+          compressed = true;
+          res.setHeader("Content-Encoding", "gzip");
+        }
+      }
+      if (!compressed && !allowIdentity) {
+        res.statusCode = 406;
+        res.setHeader("Cache-Control", "no-store");
+        res.end();
+        return true;
+      }
+    }
     res.setHeader("Content-Type", resolved.contentType as string);
     res.setHeader(
       "Cache-Control",
       cacheControlFor(Boolean(resolved.immutable)),
     );
-    res.setHeader("Content-Length", String(stat.size));
+    res.setHeader("Content-Length", String(size));
     res.statusCode = 200;
 
     if (req.method === "HEAD") {

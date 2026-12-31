@@ -13,6 +13,7 @@ import DetailShell, { type DetailTab } from "@/components/k8s/DetailShell.tsx";
 import { MetadataSection } from "@/components/k8s/detail/MetadataSection.tsx";
 import { ResourceIcon } from "@/components/k8s/ResourceIcon.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import type { Tone } from "@/components/ui/glass/StatusBadge.tsx";
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner.tsx";
@@ -45,12 +46,8 @@ import type { ApplyResponse } from "@/lib/yaml-apply.ts";
 import { AskAI } from "@/src/components/ai/AskAI.tsx";
 import { getOverviewComponent } from "@/src/components/k8s/detail/index.tsx";
 import { PinToggle } from "@/src/components/k8s/PinToggle.tsx";
-import { CodeMirrorEditor } from "@/src/components/ui/CodeMirrorEditor.tsx";
 import LogViewer from "@/src/islands/LogViewer.tsx";
 import MetricsRail from "@/src/islands/MetricsRail.tsx";
-import PerformancePanel, {
-  hasPerformanceMetrics,
-} from "@/src/islands/PerformancePanel.tsx";
 import PodTerminal from "@/src/islands/PodTerminal.tsx";
 import RelatedPods from "@/src/islands/RelatedPods.tsx";
 import RoleBindingsList from "@/src/islands/RoleBindingsList.tsx";
@@ -59,8 +56,10 @@ import {
   type ClusterTarget,
   clusterEpoch,
   currentTarget,
+  LOCAL_CLUSTER_ID,
 } from "@/src/lib/cluster.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
+import { hasPerformanceMetrics } from "@/src/lib/performance-queries.ts";
 import { showToast } from "@/src/lib/toast-store.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
@@ -71,6 +70,12 @@ import {
   EVENT_RESYNC,
   subscribe,
 } from "@/src/lib/ws.ts";
+
+const loadEditor = async () => ({
+  default: (await import("@/src/components/ui/CodeMirrorEditor.tsx"))
+    .CodeMirrorEditor,
+});
+const loadPerformance = () => import("@/src/islands/PerformancePanel.tsx");
 
 interface ResourceDetailProps {
   kind: string;
@@ -286,6 +291,13 @@ export default function ResourceDetail({
   const [resource, setResource] = useState<K8sResource | null>(null);
   const [resourcePin, setResourcePin] = useState<ClusterTarget | null>(null);
   const epoch = useSignalValue(clusterEpoch);
+  const [viewTarget, setViewTarget] = useState<ClusterTarget | null>(null);
+  const isCurrent = (pin: ClusterTarget | null) => {
+    const now = currentTarget();
+    return (
+      pin !== null && now.epoch === pin.epoch && now.clusterId === pin.clusterId
+    );
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deleted, setDeleted] = useState(false);
@@ -331,7 +343,7 @@ export default function ResourceDetail({
     actionId: ActionId,
     params?: Record<string, unknown>,
   ) => {
-    if (actionLoadingRef.current) return;
+    if (actionLoadingRef.current || !isCurrent(resourcePin)) return;
     actionLoadingRef.current = true;
     setActionLoading(true);
     try {
@@ -450,23 +462,38 @@ export default function ResourceDetail({
     return unsubscribe;
   }, [kind, clusterScoped]);
 
-  // Fetch the resource
+  // Only the latest read can update the detail. A resync can arrive
+  // while the initial request or a previous refresh is still in flight.
+  const detailRequest = useRef<AbortController | null>(null);
   const fetchResource = useCallback(async () => {
     const pin = currentTarget();
+    detailRequest.current?.abort();
+    const request = new AbortController();
+    detailRequest.current = request;
     setLoading(true);
+    setConfirmAction(null);
+    setScaleTarget(false);
     setError(null);
     setResourcePin(null);
     try {
       const path = namespace
         ? `/v1/resources/${kind}/${namespace}/${name}`
         : `/v1/resources/${kind}/${name}`;
-      const res = await apiGet<K8sResource>(path, { clusterId: pin.clusterId });
-      if (clusterEpoch.peek() !== pin.epoch) return;
+      const res = await apiGet<K8sResource>(path, {
+        clusterId: pin.clusterId,
+        signal: request.signal,
+      });
+      if (request.signal.aborted || clusterEpoch.peek() !== pin.epoch) return;
       setResourcePin(pin);
       setResource(res.data);
+      setDeleted(false);
+      setEvents([]);
       setUpdated(false);
       eventsFetched.current = false;
     } catch (err) {
+      if (request.signal.aborted || clusterEpoch.peek() !== pin.epoch) return;
+      setResource(null);
+      setEvents([]);
       // Branch on the typed status, not the message text. A substring match
       // for "404" also fires on a 403 whose message happens to contain it,
       // and "gone" versus "not allowed to see" are different facts to tell a
@@ -484,18 +511,26 @@ export default function ResourceDetail({
         );
       }
     } finally {
-      setLoading(false);
+      if (detailRequest.current === request) {
+        detailRequest.current = null;
+        if (!request.signal.aborted) setLoading(false);
+      }
     }
   }, [kind, name, namespace, title]);
 
   // The socket callback outlives the render that registered it.
   const resourceRef = useLatest(resource);
   const activeTabRef = useLatest(activeTab);
+  const editingRef = useLatest(yamlEditing);
   const fetchResourceRef = useLatest(fetchResource);
 
   // Subscribe to WS and fetch resource
   useEffect(() => {
-    const enableWS = kind !== "secrets";
+    const target = currentTarget();
+    setViewTarget(target);
+    // Only the local cluster publishes resource events on this socket.
+    const enableWS =
+      kind !== "secrets" && target.clusterId === LOCAL_CLUSTER_ID;
     let unsubscribe: (() => void) | undefined;
 
     if (enableWS) {
@@ -505,17 +540,25 @@ export default function ResourceDetail({
         kind,
         namespace ?? "",
         (eventType, object) => {
+          if (clusterEpoch.peek() !== target.epoch) return;
+          // RESYNC is deliberately payload-free. A missed update must not
+          // silently replace the document underlying a draft.
+          if (eventType === EVENT_RESYNC) {
+            if (editingRef.current) setUpdated(true);
+            else fetchResourceRef.current();
+            return;
+          }
           if (!object || typeof object !== "object") return;
           const obj = object as K8sResource;
 
           const current = resourceRef.current;
-          if (current && obj.metadata?.uid !== current.metadata.uid) {
+          if (!current || obj.metadata?.uid !== current.metadata.uid) {
             return;
           }
 
           switch (eventType) {
             case EVENT_MODIFIED:
-              if (activeTabRef.current === "yaml") {
+              if (activeTabRef.current === "yaml" || editingRef.current) {
                 setUpdated(true);
               } else {
                 setResource(obj);
@@ -523,9 +566,6 @@ export default function ResourceDetail({
               break;
             case EVENT_DELETED:
               setDeleted(true);
-              break;
-            case EVENT_RESYNC:
-              fetchResourceRef.current();
               break;
           }
         },
@@ -536,46 +576,57 @@ export default function ResourceDetail({
 
     return () => {
       unsubscribe?.();
+      detailRequest.current?.abort();
     };
   }, [kind, name, namespace]);
 
-  // Fetch events when Events tab is first activated
-  const fetchEvents = useCallback(async () => {
-    if (eventsFetched.current) return;
-    eventsFetched.current = true;
+  // Include deep links and re-fetches while Events stays selected. A
+  // response belongs to one completed detail read and its cluster.
+  useEffect(() => {
+    if (
+      activeTab !== "events" ||
+      !resourcePin ||
+      resourcePin.epoch !== epoch ||
+      eventsFetched.current
+    )
+      return;
+    const request = new AbortController();
     setEventsLoading(true);
     setEventsError(null);
-    try {
-      const apiKind = RESOURCE_API_KINDS[kind] ?? title;
-      const params = new URLSearchParams({
-        involvedObjectKind: apiKind,
-        involvedObjectName: name,
-      });
-      const eventsPath = namespace
-        ? `/v1/resources/events/${namespace}?${params}`
-        : `/v1/resources/events?${params}`;
-      const res = await apiGet<K8sEvent[]>(eventsPath);
-      setEvents(Array.isArray(res.data) ? res.data : []);
-    } catch (err) {
-      setEventsError(
-        err instanceof Error ? err.message : "Failed to load events",
-      );
-    } finally {
-      setEventsLoading(false);
-    }
-  }, [kind, name, namespace, title]);
-
-  // Tab change handler
-  const handleTabChange = useCallback(
-    (tabId: string) => {
-      setActiveTab(tabId);
-      history.replaceState(null, "", `#${tabId}`);
-      if (tabId === "events") {
-        fetchEvents();
+    const apiKind = RESOURCE_API_KINDS[kind] ?? title;
+    const params = new URLSearchParams({
+      involvedObjectKind: apiKind,
+      involvedObjectName: name,
+    });
+    const eventsPath = namespace
+      ? `/v1/resources/events/${namespace}?${params}`
+      : `/v1/resources/events?${params}`;
+    const fetchEvents = async () => {
+      try {
+        const res = await apiGet<K8sEvent[]>(eventsPath, {
+          clusterId: resourcePin.clusterId,
+          signal: request.signal,
+        });
+        if (request.signal.aborted) return;
+        setEvents(Array.isArray(res.data) ? res.data : []);
+        eventsFetched.current = true;
+      } catch (err) {
+        if (!request.signal.aborted)
+          setEventsError(
+            err instanceof Error ? err.message : "Failed to load events",
+          );
+      } finally {
+        if (!request.signal.aborted) setEventsLoading(false);
       }
-    },
-    [fetchEvents],
-  );
+    };
+    void fetchEvents();
+    return () => request.abort();
+  }, [activeTab, resourcePin, epoch, kind, name, namespace, title]);
+
+  const handleTabChange = useCallback((tabId: string) => {
+    setActiveTab(tabId);
+    history.replaceState(null, "", `#${tabId}`);
+  }, []);
 
   // Build back-to-list URL
   const listUrl = RESOURCE_DETAIL_PATHS[kind] ?? "/";
@@ -795,6 +846,7 @@ export default function ResourceDetail({
                   <>
                     <GhostButton
                       onClick={() => {
+                        if (!isCurrent(resourcePin) || isSecret) return;
                         // An apply that carries managedFields is rejected
                         // by the API server, so editing always starts from
                         // the manifest without them.
@@ -818,10 +870,18 @@ export default function ResourceDetail({
                     <GhostButton
                       onClick={async () => {
                         try {
+                          if (
+                            !resourcePin ||
+                            !isCurrent(resourcePin) ||
+                            isSecret
+                          )
+                            return;
                           const exportPath = namespace
                             ? `/v1/yaml/export/${kind}/${namespace}/${name}`
                             : `/v1/yaml/export/${kind}/_/${name}`;
-                          const res = await apiGet<string>(exportPath);
+                          const res = await apiGet<string>(exportPath, {
+                            clusterId: resourcePin.clusterId,
+                          });
                           const blob = new Blob(
                             [
                               typeof res.data === "string"
@@ -859,7 +919,13 @@ export default function ResourceDetail({
                     <button
                       type="button"
                       onClick={async () => {
-                        if (yamlApplyingRef.current) return;
+                        if (
+                          yamlApplyingRef.current ||
+                          !resourcePin ||
+                          !isCurrent(resourcePin) ||
+                          isSecret
+                        )
+                          return;
                         yamlApplyingRef.current = true;
                         setYamlApplying(true);
                         setYamlApplyError(null);
@@ -868,7 +934,10 @@ export default function ResourceDetail({
                           const res = await apiPostRaw<ApplyResponse>(
                             "/v1/yaml/apply",
                             yamlEditContent,
+                            "text/yaml",
+                            { clusterId: resourcePin.clusterId },
                           );
+                          if (!isCurrent(resourcePin)) return;
                           // /yaml/apply answers 200 even when the
                           // server-side apply rejects the document (a field
                           // ownership conflict, a stale resourceVersion, an
@@ -920,10 +989,14 @@ export default function ResourceDetail({
                 overflow: "hidden",
               }}
             >
-              <CodeMirrorEditor
-                value={yamlEditing ? yamlEditContent : yamlContent}
-                onChange={yamlEditing ? setYamlEditContent : undefined}
-                readOnly={!yamlEditing}
+              <DeferredPanel
+                label="YAML editor"
+                load={loadEditor}
+                panelProps={{
+                  value: yamlEditing ? yamlEditContent : yamlContent,
+                  onChange: yamlEditing ? setYamlEditContent : undefined,
+                  readOnly: !yamlEditing,
+                }}
               />
             </div>
           </div>
@@ -978,7 +1051,11 @@ export default function ResourceDetail({
       id: "metrics",
       label: "Metrics",
       content: () => (
-        <PerformancePanel kind={kind} name={name} namespace={namespace} />
+        <DeferredPanel
+          label="performance charts"
+          load={loadPerformance}
+          panelProps={{ kind, name, namespace }}
+        />
       ),
     });
   }
@@ -1221,6 +1298,23 @@ export default function ResourceDetail({
     RAIL_KINDS.has(kind) && namespace ? (
       <MetricsRail kind={kind} name={name} namespace={namespace} />
     ) : undefined;
+
+  // A delayed navigation or a lazy import can outlive the cluster it
+  // started on. Keep the draft available without exposing any actions.
+  if (viewTarget && viewTarget.epoch !== epoch) {
+    return (
+      <div role="alert">
+        Cluster changed. Reload the page before working on this resource.
+        {yamlEditing && (
+          <textarea
+            aria-label="Previous cluster YAML draft"
+            readOnly
+            value={yamlEditContent}
+          />
+        )}
+      </div>
+    );
+  }
 
   // Active tab content
   const activeTabDef = tabDefs.find((t) => t.id === activeTab);

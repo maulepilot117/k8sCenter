@@ -126,7 +126,7 @@ function Review({
   const expired = useExpired(plan?.expiresAt);
   const controller = useRef<AbortController | null>(null);
   const channel = useRef<BroadcastChannel | undefined>(undefined);
-  const sent = useRef(false);
+  const decision = useRef<"checking" | "submitting" | null>(null);
   const invalidated = useRef(false);
   const retire = useCallback(() => {
     setRetired(true);
@@ -142,7 +142,7 @@ function Review({
       broadcast = new window.BroadcastChannel("kc-ai-plan");
       channel.current = broadcast;
       broadcast.onmessage = ({ data }) => {
-        if (data !== planID || sent.current) return;
+        if (data !== planID || decision.current === "submitting") return;
         // A tab message can veto an approval, but cannot prove retirement.
         // Leave the scope controller available for explicit rejection.
         invalidated.current = true;
@@ -177,20 +177,23 @@ function Review({
       !plan ||
       !signal ||
       signal.aborted ||
-      sent.current ||
+      decision.current !== null ||
       busy ||
       retired ||
       (action === "approve" &&
         (problem || message || operationId || expired || invalidated.current))
     )
       return;
+    // React may batch two clicks before busy disables the button. Claim the
+    // decision before the first await, but still accept cross-tab vetoes
+    // until the approval write starts.
+    decision.current = action === "approve" ? "checking" : "submitting";
     setBusy(true);
     setProblem("");
-    const api = changeAPI(clusterId, signal);
     let id = "";
     try {
+      const api = changeAPI(clusterId, signal);
       if (action !== "approve") {
-        sent.current = true;
         const result = await api.reject(planID, plan.digest);
         if (signal.aborted) return;
         if (
@@ -211,7 +214,7 @@ function Review({
       // Re-read the single-use server record. Never silently replace the
       // displayed preview with a different revision during approval.
       const fresh = await api.read(planID);
-      if (signal.aborted || sent.current || invalidated.current) return;
+      if (signal.aborted || invalidated.current) return;
       if (
         !matches(fresh, planID, scope) ||
         fresh.digest !== plan.digest ||
@@ -224,7 +227,7 @@ function Review({
         setMessage(stale);
         return;
       }
-      sent.current = true;
+      decision.current = "submitting";
       const next = uuidv4();
       // Write the opaque locator first, even if the approval response is lost.
       onSubmitting?.(next);
@@ -268,7 +271,7 @@ function Review({
         );
       }
     } finally {
-      sent.current = false;
+      decision.current = null;
       if (!signal.aborted) setBusy(false);
     }
   }

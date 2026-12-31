@@ -589,8 +589,18 @@ func (h *Handler) countRemoteResources(
 func (h *Handler) countRemoteKind(
 	ctx context.Context, cs kubernetes.Interface, clusterID string, adapter ResourceAdapter, c countCheck,
 ) (n int, truncated, denied bool, err error) {
-	items, truncated, err := k8s.PageList(ctx, metav1.ListOptions{}, func(ctx context.Context, opts metav1.ListOptions) ([]any, string, error) {
-		return adapter.ListDirect(ctx, cs, c.ns, opts)
+	// Keep the shared pager's continuation and truncation policy. Return no
+	// objects to its accumulator so the previous page can be collected.
+	client, expected := countEndpoint(cs, c.kind)
+	_, truncated, err = k8s.PageList(ctx, metav1.ListOptions{}, func(ctx context.Context, opts metav1.ListOptions) ([]any, string, error) {
+		if client != nil {
+			size, next, err := countMetadataPage(ctx, client, expected, c, opts)
+			n += size
+			return nil, next, err
+		}
+		batch, next, err := adapter.ListDirect(ctx, cs, c.ns, opts)
+		n += len(batch)
+		return nil, next, err
 	})
 	if err != nil {
 		if apierrors.IsForbidden(err) {
@@ -600,7 +610,7 @@ func (h *Handler) countRemoteKind(
 	}
 	if truncated {
 		h.Logger.Warn("remote counts: truncated",
-			"cluster", clusterID, "resource", c.kind, "namespace", c.ns, "items", len(items))
+			"cluster", clusterID, "resource", c.kind, "namespace", c.ns, "items", n)
 	}
-	return len(items), truncated, false, nil
+	return n, truncated, false, nil
 }

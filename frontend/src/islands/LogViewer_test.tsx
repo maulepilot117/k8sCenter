@@ -686,3 +686,88 @@ test("switching to snapshot mode closes the stream and ignores its late lines", 
     jest.useRealTimers();
   }
 });
+
+test("a stalled frame reports both server and local losses while retaining the tail", async () => {
+  jest.useFakeTimers();
+  try {
+    const ws = mountViewer();
+    deliver(ws, { type: "subscribed" });
+    deliver(ws, { type: "dropped", count: 3 });
+    await deliverLines(ws, [
+      "x".repeat(2 * 1024 * 1024 + 1),
+      "still streaming",
+    ]);
+    expect(host?.textContent).toContain("4 dropped");
+    expect(host?.textContent).toContain("still streaming");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("split logs expose both local and server drops on the secondary pane", async () => {
+  jest.useFakeTimers();
+  try {
+    const primary = mountViewer(["app", "sidecar"]);
+    deliver(primary, { type: "subscribed" });
+    const split = [...host!.querySelectorAll("label")]
+      .find((el) => el.textContent?.includes("Split view"))!
+      .querySelector("input")!;
+    fireEvent.click(split);
+    const secondary = latestSocket();
+    expect(secondary).not.toBe(primary);
+    act(() => secondary.onopen?.());
+    deliver(secondary, { type: "subscribed" });
+    deliver(secondary, { type: "dropped", count: 5 });
+    await deliverLines(secondary, ["x".repeat(2 * 1024 * 1024 + 1), "tail"]);
+    expect(host?.textContent).toContain("tail");
+    expect(host?.textContent).toContain("6 dropped");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+test("selecting the secondary container keeps the two panes distinct", async () => {
+  const primary = mountViewer(["app", "sidecar"]);
+  deliver(primary, { type: "subscribed" });
+  const split = [...host!.querySelectorAll("label")]
+    .find((el) => el.textContent?.includes("Split view"))!
+    .querySelector("input")!;
+  fireEvent.click(split);
+  fireEvent.click(
+    [...host!.querySelectorAll("button")].find(
+      (el) => el.textContent?.trim() === "sidecar",
+    )!,
+  );
+  const labels = [...host!.querySelectorAll("pre")].map((el) =>
+    el.previousElementSibling?.textContent?.trim(),
+  );
+  expect(labels).toEqual(["sidecar", "app"]);
+});
+
+test("two snapshot panes remain independent and use the original log cluster", async () => {
+  const reqs: string[] = [];
+  mountViewer(["app", "sidecar"]);
+  const split = [...host!.querySelectorAll("label")]
+    .find((el) => el.textContent?.includes("Split view"))!
+    .querySelector("input")!;
+  fireEvent.click(split);
+  selectedCluster.value = REMOTE;
+  selectedClusterGeneration.value = REMOTE_GENERATION;
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url = new URL(String(input), "http://localhost");
+    if (!url.pathname.endsWith("/logs")) return json([]);
+    reqs.push(new Headers(init?.headers).get("X-Cluster-ID") ?? "");
+    return json({ lines: ["snapshot-" + url.searchParams.get("container")] });
+  }) as typeof fetch;
+  fireEvent.click(
+    [...host!.querySelectorAll("button")].find(
+      (el) => el.textContent?.trim() === "Snapshot",
+    )!,
+  );
+  await settle();
+  expect(reqs).toEqual(["local", "local"]);
+  expect(host?.textContent).toContain("snapshot-app");
+  expect(host?.textContent).toContain("snapshot-sidecar");
+});

@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { type CSSProperties, memo, type ReactNode } from "react";
 
 export interface Column {
   key: string;
@@ -19,6 +19,8 @@ export interface Row {
 interface ResourceTableProps {
   columns: Column[];
   rows: Row[];
+  /** Opt in only if a changed row always gets a new object. */
+  immutableRows?: boolean;
   /** show the trailing chevron affordance (default true when rows are clickable) */
   chevron?: boolean;
   /** active sort column key (enables header sort affordance with onSort) */
@@ -46,12 +48,14 @@ interface ResourceTableProps {
 export default function ResourceTable({
   columns,
   rows,
+  immutableRows = false,
   chevron = true,
   sortKey,
   sortDir,
   onSort,
   busy,
 }: ResourceTableProps) {
+  const BodyRow = immutableRows ? MemoTableRow : TableRow;
   const grid =
     columns.map((c) => c.width ?? "minmax(0, 1fr)").join(" ") +
     (chevron ? " 16px" : "");
@@ -143,62 +147,83 @@ export default function ResourceTable({
 
         {/* rows */}
         {rows.map((r) => (
-          <div
+          <BodyRow
             key={r.id}
-            role="row"
-            onClick={r.onClick}
-            onMouseEnter={(e) =>
-              ((e.currentTarget as HTMLElement).style.background =
-                "var(--bg-hover)")
-            }
-            onMouseLeave={(e) =>
-              ((e.currentTarget as HTMLElement).style.background =
-                "transparent")
-            }
-            style={{
-              display: "grid",
-              gridTemplateColumns: grid,
-              gap: "20px",
-              padding: "12px 16px",
-              fontSize: "13px",
-              borderBottom: "1px solid var(--border-subtle)",
-              alignItems: "center",
-              cursor: r.onClick ? "pointer" : "default",
-              transition: "background 120ms ease",
-            }}
-          >
-            {columns.map((c) => (
-              <div
-                key={c.key}
-                role="cell"
-                style={{
-                  textAlign: c.align ?? "left",
-                  minWidth: 0,
-                  overflowWrap: "anywhere",
-                }}
-              >
-                {r.cells[c.key]}
-              </div>
-            ))}
-            {chevron && (
-              <svg
-                role="cell"
-                aria-hidden="true"
-                width="16"
-                height="16"
-                viewBox="0 0 20 20"
-                fill="none"
-                stroke="var(--text-muted)"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M7 5l5 5-5 5" />
-              </svg>
-            )}
-          </div>
+            r={r}
+            columns={columns}
+            grid={grid}
+            chevron={chevron}
+          />
         ))}
       </div>
     </div>
   );
 }
+
+function TableRow({
+  r,
+  columns,
+  grid,
+  chevron,
+}: {
+  r: Row;
+  columns: Column[];
+  grid: string;
+  chevron: boolean;
+}) {
+  return (
+    <div
+      role="row"
+      onClick={r.onClick}
+      onMouseEnter={(e) =>
+        ((e.currentTarget as HTMLElement).style.background = "var(--bg-hover)")
+      }
+      onMouseLeave={(e) =>
+        ((e.currentTarget as HTMLElement).style.background = "transparent")
+      }
+      style={{
+        display: "grid",
+        gridTemplateColumns: grid,
+        gap: "20px",
+        padding: "12px 16px",
+        fontSize: "13px",
+        borderBottom: "1px solid var(--border-subtle)",
+        alignItems: "center",
+        cursor: r.onClick ? "pointer" : "default",
+        transition: "background 120ms ease",
+      }}
+    >
+      {columns.map((c) => (
+        <div
+          key={c.key}
+          role="cell"
+          style={{
+            textAlign: c.align ?? "left",
+            minWidth: 0,
+            overflowWrap: "anywhere",
+          }}
+        >
+          {r.cells[c.key]}
+        </div>
+      ))}
+      {chevron && (
+        <svg
+          role="cell"
+          aria-hidden="true"
+          width="16"
+          height="16"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="var(--text-muted)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M7 5l5 5-5 5" />
+        </svg>
+      )}
+    </div>
+  );
+}
+
+const MemoTableRow = memo(TableRow);

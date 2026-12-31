@@ -1,28 +1,26 @@
-import { type ComponentType, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import {
+  DeferredPanel,
+  type PanelLoader,
+} from "@/components/ui/DeferredPanel.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
 import { DOMAIN_SECTIONS, flattenGroups } from "@/lib/constants.ts";
-import CronJobWizard from "@/src/islands/CronJobWizard.tsx";
-import DaemonSetWizard from "@/src/islands/DaemonSetWizard.tsx";
-import DeploymentWizard from "@/src/islands/DeploymentWizard.tsx";
-import JobWizard from "@/src/islands/JobWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
-import StatefulSetWizard from "@/src/islands/StatefulSetWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useCountSubtitle } from "@/src/lib/resource-counts.ts";
 
 const workloadsSection = DOMAIN_SECTIONS.find((s) => s.id === "workloads")!;
 
+type WizardProps = { onClose: () => void };
+
 /** Map from resource kind to a wizard component. Only kinds that have wizards. */
-const WIZARD_MAP: Record<
-  string,
-  ComponentType<{ onClose: () => void }> | null
-> = {
-  deployments: DeploymentWizard,
-  statefulsets: StatefulSetWizard,
-  daemonsets: DaemonSetWizard,
-  jobs: JobWizard,
-  cronjobs: CronJobWizard,
+const WIZARD_MAP: Record<string, PanelLoader<WizardProps> | null> = {
+  deployments: () => import("@/src/islands/DeploymentWizard.tsx"),
+  statefulsets: () => import("@/src/islands/StatefulSetWizard.tsx"),
+  daemonsets: () => import("@/src/islands/DaemonSetWizard.tsx"),
+  jobs: () => import("@/src/islands/JobWizard.tsx"),
+  cronjobs: () => import("@/src/islands/CronJobWizard.tsx"),
 };
 
 function resolveKind(currentPath: string): {
@@ -84,7 +82,12 @@ export default function WorkloadsDashboard({
     <div className="flex flex-col h-full">
       {/* Floating wizard modal — rendered above everything when open */}
       {wizardOpen && WizardComponent && (
-        <WizardComponent onClose={() => setWizardOpen(false)} />
+        <DeferredPanel
+          label="creation wizard"
+          load={WizardComponent}
+          panelProps={{ onClose: () => setWizardOpen(false) }}
+          onDismiss={() => setWizardOpen(false)}
+        />
       )}
 
       <PageHeader title={title} description={subtitle}>
