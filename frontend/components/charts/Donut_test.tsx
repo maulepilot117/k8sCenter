@@ -5,9 +5,9 @@ import { render, settle, setupDom } from "@/src/test-utils/render.tsx";
 setupDom({ browser: true });
 const { default: Donut } = await import("./Donut.tsx");
 
-/** Drawn sectors: Recharts gives every pie sector this class. */
+/** Only positive values draw a sector. */
 function sectors(container: HTMLElement) {
-  return container.querySelectorAll(".recharts-sector");
+  return container.querySelectorAll('[data-chart="donut"] svg circle');
 }
 
 const PODS = [
@@ -22,6 +22,9 @@ test("a zero segment draws no sector but is still named in the label", async () 
   );
   await settle();
   expect(sectors(container)).toHaveLength(2);
+  const [first, second] = sectors(container);
+  expect(first.getAttribute("stroke-dasharray")).toBe("3 1");
+  expect(second.getAttribute("stroke-dashoffset")).toBe("-3");
   const img = getByRole("img");
   expect(img.getAttribute("aria-label")).toBe(
     "Running: 3, Pending: 1, Failed: 0",

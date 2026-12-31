@@ -166,3 +166,42 @@ test("immutable image stores validated bytes and never exposes a compressed sibl
   expect(get("/../escape", "gzip")).toBe(true);
   expect(result.statusCode).toBe(403);
 });
+
+test("immutable discovery rejects an asset directory outside the client root", () => {
+  const other = join(dir, "other");
+  const client = join(dir, "alias-client");
+  mkdirSync(other);
+  mkdirSync(client);
+  writeFileSync(join(other, "outside.abcdefgh.js"), code);
+  symlinkSync(other, join(client, "_astro"), "junction");
+  const serve = createStaticHandler(client, true);
+  const res = { statusCode: 0, end() {}, setHeader() {} };
+  serve(
+    { url: "/_astro/outside.abcdefgh.js", method: "GET" } as never,
+    res as never,
+  );
+  expect(res.statusCode).toBe(403);
+});
+
+test("an internal directory alias keeps its target's no-store policy", () => {
+  const client = join(dir, "internal-client");
+  const target = join(client, "mutable");
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "app.abcdefgh.js"), code);
+  writeFileSync(join(target, "app.abcdefgh.js.gz"), gzipSync(code));
+  symlinkSync(target, join(client, "_astro"), "junction");
+  const headers = new Headers();
+  const res = { statusCode: 0, end() {}, setHeader: headers.set.bind(headers) };
+  const serve = createStaticHandler(client, true);
+  serve(
+    { url: "/_astro/app.abcdefgh.js", method: "HEAD" } as never,
+    res as never,
+  );
+  expect(res.statusCode).toBe(200);
+  expect(headers.get("Cache-Control")).toContain("no-store");
+  serve(
+    { url: "/_astro/app.abcdefgh.js.gz", method: "HEAD" } as never,
+    res as never,
+  );
+  expect(res.statusCode).toBe(404);
+});

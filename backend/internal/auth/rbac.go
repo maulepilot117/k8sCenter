@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -156,7 +157,7 @@ type RBACChecker struct {
 	clientFactory interface {
 		ClientForUser(username string, groups []string) (kubernetes.Interface, error)
 	}
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	cache  map[string]rbacCacheEntry // keyed by username
 	logger *slog.Logger
 }
@@ -178,15 +179,20 @@ func NewRBACChecker(clientFactory interface {
 // Results are cached for 60 seconds per user.
 func (rc *RBACChecker) GetSummary(ctx context.Context, user *User, namespaces []string) (*RBACSummary, error) {
 	cacheKey := rbacCacheKey(user.KubernetesUsername, user.KubernetesGroups)
-	rc.mu.Lock()
-	if entry, ok := rc.cache[cacheKey]; ok {
-		if time.Now().Before(entry.expiresAt) {
-			rc.mu.Unlock()
-			return entry.summary, nil
-		}
-		delete(rc.cache, cacheKey)
+	rc.mu.RLock()
+	entry, hit := rc.cache[cacheKey]
+	fresh := hit && time.Now().Before(entry.expiresAt)
+	rc.mu.RUnlock()
+	if fresh {
+		return entry.summary, nil
 	}
-	rc.mu.Unlock()
+	if hit {
+		rc.mu.Lock()
+		if current, ok := rc.cache[cacheKey]; ok && !time.Now().Before(current.expiresAt) {
+			delete(rc.cache, cacheKey)
+		}
+		rc.mu.Unlock()
+	}
 
 	cs, err := rc.clientFactory.ClientForUser(user.KubernetesUsername, user.KubernetesGroups)
 	if err != nil {
@@ -334,11 +340,13 @@ func appendUnique(slice []string, val string) []string {
 // rbacCacheKey produces a cache key from username + groups to avoid serving
 // stale permissions when groups change (e.g., OIDC token refresh with new groups).
 func rbacCacheKey(username string, groups []string) string {
-	sorted := make([]string, len(groups))
-	copy(sorted, groups)
-	sort.Strings(sorted)
+	sorted := groups
+	if !sort.StringsAreSorted(groups) {
+		sorted = slices.Clone(groups)
+		sort.Strings(sorted)
+	}
 	h := sha256.Sum256([]byte(username + "\x00" + strings.Join(sorted, "\x00")))
-	return fmt.Sprintf("%x", h[:16])
+	return hex.EncodeToString(h[:16])
 }
 
 // GetNamespacePermissions returns permissions for a single namespace plus cluster-scoped.
@@ -348,9 +356,9 @@ func rbacCacheKey(username string, groups []string) string {
 func (rc *RBACChecker) GetNamespacePermissions(ctx context.Context, user *User, namespace string) (*RBACSummary, error) {
 	// Check existing full-summary cache — if we have a warm entry, extract the subset
 	cacheKey := rbacCacheKey(user.KubernetesUsername, user.KubernetesGroups)
-	rc.mu.Lock()
+	rc.mu.RLock()
 	if entry, ok := rc.cache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
-		rc.mu.Unlock()
+		rc.mu.RUnlock()
 		// Extract requested namespace + cluster-scoped from cached full summary
 		result := &RBACSummary{
 			ClusterScoped: entry.summary.ClusterScoped,
@@ -361,7 +369,7 @@ func (rc *RBACChecker) GetNamespacePermissions(ctx context.Context, user *User, 
 		}
 		return result, nil
 	}
-	rc.mu.Unlock()
+	rc.mu.RUnlock()
 
 	cs, err := rc.clientFactory.ClientForUser(user.KubernetesUsername, user.KubernetesGroups)
 	if err != nil {

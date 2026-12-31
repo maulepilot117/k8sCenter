@@ -203,11 +203,11 @@ export default function LogViewer({
   // RAF batching — accumulate incoming lines, flush once per animation frame
   const [pendingLines] = useState(() => new PendingLogs());
   const pendingDrops = useRef<Map<number, number>>(new Map());
-  const flushRafId = useRef(0);
+  const flushRafId = useRef<number | null>(null);
   // Each pane owns its request. A reply cannot replace a newer instance,
   // overwrite live output after switching modes, or cancel its sibling.
   const snapshots = useRef(new Map<number, AbortController>());
-  const scrollRafId = useRef(0);
+  const scrollRafId = useRef<number | null>(null);
 
   // Load ansi_up dynamically (browser-only)
   useEffect(() => {
@@ -248,7 +248,7 @@ export default function LogViewer({
 
   // Flush pending log lines from the buffer into state (called once per RAF)
   const flushPendingLines = () => {
-    flushRafId.current = 0;
+    flushRafId.current = null;
 
     const batches: [number, LogLine[]][] = [];
     for (const [idx, rawLines] of pendingLines.drain()) {
@@ -288,14 +288,30 @@ export default function LogViewer({
     });
 
     // Auto-scroll after batch flush
-    if (autoScrollRef.current && !scrollRafId.current) {
+    if (autoScrollRef.current && scrollRafId.current === null) {
       scrollRafId.current = requestAnimationFrame(() => {
-        scrollRafId.current = 0;
+        scrollRafId.current = null;
         const pre = preRefs.current[activeTabRef.current];
         if (pre) pre.scrollTop = pre.scrollHeight;
       });
     }
   };
+
+  // Browsers may suspend the scheduled frame in a hidden tab. Flush
+  // once on return, before the next burst can evict more of the tail.
+  const flushScheduled = () => {
+    if (flushRafId.current === null) return;
+    cancelAnimationFrame(flushRafId.current);
+    flushPendingLines();
+  };
+  const latestFlush = useLatest(flushScheduled);
+  useEffect(() => {
+    const onVisible = () => {
+      if (!document.hidden) latestFlush.current();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
 
   // Cancel a tab's pending resume, including one already past its timer and
   // waiting on a session refresh.
@@ -325,7 +341,7 @@ export default function LogViewer({
         tabIdx,
         (pendingDrops.current.get(tabIdx) ?? 0) + dropped,
       );
-    if (!flushRafId.current) {
+    if (flushRafId.current === null) {
       flushRafId.current = requestAnimationFrame(flushPendingLines);
     }
   };
@@ -473,7 +489,7 @@ export default function LogViewer({
         if (msg.type === "dropped") {
           const current = pendingDrops.current.get(tabIdx) ?? 0;
           pendingDrops.current.set(tabIdx, current + (msg.count ?? 0));
-          if (!flushRafId.current) {
+          if (flushRafId.current === null) {
             flushRafId.current = requestAnimationFrame(flushPendingLines);
           }
           return;
@@ -625,10 +641,11 @@ export default function LogViewer({
         actions.current.cancelResume(i);
       }
       // Cancel pending RAFs
-      if (flushRafId.current) cancelAnimationFrame(flushRafId.current);
-      if (scrollRafId.current) cancelAnimationFrame(scrollRafId.current);
-      flushRafId.current = 0;
-      scrollRafId.current = 0;
+      if (flushRafId.current !== null) cancelAnimationFrame(flushRafId.current);
+      if (scrollRafId.current !== null)
+        cancelAnimationFrame(scrollRafId.current);
+      flushRafId.current = null;
+      scrollRafId.current = null;
       pendingLines.clear();
       pendingDrops.current.clear();
     };
@@ -758,6 +775,9 @@ export default function LogViewer({
               key={c.name}
               type="button"
               onClick={() => {
+                // The old subscription's cleanup clears its queue. Commit the
+                // last batch and its loss counters to the original tab first.
+                if (idx !== activeTab) flushScheduled();
                 // Selecting the right pane swaps the two live containers.
                 // Never connect both panes to the same tab or hide its drops.
                 if (splitView && idx === splitTab) setSplitTab(activeTab);
@@ -823,8 +843,9 @@ export default function LogViewer({
               for (const i of [...wsRefs.current.keys()]) closeTabWS(i);
               pendingLines.clear();
               pendingDrops.current.clear();
-              if (flushRafId.current) cancelAnimationFrame(flushRafId.current);
-              flushRafId.current = 0;
+              if (flushRafId.current !== null)
+                cancelAnimationFrame(flushRafId.current);
+              flushRafId.current = null;
               for (const req of snapshots.current.values()) req.abort();
               snapshots.current.clear();
               lastTimestamp.current.clear();

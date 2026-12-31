@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/kubecenter/kubecenter/internal/config"
+	"github.com/kubecenter/kubecenter/internal/discovery"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 )
@@ -24,6 +25,7 @@ const recheckInterval = 5 * time.Minute
 // Discoverer probes the cluster for a Loki instance and maintains a cached
 // client for log queries.
 type Discoverer struct {
+	flight    discovery.Flight
 	k8sClient *k8s.ClientFactory
 	config    config.LokiConfig
 	logger    *slog.Logger
@@ -102,6 +104,10 @@ var wellKnownLokiServices = []struct {
 
 // Discover probes the cluster for a Loki instance, updating cached state.
 func (d *Discoverer) Discover(ctx context.Context) {
+	d.flight.Do(ctx, d.discover)
+}
+
+func (d *Discoverer) discover(ctx context.Context) {
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	lokiURL, method := d.discoverLoki(ctx)
@@ -139,6 +145,10 @@ func (d *Discoverer) Discover(ctx context.Context) {
 	}
 
 	d.mu.Lock()
+	if ctx.Err() != nil {
+		d.mu.Unlock()
+		return
+	}
 	d.status = status
 	d.client = client
 	d.mu.Unlock()

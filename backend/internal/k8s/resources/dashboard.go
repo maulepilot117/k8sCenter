@@ -426,7 +426,8 @@ func utilizationFrom(t capacityTotals, kind resourceKind, pct *float64) *Utiliza
 func (h *Handler) dashboardPermissions(ctx context.Context, user *auth.User) map[string]bool {
 	// Workload checks depend on the nodes grant. All other reviews are
 	// independent, including the single decision shared by both pod reads.
-	kinds := []string{"pods", "services", "poddisruptionbudgets", "persistentvolumeclaims"}
+	var resources [8]string
+	kinds := append(resources[:0], "pods", "services", "poddisruptionbudgets", "persistentvolumeclaims")
 	if h.Alerts != nil {
 		kinds = append(kinds, "alertmanagers")
 	}
@@ -442,7 +443,8 @@ func (h *Handler) dashboardPermissions(ctx context.Context, user *auth.User) map
 	if err != nil {
 		return nil
 	}
-	allowed := map[string]bool{"nodes": nodes}
+	allowed := make(map[string]bool, len(kinds)+1)
+	allowed["nodes"] = nodes
 	for i, k := range kinds {
 		allowed[k] = decisions[i]
 	}
@@ -582,13 +584,9 @@ func (h *Handler) HandleDashboardSummary(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	} else {
-		// No Prometheus-backed providers — still gather informer-based health inputs.
-		// The WaitGroup and promCtx are unused for the control-plane goroutine because
-		// h.ControlPlane is nil; pass a dummy context and WaitGroup.
+		// No Prometheus-backed providers start work on this path.
 		var wg sync.WaitGroup
-		dummyCtx, dummyCancel := context.WithCancel(ctx)
-		dummyCancel() // immediately cancelled — control-plane goroutine won't be started
-		outcomes = h.gatherHealthInputs(ctx, user, allowed, alerts, nodes, pods, &wg, dummyCtx, &cpResult, &cpErr)
+		outcomes = h.gatherHealthInputs(ctx, user, allowed, alerts, nodes, pods, &wg, ctx, &cpResult, &cpErr)
 		wg.Wait()
 	}
 

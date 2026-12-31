@@ -19,8 +19,8 @@ import {
 import { ApiError } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { useExpired } from "@/src/components/ai/ConsentReview.tsx";
-import { Glyph } from "@/src/components/ai/Conversation.tsx";
 import { confirmDiscard } from "@/src/components/ai/confirmDiscard.ts";
+import { Glyph } from "@/src/components/ai/Glyph.tsx";
 import {
   MonitorEditor,
   type MonitorFilter,

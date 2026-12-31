@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kubecenter/kubecenter/internal/config"
+	"github.com/kubecenter/kubecenter/internal/discovery"
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 
@@ -51,6 +52,7 @@ type MonitoringStatus struct {
 // Discoverer probes the cluster for Prometheus and Grafana and maintains
 // cached clients for proxying.
 type Discoverer struct {
+	flight    discovery.Flight
 	k8sClient *k8s.ClientFactory
 	config    config.MonitoringConfig
 	logger    *slog.Logger
@@ -146,6 +148,10 @@ func (d *Discoverer) RunDiscoveryLoop(ctx context.Context) {
 
 // Discover probes the cluster for Prometheus and Grafana, updating cached state.
 func (d *Discoverer) Discover(ctx context.Context) {
+	d.flight.Do(ctx, d.discover)
+}
+
+func (d *Discoverer) discover(ctx context.Context) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	status := &MonitoringStatus{}
 
@@ -251,6 +257,10 @@ func (d *Discoverer) Discover(ctx context.Context) {
 	}
 
 	d.mu.Lock()
+	if ctx.Err() != nil {
+		d.mu.Unlock()
+		return
+	}
 	d.status = status
 	d.promClient = promClient
 	d.grafProxy = grafProxy

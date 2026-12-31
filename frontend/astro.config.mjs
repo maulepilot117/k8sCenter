@@ -6,15 +6,9 @@ import { defineConfig } from "astro/config";
 import { bunServerDevPlugin } from "./server/dev-plugin.ts";
 
 // Resolve against the config, including when Docker builds under /app.
+// Keep wizard styles separate so auth pages can load them independently.
 const sharedHelpers = new Set(
-  [
-    "format",
-    "fuzzy-search",
-    "status-colors",
-    "timeAgo",
-    "uuid",
-    "wizard-constants",
-  ].map((name) =>
+  ["format", "fuzzy-search", "status-colors", "timeAgo", "uuid"].map((name) =>
     fileURLToPath(new URL(`./lib/${name}.ts`, import.meta.url)).replaceAll(
       "\\",
       "/",

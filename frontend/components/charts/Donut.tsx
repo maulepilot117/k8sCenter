@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
-import { Pie, PieChart } from "recharts";
+import { useIsClient } from "@/src/lib/use-is-client.ts";
 import ChartFrame from "./ChartFrame.tsx";
-import { BARE_CHART_PROPS } from "./chart-theme.ts";
 
 export interface DonutSegment {
   value: number;
@@ -36,9 +35,12 @@ export default function Donut({
   thickness = 15,
   center,
 }: DonutProps) {
-  const rows = segments
-    .filter((s) => s.value > 0)
-    .map((s) => ({ name: s.label ?? "", value: s.value, fill: s.color }));
+  // A fixed ring needs no chart engine, tooltip or animation.
+  const client = useIsClient();
+  const rows = segments.filter((s) => s.value > 0);
+  const total = rows.reduce((sum, s) => sum + s.value, 0);
+  const width = Math.min(thickness, size / 2);
+  let offset = 0;
 
   return (
     <ChartFrame
@@ -48,19 +50,29 @@ export default function Donut({
       width={size}
       height={size}
     >
-      <PieChart {...BARE_CHART_PROPS}>
-        <Pie
-          data={rows}
-          dataKey="value"
-          nameKey="name"
-          innerRadius={Math.max(0, size / 2 - thickness)}
-          outerRadius={size / 2}
-          startAngle={90}
-          endAngle={-270}
-          stroke="none"
-          isAnimationActive={false}
-        />
-      </PieChart>
+      {client && total > 0 && (
+        <svg width={size} height={size} aria-hidden="true" fill="none">
+          <g transform={`rotate(-90 ${size / 2} ${size / 2})`}>
+            {rows.map((row) => {
+              const start = offset;
+              offset += row.value;
+              return (
+                <circle
+                  key={start}
+                  cx={size / 2}
+                  cy={size / 2}
+                  r={(size - width) / 2}
+                  stroke={row.color}
+                  strokeWidth={width}
+                  pathLength={total}
+                  strokeDasharray={`${row.value} ${total - row.value}`}
+                  strokeDashoffset={-start}
+                />
+              );
+            })}
+          </g>
+        </svg>
+      )}
       <div
         style={{
           position: "absolute",
