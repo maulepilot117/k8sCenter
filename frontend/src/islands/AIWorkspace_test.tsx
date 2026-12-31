@@ -94,6 +94,9 @@ async function openThread(overrides: Record<string, unknown>) {
       new CustomEvent("kc:expand-assistant", { detail: thread.id }),
     );
   });
+  await act(async () => {
+    await import("@/src/components/ai/Conversation.tsx");
+  });
   await settle();
 }
 

@@ -7,21 +7,18 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import {
   investigationAPI,
   type ThreadSummary,
   validThread,
 } from "@/lib/ai-api.ts";
 import { useAuth } from "@/lib/auth.ts";
-import {
-  Conversation,
-  Glyph,
-  iconButton,
-} from "@/src/components/ai/Conversation.tsx";
+import { Glyph, iconButton } from "@/src/components/ai/Glyph.tsx";
 import { MemoryPanel } from "@/src/components/ai/MemoryPanel.tsx";
 import { RemoteTools } from "@/src/components/ai/RemoteTools.tsx";
 import { Workflows } from "@/src/components/ai/Workflows.tsx";
-import { WorkloadReview } from "@/src/components/ai/WorkloadReview.tsx";
+import { WorkloadReview } from "@/src/components/ai/WorkloadEntry.tsx";
 import {
   agentName,
   assistantError,
@@ -29,6 +26,7 @@ import {
   useAIScope,
   watchScope,
 } from "@/src/lib/ai-session.ts";
+import { loadConversation } from "@/src/lib/load-conversation.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
@@ -224,17 +222,21 @@ function Workspace({ scope }: { scope: PinnedScope }) {
             select={select}
           />
         </aside>
-        <Conversation
-          onSimple={setSimple}
+        <DeferredPanel
           key={serial}
-          scope={scope}
-          investigationId={id}
-          memoryId={memoryId}
-          mode="full"
-          onCreated={created}
-          onSummary={setLatest}
-          onNew={() => select()}
-          onClose={() => select()}
+          load={loadConversation}
+          label="AI conversation"
+          panelProps={{
+            onSimple: setSimple,
+            scope,
+            investigationId: id,
+            memoryId,
+            mode: "full" as const,
+            onCreated: created,
+            onSummary: setLatest,
+            onNew: () => select(),
+            onClose: () => select(),
+          }}
         />
       </div>
     </div>

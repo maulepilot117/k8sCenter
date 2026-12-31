@@ -2,35 +2,73 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"sync/atomic"
 
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
-	"golang.org/x/sync/errgroup"
 )
+
+var errPermissionPanic = errors.New("permission check panicked")
 
 // RunPermissionChecks bounds the number of outstanding Kubernetes reviews
 // per request. A worker owns its index until completion. Callers decide
 // whether a failed review aborts the request or only omits that result.
 func RunPermissionChecks(ctx context.Context, n int, check func(context.Context, int) error) error {
-	const workers = 4
-	g, work := errgroup.WithContext(ctx)
-	var next atomic.Int64
-	for range min(workers, n) {
-		recoverutil.Go(g, nil, "permission checks", func() error {
-			for work.Err() == nil {
-				i := int(next.Add(1) - 1)
-				if i >= n {
-					return nil
-				}
-				if err := check(work, i); err != nil {
-					return err
-				}
-			}
-			return work.Err()
-		})
+	if n <= 0 || ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if err := g.Wait(); err != nil {
-		return err
+	if n == 1 {
+		// Preserve the child lifetime and never turn a recovered panic
+		// into a successful authorization check.
+		work, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		err := errPermissionPanic
+		recoverutil.Safe(nil, "permission checks", func() { err = check(work, 0) })
+		if err != nil {
+			cancel(err)
+			return err
+		}
+		return ctx.Err()
+	}
+	const workers = 4
+	// Count the caller as one worker. This saves a goroutine and avoids
+	// handing the whole check set off to the scheduler on a warm request.
+	work, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var next atomic.Int64
+	var once sync.Once
+	var first error
+	run := func() error {
+		for work.Err() == nil {
+			i := int(next.Add(1) - 1)
+			if i >= n {
+				return nil
+			}
+			if err := check(work, i); err != nil {
+				return err
+			}
+		}
+		return work.Err()
+	}
+	worker := func() {
+		err := errPermissionPanic
+		recoverutil.Safe(nil, "permission checks", func() { err = run() })
+		if err != nil {
+			once.Do(func() {
+				first = err
+				cancel(err)
+			})
+		}
+	}
+	var wg sync.WaitGroup
+	for range min(workers, n) - 1 {
+		wg.Go(worker)
+	}
+	worker()
+	wg.Wait()
+	if first != nil {
+		return first
 	}
 	return ctx.Err()
 }

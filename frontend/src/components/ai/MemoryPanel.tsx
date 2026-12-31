@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import { ApiError } from "@/lib/api.ts";
 import { useAuth } from "@/lib/auth.ts";
 import { type PinnedScope, watchScope } from "@/src/lib/ai-session.ts";
-import { Glyph, iconButton } from "./Conversation.tsx";
+import { Glyph, iconButton } from "./Glyph.tsx";
 import { caption, field, InvestigationTeam } from "./InvestigationTeam.tsx";
 import {
   download,

@@ -141,12 +141,26 @@ func opaqueText(text string, checkLength bool) bool {
 }
 
 func inspectionKey(text string) string {
-	return strings.Map(func(r rune) rune {
-		if 'a' <= r && r <= 'z' || '0' <= r && r <= '9' {
-			return r
+	// Only lowercase ASCII letters and digits survive this projection.
+	// Copy consecutive runs directly, including after non-ASCII input.
+	var key strings.Builder
+	start := 0
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if 'a' <= c && c <= 'z' || '0' <= c && c <= '9' {
+			continue
 		}
-		return -1
-	}, text)
+		if start == 0 {
+			key.Grow(len(text))
+		}
+		key.WriteString(text[start:i])
+		start = i + 1
+	}
+	if start == 0 {
+		return text
+	}
+	key.WriteString(text[start:])
+	return key.String()
 }
 
 // safeText screens a complete, bounded value before any part is released.
@@ -170,7 +184,24 @@ func inspectText(raw []byte, checkLength bool) bool {
 		}
 		raw = normalized
 	}
-	text := strings.ToLower(string(raw))
+	// Lowercase without retaining a second plaintext copy of the input.
+	var lower strings.Builder
+	lower.Grow(len(raw))
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if c < utf8.RuneSelf {
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			lower.WriteByte(c)
+			i++
+		} else {
+			r, n := utf8.DecodeRune(raw[i:])
+			lower.WriteRune(unicode.ToLower(r))
+			i += n
+		}
+	}
+	text := lower.String()
 	// Don't guess how many escaping layers a downstream reader might undo.
 	if len(text) > maxSourceBytes || strings.ContainsAny(text, "\\@") || strings.Contains(text, "&#") || strings.Contains(text, "/sk-") {
 		return false
@@ -184,7 +215,12 @@ func inspectText(raw []byte, checkLength bool) bool {
 	if containsCredential(key) {
 		return false
 	}
-	return !codeLabel.MatchString(text) && !manifestText(raw, text, key) && !opaqueText(text, checkLength)
+	// Every alternative in codeLabel contains one of these literal
+	// fragments. Keep the full boundary check whenever one occurs.
+	if (strings.Contains(text, "otp") || strings.Contains(text, "2fa") || strings.Contains(text, "mfa")) && codeLabel.MatchString(text) {
+		return false
+	}
+	return !manifestText(raw, text, key) && !opaqueText(text, checkLength)
 }
 
 // A credential-bearing ConfigMap key remains forbidden even if individually

@@ -2,6 +2,7 @@ package topology
 
 import (
 	"fmt"
+	"hash/maphash"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -137,20 +138,51 @@ func appendESOChainNodes(
 	if len(snapshot.Stores)+len(snapshot.ClusterStores)+len(snapshot.ExternalSecrets) == 0 {
 		return
 	}
-	size := len(graph.Nodes) + len(snapshot.Stores) + len(snapshot.ClusterStores) + len(snapshot.ExternalSecrets)
-	ids := make(map[string]struct{}, min(size, maxNodes))
-	for i := range graph.Nodes {
-		ids[graph.Nodes[i].ID] = struct{}{}
+	// The graph already owns the ID strings. Index node positions instead
+	// of allocating another string map. At most maxNodes slots are occupied.
+	// Each collision still compares the full ID against the original node.
+	const slots = 2*maxNodes + 1
+	var positions [slots]uint16
+	// Scan tiny graphs directly. Build the index only if a candidate
+	// arrives with at least eight existing nodes.
+	const linear = 8
+	var seed maphash.Seed
+	insert := func(id string, index int) bool {
+		slot := maphash.String(seed, id) % slots
+		for positions[slot] != 0 {
+			if graph.Nodes[positions[slot]-1].ID == id {
+				return false
+			}
+			slot = (slot + 1) % slots
+		}
+		positions[slot] = uint16(index + 1)
+		return true
+	}
+	remember := func(id string) bool {
+		if len(graph.Nodes) < linear {
+			for i := range graph.Nodes {
+				if graph.Nodes[i].ID == id {
+					return false
+				}
+			}
+			return true
+		}
+		if seed == (maphash.Seed{}) {
+			seed = maphash.MakeSeed()
+			for i := range graph.Nodes {
+				insert(graph.Nodes[i].ID, i)
+			}
+		}
+		return insert(id, len(graph.Nodes))
 	}
 	addNode := func(node Node, indexKey string) {
 		if node.ID == "" || len(graph.Nodes) >= maxNodes {
 			graph.Truncated = true
 			return
 		}
-		if _, exists := ids[node.ID]; exists {
+		if !remember(node.ID) {
 			return
 		}
-		ids[node.ID] = struct{}{}
 		graph.Nodes = append(graph.Nodes, node)
 		if indexKey != "" {
 			nameIndex[indexKey] = node.ID

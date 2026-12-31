@@ -813,3 +813,64 @@ test("the retained tail evicts exactly the oldest lines and preserves untouched 
   expect(after[1]).toBe(before[1]);
   expect(after.flatMap((c) => c.lines)).toEqual(lines.slice(4));
 });
+
+test("returning to a stalled viewer flushes its tail and losses just once", async () => {
+  jest.useFakeTimers();
+  try {
+    const ws = mountViewer();
+    deliver(ws, { type: "subscribed" });
+    deliver(ws, { type: "dropped", count: 3 });
+    deliver(ws, { type: "log", data: "x".repeat(2 * 1024 * 1024 + 1) });
+    deliver(ws, { type: "log", data: "latest visible line" });
+    expect(host?.textContent).not.toContain("latest visible line");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host?.textContent).toContain("4 dropped");
+    expect(host?.textContent).toContain("latest visible line");
+    act(() => {
+      jest.advanceTimersByTime(40);
+    });
+    expect(host?.textContent?.match(/latest visible line/g)).toHaveLength(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a valid frame ID of zero still flushes when the tab becomes visible", () => {
+  let frames = 0;
+  globalThis.requestAnimationFrame = () => frames++;
+  globalThis.cancelAnimationFrame = () => {};
+  const ws = mountViewer();
+  deliver(ws, { type: "subscribed" });
+  deliver(ws, { type: "log", data: "stalled" });
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(shownLines()).toEqual(["stalled"]);
+});
+
+test("switching containers before a frame preserves queued lines and drop counts on their original tab", async () => {
+  jest.useFakeTimers();
+  try {
+    const ws = mountViewer(["app", "sidecar"]);
+    deliver(ws, { type: "subscribed" });
+    deliver(ws, { type: "log", data: "pending app line" });
+    deliver(ws, { type: "dropped", count: 5 });
+    const select = async (name: string) => {
+      const tab = Array.from(host?.querySelectorAll("button") ?? []).find(
+        (b) => b.textContent === name,
+      );
+      act(() => tab?.click());
+      await settle();
+    };
+    await select("sidecar");
+    expect(host?.textContent).not.toContain("pending app line");
+    expect(host?.textContent).not.toContain("5 dropped");
+    await select("app");
+    expect(shownLines()).toEqual(["pending app line"]);
+    expect(host?.textContent).toContain("5 dropped");
+  } finally {
+    jest.useRealTimers();
+  }
+});

@@ -146,7 +146,9 @@ export function resolveStaticFile(
   // content hash, so it is safe to cache forever.
   // Use the canonical URL target, so /./_astro/ and /_astro/ cannot
   // disagree about cache policy or whether a sidecar is public.
-  const immutable = target.startsWith(join(clientDirResolved, "_astro") + sep);
+  const immutable =
+    target.startsWith(join(clientDirResolved, "_astro") + sep) &&
+    real.startsWith(join(clientDirReal, "_astro") + sep);
 
   return { status: 200, filePath: target, immutable, contentType, size };
 }
@@ -185,24 +187,54 @@ function snapshotBundles(root: string) {
       // Fall back to the ordinary no-store path.
     }
   }
+  // Resolve the immutable directory once. Only direct regular children
+  // with plain basenames qualify, including the gzip sibling. All other
+  // paths still take the full resolveStaticFile path on demand.
+  let directory: string;
   let entries: string[];
   try {
-    entries = readdirSync(join(root, "_astro"));
+    const client = realClientDir(resolve(root));
+    directory = realpathSync(join(client, "_astro"));
+    // A directory alias (even an internal one) must use the cache policy
+    // of its canonical target. Leave it on the ordinary resolution path.
+    if (directory !== join(client, "_astro")) return snapshots;
+    entries = readdirSync(directory);
   } catch {
     return snapshots;
   }
+  function regular(name: string): StaticResolution {
+    const filePath = join(directory, name);
+    try {
+      const stat = lstatSync(filePath);
+      if (stat.isFile())
+        return {
+          status: 200,
+          filePath,
+          immutable: true,
+          size: stat.size,
+          contentType: MIME_TYPES[extname(name)],
+        };
+    } catch {
+      // Missing sidecars are optional. A missing bundle stays uncached.
+    }
+    return { status: 404 };
+  }
   for (const name of entries) {
-    if (!hashedBundle.test(name) || !/^[a-zA-Z0-9_.-]+$/.test(name)) continue;
-    const key = "/_astro/" + name;
-    const resolution = resolveStaticFile(root, key, true);
     if (
-      !resolution.immutable ||
+      !hashedBundle.test(name) ||
+      name.includes("..") ||
+      !/^[a-zA-Z0-9_.-]+$/.test(name)
+    )
+      continue;
+    const key = "/_astro/" + name;
+    const resolution = regular(name);
+    if (
       !resolution.filePath ||
       resolution.size === undefined ||
       resolution.size > remaining
     )
       continue;
-    const variant = resolveStaticFile(root, key + ".gz", true);
+    const variant = regular(name + ".gz");
     const total = resolution.size + (variant.size ?? 0);
     if (total > remaining) continue;
     try {
@@ -268,9 +300,9 @@ export function createStaticHandler(
     let filePath = resolved.filePath as string;
     let size = resolved.size;
     if (
-      resolved.immutable &&
       filePath.endsWith(".gz") &&
-      hashedBundle.test(filePath.slice(0, -3))
+      hashedBundle.test(filePath.slice(0, -3)) &&
+      filePath.startsWith(join(resolve(clientDirAbs), "_astro") + sep)
     ) {
       res.statusCode = 404;
       res.end();
