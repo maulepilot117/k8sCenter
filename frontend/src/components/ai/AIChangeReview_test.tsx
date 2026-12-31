@@ -295,6 +295,52 @@ test("local expiry only offers a fresh blank draft and never retires or reuses t
   expect(calls).toHaveLength(0);
 });
 
+test("same-turn approval clicks share a single revalidation and receipt", async () => {
+  const read = Promise.withResolvers<AIPlan>();
+  current = read.promise;
+  lostResponse = true;
+  const submitting = mock();
+  render(
+    <AIChangeReview
+      planID={plan.id}
+      initialPlan={plan}
+      onSubmitting={submitting}
+      onComplete={mock()}
+    />,
+  );
+  const button = body().getByRole("button", { name: "Approve change" });
+  act(() => {
+    button.click();
+    button.click();
+  });
+  await settle();
+  const pending = calls.map((call) => call.path);
+  read.resolve(plan);
+  await settle();
+  expect(pending).toEqual([`ai/plans/${plan.id}`]);
+  expect(calls.filter((call) => call.payload)).toHaveLength(1);
+  expect(submitting).toHaveBeenCalledTimes(1);
+  expect(submitting).toHaveBeenCalledWith(operationId);
+  expect(
+    calls.some((call) => call.path === `ai/operations/${operationId}`),
+  ).toBe(true);
+});
+
+test("another tab can still invalidate an approval during revalidation", async () => {
+  const read = Promise.withResolvers<AIPlan>();
+  current = read.promise;
+  render(
+    <AIChangeReview planID={plan.id} initialPlan={plan} onComplete={mock()} />,
+  );
+  approve();
+  await settle();
+  act(() => invalidate());
+  read.resolve(plan);
+  await settle();
+  expect(calls.map((call) => call.path)).toEqual([`ai/plans/${plan.id}`]);
+  expect(body().getByText(/preview is stale/i)).toBeTruthy();
+});
+
 test("scope change during revalidation discards the response and the old preview", async () => {
   const read = Promise.withResolvers<AIPlan>();
   current = read.promise;
