@@ -307,7 +307,7 @@ test.describe.serial("Resource pins", () => {
     // The R3 invariant in its sharpest form: when the preference service
     // cannot answer, the control must not fall back to offering "Pin" as
     // though it knew this resource was unpinned.
-    await page.route("**/api/v1/preferences/pins", (route) =>
+    await page.route(/\/api\/v1\/preferences\/pins(?:\?.*)?$/, (route) =>
       route.fulfill({
         status: 503,
         contentType: "application/json",
@@ -522,7 +522,7 @@ test.describe.serial("Resource pins", () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    await page.route("**/api/v1/preferences/pins", async (route) => {
+    await page.route(/\/api\/v1\/preferences\/pins(?:\?.*)?$/, async (route) => {
       await held;
       await route.continue();
     });
@@ -549,7 +549,7 @@ test.describe.serial("Resource pins", () => {
       release = resolve;
     });
     let served = 0;
-    await page.route("**/api/v1/preferences/pins", async (route) => {
+    await page.route(/\/api\/v1\/preferences\/pins(?:\?.*)?$/, async (route) => {
       served += 1;
       if (served === 1) await held;
       await route.continue();

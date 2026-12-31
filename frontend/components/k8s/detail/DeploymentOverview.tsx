@@ -1,6 +1,7 @@
-import { SectionHeader, Timestamp } from "@/components/ui/Field.tsx";
+import { SectionHeader } from "@/components/ui/Field.tsx";
 import type { Deployment, K8sResource } from "@/lib/k8s-types.ts";
 import { ConditionsGrid } from "./ConditionsGrid.tsx";
+import { DetailTimestamp } from "./DetailAge.tsx";
 import type { InfoGridItem } from "./InfoGrid.tsx";
 import { InfoGrid } from "./InfoGrid.tsx";
 import { VulnerabilityLink } from "./VulnerabilityLink.tsx";
@@ -62,7 +63,7 @@ export function DeploymentOverview({ resource }: { resource: K8sResource }) {
     {
       label: "Created",
       value: dep.metadata.creationTimestamp ? (
-        <Timestamp iso={dep.metadata.creationTimestamp} />
+        <DetailTimestamp iso={dep.metadata.creationTimestamp} />
       ) : (
         "-"
       ),

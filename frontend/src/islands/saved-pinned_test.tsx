@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import type { PinConfig, SavedViewConfig } from "@/lib/preference-types.ts";
-import type { PinRecord, SavedViewRecord } from "@/lib/preferences.ts";
+import type { PinListItem, SavedViewListItem } from "@/lib/preferences.ts";
 import {
   act,
   body,
@@ -49,8 +49,9 @@ function json(data: unknown, status = 200): Response {
  * lands while the first request is still in flight.
  */
 function stubApi(routes: {
-  views?: SavedViewRecord[];
-  pins?: PinRecord[];
+  views?: SavedViewListItem[];
+  duplicateName?: boolean;
+  pins?: PinListItem[];
   pinsPending?: boolean;
 }) {
   calls = [];
@@ -59,14 +60,23 @@ function stubApi(routes: {
     const url = String(input);
     const method = init?.method ?? "GET";
     calls.push({ method, url, body: init?.body as string | undefined });
-    if (method === "GET" && url.endsWith("/preferences/views")) {
+    const path = url.split("?")[0];
+    if (method === "GET" && path.endsWith("/preferences/views")) {
       return json(routes.views ?? []);
     }
-    if (method === "GET" && url.endsWith("/preferences/pins")) {
+    if (method === "GET" && path.endsWith("/preferences/pins")) {
       if (routes.pinsPending) return new Promise<Response>(() => {});
       return json(routes.pins ?? []);
     }
     await new Promise<void>((resolve) => releaseWrites.push(resolve));
+    if (method === "POST" && routes.duplicateName) {
+      return Response.json(
+        {
+          error: { code: 409, message: "Duplicate", reason: "duplicate_name" },
+        },
+        { status: 409 },
+      );
+    }
     return method === "DELETE" ? new Response(null, { status: 204 }) : json({});
   }) as unknown as typeof fetch;
 }
@@ -87,18 +97,14 @@ const viewConfig = (over: Partial<SavedViewConfig> = {}): SavedViewConfig => ({
 const viewRecord = (
   id: string,
   name: string,
-  over: Partial<SavedViewRecord> = {},
+  over: Partial<SavedViewListItem> = {},
   config: Partial<SavedViewConfig> = {},
-): SavedViewRecord => ({
+): SavedViewListItem => ({
   id,
-  kind: "saved_view",
   name,
   clusterId: "local",
-  schemaVersion: 1,
   revision: 1,
   config: viewConfig(config),
-  createdAt: "2026-01-01T00:00:00Z",
-  updatedAt: "2026-01-01T00:00:00Z",
   ...over,
 });
 
@@ -107,12 +113,10 @@ const pinRecord = (
   name: string,
   clusterId = "local",
   over: Partial<PinConfig> = {},
-): PinRecord => ({
+): PinListItem => ({
   id,
-  kind: "pin",
   name,
   clusterId,
-  schemaVersion: 1,
   revision: 1,
   config: {
     schemaVersion: 1,
@@ -125,8 +129,6 @@ const pinRecord = (
     displayKind: "Pod",
     ...over,
   },
-  createdAt: "2026-01-01T00:00:00Z",
-  updatedAt: "2026-01-01T00:00:00Z",
 });
 
 beforeEach(() => {
@@ -184,6 +186,88 @@ test("SavedViews lists this table's views on the active cluster from the respons
   ).toEqual(["other"]);
 });
 
+test("SavedViews renames a compact row with its own revision and stored config", async () => {
+  const row = viewRecord("v1", "API", { revision: 7 }, { search: "orders" });
+  stubApi({ views: [row] });
+  render(
+    <SavedViews resourceKind="pods" current={current} onApply={() => {}} />,
+  );
+  await openMenu();
+  expect(calls[0].url).toEndWith(
+    "/preferences/views?compact=true&resourceKind=pods",
+  );
+  fireEvent.click(body().getByTestId("saved-view-rename"));
+  fireEvent.input(body().getByTestId("saved-view-rename-input"), {
+    target: { value: "Orders" },
+  });
+  fireEvent.click(body().getByTestId("saved-view-rename-confirm"));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(writes()[0].method).toBe("PUT");
+  expect(writes()[0].url).toEndWith("/preferences/views/v1");
+  expect(JSON.parse(writes()[0].body ?? "{}")).toEqual({
+    name: "Orders",
+    revision: row.revision,
+    config: row.config,
+  });
+  await act(async () => {
+    for (const release of releaseWrites) release();
+  });
+});
+
+test("SavedViews keeps the active table when a previous table's save finishes", async () => {
+  stubApi({});
+  const table = (resourceKind: string) => (
+    <SavedViews
+      resourceKind={resourceKind}
+      current={{ ...current, resourceKind }}
+      onApply={() => {}}
+    />
+  );
+  const { rerender } = render(table("pods"));
+  await openMenu();
+  fireEvent.click(body().getByTestId("saved-view-save"));
+  fireEvent.input(body().getByTestId("saved-view-name-input"), {
+    target: { value: "Pods" },
+  });
+  fireEvent.click(body().getByTestId("saved-view-save-confirm"));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  rerender(table("deployments"));
+  await act(async () => {
+    for (const release of releaseWrites) release();
+  });
+  expect(calls.at(-1)?.url).toEndWith("resourceKind=deployments");
+});
+
+for (const change of ["table", "cluster"]) {
+  test(`SavedViews drops an overwrite prompt when the ${change} changes`, async () => {
+    stubApi({ views: [viewRecord("v1", "API")], duplicateName: true });
+    const table = (resourceKind: string) => (
+      <SavedViews
+        resourceKind={resourceKind}
+        current={{ ...current, resourceKind }}
+        onApply={() => {}}
+      />
+    );
+    const { rerender } = render(table("pods"));
+    await openMenu();
+    fireEvent.click(body().getByTestId("saved-view-save"));
+    fireEvent.input(body().getByTestId("saved-view-name-input"), {
+      target: { value: "API" },
+    });
+    fireEvent.click(body().getByTestId("saved-view-save-confirm"));
+    await waitFor(() => expect(releaseWrites).toHaveLength(1));
+    await act(async () => releaseWrites.pop()?.());
+    await waitFor(() => body().getByTestId("saved-view-overwrite-confirm"));
+    await act(async () => {
+      if (change === "table") rerender(table("deployments"));
+      else selectedCluster.value = "remote";
+    });
+    expect(body().queryAllByTestId("saved-view-overwrite-confirm").length).toBe(
+      0,
+    );
+  });
+}
+
 test("SavedViews: two clicks on Save send one create request", async () => {
   stubApi({ views: [] });
   render(
@@ -217,7 +301,9 @@ test("SavedViews: two clicks on Save send one create request", async () => {
       sortDir: "desc",
     },
   });
-  for (const release of releaseWrites) release();
+  await act(async () => {
+    for (const release of releaseWrites) release();
+  });
 });
 
 test("SavedViews: confirming a delete sends one delete request for that view", async () => {
@@ -239,7 +325,9 @@ test("SavedViews: confirming a delete sends one delete request for that view", a
   expect(writes()).toHaveLength(1);
   expect(writes()[0].method).toBe("DELETE");
   expect(writes()[0].url).toEndWith("/api/v1/preferences/views/v1");
-  for (const release of releaseWrites) release();
+  await act(async () => {
+    for (const release of releaseWrites) release();
+  });
 });
 
 test("SavedViews: applying a view hands the parent the view's filters", async () => {
@@ -294,6 +382,7 @@ test("PinnedResources shows the active cluster's pins and hides another cluster'
   render(<PinnedResources currentPath="/workloads/pods/shop/web-1" />);
 
   await waitFor(() => body().getByTestId("pinned-row"));
+  expect(calls[0].url).toEndWith("/preferences/pins?compact=true");
   const rows = body().getAllByTestId("pinned-row");
   expect(rows.map((r: HTMLElement) => r.getAttribute("data-pin-name"))).toEqual(
     ["web-1"],

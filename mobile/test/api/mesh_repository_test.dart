@@ -40,6 +40,44 @@ ResponseBody _json(Object body, {int status = 200}) {
 }
 
 void main() {
+  test('routing snapshots nested values and keeps its own raw map', () {
+    final dest = <String, dynamic>{'host': 'api', 'weight': 80};
+    final raw = <String, dynamic>{'name': 'api'};
+    final hosts = ['api'];
+    final route = RoutingResponse.fromJson({
+      'routes': [
+        <String, dynamic>{
+          'hosts': hosts,
+          'destinations': [dest],
+          'raw': raw,
+        },
+      ],
+    }).routes.single;
+    dest['weight'] = 0;
+    raw['name'] = 'changed';
+    hosts.clear();
+    expect(route.hosts, ['api']);
+    expect(route.destinations.single.weight, 80);
+    expect(route.raw, {'name': 'api'});
+    route.raw!['name'] = 'local';
+    expect(raw['name'], 'changed');
+  });
+
+  test('routing rejects malformed route and destination maps', () {
+    final invalid = <dynamic, dynamic>{'name': 'api', 1: 'bad'};
+    for (final route in [
+      invalid,
+      invalid.cast<String, dynamic>(),
+      <String, dynamic>{'destinations': [invalid]},
+      <String, dynamic>{'destinations': [{'weight': 'bad'}]},
+    ]) {
+      expect(
+        () => RoutingResponse.fromJson({'routes': [route]}),
+        throwsA(isA<TypeError>()),
+      );
+    }
+  });
+
   group('MeshRepository.status', () {
     test('parses Istio-only detected with namespace + version', () async {
       final (:container, :mock) = _make();

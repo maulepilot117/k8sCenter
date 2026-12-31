@@ -151,6 +151,51 @@ test("createStaticHandler serves a real file with headers and content", async ()
   expect(body).toBe("<svg/>");
 });
 
+test("the public icon alone revalidates against each immutable image", async () => {
+  const dir = join(root, "public");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "favicon.svg"), "<svg/>");
+  writeFileSync(join(dir, "runtime.json"), "{}");
+  writeFileSync(join(dir, "another.svg"), "<svg/>");
+  let serve = createStaticHandler(dir, true);
+  function request(url: string, tag?: string, method = "GET") {
+    const res = makeFakeRes();
+    serve(
+      { url, method, headers: { "if-none-match": tag } } as never,
+      res as never,
+    );
+    return res;
+  }
+  const first = request("/favicon.svg");
+  expect(await first.body()).toBe("<svg/>");
+  expect(first.headers.get("Cache-Control")).toBe(
+    "public, no-cache, must-revalidate",
+  );
+  const etag = first.headers.get("ETag");
+  expect(etag).toBeDefined();
+  for (const tag of [etag, `"other", W/${etag}`, "*"]) {
+    const repeat = request("/favicon.svg?v=1", tag);
+    expect(repeat.statusCode).toBe(304);
+    expect(repeat.headers.get("ETag")).toBe(etag);
+    expect(repeat.headers.has("Content-Length")).toBe(false);
+    expect(await repeat.body()).toBe("");
+  }
+  expect(request("/favicon.svg", etag, "HEAD").statusCode).toBe(304);
+  expect(request("/favicon.svg", etag, "POST").statusCode).toBe(405);
+  for (const path of ["/runtime.json", "/another.svg", "/./favicon.svg"]) {
+    const response = request(path, "*", "HEAD");
+    expect(response.statusCode).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    expect(response.headers.has("ETag")).toBe(false);
+  }
+  writeFileSync(join(dir, "favicon.svg"), "<SVG/>");
+  serve = createStaticHandler(dir, true);
+  const changed = request("/favicon.svg", etag);
+  expect(changed.statusCode).toBe(200);
+  expect(changed.headers.get("ETag")).not.toBe(etag);
+  expect(await changed.body()).toBe("<SVG/>");
+});
+
 test("createStaticHandler answers HEAD with headers and no body", () => {
   const handler = createStaticHandler(clientDir);
   const res = makeFakeRes();
@@ -207,6 +252,7 @@ function makeFakeRes() {
     },
     end(chunk?: unknown) {
       if (typeof chunk === "string") chunks.push(Buffer.from(chunk));
+      if (Buffer.isBuffer(chunk)) chunks.push(chunk);
       ended = true;
     },
     write(chunk: Buffer | string) {

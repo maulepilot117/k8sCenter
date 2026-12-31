@@ -17,6 +17,7 @@
 
 import type { PinConfig } from "@/lib/preference-types.ts";
 import {
+  type PinListItem,
   type PinRecord,
   type PreferenceReason,
   preferenceReason,
@@ -26,7 +27,7 @@ import { selectedCluster } from "@/src/lib/cluster.ts";
 import { computed, signal } from "@/src/lib/signals.ts";
 
 /** Every pin the user owns, across all clusters. Filter before rendering. */
-export const pins = signal<PinRecord[]>([]);
+export const pins = signal<PinListItem[]>([]);
 
 /** True once a load has succeeded at least once. */
 export const pinsLoaded = signal(false);

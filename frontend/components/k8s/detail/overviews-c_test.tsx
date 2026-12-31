@@ -101,6 +101,39 @@ test("PVCOverview shows phase badge and fields, with defaults", () => {
   expect(bare.container.textContent).toContain("Storage class-");
 });
 
+test("wide pods match the first status by exact container name, including gaps", () => {
+  const containers = Array.from({ length: 80 }, (_, i) => ({
+    name: `app-${i}`,
+    image: "app",
+  }));
+  const statuses = containers
+    .slice(1)
+    .reverse()
+    .map(({ name }) => ({
+      name,
+      ready: true,
+      restartCount: 3,
+      state: { running: {} },
+    }));
+  const { container } = render(
+    <PodOverview
+      resource={res({
+        metadata: { name: "web", namespace: "shop" },
+        spec: { containers },
+        status: {
+          containerStatuses: [
+            ...statuses,
+            { ...statuses[0], restartCount: 99 },
+          ],
+        },
+      })}
+    />,
+  );
+  const rows = cells(container);
+  expect(rows[0]).toEqual(["app-0", "app", "-", "-", "0"]);
+  expect(rows[79]).toEqual(["app-79", "app", "Running", "Yes", "3"]);
+});
+
 test("PodOverview lists containers with state, ready and restarts plus vulnerability link", () => {
   const { container } = render(
     <PodOverview

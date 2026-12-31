@@ -156,7 +156,6 @@ func Normalize(clusterID string, target *DiagnosticTarget, observedAt time.Time,
 	}
 	env := normalizeEnv{src: sourceRef(clusterID, target), observedAt: observedAt, target: target}
 	if target != nil {
-		env.limits = target.Limitations
 		env.podUIDs = podUIDsByName(target.Pods)
 	}
 
@@ -172,12 +171,14 @@ type normalizeEnv struct {
 	src        SourceRef
 	observedAt time.Time
 	target     *DiagnosticTarget // nil when Normalize was given none
-	limits     []Limitation
 	podUIDs    map[string]string // pod name -> UID, for the pods the target observed
 }
 
 func normalizeResult(r Result, env normalizeEnv) CheckResult {
-	c := CheckResult{
+	status, reason := ClassifyResult(env.target, r)
+	return CheckResult{
+		Status:      status,
+		Reason:      reason,
 		CheckID:     checkIDForRule[r.RuleName],
 		Severity:    r.Severity,
 		Message:     r.Message,
@@ -188,33 +189,34 @@ func normalizeResult(r Result, env normalizeEnv) CheckResult {
 		Evidence:    evidenceFromLinks(r.Links, env.podUIDs),
 		legacy:      cloneResult(r),
 	}
+}
 
+// ClassifyResult applies the same checks as Normalize for consumers that need
+// only status and reason. It does not build evidence or a legacy wire copy.
+func ClassifyResult(target *DiagnosticTarget, r Result) (CheckStatus, string) {
 	switch {
 	case r.Status == "fail" && r.Message == timedOutMessage(r.RuleName):
-		c.Status, c.Reason = CheckInconclusive, ReasonTimedOut
+		return CheckInconclusive, ReasonTimedOut
 	case r.Status == "fail" && r.Message == internalErrorMessage(r.RuleName):
-		c.Status, c.Reason = CheckInconclusive, ReasonInternalError
+		return CheckInconclusive, ReasonInternalError
 	case r.Status != "pass" && r.Status != "warn" && r.Status != "fail":
-		c.Status, c.Reason = CheckInconclusive, ReasonSourceUnavailable
-	default:
-		c.Status, c.Reason = CheckPass, ReasonOK
-		switch r.Status {
-		case "warn":
-			c.Status, c.Reason = CheckWarn, ReasonFinding
-		case "fail":
-			c.Status, c.Reason = CheckFail, ReasonFinding
-		}
-		// A pass asserts an absence and a finding with no links cites nothing, so
-		// neither stands when an input the rule reads was never observed. A
-		// finding that links the objects it observed does.
-		lacksObservedEvidence := r.Status == "pass" || len(r.Links) == 0
-		if lacksObservedEvidence {
-			if reason, limited := limitedBy(ruleDependsOn(r.RuleName, env.target), env.limits); limited {
-				c.Status, c.Reason = CheckInconclusive, reason
-			}
+		return CheckInconclusive, ReasonSourceUnavailable
+	}
+	// A pass asserts an absence and a finding with no links cites nothing.
+	// Neither stands when an input the rule reads was never observed.
+	if target != nil && (r.Status == "pass" || len(r.Links) == 0) {
+		if reason, limited := limitedBy(ruleDependsOn(r.RuleName, target), target.Limitations); limited {
+			return CheckInconclusive, reason
 		}
 	}
-	return c
+	switch r.Status {
+	case "warn":
+		return CheckWarn, ReasonFinding
+	case "fail":
+		return CheckFail, ReasonFinding
+	default:
+		return CheckPass, ReasonOK
+	}
 }
 
 // Denormalize is the compatibility adapter back to the legacy wire. For any rs

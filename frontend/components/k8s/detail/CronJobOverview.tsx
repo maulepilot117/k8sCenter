@@ -1,6 +1,6 @@
 import { Field, SectionHeader } from "@/components/ui/Field.tsx";
-import { age } from "@/lib/format.ts";
 import type { CronJob, K8sResource } from "@/lib/k8s-types.ts";
+import { DetailAge } from "./DetailAge.tsx";
 
 export function CronJobOverview({ resource }: { resource: K8sResource }) {
   const cj = resource as CronJob;
@@ -32,9 +32,13 @@ export function CronJobOverview({ resource }: { resource: K8sResource }) {
           <Field
             label="Last schedule"
             value={
-              status?.lastScheduleTime
-                ? `${age(status.lastScheduleTime)} ago`
-                : "-"
+              status?.lastScheduleTime ? (
+                <>
+                  <DetailAge iso={status.lastScheduleTime} /> ago
+                </>
+              ) : (
+                "-"
+              )
             }
           />
           <Field label="Active jobs" value={String(activeJobs)} />

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   createReadStream,
   lstatSync,
@@ -139,9 +140,7 @@ export function resolveStaticFile(
   const ext = extname(target);
   const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
 
-  // Mirrors @fresh/core's staticFiles() immutable/no-cache split (its
-  // src/middlewares/static_files.ts): build-hashed assets get a one-year
-  // immutable cache, everything else revalidates on every request. Astro's
+  // Build-hashed assets get a one-year immutable cache. Astro's
   // equivalent of Fresh's hashed `_fresh/js/<BUILD_ID>/` bucket is the
   // `_astro/` output directory — every filename in it already embeds a
   // content hash, so it is safe to cache forever.
@@ -162,6 +161,7 @@ interface AssetSnapshot {
   resolution: StaticResolution;
   identity: Buffer;
   gzip?: Buffer;
+  etag?: string;
 }
 
 // Production ships one immutable dist tree per process. Capture the actual
@@ -170,6 +170,21 @@ interface AssetSnapshot {
 function snapshotBundles(root: string) {
   const snapshots = new Map<string, AssetSnapshot>();
   let remaining = 8 * 1024 * 1024;
+  // The only public, unversioned asset eligible for revalidation. Bind
+  // its validator to the bytes we serve, even across same-size deploys.
+  const icon = resolveStaticFile(root, "/favicon.svg", true);
+  if (icon.filePath && icon.size !== undefined && icon.size <= 64 * 1024) {
+    try {
+      const identity = readFileSync(icon.filePath);
+      if (identity.length === icon.size) {
+        const etag = `"${createHash("sha256").update(identity).digest("base64url")}"`;
+        snapshots.set("/favicon.svg", { resolution: icon, identity, etag });
+        remaining -= identity.length;
+      }
+    } catch {
+      // Fall back to the ordinary no-store path.
+    }
+  }
   let entries: string[];
   try {
     entries = readdirSync(join(root, "_astro"));
@@ -295,10 +310,26 @@ export function createStaticHandler(
       }
     }
     res.setHeader("Content-Type", resolved.contentType as string);
-    res.setHeader(
-      "Cache-Control",
-      cacheControlFor(Boolean(resolved.immutable)),
-    );
+    if (cached?.etag) {
+      res.setHeader("Cache-Control", "public, no-cache, must-revalidate");
+      res.setHeader("ETag", cached.etag);
+      const tags = req.headers?.["if-none-match"];
+      if (
+        tags?.trim() === "*" ||
+        tags
+          ?.split(",")
+          .some((tag) => tag.trim().replace(/^W\//, "") === cached.etag)
+      ) {
+        res.statusCode = 304;
+        res.end();
+        return true;
+      }
+    } else {
+      res.setHeader(
+        "Cache-Control",
+        cacheControlFor(Boolean(resolved.immutable)),
+      );
+    }
     res.setHeader("Content-Length", String(size));
     res.statusCode = 200;
 

@@ -1,7 +1,7 @@
 import { Field, SectionHeader } from "@/components/ui/Field.tsx";
-import { age } from "@/lib/format.ts";
 import type { Job, K8sResource } from "@/lib/k8s-types.ts";
 import { ConditionsTable } from "./ConditionsTable.tsx";
+import { DetailAge } from "./DetailAge.tsx";
 
 export function JobOverview({ resource }: { resource: K8sResource }) {
   const j = resource as Job;
@@ -29,12 +29,26 @@ export function JobOverview({ resource }: { resource: K8sResource }) {
           <Field label="Failed" value={String(status.failed ?? 0)} />
           <Field
             label="Start time"
-            value={status.startTime ? `${age(status.startTime)} ago` : "-"}
+            value={
+              status.startTime ? (
+                <>
+                  <DetailAge iso={status.startTime} /> ago
+                </>
+              ) : (
+                "-"
+              )
+            }
           />
           <Field
             label="Completion time"
             value={
-              status.completionTime ? `${age(status.completionTime)} ago` : "-"
+              status.completionTime ? (
+                <>
+                  <DetailAge iso={status.completionTime} /> ago
+                </>
+              ) : (
+                "-"
+              )
             }
           />
         </div>

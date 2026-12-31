@@ -115,6 +115,67 @@ function cell(kind: string, key: string, item: unknown): string {
   );
 }
 
+test("HPA targets skip status scans for wide lists of external metrics", () => {
+  const metrics = Array.from({ length: 80 }, (_, i) => ({
+    type: "External",
+    external: { metric: { name: `queue-${i}` }, target: { value: "50" } },
+  }));
+  let reads = 0;
+  const currentMetrics = metrics.map(({ type, external }) => ({
+    type,
+    external: { metric: external.metric, current: { value: "10" } },
+    get resource() {
+      reads++;
+      return undefined;
+    },
+  }));
+  expect(
+    cell("hpas", "targets", { spec: { metrics }, status: { currentMetrics } }),
+  ).toBe(metrics.map((m) => m.type).join(", "));
+  expect(reads).toBe(0);
+});
+
+test("HPA targets keep the first resource match, zero values and gaps at both widths", () => {
+  for (const length of [2, 80]) {
+    const metrics = Array.from({ length }, (_, i) => ({
+      type: "Resource",
+      resource: { name: `resource-${i}`, target: { averageUtilization: 50 } },
+    }));
+    const currentMetrics = metrics
+      .slice(1)
+      .map(({ resource }, i) => ({
+        type: "Resource",
+        resource: { name: resource.name, current: { averageUtilization: i } },
+      }))
+      .reverse();
+    const result = RESOURCE_COLUMNS.hpas
+      .find((c) => c.key === "targets")
+      ?.render?.({
+        spec: { metrics: [...metrics, { type: "External" }] },
+        status: {
+          currentMetrics: [
+            { type: "External", external: { metric: { name: "resource-0" } } },
+            ...currentMetrics,
+            {
+              type: "Resource",
+              resource: {
+                name: "resource-1",
+                current: { averageUtilization: 98 },
+              },
+            },
+          ],
+        },
+      } as unknown as K8sResource);
+    expect(result).toBe(
+      [
+        "<unknown>%/50%",
+        ...metrics.slice(1).map((_, i) => `${i}%/50%`),
+        "External",
+      ].join(", "),
+    );
+  }
+});
+
 for (const [kind, cells] of Object.entries(expected)) {
   test(`${kind} cells show the resource's values`, () => {
     expect(RESOURCE_COLUMNS[kind].map((c) => c.key)).toEqual(

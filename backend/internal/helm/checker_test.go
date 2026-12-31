@@ -472,10 +472,15 @@ func TestChecker_TriggerOneLocal(t *testing.T) {
 	}
 }
 
-type fakeAccess struct{ asked []string }
+type fakeAccess struct {
+	mu    sync.Mutex
+	asked []string
+}
 
 func (f *fakeAccess) CanAccess(_ context.Context, clusterID, _ string, _ []string, verb, resource, ns string) (bool, error) {
+	f.mu.Lock()
 	f.asked = append(f.asked, clusterID+" "+verb+" "+resource+" "+ns)
+	f.mu.Unlock()
 	if ns == "boom" {
 		return false, errors.New("SAR failed")
 	}
@@ -490,6 +495,9 @@ func TestVisibility_SecretNamespaces(t *testing.T) {
 	if err != nil || admin || !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("got %v admin=%v err=%v, want [a]", got, admin, err)
 	}
+	// SecretNamespaces joins all workers before returning. Only the result
+	// order is guaranteed, so compare the recorded calls in sorted order.
+	slices.Sort(f.asked)
 	if !slices.Equal(f.asked, []string{"local list secrets a", "local list secrets b"}) {
 		t.Errorf("asked %v", f.asked)
 	}

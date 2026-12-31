@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
+import { DetailAge } from "@/components/k8s/detail/DetailAge.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { apiGet } from "@/lib/api.ts";
-import { age } from "@/lib/format.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 interface RelatedPodsProps {
@@ -331,7 +331,7 @@ export default function RelatedPods({
                       color: "var(--text-secondary)",
                     }}
                   >
-                    {age(pod.metadata.creationTimestamp)}
+                    <DetailAge iso={pod.metadata.creationTimestamp} />
                   </span>
                 </span>
                 <span>

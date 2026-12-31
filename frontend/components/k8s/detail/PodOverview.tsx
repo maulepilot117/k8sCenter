@@ -1,6 +1,7 @@
 import { Field, SectionHeader } from "@/components/ui/Field.tsx";
 import type { K8sResource, Pod } from "@/lib/k8s-types.ts";
 import { statusColor } from "@/lib/status-colors.ts";
+import { firstBy, statusIndex } from "@/src/lib/first-by.ts";
 import { ConditionsTable } from "./ConditionsTable.tsx";
 import { ContainerResourcesTable } from "./ContainerResourcesTable.tsx";
 import { VulnerabilityLink } from "./VulnerabilityLink.tsx";
@@ -32,8 +33,12 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
   const p = resource as Pod;
   const spec = p.spec;
   const status = p.status;
+  const statuses = status?.containerStatuses;
+  const byName = statusIndex(statuses, spec.containers?.length ?? 0, (rows) =>
+    firstBy(rows, (s) => s.name),
+  );
   const imageVolumes = (spec.volumes ?? []).filter((v) => v.image);
-  const deviceHealth = (status?.containerStatuses ?? []).flatMap((cs) =>
+  const deviceHealth = (statuses ?? []).flatMap((cs) =>
     (cs.allocatedResourcesStatus ?? []).flatMap((rs) =>
       (rs.resources ?? []).map((r) => ({
         container: cs.name,
@@ -115,9 +120,9 @@ export function PodOverview({ resource }: { resource: K8sResource }) {
               </thead>
               <tbody className="divide-y divide-border-subtle">
                 {spec.containers.map((c) => {
-                  const cs = status?.containerStatuses?.find(
-                    (s) => s.name === c.name,
-                  );
+                  const cs = byName
+                    ? byName.get(c.name)
+                    : statuses?.find((s) => s.name === c.name);
                   const stateLabel = cs ? containerStateLabel(cs.state) : "-";
                   const stateVar = cs
                     ? containerStateVariant(cs.state)

@@ -162,6 +162,40 @@ func (s *PreferenceStore) List(ctx context.Context, ownerID string, kind Prefere
 	return records, nil
 }
 
+// PreferenceListItem keeps the target, revision and complete config needed to
+// apply or rename a view and to detect a replaced pin without a second read.
+type PreferenceListItem struct {
+	ID        uuid.UUID       `json:"id"`
+	Name      string          `json:"name"`
+	ClusterID string          `json:"clusterId"`
+	Revision  int64           `json:"revision"`
+	Config    json.RawMessage `json:"config"`
+}
+
+// ListCompact lists one owner's views or pins across clusters. An optional
+// resource kind narrows the chooser to one table, including its disabled rows
+// for other clusters. Layouts require separate namespace filtering.
+func (s *PreferenceStore) ListCompact(ctx context.Context, ownerID string, kind PreferenceKind, resourceKind string) ([]PreferenceListItem, error) {
+	if kind != PreferenceKindSavedView && kind != PreferenceKindPin {
+		return nil, errors.New("unsupported compact preference kind")
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, name, cluster_id, revision, config
+		FROM user_preferences
+		WHERE owner_id = $1 AND kind = $2
+		  AND ($3::text = '' OR config->>'resourceKind' = $3)
+		ORDER BY updated_at DESC`,
+		ownerID, kind, resourceKind)
+	if err != nil {
+		return nil, fmt.Errorf("query compact preferences: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PreferenceListItem, error) {
+		var item PreferenceListItem
+		err := row.Scan(&item.ID, &item.Name, &item.ClusterID, &item.Revision, &item.Config)
+		return item, err
+	})
+}
+
 // Get returns one record by id. A record owned by somebody else returns
 // ErrPreferenceNotFound, exactly as a nonexistent id does.
 func (s *PreferenceStore) Get(ctx context.Context, ownerID string, id uuid.UUID) (*PreferenceRecord, error) {

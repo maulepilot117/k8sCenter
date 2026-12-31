@@ -10,7 +10,7 @@ export interface DetailTab {
 interface DetailShellProps {
   icon?: ReactNode;
   title: string;
-  subtitle?: string;
+  subtitle?: ReactNode;
   status?: { label: string; tone: Tone };
   /** header action buttons (Scale, Restart, Edit, …) */
   actions?: ReactNode;

@@ -195,27 +195,27 @@ func graphChildren(ctx context.Context, dyn dynamic.Interface, root *unstructure
 }
 
 func graphSummary(src ai.Source, target *diagnostics.DiagnosticTarget, results []diagnostics.Result) (ai.Source, error) {
-	checks := diagnostics.Normalize(src.Scope.ClusterID, target, src.ObservedAt, results)
 	// Never forward diagnostic prose, links, or remediation. The check DTO
 	// has no warning status, so a warning cannot be reported as a pass.
 	name, status := "", ""
-	for i, check := range checks {
-		if check.Status == diagnostics.CheckInconclusive {
+	for _, result := range results {
+		checkStatus, _ := diagnostics.ClassifyResult(target, result)
+		if checkStatus == diagnostics.CheckInconclusive {
 			src.Complete = false
 		}
 		if status == "fail" {
 			continue
 		}
-		switch check.Status {
+		switch checkStatus {
 		case diagnostics.CheckFail:
-			name, status = results[i].RuleName, "fail"
+			name, status = result.RuleName, "fail"
 		case diagnostics.CheckPass:
 			if name == "" {
-				name, status = results[i].RuleName, "pass"
+				name, status = result.RuleName, "pass"
 			}
 		default:
 			if status != "unknown" {
-				name, status = results[i].RuleName, "unknown"
+				name, status = result.RuleName, "unknown"
 			}
 		}
 	}

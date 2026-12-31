@@ -3,6 +3,7 @@ package wizard
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -68,39 +69,38 @@ func (h *HPAInput) Validate() []FieldError {
 		errs = append(errs, FieldError{Field: "maxReplicas", Message: "must be between 1 and 1000"})
 	}
 
+	// Reserve the error position, not a second slice of metric errors.
+	// Scale-to-zero validation needs to know if any metric is External.
+	metricStart := len(errs)
+	hasExternal := false
+	for i, m := range h.Metrics {
+		hasExternal = hasExternal || m.Type == "External"
+		errs = validateHPAMetric(errs, i, m)
+	}
+
 	if h.MinReplicas != nil {
-		if *h.MinReplicas < 0 {
-			errs = append(errs, FieldError{Field: "minReplicas", Message: "must not be negative"})
-		} else if *h.MinReplicas == 0 && !h.hasExternalMetric() {
-			// Kubernetes only scales to zero on an Object or External metric:
-			// with no pods there is no CPU or memory to measure.
-			errs = append(errs, FieldError{Field: "minReplicas", Message: "0 (scale to zero) needs at least one External metric"})
-		} else if *h.MinReplicas > h.MaxReplicas {
-			errs = append(errs, FieldError{Field: "minReplicas", Message: "must not exceed maxReplicas"})
+		var message string
+		switch {
+		case *h.MinReplicas < 0:
+			message = "must not be negative"
+		case *h.MinReplicas == 0 && !hasExternal:
+			message = "0 (scale to zero) needs at least one External metric"
+		case *h.MinReplicas > h.MaxReplicas:
+			message = "must not exceed maxReplicas"
+		}
+		if message != "" {
+			errs = slices.Insert(errs, metricStart, FieldError{Field: "minReplicas", Message: message})
 		}
 	}
 
 	if len(h.Metrics) == 0 {
 		errs = append(errs, FieldError{Field: "metrics", Message: "at least one metric is required"})
-	} else {
-		for i, m := range h.Metrics {
-			errs = append(errs, validateHPAMetric(i, m)...)
-		}
 	}
 
 	errs = append(errs, validateTolerance("scaleUpTolerance", h.ScaleUpTolerance)...)
 	errs = append(errs, validateTolerance("scaleDownTolerance", h.ScaleDownTolerance)...)
 
 	return errs
-}
-
-func (h *HPAInput) hasExternalMetric() bool {
-	for _, m := range h.Metrics {
-		if m.Type == "External" {
-			return true
-		}
-	}
-	return false
 }
 
 func validateTolerance(field string, pct *float64) []FieldError {
@@ -110,44 +110,50 @@ func validateTolerance(field string, pct *float64) []FieldError {
 	return nil
 }
 
-// validateHPAMetric validates a single HPAMetricInput at index i.
-func validateHPAMetric(i int, m HPAMetricInput) []FieldError {
-	var errs []FieldError
-	prefix := fmt.Sprintf("metrics[%d]", i)
+// validateHPAMetric appends field errors for the metric at index i.
+func validateHPAMetric(errs []FieldError, i int, m HPAMetricInput) []FieldError {
+	// Most metrics are valid. Format the indexed path only for a failure.
+	var prefix string
+	field := func(suffix string) string {
+		if prefix == "" {
+			prefix = fmt.Sprintf("metrics[%d]", i)
+		}
+		return prefix + suffix
+	}
 
 	if m.Type == "External" {
 		if m.MetricName == "" {
-			errs = append(errs, FieldError{Field: prefix + ".metricName", Message: "is required"})
+			errs = append(errs, FieldError{Field: field(".metricName"), Message: "is required"})
 		} else if len(m.MetricName) > 253 {
-			errs = append(errs, FieldError{Field: prefix + ".metricName", Message: "must be 253 characters or fewer"})
+			errs = append(errs, FieldError{Field: field(".metricName"), Message: "must be 253 characters or fewer"})
 		}
 		if m.TargetType != "Value" && m.TargetType != "AverageValue" {
-			errs = append(errs, FieldError{Field: prefix + ".targetType", Message: "must be Value or AverageValue"})
+			errs = append(errs, FieldError{Field: field(".targetType"), Message: "must be Value or AverageValue"})
 		}
 		if m.TargetAverageValue < 1 {
-			errs = append(errs, FieldError{Field: prefix + ".targetAverageValue", Message: "must be at least 1"})
+			errs = append(errs, FieldError{Field: field(".targetAverageValue"), Message: "must be at least 1"})
 		}
 		return errs
 	}
 
 	if m.Type != "Resource" {
-		errs = append(errs, FieldError{Field: prefix + ".type", Message: "must be Resource or External"})
+		errs = append(errs, FieldError{Field: field(".type"), Message: "must be Resource or External"})
 	}
 
 	if m.ResourceName != "cpu" && m.ResourceName != "memory" {
-		errs = append(errs, FieldError{Field: prefix + ".resourceName", Message: "must be cpu or memory"})
+		errs = append(errs, FieldError{Field: field(".resourceName"), Message: "must be cpu or memory"})
 	}
 
 	if m.TargetType != "Utilization" && m.TargetType != "AverageValue" {
-		errs = append(errs, FieldError{Field: prefix + ".targetType", Message: "must be Utilization or AverageValue"})
+		errs = append(errs, FieldError{Field: field(".targetType"), Message: "must be Utilization or AverageValue"})
 	}
 
 	if m.TargetType == "Utilization" {
 		if m.TargetAverageValue < 1 || m.TargetAverageValue > 100 {
-			errs = append(errs, FieldError{Field: prefix + ".targetAverageValue", Message: "must be between 1 and 100 for Utilization (percentage)"})
+			errs = append(errs, FieldError{Field: field(".targetAverageValue"), Message: "must be between 1 and 100 for Utilization (percentage)"})
 		}
 	} else if m.TargetAverageValue < 1 {
-		errs = append(errs, FieldError{Field: prefix + ".targetAverageValue", Message: "must be at least 1"})
+		errs = append(errs, FieldError{Field: field(".targetAverageValue"), Message: "must be at least 1"})
 	}
 
 	return errs

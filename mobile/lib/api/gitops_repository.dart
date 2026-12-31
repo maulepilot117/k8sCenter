@@ -24,6 +24,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../cluster/cluster_provider.dart';
 import 'api_error.dart';
 import 'dio_client.dart';
+import 'json_object.dart';
 import 'remote_failure.dart';
 
 /// Per-tool availability flags from `/v1/gitops/status`. Mirrors
@@ -205,7 +206,7 @@ class NormalizedApp {
       syncStatus: json['syncStatus'] as String? ?? 'unknown',
       healthStatus: json['healthStatus'] as String? ?? 'unknown',
       source: src is Map
-          ? AppSource.fromJson(Map<String, dynamic>.from(src))
+          ? AppSource.fromJson(jsonObjectForRead(src))
           : const AppSource(),
       currentRevision: json['currentRevision'] as String?,
       lastSyncTime: json['lastSyncTime'] as String?,
@@ -334,14 +335,14 @@ class AppDetail {
       if (raw is! List) return null;
       return raw
           .whereType<Map<dynamic, dynamic>>()
-          .map((m) => parse(Map<String, dynamic>.from(m)))
+          .map((m) => parse(jsonObjectForRead(m)))
           .toList();
     }
 
     final rawApp = json['app'];
     return AppDetail(
       app: rawApp is Map
-          ? NormalizedApp.fromJson(Map<String, dynamic>.from(rawApp))
+          ? NormalizedApp.fromJson(jsonObjectForRead(rawApp))
           : const NormalizedApp(
               id: '',
               name: '',
@@ -409,11 +410,11 @@ class AppListResponse {
       applications: raw is List
           ? raw
               .whereType<Map<dynamic, dynamic>>()
-              .map((m) => NormalizedApp.fromJson(Map<String, dynamic>.from(m)))
+              .map((m) => NormalizedApp.fromJson(jsonObjectForRead(m)))
               .toList()
           : const <NormalizedApp>[],
       summary: summary is Map
-          ? AppListMetadata.fromJson(Map<String, dynamic>.from(summary))
+          ? AppListMetadata.fromJson(jsonObjectForRead(summary))
           : AppListMetadata.empty,
     );
   }
@@ -469,14 +470,14 @@ class NormalizedAppSet {
           ? gens.whereType<String>().toList()
           : const <String>[],
       templateSource: src is Map
-          ? AppSource.fromJson(Map<String, dynamic>.from(src))
+          ? AppSource.fromJson(jsonObjectForRead(src))
           : const AppSource(),
       templateDestination: json['templateDestination'] as String? ?? '',
       status: json['status'] as String? ?? '',
       statusMessage: json['statusMessage'] as String?,
       generatedAppCount: (json['generatedAppCount'] as num?)?.toInt() ?? 0,
       summary: summary is Map
-          ? AppListMetadata.fromJson(Map<String, dynamic>.from(summary))
+          ? AppListMetadata.fromJson(jsonObjectForRead(summary))
           : AppListMetadata.empty,
       preserveOnDeletion: json['preserveOnDeletion'] as bool? ?? false,
       createdAt: json['createdAt'] as String? ?? '',
@@ -534,7 +535,7 @@ class AppSetDetail {
     final appSet = json['appSet'];
     return AppSetDetail(
       appSet: appSet is Map
-          ? NormalizedAppSet.fromJson(Map<String, dynamic>.from(appSet))
+          ? NormalizedAppSet.fromJson(jsonObjectForRead(appSet))
           : const NormalizedAppSet(
               id: '',
               name: '',
@@ -554,15 +555,13 @@ class AppSetDetail {
       conditions: rawConds is List
           ? rawConds
               .whereType<Map<dynamic, dynamic>>()
-              .map((m) =>
-                  AppSetCondition.fromJson(Map<String, dynamic>.from(m)))
+              .map((m) => AppSetCondition.fromJson(jsonObjectForRead(m)))
               .toList()
           : const <AppSetCondition>[],
       applications: rawApps is List
           ? rawApps
               .whereType<Map<dynamic, dynamic>>()
-              .map((m) =>
-                  NormalizedApp.fromJson(Map<String, dynamic>.from(m)))
+              .map((m) => NormalizedApp.fromJson(jsonObjectForRead(m)))
               .toList()
           : const <NormalizedApp>[],
     );
@@ -697,8 +696,7 @@ class GitOpsRepository {
         if (raw is List) {
           return raw
               .whereType<Map<dynamic, dynamic>>()
-              .map((m) =>
-                  NormalizedAppSet.fromJson(Map<String, dynamic>.from(m)))
+              .map((m) => NormalizedAppSet.fromJson(jsonObjectForRead(m)))
               .toList();
         }
       }
@@ -751,7 +749,7 @@ class GitOpsRepository {
             final v = entry.value;
             if (v is Map) {
               out[entry.key.toString()] =
-                  GitCommit.fromJson(Map<String, dynamic>.from(v));
+                  GitCommit.fromJson(jsonObjectForRead(v));
             }
           }
           return out;

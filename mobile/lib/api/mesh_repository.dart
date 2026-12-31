@@ -29,6 +29,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../cluster/cluster_provider.dart';
 import 'api_error.dart';
 import 'dio_client.dart';
+import 'json_object.dart';
 import 'remote_failure.dart';
 
 /// Per-engine availability flags from `/v1/mesh/status`. Mirrors
@@ -235,7 +236,7 @@ class TrafficRoute {
       if (v is! List) return <T>[];
       return v
           .whereType<Map<dynamic, dynamic>>()
-          .map((m) => parse(Map<String, dynamic>.from(m)))
+          .map((m) => parse(jsonObjectForRead(m)))
           .toList();
     }
 
@@ -289,7 +290,7 @@ class RoutingResponse {
       routes: routes is List
           ? routes
               .whereType<Map<dynamic, dynamic>>()
-              .map((m) => TrafficRoute.fromJson(Map<String, dynamic>.from(m)))
+              .map((m) => TrafficRoute.fromJson(jsonObjectForRead(m)))
               .toList()
           : const <TrafficRoute>[],
       errors: errors is Map
@@ -384,7 +385,7 @@ class PoliciesResponse {
       policies: policies is List
           ? policies
               .whereType<Map<dynamic, dynamic>>()
-              .map((m) => MeshedPolicy.fromJson(Map<String, dynamic>.from(m)))
+              .map((m) => MeshedPolicy.fromJson(jsonObjectForRead(m)))
               .toList()
           : const <MeshedPolicy>[],
       errors: errors is Map
@@ -484,7 +485,7 @@ class MTLSPostureResponse {
       workloads: workloads is List
           ? workloads
               .whereType<Map<dynamic, dynamic>>()
-              .map((m) => WorkloadMTLS.fromJson(Map<String, dynamic>.from(m)))
+              .map((m) => WorkloadMTLS.fromJson(jsonObjectForRead(m)))
               .toList()
           : const <WorkloadMTLS>[],
       errors: errors is Map

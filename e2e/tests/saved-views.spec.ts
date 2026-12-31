@@ -421,7 +421,8 @@ test.describe.serial("Saved views", () => {
       release = resolve;
     });
     let served = 0;
-    await page.route("**/api/v1/preferences/views", async (route) => {
+    const viewList = /\/api\/v1\/preferences\/views(?:\?.*)?$/;
+    await page.route(viewList, async (route) => {
       served += 1;
       if (served === 1) await held;
       await route.continue();
@@ -447,7 +448,7 @@ test.describe.serial("Saved views", () => {
       page.locator(`[data-view-name="${name}"]`),
     ).toHaveCount(0);
 
-    await page.unroute("**/api/v1/preferences/views");
+    await page.unroute(viewList);
     await setClusterTarget(page, "local");
   });
 });
