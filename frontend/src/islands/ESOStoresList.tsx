@@ -4,18 +4,22 @@ import { ESONotDetected } from "@/components/eso/ESONotDetected.tsx";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Card } from "@/components/ui/Card.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import type { SecretStore } from "@/lib/eso-types.ts";
-import SecretStoreWizard from "@/src/islands/SecretStoreWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { filterByNamespace, selectedNamespace } from "@/src/lib/namespace.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 import { useStateRef } from "@/src/lib/use-state-ref.ts";
+import { wizardIntent } from "@/src/lib/wizard-intent.ts";
+
+const loadSecretStoreWizard = () =>
+  import("@/src/islands/SecretStoreWizard.tsx");
 
 const NAMESPACE_DEBOUNCE_MS = 300;
 
@@ -116,7 +120,12 @@ export default function ESOStoresList() {
         title="SecretStores"
         description="Namespaced SecretStores describe how ESO talks to a secret backend."
       >
-        <Button onClick={() => setWizardOpen(true)}>New SecretStore</Button>
+        <Button
+          {...wizardIntent(loadSecretStoreWizard)}
+          onClick={() => setWizardOpen(true)}
+        >
+          New SecretStore
+        </Button>
       </PageHeader>
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -212,9 +221,14 @@ export default function ESOStoresList() {
       )}
 
       {wizardOpen && (
-        <SecretStoreWizard
-          scope="namespaced"
-          onClose={() => setWizardOpen(false)}
+        <DeferredPanel
+          label="creation wizard"
+          load={loadSecretStoreWizard}
+          panelProps={{
+            scope: "namespaced" as const,
+            onClose: () => setWizardOpen(false),
+          }}
+          onDismiss={() => setWizardOpen(false)}
         />
       )}
     </div>

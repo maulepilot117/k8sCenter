@@ -4,15 +4,19 @@ import { ESONotDetected } from "@/components/eso/ESONotDetected.tsx";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Card } from "@/components/ui/Card.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
 import ResourceTable from "@/components/ui/ResourceTable.tsx";
 import { SearchBar } from "@/components/ui/SearchBar.tsx";
 import { Spinner } from "@/components/ui/Spinner.tsx";
 import { esoApi } from "@/lib/eso-api.ts";
 import type { SecretStore } from "@/lib/eso-types.ts";
-import SecretStoreWizard from "@/src/islands/SecretStoreWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
+import { wizardIntent } from "@/src/lib/wizard-intent.ts";
+
+const loadSecretStoreWizard = () =>
+  import("@/src/islands/SecretStoreWizard.tsx");
 
 export default function ESOClusterStoresList() {
   const isClient = useIsClient();
@@ -83,7 +87,10 @@ export default function ESOClusterStoresList() {
         title="ClusterSecretStores"
         description="Cluster-scoped SecretStores accessible to ExternalSecrets in any namespace."
       >
-        <Button onClick={() => setWizardOpen(true)}>
+        <Button
+          {...wizardIntent(loadSecretStoreWizard)}
+          onClick={() => setWizardOpen(true)}
+        >
           New ClusterSecretStore
         </Button>
       </PageHeader>
@@ -159,9 +166,14 @@ export default function ESOClusterStoresList() {
       )}
 
       {wizardOpen && (
-        <SecretStoreWizard
-          scope="cluster"
-          onClose={() => setWizardOpen(false)}
+        <DeferredPanel
+          label="creation wizard"
+          load={loadSecretStoreWizard}
+          panelProps={{
+            scope: "cluster" as const,
+            onClose: () => setWizardOpen(false),
+          }}
+          onDismiss={() => setWizardOpen(false)}
         />
       )}
     </div>

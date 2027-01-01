@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
-import PVCWizard from "@/src/islands/PVCWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
 import SnapshotList from "@/src/islands/SnapshotList.tsx";
-import StorageClassWizard from "@/src/islands/StorageClassWizard.tsx";
 import { formatCount, useCountSubtitle } from "@/src/lib/resource-counts.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
+import { wizardIntent } from "@/src/lib/wizard-intent.ts";
+
+const loadStorageClassWizard = () =>
+  import("@/src/islands/StorageClassWizard.tsx");
+
+const loadPVCWizard = () => import("@/src/islands/PVCWizard.tsx");
 
 function resolveTab(currentPath: string): {
   kind: string;
@@ -157,14 +162,35 @@ export default function StorageDashboard({
       }}
     >
       <PageHeader title={pageTitle} description={subtitle}>
-        <Button onClick={() => setPvcWizardOpen(true)}>New PVC</Button>
-        <Button variant="secondary" onClick={() => setScWizardOpen(true)}>
+        <Button
+          {...wizardIntent(loadPVCWizard)}
+          onClick={() => setPvcWizardOpen(true)}
+        >
+          New PVC
+        </Button>
+        <Button
+          variant="secondary"
+          {...wizardIntent(loadStorageClassWizard)}
+          onClick={() => setScWizardOpen(true)}
+        >
           New StorageClass
         </Button>
       </PageHeader>
-      {pvcWizardOpen && <PVCWizard onClose={() => setPvcWizardOpen(false)} />}
+      {pvcWizardOpen && (
+        <DeferredPanel
+          label="creation wizard"
+          load={loadPVCWizard}
+          panelProps={{ onClose: () => setPvcWizardOpen(false) }}
+          onDismiss={() => setPvcWizardOpen(false)}
+        />
+      )}
       {scWizardOpen && (
-        <StorageClassWizard onClose={() => setScWizardOpen(false)} />
+        <DeferredPanel
+          label="creation wizard"
+          load={loadStorageClassWizard}
+          panelProps={{ onClose: () => setScWizardOpen(false) }}
+          onDismiss={() => setScWizardOpen(false)}
+        />
       )}
 
       {/* Content area */}

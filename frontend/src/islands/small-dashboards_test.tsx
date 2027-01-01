@@ -17,6 +17,7 @@ import {
   render,
   settle,
   setupDom,
+  waitFor,
 } from "@/src/test-utils/render.tsx";
 
 /**
@@ -34,6 +35,9 @@ const { default: WorkloadsDashboard } = await import(
   "./WorkloadsDashboard.tsx"
 );
 const { default: ConfigDashboard } = await import("./ConfigDashboard.tsx");
+const { default: NetworkingDashboard } = await import(
+  "./NetworkingDashboard.tsx"
+);
 const { default: HPAsDashboard } = await import("./HPAsDashboard.tsx");
 const { default: PDBsDashboard } = await import("./PDBsDashboard.tsx");
 
@@ -242,8 +246,7 @@ test("hpas: heading, subtitle, New HPA wizard and table", async () => {
   expect(urls.some((u) => u.includes("/resources/hpas"))).toBe(true);
 
   fireEvent.click(body().getByRole("button", { name: /New HPA/ }));
-  await settle();
-  expect(body().getByText("Create HorizontalPodAutoscaler")).toBeTruthy();
+  await waitFor(() => body().getByText("Create HorizontalPodAutoscaler"));
   fireEvent.click(body().getByRole("button", { name: "Close" }));
   await settle();
   expect(body().queryByText("Create HorizontalPodAutoscaler")).toBeNull();
@@ -252,8 +255,7 @@ test("hpas: heading, subtitle, New HPA wizard and table", async () => {
 test("hpas: ?action=create opens the wizard once and removes the parameter", async () => {
   window.history.replaceState({}, "", "/scaling/hpas?action=create");
   render(<HPAsDashboard />);
-  await settle();
-  expect(body().getByText("Create HorizontalPodAutoscaler")).toBeTruthy();
+  await waitFor(() => body().getByText("Create HorizontalPodAutoscaler"));
   expect(window.location.search).toBe("");
 });
 
@@ -271,8 +273,7 @@ test("pdbs: heading, subtitle, New PDB wizard and table", async () => {
   expect(urls.some((u) => u.includes("/resources/pdbs"))).toBe(true);
 
   fireEvent.click(body().getByRole("button", { name: /New PDB/ }));
-  await settle();
-  expect(body().getByText("Create PodDisruptionBudget")).toBeTruthy();
+  await waitFor(() => body().getByText("Create PodDisruptionBudget"));
   fireEvent.click(body().getByRole("button", { name: "Close" }));
   await settle();
   expect(body().queryByText("Create PodDisruptionBudget")).toBeNull();
@@ -281,8 +282,7 @@ test("pdbs: heading, subtitle, New PDB wizard and table", async () => {
 test("pdbs: ?action=create opens the wizard once and removes the parameter", async () => {
   window.history.replaceState({}, "", "/scaling/pdbs?action=create");
   render(<PDBsDashboard />);
-  await settle();
-  expect(body().getByText("Create PodDisruptionBudget")).toBeTruthy();
+  await waitFor(() => body().getByText("Create PodDisruptionBudget"));
   expect(window.location.search).toBe("");
 });
 
@@ -298,4 +298,30 @@ test("a namespace change re-renders the subtitle from the counts store", async (
     resourceCounts.value = { horizontalpodautoscalers: 9 };
   });
   expect(body().getByText("9 horizontal pod autoscalers")).toBeTruthy();
+});
+
+for (const [kind, label, title] of [
+  ["services", "New Service", "Create Service"],
+  ["ingresses", "New Ingress", "Create Ingress"],
+  ["networkpolicies", "New Network Policy", "Create NetworkPolicy"],
+]) {
+  test(`${kind}: intent does not open the wizard, activation opens the selected form`, async () => {
+    render(<NetworkingDashboard currentPath={`/networking/${kind}`} />);
+    await settle();
+    const button = body().getByRole("button", { name: label });
+    fireEvent.focus(button);
+    await settle();
+    expect(body().queryByText(title)).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => body().getByText(title));
+    fireEvent.click(body().getByRole("button", { name: "Close" }));
+    expect(body().queryByText(title)).toBeNull();
+  });
+}
+
+test("networking: a create link opens once, leaving the other query parameters intact", async () => {
+  window.history.replaceState({}, "", "/networking/services?action=create&x=1");
+  render(<NetworkingDashboard currentPath="/networking/services" />);
+  await waitFor(() => body().getByText("Create Service"));
+  expect(window.location.search).toBe("?x=1");
 });

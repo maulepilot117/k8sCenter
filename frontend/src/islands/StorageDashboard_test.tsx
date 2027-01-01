@@ -9,6 +9,7 @@ import {
   render,
   settle,
   setupDom,
+  waitFor,
 } from "@/src/test-utils/render.tsx";
 
 /**
@@ -148,18 +149,24 @@ test("New PVC and New StorageClass open their wizards", async () => {
   await act(async () => {
     fireEvent.click(body().getByRole("button", { name: /New PVC/ }));
   });
-  expect(document.body.textContent).toContain("Create PersistentVolumeClaim");
+  await waitFor(() =>
+    expect(document.body.textContent).toContain("Create PersistentVolumeClaim"),
+  );
   await act(async () => {
     fireEvent.click(body().getByRole("button", { name: /New StorageClass/ }));
   });
-  expect(document.body.textContent).toContain("Create StorageClass");
+  await waitFor(() =>
+    expect(document.body.textContent).toContain("Create StorageClass"),
+  );
 });
 
 test("?action=create opens the PVC wizard, or the class wizard on that page", async () => {
   window.history.replaceState(null, "", "/storage/pvcs?action=create");
   const pvcs = render(<StorageDashboard currentPath="/storage/pvcs" />);
   await settle();
-  expect(document.body.textContent).toContain("Create PersistentVolumeClaim");
+  await waitFor(() =>
+    expect(document.body.textContent).toContain("Create PersistentVolumeClaim"),
+  );
   expect(document.body.textContent).not.toContain("Create StorageClass");
   pvcs.unmount();
   window.history.replaceState(
@@ -169,7 +176,9 @@ test("?action=create opens the PVC wizard, or the class wizard on that page", as
   );
   render(<StorageDashboard currentPath="/cluster/storageclasses" />);
   await settle();
-  expect(document.body.textContent).toContain("Create StorageClass");
+  await waitFor(() =>
+    expect(document.body.textContent).toContain("Create StorageClass"),
+  );
   expect(document.body.textContent).not.toContain(
     "Create PersistentVolumeClaim",
   );
