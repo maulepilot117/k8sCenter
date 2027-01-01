@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/kubecenter/kubecenter/internal/auth"
 	"github.com/kubecenter/kubecenter/internal/k8s"
@@ -96,7 +97,7 @@ var errReadOnly = errors.New("this resource is read-only and does not support th
 // HandleListResource calls listForRequest after authentication, the RBAC check
 // and label-selector parsing, and the adapter writes the whole response.
 type requestLister interface {
-	listForRequest(h *Handler, w http.ResponseWriter, r *http.Request, user *auth.User, ns string, sel labels.Selector, params ListParams)
+	listForRequest(h *Handler, w http.ResponseWriter, r *http.Request, user *auth.User, query url.Values, sel labels.Selector, params ListParams)
 }
 
 // Scalable indicates a resource supports scale (e.g. Deployments, StatefulSets, ReplicaSets).

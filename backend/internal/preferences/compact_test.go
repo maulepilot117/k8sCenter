@@ -10,7 +10,7 @@ import (
 )
 
 func TestCompactListPreconditions(t *testing.T) {
-	for _, path := range []string{"/preferences/views?compact=true", "/preferences/pins?compact=true"} {
+	for _, path := range []string{"/preferences/views?compact=true", "/preferences/pins?compact=true", "/preferences/pins?compact=true&projection=pin-v1"} {
 		req := endpoint{http.MethodGet, path, ""}
 		if got := do(t, &Handler{}, nil, "local", req); got.Code != http.StatusUnauthorized {
 			t.Errorf("%s: anonymous status = %d", path, got.Code)
@@ -66,6 +66,25 @@ func TestCompactListMatchesOwnedRecords(t *testing.T) {
 		if !reflect.DeepEqual(full, compact) {
 			t.Fatalf("%s: compact response changed order, identity, revision or config: %v vs %v", path, full, compact)
 		}
+	}
+	create(alice, "pins", "remote", "API", pinJSON(t, map[string]any{"uid": "new-uid"}))
+	const targets = "pins?compact=true&projection=pin-v1"
+	got := list(targets+"&ownerId="+bob.ID, 2)
+	want := list("pins?compact=true", 2)
+	for _, item := range want {
+		delete(item, "name")
+		delete(item, "revision")
+		config := item["config"].(map[string]any)
+		for _, field := range []string{"group", "version"} {
+			delete(config, field)
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("targets changed order, owner, UID or link: %v vs %v", got, want)
+	}
+	list(targets+"&resourceKind=nodes", 0)
+	if !reflect.DeepEqual(list("views?compact=true&projection=pin-v1", 3), list("views?compact=true", 3)) {
+		t.Fatal("pin projection changed saved views")
 	}
 	pods := list("views?compact=true&resourceKind=pods", 2)
 	if pods[0]["clusterId"] != "remote" || pods[1]["clusterId"] != "local" {

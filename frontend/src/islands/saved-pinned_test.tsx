@@ -115,14 +115,10 @@ const pinRecord = (
   over: Partial<PinConfig> = {},
 ): PinListItem => ({
   id,
-  name,
   clusterId,
-  revision: 1,
   config: {
     schemaVersion: 1,
     resourceKind: "pods",
-    group: "",
-    version: "",
     namespace: "shop",
     name,
     uid: `uid-${id}`,
@@ -382,13 +378,24 @@ test("PinnedResources shows the active cluster's pins and hides another cluster'
   render(<PinnedResources currentPath="/workloads/pods/shop/web-1" />);
 
   await waitFor(() => body().getByTestId("pinned-row"));
-  expect(calls[0].url).toEndWith("/preferences/pins?compact=true");
+  expect(calls[0].url).toEndWith(
+    "/preferences/pins?compact=true&projection=pin-v1",
+  );
   const rows = body().getAllByTestId("pinned-row");
   expect(rows.map((r: HTMLElement) => r.getAttribute("data-pin-name"))).toEqual(
     ["web-1"],
   );
   expect(rows[0].getAttribute("href")).toBe("/workloads/pods/shop/web-1");
   expect(body().queryByText("web-2")).toBeNull();
+  act(() => {
+    selectedCluster.value = "other";
+  });
+  await waitFor(() =>
+    expect(body().getByTestId("pinned-row").getAttribute("href")).toBe(
+      "/workloads/pods/shop/web-2",
+    ),
+  );
+  expect(body().queryByText("web-1")).toBeNull();
 });
 
 test("PinnedResources follows the pin store after mount", async () => {

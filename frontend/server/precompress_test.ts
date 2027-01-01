@@ -10,7 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync, gzipSync } from "node:zlib";
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  gunzipSync,
+  gzipSync,
+} from "node:zlib";
 import { createStaticHandler } from "./static.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "assets-"));
@@ -84,7 +89,7 @@ test("negotiates gzip only for immutable assets and rejects unavailable encoding
   expect(head("gzip,identity;q=0").status).toBe(406);
 });
 
-test("build produces lossless gzip only for hashed JS and CSS", async () => {
+test("build produces lossless sidecars only for hashed JS and CSS", async () => {
   const { precompress } = await import("./precompress.ts");
   precompress(assets);
   for (const file of [name, "test.aB-12_34.css"]) {
@@ -92,8 +97,13 @@ test("build produces lossless gzip only for hashed JS and CSS", async () => {
       gunzipSync(readFileSync(join(assets, file + ".gz"))).toString(),
     ).toBe(code);
   }
-  for (const file of ["plain.js", "test.ABCDefgh.html"])
+  for (const file of ["plain.js", "test.ABCDefgh.html"]) {
     expect(existsSync(join(assets, file + ".gz"))).toBe(false);
+    expect(existsSync(join(assets, file + ".br"))).toBe(false);
+  }
+  expect(
+    brotliDecompressSync(readFileSync(join(assets, name + ".br"))).toString(),
+  ).toBe(code);
   expect(
     head("gzip", "/_astro/test.aB-12_34.css").headers.get("Content-Type"),
   ).toBe("text/css");
@@ -105,6 +115,7 @@ test("never follows an escaped compressed variant", () => {
   writeFileSync(join(dir, "outside"), "private");
   try {
     symlinkSync(join(dir, "outside"), join(assets, file + ".gz"));
+    symlinkSync(join(dir, "outside"), join(assets, file + ".br"));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EPERM") {
       console.warn("symlink creation unavailable");
@@ -112,7 +123,17 @@ test("never follows an escaped compressed variant", () => {
     }
     throw e;
   }
-  expect(head("gzip", "/_astro/" + file).encoding).toBeUndefined();
+  expect(head("gzip,br", "/_astro/" + file).encoding).toBeUndefined();
+  const res = { statusCode: 0, end() {}, setHeader() {} };
+  createStaticHandler(root, true)(
+    {
+      url: "/_astro/" + file,
+      method: "HEAD",
+      headers: { "accept-encoding": "br,gzip,identity;q=0" },
+    } as never,
+    res as never,
+  );
+  expect(res.statusCode).toBe(406);
 });
 
 test("normalized asset aliases cannot serve the raw sidecar or skip negotiation", () => {
@@ -126,7 +147,7 @@ test("normalized asset aliases cannot serve the raw sidecar or skip negotiation"
 });
 
 test("whitespace and duplicate quality values cannot override an explicit refusal", () => {
-  expect(head("gzip;q=1, gzip;q=0, *;q=1").encoding).toBeUndefined();
+  expect(head("gzip;q=1, gzip;q=0, br;q=0, *;q=1").encoding).toBeUndefined();
   expect(head("gzip ; q = 0.9,identity;q=0.1").encoding).toBe("gzip");
 });
 
@@ -134,6 +155,7 @@ test("immutable image stores validated bytes and never exposes a compressed sibl
   const file = "cached.abcdefgh.js";
   writeFileSync(join(assets, file), code);
   writeFileSync(join(assets, file + ".gz"), gzipSync(code));
+  writeFileSync(join(assets, file + ".br"), brotliCompressSync(code));
   const serve = createStaticHandler(root, true);
   writeFileSync(join(assets, file), "later file");
   const result: {
@@ -161,6 +183,10 @@ test("immutable image stores validated bytes and never exposes a compressed sibl
   expect(result.body?.toString()).toBe(code);
   expect(get("", "gzip")).toBe(true);
   expect(gunzipSync(result.body as Buffer).toString()).toBe(code);
+  expect(get("", "gzip,br")).toBe(true);
+  expect(brotliDecompressSync(result.body as Buffer).toString()).toBe(code);
+  expect(get(".br", "br")).toBe(true);
+  expect(result.statusCode).toBe(404);
   expect(get(".gz", "gzip")).toBe(true);
   expect(result.statusCode).toBe(404);
   expect(get("/../escape", "gzip")).toBe(true);
@@ -204,4 +230,43 @@ test("an internal directory alias keeps its target's no-store policy", () => {
     res as never,
   );
   expect(res.statusCode).toBe(404);
+});
+
+test("negotiates Brotli, gzip and identity by quality without exposing siblings", () => {
+  const file = "rank.ABCd_987.js";
+  const url = "/_astro/" + file;
+  writeFileSync(join(assets, file), code);
+  writeFileSync(join(assets, file + ".br"), brotliCompressSync(code));
+  writeFileSync(join(assets, file + ".gz"), gzipSync(code));
+  for (const accept of [
+    "gzip, br",
+    "*",
+    "Br;q=0.8,gzip;q=0.2",
+    "gzip;q=0,*;q=1",
+  ])
+    expect(head(accept, url).encoding).toBe("br");
+  for (const accept of [
+    "br;q=0,gzip",
+    "br;q=0.2,gzip;q=0.8",
+    "br,br;q=0,*;q=1",
+  ])
+    expect(head(accept, url).encoding).toBe("gzip");
+  expect(head("br;q=0.5,identity", url).encoding).toBeUndefined();
+  expect(head("br;q=bad,*;q=0", url).status).toBe(406);
+  expect(head("br", "/./_astro/" + file + ".br").status).toBe(404);
+  rmSync(join(assets, file + ".br"));
+  expect(head("gzip,br", url).encoding).toBe("gzip");
+  expect(head("br,identity;q=0", url).status).toBe(406);
+});
+
+test("build rejects stale siblings even when compression would be skipped", async () => {
+  const { precompress } = await import("./precompress.ts");
+  for (const suffix of [".br", ".gz"]) {
+    const fixture = mkdtempSync(join(dir, "stale-"));
+    const asset = join(fixture, name);
+    writeFileSync(asset, "x");
+    writeFileSync(asset + suffix, "old");
+    expect(() => precompress(fixture)).toThrow();
+    expect(readFileSync(asset + suffix, "utf8")).toBe("old");
+  }
 });

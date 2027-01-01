@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -97,10 +98,9 @@ func readNativeCursor(aead cipher.AEAD, token string, scope []byte) (nativeCurso
 
 // HandleListResource already checked list access. Every page also runs a
 // new impersonated list, so even a cached allow cannot outlive a revocation.
-func (h *Handler) listNative(w http.ResponseWriter, r *http.Request, user *auth.User, clusterID string, adapter ResourceAdapter, sel labels.Selector, params ListParams) {
+func (h *Handler) listNative(w http.ResponseWriter, r *http.Request, user *auth.User, clusterID string, adapter ResourceAdapter, sel labels.Selector, params ListParams, q url.Values) {
 	ctx, cancel := context.WithTimeout(r.Context(), remoteListTimeout)
 	defer cancel()
-	q := r.URL.Query()
 	var filter podPhaseFilter
 	if adapter.Kind() == "pods" {
 		var err error
