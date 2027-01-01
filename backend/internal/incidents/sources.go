@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"log/slog"
 	"slices"
 	"sort"
@@ -656,6 +658,45 @@ type eventListPayload struct {
 	Truncated bool           `json:"truncated"`
 }
 
+// Stop a large projection as soon as this rung cannot fit. Never return
+// a partial encoding, even if serialization fails after a successful write.
+type eventJSONBuffer struct {
+	data  []byte
+	limit int
+}
+
+func (b *eventJSONBuffer) Write(p []byte) (int, error) {
+	if len(p) > b.limit-len(b.data) {
+		return 0, io.ErrShortWrite
+	}
+	b.data = append(b.data, p...)
+	return len(p), nil
+}
+
+func marshalEventList(payload eventListPayload, minimum, limit int) ([]byte, error) {
+	if minimum < 64<<10 {
+		return json.Marshal(payload)
+	}
+	// Avoid growing a temporary large JSON document and cloning it.
+	// The allowance for keys and timestamps is only a capacity hint.
+	// Sparse summaries often carry just a message and timestamp.
+	hint := minimum + 96*len(payload.Events)
+	for i := range payload.Events {
+		s := &payload.Events[i]
+		if s.FirstTimestamp != nil || s.EventTime != nil || s.InvolvedObject != (eventObjectRef{}) {
+			hint += 160
+		}
+	}
+	buf := eventJSONBuffer{
+		data:  make([]byte, 0, min(limit, hint)),
+		limit: limit,
+	}
+	if err := jsonv2.MarshalWrite(&buf, payload, json.DefaultOptionsV1()); err != nil {
+		return nil, err
+	}
+	return buf.data, nil
+}
+
 type eventSummary struct {
 	Type            string         `json:"type,omitempty"`
 	Reason          string         `json:"reason,omitempty"`
@@ -672,6 +713,13 @@ type eventObjectRef struct {
 	Kind string `json:"kind,omitempty"`
 	Name string `json:"name,omitempty"`
 	UID  string `json:"uid,omitempty"`
+}
+
+func eventJSONMinimum(s *eventSummary) int {
+	ref := s.InvolvedObject
+	n := len(s.Type) + len(s.Reason) + len(s.Message) + len(s.SourceComponent) + len(ref.Kind) + len(ref.Name) + len(ref.UID)
+	// The v1 encoder always expands these HTML characters to six bytes.
+	return n + 5*(strings.Count(s.Message, "<")+strings.Count(s.Message, ">")+strings.Count(s.Message, "&"))
 }
 
 // projectedEvents is projectEvents' result.
@@ -713,8 +761,10 @@ func projectEvents(r *Redactor, events []corev1.Event, tuples []string, more, se
 		tuples = append([]string(nil), tuples...)
 	}
 	sort.Strings(tuples)
-	digestInput, _ := json.Marshal(tuples)
-	sum := sha256.Sum256(digestInput)
+	// MarshalWrite produces the exact v1 bytes without a trailing newline.
+	// A string slice is always encodable and the hash writer never fails.
+	digest := sha256.New()
+	_ = jsonv2.MarshalWrite(digest, tuples, json.DefaultOptionsV1())
 
 	truncated := more
 	var countCut, sizeCut bool
@@ -756,12 +806,8 @@ func projectEvents(r *Redactor, events []corev1.Event, tuples []string, more, se
 	// escaping can only grow them. Skip only provably impossible rungs
 	// of the original halving ladder. The final marshal remains authoritative.
 	var minimum [maxEventsPerCapture + 1]int
-	for i, s := range summaries {
-		ref := s.InvolvedObject
-		minimum[i+1] = minimum[i] + len(s.Type) + len(s.Reason) + len(s.Message) + len(s.SourceComponent) + len(ref.Kind) + len(ref.Name) + len(ref.UID)
-		// The standard JSON encoder always expands these HTML characters
-		// to six bytes. Count those extra bytes before attempting a marshal.
-		minimum[i+1] += 5 * (strings.Count(s.Message, "<") + strings.Count(s.Message, ">") + strings.Count(s.Message, "&"))
+	for i := range summaries {
+		minimum[i+1] = minimum[i] + eventJSONMinimum(&summaries[i])
 	}
 	for len(payload.Events) > 0 && minimum[len(payload.Events)] > r.maxBytes {
 		truncated, sizeCut = true, true
@@ -771,7 +817,7 @@ func projectEvents(r *Redactor, events []corev1.Event, tuples []string, more, se
 	for {
 		payload.Truncated = truncated
 		var err error
-		b, err = json.Marshal(payload)
+		b, err = marshalEventList(payload, minimum[len(payload.Events)], r.maxBytes)
 		if err == nil && len(b) <= r.maxBytes {
 			break
 		}
@@ -793,7 +839,7 @@ func projectEvents(r *Redactor, events []corev1.Event, tuples []string, more, se
 	meta.Truncated = meta.Truncated || truncated
 	finishRules(&meta)
 
-	out := projectedEvents{payload: b, meta: meta, digest: hex.EncodeToString(sum[:]), countCut: countCut, sizeCut: sizeCut}
+	out := projectedEvents{payload: b, meta: meta, digest: hex.EncodeToString(digest.Sum(nil)), countCut: countCut, sizeCut: sizeCut}
 	if !newest.IsZero() {
 		at := newest.UTC()
 		out.observedAt = &at
