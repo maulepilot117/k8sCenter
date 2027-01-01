@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -88,7 +89,8 @@ func TestControllerInventoryStream(t *testing.T) {
 			}))
 			defer srv.Close()
 			factory := &ClientFactory{baseConfig: &rest.Config{Host: srv.URL + "/proxy"}}
-			client, err := factory.DynamicClientForUser("alice", []string{"team"})
+			router := NewClusterRouter(factory, nil, "", slog.Default())
+			client, err := router.DynamicClientForCluster(ctx, "local", "alice", []string{"team"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -178,13 +180,14 @@ func TestControllerInventoryClientParity(t *testing.T) {
 	}))
 	defer srv.Close()
 	f := &ClientFactory{baseConfig: &rest.Config{Host: srv.URL + "/prefix"}}
+	router := NewClusterRouter(f, nil, "", slog.Default())
 	for _, user := range []string{"alice", "bob", "", "alice"} {
 		client := f.BaseDynamicClient()
 		group := ""
 		if user != "" {
 			group = user + "-group"
 			var err error
-			client, err = f.DynamicClientForUser(user, []string{group})
+			client, err = router.DynamicClientForCluster(t.Context(), "local", user, []string{group})
 			if err != nil {
 				t.Fatal(err)
 			}
