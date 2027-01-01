@@ -45,12 +45,24 @@ func readLogTail(ctx context.Context, stream io.Reader) ([]string, bool) {
 	// Reuse scratch space across fragmented lines in this request only.
 	// Keep the first 64 KiB in exact reader-sized fragments. Growing
 	// earlier wastes up to 24 KiB on a single medium-sized line. For
-	// longer lines, group each subsequent 64 KiB into four allocations.
+	// longer lines, keep four allocations per 64 KiB block with at
+	// most two unused fragments and exact storage at each boundary.
 	const block = 64 << 10
 	const initial = block / fragment
-	sizes := [...]int{fragment, 2 * fragment, 4 * fragment, fragment}
+	sizes := [...]int{fragment, 3 * fragment, 3 * fragment, fragment}
 	var chunks [initial + (maxLine/block-1)*len(sizes)][]byte
 	var pending, used int
+	// Grow from observed rows only. Double large tails to avoid repeatedly
+	// copying them. If a dense batch already fills that space, leave some
+	// room for the next read without reserving beyond the API's row cap.
+	reserve := func(extra int) {
+		n := len(lines) + extra
+		if n > cap(lines) && n > 512 && n <= 10000 {
+			grown := make([]string, len(lines), min(10000, max(n+n/4, 2*cap(lines))))
+			copy(grown, lines)
+			lines = grown
+		}
+	}
 	for {
 		if (pending != 0 || len(lines)%100 == 0) && ctx.Err() != nil {
 			return nil, true
@@ -103,9 +115,30 @@ func readLogTail(ctx context.Context, stream io.Reader) ([]string, bool) {
 			used = 0
 			pending = 0
 		}
+		reserve(1)
 		lines = append(lines, strings.TrimSuffix(line, "\r"))
 		if err != nil {
 			return lines, err != io.EOF
+		}
+		// Copy dense runs of complete records together. The string is
+		// immutable and request-local. Leave a partial line in the reader.
+		if reader.Buffered() < fragment/2 {
+			continue
+		}
+		rest, _ := reader.Peek(reader.Buffered())
+		count := bytes.Count(rest, []byte{'\n'})
+		if count < 2 {
+			continue
+		}
+		end := bytes.LastIndexByte(rest, '\n')
+		reserve(count)
+		records := string(rest[:end])
+		_, _ = reader.Discard(end + 1)
+		for record := range strings.SplitSeq(records, "\n") {
+			if len(lines)%100 == 0 && ctx.Err() != nil {
+				return nil, true
+			}
+			lines = append(lines, strings.TrimSuffix(record, "\r"))
 		}
 	}
 }
