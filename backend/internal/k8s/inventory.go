@@ -29,17 +29,35 @@ func WalkInventory(ctx context.Context, resource dynamic.ResourceInterface, opts
 	return walkInventory(ctx, resource, opts, visit)
 }
 
-// WalkControllerInventory uses standard Kubernetes pages for controller
-// resources projected as they arrive. Large reports keep WalkInventory's
-// smaller limit. Neither walk publishes an incomplete snapshot.
-func WalkControllerInventory(ctx context.Context, resource dynamic.ResourceInterface, visit func(*unstructured.Unstructured)) error {
-	return walkInventory(ctx, resource, metav1.ListOptions{Limit: RemoteListPageSize}, visit)
+// Both buffered and streamed LISTs must stay on the same snapshot.
+type inventoryCursor struct {
+	version string
+	seen    map[string]struct{}
+}
+
+func (c *inventoryCursor) advance(opts *metav1.ListOptions, version, next string) error {
+	if opts.Continue != "" && version != c.version {
+		return errors.New("inventory resource version changed between pages")
+	}
+	if next != "" {
+		if _, ok := c.seen[next]; ok {
+			return errors.New("repeated inventory continuation token")
+		}
+		if c.seen == nil {
+			c.seen = make(map[string]struct{})
+		}
+		c.seen[next] = struct{}{}
+	}
+	c.version = version
+	// The cursor pins the snapshot. A resourceVersion on a continuation
+	// request can be rejected by the API server.
+	opts.Continue, opts.ResourceVersion, opts.ResourceVersionMatch = next, "", ""
+	return nil
 }
 
 func walkInventory(ctx context.Context, resource dynamic.ResourceInterface, opts metav1.ListOptions, visit func(*unstructured.Unstructured)) error {
 	opts.Continue = ""
-	var version string
-	seen := make(map[string]struct{})
+	var cursor inventoryCursor
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -48,27 +66,18 @@ func walkInventory(ctx context.Context, resource dynamic.ResourceInterface, opts
 		if err != nil {
 			return err
 		}
-		if opts.Continue != "" && page.GetResourceVersion() != version {
-			return errors.New("inventory resource version changed between pages")
+		if err := cursor.advance(&opts, page.GetResourceVersion(), page.GetContinue()); err != nil {
+			return err
 		}
-		version = page.GetResourceVersion()
 		for i := range page.Items {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			visit(&page.Items[i])
 		}
-		next := page.GetContinue()
-		if next == "" {
+		if opts.Continue == "" {
 			return ctx.Err()
 		}
-		if _, ok := seen[next]; ok {
-			return errors.New("repeated inventory continuation token")
-		}
-		seen[next] = struct{}{}
-		// The cursor pins the snapshot. A resourceVersion on a continuation
-		// request can be rejected by the API server.
-		opts.Continue, opts.ResourceVersion, opts.ResourceVersionMatch = next, "", ""
 	}
 }
 

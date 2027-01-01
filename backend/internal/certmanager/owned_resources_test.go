@@ -15,9 +15,20 @@ import (
 )
 
 type childPages struct {
-	dynamic.ResourceInterface
+	dynamic.NamespaceableResourceInterface
 	failure error
 	calls   int
+}
+
+func (p *childPages) Resource(schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return p
+}
+
+func (p *childPages) Namespace(ns string) dynamic.ResourceInterface {
+	if ns != "demo" {
+		panic("unexpected namespace")
+	}
+	return p
 }
 
 func (p *childPages) List(_ context.Context, o metav1.ListOptions) (*unstructured.UnstructuredList, error) {
@@ -45,15 +56,23 @@ func (p *childPages) List(_ context.Context, o metav1.ListOptions) (*unstructure
 	return page, nil
 }
 
+func TestOwnedResourcesRequiresNamespace(t *testing.T) {
+	p := &childPages{}
+	got, err := ownedResources(t.Context(), p, ChallengeGVR, "", map[string]bool{"current": true}, normalizeChallenge)
+	if err == nil || got == nil || len(got) != 0 || p.calls != 0 {
+		t.Fatalf("expected empty result and no requests, got %v, %v, %d calls", got, err, p.calls)
+	}
+}
+
 func TestOwnedResources(t *testing.T) {
 	for _, failure := range []error{nil, apierrors.NewResourceExpired("expired"), apierrors.NewForbidden(schema.GroupResource{Resource: "orders"}, "", nil)} {
 		p := &childPages{failure: failure}
 		project := func(i *unstructured.Unstructured) string { return i.GetName() }
-		_, err := ownedResources(t.Context(), p, "demo", nil, project)
+		_, err := ownedResources(t.Context(), p, OrderGVR, "demo", nil, project)
 		if err != nil || p.calls != 0 {
 			t.Fatal("listed without eligible parents")
 		}
-		got, err := ownedResources(t.Context(), p, "demo", map[string]bool{"current": true}, project)
+		got, err := ownedResources(t.Context(), p, OrderGVR, "demo", map[string]bool{"current": true}, project)
 		if p.calls != 2 || err != failure || got == nil {
 			t.Fatalf("unexpected result: %v %v", got, err)
 		}

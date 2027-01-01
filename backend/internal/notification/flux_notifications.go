@@ -142,7 +142,7 @@ func buildStringSliceSpec(ss []string) []interface{} {
 // normalizes each item using the provided function.
 func listResources[T any](ctx context.Context, dynClient dynamic.Interface, gvr schema.GroupVersionResource, normalize func(*unstructured.Unstructured) T) ([]T, error) {
 	items := []T{}
-	err := k8s.WalkControllerInventory(ctx, dynClient.Resource(gvr).Namespace(metav1.NamespaceAll), func(obj *unstructured.Unstructured) {
+	err := k8s.WalkControllerInventory(ctx, dynClient, gvr, metav1.NamespaceAll, func(obj *unstructured.Unstructured) {
 		items = append(items, normalize(obj))
 	})
 	if err != nil {
