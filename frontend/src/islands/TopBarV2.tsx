@@ -14,6 +14,11 @@ import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
+// Only the palette builds the index with the current user's permissions.
+function preloadCommands() {
+  void import("../lib/command-index.ts").catch(() => {});
+}
+
 export default function TopBarV2() {
   const {
     user: userSignal,
@@ -124,6 +129,8 @@ export default function TopBarV2() {
         <button
           type="button"
           aria-label="Search"
+          onFocus={preloadCommands}
+          onPointerEnter={preloadCommands}
           className="flex items-center gap-2 md:min-w-[180px] max-md:mr-auto"
           onClick={() => {
             globalThis.dispatchEvent(new CustomEvent("open-command-palette"));

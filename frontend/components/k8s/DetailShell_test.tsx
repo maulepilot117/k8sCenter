@@ -30,6 +30,30 @@ function Harness() {
   );
 }
 
+test("keyboard and pointer intent warm only inactive tabs without selecting them", () => {
+  const onIntent = mock(() => {});
+  const onTab = mock(() => {});
+  render(
+    <DetailShell
+      title="t"
+      tabs={TABS.map((tab) => ({ ...tab, onIntent }))}
+      active="overview"
+      onTab={onTab}
+    >
+      <p>overview body</p>
+    </DetailShell>,
+  );
+  const q = body();
+  fireEvent.focus(q.getByRole("tab", { name: "Overview" }));
+  expect(onIntent).not.toHaveBeenCalled();
+  const yaml = q.getByRole("tab", { name: "YAML" });
+  fireEvent.focus(yaml);
+  fireEvent.pointerOver(yaml);
+  expect(onIntent).toHaveBeenCalledTimes(2);
+  expect(onTab).not.toHaveBeenCalled();
+  expect(yaml.getAttribute("aria-selected")).toBe("false");
+});
+
 test("clicking a tab shows its content and marks it selected", () => {
   render(<Harness />);
   const q = body();

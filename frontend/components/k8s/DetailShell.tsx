@@ -5,6 +5,7 @@ import StatusBadge, { type Tone } from "@/components/ui/glass/StatusBadge.tsx";
 export interface DetailTab {
   id: string;
   label: string;
+  onIntent?: () => void;
 }
 
 interface DetailShellProps {
@@ -123,6 +124,8 @@ export default function DetailShell({
                 type="button"
                 role="tab"
                 aria-selected={on}
+                onFocus={on ? undefined : t.onIntent}
+                onPointerEnter={on ? undefined : t.onIntent}
                 onClick={() => onTab(t.id)}
                 style={{
                   padding: "8px 16px",
