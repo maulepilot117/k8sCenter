@@ -111,7 +111,7 @@ function dashboardText({ dashboards, grafana }: MonitoringStatusData): string {
   if (dashboards.error) return `Could not be added: ${dashboards.error}`;
   if (dashboards.provisioned) return `${dashboards.count} added by k8sCenter`;
   return grafana.available
-    ? "None added by k8sCenter: no Grafana provisioning token is set"
+    ? "API provisioning off. Bundled dashboards are available in k8sCenter."
     : "None added by k8sCenter";
 }
 
