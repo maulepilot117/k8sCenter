@@ -17,7 +17,21 @@ const authLimits = [
   ["/setup", 255000, 83500, 22],
   ["/passkey-required", 269000, 90300, 25],
 ];
+const networkingRoutes = [
+  "/networking",
+  "/networking/cilium-policies",
+  "/networking/cni",
+  "/networking/endpointslices",
+  "/networking/flows",
+  "/networking/ingresses",
+  "/networking/networkpolicies",
+  "/networking/services",
+];
+const editorRoutes = ["/tools/yaml-apply", "/helm/install"];
 const limits = [
+  ["/tools/yaml-apply", 975000, 310000, 73],
+  ["/helm/install", 785000, 247000, 57],
+  ...networkingRoutes.map((route) => [route, 665000, 212000, 83]),
   ["/workloads/pods", 500000, 175000, 69],
   ["/workloads/deployments/demo/example", 530000, 170000, 72],
   ["/workloads/pods/demo/example", 575000, 185000, 82],
@@ -53,7 +67,7 @@ function checkRoute(route, sample, decoded, encoded, requests) {
     sample.decoded > decoded ||
     sample.encoded > encoded ||
     sample.requests > requests ||
-    sample.editor ||
+    (sample.editor && !editorRoutes.includes(route)) ||
     sample.invalid
   ) {
     throw new Error(
@@ -148,12 +162,22 @@ async function measure(browser, origin, route, decoded, encoded, requests) {
 }
 // Production bundle, synthetic user and loopback-only traffic. No real API
 // requests or session material. Require the row to change after keyboard input.
-async function interaction(browser, origin, route) {
+async function interaction(browser, origin, route, latency = 0) {
   const page = await browser.newPage({ serviceWorkers: "block" });
   const errors = [];
   trackScriptFailures(page, errors);
   page.on("pageerror", (error) => errors.push(error.message));
   page.setDefaultTimeout(8000);
+  if (latency) {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Network.enable");
+    await session.send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency,
+      downloadThroughput: 2_000_000,
+      uploadThroughput: 1_000_000,
+    });
+  }
   const deployment = route === "/workloads/deployments/demo/example";
   if (deployment) {
     const session = await page.context().newCDPSession(page);
@@ -322,7 +346,7 @@ async function interaction(browser, origin, route) {
       await page.keyboard.type("kind: Pod");
       await editor.filter({ hasText: "kind: Pod" }).waitFor();
       const elapsed = Math.round(performance.now() - opened);
-      console.log(route, "first edit ms", elapsed);
+      console.log(route, "first edit ms", elapsed, "latency ms", latency);
       if (elapsed > 5000)
         throw new Error("YAML editor readiness budget exceeded");
     } else if (route === "/workloads/pods/demo/example") {
@@ -394,7 +418,7 @@ async function interaction(browser, origin, route) {
 
 // Playwright's HTTP routing disables Chromium's cache. Use a separate
 // context with a loopback-only proxy bypass and server-side API fixtures.
-async function warmNavigation(browser, origin) {
+async function warmNavigation(browser, origin, routes) {
   const page = await browser.newPage({
     serviceWorkers: "block",
     proxy: { server: "http://127.0.0.1:1", bypass: "127.0.0.1" },
@@ -404,31 +428,32 @@ async function warmNavigation(browser, origin) {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.routeWebSocket("**/*", () => {});
   try {
-    for (const route of ["/backup", "/backup/backups"]) {
+    for (const [index, route] of routes.entries()) {
       const res = await page.goto(origin + route, { waitUntil: "networkidle" });
       if (!res.ok() || new URL(page.url()).pathname !== route)
         throw new Error("Warm navigation failed");
+      if (index === 0) continue;
+      const warm = await page.evaluate(() => {
+        const scripts = performance
+          .getEntriesByType("resource")
+          .filter((r) => new URL(r.name).pathname.endsWith(".js"));
+        return {
+          bytes: scripts.reduce((n, r) => n + r.transferSize, 0),
+          total: scripts.length,
+          cached: scripts.filter(
+            (r) => r.transferSize === 0 && r.decodedBodySize > 0,
+          ).length,
+        };
+      });
+      console.log("Warm navigation", route, warm);
+      if (
+        errors.length ||
+        !warm.cached ||
+        warm.cached < warm.total * 0.8 ||
+        warm.bytes > 50000
+      )
+        throw new Error("Warm JS cache budget failed: " + errors.join(", "));
     }
-    const warm = await page.evaluate(() => {
-      const scripts = performance
-        .getEntriesByType("resource")
-        .filter((r) => new URL(r.name).pathname.endsWith(".js"));
-      return {
-        bytes: scripts.reduce((n, r) => n + r.transferSize, 0),
-        total: scripts.length,
-        cached: scripts.filter(
-          (r) => r.transferSize === 0 && r.decodedBodySize > 0,
-        ).length,
-      };
-    });
-    console.log("Warm backup navigation", warm);
-    if (
-      errors.length ||
-      !warm.cached ||
-      warm.cached < warm.total * 0.8 ||
-      warm.bytes > 50000
-    )
-      throw new Error("Warm JS cache budget failed: " + errors.join(", "));
   } finally {
     await page.close();
   }
@@ -487,7 +512,11 @@ async function run() {
     ]);
     browser = await chromium.launch();
     for (const entry of limits) await measure(browser, origin, ...entry);
-    await warmNavigation(browser, origin);
+    await warmNavigation(browser, origin, ["/backup", "/backup/backups"]);
+    await warmNavigation(browser, origin, [...networkingRoutes, networkingRoutes[0]]);
+    for (const route of editorRoutes)
+      await warmNavigation(browser, origin, [route, route]);
+    await interaction(browser, origin, "/tools/yaml-apply", 50);
     for (const path of [
       "/workloads/deployments/demo/example",
       "/tools/yaml-apply",
