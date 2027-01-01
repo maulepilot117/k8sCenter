@@ -93,6 +93,12 @@ func (s *AIStore) Agents(ctx context.Context, id string, limit int, offset int64
 	args := []any{limit, offset}
 	if id != "" {
 		query = agentColumns + "WHERE a.id=$3 ORDER BY r.revision DESC LIMIT $1 OFFSET $2"
+		if offset > 0 {
+			// SaveAgent appends exactly head+1 in the same transaction and
+			// history is immutable. Seek from this statement's head snapshot
+			// so concurrent publications retain numbered-page semantics.
+			query = agentColumns + "WHERE a.id=$3 AND r.revision <= (SELECT head FROM ai_agents WHERE id=$3) - $2::bigint ORDER BY r.revision DESC LIMIT $1"
+		}
 		args = append(args, id)
 	}
 	rows, err := s.db.Pool.Query(ctx, query, args...)
