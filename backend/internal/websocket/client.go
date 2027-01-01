@@ -65,6 +65,9 @@ type Client struct {
 	hub  *Hub
 	conn *websocket.Conn
 	send chan outboundFrame
+	// ReadPump writes auth_ok synchronously. Keep its deadline and entire
+	// message serialized with queued data, independently of queue accounting.
+	writeMu sync.Mutex
 	// ReadPump can send errors concurrently with the hub closing the queue.
 	sendMu      sync.Mutex
 	closed      bool
@@ -215,9 +218,8 @@ func (c *Client) WritePump() {
 	for {
 		select {
 		case message, ok := <-c.send:
-			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if !ok {
-				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
+				c.conn.WriteControl(websocket.CloseMessage, nil, time.Now().Add(writeWait))
 				return
 			}
 			c.consumed(message)
@@ -226,8 +228,7 @@ func (c *Client) WritePump() {
 			}
 
 		case <-ticker.C:
-			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait)); err != nil {
 				return
 			}
 		}
@@ -237,9 +238,12 @@ func (c *Client) WritePump() {
 // Keep one writer per client. A failed segment ends WritePump and closes
 // the connection rather than flushing a partial message as a complete one.
 func (c *Client) writeFrame(frame outboundFrame) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	if frame.invalid != nil && frame.invalid.Load() {
 		return nil // revoked, replaced or unsubscribed while queued
 	}
+	c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 	if frame.tail == nil {
 		return c.conn.WriteMessage(websocket.TextMessage, frame.head)
 	}
@@ -287,8 +291,7 @@ func (c *Client) waitForAuth() bool {
 	}
 
 	data := mustJSON(OutgoingMessage{Type: MsgTypeAuthOK})
-	c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+	if err := c.writeFrame(outboundFrame{head: data}); err != nil {
 		return false
 	}
 
