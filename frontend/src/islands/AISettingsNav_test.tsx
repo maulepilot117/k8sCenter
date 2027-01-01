@@ -6,7 +6,7 @@ const originalFetch = globalThis.fetch;
 setupDom({ browser: true });
 
 const { useAuth } = await import("@/lib/auth.ts");
-const { buildSearchIndex } = await import("./CommandPalette.tsx");
+const { buildSearchIndex } = await import("../lib/command-index.ts");
 const { default: SecondaryNav } = await import("./SecondaryNav.tsx");
 const { default: IconRail } = await import("./IconRail.tsx");
 

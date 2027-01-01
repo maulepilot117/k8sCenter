@@ -16,6 +16,7 @@ import {
   normalizeContext,
   targetPin,
 } from "@/src/lib/ai-context.ts";
+import { validThread } from "./ai-id.ts";
 
 export interface PolicyRule {
   effect: "allow" | "deny";
@@ -321,12 +322,7 @@ export interface Investigation extends ThreadSummary {
   preview?: { messages: Message[]; tools?: unknown[]; maxOutputTokens: number };
 }
 
-export function validThread(id: string) {
-  return (
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) &&
-    id !== "00000000-0000-0000-0000-000000000000"
-  );
-}
+export { validThread };
 
 export interface WorkloadChoice {
   grantId: string;

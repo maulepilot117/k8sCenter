@@ -7,13 +7,13 @@ import {
   fireEvent,
   render,
   setupDom,
+  waitFor,
 } from "@/src/test-utils/render.tsx";
 
 setupDom({ browser: true });
 
-const { default: CommandPalette, buildSearchIndex } = await import(
-  "./CommandPalette.tsx"
-);
+const { buildSearchIndex } = await import("../lib/command-index.ts");
+const { default: CommandPalette } = await import("./CommandPalette.tsx");
 
 /** Whether a path is served by a file in src/pages, `[param]` routes included. */
 function hasPage(path: string): boolean {
@@ -90,10 +90,11 @@ const input = () =>
 const options = () =>
   Array.from(document.body.querySelectorAll('[role="option"]'));
 
-test("Ctrl+K opens the palette and filters as the user types", () => {
+test("Ctrl+K opens the palette and filters as the user types", async () => {
   render(<CommandPalette />);
   expect(dialog()).toBeNull();
   pressCtrlK();
+  await waitFor(() => expect(options().length).toBeGreaterThan(0));
   expect(dialog()).not.toBeNull();
   const all = options().length;
   expect(all).toBeGreaterThan(5);
@@ -108,6 +109,7 @@ test("Ctrl+K opens the palette and filters as the user types", () => {
 test("arrow keys move the selection and Enter navigates to the selected item", async () => {
   render(<CommandPalette />);
   pressCtrlK();
+  await waitFor(() => expect(options().length).toBeGreaterThan(0));
   fireEvent.change(input(), { target: { value: "Create" } });
   const first = options()[0];
   expect(first.getAttribute("aria-selected")).toBe("true");
@@ -136,9 +138,10 @@ test("arrow keys move the selection and Enter navigates to the selected item", a
   expect(dialog()).toBeNull();
 });
 
-test("a row scrolled under a resting pointer does not take the selection", () => {
+test("a row scrolled under a resting pointer does not take the selection", async () => {
   render(<CommandPalette />);
   pressCtrlK();
+  await waitFor(() => expect(options().length).toBeGreaterThan(0));
   const second = options()[1];
   fireEvent.mouseEnter(second);
   fireEvent.mouseMove(second, { movementX: 0, movementY: 0 });
@@ -147,12 +150,24 @@ test("a row scrolled under a resting pointer does not take the selection", () =>
   expect(options()[1].getAttribute("aria-selected")).toBe("true");
 });
 
-test("Enter on the first Create Deployment result goes to its create URL", () => {
+test("Enter on the first Create Deployment result goes to its create URL", async () => {
   render(<CommandPalette />);
   pressCtrlK();
+  await waitFor(() => expect(options().length).toBeGreaterThan(0));
   fireEvent.change(input(), { target: { value: "Create Deployment" } });
   fireEvent.keyDown(input(), { key: "Enter" });
   expect(assigned).toEqual(["/workloads/deployments?action=create"]);
+});
+
+test("typing immediately on open is retained when commands arrive", async () => {
+  render(<CommandPalette />);
+  pressCtrlK();
+  expect(document.activeElement).toBe(input());
+  fireEvent.change(input(), { target: { value: "Create Deployment" } });
+  await waitFor(() =>
+    expect(options()[0]?.textContent).toContain("Create Deployment"),
+  );
+  expect(input().value).toBe("Create Deployment");
 });
 
 test("Escape closes the palette", () => {
@@ -179,11 +194,45 @@ test("the global shortcut sees current state after open, type, close and reopen"
   expect(dialog()).toBeNull();
 });
 
-test("the open-command-palette event opens it, and a second one keeps it open", () => {
+test("the open-command-palette event opens it, and a second one keeps it open", async () => {
   render(<CommandPalette />);
   act(() => {
     globalThis.dispatchEvent(new Event("open-command-palette"));
   });
   expect(dialog()).not.toBeNull();
   expect(body().getByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  await waitFor(() => expect(options().length).toBeGreaterThan(0));
+});
+
+test("Enter while the command index loads activates the typed command", async () => {
+  render(<CommandPalette />);
+  pressCtrlK();
+  fireEvent.change(input(), { target: { value: "Create Deployment" } });
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() =>
+    expect(assigned).toEqual(["/workloads/deployments?action=create"]),
+  );
+});
+
+test("Escape cancels a command submitted while the index loads", async () => {
+  render(<CommandPalette />);
+  pressCtrlK();
+  fireEvent.change(input(), { target: { value: "Create Deployment" } });
+  fireEvent.keyDown(input(), { key: "Enter" });
+  fireEvent.keyDown(input(), { key: "Escape" });
+  await act(async () => {
+    await import("../lib/command-index.ts");
+  });
+  expect(assigned).toEqual([]);
+  expect(dialog()).toBeNull();
+});
+
+test("moving focus out cancels a command submitted before loading", async () => {
+  render(<CommandPalette />);
+  pressCtrlK();
+  fireEvent.change(input(), { target: { value: "Create Deployment" } });
+  fireEvent.keyDown(input(), { key: "Enter" });
+  input().blur();
+  await waitFor(() => expect(options().length).toBeGreaterThan(0));
+  expect(assigned).toEqual([]);
 });

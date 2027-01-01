@@ -6,7 +6,7 @@ import {
   investigationEvent,
   normalizeContext,
 } from "@/src/lib/ai-context.ts";
-import { type PinnedScope, useAIScope } from "@/src/lib/ai-session.ts";
+import { type PinnedScope, useAIScope } from "@/src/lib/ai-scope.ts";
 import { loadConversation } from "@/src/lib/load-conversation.ts";
 
 export default function AIAssistant() {

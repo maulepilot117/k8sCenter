@@ -203,7 +203,11 @@ function snapshotBundles(root: string) {
   } catch {
     return snapshots;
   }
+  const present = new Set(entries);
   function regular(name: string): StaticResolution {
+    // A directory entry only rules out absent sidecars. Still lstat every
+    // candidate before reading so aliases never enter the immutable cache.
+    if (!present.has(name)) return { status: 404 };
     const filePath = join(directory, name);
     try {
       const stat = lstatSync(filePath);

@@ -47,6 +47,16 @@ export default defineConfig({
             output: {
               codeSplitting: {
                 groups: [
+                  // Co-loaded React leaves. Keep stores, editors and lazy panels
+                  // outside these groups so they retain independent lifetimes.
+                  {
+                    name: "view-hooks",
+                    test: /[/\\]src[/\\]lib[/\\](use-latest|use-signal-value|use-is-client|has-dom|is-browser)\.ts$/,
+                  },
+                  {
+                    name: "view-controls",
+                    test: /[/\\]components[/\\]ui[/\\](Button|Alert|Spinner|DeferredPanel)\.tsx$/,
+                  },
                   {
                     name: "shared-helpers",
                     test: (id) => sharedHelpers.has(id.replaceAll("\\", "/")),
