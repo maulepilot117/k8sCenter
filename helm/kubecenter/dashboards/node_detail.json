@@ -18,7 +18,7 @@
       "title": "CPU Utilization",
       "type": "gauge",
       "gridPos": { "h": 6, "w": 8, "x": 0, "y": 0 },
-      "targets": [{ "expr": "100 - (avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\",instance=~\"$node.*\"}[5m])) * 100)", "refId": "A" }],
+      "targets": [{ "expr": "(100 - (avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)) and on(instance) node_uname_info{nodename=\"$node\"}", "refId": "A" }],
       "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
     },
     {
@@ -26,7 +26,7 @@
       "title": "Memory Utilization",
       "type": "gauge",
       "gridPos": { "h": 6, "w": 8, "x": 8, "y": 0 },
-      "targets": [{ "expr": "100 * (1 - node_memory_MemAvailable_bytes{instance=~\"$node.*\"} / node_memory_MemTotal_bytes{instance=~\"$node.*\"})", "refId": "A" }],
+      "targets": [{ "expr": "avg by (instance) (100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) and on(instance) node_uname_info{nodename=\"$node\"}", "refId": "A" }],
       "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
     },
     {
@@ -34,7 +34,7 @@
       "title": "Disk Utilization",
       "type": "gauge",
       "gridPos": { "h": 6, "w": 8, "x": 16, "y": 0 },
-      "targets": [{ "expr": "100 - (node_filesystem_avail_bytes{instance=~\"$node.*\",mountpoint=\"/\",fstype!=\"rootfs\"} / node_filesystem_size_bytes{instance=~\"$node.*\",mountpoint=\"/\",fstype!=\"rootfs\"} * 100)", "refId": "A" }],
+      "targets": [{ "expr": "(100 - (node_filesystem_avail_bytes{mountpoint=\"/\",fstype!=\"rootfs\"} / node_filesystem_size_bytes{mountpoint=\"/\",fstype!=\"rootfs\"} * 100)) and on(instance) node_uname_info{nodename=\"$node\"}", "refId": "A" }],
       "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
     },
     {
@@ -50,7 +50,7 @@
       "title": "CPU Usage Over Time",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 10 },
-      "targets": [{ "expr": "100 - (avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\",instance=~\"$node.*\"}[5m])) * 100)", "refId": "A", "legendFormat": "CPU %" }],
+      "targets": [{ "expr": "(100 - (avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)) and on(instance) node_uname_info{nodename=\"$node\"}", "refId": "A", "legendFormat": "CPU %" }],
       "fieldConfig": { "defaults": { "unit": "percent", "custom": { "drawStyle": "line", "fillOpacity": 10 } } }
     },
     {
@@ -58,7 +58,7 @@
       "title": "Memory Usage Over Time",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 10 },
-      "targets": [{ "expr": "100 * (1 - node_memory_MemAvailable_bytes{instance=~\"$node.*\"} / node_memory_MemTotal_bytes{instance=~\"$node.*\"})", "refId": "A", "legendFormat": "Memory %" }],
+      "targets": [{ "expr": "avg by (instance) (100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) and on(instance) node_uname_info{nodename=\"$node\"}", "refId": "A", "legendFormat": "Memory %" }],
       "fieldConfig": { "defaults": { "unit": "percent", "custom": { "drawStyle": "line", "fillOpacity": 10 } } }
     }
   ]

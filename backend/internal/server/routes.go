@@ -531,6 +531,7 @@ func (s *Server) registerMonitoringRoutes(ar chi.Router) {
 		mr.With(middleware.RequireAdmin).Get("/query", h.HandleQuery)
 		mr.With(middleware.RequireAdmin).Get("/query_range", h.HandleQueryRange)
 		mr.Get("/dashboards", h.HandleDashboards)
+		mr.With(middleware.RequireAdmin).Get("/dashboards/bundled", h.HandleBundledDashboards)
 		mr.Get("/templates", h.HandleTemplates)
 		mr.Get("/templates/query", h.HandleTemplateQuery)
 		mr.Get("/resource-dashboard", h.HandleResourceDashboard)
