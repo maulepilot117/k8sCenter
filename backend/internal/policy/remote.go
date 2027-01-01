@@ -440,14 +440,20 @@ func listRemote(ctx context.Context, dyn dynamic.Interface, src remoteSource, mu
 	if err := callCtx.Err(); err != nil {
 		return err
 	}
-	// Use the projected-inventory ceiling for remote reads. The 2,048-report
-	// fixture takes six round trips and stays below 6 MB of sampled live heap.
-	const pageSize = 350
 	var batch remoteData
-	resource := dyn.Resource(src.gvr).Namespace(metav1.NamespaceAll)
-	err := k8s.WalkInventory(callCtx, resource, metav1.ListOptions{Limit: pageSize}, func(item *unstructured.Unstructured) {
+	visit := func(item *unstructured.Unstructured) {
 		src.add(&batch, item)
-	})
+	}
+	var err error
+	// Report projections only need the fields on each object. Keep policy
+	// definitions on the dynamic codec, which infers missing item kind and
+	// apiVersion from the list before NormalizeKyverno chooses a decoder.
+	if (src.gvr == PolicyReportGVR || src.gvr == ClusterPolicyReportGVR) && k8s.CanStreamInventory(dyn) {
+		err = k8s.WalkControllerInventory(callCtx, dyn, src.gvr, metav1.NamespaceAll, visit)
+	} else {
+		resource := dyn.Resource(src.gvr).Namespace(metav1.NamespaceAll)
+		err = k8s.WalkInventory(callCtx, resource, metav1.ListOptions{Limit: 350}, visit)
+	}
 	if err != nil {
 		return err
 	}
