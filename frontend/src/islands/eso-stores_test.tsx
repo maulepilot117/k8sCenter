@@ -280,3 +280,20 @@ test("the ClusterSecretStore detail shows the load error", async () => {
     "Failed to load ClusterSecretStore",
   );
 });
+
+for (const [name, List] of [
+  ["SecretStore", ESOStoresList],
+  ["ClusterSecretStore", ESOClusterStoresList],
+] as const) {
+  test(`the ${name} list opens only its own scoped wizard`, async () => {
+    setAccessToken("t");
+    stubFetch(listAnswer);
+    const view = render(<List />);
+    const button = await waitFor(() =>
+      view.getByRole("button", { name: `New ${name}` }),
+    );
+    expect(view.queryByText(`Create ${name}`)).toBeNull();
+    fireEvent.click(button);
+    await waitFor(() => view.getByText(`Create ${name}`));
+  });
+}

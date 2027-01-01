@@ -1,23 +1,25 @@
-import { type ComponentType, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
+import {
+  DeferredPanel,
+  type PanelLoader,
+} from "@/components/ui/DeferredPanel.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
 import FlowViewer from "@/src/islands/FlowViewer.tsx";
-import IngressWizard from "@/src/islands/IngressWizard.tsx";
 import NetworkOverview from "@/src/islands/NetworkOverview.tsx";
-import NetworkPolicyWizard from "@/src/islands/NetworkPolicyWizard.tsx";
 import ResourceTable from "@/src/islands/ResourceTable.tsx";
-import ServiceWizard from "@/src/islands/ServiceWizard.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { useCountSubtitle } from "@/src/lib/resource-counts.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+import { wizardIntent } from "@/src/lib/wizard-intent.ts";
 
-type WizardComponent = ComponentType<{ onClose: () => void }> | null;
+type WizardComponent = PanelLoader<{ onClose: () => void }> | null;
 
 const WIZARD_MAP: Record<string, WizardComponent> = {
-  services: ServiceWizard,
-  ingresses: IngressWizard,
-  networkpolicies: NetworkPolicyWizard,
+  services: () => import("@/src/islands/ServiceWizard.tsx"),
+  ingresses: () => import("@/src/islands/IngressWizard.tsx"),
+  networkpolicies: () => import("@/src/islands/NetworkPolicyWizard.tsx"),
 };
 
 function resolveTab(currentPath: string): {
@@ -138,12 +140,20 @@ export default function NetworkingDashboard({
     >
       {/* Floating wizard modal — rendered above everything when open */}
       {wizardOpen && WizardComponent && (
-        <WizardComponent onClose={() => setWizardOpen(false)} />
+        <DeferredPanel
+          label="creation wizard"
+          load={WizardComponent}
+          panelProps={{ onClose: () => setWizardOpen(false) }}
+          onDismiss={() => setWizardOpen(false)}
+        />
       )}
 
       <PageHeader title={pageTitle} description={subtitle}>
         {WizardComponent && (
-          <Button onClick={() => setWizardOpen(true)}>
+          <Button
+            {...wizardIntent(WizardComponent)}
+            onClick={() => setWizardOpen(true)}
+          >
             {createLabel ?? `New ${title.replace(/s$/, "")}`}
           </Button>
         )}
