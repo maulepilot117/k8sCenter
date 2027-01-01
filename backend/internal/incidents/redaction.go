@@ -205,13 +205,22 @@ func (r *Redactor) RedactText(s string) (string, bool) {
 // RedactText goes through it. changed reports a sanitization edit (not a
 // cut); truncated reports a cut.
 func sanitize(s string, bound int) (out string, changed, truncated bool) {
-	out = strings.ToValidUTF8(s, "�")
-	out = strings.Map(func(r rune) rune {
+	filter := func(r rune) rune {
 		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
 			return -1
 		}
 		return r
-	}, out)
+	}
+	// Most text is already valid and control-free. Check both conditions
+	// in one pass. On RuneError use ToValidUTF8 to preserve its handling
+	// of consecutive invalid bytes and literal replacement characters.
+	out = s
+	for _, r := range s {
+		if r == utf8.RuneError || filter(r) < 0 {
+			out = strings.Map(filter, strings.ToValidUTF8(s, "�"))
+			break
+		}
+	}
 	changed = out != s
 	if len(out) > bound {
 		out = truncateRunes(out, bound)
