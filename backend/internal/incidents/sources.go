@@ -637,7 +637,14 @@ func newestEvents(events []corev1.Event, n int) []corev1.Event {
 // eventTuple is one event's contribution to the capture-key digest: its
 // identity, count and time.
 func eventTuple(ev *corev1.Event) string {
-	return string(ev.UID) + "\x00" + ev.Name + "\x00" + itoa(eventCount(ev)) + "\x00" + eventObservedAt(ev).UTC().Format(time.RFC3339Nano)
+	var scratch [128]byte
+	buf := append(scratch[:0], ev.UID...)
+	buf = append(buf, 0)
+	buf = append(buf, ev.Name...)
+	buf = append(buf, 0)
+	buf = strconv.AppendInt(buf, int64(eventCount(ev)), 10)
+	buf = append(buf, 0)
+	return string(eventObservedAt(ev).UTC().AppendFormat(buf, time.RFC3339Nano))
 }
 
 // eventListPayload is the allowlisted event_list shape. Observed is how many
@@ -694,13 +701,17 @@ type projectedEvents struct {
 // prefix next time and not dedupe.
 func projectEvents(r *Redactor, events []corev1.Event, tuples []string, more, secretDerived bool) projectedEvents {
 	events = newestEvents(events, len(events))
-	if tuples == nil {
+	// Preserve the original digest of JSON null for empty inputs.
+	if tuples == nil && len(events) > 0 {
 		tuples = make([]string, 0, len(events))
 		for i := range events {
 			tuples = append(tuples, eventTuple(&events[i]))
 		}
+	} else {
+		// Caller-owned tuples must not be reordered. Locally generated
+		// tuples already belong to this projection.
+		tuples = append([]string(nil), tuples...)
 	}
-	tuples = append([]string(nil), tuples...)
 	sort.Strings(tuples)
 	digestInput, _ := json.Marshal(tuples)
 	sum := sha256.Sum256(digestInput)
@@ -748,6 +759,9 @@ func projectEvents(r *Redactor, events []corev1.Event, tuples []string, more, se
 	for i, s := range summaries {
 		ref := s.InvolvedObject
 		minimum[i+1] = minimum[i] + len(s.Type) + len(s.Reason) + len(s.Message) + len(s.SourceComponent) + len(ref.Kind) + len(ref.Name) + len(ref.UID)
+		// The standard JSON encoder always expands these HTML characters
+		// to six bytes. Count those extra bytes before attempting a marshal.
+		minimum[i+1] += 5 * (strings.Count(s.Message, "<") + strings.Count(s.Message, ">") + strings.Count(s.Message, "&"))
 	}
 	for len(payload.Events) > 0 && minimum[len(payload.Events)] > r.maxBytes {
 		truncated, sizeCut = true, true

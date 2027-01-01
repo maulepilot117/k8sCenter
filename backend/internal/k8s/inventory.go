@@ -26,11 +26,22 @@ func WalkInventory(ctx context.Context, resource dynamic.ResourceInterface, opts
 		opts.Limit = inventoryPageSize
 	}
 	opts.Limit = min(opts.Limit, projectedPageSize)
+	return walkInventory(ctx, resource, opts, visit)
+}
+
+// WalkControllerInventory uses standard Kubernetes pages for controller
+// resources projected as they arrive. Large reports keep WalkInventory's
+// smaller limit. Neither walk publishes an incomplete snapshot.
+func WalkControllerInventory(ctx context.Context, resource dynamic.ResourceInterface, visit func(*unstructured.Unstructured)) error {
+	return walkInventory(ctx, resource, metav1.ListOptions{Limit: RemoteListPageSize}, visit)
+}
+
+func walkInventory(ctx context.Context, resource dynamic.ResourceInterface, opts metav1.ListOptions, visit func(*unstructured.Unstructured)) error {
 	opts.Continue = ""
 	var version string
 	seen := make(map[string]struct{})
 	for {
-		if err := ctx.Err(); opts.Continue != "" && err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		page, err := resource.List(ctx, opts)

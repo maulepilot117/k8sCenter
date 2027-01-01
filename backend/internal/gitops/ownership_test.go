@@ -727,15 +727,15 @@ func TestResolveOwnership_LocalListFailureIsUnavailable(t *testing.T) {
 		if _, err := f.h.fetchApps(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if f.h.cachedData != nil {
-			t.Fatal("a fetch made under a cancelled context was cached")
+		if f.h.cachedData != nil || countVerb(f.sa, "list", "applications") != 0 {
+			t.Fatal("a pre-cancelled fetch started a LIST or populated the cache")
 		}
 		apps, err := f.h.fetchApps(context.Background())
 		if err != nil || len(apps) != 1 {
 			t.Fatalf("fetchApps = %v, %v; want the one app", appNames(apps), err)
 		}
-		if f.h.cachedData == nil || countVerb(f.sa, "list", "applications") != 2 {
-			t.Errorf("cached = %v after %d lists, want a cached second fetch", f.h.cachedData != nil, countVerb(f.sa, "list", "applications"))
+		if f.h.cachedData == nil || countVerb(f.sa, "list", "applications") != 1 {
+			t.Errorf("cached = %v after %d lists, want only the live fetch to LIST and cache", f.h.cachedData != nil, countVerb(f.sa, "list", "applications"))
 		}
 	})
 

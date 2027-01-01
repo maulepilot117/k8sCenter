@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/kubecenter/kubecenter/internal/k8s"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -38,21 +39,16 @@ func hasCRD(disc discovery.DiscoveryInterface, gvr schema.GroupVersionResource) 
 
 // readBGPNodeConfigs reads CiliumBGPNodeConfig CRDs to extract live per-peer session status.
 func readBGPNodeConfigs(ctx context.Context, client dynamic.Interface) ([]BGPPeerStatus, error) {
-	list, err := client.Resource(bgpNodeConfigGVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("list CiliumBGPNodeConfig: %w", err)
-	}
-
 	var peers []BGPPeerStatus
-	for _, obj := range list.Items {
+	err := k8s.WalkControllerInventory(ctx, client.Resource(bgpNodeConfigGVR), func(obj *unstructured.Unstructured) {
 		nodeName := obj.GetName()
 
-		status, _, _ := unstructured.NestedMap(obj.Object, "status")
+		status, _ := obj.Object["status"].(map[string]any)
 		if status == nil {
-			continue
+			return
 		}
 
-		instances, _, _ := unstructured.NestedSlice(status, "bgpInstances")
+		instances, _ := status["bgpInstances"].([]any)
 		for _, inst := range instances {
 			instMap, ok := inst.(map[string]interface{})
 			if !ok {
@@ -61,7 +57,7 @@ func readBGPNodeConfigs(ctx context.Context, client dynamic.Interface) ([]BGPPee
 
 			localASN, _, _ := unstructured.NestedInt64(instMap, "localASN")
 
-			peerList, _, _ := unstructured.NestedSlice(instMap, "peers")
+			peerList, _ := instMap["peers"].([]any)
 			for _, p := range peerList {
 				peerMap, ok := p.(map[string]interface{})
 				if !ok {
@@ -78,7 +74,7 @@ func readBGPNodeConfigs(ctx context.Context, client dynamic.Interface) ([]BGPPee
 				ps.SessionState, _, _ = unstructured.NestedString(peerMap, "peeringState")
 
 				// Route counts from the routeCount array
-				routeCounts, _, _ := unstructured.NestedSlice(peerMap, "routeCount")
+				routeCounts, _ := peerMap["routeCount"].([]any)
 				for _, rc := range routeCounts {
 					rcMap, ok := rc.(map[string]interface{})
 					if !ok {
@@ -93,6 +89,9 @@ func readBGPNodeConfigs(ctx context.Context, client dynamic.Interface) ([]BGPPee
 				peers = append(peers, ps)
 			}
 		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list CiliumBGPNodeConfig: %w", err)
 	}
 
 	sort.Slice(peers, func(i, j int) bool {
@@ -116,13 +115,8 @@ type ciliumNodeIPAM struct {
 
 // readCiliumNodes reads CiliumNode CRDs and returns IPAM + encryption data.
 func readCiliumNodes(ctx context.Context, client dynamic.Interface) ([]ciliumNodeIPAM, error) {
-	list, err := client.Resource(ciliumNodeGVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("list CiliumNode: %w", err)
-	}
-
 	var nodes []ciliumNodeIPAM
-	for _, obj := range list.Items {
+	err := k8s.WalkControllerInventory(ctx, client.Resource(ciliumNodeGVR), func(obj *unstructured.Unstructured) {
 		n := ciliumNodeIPAM{Name: obj.GetName()}
 
 		// spec.ipam.podCIDRs
@@ -130,17 +124,22 @@ func readCiliumNodes(ctx context.Context, client dynamic.Interface) ([]ciliumNod
 		n.PodCIDRs = cidrs
 
 		// spec.ipam.pool — map of IP → owner string (available/pre-allocated IPs)
-		pool, _, _ := unstructured.NestedMap(obj.Object, "spec", "ipam", "pool")
+		poolValue, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "ipam", "pool")
+		pool, _ := poolValue.(map[string]any)
 		n.PoolCount = len(pool)
 
 		// status.ipam.used — map of IP → owner string (currently allocated IPs)
-		used, _, _ := unstructured.NestedMap(obj.Object, "status", "ipam", "used")
+		usedValue, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "status", "ipam", "used")
+		used, _ := usedValue.(map[string]any)
 		n.UsedCount = len(used)
 
 		// spec.encryption.key — non-zero means encryption is active on this node
 		n.EncryptionKey, _, _ = unstructured.NestedInt64(obj.Object, "spec", "encryption", "key")
 
 		nodes = append(nodes, n)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list CiliumNode: %w", err)
 	}
 
 	sort.Slice(nodes, func(i, j int) bool {

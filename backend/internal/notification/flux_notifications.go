@@ -141,15 +141,14 @@ func buildStringSliceSpec(ss []string) []interface{} {
 // listResources lists all resources of the given GVR across namespaces and
 // normalizes each item using the provided function.
 func listResources[T any](ctx context.Context, dynClient dynamic.Interface, gvr schema.GroupVersionResource, normalize func(*unstructured.Unstructured) T) ([]T, error) {
-	list, err := dynClient.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
+	items := []T{}
+	err := k8s.WalkControllerInventory(ctx, dynClient.Resource(gvr).Namespace(metav1.NamespaceAll), func(obj *unstructured.Unstructured) {
+		items = append(items, normalize(obj))
+	})
 	if err != nil {
 		return nil, err
 	}
-	result := make([]T, 0, len(list.Items))
-	for i := range list.Items {
-		result = append(result, normalize(&list.Items[i]))
-	}
-	return result, nil
+	return items, nil
 }
 
 // deleteResource deletes a namespaced resource by GVR, namespace, and name.

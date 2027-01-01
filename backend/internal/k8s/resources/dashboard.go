@@ -431,12 +431,17 @@ func (h *Handler) dashboardPermissions(ctx context.Context, user *auth.User) map
 	if h.Alerts != nil {
 		kinds = append(kinds, "alertmanagers")
 	}
+	start := time.Now()
 	nodes := h.canList(ctx, user, "nodes", "")
+	run := auth.RunPermissionChecks
+	if time.Since(start) < 100*time.Microsecond {
+		run = auth.RunWarmPermissionChecks
+	}
 	if nodes {
 		kinds = append(kinds, "deployments", "statefulsets", "daemonsets")
 	}
 	decisions := make([]bool, len(kinds))
-	err := auth.RunPermissionChecks(ctx, len(kinds), func(ctx context.Context, i int) error {
+	err := run(ctx, len(kinds), func(ctx context.Context, i int) error {
 		decisions[i] = h.canList(ctx, user, kinds[i], "")
 		return nil
 	})

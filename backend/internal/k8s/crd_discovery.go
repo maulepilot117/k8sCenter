@@ -292,6 +292,38 @@ send:
 	return counts
 }
 
+// smallCRDValue stops at the first indication that the probe is large.
+// Bound both traversal and recursion without serializing object contents.
+func smallCRDValue(v any) bool {
+	left := 4096
+	var visit func(any, int) bool
+	visit = func(x any, level int) bool {
+		left -= 16
+		if left < 0 || level > 16 {
+			return false
+		}
+		switch x := x.(type) {
+		case string:
+			left -= len(x)
+		case []any:
+			for _, child := range x {
+				if !visit(child, level+1) {
+					return false
+				}
+			}
+		case map[string]any:
+			for key, child := range x {
+				left -= len(key)
+				if !visit(child, level+1) {
+					return false
+				}
+			}
+		}
+		return left >= 0
+	}
+	return visit(v, 0)
+}
+
 // countInstances starts cheap. If remainingItemCount is absent, continue
 // that snapshot up to the display cap. Never publish a partial count.
 func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersionResource) (int, error) {
@@ -300,6 +332,10 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 	seen := map[string]bool{}
 	count := 0
 	var version string
+	limit := projectedPageSize
+	if d.metadataClient != nil {
+		limit = RemoteListPageSize
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -322,6 +358,18 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 			}
 			pageVersion = list.GetResourceVersion()
 			n, next, remaining = len(list.Items), list.GetContinue(), list.GetRemainingItemCount()
+			// A small probe permits wider pages without changing the common
+			// one-request count. Revert on any large sample. This estimates
+			// payload, not a server-enforced byte limit.
+			if remaining == nil && next != "" && (opts.Continue == "" || limit > projectedPageSize) {
+				limit = RemoteListPageSize
+				for i := range list.Items {
+					if !smallCRDValue(list.Items[i].Object) {
+						limit = projectedPageSize
+						break
+					}
+				}
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -343,10 +391,6 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 		seen[next] = true
 		// Keep the single-object remainingItemCount probe. Only the fallback
 		// walks pages. Full unstructured objects need a smaller bound.
-		limit := projectedPageSize
-		if d.metadataClient != nil {
-			limit = RemoteListPageSize
-		}
 		opts.Limit = int64(min(limit, displayCap-count))
 		opts.Continue = next
 	}
