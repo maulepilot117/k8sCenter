@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Timestamp } from "@/components/ui/Field.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
@@ -87,7 +87,17 @@ export default function ChangeReceiptList() {
 
   // Navigation is relative to the page on screen. Asking for the page
   // already requested (after it failed) retries it.
+  const anchor = useRef<{ after?: string; before?: string; total?: number }>(
+    {},
+  );
   const goTo = (n: number) => {
+    const items = shown?.data.items;
+    anchor.current =
+      shown && n === shown.page + 1
+        ? { after: items?.at(-1)?.operationId, total: shown.data.total }
+        : shown && n === shown.page - 1
+          ? { before: items?.[0]?.operationId, total: shown.data.total }
+          : {};
     if (n === pageRef.current) setReload((r) => r + 1);
     else setPage(n);
   };
@@ -103,9 +113,22 @@ export default function ChangeReceiptList() {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    listReceipts({ page: requested, pageSize: PAGE_SIZE }, controller.signal)
+    const { total, ...boundary } = anchor.current;
+    listReceipts(
+      { page: requested, pageSize: PAGE_SIZE, ...boundary },
+      controller.signal,
+    )
       .then((res) => {
         if (controller.signal.aborted) return;
+        // Cursor positions and numbered pages drift when records arrive or
+        // expire. Rebase once without a cursor and recover a removed last page.
+        const last = Math.max(1, Math.ceil(res.total / PAGE_SIZE));
+        if (requested > last || (total !== undefined && total !== res.total)) {
+          anchor.current = {};
+          if (requested > last) setPage(last);
+          else setReload((r) => r + 1);
+          return;
+        }
         setShown({ data: res, page: requested });
         setError(null);
         setLoading(false);
@@ -116,7 +139,7 @@ export default function ChangeReceiptList() {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [requested, attempt]);
+  }, [requested, attempt, setPage]);
 
   const data = shown?.data ?? null;
   const current = shown?.page ?? requested;

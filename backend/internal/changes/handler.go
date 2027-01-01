@@ -553,7 +553,8 @@ func (h *Handler) writeVerifyError(w http.ResponseWriter, r *http.Request, id uu
 // views. Grant rows are not consulted: a shared receipt is reachable by id
 // only. Pagination is ?page=&pageSize=; page is bounded by maxListPage (400
 // above it), page size by the store's bounds; both are echoed in metadata
-// with the total.
+// with the total. Adjacent requests may also identify the last receipt
+// (after) or first receipt (before) on the visible page.
 // GET /api/v1/changes
 func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.requireService(w, r)
@@ -574,6 +575,21 @@ func (h *Handler) HandleList(w http.ResponseWriter, r *http.Request) {
 	}
 	params := store.ReceiptQueryParams{OwnerID: user.ID, Page: page, PageSize: pageSize}
 	params.Normalize()
+	for _, key := range []string{"after", "before"} {
+		if !q.Has(key) {
+			continue
+		}
+		id, err := uuid.Parse(q.Get(key))
+		if err != nil || id == uuid.Nil || len(q[key]) != 1 || (q.Has("after") && q.Has("before")) {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid receipt anchor", "supply one receipt UUID")
+			return
+		}
+		if key == "after" {
+			params.After = id
+		} else {
+			params.Before = id
+		}
+	}
 
 	ctx := r.Context()
 	rows, total, err := h.receipts.ListForOwner(ctx, params)

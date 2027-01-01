@@ -1285,3 +1285,42 @@ func TestMigration000040_RoundTrip(t *testing.T) {
 		t.Fatalf("re-applying 000040: %v", err)
 	}
 }
+
+func TestReceiptSeek(t *testing.T) {
+	s, pool := newReceiptStore(t)
+	owner, ctx := testOwnerID(t), t.Context()
+	for range 5 {
+		mustInsertReceipt(t, s, newReceipt(owner))
+	}
+	other := mustInsertReceipt(t, s, newReceipt("other-"+owner))
+	if _, err := pool.Exec(ctx, "UPDATE change_receipts SET created_at = now() WHERE owner_id=$1", owner); err != nil {
+		t.Fatal(err)
+	}
+	all, total, err := s.ListForOwner(ctx, ReceiptQueryParams{OwnerID: owner})
+	if err != nil || total != 5 || len(all) != 5 {
+		t.Fatal(err, total)
+	}
+	// An anchor at the current end is still valid after newer arrivals.
+	// Falling back to OFFSET in this case repeats the last visible receipt.
+	end, _, err := s.ListForOwner(ctx, ReceiptQueryParams{OwnerID: owner, PageSize: 2, Page: 3, After: all[4].ID})
+	if err != nil || len(end) != 0 {
+		t.Fatalf("exhausted anchor repeated rows: %v %v", receiptIDs(end), err)
+	}
+	for _, tc := range []struct {
+		name          string
+		after, before uuid.UUID
+		page          int
+	}{
+		{"forward", all[1].ID, uuid.Nil, 2},
+		{"previous", uuid.Nil, all[2].ID, 1},
+		{"foreign", other.ID, uuid.Nil, 2},
+		{"expired", uuid.New(), uuid.Nil, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, n, e := s.ListForOwner(ctx, ReceiptQueryParams{OwnerID: owner, ClusterID: owner, PageSize: 2, Page: tc.page, After: tc.after, Before: tc.before})
+			if e != nil || n != 5 || len(got) != 2 || got[0].ID != all[2*(tc.page-1)].ID || got[1].ID != all[2*tc.page-1].ID {
+				t.Fatalf("seek mismatch: %v %d %v", receiptIDs(got), n, e)
+			}
+		})
+	}
+}

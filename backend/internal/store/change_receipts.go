@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -171,6 +172,9 @@ type ReceiptQueryParams struct {
 	ClusterID string // optional exact match
 	Page      int
 	PageSize  int
+	// Optional adjacent-page anchors. Never trust a client-supplied time
+	// or treat knowledge of an id as permission to read its row.
+	After, Before uuid.UUID
 }
 
 // Normalize applies defaults and clamps values.
@@ -464,6 +468,9 @@ func (s *ChangeReceiptStore) ListForOwner(
 	if p.OwnerID == "" {
 		return nil, 0, fmt.Errorf("%w: owner id is required", ErrReceiptInvalid)
 	}
+	if p.After != uuid.Nil && p.Before != uuid.Nil {
+		return nil, 0, fmt.Errorf("%w: conflicting receipt anchors", ErrReceiptInvalid)
+	}
 	p.Normalize()
 
 	actor, key := scaleSessionKey(ctx)
@@ -480,7 +487,29 @@ func (s *ChangeReceiptStore) ListForOwner(
 	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*)`+filter, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count change_receipts: %w", err)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+receiptColumns+filter+` ORDER BY created_at DESC, id DESC`+paging, append(args, p.PageSize, p.Offset())...)
+	// Resolve the anchor in the same statement and visibility scope as the
+	// page. A missing, expired or inaccessible anchor cannot supply a tuple.
+	query := `SELECT ` + receiptColumns + filter
+	numbered := query + ` ORDER BY created_at DESC, id DESC` + paging
+	seek := p.After != uuid.Nil || p.Before != uuid.Nil
+	previous := p.Before != uuid.Nil
+	var rows pgx.Rows
+	var err error
+	anchor := p.After
+	var boundary string
+	if seek {
+		comparison, order := " < ", " ORDER BY created_at DESC, id DESC"
+		if previous {
+			anchor, comparison, order = p.Before, " > ", " ORDER BY created_at ASC, id ASC"
+		}
+		// Only placeholder numbers vary with the optional cluster filter.
+		boundary = fmt.Sprintf(" AND id = $%d) ", len(args)+1)
+		limit := fmt.Sprintf(" LIMIT $%d", len(args)+2)
+		query += " AND (created_at, id)" + comparison + "(SELECT created_at, id" + filter + boundary + order + limit
+		rows, err = s.pool.Query(ctx, query, append(args, anchor, p.PageSize)...)
+	} else {
+		rows, err = s.pool.Query(ctx, numbered, append(args, p.PageSize, p.Offset())...)
+	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("list change_receipts: %w", err)
 	}
@@ -499,6 +528,24 @@ func (s *ChangeReceiptStore) ListForOwner(
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("list change_receipts: %w", err)
+	}
+	if seek && len(out) == 0 && total > p.Offset() {
+		// A valid cursor can be exhausted even if newer arrivals have
+		// increased total. Falling back in that case repeats the boundary.
+		// Only recover by number if the anchor is no longer visible.
+		var visible bool
+		if err := s.pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1"+filter+boundary,
+			append(args, anchor)...).Scan(&visible); err != nil {
+			return nil, 0, fmt.Errorf("check receipt anchor: %w", err)
+		}
+		if visible {
+			return out, total, nil
+		}
+		p.After, p.Before = uuid.Nil, uuid.Nil
+		return s.ListForOwner(ctx, p)
+	}
+	if previous {
+		slices.Reverse(out)
 	}
 	return out, total, nil
 }

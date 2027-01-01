@@ -228,5 +228,40 @@ test("pages forward through the list", async () => {
     next?.click();
   });
   await flush();
-  expect(urls.at(-1)).toBe("/api/v1/changes?page=2&pageSize=20");
+  expect(urls.at(-1)).toBe(
+    `/api/v1/changes?page=2&pageSize=20&after=${view(1).operationId}`,
+  );
+});
+
+test("retention that removes the next page returns to a valid page", async () => {
+  stubFetch(200, {
+    data: [view(1)],
+    metadata: { total: 21, page: 1, pageSize: 20 },
+  });
+  const root = await mount();
+  globalThis.fetch = ((input: string | URL | Request) => {
+    const url = String(input);
+    urls.push(url);
+    const page = url.includes("page=2") ? 2 : 1;
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          data: page === 1 ? [view(4)] : [],
+          metadata: { total: 1, page, pageSize: 20 },
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+    );
+  }) as typeof globalThis.fetch;
+  await act(async () => {
+    [...root.querySelectorAll("button")]
+      .find((b) => b.textContent === "Next")
+      ?.click();
+  });
+  await flush();
+  expect(urls.at(-1)).toBe("/api/v1/changes?page=1&pageSize=20");
+  expect(root.querySelector("a[title]")?.getAttribute("title")).toBe(
+    view(4).operationId,
+  );
+  expect(root.querySelector("nav")).toBeNull();
 });
