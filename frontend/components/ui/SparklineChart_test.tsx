@@ -78,7 +78,7 @@ test("the network tile names its receive and transmit rows and draws both in gra
   );
   await settle();
   const stroke = (row: HTMLElement) =>
-    row.querySelector(".recharts-area-curve")?.getAttribute("stroke");
+    row.querySelector("polyline")?.getAttribute("stroke");
   const rx = getByRole("img", { name: "Network receive, latest 3" });
   const tx = getByRole("img", { name: "Network transmit, latest 5" });
   // The rows' labels tell RX from TX; colour on the overview is kept for the

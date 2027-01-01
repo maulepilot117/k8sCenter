@@ -134,17 +134,22 @@ test("a namespace change filters the open list and the count", async () => {
 test("back to overview clears the list and the kind from the address", async () => {
   await openGateways();
   fireEvent.click(body().getByText("Back to overview"));
-  await waitFor(() => body().getByText("HTTP Routes"));
-  expect(body().queryByText("internal")).toBeNull();
-  expect(globalThis.location.search).toBe("");
+  await waitFor(() => {
+    expect(body().getByText("HTTP Routes")).toBeTruthy();
+    expect(body().queryByText("internal")).toBeNull();
+    expect(globalThis.location.search).toBe("");
+  });
 });
 
 test("a deep-linked kind opens its list once the status is known", async () => {
   globalThis.history.replaceState(null, "", "/?kind=gateways");
   serve([STATUS, SUMMARY, GATEWAYS]);
   render(<GatewayAPIDashboard />);
-  await waitFor(() => body().getByText("internal"));
-  expect(globalThis.location.search).toBe("?kind=gateways");
+  // The list commits before the passive effect synchronizes history.
+  await waitFor(() => {
+    expect(body().getByText("internal")).toBeTruthy();
+    expect(globalThis.location.search).toBe("?kind=gateways");
+  });
 });
 
 test("a cluster without the CRDs says Gateway API is not detected", async () => {

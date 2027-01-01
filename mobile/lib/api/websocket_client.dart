@@ -17,6 +17,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show compute, kDebugMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -41,7 +42,7 @@ Map<String, dynamic>? _decodeObject(String raw) {
   }
 }
 
-// Each half of a burst shares one isolate startup and ownership transfer.
+// Share isolate startup across half-batches on smaller CPUs.
 // Only raw strings cross the isolate boundary. A normal log line needs
 // neither a batch nor a worker.
 List<Map<String, dynamic>?> _decodeBatch(List<String> raw) =>
@@ -50,6 +51,16 @@ List<Map<String, dynamic>?> _decodeBatch(List<String> raw) =>
 Future<List<Map<String, dynamic>?>> _decodeGroup(List<String> frames) async {
   if (frames.length < 2) {
     return compute(_decodeBatch, frames, debugLabel: 'socket JSON');
+  }
+  // Reserve capacity for the UI and raster threads. For larger bursts on
+  // wider CPUs, transfer each result independently. The upstream group
+  // caps this at four workers and Future.wait preserves wire order.
+  if (frames.length > 2 && Platform.numberOfProcessors >= 6) {
+    return Future.wait(
+      frames.map(
+        (frame) => compute(_decodeObject, frame, debugLabel: 'socket JSON'),
+      ),
+    );
   }
   final mid = frames.length ~/ 2;
   final halves = await Future.wait([

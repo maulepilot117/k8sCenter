@@ -81,8 +81,7 @@ test("the line is drawn in the given stroke", async () => {
     <Sparkline data={[1, 3, 2]} stroke="var(--accent-secondary)" />,
   );
   await settle();
-  // Read from the path Recharts renders for the series line.
-  const line = container.querySelector(".recharts-area-curve") as Element;
+  const line = container.querySelector("polyline") as Element;
   expect(line.getAttribute("stroke")).toBe("var(--accent-secondary)");
 });
 
@@ -91,4 +90,39 @@ test("the server renders the frame box at the given height and no svg", () => {
   expect(html).toContain('data-chart="sparkline"');
   expect(html).toContain("height:34px");
   expect(html).not.toContain("<svg");
+});
+
+test("the plot preserves spacing, vertical padding and finite point order", () => {
+  const { container } = render(
+    <Sparkline data={[1, null, 3, 2]} height={34} />,
+  );
+  expect(container.querySelector("polyline")?.getAttribute("points")).toBe(
+    "0,32 50,2 100,17",
+  );
+});
+
+test("zero and singleton series span the tile without invalid coordinates", () => {
+  const { container } = render(<Sparkline data={[0]} height={34} gradient />);
+  expect(container.querySelector("polyline")?.getAttribute("points")).toBe(
+    "0,32 100,32",
+  );
+  expect(
+    container.querySelector("polygon")?.getAttribute("points"),
+  ).not.toContain("NaN");
+});
+
+test("finite extremes and tiny constant samples keep SVG coordinates finite", () => {
+  for (const data of [
+    [-Number.MAX_VALUE, 0, Number.MAX_VALUE],
+    [Number.MAX_VALUE],
+    [Number.MIN_VALUE],
+  ]) {
+    const { container, unmount } = render(<Sparkline data={data} gradient />);
+    for (const shape of ["polyline", "polygon"]) {
+      const points = container.querySelector(shape)?.getAttribute("points");
+      expect(points).toBeTruthy();
+      expect(points).not.toMatch(/NaN|Infinity/);
+    }
+    unmount();
+  }
 });

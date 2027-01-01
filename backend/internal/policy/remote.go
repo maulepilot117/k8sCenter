@@ -31,11 +31,11 @@ import (
 const (
 	// gatekeeperConstraintsGroup serves one resource per ConstraintTemplate.
 	gatekeeperConstraintsGroup = "constraints.gatekeeper.sh"
-	// remoteListTimeout bounds each remote list call.
+	// remoteListTimeout bounds the entire page walk for each source.
 	remoteListTimeout = 10 * time.Second
 	// remoteListConcurrency bounds concurrent remote lists in one fetch.
 	remoteListConcurrency = 20
-	// remoteMaxSources bounds how many lists one remote fetch will issue.
+	// remoteMaxSources bounds how many sources one remote fetch will walk.
 	// At remoteListConcurrency it leaves each list about 2s of the cache's
 	// 30s fetch deadline; a remote serving more is refused, not truncated.
 	remoteMaxSources = 300
@@ -404,16 +404,7 @@ func (h *Handler) fetchRemote(ctx context.Context, clusterID string, user *auth.
 		runs[i] = k8s.NamedList{Label: src.label, Run: func() error {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			items, err := listRemote(ctx, dyn, src.gvr)
-			if err != nil {
-				return err
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			for j := range items {
-				src.add(data, &items[j])
-			}
-			return nil
+			return listRemote(ctx, dyn, src, &mu, data)
 		}}
 	}
 	errs := k8s.RunLists(h.Logger, runs)
@@ -440,13 +431,42 @@ func (h *Handler) fetchRemote(ctx context.Context, clusterID string, user *auth.
 	return data, nil
 }
 
-// listRemote lists gvr across every namespace, bounded by remoteListTimeout.
-func listRemote(ctx context.Context, dyn dynamic.Interface, gvr schema.GroupVersionResource) ([]unstructured.Unstructured, error) {
+// listRemote stages only normalized data and publishes a source atomically.
+// A later error (including a collection disappearing) must never leave an
+// earlier page in the live cache or the recorder's per-engine bucket.
+func listRemote(ctx context.Context, dyn dynamic.Interface, src remoteSource, mu *sync.Mutex, dst *remoteData) error {
 	callCtx, cancel := context.WithTimeout(ctx, remoteListTimeout)
 	defer cancel()
-	list, err := dyn.Resource(gvr).Namespace(metav1.NamespaceAll).List(callCtx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
+	if err := callCtx.Err(); err != nil {
+		return err
 	}
-	return list.Items, nil
+	// Use the projected-inventory ceiling for remote reads. The 2,048-report
+	// fixture takes six round trips and stays below 6 MB of sampled live heap.
+	const pageSize = 350
+	var batch remoteData
+	resource := dyn.Resource(src.gvr).Namespace(metav1.NamespaceAll)
+	err := k8s.WalkInventory(callCtx, resource, metav1.ListOptions{Limit: pageSize}, func(item *unstructured.Unstructured) {
+		src.add(&batch, item)
+	})
+	if err != nil {
+		return err
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// The source deadline also covers waiting for the collector.
+	if err := callCtx.Err(); err != nil {
+		return err
+	}
+	// The first contributor can transfer ownership of its private slices.
+	if dst.policies == nil {
+		dst.policies = batch.policies
+	} else {
+		dst.policies = append(dst.policies, batch.policies...)
+	}
+	if dst.violations == nil {
+		dst.violations = batch.violations
+	} else {
+		dst.violations = append(dst.violations, batch.violations...)
+	}
+	return nil
 }

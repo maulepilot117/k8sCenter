@@ -4,13 +4,6 @@ import { render, settle, setupDom } from "@/src/test-utils/render.tsx";
 setupDom({ browser: true });
 const { default: RadialGauge } = await import("./RadialGauge.tsx");
 
-/** Radii of every arc in an SVG path's `d`, e.g. "A 49,49,0,..." -> 49. */
-function arcRadii(d: string): number[] {
-  return [...d.matchAll(/A\s*([\d.]+),/g)].map((m) => Number(m[1]));
-}
-
-// Recharts exposes no other handle on a ring's geometry, so this one test reads
-// the radii of the track it draws.
 test("the ring fills the requested thickness, out to the frame's edge", async () => {
   const { container } = render(
     <RadialGauge
@@ -22,10 +15,30 @@ test("the ring fills the requested thickness, out to the frame's edge", async ()
     />,
   );
   await settle();
-  const track = container.querySelector(
-    ".recharts-radial-bar-background-sector",
-  );
-  const radii = arcRadii(track?.getAttribute("d") ?? "");
-  expect(Math.max(...radii)).toBeCloseTo(49, 0);
-  expect(Math.min(...radii)).toBeCloseTo(37, 0);
+  const [track, value] = container.querySelectorAll("circle");
+  const radius = Number(track?.getAttribute("r"));
+  const thickness = Number(track?.parentElement?.getAttribute("stroke-width"));
+  expect(radius + thickness / 2).toBe(49);
+  expect(radius - thickness / 2).toBe(37);
+  expect(value?.getAttribute("stroke-dasharray")).toBe("40 100");
+  expect(value?.getAttribute("transform")).toBe("rotate(-90 50 50)");
+});
+
+test("an empty gauge has no round end cap and a full one fills the ring", () => {
+  for (const percent of [0, 100]) {
+    const view = render(
+      <RadialGauge
+        percent={percent}
+        size={80}
+        thickness={6}
+        color="red"
+        label="Sync"
+      />,
+    );
+    const circles = view.container.querySelectorAll("circle");
+    expect(circles.length).toBe(percent === 0 ? 1 : 2);
+    if (percent)
+      expect(circles[1]?.getAttribute("stroke-dasharray")).toBe("100 100");
+    view.unmount();
+  }
 });

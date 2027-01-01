@@ -75,6 +75,22 @@ void main() {
     },
   );
 
+  test('mixed-size frames stay ordered across decode groups', () async {
+    final frames = channels.single.frames;
+    final result = client.messages
+        .map((event) => event['seq'])
+        .take(11)
+        .toList();
+    for (var i = 0; i < 10; i++) {
+      frames.add(
+        jsonEncode({'seq': i, 'data': 'x' * (i.isEven ? 400000 : 70000)}),
+      );
+      if (i == 4) frames.add('!' * 80000);
+    }
+    frames.add('{"seq":10}');
+    expect(await result, List.generate(11, (i) => i));
+  });
+
   test('logout discards queued frames even after a new login', () async {
     final events = client.messages.toList();
     final channel = channels.single;
@@ -151,7 +167,11 @@ void main() {
         'pad': 'x' * 80000,
       }),
     );
-    channels.single.frames.add(large);
+    // Fill the entire parallel decode group. A fatal first frame must
+    // suppress every later result even if a worker finishes out of order.
+    for (var i = 0; i < 3; i++) {
+      channels.single.frames.add(large);
+    }
     await result;
     await pumpEventQueue();
     expect(channels, hasLength(1));

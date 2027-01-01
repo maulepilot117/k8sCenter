@@ -278,7 +278,7 @@ describe("resource-utilization", () => {
     expect(container.textContent).not.toContain("Prometheus");
   });
 
-  test("hands the response's window to the chart", () => {
+  test("hands the response's window to the chart", async () => {
     seed(
       "dashboard-trends",
       {
@@ -290,6 +290,7 @@ describe("resource-utilization", () => {
       "24h",
     );
     const { getByRole } = mount("resource-utilization");
+    await settle();
     expect(getByRole("figure").getAttribute("aria-label")).toBe(
       "CPU and memory utilization over the last 24 hours",
     );
@@ -346,9 +347,10 @@ describe("resource-utilization", () => {
     }
   });
 
-  test("redraws the chart when the trends change", () => {
+  test("redraws the chart when the trends change", async () => {
     seed("dashboard-trends", { cpu: null, memory: null });
     const { container } = mount("resource-utilization");
+    await settle();
     const before = container.innerHTML;
     act(() => {
       seed("dashboard-trends", {

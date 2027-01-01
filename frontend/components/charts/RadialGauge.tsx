@@ -1,9 +1,6 @@
 import { type ReactNode, useId } from "react";
-import { PolarAngleAxis, RadialBar, RadialBarChart } from "recharts";
+import { useIsClient } from "@/src/lib/use-is-client.ts";
 import ChartFrame from "./ChartFrame.tsx";
-import { BARE_CHART_PROPS, CHART_TOKENS } from "./chart-theme.ts";
-
-const NO_MARGIN = { top: 0, right: 0, bottom: 0, left: 0 };
 
 interface RadialGaugeProps {
   /** 0..100; values outside are clamped. */
@@ -34,13 +31,15 @@ export default function RadialGauge({
   thickness,
   color,
   secondaryColor,
-  track = CHART_TOKENS.track,
+  track = "var(--bg-elevated)",
   label,
   children,
 }: RadialGaugeProps) {
   const gradientId = `radial-gauge-${useId()}`;
+  const client = useIsClient();
   const clamped = Math.max(0, Math.min(100, percent));
-  const outerRadius = size / 2 - 1;
+  const center = size / 2;
+  const radius = center - 1 - thickness / 2;
   const fill = secondaryColor ? `url(#${gradientId})` : color;
 
   return (
@@ -51,32 +50,38 @@ export default function RadialGauge({
       width={size}
       height={size}
     >
-      <RadialBarChart
-        {...BARE_CHART_PROPS}
-        data={[{ value: clamped, fill }]}
-        innerRadius={outerRadius - thickness}
-        outerRadius={outerRadius}
-        startAngle={90}
-        endAngle={-270}
-        margin={NO_MARGIN}
-        barCategoryGap={0}
-      >
-        {secondaryColor && (
-          <defs>
-            <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor={color} />
-              <stop offset="100%" stopColor={secondaryColor} />
-            </linearGradient>
-          </defs>
-        )}
-        <PolarAngleAxis type="number" domain={[0, 100]} tick={false} />
-        <RadialBar
-          dataKey="value"
-          background={{ fill: track }}
-          cornerRadius={thickness / 2}
-          isAnimationActive={false}
-        />
-      </RadialBarChart>
+      {client && (
+        <svg
+          aria-hidden="true"
+          width={size}
+          height={size}
+          viewBox={`0 0 ${size} ${size}`}
+        >
+          {secondaryColor && (
+            <defs>
+              <linearGradient id={gradientId} x1="1" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={color} />
+                <stop offset="100%" stopColor={secondaryColor} />
+              </linearGradient>
+            </defs>
+          )}
+          <g fill="none" strokeWidth={thickness}>
+            <circle cx={center} cy={center} r={radius} stroke={track} />
+            {clamped > 0 && (
+              <circle
+                cx={center}
+                cy={center}
+                r={radius}
+                stroke={fill}
+                pathLength={100}
+                strokeDasharray={`${clamped} 100`}
+                strokeLinecap="round"
+                transform={`rotate(-90 ${center} ${center})`}
+              />
+            )}
+          </g>
+        </svg>
+      )}
       {children && (
         <div className="absolute inset-0 flex flex-col items-center justify-center">
           {children}

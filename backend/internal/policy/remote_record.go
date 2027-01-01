@@ -123,16 +123,7 @@ func (h *Handler) readRemoteForRecord(ctx context.Context, clusterID, username s
 			runs[i] = k8s.NamedList{Label: src.label, Run: func() error {
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				items, err := listRemote(ctx, dyn, src.gvr)
-				if err != nil {
-					return err
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				for j := range items {
-					src.add(bucket, &items[j])
-				}
-				return nil
+				return listRemote(ctx, dyn, src, &mu, bucket)
 			}}
 		}
 		errs = k8s.RunLists(h.Logger, runs)
