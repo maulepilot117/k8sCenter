@@ -15,6 +15,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	"github.com/kubecenter/kubecenter/internal/store"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -70,16 +71,34 @@ func (c canaryTarget) canaryDeployment(ctx context.Context, p remediation.Permit
 	// HPAs do not own their targets via ownerReferences. Check every entry,
 	// including targets expressed with an older Deployment API version.
 	hpas, err := typed.AutoscalingV2().HorizontalPodAutoscalers(r.Namespace).List(ctx, metav1.ListOptions{})
-	if err != nil || hpas == nil || hpas.Continue != "" {
+	if err != nil {
 		return nil, contract.ErrDispatchUnavailable
 	}
-	for _, hpa := range hpas.Items {
-		ref := hpa.Spec.ScaleTargetRef
-		if ref.Name == r.Name && strings.EqualFold(ref.Kind, "Deployment") {
-			return nil, contract.ErrConflict
-		}
+	if err := validateCanaryHPAs(ctx, hpas, r.Name); err != nil {
+		return nil, err
 	}
 	return d, nil
+}
+
+// Keep a single fresh read per check. Paging would extend the gap between
+// the ownership snapshot and the guarded write. A prefix never proves absence.
+func validateCanaryHPAs(ctx context.Context, hpas *autoscalingv2.HorizontalPodAutoscalerList, name string) error {
+	if hpas == nil || hpas.Continue != "" || (hpas.RemainingItemCount != nil && *hpas.RemainingItemCount != 0) {
+		return contract.ErrDispatchUnavailable
+	}
+	for i := range hpas.Items {
+		ref := &hpas.Items[i].Spec.ScaleTargetRef
+		if ref.Name == "" || ref.Kind == "" {
+			return contract.ErrDispatchUnavailable
+		}
+		if ref.Name == name && strings.EqualFold(ref.Kind, "Deployment") {
+			return contract.ErrConflict
+		}
+	}
+	if ctx.Err() != nil {
+		return contract.ErrDispatchUnavailable
+	}
+	return nil
 }
 
 func canaryReady(d *appsv1.Deployment, baseline int32) (bool, error) {
