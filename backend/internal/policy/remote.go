@@ -239,15 +239,14 @@ func (h *Handler) remoteDiscovery(ctx context.Context, clusterID string, user *a
 	}
 	d := &discovered{status: EngineStatus{LastChecked: now}}
 	if kyverno {
-		ns, webhooks := detectWebhooks(ctx, cs, "kyverno")
-		d.status.Kyverno = &EngineDetail{Available: true, Namespace: ns, Webhooks: webhooks}
+		d.status.Kyverno = &EngineDetail{Available: true}
 		d.sources = append(d.sources, kyvernoSources(lists)...)
 	}
 	if gatekeeper {
-		ns, webhooks := detectWebhooks(ctx, cs, "gatekeeper")
-		d.status.Gatekeeper = &EngineDetail{Available: true, Namespace: ns, Webhooks: webhooks}
+		d.status.Gatekeeper = &EngineDetail{Available: true}
 		d.sources = append(d.sources, gatekeeperSources(lists)...)
 	}
+	detectWebhooks(ctx, cs, d.status.Kyverno, d.status.Gatekeeper)
 	d.status.Detected = detectedFrom(d.status.Kyverno, d.status.Gatekeeper)
 	return d, nil
 }
