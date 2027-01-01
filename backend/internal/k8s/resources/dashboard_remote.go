@@ -250,6 +250,9 @@ func (h *Handler) handleRemoteDashboardSummary(w http.ResponseWriter, r *http.Re
 	})
 	h.goSection(&g, clusterID, "pods", func() {
 		pods = readRemoteSection(h, ctx, clusterID, user, "pods", budget, foldPods, func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.Pod, string, error) {
+			if client, ok := cs.(*kubernetes.Clientset); ok {
+				return dashboardPage[corev1.Pod](ctx, client, opts, "pods", "PodList")
+			}
 			l, err := cs.CoreV1().Pods("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
