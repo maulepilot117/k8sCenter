@@ -9,6 +9,7 @@ import (
 	"github.com/kubecenter/kubecenter/internal/k8s"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -118,19 +119,9 @@ func (d *Discoverer) Probe(ctx context.Context) VeleroStatus {
 		}
 	}
 
-	// Count BSLs
 	// nolint:cluster-routing local path: the Discoverer only probes the local cluster; remote location counts come from Handler.remoteStatus.
 	dynClient := d.k8sClient.BaseDynamicClient()
-	bslList, err := dynClient.Resource(BackupStorageLocationGVR).Namespace(veleroNamespace).List(ctx, metav1.ListOptions{})
-	if err == nil {
-		status.BSLCount = len(bslList.Items)
-	}
-
-	// Count VSLs
-	vslList, err := dynClient.Resource(VolumeSnapshotLocationGVR).Namespace(veleroNamespace).List(ctx, metav1.ListOptions{})
-	if err == nil {
-		status.VSLCount = len(vslList.Items)
-	}
+	status.BSLCount, status.VSLCount = locationCounts(ctx, dynClient)
 
 	// node-agent runs beside the Velero server. When the server was not
 	// found in veleroNamespace, an absent DaemonSet there proves nothing, so
@@ -150,6 +141,14 @@ func (d *Discoverer) Probe(ctx context.Context) VeleroStatus {
 	)
 
 	return status
+}
+
+// Location counts are independently best-effort. A denied or expired LIST
+// leaves that count at zero without discarding the other collection.
+func locationCounts(ctx context.Context, client dynamic.Interface) (int, int) {
+	bsl, _ := k8s.CountInventory(ctx, client, BackupStorageLocationGVR, veleroNamespace)
+	vsl, _ := k8s.CountInventory(ctx, client, VolumeSnapshotLocationGVR, veleroNamespace)
+	return bsl, vsl
 }
 
 // nodeAgentDaemonSets are the names Velero's file-system backup agent runs
