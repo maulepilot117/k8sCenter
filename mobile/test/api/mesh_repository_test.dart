@@ -40,6 +40,36 @@ ResponseBody _json(Object body, {int status = 200}) {
 }
 
 void main() {
+  test('routing keeps valid nested entries in order across mixed lists', () {
+    final result = RoutingResponse.fromJson({
+      'routes': [
+        null,
+        <dynamic, dynamic>{
+          'hosts': ['a', false, 'b'],
+          'gateways': 'invalid',
+          'matchers': [
+            1,
+            {'pathPrefix': '/api'},
+          ],
+          'destinations': [
+            {'host': 'one'},
+            null,
+            {'host': 'two'},
+          ],
+        },
+        'skip',
+      ],
+      'errors': {'other': 'not available'},
+    });
+    final route = result.routes.single;
+    expect(route.hosts, ['a', 'b']);
+    expect(route.gateways, isEmpty);
+    expect(route.subsets, isEmpty);
+    expect(route.matchers.single.pathPrefix, '/api');
+    expect(route.destinations.map((d) => d.host), ['one', 'two']);
+    expect(result.errors, {'other': 'not available'});
+  });
+
   test('routing snapshots nested values and keeps its own raw map', () {
     final dest = <String, dynamic>{'host': 'api', 'weight': 80};
     final raw = <String, dynamic>{'name': 'api'};

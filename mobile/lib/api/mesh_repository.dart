@@ -227,17 +227,18 @@ class TrafficRoute {
   final Map<String, Object?>? raw;
 
   factory TrafficRoute.fromJson(Map<String, dynamic> json) {
-    List<String> strs(Object? v) =>
-        v is List ? v.whereType<String>().toList() : const <String>[];
+    List<String> strs(Object? v) => v is List
+        ? <String>[for (final item in v) if (item is String) item]
+        : const <String>[];
     List<T> objs<T>(
       Object? v,
       T Function(Map<String, dynamic>) parse,
     ) {
       if (v is! List) return <T>[];
-      return v
-          .whereType<Map<dynamic, dynamic>>()
-          .map((m) => parse(jsonObjectForRead(m)))
-          .toList();
+      return <T>[
+        for (final entry in v)
+          if (entry is Map<dynamic, dynamic>) parse(jsonObjectForRead(entry)),
+      ];
     }
 
     final raw = json['raw'];
@@ -288,10 +289,11 @@ class RoutingResponse {
           ? MeshStatus.fromJson(Map<String, dynamic>.from(status))
           : MeshStatus.empty,
       routes: routes is List
-          ? routes
-              .whereType<Map<dynamic, dynamic>>()
-              .map((m) => TrafficRoute.fromJson(jsonObjectForRead(m)))
-              .toList()
+          ? <TrafficRoute>[
+              for (final entry in routes)
+                if (entry is Map<dynamic, dynamic>)
+                  TrafficRoute.fromJson(jsonObjectForRead(entry)),
+            ]
           : const <TrafficRoute>[],
       errors: errors is Map
           ? errors.map((k, v) => MapEntry(k.toString(), v?.toString() ?? ''))

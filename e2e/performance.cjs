@@ -1,12 +1,22 @@
 // Exercise the production entry on loopback. All API responses are synthetic.
-const { chromium } = require("playwright");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
+// Archived profiles can run outside a checkout using an explicit e2e
+// package directory and a built frontend. CI keeps the local defaults.
+const e2e = path.resolve(process.env.KUBECENTER_PERF_E2E || __dirname);
+const { chromium } = require(require.resolve("playwright", { paths: [e2e] }));
 const { once } = require("node:events");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 // Each row caps decoded bytes, encoded response bodies and request count.
 // The four backup views must also leave editor code off the critical path.
+const authLimits = [
+  ["/auth/callback", 255000, 83000, 19],
+  ["/enroll", 252000, 81000, 18],
+  ["/login", 261000, 85000, 23],
+  ["/setup", 255000, 83500, 22],
+  ["/passkey-required", 269000, 90300, 25],
+];
 const limits = [
   ["/workloads/pods", 500000, 175000, 69],
   ["/workloads/deployments/demo/example", 530000, 170000, 72],
@@ -30,8 +40,7 @@ const limits = [
   ].map((route) => [route, 495000, 173000, 68]),
   ["/settings/ai", 650000, 220000, 73],
   ["/settings/ai-preferences", 650000, 220000, 73],
-  ["/setup", 255000, 83500, 22],
-  ["/passkey-required", 269000, 90300, 25],
+  ...authLimits,
   ["/settings/audit", 540000, 185000, 82],
   ["/notifications", 430000, 152000, 64],
 ];
@@ -70,6 +79,18 @@ async function measure(browser, origin, route, decoded, encoded, requests) {
   const page = await browser.newPage({ serviceWorkers: "block" });
   const errors = [];
   trackScriptFailures(page, errors);
+  // Small repeated downloads can fit inside the byte and request budgets.
+  // Count successful responses independently of resource timing entries.
+  if (authLimits.some(([name]) => name === route)) {
+    const seen = new Set();
+    page.on("response", (response) => {
+      const url = new URL(response.url());
+      if (!response.ok() || url.origin !== origin || !url.pathname.endsWith(".js"))
+        return;
+      if (seen.has(url.href)) errors.push("duplicate script: " + url.pathname);
+      seen.add(url.href);
+    });
+  }
   page.on("pageerror", (error) => errors.push(error.message));
   await page.routeWebSocket("**/*", () => {});
   await page.route("**/*", (r) => {
@@ -438,7 +459,10 @@ async function run() {
   `,
     ],
     {
-      cwd: path.join(__dirname, "../frontend"),
+      cwd: path.resolve(
+        process.env.KUBECENTER_PERF_FRONTEND ||
+          path.join(__dirname, "../frontend"),
+      ),
       stdio: ["ignore", "pipe", "inherit"],
       windowsHide: true,
     },

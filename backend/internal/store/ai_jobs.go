@@ -21,11 +21,13 @@ func (s *AIStore) queueTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.db.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, fn)
 }
 
+const queueLockSQL = `SELECT pg_advisory_xact_lock(hashtext('kubecenter.ai_jobs'), 49)`
+
 // Serialize admission, pool changes and renewals across all backend replicas.
 // Take counts in a new READ COMMITTED snapshot after the lock. No network
 // calls or worker computation take place inside this critical section.
 func lockQueue(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('kubecenter.ai_jobs'), 49)`)
+	_, err := tx.Exec(ctx, queueLockSQL)
 	return err
 }
 
@@ -325,14 +327,20 @@ func (s *AIStore) ClaimScheduled(ctx context.Context, workerID, pool string, all
 		return l, contract.ErrInvalidJob
 	}
 	err := s.queueTx(ctx, func(tx pgx.Tx) error {
-		if err := lockQueue(ctx, tx); err != nil {
+		// An empty snapshot needs neither admission nor expiry. Include
+		// every pool and state handled by expireJobs (ai_jobs_expiry).
+		// A later enqueue is visible next poll. For a nonempty queue the
+		// lock and the fresh snapshots after it are still mandatory.
+		lock, err := tx.Exec(ctx, queueLockSQL+` WHERE EXISTS (
+			SELECT FROM ai_jobs WHERE status IN ('queued','running','waiting'))`)
+		if err != nil || lock.RowsAffected() == 0 {
 			return err
 		}
 		if err := expireJobs(ctx, tx); err != nil {
 			return err
 		}
 		var room bool
-		err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM ai_jobs WHERE status='running'
+		err = tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM ai_jobs WHERE status='running'
 			AND ($1='shared' OR pool=$1) AND lease_until>clock_timestamp()) < capacity
 			FROM ai_pool_slots WHERE pool=$1 AND EXISTS(SELECT FROM ai_pause WHERE singleton AND NOT paused)`, pool).Scan(&room)
 		if errors.Is(err, pgx.ErrNoRows) {
