@@ -28,6 +28,7 @@ type expiryReviews struct {
 	az.SelfSubjectRulesReviewInterface
 	grant atomic.Bool
 	calls atomic.Int64
+	rtt   time.Duration
 }
 
 func (c *expiryClient) ClientForUser(string, []string) (kubernetes.Interface, error) { return c, nil }
@@ -40,7 +41,7 @@ func (a expiryAuth) SelfSubjectRulesReviews() az.SelfSubjectRulesReviewInterface
 
 func (r *expiryReviews) Create(_ context.Context, review *types.SelfSubjectRulesReview, _ metav1.CreateOptions) (*types.SelfSubjectRulesReview, error) {
 	r.calls.Add(1)
-	time.Sleep(time.Millisecond)
+	time.Sleep(r.rtt)
 	if r.grant.Load() {
 		review.Status.ResourceRules = []types.ResourceRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}}}
 	}
@@ -50,13 +51,26 @@ func (r *expiryReviews) Create(_ context.Context, review *types.SelfSubjectRules
 // Expire a synchronized burst without changing production TTL or sleeping
 // across it. One client serves all requests, including group rotations.
 func BenchmarkSynchronizedExpiry(b *testing.B) {
+	benchmarkSummaryExpiry(b, 8, time.Millisecond)
+}
+
+func BenchmarkSummaryExpiryWorkers(b *testing.B) {
+	for _, workers := range []int{1, 2, 4, 8, 16, 32} {
+		b.Run(fmt.Sprint(workers), func(b *testing.B) {
+			benchmarkSummaryExpiry(b, workers, 10*time.Millisecond)
+		})
+	}
+}
+
+func benchmarkSummaryExpiry(b *testing.B, workers int, rtt time.Duration) {
 	for _, mode := range []string{"warm", "expired", "rotation"} {
 		b.Run(mode, func(b *testing.B) {
-			reviews := &expiryReviews{}
+			reviews := &expiryReviews{rtt: rtt}
 			rc := NewRBACChecker(&expiryClient{reviews: reviews}, slog.Default())
 			ns := []string{"one", "two", "three", "four", "five", "six", "seven", "eight"}
-			var users [8]User
+			users := make([]User, workers)
 			reviews.grant.Store(true)
+			warming := time.Now()
 			for i := range users {
 				users[i].KubernetesUsername = fmt.Sprint(i)
 				if _, err := rc.GetSummary(b.Context(), &users[i], ns); err != nil {
@@ -102,6 +116,18 @@ func BenchmarkSynchronizedExpiry(b *testing.B) {
 				}
 			}
 			slices.Sort(samples)
+			// An expired or rotated identity needs fresh evidence in
+			// every namespace and one cluster review. A warm summary
+			// should need none. Never trade stale grants for fewer calls.
+			wantReviews := int64(0)
+			if mode != "warm" {
+				wantReviews = int64(b.N) * int64(workers) * int64(len(ns)+1)
+			}
+			// Long warm replays may legitimately cross the production TTL.
+			stillWarm := time.Since(warming) < rbacCacheTTL
+			if got := reviews.calls.Load(); got != wantReviews && (mode != "warm" || stillWarm) {
+				b.Fatalf("%s: %d reviews, expected %d", mode, got, wantReviews)
+			}
 			b.ReportMetric(float64(samples[(len(samples)*99-1)/100]), "burst-p99-ns")
 			b.ReportMetric(float64(reviews.calls.Load())/float64(b.N), "reviews/op")
 			b.ReportMetric(float64(len(rc.cache)), "entries")

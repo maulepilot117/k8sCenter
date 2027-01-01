@@ -2,10 +2,54 @@ package middleware
 
 import (
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 )
+
+// Use the same number of denials for every worker count. A burst is
+// long enough to time on hosts with coarse clocks. BenchmarkLimiterSkew
+// measures the individual checks without synchronization overhead.
+func BenchmarkLimiterContention(b *testing.B) {
+	const burst = 32768
+	for _, workers := range []int{1, 2, 4, 8, 16, 32} {
+		b.Run(fmt.Sprint(workers), func(b *testing.B) {
+			limiter := NewRateLimiterWithRate(1, time.Hour)
+			const key = "login:hot"
+			if ok, retry := limiter.CheckKey(key); !ok || retry != 0 {
+				b.Fatal("initial request denied")
+			}
+			var samples []int64
+			for b.Loop() {
+				start := make(chan struct{})
+				var ready, done sync.WaitGroup
+				ready.Add(workers)
+				for range workers {
+					done.Go(func() {
+						ready.Done()
+						<-start
+						for range burst / workers {
+							if ok, retry := limiter.CheckKey(key); ok || retry < 1 || retry > 3601 {
+								b.Errorf("unexpected hot key result %t/%d", ok, retry)
+								return
+							}
+						}
+					})
+				}
+				ready.Wait()
+				at := time.Now()
+				close(start)
+				done.Wait()
+				samples = append(samples, time.Since(at).Nanoseconds())
+			}
+			slices.Sort(samples)
+			b.ReportMetric(float64(samples[(len(samples)*99-1)/100]), "burst-p99-ns")
+			b.ReportMetric(burst, "denials/op")
+		})
+	}
+}
 
 func TestLimiterDenialsDoNotMoveWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
