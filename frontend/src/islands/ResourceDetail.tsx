@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { stringify } from "yaml";
+import type { stringify } from "yaml";
 import DetailShell, { type DetailTab } from "@/components/k8s/DetailShell.tsx";
 import { DetailAge } from "@/components/k8s/detail/DetailAge.tsx";
 import { MetadataSection } from "@/components/k8s/detail/MetadataSection.tsx";
@@ -265,13 +265,15 @@ function applyFailureMessage(res: ApplyResponse | undefined): string | null {
 function resourceToYaml(
   resource: K8sResource,
   includeManagedFields: boolean,
+  serialize: typeof stringify | null,
 ): string {
   const obj = structuredClone(resource);
   if (!includeManagedFields) {
     delete obj.metadata.managedFields;
   }
+  if (!serialize) return JSON.stringify(obj, null, 2);
   try {
-    return stringify(obj, { lineWidth: 0 });
+    return serialize(obj, { lineWidth: 0 });
   } catch {
     return JSON.stringify(obj, null, 2);
   }
@@ -399,10 +401,32 @@ export default function ResourceDetail({
   // navigating between tabs or receiving a later watch snapshot.
   const [editBaseline, setEditBaseline] = useState("");
   const showYaml = activeTab === "yaml" && !yamlEditing;
+  // Cache only code, never a manifest. Always serialize the current resource
+  // during render so a late import cannot install a stale cluster's YAML.
+  const [serializer, setSerializer] = useState<typeof stringify | null>();
+  useEffect(() => {
+    if (!showYaml || serializer !== undefined) return;
+    let active = true;
+    import("yaml").then(
+      ({ stringify }) => {
+        if (active) setSerializer(() => stringify);
+      },
+      () => {
+        // A failed module import can be cached until reload. Keep the
+        // existing JSON fallback and the same resource and Secret checks.
+        if (active) setSerializer(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [showYaml, serializer]);
   const yamlContent = useMemo(
     () =>
-      showYaml && resource ? resourceToYaml(resource, showManagedFields) : "",
-    [showYaml, resource, showManagedFields],
+      showYaml && resource && serializer !== undefined
+        ? resourceToYaml(resource, showManagedFields, serializer)
+        : "",
+    [showYaml, resource, showManagedFields, serializer],
   );
 
   useDirtyGuard(yamlEditing && yamlEditContent !== editBaseline);
@@ -846,14 +870,19 @@ export default function ResourceDetail({
                   <>
                     <GhostButton
                       onClick={() => {
-                        if (!isCurrent(resourcePin) || isSecret) return;
+                        if (
+                          serializer === undefined ||
+                          !isCurrent(resourcePin) ||
+                          isSecret
+                        )
+                          return;
                         // An apply that carries managedFields is rejected
                         // by the API server, so editing always starts from
                         // the manifest without them.
                         setShowManagedFields(false);
                         const baseline =
                           showManagedFields && resource
-                            ? resourceToYaml(resource, false)
+                            ? resourceToYaml(resource, false, serializer)
                             : yamlContent;
                         setEditBaseline(baseline);
                         setYamlEditContent(baseline);
@@ -861,7 +890,7 @@ export default function ResourceDetail({
                         setYamlApplyError(null);
                         setYamlApplySuccess(false);
                       }}
-                      disabled={isSecret}
+                      disabled={isSecret || serializer === undefined}
                       title={
                         isSecret
                           ? "Secrets cannot be edited via YAML"
@@ -994,15 +1023,27 @@ export default function ResourceDetail({
                 overflow: "hidden",
               }}
             >
-              <DeferredPanel
-                label="YAML editor"
-                load={loadEditor}
-                panelProps={{
-                  value: yamlEditing ? yamlEditContent : yamlContent,
-                  onChange: yamlEditing ? setYamlEditContent : undefined,
-                  readOnly: !yamlEditing,
-                }}
-              />
+              {serializer === undefined && (
+                <div role="status">Formatting manifest…</div>
+              )}
+              {serializer === null && (
+                <div role="status">
+                  YAML formatter unavailable. Showing JSON.
+                </div>
+              )}
+              {/* Start both downloads together. Do not present an empty
+                  document while the formatter is still pending. */}
+              <div hidden={serializer === undefined}>
+                <DeferredPanel
+                  label="YAML editor"
+                  load={loadEditor}
+                  panelProps={{
+                    value: yamlEditing ? yamlEditContent : yamlContent,
+                    onChange: yamlEditing ? setYamlEditContent : undefined,
+                    readOnly: !yamlEditing,
+                  }}
+                />
+              </div>
             </div>
           </div>
         );

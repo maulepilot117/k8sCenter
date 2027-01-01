@@ -62,7 +62,7 @@ class Traffic:
         return result
 
 
-def aggregate(lines, end, windows):
+def aggregate(lines, end, windows, hourly_pool=None):
     # Each stream represents one pod. Do not subtract counters across pods.
     previous = None
     for line in lines:
@@ -79,10 +79,15 @@ def aggregate(lines, end, windows):
                 if previous and 0 < stamp - previous[0] < 180:
                     delta = [n - old for n, old in zip(current, previous[1])]
                     if min(delta) >= 0:
+                        counters = dict(zip(("acquires", "waits", "wait_seconds", "canceled", "timeouts"), delta))
                         for hours, window in windows.items():
                             if previous[0] >= end - hours * HOUR:
-                                window["pool"].update(dict(zip(
-                                    ("acquires", "waits", "wait_seconds", "canceled", "timeouts"), delta)))
+                                window["pool"].update(counters)
+                        # Never assign a delta spanning an hour boundary to one release.
+                        if hourly_pool is not None:
+                            bucket = math.ceil(stamp / HOUR) * HOUR
+                            if bucket in hourly_pool and previous[0] >= bucket - HOUR:
+                                hourly_pool[bucket].update(counters)
                 previous = (stamp, current)
             if row.get("msg") != "http request":
                 continue
@@ -134,14 +139,18 @@ def metrics(kube, proxy, query, end):
 def new_windows():
     return {h: dict(traffic=Traffic(), hours=set(), pool=collections.Counter()) for h in WINDOWS}
 
-def historical(kube, proxy, ns, hours, end):
+def api_stream(ns):
     # Query only aggregates. Group away stream labels on the server, and
     # filter parsed fields so unrelated text cannot change route counts.
     # Drop paths before aggregation to keep series cardinality bounded.
-    source = ('{namespace="' + ns + '",container="backend"} |= "http request" '
+    return ('{namespace="' + ns + '",container="backend"} |= "http request" '
               '|= "/api/v1/" | json event="msg", route="path", d="duration" '
               '| event="http request" | route=~"/api/v1/.*" '
               '| route!~"/api/v1/(ws|internal)/.*" | d >= 0 | __error__="" ')
+
+
+def historical(kube, proxy, ns, hours, end):
+    source = api_stream(ns)
     span = f"[{hours}h]"
     def scalar(query):
         try:
@@ -167,6 +176,103 @@ def historical(kube, proxy, ns, hours, end):
     return result
 
 
+def range_samples(kube, proxy, query, ends):
+    """One bounded request per metric. Fail closed on partial query results."""
+    params = {"query": query, "start": min(ends), "end": max(ends), "step": HOUR}
+    url = proxy + "_range?" + urllib.parse.urlencode(params)
+    out = collections.defaultdict(list)
+    incomplete = set()
+    try:
+        raw = subprocess.check_output([*kube, "get", "--raw", url], timeout=25, stderr=subprocess.DEVNULL)
+        answer = json.loads(raw)
+        if answer.get("status") != "success" or answer.get("warnings") or answer["data"]["resultType"] != "matrix":
+            return {}
+        for series in answer["data"]["result"]:
+            if not isinstance(series["metric"], dict):
+                return {}
+            for stamp, value in series["values"]:
+                number = float(value)
+                if stamp not in ends:
+                    continue
+                # Dropping one invalid series from an otherwise valid hour
+                # could turn a rollout into an apparent single-image sample.
+                if not math.isfinite(number) or isinstance(value, bool):
+                    incomplete.add(stamp)
+                else:
+                    out[stamp].append((series["metric"], number))
+    except (subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return {}
+    for stamp in incomplete:
+        out.pop(stamp, None)
+    return out
+
+
+def hourly_report(kube, proxy, archive, ns, pool):
+    """Keep simultaneous observations together. A rollout is never one release."""
+    hours = sorted(pool)
+    rows = {ts: {"end_utc": dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat(),
+                 "current_pods_pool_deltas": pool[ts] or None} for ts in hours}
+    query = ('count by(image)(max_over_time(kube_pod_container_info{namespace="' + ns +
+             '",container="backend"}[1h]))')
+    images = range_samples(kube, proxy, query, hours)
+    for ts, row in rows.items():
+        releases = images.get(ts, [])
+        if any(count <= 0 or not float(count).is_integer() for _, count in releases):
+            releases = []
+        row["backend_images"] = len(releases) or None
+        tag = releases[0][0].get("image") if len(releases) == 1 else None
+        match = re.search(r":sha-([a-f0-9]{7,40})\Z", tag) if isinstance(tag, str) else None
+        # Never export registry names, pod identifiers or arbitrary metric labels.
+        row["backend_revision"] = match[1] if match else None
+
+    queries = signals(ns, 1)
+    queries["cpu_limit_cores"] = ('min by(container)(min_over_time(kube_pod_container_resource_limits{'
+                                  'namespace="' + ns + '",container="postgresql",resource="cpu"}[1h]))')
+    # Optional exporters. A missing series or a zero denominator stays unknown.
+    queries["heap_peak_MiB"] = ('max by(container)(max_over_time(go_memstats_heap_alloc_bytes{'
+                                'namespace="' + ns + '",container="backend"}[1h]))/1048576')
+    def statement_total(metric):
+        return 'sum(increase(pg_stat_statements_' + metric + '{namespace="' + ns + '"}[1h]))'
+    queries["statement_mean_ms"] = ("1000*" + statement_total("seconds_total") + "/" +
+                                    statement_total("calls_total"))
+    queries["wal_bytes"] = 'sum(increase(pg_stat_wal_wal_bytes{namespace="' + ns + '"}[1h]))'
+    fields = {
+        "peak_MiB": ("backend", "postgresql"), "limit_MiB": ("backend",),
+        "cpu_seconds": ("backend", "postgresql"), "oom": ("backend",),
+        "gc_seconds": ("backend",), "heap_peak_MiB": ("backend",),
+        "wal_bytes": ("cluster",), "statement_mean_ms": ("cluster",),
+        "sum_resource_peaks": ("cluster",), "throttled_pct": ("postgresql",),
+        "cpu_limit_cores": ("postgresql",),
+    }
+    for metric, names in fields.items():
+        samples = range_samples(kube, proxy, queries[metric], hours)
+        for ts, row in rows.items():
+            for name in names:
+                values = [v for labels, v in samples.get(ts, [])
+                          if labels.get("container", "cluster") == name]
+                row[name + "_" + metric] = round(values[0], 5) if len(values) == 1 else None
+
+    if archive:
+        stream = api_stream(ns)
+        traffic = {"requests": "sum(count_over_time(" + stream + "| keep container [1h]))"}
+        for q in (95, 99):
+            traffic[f"p{q}_ms"] = (f"quantile_over_time({q/100}, " + stream +
+                                    '| keep d | unwrap d | __error__="" [1h]) by ()')
+        for key, query in traffic.items():
+            samples = range_samples(kube, archive, query, hours)
+            for ts, row in rows.items():
+                values = samples.get(ts, [])
+                value = values[0][1] if len(values) == 1 and not values[0][0] else None
+                if key == "requests":
+                    row[key] = (int(value) if value is not None and value >= 0
+                                and float(value).is_integer() else None)
+                else:
+                    # Empty or failed count queries cannot substantiate a tail.
+                    row[key] = (round(value / 1e6, 4) if row["requests"] and value is not None
+                                and value >= 0 else None)
+    return list(rows.values())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
@@ -174,6 +280,8 @@ def main():
     parser.add_argument("--prometheus-namespace", default="monitoring")
     parser.add_argument("--prometheus-service", default="prometheus-kube-prometheus-prometheus")
     parser.add_argument("--loki-service", help="optional Loki service with an http-metrics port")
+    parser.add_argument("--hourly", action="store_true",
+                        help="add 24 closed UTC hours of release, memory, database and optional API aggregates")
     args = parser.parse_args()
     for value in (args.namespace, args.prometheus_namespace, args.prometheus_service, args.loki_service or "none"):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,61}[a-z0-9]|[a-z0-9]", value):
@@ -183,6 +291,8 @@ def main():
              f"http:{args.prometheus_service}:9090/proxy/api/v1/query")
     end = int(time.time())
     windows = new_windows()
+    hourly_pool = {end // HOUR * HOUR - i * HOUR: collections.Counter()
+                   for i in range(24)} if args.hourly else None
     # List only names, container names and start time. Discard the first
     # five minutes of each backend's logs to reduce warmup bias.
     template = '{range .items[*]}{.metadata.name}{" "}{.status.startTime}{" "}{.spec.containers[*].name}{"\\n"}{end}'
@@ -200,12 +310,13 @@ def main():
         since_iso = dt.datetime.fromtimestamp(since, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         with subprocess.Popen([*kube, "-n", args.namespace, "logs", parts[0], "-c", "backend",
                                "--since-time="+since_iso], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-            aggregate(proc.stdout, end, windows)
+            aggregate(proc.stdout, end, windows, hourly_pool)
             if proc.wait():
                 sys.exit("Log query failed. No baseline published.")
         pods += 1
     output = {"end_utc": dt.datetime.fromtimestamp(end, dt.timezone.utc).isoformat(),
               "backend_log_streams": pods, "windows": {}}
+    archive = None
     for hours, w in windows.items():
         series = {}
         missing = []
@@ -239,6 +350,8 @@ def main():
                        f"http:{args.loki_service}:http-metrics/proxy/loki/api/v1/query")
             result["archive"] = historical(kube, archive, args.namespace, hours, end)
         output["windows"][str(hours)+"h"] = result
+    if hourly_pool is not None:
+        output["hourly"] = hourly_report(kube, proxy, archive, args.namespace, hourly_pool)
     print(json.dumps(output, indent=2, allow_nan=False))
 
 

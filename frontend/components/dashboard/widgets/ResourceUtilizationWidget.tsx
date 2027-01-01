@@ -1,9 +1,14 @@
 import { useMemo } from "react";
-import { ResourceAreaChart } from "@/components/charts/ResourceAreaChart.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import WidgetShell from "@/components/ui/WidgetShell.tsx";
 import { registerWidget } from "@/lib/dashboard/registry.ts";
 import { useSourceState } from "@/lib/dashboard/use-source-state.ts";
 import type { DashboardTrends } from "@/lib/dashboard/wire-types.ts";
+
+const loadArea = async () => ({
+  default: (await import("@/components/charts/ResourceAreaChart.tsx"))
+    .ResourceAreaChart,
+});
 
 /**
  * One legend key: a colour swatch and a series name.
@@ -60,7 +65,6 @@ function ResourceUtilization() {
   // A backend that does not report it ran the query just before the payload
   // arrived, so the axis falls back to the arrival time; either way it moves
   // only when new data does.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-anchor on each new payload
   const end = useMemo(() => trendsEnd(t), [t]);
 
   return (
@@ -74,13 +78,19 @@ function ResourceUtilization() {
       }
     >
       {t ? (
-        <ResourceAreaChart
-          cpuData={t.cpu ?? null}
-          memData={t.memory ?? null}
-          window={t.window}
-          step={t.step}
-          end={end}
-        />
+        <div style={{ minHeight: 128 }}>
+          <DeferredPanel
+            label="utilization chart"
+            load={loadArea}
+            panelProps={{
+              cpuData: t.cpu ?? null,
+              memData: t.memory ?? null,
+              window: t.window,
+              step: t.step,
+              end,
+            }}
+          />
+        </div>
       ) : (
         // No payload is not an empty period.
         <p className="py-4 text-center text-xs text-text-muted">
@@ -99,12 +109,8 @@ registerWidget({
   family: "cluster",
   scopes: ["overview"],
   sources: ["dashboard-trends"],
-  // Optional, matching the metric tiles. Gating on trends replaced the whole
-  // card with "Resource Utilization could not be loaded." where the island
-  // rendered ResourceAreaChart's own empty state -- a fidelity break on the
-  // error path, which the D5b visual comparison exercises the happy path of
-  // and would never catch. ResourceAreaChart already takes `null` for both
-  // series, so the chart renders its placeholder exactly as before.
+  // Keep the card and legend visible when trends are unavailable.
+  // Only a payload needs the chart module and its empty-series handling.
   optionalSources: ["dashboard-trends"],
   minW: 4,
   minH: 4,

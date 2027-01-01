@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import BarRow from "@/components/charts/BarRow.tsx";
 import { Button } from "@/components/ui/Button.tsx";
+import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
 import { GaugeRing } from "@/components/ui/GaugeRing.tsx";
 import { RemoteRefreshHint } from "@/components/ui/LiveBadge.tsx";
 import PageHeader from "@/components/ui/PageHeader.tsx";
@@ -23,11 +24,12 @@ import type {
 } from "@/lib/policy-types.ts";
 import { scoreColor } from "@/lib/score-color.ts";
 import { useWsRefetch } from "@/lib/useWsRefetch.ts";
-import ComplianceTrendChart from "@/src/islands/ComplianceTrendChart.tsx";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 import { selectedNamespace } from "@/src/lib/namespace.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
+
+const loadTrend = () => import("@/src/islands/ComplianceTrendChart.tsx");
 
 const TOP_POLICIES = 5;
 const TOP_RESOURCES = 8;
@@ -349,7 +351,11 @@ export default function ComplianceDashboard() {
           )}
 
           {/* Compliance trend chart */}
-          <ComplianceTrendChart />
+          <DeferredPanel
+            label="compliance trend"
+            load={loadTrend}
+            panelProps={{}}
+          />
         </div>
       )}
     </div>

@@ -9,8 +9,10 @@ const { setTimeout: delay } = require("node:timers/promises");
 // The four backup views must also leave editor code off the critical path.
 const limits = [
   ["/workloads/pods", 500000, 175000, 69],
-  ["/workloads/pods/demo/example", 700000, 230000, 82],
-  ["/", 1100000, 352000, 86],
+  ["/workloads/pods/demo/example", 575000, 185000, 82],
+  ["/", 560000, 185000, 83],
+  ["/security/compliance", 460000, 155000, 75],
+  ["/external-secrets/dashboard", 460000, 155000, 72],
   ...[
     "/backup",
     "/backup/backups",
@@ -169,6 +171,20 @@ async function interaction(browser, origin, route) {
     if (endpoint === "/auth/me")
       return data({ user, rbac: { clusterScoped: {}, namespaces: {} } });
     if (endpoint === "/notifications/unread-count") return data({ count: 0 });
+    if (endpoint === "/resources/pods/demo/example")
+      return data({
+        apiVersion: "v1",
+        kind: "Pod",
+        metadata: {
+          name: "example",
+          namespace: "demo",
+          uid: "example",
+          resourceVersion: "234",
+          managedFields: [{ manager: "hidden-manager" }],
+        },
+        spec: { containers: [{ name: "app", image: "example" }] },
+        status: { phase: "Running" },
+      });
     if (
       endpoint === "/audit/logs" ||
       (endpoint === "/notifications" && url.searchParams.get("limit") === "25")
@@ -228,6 +244,23 @@ async function interaction(browser, origin, route) {
       console.log(route, "first edit ms", elapsed);
       if (elapsed > 5000)
         throw new Error("YAML editor readiness budget exceeded");
+    } else if (route === "/workloads/pods/demo/example") {
+      const tab = page.getByText("YAML", { exact: true }).first();
+      const manifest = page.locator(".cm-content").filter({ hasText: "kind: Pod" }).first();
+      await tab.waitFor();
+      const start = performance.now();
+      await tab.click();
+      await manifest.waitFor();
+      const elapsed = Math.round(performance.now() - start);
+      console.log(route, "first YAML view ms", elapsed);
+      if (elapsed > 5000 || (await manifest.innerText()).includes("hidden-manager"))
+        throw new Error("Detail YAML was slow or included managed fields");
+      await page.getByText("Overview", { exact: true }).first().click();
+      await manifest.waitFor({ state: "hidden" });
+      await tab.click();
+      await manifest.waitFor();
+      await page.getByTitle("Edit YAML", { exact: true }).click();
+      await page.locator(".cm-content[contenteditable=true]").filter({ hasText: "kind: Pod" }).first().waitFor();
     } else {
       await page.getByText("row-one", { exact: true }).first().waitFor();
       await page.waitForLoadState("networkidle");
@@ -372,6 +405,7 @@ async function run() {
     await warmNavigation(browser, origin);
     for (const path of [
       "/tools/yaml-apply",
+      "/workloads/pods/demo/example",
       "/notifications",
       "/settings/audit",
     ]) {

@@ -815,3 +815,31 @@ test("Overview skips serialization until YAML activation, and editing keeps the 
     globalThis.structuredClone = clone;
   }
 });
+
+test("deferred Secret YAML stays masked, read-only and ineligible for export", async () => {
+  enterBrowser();
+  setAccessToken("test-token");
+  location.hash = "#yaml";
+  const requests: string[] = [];
+  stubFetch((url) => {
+    requests.push(url);
+    if (!url.includes("/v1/resources/secrets/default/web")) return [];
+    return {
+      apiVersion: "v1",
+      kind: "Secret",
+      metadata: DEPLOYMENT.metadata,
+      data: { fixture: "MASKED" },
+    };
+  });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  mount(host, <ResourceDetail {...PROPS} kind="secrets" title="Secret" />);
+  await flush();
+  const editor = host.querySelector<HTMLTextAreaElement>("[data-testid=yaml]");
+  expect(editor?.value).toContain("MASKED");
+  expect(editor?.value).not.toContain("managedFields");
+  expect(editor?.readOnly).toBe(true);
+  expect(button(host, "Edit").disabled).toBe(true);
+  expect(button(host, "Export").disabled).toBe(true);
+  expect(requests.some((url) => url.includes("/yaml/"))).toBe(false);
+});

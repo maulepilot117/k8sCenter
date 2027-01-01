@@ -1,13 +1,8 @@
 import { useId } from "react";
-import { Area, AreaChart, YAxis } from "recharts";
 import ChartFrame from "@/components/charts/ChartFrame.tsx";
-import {
-  BARE_CHART_PROPS,
-  CHART_TOKENS,
-  formatValue,
-  valueDomain,
-} from "@/components/charts/chart-theme.ts";
+import { CHART_TOKENS, formatValue } from "@/components/charts/chart-theme.ts";
 import { isFiniteNumber } from "@/lib/format.ts";
+import { useIsClient } from "@/src/lib/use-is-client.ts";
 
 interface SparklineProps {
   /** Oldest first. Null and non-finite entries are left out of the line. */
@@ -27,9 +22,7 @@ interface SparklineProps {
   normalize?: boolean;
 }
 
-const CHART_MARGIN = { top: 2, right: 0, bottom: 2, left: 0 };
-
-/** Single-series sparkline: a bare Recharts line in a tile frame. */
+/** Linear tile chart. The frame supplies the accessible name. */
 export default function Sparkline({
   data,
   name = "Trend",
@@ -45,15 +38,31 @@ export default function Sparkline({
 
   const clean = data.filter(isFiniteNumber);
   const latest = clean[clean.length - 1];
-  const rows = (clean.length === 1 ? [clean[0], clean[0]] : clean).map((v) => ({
-    v,
-  }));
-  const range = valueDomain(clean);
-  const domain: [number | string, number | string] = !normalize
-    ? [0, 100]
-    : range[0] === "auto"
-      ? ["dataMin", "dataMax"]
-      : range;
+  const client = useIsClient();
+  // A non-scaling stroke keeps the same pixel width in narrow and wide tiles.
+  // Duplicate a singleton so it still spans the entire tile.
+  const values = clean.length === 1 ? [clean[0], clean[0]] : clean;
+  // Avoid spreading a long series into Math.min/max. A constant positive
+  // or negative series sits halfway up the tile, and zero sits at the base.
+  let lo = normalize ? (clean[0] ?? 0) : 0;
+  let hi = normalize ? lo : 100;
+  for (const v of clean) {
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  }
+  const span = hi - lo;
+  const y = (v: number) => {
+    if (span === 0) return lo === 0 ? height - 2 : height / 2;
+    // Opposite finite extrema can overflow when subtracted.
+    const fraction = Number.isFinite(span)
+      ? (hi - v) / span
+      : (hi / 2 - v / 2) / (hi / 2 - lo / 2);
+    return 2 + (height - 4) * fraction;
+  };
+  const points = values
+    .map((v, i) => [(100 * i) / (values.length - 1), y(v)].join(","))
+    .join(" ");
+  const baseline = lo >= 0 ? height - 2 : hi <= 0 ? 2 : y(0);
 
   return (
     <ChartFrame
@@ -69,26 +78,37 @@ export default function Sparkline({
       empty={clean.length === 0}
       emptyMessage={null}
     >
-      <AreaChart {...BARE_CHART_PROPS} data={rows} margin={CHART_MARGIN}>
-        {gradient && (
-          <defs>
-            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={stroke} stopOpacity={0.3} />
-              <stop offset="100%" stopColor={stroke} stopOpacity={0} />
-            </linearGradient>
-          </defs>
-        )}
-        <YAxis hide domain={domain} />
-        <Area
-          dataKey="v"
-          type="linear"
-          stroke={stroke}
-          strokeWidth={strokeWidth}
-          fill={gradient ? `url(#${gradientId})` : (fill ?? "none")}
-          isAnimationActive={false}
-          dot={false}
-        />
-      </AreaChart>
+      {client && clean.length > 0 && (
+        <svg
+          aria-hidden="true"
+          viewBox={`0 0 100 ${height}`}
+          width="100%"
+          height={height}
+          preserveAspectRatio="none"
+        >
+          {gradient && (
+            <defs>
+              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={stroke} stopOpacity={0.3} />
+                <stop offset="100%" stopColor={stroke} stopOpacity={0} />
+              </linearGradient>
+            </defs>
+          )}
+          {(gradient || fill) && (
+            <polygon
+              points={`0,${baseline} ${points} 100,${baseline}`}
+              fill={gradient ? `url(#${gradientId})` : fill}
+            />
+          )}
+          <polyline
+            points={points}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+      )}
     </ChartFrame>
   );
 }
