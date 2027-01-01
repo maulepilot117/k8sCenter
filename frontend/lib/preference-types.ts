@@ -208,7 +208,9 @@ export function isSupportedPinSchema(v: number): boolean {
  * created. The uid rides inside the config as evidence of which object was
  * pinned, and classifyPin is what turns that evidence into a state.
  */
-export function pinDedupKey(c: PinConfig): string {
+export function pinDedupKey(
+  c: Pick<PinConfig, "resourceKind" | "namespace" | "name">,
+): string {
   return `${c.resourceKind}/${c.namespace}/${c.name}`;
 }
 
@@ -234,7 +236,7 @@ export type PinLiveState =
  * because those facts hold whatever the schema says.
  */
 export function classifyPin(
-  stored: PinConfig,
+  stored: Pick<PinConfig, "uid" | "schemaVersion">,
   outcome: {
     status: "ok" | "notFound" | "forbidden" | "error";
     liveUid?: string;

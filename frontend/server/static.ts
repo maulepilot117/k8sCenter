@@ -108,7 +108,7 @@ export function resolveStaticFile(
 
   // A rollout can remove either file between requests. Only use the
   // metadata obtained during this resolution, never stat again outside
-  // the error boundary. A gzip variant must itself be a regular file.
+  // the error boundary. A compressed variant must itself be a regular file.
   let size: number;
   try {
     const stat = sidecar ? lstatSync(target) : statSync(target);
@@ -163,6 +163,7 @@ interface AssetSnapshot {
   resolution: StaticResolution;
   identity: Buffer;
   gzip?: Buffer;
+  br?: Buffer;
   etag?: string;
 }
 
@@ -188,7 +189,7 @@ function snapshotBundles(root: string) {
     }
   }
   // Resolve the immutable directory once. Only direct regular children
-  // with plain basenames qualify, including the gzip sibling. All other
+  // with plain basenames qualify, including compressed siblings. All other
   // paths still take the full resolveStaticFile path on demand.
   let directory: string;
   let entries: string[];
@@ -234,19 +235,21 @@ function snapshotBundles(root: string) {
       resolution.size > remaining
     )
       continue;
-    const variant = regular(name + ".gz");
-    const total = resolution.size + (variant.size ?? 0);
+    const gzFile = regular(name + ".gz");
+    const brFile = regular(name + ".br");
+    const total = resolution.size + (gzFile.size ?? 0) + (brFile.size ?? 0);
     if (total > remaining) continue;
     try {
       const identity = readFileSync(resolution.filePath);
-      const gzip =
-        variant.status === 200 &&
-        variant.filePath === resolution.filePath + ".gz"
-          ? readFileSync(variant.filePath)
-          : undefined;
-      if (identity.length !== resolution.size || gzip?.length !== variant.size)
+      const gzip = gzFile.filePath ? readFileSync(gzFile.filePath) : undefined;
+      const br = brFile.filePath ? readFileSync(brFile.filePath) : undefined;
+      if (
+        identity.length !== resolution.size ||
+        gzip?.length !== gzFile.size ||
+        br?.length !== brFile.size
+      )
         continue;
-      snapshots.set(key, { resolution, identity, gzip });
+      snapshots.set(key, { resolution, identity, gzip, br });
       remaining -= total;
     } catch {
       // A missing or unreadable file still takes the ordinary path.
@@ -300,7 +303,7 @@ export function createStaticHandler(
     let filePath = resolved.filePath as string;
     let size = resolved.size;
     if (
-      filePath.endsWith(".gz") &&
+      /\.(gz|br)$/i.test(filePath) &&
       hashedBundle.test(filePath.slice(0, -3)) &&
       filePath.startsWith(join(resolve(clientDirAbs), "_astro") + sep)
     ) {
@@ -310,29 +313,32 @@ export function createStaticHandler(
     }
     if (resolved.immutable && hashedBundle.test(filePath)) {
       res.setHeader("Vary", "Accept-Encoding");
-      const { preferGzip, allowIdentity } = acceptedEncodings(
+      const { variants, allowIdentity } = acceptedEncodings(
         req.headers?.["accept-encoding"],
       );
       let compressed = false;
-      if (preferGzip && cached?.gzip) {
-        content = cached.gzip;
-        size = content.length;
-        compressed = true;
-        res.setHeader("Content-Encoding", "gzip");
-      } else if (preferGzip && !cached) {
-        // Re-run the full containment check on the variant, including
-        // realpath, and reject symlinks even within the client directory.
-        const variant = resolveStaticFile(
-          clientDirAbs,
-          `${urlPath.split("?")[0]}.gz`,
-          true,
-        );
-        if (variant.status === 200 && variant.filePath === `${filePath}.gz`) {
+      for (const encoding of variants) {
+        if (cached) {
+          const bytes = cached[encoding];
+          if (!bytes) continue;
+          content = bytes;
+          size = bytes.length;
+        } else {
+          // Apply the same containment and regular-file checks to each sibling.
+          const suffix = encoding === "br" ? ".br" : ".gz";
+          const variant = resolveStaticFile(
+            clientDirAbs,
+            urlPath.split("?")[0] + suffix,
+            true,
+          );
+          if (variant.status !== 200 || variant.filePath !== filePath + suffix)
+            continue;
           filePath = variant.filePath;
           size = variant.size;
-          compressed = true;
-          res.setHeader("Content-Encoding", "gzip");
         }
+        compressed = true;
+        res.setHeader("Content-Encoding", encoding);
+        break;
       }
       if (!compressed && !allowIdentity) {
         res.statusCode = 406;

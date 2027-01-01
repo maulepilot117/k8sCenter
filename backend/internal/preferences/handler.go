@@ -877,6 +877,16 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, kind store.Prefer
 		if !ok {
 			return
 		}
+		if kind == store.PreferenceKindPin && query.Get("projection") == "pin-v1" {
+			items, err := h.Store.ListPinTargets(r.Context(), user.ID, query.Get("resourceKind"))
+			if err != nil {
+				h.logger().Error("preferences: list pin targets failed", "error", err)
+				httputil.WriteError(w, http.StatusInternalServerError, "failed to list preferences", "")
+				return
+			}
+			writeList(w, items)
+			return
+		}
 		items, err := h.Store.ListCompact(r.Context(), user.ID, kind, query.Get("resourceKind"))
 		if err != nil {
 			h.logger().Error("preferences: compact list failed", "kind", kind, "error", err)

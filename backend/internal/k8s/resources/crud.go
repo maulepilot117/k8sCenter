@@ -68,7 +68,8 @@ func (h *Handler) HandleListResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	params := parseListParams(r)
+	query := r.URL.Query()
+	params := listParamsFromQuery(r, query)
 	ns := params.Namespace
 
 	if !h.checkAccess(w, r, user, "list", adapter.APIResource(), ns) {
@@ -81,9 +82,9 @@ func (h *Handler) HandleListResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	clusterID := middleware.ClusterIDFromContext(r.Context())
-	native := !k8s.IsLocalClusterID(clusterID) && r.URL.Query().Get("paging") == "native-v1" && adapter.Kind() != "events"
+	native := !k8s.IsLocalClusterID(clusterID) && query.Get("paging") == "native-v1" && adapter.Kind() != "events"
 	if native {
-		h.listNative(w, r, user, clusterID, adapter, sel, params)
+		h.listNative(w, r, user, clusterID, adapter, sel, params, query)
 		return
 	}
 	if strings.HasPrefix(params.Continue, nativePrefix) {
@@ -94,7 +95,7 @@ func (h *Handler) HandleListResource(w http.ResponseWriter, r *http.Request) {
 	// An adapter whose list reads query parameters of its own serves the
 	// whole request, on either cluster.
 	if rl, ok := adapter.(requestLister); ok {
-		rl.listForRequest(h, w, r, user, ns, sel, params)
+		rl.listForRequest(h, w, r, user, query, sel, params)
 		return
 	}
 

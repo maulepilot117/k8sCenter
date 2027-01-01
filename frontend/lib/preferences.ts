@@ -27,14 +27,25 @@ export type SavedViewRecord = PreferenceRecord<SavedViewConfig>;
 export type PinRecord = PreferenceRecord<PinConfig>;
 export type LayoutRecord = PreferenceRecord<DashboardLayoutConfig>;
 
-// Compact lists keep the full stored config, including its schema version.
+// Compact saved views keep the full stored config, including its schema version.
 // Full create/update responses are also valid list items.
 type PreferenceListItem<C> = Pick<
   PreferenceRecord<C>,
   "id" | "name" | "clusterId" | "revision" | "config"
 >;
 export type SavedViewListItem = PreferenceListItem<SavedViewConfig>;
-export type PinListItem = PreferenceListItem<PinConfig>;
+// A full or compact pin from an older server is also a valid target.
+export type PinListItem = Pick<PinRecord, "id" | "clusterId"> & {
+  config: Pick<
+    PinConfig,
+    | "schemaVersion"
+    | "resourceKind"
+    | "namespace"
+    | "name"
+    | "uid"
+    | "displayKind"
+  >;
+};
 
 /**
  * What every layout endpoint returns: the stored record, plus anything the
@@ -127,7 +138,7 @@ export const preferencesApi = {
 
   listPins: async (signal?: AbortSignal): Promise<PinListItem[]> =>
     (
-      await api<PinListItem[]>(`${PINS}?compact=true`, {
+      await api<PinListItem[]>(`${PINS}?compact=true&projection=pin-v1`, {
         method: "GET",
         signal,
       })

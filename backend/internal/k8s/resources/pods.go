@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,63 @@ const maxExecConnections = 50
 
 // shellCandidates is the ordered list of shells to try in a container.
 var shellCandidates = []string{"/bin/bash", "/bin/sh", "/bin/ash"}
+
+// readLogTail keeps short tails in a small, request-local buffer. Only a
+// line spanning reads needs extra storage. Match ScanLines' CRLF, final token
+// and 1 MiB scanner limit (including the newline).
+func readLogTail(ctx context.Context, stream io.Reader) ([]string, bool) {
+	const maxLine = 1 << 20
+	reader := bufio.NewReaderSize(stream, 8<<10)
+	var lines []string
+	var chunks []string
+	var pending int
+	for {
+		if (pending != 0 || len(lines)%100 == 0) && ctx.Err() != nil {
+			return nil, true
+		}
+		part, err := reader.ReadSlice('\n')
+		if len(part) == 0 && pending == 0 {
+			return lines, err != io.EOF
+		}
+		// At the limit ScanLines still emits the final token when the
+		// same read reports EOF or an error. Only a full, unterminated
+		// buffer requiring another read must be discarded.
+		if n := pending + len(part); n > maxLine || (n == maxLine && err == bufio.ErrBufferFull) {
+			return lines, true
+		}
+		if err == bufio.ErrBufferFull {
+			chunks = append(chunks, string(part))
+			pending += len(part)
+			continue
+		}
+		if lines == nil {
+			// Count complete lines already buffered, never trust tailLines.
+			rest, _ := reader.Peek(reader.Buffered())
+			lines = make([]string, 0, min(1024, 1+bytes.Count(rest, []byte{'\n'})))
+		}
+		part = bytes.TrimSuffix(part, []byte{'\n'})
+		var line string
+		if pending == 0 {
+			line = string(part)
+		} else {
+			// Copy the last fragment directly from the reader into the
+			// completed line. No contiguous allocation for overlong lines.
+			var joined strings.Builder
+			joined.Grow(pending + len(part))
+			for _, chunk := range chunks {
+				joined.WriteString(chunk)
+			}
+			joined.Write(part)
+			line = joined.String()
+			chunks = nil
+			pending = 0
+		}
+		lines = append(lines, strings.TrimSuffix(line, "\r"))
+		if err != nil {
+			return lines, err != io.EOF
+		}
+	}
+}
 
 // HandlePodLogs returns the last N lines of a pod's container logs.
 // GET /api/v1/resources/pods/{namespace}/{name}/logs?container=X&tailLines=500&previous=false&timestamps=true
@@ -96,39 +154,12 @@ func (h *Handler) HandlePodLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer stream.Close()
 
-	var lines []string
-	scanner := bufio.NewScanner(stream)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	// Use only complete lines already buffered on the first successful
-	// scan as a size hint. Keep allocation independent of the requested tail.
-	// Leave an empty stream nil and keep the standard ScanLines semantics.
-	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
-		advance, token, err := bufio.ScanLines(data, atEOF)
-		if lines == nil && token != nil {
-			hint := bytes.Count(data, []byte{'\n'})
-			lines = make([]string, 0, min(1024, max(1, hint)))
-		}
-		return advance, token, err
-	})
-	for scanner.Scan() {
-		// F6: Check context cancellation periodically (every 100 lines)
-		if len(lines)%100 == 0 {
-			select {
-			case <-r.Context().Done():
-				return
-			default:
-			}
-		}
-		lines = append(lines, scanner.Text())
-	}
-
-	truncated := false
-	if err := scanner.Err(); err != nil {
-		truncated = true
-	}
-
-	// F5: Audit log the log access
+	lines, truncated := readLogTail(r.Context(), stream)
+	// The stream was opened even if the caller disconnected during a read.
 	h.auditWrite(r, user, audit.ActionReadLogs, "Pod", ns, name, audit.ResultSuccess)
+	if r.Context().Err() != nil {
+		return
+	}
 
 	writeData(w, map[string]any{
 		"lines":     lines,

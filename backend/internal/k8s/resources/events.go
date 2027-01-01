@@ -135,8 +135,8 @@ func (f involvedObjectFilter) filterEvents(items []any) []any {
 // cache-only path.
 var _ requestLister = eventAdapter{}
 
-func (eventAdapter) listForRequest(h *Handler, w http.ResponseWriter, r *http.Request, user *auth.User, ns string, sel labels.Selector, params ListParams) {
-	h.handleListEvents(w, r, user, ns, sel, params)
+func (eventAdapter) listForRequest(h *Handler, w http.ResponseWriter, r *http.Request, user *auth.User, query url.Values, sel labels.Selector, params ListParams) {
+	h.handleListEvents(w, r, user, query, sel, params)
 }
 
 // handleListEvents serves the events list once HandleListResource has
@@ -144,8 +144,9 @@ func (eventAdapter) listForRequest(h *Handler, w http.ResponseWriter, r *http.Re
 // has no informers, so its events are listed directly, as the user, through
 // ClusterRouter. A remote list stopped at its page cap is still served, with
 // metadata.truncated set so the client knows the set is incomplete.
-func (h *Handler) handleListEvents(w http.ResponseWriter, r *http.Request, user *auth.User, ns string, sel labels.Selector, params ListParams) {
-	filter, err := parseInvolvedObjectFilter(r.URL.Query())
+func (h *Handler) handleListEvents(w http.ResponseWriter, r *http.Request, user *auth.User, query url.Values, sel labels.Selector, params ListParams) {
+	ns := params.Namespace
+	filter, err := parseInvolvedObjectFilter(query)
 	if err != nil {
 		writeError(w, http.StatusBadRequest,
 			"invalid "+queryInvolvedObjectKind+" or "+queryInvolvedObjectName,

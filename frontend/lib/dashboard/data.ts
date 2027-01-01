@@ -1338,7 +1338,10 @@ export const DASHBOARD_FETCHERS: Record<DataSourceKey, SourceFetcher> = {
   "preference-views": async (signal) =>
     (await read("/v1/preferences/views?compact=true", signal)) ?? [],
   "preference-pins": async (signal) =>
-    (await read("/v1/preferences/pins?compact=true", signal)) ?? [],
+    (await read(
+      "/v1/preferences/pins?compact=true&projection=pin-v1",
+      signal,
+    )) ?? [],
 
   // The ten discovery routes. Each answers "is this feature installed", which
   // is the question its own list endpoint cannot answer -- see

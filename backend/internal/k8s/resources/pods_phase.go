@@ -95,8 +95,8 @@ func (f podPhaseFilter) filterPods(items []any) []any {
 // sending pods back to the unfiltered generic path.
 var _ requestLister = podAdapter{}
 
-func (podAdapter) listForRequest(h *Handler, w http.ResponseWriter, r *http.Request, user *auth.User, ns string, sel labels.Selector, params ListParams) {
-	h.handleListPods(w, r, user, ns, sel, params)
+func (podAdapter) listForRequest(h *Handler, w http.ResponseWriter, r *http.Request, user *auth.User, query url.Values, sel labels.Selector, params ListParams) {
+	h.handleListPods(w, r, user, query, sel, params)
 }
 
 // handleListPods serves the pod list once HandleListResource has authorized
@@ -105,8 +105,9 @@ func (podAdapter) listForRequest(h *Handler, w http.ResponseWriter, r *http.Requ
 // Either way the result is filtered here before it is paginated, so total and
 // the continue token describe the filtered set, and an API server that
 // ignored the selector still cannot widen the answer.
-func (h *Handler) handleListPods(w http.ResponseWriter, r *http.Request, user *auth.User, ns string, sel labels.Selector, params ListParams) {
-	filter, err := parsePodPhaseFilter(r.URL.Query())
+func (h *Handler) handleListPods(w http.ResponseWriter, r *http.Request, user *auth.User, query url.Values, sel labels.Selector, params ListParams) {
+	ns := params.Namespace
+	filter, err := parsePodPhaseFilter(query)
 	if err != nil {
 		writeError(w, http.StatusBadRequest,
 			"invalid "+queryPhase,
@@ -150,7 +151,7 @@ func (h *Handler) handleListPods(w http.ResponseWriter, r *http.Request, user *a
 		total = len(items)
 		page, token = paginateAny(items, params.Limit, params.Continue)
 	}
-	projectPodPage(page, r.URL.Query().Get("table"))
+	projectPodPage(page, query.Get("table"))
 	writeListPage(w, page, total, token, truncated)
 }
 

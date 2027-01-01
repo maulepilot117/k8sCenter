@@ -141,7 +141,7 @@ func (s *PreferenceStore) List(ctx context.Context, ownerID string, kind Prefere
 		SELECT `+preferenceColumns+`
 		FROM user_preferences
 		WHERE owner_id = $1 AND kind = $2
-		ORDER BY updated_at DESC`,
+		ORDER BY updated_at DESC, id`,
 		ownerID, kind)
 	if err != nil {
 		return nil, fmt.Errorf("query user_preferences: %w", err)
@@ -172,6 +172,52 @@ type PreferenceListItem struct {
 	Config    json.RawMessage `json:"config"`
 }
 
+// Use the same owner scope and recency order for both projections. As in
+// List, break timestamp ties by ID so changing the query plan cannot reorder
+// rows. Keep other clusters available when the user switches.
+const compactPreferenceRows = `
+		FROM user_preferences
+		WHERE owner_id = $1 AND kind = $2
+		  AND ($3::text = '' OR config->>'resourceKind' = $3)
+		ORDER BY updated_at DESC, id`
+
+// PinTarget is the read-only navigation and replacement-check projection.
+// Create and legacy list responses keep the full persisted record.
+type PinTarget struct {
+	ID        uuid.UUID `json:"id"`
+	ClusterID string    `json:"clusterId"`
+	Config    struct {
+		SchemaVersion json.RawMessage `json:"schemaVersion"`
+		ResourceKind  string          `json:"resourceKind"`
+		Namespace     string          `json:"namespace"`
+		Name          string          `json:"name"`
+		UID           string          `json:"uid"`
+		DisplayKind   string          `json:"displayKind"`
+	} `json:"config"`
+}
+
+// ListPinTargets projects only the fields pin-v1 consumes. Keep the original
+// JSON schema version alongside the UID so an unknown schema stays unverified.
+// Read scalar columns directly instead of rebuilding every JSON object in SQL.
+func (s *PreferenceStore) ListPinTargets(ctx context.Context, ownerID, resourceKind string) ([]PinTarget, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, cluster_id, config->'schemaVersion',
+		       COALESCE(config->>'resourceKind', ''), COALESCE(config->>'namespace', ''),
+		       COALESCE(config->>'name', ''), COALESCE(config->>'uid', ''),
+		       COALESCE(config->>'displayKind', '')`+compactPreferenceRows,
+		ownerID, PreferenceKindPin, resourceKind)
+	if err != nil {
+		return nil, fmt.Errorf("query pin targets: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PinTarget, error) {
+		var p PinTarget
+		c := &p.Config
+		err := row.Scan(&p.ID, &p.ClusterID, &c.SchemaVersion, &c.ResourceKind,
+			&c.Namespace, &c.Name, &c.UID, &c.DisplayKind)
+		return p, err
+	})
+}
+
 // ListCompact lists one owner's views or pins across clusters. An optional
 // resource kind narrows the chooser to one table, including its disabled rows
 // for other clusters. Layouts require separate namespace filtering.
@@ -180,11 +226,7 @@ func (s *PreferenceStore) ListCompact(ctx context.Context, ownerID string, kind 
 		return nil, errors.New("unsupported compact preference kind")
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, cluster_id, revision, config
-		FROM user_preferences
-		WHERE owner_id = $1 AND kind = $2
-		  AND ($3::text = '' OR config->>'resourceKind' = $3)
-		ORDER BY updated_at DESC`,
+		SELECT id, name, cluster_id, revision, config`+compactPreferenceRows,
 		ownerID, kind, resourceKind)
 	if err != nil {
 		return nil, fmt.Errorf("query compact preferences: %w", err)

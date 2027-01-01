@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"time"
@@ -187,7 +188,12 @@ type ListParams struct {
 
 // parseListParams extracts list query parameters from the request.
 func parseListParams(r *http.Request) ListParams {
-	query := r.URL.Query()
+	return listParamsFromQuery(r, r.URL.Query())
+}
+
+// The generic list handler also needs the original, possibly repeated
+// values for paging and resource-specific filters. Treat them as read-only.
+func listParamsFromQuery(r *http.Request, query url.Values) ListParams {
 	limit, _ := strconv.Atoi(query.Get("limit"))
 	if limit <= 0 {
 		limit = 100
