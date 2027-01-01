@@ -131,6 +131,9 @@ func (h *Handler) startRemoteHealthReads(g *errgroup.Group, ctx context.Context,
 	})
 	h.goSection(g, clusterID, "persistentvolumeclaims", func() {
 		r.pvcs = readRemoteSection(h, ctx, clusterID, user, "persistentvolumeclaims", budget, foldClaims, func(ctx context.Context, opts metav1.ListOptions) ([]*corev1.PersistentVolumeClaim, string, error) {
+			if client, ok := cs.(*kubernetes.Clientset); ok {
+				return dashboardPage[corev1.PersistentVolumeClaim](ctx, client, opts, "persistentvolumeclaims", "PersistentVolumeClaimList")
+			}
 			l, err := cs.CoreV1().PersistentVolumeClaims("").List(ctx, opts)
 			if err != nil {
 				return nil, "", err
