@@ -350,10 +350,15 @@ async function interaction(browser, origin, route, latency = 0) {
       if (elapsed > 5000)
         throw new Error("YAML editor readiness budget exceeded");
     } else if (route === "/workloads/pods/demo/example") {
-      const tab = page.getByText("YAML", { exact: true }).first();
+      const tab = page.getByRole("tab", { name: "YAML", exact: true });
       const manifest = page.locator(".cm-content").filter({ hasText: "kind: Pod" }).first();
       await tab.waitFor();
       const start = performance.now();
+      // The SSR tab is visible before React can handle a click. Charge
+      // hydration to the same first-view budget and click exactly once.
+      await tab.locator("xpath=ancestor::astro-island[1][@ssr]").waitFor({
+        state: "detached",
+      });
       await tab.click();
       await manifest.waitFor();
       const elapsed = Math.round(performance.now() - start);
