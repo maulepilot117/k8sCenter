@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { DeferredPanel } from "@/components/ui/DeferredPanel.tsx";
-import { validThread } from "@/lib/ai-api.ts";
+import { validThread } from "@/lib/ai-id.ts";
 import {
   type PinnedScope,
   useAIScope,
   watchScope,
-} from "@/src/lib/ai-session.ts";
+} from "@/src/lib/ai-scope.ts";
 
 const loadComposer = async () => ({
   default: (await import("./WorkloadReview.tsx")).Composer,

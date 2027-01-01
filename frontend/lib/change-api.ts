@@ -51,13 +51,15 @@ export interface ReceiptPage {
 
 /** Paging for `listReceipts`; omitted fields take the server's defaults. */
 export interface ListReceiptsParams {
+  after?: string;
+  before?: string;
   page?: number;
   pageSize?: number;
 }
 
 /**
  * Builds the receipt-list query string: `""` when nothing is set, else `?` plus
- * `page` then `pageSize`.
+ * `page`, `pageSize` and an optional adjacent receipt.
  */
 export function buildReceiptListQuery(params: ListReceiptsParams = {}): string {
   const query = new URLSearchParams();
@@ -65,6 +67,8 @@ export function buildReceiptListQuery(params: ListReceiptsParams = {}): string {
   if (params.pageSize !== undefined) {
     query.set("pageSize", String(params.pageSize));
   }
+  if (params.after) query.set("after", params.after);
+  if (params.before) query.set("before", params.before);
   return query.size > 0 ? `?${query}` : "";
 }
 

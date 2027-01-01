@@ -1,16 +1,11 @@
 /** Client only. Never serialize this module's resume state into a page. */
 
 import { effect } from "@/src/lib/signals.ts";
-import {
-  ApiError,
-  api,
-  apiStream,
-  getAccessToken,
-  onAccessTokenChange,
-} from "./api.ts";
-import { useAuth as authSignals } from "./auth.ts";
+import { sessionKey } from "./ai-session-key.ts";
+import { ApiError, api, apiStream, onAccessTokenChange } from "./api.ts";
 import { currentTarget } from "./cluster.ts";
-import { base64urlToBytes } from "./passkey.ts";
+
+export { sessionKey };
 
 interface Frame {
   jobId: string;
@@ -51,28 +46,6 @@ function validID(id: unknown): id is string {
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
-// The API client checks the displayed provider and account before every fetch.
-// Also pin the sign-in session across refreshes and while a response is open.
-export function sessionKey() {
-  const user = authSignals().user.value;
-  const token = getAccessToken();
-  if (!user || !token) return;
-  try {
-    const { sub, provider, sid } = JSON.parse(
-      decoder.decode(base64urlToBytes(token.split(".")[1])),
-    );
-    if (
-      sub === user.id &&
-      provider === user.provider &&
-      typeof sid === "string" &&
-      sid
-    )
-      return JSON.stringify([sub, provider, sid]);
-  } catch {
-    // Malformed credentials cannot identify a session.
-  }
-}
-
 function parseEvent(bytes: Uint8Array): AIEvent {
   // Avoid exposing JSON.parse's private input excerpt in an error.
   try {

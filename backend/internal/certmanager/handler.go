@@ -335,6 +335,30 @@ func (h *Handler) HandleListCertificates(w http.ResponseWriter, r *http.Request)
 	httputil.WriteData(w, filtered)
 }
 
+// ownedResources filters before normalization and never exposes a partial
+// page walk. An object with a matching name but a different UID is unrelated.
+func ownedResources[T any](ctx context.Context, resource dynamic.ResourceInterface, ns string, parents map[string]bool, normalize func(*unstructured.Unstructured) T) ([]T, error) {
+	items := []T{}
+	if len(parents) == 0 {
+		return items, nil
+	}
+	err := k8s.WalkControllerInventory(ctx, resource, func(obj *unstructured.Unstructured) {
+		if obj.GetNamespace() != ns {
+			return
+		}
+		for _, owner := range obj.GetOwnerReferences() {
+			if owner.UID != "" && parents[string(owner.UID)] {
+				items = append(items, normalize(obj))
+				break
+			}
+		}
+	})
+	if err != nil {
+		return []T{}, err
+	}
+	return items, nil
+}
+
 // HandleGetCertificate returns a single certificate with its sub-resources.
 func (h *Handler) HandleGetCertificate(w http.ResponseWriter, r *http.Request) {
 	user, ok := httputil.RequireUser(w, r)
@@ -404,85 +428,48 @@ func (h *Handler) HandleGetCertificate(w http.ResponseWriter, r *http.Request) {
 	// Fetch CertificateRequests for this certificate
 	crSel := labels.Set{"cert-manager.io/certificate-name": name}.String()
 
-	// Fetch CRs, Orders, Challenges in parallel
-	g, gCtx := errgroup.WithContext(ctx)
-
-	var crList *unstructured.UnstructuredList
-	recoverutil.Go(g, h.Logger, "certmanager list certificaterequests", func() error {
-		var fetchErr error
-		crList, fetchErr = dynClient.Resource(CertificateRequestGVR).Namespace(ns).List(gCtx, metav1.ListOptions{
-			LabelSelector: crSel,
-		})
-		return fetchErr
-	})
-
-	var orderList *unstructured.UnstructuredList
-	recoverutil.Go(g, h.Logger, "certmanager list orders", func() error {
-		var fetchErr error
-		orderList, fetchErr = dynClient.Resource(OrderGVR).Namespace(ns).List(gCtx, metav1.ListOptions{})
-		return fetchErr
-	})
-
-	var challengeList *unstructured.UnstructuredList
-	recoverutil.Go(g, h.Logger, "certmanager list challenges", func() error {
-		var fetchErr error
-		challengeList, fetchErr = dynClient.Resource(ChallengeGVR).Namespace(ns).List(gCtx, metav1.ListOptions{})
-		return fetchErr
-	})
-
-	if err := g.Wait(); err != nil {
-		h.Logger.Debug("sub-resource fetch partial failure", "error", err)
-	}
-
-	// Process CertificateRequests
-	var certRequests []CertificateRequest
+	// Only walk a dependent collection when there are matching parent UIDs.
+	// Each optional stage publishes complete results or an empty slice.
+	certRequests := []CertificateRequest{}
 	crUIDs := make(map[string]bool)
-	if crList != nil {
-		certRequests = make([]CertificateRequest, 0, len(crList.Items))
-		for i := range crList.Items {
-			cr := normalizeCertRequest(&crList.Items[i])
-			certRequests = append(certRequests, cr)
+	err = k8s.WalkInventory(ctx, dynClient.Resource(CertificateRequestGVR).Namespace(ns), metav1.ListOptions{
+		LabelSelector: crSel, Limit: 350,
+	}, func(obj *unstructured.Unstructured) {
+		if obj.GetNamespace() != ns {
+			return
+		}
+		// A name label can survive deletion and recreation of a Certificate.
+		// Keep legacy label-only requests, but never adopt a previous owner's chain.
+		for _, ref := range obj.GetOwnerReferences() {
+			if ref.Kind == "Certificate" && (ref.UID == "" || ref.UID != certObj.GetUID()) {
+				return
+			}
+		}
+		cr := normalizeCertRequest(obj)
+		certRequests = append(certRequests, cr)
+		if cr.UID != "" {
 			crUIDs[cr.UID] = true
 		}
-	} else {
+	})
+	if err != nil {
+		h.Logger.Debug("certificate request enrichment unavailable", "error", err)
 		certRequests = []CertificateRequest{}
+		clear(crUIDs)
 	}
 
-	// Filter Orders owned by the CertificateRequests
-	var orders []Order
-	orderUIDs := make(map[string]bool)
-	if orderList != nil {
-		orders = make([]Order, 0)
-		for i := range orderList.Items {
-			owners := orderList.Items[i].GetOwnerReferences()
-			for _, ref := range owners {
-				if crUIDs[string(ref.UID)] {
-					o := normalizeOrder(&orderList.Items[i])
-					orders = append(orders, o)
-					orderUIDs[o.UID] = true
-					break
-				}
-			}
-		}
-	} else {
-		orders = []Order{}
+	orders, err := ownedResources(ctx, dynClient.Resource(OrderGVR).Namespace(ns), ns, crUIDs, normalizeOrder)
+	if err != nil {
+		h.Logger.Debug("order enrichment unavailable", "error", err)
 	}
-
-	// Filter Challenges owned by the Orders
-	var challenges []Challenge
-	if challengeList != nil {
-		challenges = make([]Challenge, 0)
-		for i := range challengeList.Items {
-			owners := challengeList.Items[i].GetOwnerReferences()
-			for _, ref := range owners {
-				if orderUIDs[string(ref.UID)] {
-					challenges = append(challenges, normalizeChallenge(&challengeList.Items[i]))
-					break
-				}
-			}
+	orderUIDs := make(map[string]bool, len(orders))
+	for _, o := range orders {
+		if o.UID != "" {
+			orderUIDs[o.UID] = true
 		}
-	} else {
-		challenges = []Challenge{}
+	}
+	challenges, err := ownedResources(ctx, dynClient.Resource(ChallengeGVR).Namespace(ns), ns, orderUIDs, normalizeChallenge)
+	if err != nil {
+		h.Logger.Debug("challenge enrichment unavailable", "error", err)
 	}
 
 	detail := CertificateDetail{

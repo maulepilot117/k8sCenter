@@ -9,6 +9,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 // The four backup views must also leave editor code off the critical path.
 const limits = [
   ["/workloads/pods", 500000, 175000, 69],
+  ["/workloads/deployments/demo/example", 530000, 170000, 72],
   ["/workloads/pods/demo/example", 575000, 185000, 82],
   ["/", 560000, 185000, 83],
   ["/security/compliance", 460000, 155000, 75],
@@ -132,6 +133,11 @@ async function interaction(browser, origin, route) {
   trackScriptFailures(page, errors);
   page.on("pageerror", (error) => errors.push(error.message));
   page.setDefaultTimeout(8000);
+  const deployment = route === "/workloads/deployments/demo/example";
+  if (deployment) {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+  }
   const user = {
     id: "fixture",
     username: "fixture",
@@ -171,6 +177,19 @@ async function interaction(browser, origin, route) {
     if (endpoint === "/auth/me")
       return data({ user, rbac: { clusterScoped: {}, namespaces: {} } });
     if (endpoint === "/notifications/unread-count") return data({ count: 0 });
+    if (endpoint === "/resources/deployments/demo/example")
+      return data({
+        apiVersion: "apps/v1",
+        kind: "Deployment",
+        metadata: {
+          name: "example",
+          namespace: "demo",
+          uid: "deployment",
+          resourceVersion: "235",
+        },
+        spec: { replicas: 1, selector: { matchLabels: { app: "example" } } },
+        status: { readyReplicas: 1, replicas: 1 },
+      });
     if (endpoint === "/resources/pods/demo/example")
       return data({
         apiVersion: "v1",
@@ -231,10 +250,51 @@ async function interaction(browser, origin, route) {
     }
     return data([]);
   });
+  // A font host must not block app hydration. Keep the CSS pending until
+  // the deployment has hydrated, then confirm the late sheet applies.
+  let releaseFont;
+  if (deployment) {
+    const pending = new Promise((resolve) => { releaseFont = resolve; });
+    await page.route("https://fonts.googleapis.com/**", async (request) => {
+      await pending;
+      await request.fulfill({
+        contentType: "text/css",
+        body: ":root { --fixture-font: ready; }",
+      });
+    });
+  }
   try {
     const opened = performance.now();
     await page.goto(origin + route, { waitUntil: "domcontentloaded" });
-    if (route === "/tools/yaml-apply") {
+    if (deployment) {
+      await page.getByText("Overview", { exact: true }).first().waitFor();
+      await page.waitForFunction(() =>
+        !document.querySelector('astro-island[client="load"][ssr]'),
+      );
+      releaseFont();
+      await page.waitForFunction(() =>
+        getComputedStyle(document.documentElement)
+          .getPropertyValue("--fixture-font").trim() === "ready",
+      );
+      await page.waitForLoadState("networkidle");
+      const started = performance.now();
+      await page.keyboard.press("Control+k");
+      const search = page.locator('[aria-label="Command palette"] input:focus');
+      await search.waitFor();
+      await page.keyboard.type("Deployments");
+      await page.locator("#cmd-results").getByText("Deployments", { exact: true }).first().waitFor();
+      const elapsed = Math.round(performance.now() - started);
+      console.log(route, "shortcut to results ms", elapsed);
+      if (elapsed > 2000)
+        throw new Error("Palette input budget exceeded on " + route);
+      await page.keyboard.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      await page.evaluate(() => dispatchEvent(new Event("open-command-palette")));
+      await search.waitFor();
+      await page.keyboard.type("Deployments");
+      await page.keyboard.press("Enter");
+      await page.waitForURL(origin + "/workloads/deployments");
+    } else if (route === "/tools/yaml-apply") {
       const editor = page.locator(".cm-content[contenteditable=true]").first();
       await editor.waitFor();
       await editor.focus();
@@ -306,6 +366,7 @@ async function interaction(browser, origin, route) {
     }
     if (errors.length) throw new Error(errors.join(", "));
   } finally {
+    releaseFont?.();
     await page.close();
   }
 }
@@ -404,6 +465,7 @@ async function run() {
     for (const entry of limits) await measure(browser, origin, ...entry);
     await warmNavigation(browser, origin);
     for (const path of [
+      "/workloads/deployments/demo/example",
       "/tools/yaml-apply",
       "/workloads/pods/demo/example",
       "/notifications",

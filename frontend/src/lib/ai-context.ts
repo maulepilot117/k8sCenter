@@ -1,4 +1,5 @@
-import { type EligibleModel, validThread } from "@/lib/ai-api.ts";
+import type { EligibleModel } from "@/lib/ai-api.ts";
+import { validThread } from "@/lib/ai-id.ts";
 import { currentTarget, UNKNOWN_GENERATION } from "@/lib/cluster.ts";
 import { apiResourceForKind } from "@/lib/constants.ts";
 import { laterThan, logLineTimestamp } from "@/lib/stream-state.ts";

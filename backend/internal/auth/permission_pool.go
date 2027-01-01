@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/kubecenter/kubecenter/internal/recoverutil"
 )
@@ -15,6 +16,17 @@ var errPermissionPanic = errors.New("permission check panicked")
 // per request. A worker owns its index until completion. Callers decide
 // whether a failed review aborts the request or only omits that result.
 func RunPermissionChecks(ctx context.Context, n int, check func(context.Context, int) error) error {
+	return runPermissionChecks(ctx, n, check, false)
+}
+
+// RunWarmPermissionChecks lets the caller drain a hot group inline. If a
+// review blocks, the other workers join without waiting for it to finish.
+// Scheduling is the only difference. No decision or TTL is reused here.
+func RunWarmPermissionChecks(ctx context.Context, n int, check func(context.Context, int) error) error {
+	return runPermissionChecks(ctx, n, check, true)
+}
+
+func runPermissionChecks(ctx context.Context, n int, check func(context.Context, int) error, warm bool) error {
 	if n <= 0 || ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -62,10 +74,27 @@ func RunPermissionChecks(ctx context.Context, n int, check func(context.Context,
 		}
 	}
 	var wg sync.WaitGroup
-	for range min(workers, n) - 1 {
-		wg.Go(worker)
+	start := func() {
+		for range min(workers, n) - 1 {
+			wg.Go(worker)
+		}
 	}
-	worker()
+	if warm {
+		// Hold a slot until the timer either stops or has added its workers.
+		// This keeps Wait from racing with a late Add.
+		wg.Add(1)
+		timer := time.AfterFunc(100*time.Microsecond, func() {
+			defer wg.Done()
+			start()
+		})
+		worker()
+		if timer.Stop() {
+			wg.Done()
+		}
+	} else {
+		start()
+		worker()
+	}
 	wg.Wait()
 	if first != nil {
 		return first

@@ -6,212 +6,12 @@ import {
   useState,
 } from "react";
 import { useAuth } from "@/lib/auth.ts";
-import {
-  DOMAIN_SECTIONS,
-  flattenGroups,
-  SETTINGS_SECTION,
-} from "@/lib/constants.ts";
-import type { SearchItem } from "@/lib/fuzzy-search.ts";
-import { fuzzySearch } from "@/lib/fuzzy-search.ts";
-import { aiSectionForRole } from "@/lib/nav.ts";
+import { fuzzySearch, type SearchItem } from "@/lib/fuzzy-search.ts";
 import { useIsClient } from "@/src/lib/use-is-client.ts";
 import { useLatest } from "@/src/lib/use-latest.ts";
 import { useSignalValue } from "@/src/lib/use-signal-value.ts";
 
-export function buildSearchIndex(
-  admin = false,
-  aiEnabled = false,
-): SearchItem[] {
-  const items: SearchItem[] = [];
-
-  // Navigation items from DOMAIN_SECTIONS
-  for (const section of DOMAIN_SECTIONS) {
-    items.push({
-      id: `nav-${section.id}`,
-      type: "navigation",
-      label: section.label,
-      detail: section.href,
-      href: section.href,
-      icon: section.icon,
-    });
-    for (const tab of flattenGroups(section)) {
-      items.push({
-        id: `nav-${section.id}-${tab.label}`,
-        type: "navigation",
-        label: tab.label,
-        detail: `${section.label} > ${tab.label}`,
-        href: tab.href,
-        icon: section.icon,
-      });
-    }
-  }
-
-  const ai = aiSectionForRole(admin, aiEnabled);
-  if (ai) {
-    for (const tab of flattenGroups(ai)) {
-      items.push({
-        id: `nav-ai-${tab.label}`,
-        type: "navigation",
-        label:
-          tab.label === "AI Settings"
-            ? tab.label
-            : `AI ${tab.label.replace(/^My /, "")}`,
-        detail: `AI > ${tab.label}`,
-        href: tab.href,
-        icon: ai.icon,
-      });
-    }
-  }
-
-  // Settings section
-  for (const tab of flattenGroups(SETTINGS_SECTION)) {
-    items.push({
-      id: `nav-settings-${tab.label}`,
-      type: "navigation",
-      label: tab.label,
-      detail: `Settings > ${tab.label}`,
-      href: tab.href,
-      icon: "settings",
-    });
-  }
-
-  // Resource items derived from DOMAIN_SECTIONS groups
-  for (const section of DOMAIN_SECTIONS) {
-    for (const tab of flattenGroups(section)) {
-      if (tab.kind) {
-        items.push({
-          id: `res-${tab.label}`,
-          type: "resource",
-          label: tab.label,
-          detail: tab.href,
-          href: tab.href,
-        });
-      }
-    }
-  }
-  // Quick actions
-  const actions = [
-    {
-      label: "Create Deployment",
-      href: "/workloads/deployments?action=create",
-    },
-    {
-      label: "Create StatefulSet",
-      href: "/workloads/statefulsets?action=create",
-    },
-    {
-      label: "Create DaemonSet",
-      href: "/workloads/daemonsets?action=create",
-    },
-    { label: "Create Job", href: "/workloads/jobs?action=create" },
-    { label: "Create CronJob", href: "/workloads/cronjobs?action=create" },
-    { label: "Create Service", href: "/networking/services?action=create" },
-    { label: "Apply YAML", href: "/tools/yaml-apply" },
-    { label: "Create ConfigMap", href: "/config/configmaps?action=create" },
-    { label: "Create Secret", href: "/config/secrets?action=create" },
-    { label: "Create Ingress", href: "/networking/ingresses?action=create" },
-    {
-      label: "Create NetworkPolicy",
-      href: "/networking/networkpolicies?action=create",
-    },
-    { label: "Create HPA", href: "/scaling/hpas?action=create" },
-    { label: "Create PDB", href: "/scaling/pdbs?action=create" },
-    { label: "Create Namespace", href: "/cluster/namespaces/new" },
-    { label: "Investigate resource", href: "/observability/investigate" },
-    { label: "Create RoleBinding", href: "/rbac/rolebindings/new" },
-    {
-      label: "Create ClusterRoleBinding",
-      href: "/rbac/clusterrolebindings/new",
-    },
-    { label: "Create policy", href: "/security/create-policy" },
-    { label: "Create user", href: "/settings/users/new" },
-    { label: "View policies", href: "/security/policies" },
-    { label: "View violations", href: "/security/violations" },
-    { label: "View GitOps applications", href: "/gitops/applications" },
-    { label: "View ApplicationSets", href: "/gitops/applicationsets" },
-    { label: "View GitOps notifications", href: "/gitops/notifications" },
-    { label: "View vulnerabilities", href: "/security/vulnerabilities" },
-    { label: "View certificates", href: "/security/certificates" },
-    {
-      label: "View expiring certificates",
-      href: "/security/certificates?status=expiring",
-    },
-    {
-      label: "Create Certificate",
-      href: "/security/certificates?action=create",
-    },
-    {
-      label: "Create Issuer",
-      href: "/security/certificates/issuers/new",
-    },
-    {
-      label: "Create ClusterIssuer",
-      href: "/security/certificates/cluster-issuers/new",
-    },
-    { label: "Create PVC", href: "/storage/pvcs?action=create" },
-    { label: "Create StorageClass", href: "/tools/storageclass-wizard" },
-    { label: "Create VolumeSnapshot", href: "/storage/snapshots/new" },
-    { label: "Schedule snapshot", href: "/storage/snapshots/schedule" },
-    {
-      label: "External Secrets dashboard",
-      href: "/external-secrets/dashboard",
-    },
-    {
-      label: "View ExternalSecrets",
-      href: "/external-secrets/external-secrets",
-    },
-    {
-      label: "Create ExternalSecret",
-      href: "/external-secrets/external-secrets?action=create",
-    },
-    {
-      label: "View SecretStores",
-      href: "/external-secrets/stores",
-    },
-    {
-      label: "Create SecretStore",
-      href: "/external-secrets/stores?action=create",
-    },
-    {
-      label: "View ClusterSecretStores",
-      href: "/external-secrets/cluster-stores",
-    },
-    {
-      label: "Create ClusterSecretStore",
-      href: "/external-secrets/cluster-stores?action=create",
-    },
-    {
-      label: "View ExternalSecrets chain",
-      href: "/external-secrets/chain",
-    },
-    { label: "View Gateway API", href: "/networking/gateway-api" },
-    { label: "View service mesh", href: "/networking/mesh" },
-    { label: "View mesh routing", href: "/networking/mesh/routing" },
-    { label: "View mTLS posture", href: "/networking/mesh/mtls" },
-    { label: "View notifications", href: "/notifications" },
-    { label: "Notification channels", href: "/admin/notifications/channels" },
-    { label: "Notification rules", href: "/admin/notifications/rules" },
-    { label: "View namespace limits", href: "/config/namespace-limits" },
-    {
-      label: "Create namespace limits",
-      href: "/config/namespace-limits/new",
-    },
-    { label: "Create Backup", href: "/backup/backups?action=create" },
-    { label: "Create Restore", href: "/backup/restores?action=create" },
-    { label: "Create Schedule", href: "/backup/schedules?action=create" },
-  ];
-  for (const a of actions) {
-    items.push({
-      id: `action-${a.label}`,
-      type: "action",
-      label: a.label,
-      detail: a.href,
-      href: a.href,
-    });
-  }
-
-  return items;
-}
+type IndexBuilder = typeof import("../lib/command-index.ts").buildSearchIndex;
 
 const TYPE_LABELS: Record<string, string> = {
   action: "Quick actions",
@@ -224,20 +24,43 @@ const TYPE_ORDER: string[] = ["action", "resource", "navigation"];
 export default function CommandPalette() {
   const isClient = useIsClient();
   const [open, setOpen] = useState(false);
+  const [buildIndex, setBuildIndex] = useState<IndexBuilder | null>(null);
+  const [failed, setFailed] = useState(false);
+  // Mount the input immediately so the first keystrokes survive a cold
+  // chunk fetch. The module holds no user state or authorization decisions.
+  useEffect(() => {
+    if (!open || buildIndex) return;
+    let active = true;
+    setFailed(false);
+    void import("../lib/command-index.ts").then(
+      (module) => {
+        if (active) setBuildIndex(() => module.buildSearchIndex);
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [open, buildIndex]);
   const [query, setQuery] = useState("");
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [requestedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const user = useSignalValue(useAuth().user);
+  const pendingSubmit = useRef<{ user: typeof user; query: string } | null>(
+    null,
+  );
   const admin = isClient && !!user?.roles?.includes("admin");
   const aiEnabled = isClient && user?.aiEnabled === true;
   const searchIndex = useMemo(
-    () => buildSearchIndex(admin, aiEnabled),
-    [admin, aiEnabled],
+    () => (open && buildIndex ? buildIndex(admin, aiEnabled) : []),
+    [open, buildIndex, admin, aiEnabled],
   );
 
   const { grouped, flatResults } = useMemo(() => {
-    const results = fuzzySearch(searchIndex, query);
+    const results = open ? fuzzySearch(searchIndex, query) : [];
     // Group results by type in defined order
     const groups: { type: string; items: SearchItem[] }[] = [];
     for (const type of TYPE_ORDER) {
@@ -248,17 +71,29 @@ export default function CommandPalette() {
     }
     // Flat list for keyboard navigation
     return { grouped: groups, flatResults: groups.flatMap((g) => g.items) };
-  }, [searchIndex, query]);
+  }, [open, searchIndex, query]);
+
+  // Navigation keys can arrive before the first chunk. Clamp the requested
+  // position only when the result count is known.
+  const selectedIndex = Math.max(
+    0,
+    Math.min(requestedIndex, flatResults.length - 1),
+  );
+
+  useEffect(() => {
+    if (open) inputRef.current?.focus();
+  }, [open]);
 
   function openPalette() {
+    pendingSubmit.current = null;
     setOpen(true);
     setQuery("");
     setSelectedIndex(0);
-    // Focus input on next tick
-    setTimeout(() => inputRef.current?.focus(), 10);
+    inputRef.current?.focus();
   }
 
   function closePalette() {
+    pendingSubmit.current = null;
     setOpen(false);
     setQuery("");
   }
@@ -274,7 +109,22 @@ export default function CommandPalette() {
 
   // The listeners below are registered once; they reach the current open
   // state and actions through this ref.
-  const latest = useLatest({ open, openPalette, closePalette });
+  const latest = useLatest({ open, openPalette, closePalette, selectItem });
+  useEffect(() => {
+    const pending = pendingSubmit.current;
+    if (!pending || (!buildIndex && !failed)) return;
+    pendingSubmit.current = null;
+    const item = flatResults[selectedIndex];
+    if (
+      open &&
+      !failed &&
+      item &&
+      pending.user === user &&
+      pending.query === query &&
+      document.activeElement === inputRef.current
+    )
+      latest.current.selectItem(item);
+  }, [open, failed, buildIndex, flatResults, selectedIndex, query, user]);
 
   // Keyboard shortcut: Cmd+K / Ctrl+K + custom event from TopBarV2 search trigger
   useEffect(() => {
@@ -313,15 +163,23 @@ export default function CommandPalette() {
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();
-        moveTo(Math.min(selectedIndex + 1, flatResults.length - 1));
+        pendingSubmit.current = null;
+        if (!buildIndex) setSelectedIndex((index) => index + 1);
+        else if (flatResults.length)
+          moveTo(Math.min(selectedIndex + 1, flatResults.length - 1));
         break;
       case "ArrowUp":
         e.preventDefault();
-        moveTo(Math.max(selectedIndex - 1, 0));
+        pendingSubmit.current = null;
+        if (!buildIndex) setSelectedIndex((index) => Math.max(index - 1, 0));
+        else moveTo(Math.max(selectedIndex - 1, 0));
         break;
       case "Enter":
         e.preventDefault();
-        if (flatResults[selectedIndex]) {
+        if (e.nativeEvent.isComposing) return;
+        if (!buildIndex && !failed && query.trim()) {
+          pendingSubmit.current = { user, query };
+        } else if (flatResults[selectedIndex]) {
           selectItem(flatResults[selectedIndex]);
         }
         break;
@@ -395,7 +253,11 @@ export default function CommandPalette() {
             aria-haspopup="listbox"
             aria-controls="cmd-results"
             aria-activedescendant={flatResults[selectedIndex]?.id}
+            onBlur={() => {
+              pendingSubmit.current = null;
+            }}
             onChange={(e) => {
+              pendingSubmit.current = null;
               setQuery(e.currentTarget.value);
               setSelectedIndex(0);
             }}
@@ -442,7 +304,11 @@ export default function CommandPalette() {
                 fontSize: "13px",
               }}
             >
-              No results found
+              {failed
+                ? "Could not load search. Reload the page to retry."
+                : buildIndex
+                  ? "No results found"
+                  : "Loading commands…"}
             </div>
           )}
           {grouped.map((group) => {
