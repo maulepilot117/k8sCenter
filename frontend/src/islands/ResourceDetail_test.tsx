@@ -796,6 +796,11 @@ test("Overview skips serialization until YAML activation, and editing keeps the 
     mount(root, <ResourceDetail {...PROPS} />);
     await flush();
     expect(serialized).toBe(0);
+    act(() => button(root, "YAML").focus());
+    await flush();
+    expect(serialized).toBe(0);
+    expect(location.hash).toBe("#overview");
+    expect(root.querySelector("[data-testid=yaml]")).toBeNull();
     act(() => button(root, "YAML").click());
     await flush();
     expect(serialized).toBe(1);

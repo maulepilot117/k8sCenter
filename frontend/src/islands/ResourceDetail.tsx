@@ -76,6 +76,13 @@ const loadEditor = async () => ({
     .CodeMirrorEditor,
 });
 const loadPerformance = () => import("@/src/islands/PerformancePanel.tsx");
+const loadSerializer = async () => (await import("yaml")).stringify;
+
+// Warm only code. The active tab still owns the current resource, formatting
+// and fallback UI, including when an import fails or the cluster changes.
+function preloadYamlView() {
+  void Promise.all([loadEditor(), loadSerializer()]).catch(() => {});
+}
 
 interface ResourceDetailProps {
   kind: string;
@@ -407,8 +414,8 @@ export default function ResourceDetail({
   useEffect(() => {
     if (!showYaml || serializer !== undefined) return;
     let active = true;
-    import("yaml").then(
-      ({ stringify }) => {
+    loadSerializer().then(
+      (stringify) => {
         if (active) setSerializer(() => stringify);
       },
       () => {
@@ -722,6 +729,7 @@ export default function ResourceDetail({
     {
       id: "yaml",
       label: "YAML",
+      onIntent: preloadYamlView,
       content: () => {
         if (loading || !resource) {
           return (
