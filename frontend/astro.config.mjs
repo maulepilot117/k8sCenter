@@ -47,15 +47,18 @@ export default defineConfig({
             output: {
               codeSplitting: {
                 groups: [
-                  // Co-loaded React leaves. Keep stores, editors and lazy panels
-                  // outside these groups so they retain independent lifetimes.
+                  // Auth pages use both the hooks and basic controls, but do
+                  // not need DeferredPanel. Let it split independently while
+                  // keeping the remaining React leaves in one request.
                   {
-                    name: "view-hooks",
-                    test: /[/\\]src[/\\]lib[/\\](use-latest|use-signal-value|use-is-client|has-dom|is-browser)\.ts$/,
-                  },
-                  {
-                    name: "view-controls",
-                    test: /[/\\]components[/\\]ui[/\\](Button|Alert|Spinner|DeferredPanel)\.tsx$/,
+                    name: "view-base",
+                    test: (id) =>
+                      /[/\\]src[/\\]lib[/\\](use-latest|use-signal-value|use-is-client|has-dom|is-browser)\.ts$/.test(
+                        id,
+                      ) ||
+                      /[/\\]components[/\\]ui[/\\](Button|Alert|Spinner)\.tsx$/.test(
+                        id,
+                      ),
                   },
                   {
                     name: "shared-helpers",
