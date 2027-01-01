@@ -89,6 +89,7 @@ func main() {
 	}
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
+	runtimeSnapshot(logger, "startup")
 	// Lets YAML apply return the API server's deprecation warnings to the user.
 	k8s.InstallWarningHandler()
 
@@ -187,12 +188,15 @@ func main() {
 	go hub.Run(ctx)
 
 	// Start informers
+	runtimeSnapshot(logger, "informer_start")
 	informerMgr.Start(ctx)
 
 	if err := informerMgr.WaitForSync(ctx); err != nil {
 		logger.Error("informer sync failed", "error", err)
 		os.Exit(1)
 	}
+
+	runtimeSnapshot(logger, "informer_synced")
 
 	// Initialize JWT signing key
 	jwtSecret := []byte(cfg.Auth.JWTSecret)
@@ -1488,6 +1492,8 @@ func main() {
 		srv.LokiResolver = lokiHandler.Resolver
 	}
 	httpServer := srv.HTTPServer()
+	runtimeSnapshot(logger, "http_start")
+	go observeRuntime(ctx, logger)
 
 	// Start HTTP server — use errCh instead of os.Exit in goroutine
 	// to avoid bypassing defers
