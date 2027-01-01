@@ -408,10 +408,11 @@ class AppListResponse {
     final summary = json['summary'];
     return AppListResponse(
       applications: raw is List
-          ? raw
-              .whereType<Map<dynamic, dynamic>>()
-              .map((m) => NormalizedApp.fromJson(jsonObjectForRead(m)))
-              .toList()
+          ? <NormalizedApp>[
+              for (final entry in raw)
+                if (entry is Map<dynamic, dynamic>)
+                  NormalizedApp.fromJson(jsonObjectForRead(entry)),
+            ]
           : const <NormalizedApp>[],
       summary: summary is Map
           ? AppListMetadata.fromJson(jsonObjectForRead(summary))

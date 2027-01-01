@@ -132,13 +132,15 @@ func scanWorkflow(row pgx.Row, extra ...any) (wf.Revision, error) {
 func (s *AIStore) ListWorkflows(ctx context.Context, a wf.Scope, admin bool, offset int) ([]wf.Revision, error) {
 	var result []wf.Revision
 	err := s.mcpTx(ctx, a, mcpRegistry, func(tx pgx.Tx, _ aiKeyring) error {
-		// A reused revision can be pages older than the latest publication.
+		// Apply visibility before paging. Only the returned revisions need
+		// the administrator's next-version lookup across all publications.
 		rows, err := tx.Query(ctx, `SELECT `+workflowColumns+`,
    CASE WHEN $4 THEN (SELECT max(v.version)::bigint + 1 FROM ai_workflows v
       WHERE v.binding_id=$1 AND v.generation=$2 AND v.id=w.id) ELSE 0 END
-   FROM ai_workflows w
-   WHERE w.binding_id=$1 AND w.generation=$2 AND ($4 OR (`+workflowAllowed+`))
-   ORDER BY w.created_at DESC,w.id,w.version DESC LIMIT 25 OFFSET $5`, a.BindingID, a.Generation, a.ActorID, admin, offset)
+   FROM (SELECT `+workflowColumns+` FROM ai_workflows w
+     WHERE w.binding_id=$1 AND w.generation=$2 AND ($4 OR (`+workflowAllowed+`))
+     ORDER BY w.created_at DESC,w.id,w.version DESC LIMIT 25 OFFSET $5) w
+   ORDER BY w.created_at DESC,w.id,w.version DESC`, a.BindingID, a.Generation, a.ActorID, admin, offset)
 		if err != nil {
 			return err
 		}
@@ -204,9 +206,10 @@ func (s *AIStore) StartWorkflow(ctx context.Context, a wf.Scope, d wf.Definition
 }
 
 const workflowRunColumns = `r.id::text,r.workflow_id,r.version,r.next_step,r.spent,w.budget,r.created_at,r.expires_at,r.epoch,w.steps`
-const workflowOwner = ` FROM ai_workflow_runs r JOIN ai_workflows w ON
- (r.binding_id,r.generation,r.workflow_id,r.version)=(w.binding_id,w.generation,w.id,w.version)
- WHERE r.binding_id=$1 AND r.generation=$2 AND r.cluster_id=$3 AND r.actor_id=$4 AND r.session_hash=$5`
+const workflowDefinitionJoin = ` JOIN ai_workflows w ON
+ (r.binding_id,r.generation,r.workflow_id,r.version)=(w.binding_id,w.generation,w.id,w.version)`
+const workflowRunScope = ` WHERE r.binding_id=$1 AND r.generation=$2 AND r.cluster_id=$3 AND r.actor_id=$4 AND r.session_hash=$5`
+const workflowOwner = ` FROM ai_workflow_runs r` + workflowDefinitionJoin + workflowRunScope
 
 func scanWorkflowRun(row pgx.Row, extra ...any) (wf.Run, []wf.Step, error) {
 	var r wf.Run
@@ -231,11 +234,17 @@ func (s *AIStore) WorkflowHistory(ctx context.Context, a wf.Scope, offset int) (
 	var runs []wf.Run
 	err := s.mcpTx(ctx, a, mcpRegistry, func(tx pgx.Tx, _ aiKeyring) error {
 		session := sha256.Sum256([]byte(a.SessionID))
+		// Each run references exactly one definition by foreign key. Page
+		// scoped metadata first so skipped runs never load definition steps.
 		rows, err := tx.Query(ctx, `SELECT `+workflowRunColumns+`,
    CASE WHEN r.state='running' AND r.lease_until<=statement_timestamp() THEN 'failed'
     WHEN r.state IN ('ready','paused') AND r.expires_at<=statement_timestamp() THEN 'expired'
-    ELSE r.state END`+workflowOwner+` AND r.created_at>statement_timestamp()-interval '30 days'
-    ORDER BY r.created_at DESC,r.id LIMIT 25 OFFSET $6`, a.BindingID, a.Generation, a.ClusterID, a.ActorID, session[:], offset)
+    ELSE r.state END
+    FROM (SELECT r.id,r.binding_id,r.generation,r.workflow_id,r.version,r.next_step,r.spent,
+                 r.created_at,r.expires_at,r.epoch,r.state,r.lease_until
+          FROM ai_workflow_runs r`+workflowRunScope+` AND r.created_at>statement_timestamp()-interval '30 days'
+          ORDER BY r.created_at DESC,r.id LIMIT 25 OFFSET $6) r`+workflowDefinitionJoin+`
+    ORDER BY r.created_at DESC,r.id`, a.BindingID, a.Generation, a.ClusterID, a.ActorID, session[:], offset)
 		if err != nil {
 			return err
 		}

@@ -91,20 +91,21 @@ func (rl *RateLimiter) CheckKey(key string) (allowed bool, retryAfterSec int) {
 	}
 	now := time.Now()
 	b, ok := shard.buckets[key]
-	if !ok || now.Sub(b.lastReset) >= rl.window {
+	if !ok {
 		shard.buckets[key] = &bucket{tokens: 1, lastReset: now}
 		return true, 0
 	}
-
-	b.tokens++
-	if b.tokens <= rl.rate {
+	elapsed := now.Sub(b.lastReset)
+	if elapsed >= rl.window {
+		*b = bucket{tokens: 1, lastReset: now}
 		return true, 0
 	}
-
-	remaining := rl.window - now.Sub(b.lastReset)
-	if remaining <= 0 {
+	if b.tokens < rl.rate {
+		b.tokens++
 		return true, 0
 	}
+	// A denial does not consume a token or extend the fixed window.
+	remaining := rl.window - elapsed
 	return false, int(remaining.Seconds()) + 1
 }
 

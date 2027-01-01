@@ -39,10 +39,18 @@ var shellCandidates = []string{"/bin/bash", "/bin/sh", "/bin/ash"}
 // and 1 MiB scanner limit (including the newline).
 func readLogTail(ctx context.Context, stream io.Reader) ([]string, bool) {
 	const maxLine = 1 << 20
-	reader := bufio.NewReaderSize(stream, 8<<10)
+	const fragment = 8 << 10
+	reader := bufio.NewReaderSize(stream, fragment)
 	var lines []string
-	var chunks []string
-	var pending int
+	// Reuse scratch space across fragmented lines in this request only.
+	// Keep the first 64 KiB in exact reader-sized fragments. Growing
+	// earlier wastes up to 24 KiB on a single medium-sized line. For
+	// longer lines, group each subsequent 64 KiB into four allocations.
+	const block = 64 << 10
+	const initial = block / fragment
+	sizes := [...]int{fragment, 2 * fragment, 4 * fragment, fragment}
+	var chunks [initial + (maxLine/block-1)*len(sizes)][]byte
+	var pending, used int
 	for {
 		if (pending != 0 || len(lines)%100 == 0) && ctx.Err() != nil {
 			return nil, true
@@ -58,7 +66,18 @@ func readLogTail(ctx context.Context, stream io.Reader) ([]string, bool) {
 			return lines, true
 		}
 		if err == bufio.ErrBufferFull {
-			chunks = append(chunks, string(part))
+			if used == 0 || len(chunks[used-1]) == cap(chunks[used-1]) {
+				if chunks[used] == nil {
+					size := fragment
+					if used >= initial {
+						size = sizes[(used-initial)%len(sizes)]
+					}
+					chunks[used] = make([]byte, 0, size)
+				}
+				chunks[used] = chunks[used][:0]
+				used++
+			}
+			chunks[used-1] = append(chunks[used-1], part...)
 			pending += len(part)
 			continue
 		}
@@ -76,12 +95,12 @@ func readLogTail(ctx context.Context, stream io.Reader) ([]string, bool) {
 			// completed line. No contiguous allocation for overlong lines.
 			var joined strings.Builder
 			joined.Grow(pending + len(part))
-			for _, chunk := range chunks {
-				joined.WriteString(chunk)
+			for _, chunk := range chunks[:used] {
+				joined.Write(chunk)
 			}
 			joined.Write(part)
 			line = joined.String()
-			chunks = nil
+			used = 0
 			pending = 0
 		}
 		lines = append(lines, strings.TrimSuffix(line, "\r"))

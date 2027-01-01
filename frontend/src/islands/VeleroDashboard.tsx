@@ -852,26 +852,32 @@ function VeleroOverview({
   locations: LocationsResponse | null;
   status: VeleroStatus;
 }) {
-  // Donut segments for backups by phase category
-  const successBackups = backups.filter(
-    (b) => getPhaseCategory(b.phase) === "success",
-  ).length;
-  // getPhaseCategory reads "PartiallyFailed" as an error.
-  const warnBackups = backups.filter(
-    (b) => b.phase === "PartiallyFailed",
-  ).length;
-  const failedBackups =
-    backups.filter((b) => getPhaseCategory(b.phase) === "error").length -
-    warnBackups;
-  const inProgressBackups = backups.filter(
-    (b) => getPhaseCategory(b.phase) === "progress",
-  ).length;
-  const otherBackups =
-    backups.length -
-    successBackups -
-    failedBackups -
-    warnBackups -
-    inProgressBackups;
+  let successBackups = 0;
+  let warnBackups = 0;
+  let failedBackups = 0;
+  let inProgressBackups = 0;
+  let otherBackups = 0;
+  for (const { phase } of backups) {
+    // The shared category groups partial failures with errors. The donut
+    // and its text legend distinguish them.
+    if (phase === "PartiallyFailed") {
+      warnBackups++;
+      continue;
+    }
+    switch (getPhaseCategory(phase)) {
+      case "success":
+        successBackups++;
+        break;
+      case "error":
+        failedBackups++;
+        break;
+      case "progress":
+        inProgressBackups++;
+        break;
+      default:
+        otherBackups++;
+    }
+  }
 
   const backupDonutSegments = [
     ...(successBackups > 0

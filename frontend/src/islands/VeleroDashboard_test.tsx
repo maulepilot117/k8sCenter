@@ -489,6 +489,23 @@ test("a partially failed backup is counted apart from failed ones", async () => 
   expect(text).toContain("Failed1Partially failed1");
 });
 
+test("the health chart names each backup in exactly one category", async () => {
+  api.backups = [
+    backup("complete"),
+    backup("failed", { phase: "Failed" }),
+    backup("partial", { phase: "PartiallyFailed" }),
+    backup("new", { phase: "New" }),
+    backup("progress", { phase: "InProgress" }),
+    backup("unknown", { phase: "Unknown" }),
+  ];
+  const view = render(<VeleroDashboard initialTab="overview" />);
+  await settle();
+  const chart = view.container.querySelector('[data-chart="donut"]');
+  expect(chart?.getAttribute("aria-label")).toBe(
+    "Completed: 1, Failed: 1, Partially failed: 1, In progress: 2, Other: 1",
+  );
+});
+
 test("a cluster switch drops a delete waiting to be confirmed", async () => {
   api.backups = [backup("nightly-1")];
   render(<VeleroDashboard initialTab="backups" />);
