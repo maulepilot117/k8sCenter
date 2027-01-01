@@ -148,12 +148,7 @@ func (d *PolicyDiscoverer) Discover(ctx context.Context) {
 	if kyvernoDetail != nil || gatekeeperDetail != nil {
 		// nolint:cluster-routing local path: the Discoverer only ever probes the local cluster; remote webhooks are read as the user by Handler.remoteDiscovery.
 		cs := d.k8sClient.BaseClientset()
-		if kyvernoDetail != nil {
-			kyvernoDetail.Namespace, kyvernoDetail.Webhooks = detectWebhooks(ctx, cs, "kyverno")
-		}
-		if gatekeeperDetail != nil {
-			gatekeeperDetail.Namespace, gatekeeperDetail.Webhooks = detectWebhooks(ctx, cs, "gatekeeper")
-		}
+		detectWebhooks(ctx, cs, kyvernoDetail, gatekeeperDetail)
 	}
 
 	// For Gatekeeper: filter constraint CRDs from CRDDiscovery
@@ -215,41 +210,50 @@ func detectedFrom(kyverno, gatekeeper *EngineDetail) Engine {
 	return EngineNone
 }
 
-// detectWebhooks counts validating/mutating webhooks containing the engine name
-// and returns the first namespace found in webhook service references. A
-// webhook list cs cannot read contributes nothing, so an identity without
-// access sees an empty namespace and a zero count rather than an error.
-func detectWebhooks(ctx context.Context, cs kubernetes.Interface, engineName string) (string, int) {
-	var namespace string
-	webhookCount := 0
-
-	vwcs, err := cs.AdmissionregistrationV1().ValidatingWebhookConfigurations().List(ctx, metav1.ListOptions{})
-	if err == nil {
-		for _, vwc := range vwcs.Items {
-			if strings.Contains(strings.ToLower(vwc.Name), engineName) {
-				webhookCount += len(vwc.Webhooks)
-				for _, wh := range vwc.Webhooks {
-					if wh.ClientConfig.Service != nil && namespace == "" {
-						namespace = wh.ClientConfig.Service.Namespace
-					}
-				}
+// detectWebhooks reads each collection once for this client's identity. An
+// unreadable collection contributes nothing. Validating webhooks take precedence
+// over mutating ones when choosing the first nonempty service namespace.
+func detectWebhooks(ctx context.Context, cs kubernetes.Interface, kyverno, gatekeeper *EngineDetail) {
+	add := func(name string, count int, namespace string) {
+		name = strings.ToLower(name)
+		if kyverno != nil && strings.Contains(name, "kyverno") {
+			kyverno.Webhooks += count
+			if kyverno.Namespace == "" {
+				kyverno.Namespace = namespace
+			}
+		}
+		if gatekeeper != nil && strings.Contains(name, "gatekeeper") {
+			gatekeeper.Webhooks += count
+			if gatekeeper.Namespace == "" {
+				gatekeeper.Namespace = namespace
 			}
 		}
 	}
-
-	mwcs, err := cs.AdmissionregistrationV1().MutatingWebhookConfigurations().List(ctx, metav1.ListOptions{})
-	if err == nil {
-		for _, mwc := range mwcs.Items {
-			if strings.Contains(strings.ToLower(mwc.Name), engineName) {
-				webhookCount += len(mwc.Webhooks)
-				for _, wh := range mwc.Webhooks {
-					if wh.ClientConfig.Service != nil && namespace == "" {
-						namespace = wh.ClientConfig.Service.Namespace
-					}
+	admission := cs.AdmissionregistrationV1()
+	if list, err := admission.ValidatingWebhookConfigurations().List(ctx, metav1.ListOptions{}); err == nil {
+		for i := range list.Items {
+			cfg := &list.Items[i]
+			var ns string
+			for j := range cfg.Webhooks {
+				if svc := cfg.Webhooks[j].ClientConfig.Service; svc != nil && svc.Namespace != "" {
+					ns = svc.Namespace
+					break
 				}
 			}
+			add(cfg.Name, len(cfg.Webhooks), ns)
 		}
 	}
-
-	return namespace, webhookCount
+	if list, err := admission.MutatingWebhookConfigurations().List(ctx, metav1.ListOptions{}); err == nil {
+		for i := range list.Items {
+			cfg := &list.Items[i]
+			var ns string
+			for j := range cfg.Webhooks {
+				if svc := cfg.Webhooks[j].ClientConfig.Service; svc != nil && svc.Namespace != "" {
+					ns = svc.Namespace
+					break
+				}
+			}
+			add(cfg.Name, len(cfg.Webhooks), ns)
+		}
+	}
 }
