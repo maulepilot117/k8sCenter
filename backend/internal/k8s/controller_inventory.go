@@ -26,6 +26,13 @@ type inventoryClient struct {
 	rest *rest.RESTClient
 }
 
+// CanStreamInventory reports whether WalkControllerInventory can project
+// items without buffering a full page. Wrappers retain their own List logic.
+func CanStreamInventory(client dynamic.Interface) bool {
+	_, ok := client.(*inventoryClient)
+	return ok
+}
+
 func newInventoryClient(cfg *rest.Config) (*inventoryClient, error) {
 	config := dynamic.ConfigFor(cfg)
 	config.GroupVersion = nil
