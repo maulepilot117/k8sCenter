@@ -545,6 +545,14 @@ func sortedPage[T any](items []T, limit int, continueToken string) ([]any, strin
 		return []any{}, ""
 	}
 
+	// Keep small lists and arbitrary offsets on the full sort. A large first
+	// page only needs the smallest limit keys and a boundary tie check.
+	if start == 0 && limit > 0 && limit <= len(items)/8 {
+		if page := pageOrder(items, limit); page != nil {
+			return page, strconv.Itoa(limit)
+		}
+	}
+
 	// Preserve joined-key ordering (not tuple ordering) for existing cursors.
 	// Extract once per object instead of allocating two strings per comparison.
 	type keyed struct {
@@ -572,6 +580,75 @@ func sortedPage[T any](items []T, limit int, continueToken string) ([]any, strin
 		page[i] = entry.item
 	}
 	return page, nextToken
+}
+
+// pageOrder selects the first page in bounded batches. Borrow the two
+// parts of namespace/name instead of allocating a joined key per row.
+func pageOrder[T any](items []T, limit int) []any {
+	type key struct {
+		first, rest string
+		index       int
+		slash       bool
+	}
+	compare := func(a, b key) int {
+		if a.first == b.first {
+			if a.slash != b.slash {
+				if a.slash {
+					return 1
+				}
+				return -1
+			}
+			return strings.Compare(a.rest, b.rest)
+		}
+		// When one part is a prefix, the next byte is the virtual slash.
+		// In particular "a-1/x" precedes "a/x", which precedes "a0/x".
+		if len(a.first) < len(b.first) && a.slash && strings.HasPrefix(b.first, a.first) {
+			return '/' - int(b.first[len(a.first)])
+		}
+		if len(b.first) < len(a.first) && b.slash && strings.HasPrefix(a.first, b.first) {
+			return int(a.first[len(b.first)]) - '/'
+		}
+		return strings.Compare(a.first, b.first)
+	}
+
+	// Keep one extra key to detect duplicates across the page boundary.
+	keep := limit + 1
+	best := make([]key, 0, 2*keep)
+	for i, item := range items {
+		k := key{index: i}
+		if acc, ok := any(item).(metav1.ObjectMetaAccessor); ok {
+			meta := acc.GetObjectMeta()
+			ns, name := meta.GetNamespace(), meta.GetName()
+			if ns != "" && !strings.Contains(ns, "/") {
+				k.first, k.rest, k.slash = ns, name, true
+			} else {
+				if ns != "" {
+					name = ns + "/" + name
+				}
+				k.first, k.rest, k.slash = strings.Cut(name, "/")
+			}
+		}
+		if len(best) >= keep && compare(k, best[keep-1]) >= 0 {
+			continue
+		}
+		best = append(best, k)
+		if len(best) == keep || len(best) == cap(best) {
+			slices.SortFunc(best, compare)
+			best = best[:keep]
+		}
+	}
+	slices.SortFunc(best, compare)
+	for i := 1; i < keep; i++ {
+		if compare(best[i-1], best[i]) == 0 {
+			// The existing unstable full sort determines tie order.
+			return nil
+		}
+	}
+	page := make([]any, limit)
+	for i := range page {
+		page[i] = items[best[i].index]
+	}
+	return page
 }
 
 // ---------------------------------------------------------------------------
