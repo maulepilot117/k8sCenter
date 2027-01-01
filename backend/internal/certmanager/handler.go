@@ -337,12 +337,17 @@ func (h *Handler) HandleListCertificates(w http.ResponseWriter, r *http.Request)
 
 // ownedResources filters before normalization and never exposes a partial
 // page walk. An object with a matching name but a different UID is unrelated.
-func ownedResources[T any](ctx context.Context, resource dynamic.ResourceInterface, ns string, parents map[string]bool, normalize func(*unstructured.Unstructured) T) ([]T, error) {
+func ownedResources[T any](ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, ns string, parents map[string]bool, normalize func(*unstructured.Unstructured) T) ([]T, error) {
 	items := []T{}
 	if len(parents) == 0 {
 		return items, nil
 	}
-	err := k8s.WalkControllerInventory(ctx, resource, func(obj *unstructured.Unstructured) {
+	// The inventory walker also serves cluster-wide reads. An empty namespace
+	// must never turn certificate enrichment into one of those reads.
+	if ns == "" {
+		return items, fmt.Errorf("certificate child inventory requires a namespace")
+	}
+	err := k8s.WalkControllerInventory(ctx, client, gvr, ns, func(obj *unstructured.Unstructured) {
 		if obj.GetNamespace() != ns {
 			return
 		}
@@ -457,7 +462,7 @@ func (h *Handler) HandleGetCertificate(w http.ResponseWriter, r *http.Request) {
 		clear(crUIDs)
 	}
 
-	orders, err := ownedResources(ctx, dynClient.Resource(OrderGVR).Namespace(ns), ns, crUIDs, normalizeOrder)
+	orders, err := ownedResources(ctx, dynClient, OrderGVR, ns, crUIDs, normalizeOrder)
 	if err != nil {
 		h.Logger.Debug("order enrichment unavailable", "error", err)
 	}
@@ -467,7 +472,7 @@ func (h *Handler) HandleGetCertificate(w http.ResponseWriter, r *http.Request) {
 			orderUIDs[o.UID] = true
 		}
 	}
-	challenges, err := ownedResources(ctx, dynClient.Resource(ChallengeGVR).Namespace(ns), ns, orderUIDs, normalizeChallenge)
+	challenges, err := ownedResources(ctx, dynClient, ChallengeGVR, ns, orderUIDs, normalizeChallenge)
 	if err != nil {
 		h.Logger.Debug("challenge enrichment unavailable", "error", err)
 	}

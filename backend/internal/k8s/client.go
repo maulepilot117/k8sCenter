@@ -121,7 +121,7 @@ func (f *ClientFactory) BaseDynamicClient() dynamic.Interface {
 		return f.testDynOverride
 	}
 	f.baseDynOnce.Do(func() {
-		dc, err := dynamic.NewForConfig(f.baseConfig)
+		dc, err := newInventoryClient(f.baseConfig)
 		if err != nil {
 			f.logger.Error("failed to create base dynamic client", "error", err)
 			return
@@ -195,7 +195,7 @@ func (f *ClientFactory) DynamicClientForUser(username string, groups []string) (
 		Groups:   groups,
 	}
 
-	dc, err := dynamic.NewForConfig(cfg)
+	dc, err := newInventoryClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating impersonating dynamic client for %s: %w", username, err)
 	}

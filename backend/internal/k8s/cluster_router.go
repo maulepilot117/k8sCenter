@@ -662,7 +662,7 @@ func (cr *ClusterRouter) remoteDynamicClient(ctx context.Context, clusterID, use
 		return nil, err
 	}
 
-	dc, err := dynamic.NewForConfig(cfg)
+	dc, err := newInventoryClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating remote dynamic client for cluster %s: %w", clusterID, err)
 	}

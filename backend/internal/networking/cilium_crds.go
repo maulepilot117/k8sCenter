@@ -40,7 +40,7 @@ func hasCRD(disc discovery.DiscoveryInterface, gvr schema.GroupVersionResource) 
 // readBGPNodeConfigs reads CiliumBGPNodeConfig CRDs to extract live per-peer session status.
 func readBGPNodeConfigs(ctx context.Context, client dynamic.Interface) ([]BGPPeerStatus, error) {
 	var peers []BGPPeerStatus
-	err := k8s.WalkControllerInventory(ctx, client.Resource(bgpNodeConfigGVR), func(obj *unstructured.Unstructured) {
+	err := k8s.WalkControllerInventory(ctx, client, bgpNodeConfigGVR, "", func(obj *unstructured.Unstructured) {
 		nodeName := obj.GetName()
 
 		status, _ := obj.Object["status"].(map[string]any)
@@ -116,7 +116,7 @@ type ciliumNodeIPAM struct {
 // readCiliumNodes reads CiliumNode CRDs and returns IPAM + encryption data.
 func readCiliumNodes(ctx context.Context, client dynamic.Interface) ([]ciliumNodeIPAM, error) {
 	var nodes []ciliumNodeIPAM
-	err := k8s.WalkControllerInventory(ctx, client.Resource(ciliumNodeGVR), func(obj *unstructured.Unstructured) {
+	err := k8s.WalkControllerInventory(ctx, client, ciliumNodeGVR, "", func(obj *unstructured.Unstructured) {
 		n := ciliumNodeIPAM{Name: obj.GetName()}
 
 		// spec.ipam.podCIDRs
