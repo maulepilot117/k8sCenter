@@ -60,6 +60,24 @@ onto clusters whose nodes we do not choose, so the default is the one that
 always starts. `--build-arg BUN_COMPILE_TARGET=bun-linux-x64` takes the faster
 path when the operator knows their fleet. arm64 has no baseline variant.
 
+## Profiling startup
+
+After building the frontend, run `bun run server/profile-startup.ts` from
+`frontend/` in a fresh process for each sample. Use the pre-bundled SSR
+entry from the image build when comparing release builds. Keep the Bun
+version, filesystem and CPU allocation fixed.
+
+The probe reports four durations in milliseconds. `importMs` covers the
+SSR module import, `assetsMs` covers immutable asset capture and
+`listenerMs` covers creating and binding a loopback listener. `firstReadMs`
+includes the local HTTP client, reading the favicon and checking its ETag.
+The listener accepts only the favicon request and closes after the probe.
+
+The probe runs separately from the production launcher and omits proxy
+startup. Measure process creation to readiness, first successful response
+and steady RSS against the compiled launcher itself. A fresh process can
+still benefit from a warm filesystem cache.
+
 ## The base is pinned by digest, and not freely swappable
 
 `gcr.io/distroless/cc-debian13`, by immutable digest. Tag-pinning means the
