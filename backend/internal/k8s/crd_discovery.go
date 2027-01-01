@@ -13,6 +13,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	apiextensionsinformers "k8s.io/apiextensions-apiserver/pkg/client/informers/externalversions"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -74,6 +75,7 @@ type CRDDiscovery struct {
 	informerFactory apiextensionsinformers.SharedInformerFactory
 	dynClient       dynamic.Interface
 	metadataClient  metadata.Interface
+	metadataStream  *rest.RESTClient
 	logger          *slog.Logger
 
 	mu   sync.RWMutex
@@ -95,7 +97,15 @@ func NewCRDDiscovery(restConfig *rest.Config, dynClient dynamic.Interface, logge
 
 	// The same local service account counts objects. client-go requests
 	// PartialObjectMetadataList with JSON fallback for APIs without negotiation.
-	meta, err := metadata.NewForConfig(restConfig)
+	// Share transport, credentials and throttling between the one-item
+	// metadata probe and any streamed continuations it requires.
+	config := metadata.ConfigFor(restConfig)
+	stream, err := rest.UnversionedRESTClientFor(config)
+	if err != nil {
+		return nil, fmt.Errorf("creating CRD metadata stream: %w", err)
+	}
+	config.RateLimiter = stream.GetRateLimiter()
+	meta, err := metadata.NewForConfigAndClient(config, stream.Client)
 	if err != nil {
 		return nil, fmt.Errorf("creating CRD metadata client: %w", err)
 	}
@@ -105,6 +115,7 @@ func NewCRDDiscovery(restConfig *rest.Config, dynClient dynamic.Interface, logge
 		informerFactory: factory,
 		dynClient:       dynClient,
 		metadataClient:  meta,
+		metadataStream:  stream,
 		logger:          logger,
 		crds:            make(map[string]*CRDInfo),
 		countCache:      make(map[string]int),
@@ -333,7 +344,10 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 	count := 0
 	var version string
 	limit := projectedPageSize
-	if d.metadataClient != nil {
+	stream := d.metadataStream
+	if stream != nil {
+		limit = streamedControllerLimit
+	} else if d.metadataClient != nil {
 		limit = RemoteListPageSize
 	}
 	for {
@@ -343,7 +357,21 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 		var n int
 		var next, pageVersion string
 		var remaining *int64
-		if d.metadataClient != nil {
+		if stream != nil && opts.Continue != "" {
+			nItems, meta, err := streamCRDCountPage(ctx, stream, g, opts)
+			if apierrors.IsNotAcceptable(err) {
+				// A protobuf-only server may reject JSON. Retry this same
+				// continuation via client-go with its smaller page size.
+				stream = nil
+				limit = RemoteListPageSize
+				opts.Limit = min(opts.Limit, RemoteListPageSize)
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+			n, next, remaining, pageVersion = nItems, meta.Continue, meta.RemainingItemCount, meta.ResourceVersion
+		} else if d.metadataClient != nil {
 			list, err := d.metadataClient.Resource(g).List(ctx, opts)
 			if err != nil {
 				return 0, err
@@ -389,6 +417,9 @@ func (d *CRDDiscovery) countInstances(ctx context.Context, g schema.GroupVersion
 			return 0, fmt.Errorf("repeated CRD count continuation token")
 		}
 		seen[next] = true
+		if stream != nil && pageVersion == "" {
+			return 0, fmt.Errorf("missing CRD resource version on continuation")
+		}
 		// Keep the single-object remainingItemCount probe. Only the fallback
 		// walks pages. Full unstructured objects need a smaller bound.
 		opts.Limit = int64(min(limit, displayCap-count))
