@@ -73,6 +73,23 @@ spec:
         - port: {{ .Values.backend.port }}
           protocol: TCP
     {{- end }}
+    {{- $pilot := (.Values.access | default dict).pilot | default dict }}
+    {{- if $pilot.enabled }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kc-access
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kc-access-agent
+        {{- range $pilot.ingressCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 9444
+          protocol: TCP
+    {{- end }}
   egress:
     # --- DNS — kube-dns (or equivalent) in $dnsNs only ---
     - to:

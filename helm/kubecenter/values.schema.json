@@ -54,6 +54,19 @@
     "access": {
       "type": "object",
       "properties": {
+        "pilot": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "existingSecret": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" },
+            "ingressCIDRs": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-fA-F0-9:.]+/[1-9][0-9]{0,2}$" }
+            }
+          }
+        },
         "privateEndpoints": {
           "type": "array",
           "items": {

@@ -1,0 +1,9 @@
+---
+import AccessManagement from "../../islands/AccessManagement.tsx";
+import StepUpDialog from "../../islands/StepUpDialog.tsx";
+import BaseLayout from "../../layouts/BaseLayout.astro";
+---
+<BaseLayout title="Managed access · k8sCenter">
+  <AccessManagement client:load />
+  <StepUpDialog client:load />
+</BaseLayout>

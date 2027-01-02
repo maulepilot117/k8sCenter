@@ -190,6 +190,37 @@ shape, origin on the RP ID). */}}
 {{- end }}
 
 {{- $ai := .Values.ai | default dict -}}
+{{- $pilot := (.Values.access | default dict).pilot | default dict -}}
+{{- if $pilot.enabled -}}
+{{- if or $ai.enabled .Values.alerting.enabled .Values.ciliumAgent.execEnabled .Values.rubrik.writesEnabled -}}
+{{- fail "Managed access pilot requires AI, alerting, Cilium exec and Rubrik writes disabled." -}}
+{{- end -}}
+{{- if not (or .Values.postgresql.enabled (trim .Values.externalDatabase.host)) -}}
+{{- fail "Managed access pilot requires PostgreSQL." -}}
+{{- end -}}
+{{- if not .Values.networkPolicy.enabled -}}
+{{- fail "Managed access pilot requires networkPolicy.enabled=true and a CNI that enforces NetworkPolicy." -}}
+{{- end -}}
+{{- if eq (int .Values.backend.port) 9444 -}}
+{{- fail "backend.port 9444 is reserved for the managed access listener." -}}
+{{- end -}}
+{{- $fullname := include "kubecenter.fullname" . -}}
+{{- if not (regexMatch "^[a-z][-a-z0-9]{0,55}$" $fullname) -}}
+{{- fail "Managed access pilot requires a DNS service name of at most 56 characters starting with a letter." -}}
+{{- end -}}
+{{- $used := list $fullname .Values.auth.existingSecret -}}
+{{- if and $gateway.enabled $gateway.create -}}
+{{- $used = append $used ($gateway.tls.secretName | default (printf "%s-tls" $fullname)) -}}
+{{- end -}}
+{{- if .Values.ingress.enabled -}}
+{{- range .Values.ingress.tls -}}
+{{- $used = append $used .secretName -}}
+{{- end -}}
+{{- end -}}
+{{- if or (not $pilot.existingSecret) (has $pilot.existingSecret $used) -}}
+{{- fail "access.pilot.existingSecret must identify a dedicated precreated Secret, separate from app and public TLS credentials." -}}
+{{- end -}}
+{{- end -}}
 {{- if $ai.enabled -}}
 {{- if not (or .Values.postgresql.enabled (trim .Values.externalDatabase.host)) -}}
 {{- fail "AI requires PostgreSQL: enable postgresql.enabled or set externalDatabase.host." -}}

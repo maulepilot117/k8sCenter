@@ -193,7 +193,12 @@ class ClusterInterceptor extends Interceptor {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    if (!options.headers.containsKey('X-Cluster-ID')) {
+    final path = options.uri.path;
+    if (path.startsWith('/api/v1/auth/') || path == '/api/v1/access/targets') {
+      options.headers.remove('X-Cluster-ID');
+      options.headers.remove('X-Cluster-Generation');
+    } else if (!path.startsWith('/api/v1/access/') &&
+        !options.headers.containsKey('X-Cluster-ID')) {
       options.headers['X-Cluster-ID'] = ref.read(activeClusterProvider);
     }
     handler.next(options);
@@ -285,6 +290,15 @@ class AuthInterceptor extends Interceptor {
     ErrorInterceptorHandler handler,
   ) async {
     final response = err.response;
+    // Directory evidence requires an interactive sign-in. A refresh cannot
+    // renew it. Never replay a managed mutation or a canceled scoped read.
+    if (err.requestOptions.cancelToken?.isCancelled == true ||
+        ApiError.fromDio(err).reason == 'membership_renewal_required' ||
+        (err.requestOptions.uri.path.startsWith('/api/v1/access/') &&
+            err.requestOptions.method != 'GET')) {
+      handler.next(err);
+      return;
+    }
     final shouldRefresh = response?.statusCode == 401 &&
         err.requestOptions.extra['retried'] != true &&
         !err.requestOptions.path.contains('/v1/auth/refresh') &&
@@ -296,7 +310,7 @@ class AuthInterceptor extends Interceptor {
     }
 
     final refreshed = await _attemptRefresh();
-    if (!refreshed) {
+    if (!refreshed || err.requestOptions.cancelToken?.isCancelled == true) {
       handler.next(err);
       return;
     }

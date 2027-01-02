@@ -1,0 +1,27 @@
+{{- include "kc.validate" . }}
+{{- if .Values.bootstrapOnly }}
+# Render separately. Never put runtime rules or subjects into release state.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kc-impersonator
+  {{- include "kc.metadata" . | nindent 2 }}
+rules: []
+{{- range $namespace := .Values.namespaces }}
+{{- range $role := list "kc-reader" "kc-editor" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $role }}
+  namespace: {{ $namespace }}
+  {{- include "kc.metadata" $ | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $role }}
+subjects: []
+{{- end }}
+{{- end }}
+{{- end }}

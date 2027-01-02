@@ -298,6 +298,16 @@ func (p *LocalProvider) GetUserByID(id string) (*User, error) {
 	return record.toUser(), nil
 }
 
+// GetUserByIDContext preserves the store's distinction between a missing
+// account and a failed lookup so a managed refresh can be retried safely.
+func (p *LocalProvider) GetUserByIDContext(ctx context.Context, id string) (*User, error) {
+	record, err := p.store.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return record.toUser(), nil
+}
+
 // hashAndBuild hashes the password and builds a UserRecord.
 func (p *LocalProvider) hashAndBuild(ctx context.Context, username, password string, roles []string) (*UserRecord, error) {
 	// Acquire hash semaphore with context cancellation support.

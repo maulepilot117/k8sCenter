@@ -1,0 +1,21 @@
+{{- include "kubecenter.validatePlaceholders" . }}
+{{- if ((.Values.access | default dict).pilot | default dict).enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kubecenter.fullname" . }}-access
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+    app.kubernetes.io/component: access
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "kubecenter.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+  ports:
+    - name: access-mtls
+      port: 9444
+      targetPort: access-mtls
+      protocol: TCP
+{{- end }}

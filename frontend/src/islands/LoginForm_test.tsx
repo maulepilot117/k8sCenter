@@ -19,6 +19,9 @@ const bunFetch = globalThis.fetch;
 setupDom({ browser: true });
 
 const { default: LoginForm } = await import("./LoginForm.tsx");
+const { default: AuthProviderButtons } = await import(
+  "./AuthProviderButtons.tsx"
+);
 
 interface Call {
   method: string;
@@ -86,6 +89,61 @@ async function signIn(user: string, pass: string) {
   fireEvent.submit(view.getByRole("button", { name: /sign in/i }));
   await settle();
 }
+
+test("the login page submits the selected LDAP provider ID and preserves OIDC links", async () => {
+  stubFetch((c) => {
+    if (c.url.endsWith("/auth/providers"))
+      return data([
+        { type: "local", displayName: "Local accounts", id: "local" },
+        { type: "ldap", displayName: "Development", id: "west" },
+        { type: "ldap", displayName: "Directory", id: "east" },
+        {
+          type: "oidc",
+          displayName: "Single sign-on",
+          id: "sso",
+          loginURL: "/api/v1/auth/oidc/sso/login",
+        },
+      ]);
+    if (c.url.endsWith("/auth/login"))
+      return data({ accessToken: "tok", expiresIn: 900 });
+    return data({
+      user: { id: "u1", username: "alice", provider: "ldap", roles: [] },
+    });
+  });
+  render(<AuthProviderButtons includeLoginForm />);
+  await settle();
+  const picker = body().getByRole("combobox", {
+    name: "Sign-in provider",
+  }) as HTMLSelectElement;
+  expect(picker.value).toBe("local");
+  expect(Array.from(picker.options, (o) => o.textContent)).toEqual([
+    "Local accounts",
+    "Development",
+    "Directory",
+  ]);
+  body().getByRole("button", { name: "Sign in with Single sign-on" });
+  fireEvent.input(body().getByLabelText("Password"), {
+    target: { value: "old" },
+  });
+  fireEvent.change(picker, { target: { value: "east" } });
+  expect((body().getByLabelText("Password") as HTMLInputElement).value).toBe(
+    "",
+  );
+  fireEvent.input(body().getByLabelText("Username"), {
+    target: { value: "alice" },
+  });
+  fireEvent.input(body().getByLabelText("Password"), {
+    target: { value: "new" },
+  });
+  fireEvent.submit(body().getByRole("button", { name: "Sign in" }));
+  await settle();
+  const post = calls.find((c) => c.url.endsWith("/auth/login"));
+  expect(JSON.parse(post?.body ?? "{}")).toEqual({
+    username: "alice",
+    password: "new",
+    provider: "east",
+  });
+});
 
 test("a local login posts the credentials, loads the user and goes to the dashboard", async () => {
   stubFetch((c) =>

@@ -1,0 +1,23 @@
+{{- if not .Values.bootstrapOnly }}
+{{- range $role := list "kc-reader" "kc-editor" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $role }}
+  {{- include "kc.metadata" $ | nindent 2 }}
+    access.k8scenter.io/catalog: "v1"
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list", "watch"]
+  {{- if eq $role "kc-editor" }}
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale", "statefulsets/scale"]
+    verbs: ["get", "update", "patch"]
+  {{- end }}
+{{- end }}
+{{- end }}

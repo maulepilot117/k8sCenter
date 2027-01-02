@@ -1,0 +1,67 @@
+{{- if and .Values.agent.enabled (not .Values.bootstrapOnly) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: kc-access
+  name: kc-access-agent
+  {{- include "kc.metadata" . | nindent 2 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kc-access-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kc-access-agent
+        access.k8scenter.io/installation: {{ .Values.installationID | quote }}
+        access.k8scenter.io/target: {{ .Values.targetID | quote }}
+    spec:
+      serviceAccountName: kc-access-agent
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: {{ required "agent.image must be pinned by digest" .Values.agent.image | quote }}
+          command: ["/access-agent"]
+          args:
+            - {{ printf "--installation-id=%s" .Values.installationID | quote }}
+            - {{ printf "--target-id=%s" .Values.targetID | quote }}
+            - {{ printf "--generation=%s" .Values.generation | quote }}
+            - {{ printf "--marker=%s" .Values.marker | quote }}
+            - {{ printf "--hub-url=%s" (required "agent.hubURL is required" .Values.agent.hubURL) | quote }}
+            - {{ printf "--origin=%s" (required "agent.origin is required" .Values.agent.origin) | quote }}
+            - {{ printf "--namespaces=%s" (join "," .Values.namespaces) | quote }}
+            - {{ printf "--cluster-scope=%t" .Values.clusterScope | quote }}
+            - --client-cert=/etc/kc-access/tls.crt
+            - --client-key=/etc/kc-access/tls.key
+            - --hub-ca=/etc/kc-access/ca.crt
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: identity, mountPath: /etc/kc-access, readOnly: true}
+      volumes:
+        - name: identity
+          secret:
+            secretName: {{ required "agent.tlsSecret is required" .Values.agent.tlsSecret | quote }}
+            defaultMode: 0440
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}
+{{- end }}

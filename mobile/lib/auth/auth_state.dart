@@ -36,8 +36,13 @@ class AuthAuthenticating extends AuthState {
 /// Authenticated. [user] and [rbac] populate widgets that gate on roles
 /// or per-namespace permissions.
 class AuthAuthenticated extends AuthState {
-  const AuthAuthenticated({required this.user, required this.rbac});
+  const AuthAuthenticated({
+    required this.user,
+    required this.rbac,
+    this.managedAccess = false,
+  });
 
   final UserInfo user;
   final RBACSummary rbac;
+  final bool managedAccess;
 }

@@ -234,7 +234,20 @@ export async function fetchCurrentUser(
       user: UserInfo;
       rbac: RBACSummary;
       scope?: string;
+      managedAccess?: boolean;
     }>(`/v1/auth/me${params}`, { method: "GET" });
+    // The pilot has an independent shell. Do not expose a null RBAC summary
+    // to legacy controls that interpret it as an optimistic loading state.
+    if (
+      res.data.managedAccess &&
+      res.data.scope !== ENROLL_SCOPE &&
+      !["/login", "/settings/access", "/settings/access/"].includes(
+        globalThis.location.pathname,
+      )
+    ) {
+      globalThis.location.replace("/settings/access");
+      return null;
+    }
     userSignal.value = res.data.user;
     rbacSignal.value = res.data.rbac;
     scopeSignal.value = res.data.scope ?? null;

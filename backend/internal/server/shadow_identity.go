@@ -19,6 +19,43 @@ type ShadowInventory interface {
 // fail without affecting a legacy session.
 func (s *Server) startObservedSession(w http.ResponseWriter, user *auth.User, cookieMode bool, sessionID string) (string, string, error) {
 	at := time.Now()
+	if s.Pilot != nil {
+		// Only verified sign-ins create a link. Refresh keeps the existing
+		// family and can never promote cached claims to fresh evidence.
+		if sessionID == "" {
+			var err error
+			sessionID, err = auth.NewSessionID()
+			if err != nil {
+				return "", "", err
+			}
+			if user.Provider == "local" {
+				minted := *user
+				s.TokenValidator.InvalidateEpoch(user.ID)
+				minted.SessionEpoch, err = s.TokenValidator.CurrentEpoch(context.Background(), user.ID)
+				if err != nil {
+					return "", "", err
+				}
+				user = &minted
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), sessionScopeTimeout)
+		defer cancel()
+		identity, ok := user.ShadowIdentity(at)
+		if !ok {
+			return "", "", access.ErrUnready
+		}
+		p, err := s.Pilot.Policy.ObserveIdentity(ctx, identity)
+		if err != nil {
+			return "", "", err
+		}
+		if p.Suspended {
+			return "", "", access.ErrUnready
+		}
+		if err := s.Pilot.Policy.LinkAccessSession(ctx, sessionID, p.ID, user.ID, user.Provider); err != nil {
+			return "", "", err
+		}
+		return s.issueTokenPairAt(w, user, cookieMode, at, sessionID)
+	}
 	token, refresh, err := s.issueTokenPairAt(w, user, cookieMode, at, sessionID)
 	if err != nil || s.ShadowInventory == nil {
 		return token, refresh, err

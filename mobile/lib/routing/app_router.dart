@@ -13,6 +13,7 @@ import '../auth/auth_repository.dart';
 import '../auth/auth_state.dart';
 import '../cluster/cluster_provider.dart';
 import '../cluster/cluster_repository.dart';
+import '../cluster/managed_access.dart';
 import '../features/certmanager/certificate_detail_screen.dart';
 import '../features/certmanager/certificates_list_screen.dart';
 import '../features/certmanager/expiring_screen.dart';
@@ -112,6 +113,24 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   // Listening to authRepositoryProvider rebuilds the router on transitions.
   final authState = ref.watch(authRepositoryProvider);
 
+  // The pilot has no legacy routes, notification handlers or live streams.
+  // Recreate the selection on every authentication, even for the same user.
+  if (authState is AuthAuthenticated && authState.managedAccess) {
+    return GoRouter(
+      initialLocation: '/',
+      redirect: (_, state) => state.uri.path == '/' ? null : '/',
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, state) => ManagedAccessScreen(
+            key: ObjectKey(authState),
+            user: authState.user,
+          ),
+        ),
+      ],
+    );
+  }
+
   return GoRouter(
     initialLocation: '/',
     refreshListenable: _AuthListenable(ref),
@@ -121,7 +140,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       final atLogin = state.matchedLocation == '/login';
       final atOnboarding = state.matchedLocation == '/onboarding';
 
-      if (initializing) return null; // splash screen handles this state
+      if (initializing) return state.uri.path == '/' ? null : '/';
 
       if (!loggedIn) {
         // M5 PR-5g: fresh installs (no refresh token, no prior tour

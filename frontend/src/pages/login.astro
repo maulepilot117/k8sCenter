@@ -1,11 +1,6 @@
 ---
 import { Logo } from "../components/ui/Logo.tsx";
 import AuthProviderButtons from "../islands/AuthProviderButtons.tsx";
-import LoginForm from "../islands/LoginForm.tsx";
-// Outlier (U8 unit brief): composes two islands with hand-written chrome
-// (the Logo SVG + heading), rather than fitting the generic "one island"
-// sweep pattern the rest of this route tree used. Ported from
-// frontend/routes/login.tsx.
 import ChromeLayout from "../layouts/ChromeLayout.astro";
 ---
 <ChromeLayout>
@@ -24,8 +19,7 @@ import ChromeLayout from "../layouts/ChromeLayout.astro";
 
       {/* Login card */}
       <div class="glass-elevated rounded-2xl p-6">
-        <LoginForm client:load />
-        <AuthProviderButtons client:load />
+        <AuthProviderButtons client:load includeLoginForm />
       </div>
     </div>
   </div>

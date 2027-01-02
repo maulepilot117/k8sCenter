@@ -373,6 +373,10 @@ async function send(
 ): Promise<Response> {
   const { clusterId, replacesSession, ...init } = options;
   const targetCluster = clusterId ?? selectedCluster.value;
+  const managed =
+    path.startsWith("/v1/access/") || path.startsWith("/v1/admin/access/");
+  const managedWrite = managed && !!init.method && init.method !== "GET";
+  const originalToken = accessToken;
   // Pin the account before awaiting even an in-flight refresh. Another tab
   // can replace the refresh cookie while this page still displays its owner.
   const isAI = path.startsWith("/v1/ai/");
@@ -384,13 +388,16 @@ async function send(
     // A refresh can change the stream's session even for the same account.
     if (isAI) init.signal?.throwIfAborted();
     const headers = new Headers(init.headers);
+    if (managedWrite && (!originalToken || originalToken !== accessToken)) {
+      throw new ApiError(401, 401, "Session changed. Reload and review again.");
+    }
     if (isAI && !matchesAccount?.(accessToken)) {
       throw new ApiError(401, 401, "AI account changed. Sign in again.");
     }
     if (accessToken) {
       headers.set("Authorization", `Bearer ${accessToken}`);
     }
-    headers.set("X-Cluster-ID", targetCluster);
+    if (!managed || clusterId) headers.set("X-Cluster-ID", targetCluster);
     if (!headers.has("Content-Type") && init.body) {
       headers.set("Content-Type", "application/json");
     }
@@ -426,6 +433,8 @@ async function send(
     const sent = accessToken;
     const first = await doFetch();
     if (first.status !== 401) return first;
+    // Never replay a managed write with credentials from a refreshed session.
+    if (managedWrite) return first;
     // The token was replaced while this was in flight: retry with the new one.
     if (accessToken !== null && accessToken !== sent) return await doFetch();
     const refreshed = joined === false ? false : await refreshSession();

@@ -86,6 +86,10 @@ func (s *Server) handleCreatePendingTarget(w http.ResponseWriter, r *http.Reques
 		clusterRequestError(w, 400, "provide a valid Idempotency-Key, cluster name, HTTPS origin with port and CA certificate")
 		return
 	}
+	// The certificate pin and agent configuration both use an HTTPS
+	// origin without a path. Normalize before digesting and persisting.
+	origin, _ := url.Parse(input.URL) // validated by input.valid above
+	input.URL = "https://" + origin.Host
 	if _, err := s.ClusterRouter.RegistrationConfig(r.Context(), input.URL, "", []byte(input.CA), false); err != nil {
 		clusterRequestError(w, 400, "API endpoint or CA refused by policy")
 		return

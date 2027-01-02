@@ -76,6 +76,12 @@ jobs:
               - '.github/workflows/ci.yml'
             helm:
               - 'helm/**'
+              - 'backend/Dockerfile.access-agent'
+              - 'backend/cmd/access-agent/**'
+              - 'backend/internal/accessagent/**'
+              - 'backend/internal/accesswire/**'
+              - 'scripts/test-access-enrollment.sh'
+              - 'scripts/test-central-access-chart.sh'
               - 'scripts/test-ai-chart.sh'
               - '.github/workflows/ci.yml'
 
@@ -366,9 +372,19 @@ jobs:
       - name: helm dependency build
         run: helm dependency build helm/kubecenter
 
-      - name: Check AI worker profiles and network policies
+      - name: Check managed cluster bootstrap and compatibility defaults
         run: |
           python3 -m pip install --target "$RUNNER_TEMP/ai-chart" PyYAML==6.0.3
+          export PYTHONPATH="$RUNNER_TEMP/ai-chart"
+          bash scripts/test-access-enrollment.sh
+          bash scripts/test-central-access-chart.sh
+
+      - name: Build target agent image
+        if: needs.changes.outputs.backend == 'true'
+        run: docker build --file backend/Dockerfile.access-agent --tag kubecenter-access-agent:ci backend
+
+      - name: Check AI worker profiles and network policies
+        run: |
           PYTHONPATH="$RUNNER_TEMP/ai-chart" bash scripts/test-ai-chart.sh
 
       - name: helm template — Universal Links enabled

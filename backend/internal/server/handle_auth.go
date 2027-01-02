@@ -129,11 +129,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// A local sign-in starts at the session epoch read with the password
 	// hash, so a sign-in-method change that commits after that read ends
 	// this session too (KTD6). LDAP has no epoch.
-	var accessToken string
+	// The native client uses the existing body-mode refresh protocol.
+	// Ordinary browser sessions retain HttpOnly cookie delivery.
+	bodyMode := r.Header.Get("X-K8sCenter-Client") == "mobile" && r.Header.Get("Cookie") == "" && r.Header.Get("Origin") == ""
+	if bodyMode {
+		scope, e := s.sessionScope(r.Context(), user)
+		if e != nil {
+			clusterRequestError(w, 503, "session check unavailable")
+			return
+		}
+		if scope == auth.ScopeEnroll {
+			writeJSON(w, 403, api.Response{Error: &api.APIError{Code: 403, Reason: middleware.ReasonPasskeyEnrollmentRequired, Message: "register a passkey on the web to continue"}})
+			return
+		}
+	}
+	var accessToken, refreshToken string
 	if user.Provider == "local" {
-		accessToken, _, err = s.issueSignInTokens(w, user, true /* cookieMode */, user.SessionEpoch)
+		accessToken, refreshToken, err = s.issueSignInTokens(w, user, !bodyMode, user.SessionEpoch)
 	} else {
-		accessToken, _, err = s.issueTokenPair(w, user, true /* cookieMode */)
+		accessToken, refreshToken, err = s.issueTokenPair(w, user, !bodyMode)
 	}
 	if err != nil {
 		s.Logger.Error("failed to issue tokens", "error", err)
@@ -145,12 +159,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	s.AuditLogger.Log(r.Context(), s.newAuditEntry(r, user.Username, audit.ActionLogin, audit.ResultSuccess))
 
-	writeJSON(w, http.StatusOK, api.Response{
-		Data: map[string]any{
-			"accessToken": accessToken,
-			"expiresIn":   int(auth.AccessTokenLifetime.Seconds()),
-		},
-	})
+	data := map[string]any{"accessToken": accessToken, "expiresIn": int(auth.AccessTokenLifetime.Seconds())}
+	if bodyMode {
+		data["refreshToken"] = refreshToken
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, api.Response{Data: data})
 }
 
 // handleRefresh exchanges a valid refresh token for a new access token.
@@ -193,8 +207,12 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	// Restore the session so the client can retry with the same refresh
 	// token rather than being silently logged out by a transient
 	// failure (issue #274's original intent, now race-free).
-	session, err := s.Sessions.Rotate(refreshTokenIn)
+	session, err := s.readRefresh(r, refreshTokenIn, false)
 	if err != nil {
+		if s.Pilot != nil && !errors.Is(err, auth.ErrSessionNotFound) {
+			clusterRequestError(w, 503, "session store unavailable, retry refresh")
+			return
+		}
 		entry := s.newAuditEntry(r, "", audit.ActionRefresh, audit.ResultFailure)
 		entry.Detail = "invalid or expired refresh token"
 		s.AuditLogger.Log(r.Context(), entry)
@@ -218,16 +236,13 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		var rerr error
 		user, lastRevalidated, auditDetail, rerr = s.revalidateLDAPSession(w, r, session)
 		if rerr != nil {
-			// revalidateLDAPSession already wrote the 401 + emitted the
-			// audit entry. Whether the session was Restored depends on
-			// the branch: transient-outside-grace Restores so the client
-			// can retry once LDAP comes back; definitive rejections do
-			// NOT Restore (the user is genuinely gone or the metadata
-			// is broken — retrying the same token can never succeed).
+			// The LDAP helper wrote the failure response. Managed sessions
+			// remain unspent on temporary directory failures.
 			return
 		}
 	default:
-		if session.CachedUser != nil {
+		managedLocal := s.Pilot != nil && session.Provider == "local"
+		if session.CachedUser != nil && !managedLocal {
 			user = session.CachedUser
 			// Rotating cached OIDC claims does not refresh membership.
 			// Investigations bound its age from the original sign-in.
@@ -235,7 +250,15 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 				lastRevalidated = session.LastRevalidated
 			}
 		} else {
-			user, err = s.AuthRegistry.GetUserByID(session.Provider, session.UserID)
+			if managedLocal {
+				user, err = s.LocalAuth.GetUserByIDContext(r.Context(), session.UserID)
+				if err != nil && !errors.Is(err, auth.ErrUserNotFound) {
+					clusterRequestError(w, http.StatusServiceUnavailable, "account lookup unavailable, retry refresh")
+					return
+				}
+			} else {
+				user, err = s.AuthRegistry.GetUserByID(session.Provider, session.UserID)
+			}
 			if err != nil {
 				// User no longer exists — the session is genuinely stale.
 				// Rotate already removed the row, so subsequent refreshes
@@ -268,7 +291,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		case err != nil:
-			s.Sessions.Restore(session)
+			if s.Pilot == nil {
+				s.Sessions.Restore(session)
+			}
 			s.Logger.Error("checking session epoch on refresh", "error", err)
 			writeJSON(w, http.StatusServiceUnavailable, api.Response{
 				Error: &api.APIError{Code: 503, Message: "session check unavailable, try again"},
@@ -289,7 +314,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	if bodyMode {
 		switch scope, err := s.sessionScope(r.Context(), user); {
 		case err != nil:
-			s.Sessions.Restore(session)
+			if s.Pilot == nil {
+				s.Sessions.Restore(session)
+			}
 			s.Logger.Error("checking the require-passkeys policy on refresh", "error", err)
 			writeJSON(w, http.StatusServiceUnavailable, api.Response{
 				Error: &api.APIError{Code: 503, Message: "session check unavailable, try again"},
@@ -315,12 +342,18 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	// 5-minute grace window.
 	// Passing the rotated session's id keeps the sign-in session (and any
 	// step-up grant keyed to it) alive across rotation.
-	accessToken, newRefreshToken, err := s.issueTokenPairAt(w, user, !bodyMode, lastRevalidated, session.SessionID)
+	accessToken, newRefreshToken, err := s.publishSession(w, user, !bodyMode, lastRevalidated, session.SessionID, session)
 	if err != nil {
 		// Token mint failed — Restore the original session so the
 		// client can retry. The new sentinel uses the original
 		// ExpiresAt, so retry windows shrink correctly over time.
-		s.Sessions.Restore(session)
+		if s.Pilot == nil {
+			s.Sessions.Restore(session)
+		}
+		if errors.Is(err, auth.ErrSessionNotFound) {
+			clusterRequestError(w, http.StatusUnauthorized, "session ended")
+			return
+		}
 		s.Logger.Error("failed to issue tokens", "error", err)
 		failEntry := s.newAuditEntry(r, user.Username, audit.ActionRefresh, audit.ResultFailure)
 		failEntry.Detail = "issueTokenPair failed; session restored for client retry"
@@ -333,7 +366,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	// An OIDC refresh never asks the IdP, so the 1h cap must count from
 	// sign-in, not from this refresh: the successor inherits the rotated
 	// session's expiry. LDAP revalidates on every refresh and may slide.
-	if session.Provider == "oidc" {
+	if s.Pilot == nil && session.Provider == "oidc" {
 		s.Sessions.CapExpiry(newRefreshToken, session.ExpiresAt)
 	}
 
@@ -430,6 +463,27 @@ func (s *Server) revalidateLDAPSession(w http.ResponseWriter, r *http.Request, s
 	}
 
 	user, err := ldapProvider.Revalidate(r.Context(), userDN)
+	return s.finishLDAPRefresh(w, r, session, username, providerID, user, err)
+}
+
+func (s *Server) finishLDAPRefresh(w http.ResponseWriter, r *http.Request, session *auth.RefreshSession, username, providerID string, user *auth.User, err error) (*auth.User, time.Time, string, error) {
+	if s.Pilot != nil && err == nil {
+		identity, ok := user.ShadowIdentity(time.Now())
+		switch {
+		case user != nil && user.ID != session.UserID:
+			err = auth.ErrInvalidCredentials
+		case !ok:
+			// A failed group search leaves no verified evidence. Do not
+			// authorize from the cache or revoke the family on an outage.
+			err = auth.ErrLDAPTransient
+		default:
+			err = s.Pilot.Policy.RenewDirectoryIdentity(r.Context(), session.SessionID, identity)
+			if err != nil && !errors.Is(err, auth.ErrInvalidCredentials) {
+				clusterRequestError(w, 503, "could not verify directory identity")
+				return nil, time.Time{}, "", err
+			}
+		}
+	}
 	switch {
 	case err == nil:
 		// Fresh identity — adopt the revalidated groups and stamp a new
@@ -437,6 +491,10 @@ func (s *Server) revalidateLDAPSession(w http.ResponseWriter, r *http.Request, s
 		return user, time.Now(), "", nil
 
 	case errors.Is(err, auth.ErrLDAPTransient):
+		if s.Pilot != nil {
+			clusterRequestError(w, 503, "directory unavailable, retry refresh")
+			return nil, time.Time{}, "", err
+		}
 		// Bounded grace: allow last-known identity only if the most
 		// recent successful revalidation is within ldapGracePeriod.
 		// session.LastRevalidated is preserved on the successor session
@@ -454,7 +512,9 @@ func (s *Server) revalidateLDAPSession(w http.ResponseWriter, r *http.Request, s
 			// forced to re-authenticate even though no identity change
 			// happened. The stale LastRevalidated stays put, so retries
 			// during the same outage keep failing through this branch.
-			s.Sessions.Restore(session)
+			if s.Pilot == nil {
+				s.Sessions.Restore(session)
+			}
 			s.writeLDAPRefreshFailure(w, r, username, providerID,
 				"LDAP unavailable outside grace window",
 				"ldap unavailable, please retry")
@@ -472,6 +532,12 @@ func (s *Server) revalidateLDAPSession(w http.ResponseWriter, r *http.Request, s
 
 	default:
 		// Definitive rejection — user genuinely gone from the directory.
+		if s.Pilot != nil {
+			if _, revokeErr := s.readRefresh(r, session.Token, true); revokeErr != nil && !errors.Is(revokeErr, auth.ErrSessionNotFound) {
+				clusterRequestError(w, 503, "session revocation temporarily unavailable")
+				return nil, time.Time{}, "", revokeErr
+			}
+		}
 		s.Logger.Info("LDAP revalidation rejected user", "providerID", providerID, "user", username, "err", err)
 		s.writeLDAPRefreshFailure(w, r, username, providerID, "user no longer authorised", "user no longer authorised")
 		return nil, time.Time{}, "", err
@@ -518,7 +584,12 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if token != "" {
 		// Rotate removes the refresh session (as Revoke would) and hands
 		// back its session id, so the session's step-up window ends too.
-		if session, err := s.Sessions.Rotate(token); err == nil {
+		session, err := s.readRefresh(r, token, true)
+		if s.Pilot != nil && err != nil && !errors.Is(err, auth.ErrSessionNotFound) {
+			clusterRequestError(w, http.StatusServiceUnavailable, "logout temporarily unavailable")
+			return
+		}
+		if err == nil {
 			if session.SessionID != "" {
 				if gerr := s.StepUpGrants.Revoke(r.Context(), session.SessionID); gerr != nil {
 					s.Logger.Error("ending step-up window on logout", "error", gerr)

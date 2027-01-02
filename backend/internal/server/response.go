@@ -179,6 +179,10 @@ func (s *Server) issueSignInTokens(w http.ResponseWriter, user *auth.User, cooki
 // (user.SessionEpoch, set by the refresh handler after its epoch check), so
 // a bump that races the refresh still ends the new tokens.
 func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookieMode bool, lastRevalidated time.Time, sessionID string) (string, string, error) {
+	return s.publishSession(w, user, cookieMode, lastRevalidated, sessionID, nil)
+}
+
+func (s *Server) publishSession(w http.ResponseWriter, user *auth.User, cookieMode bool, lastRevalidated time.Time, sessionID string, previous *auth.RefreshSession) (string, string, error) {
 	// Mint from a copy so the caller's User (possibly a session's
 	// CachedUser) is not mutated.
 	tokenUser := *user
@@ -231,7 +235,15 @@ func (s *Server) issueTokenPairAt(w http.ResponseWriter, user *auth.User, cookie
 	if user.Provider != "local" {
 		session.CachedUser = user
 	}
-	s.Sessions.Store(session)
+	if s.Pilot != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), sessionScopeTimeout)
+		defer cancel()
+		if err := s.Pilot.Policy.SaveAccessSession(ctx, session, previous); err != nil {
+			return "", "", err
+		}
+	} else {
+		s.Sessions.Store(session)
+	}
 
 	if cookieMode {
 		s.setRefreshCookie(w, refreshToken, int(refreshLifetime.Seconds()))
