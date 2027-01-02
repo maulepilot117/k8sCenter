@@ -223,6 +223,31 @@ export function formatValue(v: number, unit: ValueUnit): string {
 
 export type ValueDomain = [number, number] | ["auto", "auto"];
 
+/** Use one scale across the axis. The default five ticks can be much
+ * closer together than the precision appropriate for a single tooltip. */
+export function valueTickFormatter(unit: ValueUnit, values: readonly number[]) {
+  if (unit !== "cores" && unit !== "percent")
+    return (v: number) => formatValue(v, unit);
+  let low = Infinity;
+  let high = -Infinity;
+  for (const v of values) {
+    if (!Number.isFinite(v)) continue;
+    low = Math.min(low, v);
+    high = Math.max(high, v);
+  }
+  if (low > high) return (v: number) => formatValue(v, unit);
+  const span = high - low || Math.abs(low) * 0.2 || 1;
+  const milli = unit === "cores" && Math.max(Math.abs(low), Math.abs(high)) < 1;
+  const scale = milli ? 1000 : 1;
+  const decimals = Math.max(0, Math.ceil(-Math.log10((span * scale) / 20)));
+  return (v: number) => {
+    const label = decimals > 12 ? String(v * scale) : trim(v * scale, decimals);
+    if (unit === "percent") return `${label}%`;
+    if (milli) return `${label}m`;
+    return `${label} ${v === 1 ? "core" : "cores"}`;
+  };
+}
+
 /**
  * The value-axis domain for a series. A constant series would give a
  * zero-height axis, so it is padded around its value, never below zero for a

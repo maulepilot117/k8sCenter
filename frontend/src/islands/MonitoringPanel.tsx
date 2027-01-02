@@ -136,7 +136,12 @@ function PanelBody({
         {error}
       </p>
     );
-  if (!series.length) return <p className="text-sm text-text-muted">No data</p>;
+  if (!series.length)
+    return (
+      <p className="text-sm text-text-muted">
+        {panel.fieldConfig.defaults.noValue ?? "No data"}
+      </p>
+    );
   if (panel.type === "timeseries")
     return (
       <Trend
