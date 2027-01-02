@@ -144,14 +144,6 @@ func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SSRF protection: reject URLs that resolve to private/loopback/CGNAT addresses
-	if err := k8s.ValidateRemoteURL(req.APIServerURL); err != nil {
-		writeJSON(w, http.StatusBadRequest, api.Response{
-			Error: &api.APIError{Code: 400, Message: "API server URL resolves to a private or reserved address"},
-		})
-		return
-	}
-
 	// Validate token length
 	if len(req.Token) > 65536 {
 		writeJSON(w, http.StatusBadRequest, api.Response{
@@ -175,23 +167,12 @@ func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Connection test — verify the cluster is reachable before saving (10s timeout).
-	// F#13 (round-3) — route through k8s.ApplyClusterTLS so the registration
-	// test exercises the SAME fail-closed policy that cluster_router and
-	// cluster_prober run. Previously the connection-test built TLS config
-	// inline, which let any future drift in the policy (e.g. a default
-	// CA bundle, a min-TLS-version bump) silently bypass the register-
-	// time check. Pre-conditions above (caCert non-empty OR allowInsecureTLS
-	// admin-approved) mean ApplyClusterTLS will never return an error here,
-	// but plumbing it through keeps the single source of truth.
-	// NewRemoteRESTConfig attaches the strict dialer, so the connection-test
-	// re-checks the resolved address on every dial rather than trusting the
-	// ValidateRemoteURL result above (R-4).
-	var caData []byte
-	if len(req.CACert) > 0 {
-		caData = []byte(req.CACert)
+	// Preflight and dial use the same operator-owned endpoint policy.
+	testCfg, err := s.ClusterRouter.RegistrationConfig(r.Context(), req.APIServerURL, req.Token, []byte(req.CACert), req.AllowInsecureTLS)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, api.Response{Error: &api.APIError{Code: 400, Message: "API server URL or CA refused by endpoint policy"}})
+		return
 	}
-	testCfg := k8s.NewRemoteRESTConfig(req.APIServerURL, req.Token, caData)
 	testCfg.Timeout = 10 * time.Second
 	if err := k8s.ApplyClusterTLS(testCfg, req.Name, []byte(req.CACert), req.AllowInsecureTLS, s.Logger); err != nil {
 		// Should be unreachable given the pre-conditions above; surface
@@ -217,22 +198,17 @@ func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// F#22 — Probe whether the stored bearer can impersonate users on the
-	// remote API server. Without this grant, every per-request impersonation
-	// from KubeCenter will fail with 403 once the cluster is registered, but
-	// the registration itself would have succeeded — leaving operators with a
-	// "connected" cluster that can't serve any RBAC-impersonating request.
-	// SelfSubjectAccessReview against the impersonate verb surfaces the gap
-	// immediately, at register-time. (Same probe runs in ClusterProber.ProbeOne
-	// so token rotation / RBAC tightening surfaces as "disconnected" later.)
-	if err := k8s.ProbeImpersonateRights(r.Context(), testClient); err != nil {
-		writeJSON(w, http.StatusBadRequest, api.Response{
-			Error: &api.APIError{
-				Code:    400,
-				Message: "the supplied credentials cannot impersonate users on the remote cluster",
-				Detail:  "grant 'impersonate' on users to the bearer token's identity (see docs on RBAC bootstrap): " + err.Error(),
-			},
-		})
+	// Connectivity and permission to impersonate a particular user are
+	// distinct. A role scoped to named users cannot pass an unnamed review.
+	var pin store.CredentialPin
+	if !req.AllowInsecureTLS {
+		pin, err = k8s.RegistrationPin(r.Context(), testClient)
+		if err != nil {
+			clusterRequestError(w, 400, "cluster request identity or kube-system namespace UID could not be verified")
+			return
+		}
+	} else if _, err := k8s.RequestIdentity(r.Context(), testClient); err != nil {
+		writeJSON(w, http.StatusBadRequest, api.Response{Error: &api.APIError{Code: 400, Message: "cluster request identity could not be verified"}})
 		return
 	}
 
@@ -246,14 +222,16 @@ func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
 	}
 
 	record := store.ClusterRecord{
-		ID:               id,
-		Name:             req.Name,
-		DisplayName:      req.DisplayName,
-		APIServerURL:     req.APIServerURL,
-		CAData:           []byte(req.CACert),
-		AuthType:         "token",
-		AuthData:         []byte(req.Token),
-		AllowInsecureTLS: req.AllowInsecureTLS,
+		ID:                 id,
+		Name:               req.Name,
+		DisplayName:        req.DisplayName,
+		APIServerURL:       req.APIServerURL,
+		CAData:             []byte(req.CACert),
+		AuthType:           "token",
+		AuthData:           []byte(req.Token),
+		AllowInsecureTLS:   req.AllowInsecureTLS,
+		CredentialRevision: 1,
+		CredentialPin:      pin,
 	}
 
 	if err := s.ClusterStore.Create(r.Context(), record); err != nil {
@@ -270,8 +248,16 @@ func (s *Server) handleCreateCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set initial status from connection test
-	_ = s.ClusterStore.UpdateStatus(r.Context(), id, k8s.StatusConnected.String(), "", testVersion.GitVersion, 0)
+	// Never overwrite the status of a concurrent replacement or newer probe.
+	if created, err := s.ClusterStore.Get(r.Context(), id); err == nil {
+		record = *created
+		if record.CredentialRevision == 1 && record.LastProbedAt == nil {
+			if err := s.ClusterStore.UpdateProbeStatus(r.Context(), created, k8s.StatusConnected.String(), "", testVersion.GitVersion, 0); err == nil {
+				record.Status = k8s.StatusConnected.String()
+				record.K8sVersion = testVersion.GitVersion
+			}
+		}
+	}
 
 	// Audit log
 	user, _ := auth.UserFromContext(r.Context())

@@ -425,6 +425,7 @@ func (p *OIDCProvider) mapClaimsToUser(claims *oidcClaims, groups []string, subj
 
 	return &User{
 		ID:                 oidcUserID(p.Config.ID, subject),
+		shadow:             oidcIdentity(p.Config.ID, p.Config.IssuerURL, subject, groups),
 		Username:           displayName,
 		Provider:           "oidc",
 		KubernetesUsername: k8sUsername,

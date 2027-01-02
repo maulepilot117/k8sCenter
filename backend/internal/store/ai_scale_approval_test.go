@@ -160,7 +160,7 @@ func TestScaleApprovalGovernedReceipt(t *testing.T) {
 	if err != nil || op.PlanID != p.ID || len(op.Items) != 1 || op.Items[0] != item {
 		t.Fatalf("receipt: %+v, %v", op, err)
 	}
-	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	url := scaleRollbackFixture(t, s)
 	if err := RollbackAIScaleApprovalMigration(ctx, url); !isPgError(err, "P0001") {
 		t.Fatal("rollback removed scale receipt protection")
 	}

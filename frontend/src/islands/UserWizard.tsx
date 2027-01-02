@@ -50,6 +50,7 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [created, setCreated] = useState(false);
+  const [createdGroups, setCreatedGroups] = useState<string[]>([]);
   const [link, setLink] = useState<EnrollmentLinkIssued | null>(null);
   // Password sign-in until /auth/providers says passkeys are available; a
   // failed check keeps asking for a password, as before passkeys (AE4).
@@ -155,10 +156,11 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
     }
 
     try {
-      const res = await apiPost<{ enrollmentLink?: EnrollmentLinkIssued }>(
-        "/v1/users",
-        payload,
-      );
+      const res = await apiPost<{
+        enrollmentLink?: EnrollmentLinkIssued;
+        k8sGroups?: string[];
+      }>("/v1/users", payload);
+      setCreatedGroups(res.data?.k8sGroups ?? []);
       setLink(res.data?.enrollmentLink ?? null);
       setDirty(false);
       setCreated(true);
@@ -177,7 +179,13 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
   // Mirrors the payload: a closed Advanced section sends neither field.
   const effectiveK8sUser = (f.showAdvanced && f.k8sUsername) || f.username;
   const effectiveK8sGroups =
-    f.showAdvanced && f.k8sGroups ? f.k8sGroups : "system:authenticated";
+    (f.showAdvanced &&
+      f.k8sGroups
+        .split(",")
+        .map((g) => g.trim())
+        .filter(Boolean)
+        .join(", ")) ||
+    "Server default (system:authenticated until the operator approves k8scenter:users)";
 
   return (
     <WizardShell
@@ -205,9 +213,27 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
               User "{f.username}" was created.
               {link
                 ? ` They sign in with a passkey: send them this link to register one.`
-                : ""}{" "}
-              To grant permissions, create a ClusterRoleBinding.
+                : ""}
             </p>
+            <p className="mt-2 break-words text-sm text-text-secondary">
+              For legacy cluster access, the operator must allow impersonation
+              of <code>{effectiveK8sUser}</code> and every mapped group
+              {createdGroups.length > 0 && (
+                <>
+                  {" "}
+                  (<code>{createdGroups.join(", ")}</code>)
+                </>
+              )}
+              . Review existing grants before adding a RoleBinding for the user
+              in a namespace.
+            </p>
+            {createdGroups.includes("system:authenticated") && (
+              <p className="mt-2 text-sm text-text-secondary">
+                The Helm chart blocks impersonation of system:authenticated. Ask
+                the operator to review this legacy mapping before using the
+                cluster.
+              </p>
+            )}
             {link && (
               <div className="mt-4">
                 <EnrollmentLink link={link} username={f.username} />
@@ -215,11 +241,11 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
             )}
             <div className="mt-4 flex gap-3">
               <a
-                href="/rbac/clusterrolebindings/new"
+                href="/rbac/rolebindings/new"
                 className="inline-flex items-center rounded-md bg-brand px-4 py-2 text-sm font-medium hover:bg-brand/90"
                 style={{ color: "var(--bg-base)" }}
               >
-                Create ClusterRoleBinding
+                Create namespace RoleBinding
               </a>
               <button
                 type="button"
@@ -353,8 +379,8 @@ export default function UserWizard({ onClose }: { onClose?: () => void }) {
                       onChange={(e) =>
                         updateField("k8sGroups", e.currentTarget.value)
                       }
-                      placeholder="system:authenticated"
-                      description='Comma-separated list of Kubernetes groups. Defaults to "system:authenticated".'
+                      placeholder="e.g. team-a, operators"
+                      description="Separate groups with commas. Leave blank for the server default. Check existing grants before assigning a group."
                       error={errors.k8sGroups}
                     />
                   </div>

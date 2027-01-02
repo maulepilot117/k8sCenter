@@ -128,7 +128,7 @@ func (s *Server) newAuditEntry(r *http.Request, username string, action audit.Ac
 // Each call starts a new sign-in session with a fresh session id. Refresh,
 // which continues an existing session, calls [Server.issueTokenPairAt].
 func (s *Server) issueTokenPair(w http.ResponseWriter, user *auth.User, cookieMode bool) (string, string, error) {
-	return s.issueTokenPairAt(w, user, cookieMode, time.Now(), "")
+	return s.startObservedSession(w, user, cookieMode, "")
 }
 
 // issueSignInTokens is [Server.issueTokenPair] for a sign-in that read the
@@ -148,7 +148,7 @@ func (s *Server) issueSignInTokens(w http.ResponseWriter, user *auth.User, cooki
 	}
 	minted := *user
 	minted.SessionEpoch = epoch
-	return s.issueTokenPairAt(w, &minted, cookieMode, time.Now(), sessionID)
+	return s.startObservedSession(w, &minted, cookieMode, sessionID)
 }
 
 // issueTokenPairAt is the lower-level variant of [Server.issueTokenPair]

@@ -160,6 +160,12 @@ spec:
             - configMapRef:
                 name: {{ include "kubecenter.fullname" . }}-config
           env:
+            - name: KUBECENTER_AUTH_LOCALUSERGROUPREVIEWED
+              value: {{ .Values.rbac.localUserGroupReviewed | default false | quote }}
+            - name: KUBECENTER_AUTH_SHADOWINVENTORYENABLED
+              value: {{ .Values.rbac.shadowInventoryEnabled | default false | quote }}
+            - name: KUBECENTER_PRIVATEENDPOINTS
+              value: {{ (.Values.access | default dict).privateEndpoints | default list | toJson | quote }}
             {{- if $ai.enabled }}
             {{- $slots := include "kubecenter.aiSlots" . | fromYaml }}
             - name: KUBECENTER_AI_ENABLED
@@ -342,6 +348,10 @@ spec:
             {{- if $provider.userAttributes }}
             - name: KUBECENTER_AUTH_LDAP_{{ $i }}_USERATTRIBUTES
               value: {{ join "," $provider.userAttributes | quote }}
+            {{- end }}
+            {{- with $provider.immutableIDAttr }}
+            - name: KUBECENTER_AUTH_LDAP_{{ $i }}_IMMUTABLEIDATTR
+              value: {{ . | quote }}
             {{- end }}
             {{- if $provider.groupBaseDN }}
             - name: KUBECENTER_AUTH_LDAP_{{ $i }}_GROUPBASEDN

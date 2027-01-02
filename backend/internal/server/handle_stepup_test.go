@@ -44,6 +44,9 @@ var guardedRoutes = []struct{ method, path, body string }{
 	{http.MethodPut, "/api/v1/settings", `{}`},
 	{http.MethodPost, "/api/v1/clusters", `{}`},
 	{http.MethodDelete, "/api/v1/clusters/some-cluster", ""},
+	{http.MethodPost, "/api/v1/admin/access/targets", `{}`},
+	{http.MethodDelete, "/api/v1/admin/access/targets/some-cluster", ""},
+	{http.MethodPut, "/api/v1/clusters/some-cluster/credential", `{}`},
 }
 
 // stepUpError decodes a 428 body.

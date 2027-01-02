@@ -42,13 +42,15 @@ type clusterGetter interface {
 // requests it delegates to the existing ClientFactory. For remote clusters
 // it builds clients from stored credentials with impersonation.
 type ClusterRouter struct {
-	localFactory   *ClientFactory
-	clusterStore   clusterGetter // nil for local-only deployments (no database)
-	encryptionKey  string
-	revisionMu     sync.RWMutex
-	revisions      map[string]uint64
-	remoteCache    sync.Map // map[string]cachedClient
-	remoteDynCache sync.Map // map[string]cachedDynClient
+	privateEndpoints *PrivateEndpoints
+	lifetimes        map[string]credentialLifetime // guarded by revisionMu
+	localFactory     *ClientFactory
+	clusterStore     clusterGetter // nil for local-only deployments (no database)
+	encryptionKey    string
+	revisionMu       sync.RWMutex
+	revisions        map[string]uint64
+	remoteCache      sync.Map // map[string]cachedClient
+	remoteDynCache   sync.Map // map[string]cachedDynClient
 	// schemaCache holds per-(cluster, identity) discovery + RESTMapper pairs
 	// for TargetSchemaFor. Bounded, TTL'd, evicted by both EvictCluster and
 	// StartCacheSweeper. See discovery_cache.go (D1). The local branch of
@@ -331,6 +333,7 @@ func (cr *ClusterRouter) TargetSchemaFor(ctx context.Context, clusterID, usernam
 	}
 
 	normID := NormalizedClusterID(clusterID)
+	revision := cr.remoteRevision(normID)
 	key := schemaCacheKey{
 		clusterID: normID,
 		identity:  cacheKey(username, groups),
@@ -343,7 +346,7 @@ func (cr *ClusterRouter) TargetSchemaFor(ctx context.Context, clusterID, usernam
 
 	// Coalesce the whole cold-miss path, not just the rest.Config half, so
 	// a burst of first-requests builds one discovery/mapper pair (finding #5).
-	sfKey := key.clusterID + "\x00" + key.identity
+	sfKey := fmt.Sprintf("%s\x00%d\x00%s", key.clusterID, revision, key.identity)
 	val, err, _ := cr.schemaSF.Do(sfKey, func() (any, error) {
 		// Re-check under the singleflight slot: a waiter that queued behind
 		// a just-finished build should take that build's entry rather than
@@ -397,6 +400,11 @@ func (cr *ClusterRouter) TargetSchemaFor(ctx context.Context, clusterID, usernam
 			mapper:     mapper,
 			generation: generation,
 			expiresAt:  time.Now().Add(clientCacheTTL),
+		}
+		cr.revisionMu.RLock()
+		defer cr.revisionMu.RUnlock()
+		if cr.revisions[normID] != revision {
+			return nil, fmt.Errorf("cluster %s changed during discovery", normID)
 		}
 		cr.schemaCache.put(key, entry)
 		return entry, nil
@@ -521,6 +529,10 @@ func (cr *ClusterRouter) EvictCluster(clusterID string) {
 		cr.revisions = make(map[string]uint64)
 	}
 	cr.revisions[clusterID]++
+	if lifetime, ok := cr.lifetimes[clusterID]; ok {
+		lifetime.cancel()
+		delete(cr.lifetimes, clusterID)
+	}
 	prefix := clusterID + "\x00"
 	cr.remoteCache.Range(func(key, _ any) bool {
 		if k, ok := key.(string); ok && strings.HasPrefix(k, prefix) {
@@ -534,8 +546,8 @@ func (cr *ClusterRouter) EvictCluster(clusterID string) {
 		}
 		return true
 	})
-	cr.revisionMu.Unlock()
 	cr.schemaCache.evictCluster(clusterID)
+	cr.revisionMu.Unlock()
 
 	// F#8 — fan out to registered hooks. Each callback is responsible for
 	// its own cache shape and locking. Snapshot under read lock so a hook
@@ -783,19 +795,15 @@ func (cr *ClusterRouter) buildRemoteConfig(ctx context.Context, clusterID, usern
 
 // registrationConfig builds a rest.Config that authenticates as the cluster's
 // stored registration credential and impersonates no one. It re-checks the
-// URL against the SSRF block-list, keeps the strict dialer and applies the
+// URL against the endpoint policy, installs its dialer and applies the
 // cluster's TLS policy. It must never leave this package: buildRemoteConfig
 // adds the impersonated identity on top of it, and CanImpersonate is its only
 // other caller.
 func (cr *ClusterRouter) registrationConfig(ctx context.Context, clusterID string) (*rest.Config, error) {
+	revision := cr.remoteRevision(clusterID)
 	cluster, err := cr.clusterStore.Get(ctx, clusterID)
 	if err != nil {
 		return nil, fmt.Errorf("cluster %s not found: %w", clusterID, err)
-	}
-
-	// SSRF protection: re-resolve hostname and check for private IPs at connection time
-	if err := ValidateRemoteURL(cluster.APIServerURL); err != nil {
-		return nil, fmt.Errorf("cluster %s URL blocked: %w", clusterID, err)
 	}
 
 	// Decrypt credentials
@@ -812,7 +820,15 @@ func (cr *ClusterRouter) registrationConfig(ctx context.Context, clusterID strin
 		}
 	}
 
-	cfg := NewRemoteRESTConfig(cluster.APIServerURL, string(token), caData)
+	cfg, err := cr.privateEndpoints.remoteConfig(ctx, cluster.APIServerURL, string(token), caData, cluster.AllowInsecureTLS)
+	if err != nil {
+		return nil, fmt.Errorf("cluster %s URL blocked: %w", clusterID, err)
+	}
+	lifetime, err := cr.credentialContext(clusterID, revision)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Wrap(bindCredential(lifetime))
 	if err := applyClusterTLS(cfg, clusterID, caData, cluster.AllowInsecureTLS, cr.logger); err != nil {
 		return nil, err
 	}

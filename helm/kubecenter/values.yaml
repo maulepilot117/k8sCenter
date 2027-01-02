@@ -275,6 +275,7 @@ auth:
   #   userBaseDN: "DC=corp,DC=com"
   #   userFilter: "(sAMAccountName={0})"
   #   userAttributes: ["dn", "uid", "mail", "cn", "sAMAccountName", "memberOf"]
+  #   immutableIDAttr: "entryUUID"  # optional stable identity for access inventory
   #   groupBaseDN: "DC=corp,DC=com"
   #   groupFilter: "(member={0})"
   #   groupNameAttr: "cn"
@@ -520,20 +521,32 @@ monitoring-stack:
   nodeExporter:
     enabled: true
 
+# -- Approved private remote API endpoints. Each entry pins an exact URL,
+# the SHA-256 of the supplied PEM bytes (64 lowercase hex digits) and CIDRs.
+access:
+  privateEndpoints: []
+  # - url: "https://api.example:6443"
+  #   caSHA256: "<sha256-of-exact-ca-pem>"
+  #   cidrs: ["10.0.1.0/24"]
+
 # -- RBAC opt-ins. Default chart has NO impersonation grant and NO
 # cluster-wide secret read — finding P1-2 of the 2026-05-22 security audit.
 # Operators that need either capability opt in explicitly.
 rbac:
-  # When true, render kubecenter-impersonator ClusterRole + binding with
-  # the named user/group allowlists. Without this, the backend can't
-  # forward k8s impersonation headers — meaning all per-user RBAC
-  # checks fall through to the SA's own permissions (which are far
-  # narrower than the cluster admin overreach the old chart allowed).
+  # Read docs/central-access-rollout.md and review grants on EVERY target
+  # before opting in. Only new local accounts without explicit groups
+  # change from system:authenticated to k8scenter:users.
+  localUserGroupReviewed: false
+  # Collect shadow inventory only. This does not authorize workload access.
+  shadowInventoryEnabled: false
+  # Kubernetes rejects impersonated requests unless the service account
+  # may impersonate the named user and every group sent. Workload access
+  # also requires separate bindings for that user or group.
   impersonationEnabled: false
   allowedImpersonateUsers: []
   # - alice@example.com
   allowedImpersonateGroups: []
-  # - cluster-admins
+  # - k8scenter:users
   allowedImpersonateServiceAccounts: []
   # - default/my-sa
   # When non-empty, render kubecenter-secrets-reader ClusterRole AND

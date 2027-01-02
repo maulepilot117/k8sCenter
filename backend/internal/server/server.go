@@ -52,14 +52,15 @@ import (
 
 // Server holds all dependencies needed by HTTP handlers.
 type Server struct {
-	Router       *chi.Mux
-	Config       *config.Config
-	AI           *ai.Service
-	Monitors     *monitor.MonitorService
-	K8sClient    *k8s.ClientFactory
-	Informers    *k8s.InformerManager
-	Logger       *slog.Logger
-	TokenManager *auth.TokenManager
+	ShadowInventory ShadowInventory
+	Router          *chi.Mux
+	Config          *config.Config
+	AI              *ai.Service
+	Monitors        *monitor.MonitorService
+	K8sClient       *k8s.ClientFactory
+	Informers       *k8s.InformerManager
+	Logger          *slog.Logger
+	TokenManager    *auth.TokenManager
 	// TokenValidator is the one access-token check (passkey plan KTD21),
 	// including the local session epoch. Never nil after New: a Server
 	// built without one (tests) checks signature and expiry only.
@@ -248,6 +249,7 @@ func (s *Server) alertSecurity(ctx context.Context, userID string, event notific
 
 // Deps holds all dependencies needed to create a Server.
 type Deps struct {
+	ShadowInventory ShadowInventory
 	// ComplianceIdentityStore and RemoteComplianceRecorder are nil without a
 	// database; New wires them into the server seams only when non-nil.
 	ComplianceIdentityStore  *store.ComplianceIdentityStore
@@ -360,6 +362,7 @@ func New(deps Deps) *Server {
 		TokenValidator:       deps.TokenValidator,
 		LocalAuth:            deps.LocalAuth,
 		AuthRegistry:         deps.AuthRegistry,
+		ShadowInventory:      deps.ShadowInventory,
 		OIDCStateStore:       deps.OIDCStateStore,
 		Sessions:             deps.Sessions,
 		StepUpGrants:         deps.StepUpGrants,

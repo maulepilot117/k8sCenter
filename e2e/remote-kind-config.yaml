@@ -4,11 +4,10 @@
 #
 # The API server port is pinned (not random) so the fixture can name it, and
 # the listen address is 0.0.0.0 so the API server is reachable on whatever
-# address the host is published at. That address MUST be public:
-# k8sCenter's SSRF guard (ValidateRemoteURLContext) refuses to register a
-# cluster whose API server resolves to loopback, RFC1918, link-local, CGNAT or
-# unspecified space, and re-checks on every dial. kind puts the listen address
-# in the serving certificate's SANs; the script adds the public name through
+# address the host is published at. Use a public address or approve the exact
+# private endpoint, CA and CIDRs as described in docs/central-access-rollout.md.
+# The backend rechecks the address on every dial. kind puts the listen address
+# in the serving certificate's SANs. The script adds the chosen name through
 # the kubeadm patch below, so registration uses the real CA and TLS stays
 # verified (no allowInsecureTLS).
 #

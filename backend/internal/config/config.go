@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,23 +18,25 @@ import (
 )
 
 type Config struct {
-	Server      ServerConfig      `koanf:"server"`
-	Log         LogConfig         `koanf:"log"`
-	Auth        AuthConfig        `koanf:"auth"`
-	Monitoring  MonitoringConfig  `koanf:"monitoring"`
-	Loki        LokiConfig        `koanf:"loki"`
-	Alerting    AlertingConfig    `koanf:"alerting"`
-	Audit       AuditConfig       `koanf:"audit"`
-	Changes     ChangesConfig     `koanf:"changes"`
-	Incidents   IncidentsConfig   `koanf:"incidents"`
-	Database    DatabaseConfig    `koanf:"database"`
-	Dev         bool              `koanf:"dev"`
-	ClusterID   string            `koanf:"clusterid"`
-	CORS        CORSConfig        `koanf:"cors"`
-	CiliumAgent CiliumAgentConfig `koanf:"ciliumagent"`
-	Rubrik      RubrikConfig      `koanf:"rubrik"`
-	Helm        HelmConfig        `koanf:"helm"`
-	AI          AIConfig          `koanf:"ai"`
+	// PrivateEndpoints is operator-owned JSON, parsed once before starting remote clients.
+	PrivateEndpoints string            `koanf:"privateendpoints" json:"-"`
+	Server           ServerConfig      `koanf:"server"`
+	Log              LogConfig         `koanf:"log"`
+	Auth             AuthConfig        `koanf:"auth"`
+	Monitoring       MonitoringConfig  `koanf:"monitoring"`
+	Loki             LokiConfig        `koanf:"loki"`
+	Alerting         AlertingConfig    `koanf:"alerting"`
+	Audit            AuditConfig       `koanf:"audit"`
+	Changes          ChangesConfig     `koanf:"changes"`
+	Incidents        IncidentsConfig   `koanf:"incidents"`
+	Database         DatabaseConfig    `koanf:"database"`
+	Dev              bool              `koanf:"dev"`
+	ClusterID        string            `koanf:"clusterid"`
+	CORS             CORSConfig        `koanf:"cors"`
+	CiliumAgent      CiliumAgentConfig `koanf:"ciliumagent"`
+	Rubrik           RubrikConfig      `koanf:"rubrik"`
+	Helm             HelmConfig        `koanf:"helm"`
+	AI               AIConfig          `koanf:"ai"`
 }
 
 // AI requires PostgreSQL and either a mounted KUBECENTER_AI_KEYFILE
@@ -48,7 +51,7 @@ type AIConfig struct {
 	ModelIdleTimeout          time.Duration `koanf:"modelidletimeout"`
 
 	RemediationCanary bool   `koanf:"remediationcanary"` // Requires a separate reviewed canary binding.
-	Simulation        bool   `koanf:"simulation"` // Enables manual replays only.
+	Simulation        bool   `koanf:"simulation"`        // Enables manual replays only.
 	ContentQuotaMiB   int    `koanf:"contentquotamib"`
 	Profile           string `koanf:"profile"`
 	WorkerEnabled     bool   `koanf:"workerenabled"`
@@ -145,11 +148,13 @@ type MonitoringConfig struct {
 }
 
 type AuthConfig struct {
-	JWTSecret  string         `koanf:"jwtsecret"`
-	SetupToken string         `koanf:"setuptoken"`
-	OIDC       []OIDCConfig   `koanf:"oidc"`
-	LDAP       []LDAPConfig   `koanf:"ldap"`
-	Passkeys   PasskeysConfig `koanf:"passkeys"`
+	ShadowInventoryEnabled bool           `koanf:"shadowinventoryenabled"`
+	LocalUserGroupReviewed bool           `koanf:"localusergroupreviewed"`
+	JWTSecret              string         `koanf:"jwtsecret"`
+	SetupToken             string         `koanf:"setuptoken"`
+	OIDC                   []OIDCConfig   `koanf:"oidc"`
+	LDAP                   []LDAPConfig   `koanf:"ldap"`
+	Passkeys               PasskeysConfig `koanf:"passkeys"`
 }
 
 // DefaultPasskeysDisplayName is the relying-party name authenticators show
@@ -307,6 +312,7 @@ type OIDCConfig struct {
 
 // LDAPConfig holds configuration for a single LDAP provider.
 type LDAPConfig struct {
+	ImmutableIDAttr string   `koanf:"immutableidattr"`
 	ID              string   `koanf:"id"`
 	DisplayName     string   `koanf:"displayname"`
 	URL             string   `koanf:"url"`
@@ -495,7 +501,8 @@ func Load(configPath string) (*Config, error) {
 	// variable whose target is a list field is split on commas, so
 	// KUBECENTER_CORS_ALLOWEDORIGINS="https://a,https://b" yields two entries;
 	// scalar values keep their commas (LDAP DNs carry them).
-	if err := k.Load(env.ProviderWithValue("KUBECENTER_", ".", func(key, value string) (string, any) {
+	overrides := koanf.New(".")
+	if err := overrides.Load(env.ProviderWithValue("KUBECENTER_", ".", func(key, value string) (string, any) {
 		path := strings.ToLower(strings.ReplaceAll(
 			strings.TrimPrefix(key, "KUBECENTER_"), "_", "."))
 		if isListKey(path) {
@@ -504,6 +511,14 @@ func Load(configPath string) (*Config, error) {
 		return path, value
 	}), nil); err != nil {
 		return nil, fmt.Errorf("loading env vars: %w", err)
+	}
+	for _, path := range []string{"auth.ldap", "auth.oidc"} {
+		if err := mergeProviderEnv(k, overrides, path); err != nil {
+			return nil, err
+		}
+	}
+	if err := k.Merge(overrides); err != nil {
+		return nil, fmt.Errorf("merging env vars: %w", err)
 	}
 
 	var cfg Config
@@ -519,6 +534,78 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// Helm emits auth.ldap.0.url and similar paths. Koanf reads those as a map
+// keyed by decimal strings, which would replace the entire YAML sequence.
+// Overlay each index before merging and keep untouched file fields/providers.
+func mergeProviderEnv(base, overrides *koanf.Koanf, path string) error {
+	raw := overrides.Get(path)
+	if raw == nil {
+		return nil
+	}
+	indexed, ok := raw.(map[string]any)
+	if !ok {
+		return fmt.Errorf("%s environment variables require provider fields", path)
+	}
+	// Legacy single-provider deployments omit the index. Only accept a flat
+	// set of provider fields, so a malformed index cannot look like a field.
+	providerType := reflect.TypeFor[LDAPConfig]()
+	if path == "auth.oidc" {
+		providerType = reflect.TypeFor[OIDCConfig]()
+	}
+	unindexed := 0
+	for field := range providerType.Fields() {
+		if value, found := indexed[field.Tag.Get("koanf")]; found {
+			if _, nested := value.(map[string]any); nested {
+				return fmt.Errorf("%s has a malformed provider index", path)
+			}
+			unindexed++
+		}
+	}
+	if unindexed > 0 {
+		if unindexed != len(indexed) {
+			return fmt.Errorf("%s cannot mix indexed and unindexed provider fields", path)
+		}
+		indexed = map[string]any{"0": indexed}
+	}
+	existing := base.Get(path)
+	providers, ok := existing.([]any)
+	if existing != nil && !ok {
+		return fmt.Errorf("%s must be a YAML sequence", path)
+	}
+	// Walk sequentially instead of sizing the slice from an untrusted index.
+	for i := 0; len(indexed) != 0; i++ {
+		index := strconv.Itoa(i)
+		value, found := indexed[index]
+		if !found && i < len(providers) {
+			continue
+		}
+		fields, ok := value.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s requires contiguous provider indexes and fields at index %d", path, i)
+		}
+		delete(indexed, index)
+		if i == len(providers) {
+			providers = append(providers, fields)
+			continue
+		}
+		provider, ok := providers[i].(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s[%d] must be a YAML mapping", path, i)
+		}
+		// The decoder matches keys case-insensitively. Remove the original
+		// spelling so e.g. immutableIDAttr and immutableidattr cannot race.
+		for key := range provider {
+			if _, replaced := fields[strings.ToLower(key)]; replaced {
+				delete(provider, key)
+			}
+		}
+		for key, field := range fields {
+			provider[key] = field
+		}
+	}
+	return overrides.Set(path, providers)
 }
 
 // listKeys holds the koanf path of every []string field in Config, with list

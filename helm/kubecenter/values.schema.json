@@ -51,6 +51,31 @@
         "resources": { "type": "object" }
       }
     },
+    "access": {
+      "type": "object",
+      "properties": {
+        "privateEndpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url", "caSHA256", "cidrs"],
+            "properties": {
+              "url": { "type": "string", "pattern": "^https://" },
+              "caSHA256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "cidrs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "properties": {
+        "localUserGroupReviewed": { "type": "boolean" },
+        "shadowInventoryEnabled": { "type": "boolean" }
+      }
+    },
     "replicaCount": {
       "type": "integer",
       "minimum": 1,
@@ -203,7 +228,13 @@
           }
         },
         "oidc": { "type": "array" },
-        "ldap": { "type": "array" },
+        "ldap": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": { "immutableIDAttr": { "type": "string" } }
+          }
+        },
         "passkeys": {
           "type": "object",
           "description": "Passkey sign-in for local users. Changing rpID invalidates every registered passkey.",

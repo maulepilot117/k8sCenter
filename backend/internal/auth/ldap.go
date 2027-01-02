@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +72,9 @@ func NewLDAPProvider(config LDAPProviderConfig, logger *slog.Logger) *LDAPProvid
 	}
 	if len(config.UserAttributes) == 0 {
 		config.UserAttributes = []string{"dn", "uid", "mail", "cn", "sAMAccountName", "memberOf"}
+	}
+	if attr := config.ImmutableIDAttr; attr != "" && !slices.ContainsFunc(config.UserAttributes, func(a string) bool { return strings.EqualFold(a, attr) }) {
+		config.UserAttributes = append(slices.Clone(config.UserAttributes), attr)
 	}
 	p := &LDAPProvider{
 		config: config,
@@ -165,11 +169,7 @@ func (p *LDAPProvider) Authenticate(ctx context.Context, creds Credentials) (*Us
 		return nil, ErrInvalidCredentials
 	}
 
-	// Step 5: Get group membership
-	groups := p.getGroups(conn, userEntry, userDN)
-
-	// Step 6: Map to auth.User
-	return p.mapToUser(userEntry, groups), nil
+	return p.mapLoginUser(conn.Search, userEntry, len(result.Referrals) == 0), nil
 }
 
 // TestConnection verifies LDAP connectivity and service account bind.
@@ -237,13 +237,6 @@ func (p *LDAPProvider) buildTLSConfig() (*tls.Config, error) {
 	}
 
 	return tlsConfig, nil
-}
-
-// getGroups retrieves group membership for a user.
-// First tries memberOf attribute on the user entry, then falls back to group search.
-func (p *LDAPProvider) getGroups(conn *ldap.Conn, userEntry *ldap.Entry, userDN string) []string {
-	groups, _ := p.checkedGroups(conn.Search, userEntry, userDN, false)
-	return groups
 }
 
 // A partial directory response can omit a deny group. Investigation

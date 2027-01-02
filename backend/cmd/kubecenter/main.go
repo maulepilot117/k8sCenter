@@ -351,6 +351,10 @@ func main() {
 		os.Exit(1)
 	}
 	localAuth := auth.NewLocalProvider(userStore, logger)
+	var shadowInventory server.ShadowInventory
+	if cfg.Auth.ShadowInventoryEnabled {
+		shadowInventory = appstore.NewAccessStore(dbPool)
+	}
 	sessions := auth.NewSessionStore()
 	sessions.StartCleanup(ctx, auth.RefreshTokenLifetime/2)
 
@@ -520,7 +524,13 @@ func main() {
 	if cfg.Database.URL != "" && cfg.Database.EncryptionKey == "" {
 		logger.Warn("database.encryptionkey is unset, so stored credentials are encrypted with the JWT secret: rotating that secret makes remote clusters and stored tokens unreadable. Set KUBECENTER_DATABASE_ENCRYPTIONKEY to the current JWT secret to keep them, then rotate freely")
 	}
+	privateEndpoints, err := k8s.ParsePrivateEndpoints(cfg.PrivateEndpoints)
+	if err != nil {
+		logger.Error("invalid private cluster endpoint policy", "error", err)
+		os.Exit(1)
+	}
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
+	clusterRouter.SetPrivateEndpoints(privateEndpoints)
 	if aiService != nil {
 		aiService.Clients = clusterRouter
 		aiService.Session = server.NewAISessionResolver(sessions, authRegistry, userStore, passkeyService, settingsService, logger)
@@ -722,6 +732,7 @@ func main() {
 	var clusterProber *k8s.ClusterProber
 	if clusterStore != nil {
 		clusterProber = k8s.NewClusterProber(clusterStore, dbEncKey, nil, logger)
+		clusterProber.SetPrivateEndpoints(privateEndpoints)
 		// Background status probe of the local record; not a user request, so
 		// the service account's own credentials are used (no impersonation).
 		if localProbe, err := k8s.NewLocalProbeClient(k8sClient.BaseConfig()); err != nil {
@@ -1424,6 +1435,7 @@ func main() {
 		TokenValidator:         auth.NewTokenValidator(tokenManager, userStore),
 		LocalAuth:              localAuth,
 		AuthRegistry:           authRegistry,
+		ShadowInventory:        shadowInventory,
 		OIDCStateStore:         oidcStateStore,
 		Sessions:               sessions,
 		StepUpGrants:           stepUpGrants,

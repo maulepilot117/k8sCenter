@@ -386,6 +386,11 @@ func (s *Server) registerRoutes() {
 // registerClusterRoutes mounts the admin-only cluster registry, including
 // each remote cluster's metrics binding.
 func (s *Server) registerClusterRoutes(ar chi.Router) {
+	ar.Route("/admin/access/targets", func(tr chi.Router) {
+		tr.Use(middleware.RequireAdmin, s.requireStepUp)
+		tr.Post("/", s.handleCreatePendingTarget)
+		tr.Delete("/{clusterID}", s.handleCancelPendingTarget)
+	})
 	ar.Route("/clusters", func(cr chi.Router) {
 		cr.Use(middleware.RequireAdmin)
 		cr.Get("/", s.handleListClusters)
@@ -394,6 +399,8 @@ func (s *Server) registerClusterRoutes(ar chi.Router) {
 		cr.Get("/{clusterID}", s.handleGetCluster)
 		cr.With(s.requireStepUp).Delete("/{clusterID}", s.handleDeleteCluster)
 		cr.Post("/{clusterID}/test", s.handleTestCluster)
+		cr.With(s.requireStepUp).Put("/{clusterID}/credential", s.handleRotateClusterCredential)
+		cr.Get("/{clusterID}/readiness", s.handleClusterReadiness)
 		cr.Get("/{clusterID}/metrics", s.handleGetClusterMetrics)
 		cr.Put("/{clusterID}/metrics", s.handlePutClusterMetrics)
 		cr.Delete("/{clusterID}/metrics", s.handleDeleteClusterMetrics)

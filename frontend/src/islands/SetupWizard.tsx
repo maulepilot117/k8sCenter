@@ -179,7 +179,9 @@ export default function SetupWizard() {
             Welcome to k8sCenter
           </h1>
           <p className="mt-3 text-text-secondary">
-            Create the first administrator account for this install.
+            Create the first administrator account for this install. Signing in
+            lets you manage k8sCenter. Kubernetes checks workload access
+            separately.
           </p>
           <div className="mt-8">
             <Button variant="primary" onClick={() => setStep(1)}>
@@ -323,6 +325,19 @@ export default function SetupWizard() {
                 </dd>
               </div>
             </dl>
+          </div>
+          <div className="space-y-2 text-sm text-text-secondary">
+            <h3 className="font-medium text-text-primary">Kubernetes access</h3>
+            <p>
+              For legacy cluster access, ask the operator to allow impersonation
+              of <code className="break-all">{username}</code> and the group{" "}
+              <code>k8scenter:users</code>. Kubernetes checks both before
+              authorizing a workload request.
+            </p>
+            <p>
+              Review existing grants first. If this account needs workload
+              access, start with a RoleBinding for the user in one namespace.
+            </p>
           </div>
           <p className="text-sm text-text-muted">
             Prometheus and Grafana are found automatically when they run in the
