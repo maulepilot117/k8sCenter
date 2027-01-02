@@ -1,0 +1,97 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kc-pvc-discovery
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kc-pvc-discovery
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, create, delete]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kc-pvc-discovery
+data:
+  controller.py: |
+{{ .Files.Get "controller.py" | indent 4 }}
+  config.json: {{ dict "image" (include "discovery.image" .) "script" (include "discovery.script" .) "manual" .Values.manualUIDs "drain" .Values.drain | toJson | quote }}
+{{- if .Values.enabled }}
+{{- if not .Release.IsUpgrade }}
+{{- fail "Install with enabled=false first and verify the admission guard before upgrading" }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kc-pvc-discovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kc-pvc-discovery
+subjects:
+  - kind: ServiceAccount
+    name: kc-pvc-discovery
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: kc-pvc-discovery
+spec:
+  endpointSelector:
+    matchLabels:
+      "k8s:app.kubernetes.io/name": kc-pvc-discovery
+  ingress: []
+  egress:
+    - toEntities: [kube-apiserver]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kc-pvc-discovery
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: kc-pvc-discovery}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: kc-pvc-discovery}
+      annotations:
+        checksum/config: {{ printf "%s%s" (.Files.Get "controller.py") (toJson .Values) | sha256sum }}
+    spec:
+      serviceAccountName: kc-pvc-discovery
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/os: linux}
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: controller
+          image: {{ include "discovery.image" . | quote }}
+          command: ["python3", "-I", "-B", "-u", "/app/controller.py"]
+          resources:
+            requests: {cpu: 5m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /app, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: kc-pvc-discovery}
+{{- end }}

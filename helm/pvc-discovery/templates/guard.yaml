@@ -1,0 +1,91 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kc-pvc-discovery
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: discovery-account-only
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:kc-pvc-discovery'"
+  variables:
+    - name: pod
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: s
+      expression: variables.pod.spec
+    - name: c
+      expression: variables.s.containers[0]
+  validations:
+    - message: Only dedicated PVC collectors can be created or removed
+      expression: >-
+        variables.pod.metadata.name.matches('^kc-pvc-auto-[0-9a-f-]{36}$') &&
+        variables.pod.metadata.labels['app.kubernetes.io/name'] == 'kc-pvc-auto' &&
+        variables.s.containers.size() == 1 && variables.c.name == 'collector' &&
+        variables.c.image == '{{ include "discovery.image" . }}' &&
+        variables.c.command == ['python3', '-I', '-B', '-c', {{ include "discovery.script" . | toJson }}]
+    - message: Collector metadata is restricted
+      expression: >-
+        request.operation == 'DELETE' || (
+        object.metadata.labels.size() == 1 && object.metadata.annotations.size() == 2 &&
+        object.metadata.annotations['kc-pvc-claim'] == object.spec.volumes[0].persistentVolumeClaim.claimName &&
+        object.metadata.annotations['kc-pvc-volume'].matches('^[a-z0-9.-]+$'))
+    - message: Only one recursively read-only PVC mount is permitted
+      expression: >-
+        variables.s.volumes.size() == 1 && has(variables.s.volumes[0].persistentVolumeClaim) &&
+        variables.s.volumes[0].persistentVolumeClaim.readOnly &&
+        variables.c.volumeMounts.size() == 1 && variables.c.volumeMounts[0].readOnly &&
+        variables.c.volumeMounts[0].mountPath == '/claim' &&
+        variables.c.volumeMounts[0].recursiveReadOnly == 'Enabled' &&
+        !has(variables.c.volumeMounts[0].subPath) && !has(variables.c.volumeMounts[0].subPathExpr) &&
+        !has(variables.c.volumeDevices)
+    - message: Collector may not use host namespaces or additional credentials
+      expression: >-
+        request.operation == 'DELETE' || (
+        variables.s.serviceAccountName == 'default' && variables.s.automountServiceAccountToken == false &&
+        variables.s.enableServiceLinks == false && !has(variables.s.nodeName) &&
+        !has(variables.s.initContainers) && !has(variables.s.ephemeralContainers) &&
+        !has(variables.s.hostNetwork) && !has(variables.s.hostIPC) && !has(variables.s.hostPID) &&
+        !has(variables.s.runtimeClassName) && !has(variables.s.resourceClaims) &&
+        !has(variables.s.priorityClassName) && variables.s.priority == 0 &&
+        variables.s.schedulerName == 'default-scheduler' &&
+        !has(variables.s.securityContext.sysctls) && !has(variables.s.securityContext.seLinuxOptions) &&
+        !has(variables.s.securityContext.fsGroup) && !has(variables.s.securityContext.supplementalGroups) &&
+        variables.s.securityContext.runAsNonRoot && variables.s.securityContext.runAsUser > 0 &&
+        variables.s.securityContext.runAsGroup > 0 &&
+        variables.s.securityContext.seccompProfile.type == 'RuntimeDefault')
+    - message: Collector process and security settings must match the scanner
+      expression: >-
+        request.operation == 'DELETE' || (
+        !has(variables.c.args) && !has(variables.c.env) && !has(variables.c.envFrom) &&
+        !has(variables.c.lifecycle) && !has(variables.c.livenessProbe) &&
+        !has(variables.c.startupProbe) &&
+        variables.c.readinessProbe.tcpSocket.port == 9808 &&
+        !has(variables.c.readinessProbe.tcpSocket.host) &&
+        variables.c.resources.limits.size() == 2 && variables.c.resources.requests.size() == 2 &&
+        variables.c.resources.limits['cpu'] == '100m' && variables.c.resources.limits['memory'] == '64Mi' &&
+        variables.c.resources.requests['cpu'] == '5m' && variables.c.resources.requests['memory'] == '16Mi' &&
+        !has(variables.c.workingDir) && !has(variables.c.stdin) && !has(variables.c.tty) &&
+        variables.c.ports.size() == 1 && variables.c.ports[0].containerPort == 9808 &&
+        !has(variables.c.ports[0].hostPort) &&
+        !has(variables.c.securityContext.privileged) &&
+        !has(variables.c.securityContext.runAsUser) && !has(variables.c.securityContext.runAsGroup) &&
+        !has(variables.c.securityContext.runAsNonRoot) &&
+        !has(variables.c.securityContext.procMount) && !has(variables.c.securityContext.seccompProfile) &&
+        !has(variables.c.securityContext.seLinuxOptions) &&
+        !has(variables.c.securityContext.capabilities.add) &&
+        variables.c.securityContext.capabilities.drop == ['ALL'] &&
+        variables.c.securityContext.allowPrivilegeEscalation == false &&
+        variables.c.securityContext.readOnlyRootFilesystem)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kc-pvc-discovery
+spec:
+  policyName: kc-pvc-discovery
+  validationActions: [Deny]

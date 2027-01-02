@@ -1,0 +1,6 @@
+apiVersion: v2
+name: pvc-discovery
+version: 0.1.0
+description: First-use PVC discovery for the k8sCenter usage collector on Cilium
+type: application
+kubeVersion: ">=1.33.0-0"

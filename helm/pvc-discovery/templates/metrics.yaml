@@ -1,0 +1,44 @@
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: kc-pvc-discovery
+spec:
+  endpointSelector:
+    matchLabels:
+      "k8s:app.kubernetes.io/name": kc-pvc-auto
+  egressDeny:
+    - toEntities: [all]
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": {{ .Values.prometheusNamespace | quote }}
+            "k8s:app.kubernetes.io/name": prometheus
+      toPorts:
+        - ports:
+            - {port: "9808", protocol: TCP}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: kc-pvc-discovery
+  {{- with .Values.podMonitorLabels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  namespaceSelector:
+    any: true
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kc-pvc-auto
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 30s
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_ready]
+          action: keep
+          regex: "true"
+        - sourceLabels: [__meta_kubernetes_pod_annotation_kc_pvc_claim]
+          targetLabel: persistentvolumeclaim
+        - sourceLabels: [__meta_kubernetes_pod_annotation_kc_pvc_volume]
+          targetLabel: volumename
