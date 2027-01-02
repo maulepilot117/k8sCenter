@@ -5,7 +5,10 @@ cd "$(dirname "$0")/.."
 unset PYTHONOPTIMIZE
 "${PYTHON:-python3}" - <<'PY'
 import json
+from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import yaml
 
 chart = "helm/kubecenter"
@@ -26,10 +29,22 @@ def render(values, *, error=None, upgrade=False):
 
 
 def notes(rbac):
-    result = subprocess.run(["helm", "install", "demo", chart, "--dry-run=client", "-f", "-"],
-                            input=json.dumps({"rbac": rbac}), encoding="utf-8", capture_output=True)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.split("NOTES:", 1)[1]
+    # Helm 3.16 can still contact discovery during an install dry run. Render
+    # the actual NOTES via a temporary chart and the offline template command.
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "kubecenter"
+        shutil.copytree(chart, copy)
+        templates = copy / "templates"
+        source = (templates / "NOTES.txt").read_text(encoding="utf-8")
+        (templates / "test-notes.yaml").write_text(
+            '{{ define "test.notes" }}' + source + '{{ end }}\n'
+            'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: test-notes\n'
+            'data:\n  notes: {{ include "test.notes" . | quote }}\n', encoding="utf-8")
+        result = subprocess.run(["helm", "template", "demo", str(copy), "-f", "-",
+                                 "--show-only", "templates/test-notes.yaml"],
+                                input=json.dumps({"rbac": rbac}), encoding="utf-8", capture_output=True)
+        assert result.returncode == 0, result.stderr
+        return yaml.safe_load(result.stdout)["data"]["notes"]
 
 
 def environment(docs):
