@@ -5,10 +5,35 @@ import {
   timeTickFormatter,
   timeTicks,
   valueDomain,
+  valueTickFormatter,
 } from "./chart-theme.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+
+describe("valueTickFormatter", () => {
+  test("distinguishes low-CPU ticks in millicores without changing tooltips", () => {
+    const ticks = [0.008, 0.00825, 0.0085, 0.00875, 0.009];
+    const format = valueTickFormatter("cores", ticks);
+    expect(ticks.map(format)).toEqual(["8m", "8.25m", "8.5m", "8.75m", "9m"]);
+    expect(formatValue(0.008, "cores")).toBe("0.008 cores");
+  });
+  test("preserves distinct tight ticks and handles constant and missing values", () => {
+    for (const ticks of [
+      [0.001, 0.0012, 0.0014, 0.0016, 0.0018],
+      [1.002, 1.003, 1.004],
+      [12.01, 12.02, 12.03],
+    ]) {
+      for (const unit of ["percent", "cores"] as const) {
+        const format = valueTickFormatter(unit, [...ticks, Number.NaN]);
+        expect(new Set(ticks.map(format)).size).toBe(ticks.length);
+      }
+    }
+    expect(valueTickFormatter("cores", [0.0001])(0.0001)).toBe("0.1m");
+    expect(valueTickFormatter("percent", [])(10)).toBe("10%");
+    expect(valueTickFormatter("bytes", [1, 2])(1024)).toBe("1 KiB");
+  });
+});
 
 describe("maxTickCount", () => {
   test("caps ticks by the width available", () => {

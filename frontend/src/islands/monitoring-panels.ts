@@ -16,6 +16,7 @@ export interface Panel {
   fieldConfig: {
     defaults: {
       unit?: string;
+      noValue?: string;
       thresholds?: { steps: { color: string; value: number | null }[] };
     };
   };
@@ -48,7 +49,10 @@ const resources: Record<string, [string, string]> = {
   deployment: ["kube_deployment_spec_replicas", "deployment"],
   daemonset: ["kube_daemonset_status_desired_number_scheduled", "daemonset"],
   statefulset: ["kube_statefulset_replicas", "statefulset"],
-  pvc: ["kubelet_volume_stats_capacity_bytes", "persistentvolumeclaim"],
+  pvc: [
+    'kube_persistentvolumeclaim_info{volumename!="",volumemode!="Block"}',
+    "persistentvolumeclaim",
+  ],
 };
 
 async function query(params: URLSearchParams, request: MetricRequest) {

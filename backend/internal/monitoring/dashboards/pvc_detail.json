@@ -16,35 +16,35 @@
   "panels": [
     {
       "id": 1,
-      "title": "Volume Usage",
+      "title": "Claim Usage",
       "type": "gauge",
       "gridPos": { "h": 6, "w": 8, "x": 0, "y": 0 },
-      "targets": [{ "expr": "kubelet_volume_stats_used_bytes{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"} / kubelet_volume_stats_capacity_bytes{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"} * 100", "refId": "A" }],
-      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+      "targets": [{ "expr": "100 * max(kubecenter_pvc_used_bytes{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"} and on (namespace, persistentvolumeclaim, volumename) kube_persistentvolumeclaim_info{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\",volumename!=\"\"}) / (max(kube_persistentvolume_capacity_bytes and on (persistentvolume) label_join(kube_persistentvolumeclaim_info{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\",volumename!=\"\"}, \"persistentvolume\", \"\", \"volumename\")) > 0)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "noValue": "Not measured", "unit": "percent", "min": 0, "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
     },
     {
       "id": 2,
       "title": "Used Bytes",
       "type": "stat",
       "gridPos": { "h": 6, "w": 8, "x": 8, "y": 0 },
-      "targets": [{ "expr": "kubelet_volume_stats_used_bytes{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"}", "refId": "A" }],
-      "fieldConfig": { "defaults": { "unit": "bytes", "thresholds": { "steps": [{ "color": "blue", "value": null }] } } }
+      "targets": [{ "expr": "max(kubecenter_pvc_used_bytes{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"} and on (namespace, persistentvolumeclaim, volumename) kube_persistentvolumeclaim_info{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\",volumename!=\"\"})", "refId": "A" }],
+      "fieldConfig": { "defaults": { "noValue": "Not measured", "unit": "bytes", "thresholds": { "steps": [{ "color": "blue", "value": null }] } } }
     },
     {
       "id": 3,
-      "title": "Capacity",
+      "title": "Bound Capacity",
       "type": "stat",
       "gridPos": { "h": 6, "w": 8, "x": 16, "y": 0 },
-      "targets": [{ "expr": "kubelet_volume_stats_capacity_bytes{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"}", "refId": "A" }],
-      "fieldConfig": { "defaults": { "unit": "bytes", "thresholds": { "steps": [{ "color": "blue", "value": null }] } } }
+      "targets": [{ "expr": "max(kube_persistentvolume_capacity_bytes and on (persistentvolume) label_join(kube_persistentvolumeclaim_info{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\",volumename!=\"\"}, \"persistentvolume\", \"\", \"volumename\"))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "noValue": "Not measured", "unit": "bytes", "thresholds": { "steps": [{ "color": "blue", "value": null }] } } }
     },
     {
       "id": 4,
-      "title": "Inodes Usage",
-      "type": "gauge",
+      "title": "Inodes Used",
+      "type": "stat",
       "gridPos": { "h": 6, "w": 12, "x": 0, "y": 6 },
-      "targets": [{ "expr": "kubelet_volume_stats_inodes_used{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"} / kubelet_volume_stats_inodes{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"} * 100", "refId": "A" }],
-      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 70 }, { "color": "red", "value": 90 }] } } }
+      "targets": [{ "expr": "max(kubecenter_pvc_inodes_used{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\"} and on (namespace, persistentvolumeclaim, volumename) kube_persistentvolumeclaim_info{namespace=\"$namespace\",persistentvolumeclaim=\"$pvc\",volumename!=\"\"})", "refId": "A" }],
+      "fieldConfig": { "defaults": { "noValue": "Not measured", "thresholds": { "steps": [{ "color": "blue", "value": null }] } } }
     }
   ]
 }

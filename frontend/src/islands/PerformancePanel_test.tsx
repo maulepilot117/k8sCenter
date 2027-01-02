@@ -264,6 +264,18 @@ test("a memory chart reads in MiB and GiB and its tooltip shows the first sample
   expect(ticks.some((t) => /GiB$/.test(t ?? ""))).toBe(true);
 });
 
+test("a narrow CPU range renders distinct millicore axis labels", async () => {
+  stubRange((slug) => (slug === "deployments/cpu" ? ["0.008", "0.009"] : null));
+  const root = await mount("deployments");
+  await drawn();
+  const card = chartNamed(root, "CPU Usage (cores)");
+  const labels = [...card.querySelectorAll("text")]
+    .map((tick) => tick.textContent ?? "")
+    .filter((label) => label.endsWith("m"));
+  expect(labels.length).toBeGreaterThan(2);
+  expect(new Set(labels).size).toBe(labels.length);
+});
+
 test("a CPU chart reads in cores", async () => {
   stubRange((slug) => (slug === "deployments/cpu" ? ["0.42", "0.43"] : null));
   const root = await mount("deployments");

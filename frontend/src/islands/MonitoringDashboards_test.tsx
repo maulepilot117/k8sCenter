@@ -162,6 +162,86 @@ test("uses bundled panels, switches resources and bounds the requested time rang
   expect(calls.every((u) => !u.pathname.includes("grafana/proxy"))).toBe(true);
 });
 
+test("PVC capacity follows the binding and absent measurements never become filesystem usage", async () => {
+  await signIn(["admin"]);
+  const path = "dashboards/pvc_detail.json";
+  const embedded = await Bun.file(
+    new URL(`../../../backend/internal/monitoring/${path}`, import.meta.url),
+  ).text();
+  const helm = await Bun.file(
+    new URL(`../../../helm/kubecenter/${path}`, import.meta.url),
+  ).text();
+  expect(JSON.parse(embedded)).toEqual(JSON.parse(helm));
+  const queries: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname.endsWith("/bundled")) return json([JSON.parse(embedded)]);
+    if (url.pathname.endsWith("/status"))
+      return json({ prometheus: { available: true } });
+    const query = url.searchParams.get("query") ?? "";
+    queries.push(query);
+    if (query.startsWith("group by"))
+      return json({
+        result: [
+          {
+            metric: {
+              namespace: "monitoring",
+              persistentvolumeclaim: "storage-loki-0",
+            },
+          },
+          {
+            metric: {
+              namespace: "monitoring",
+              persistentvolumeclaim: "unmeasured",
+            },
+          },
+        ],
+      });
+    const absent =
+      query.includes('persistentvolumeclaim="unmeasured"') &&
+      query.includes("kubecenter_pvc_");
+    const value = query.startsWith("100 *")
+      ? "1.25"
+      : query.includes("kubecenter_pvc_used_bytes")
+        ? "671088640"
+        : query.includes("kubecenter_pvc_inodes_used")
+          ? "990"
+          : "53687091200";
+    return json({ result: absent ? [] : [{ metric: {}, value: [1, value] }] });
+  }) as unknown as typeof fetch;
+  render(<MonitoringDashboards />);
+  await settle();
+  expect(body().getByText("50 GiB")).toBeTruthy();
+  expect(body().getByText("640 MiB")).toBeTruthy();
+  expect(body().getByText("990")).toBeTruthy();
+  expect(queries[0]).toContain("kube_persistentvolumeclaim_info");
+  expect(
+    queries.filter((q) => q.includes("kube_persistentvolume_capacity_bytes")),
+  ).toHaveLength(2);
+  expect(
+    queries.every(
+      (q) => !q.includes("kubelet_volume_stats") && !q.includes("$"),
+    ),
+  ).toBe(true);
+  expect(
+    queries
+      .slice(1)
+      .every(
+        (q) =>
+          q.includes('namespace="monitoring"') &&
+          q.includes('persistentvolumeclaim="storage-loki-0"') &&
+          q.includes("volumename"),
+      ),
+  ).toBe(true);
+  fireEvent.change(body().getByLabelText("PVC"), {
+    target: { value: "unmeasured" },
+  });
+  await settle();
+  expect(body().getByText("50 GiB")).toBeTruthy();
+  expect(body().getAllByText("Not measured")).toHaveLength(3);
+  expect(body().queryByText("640 MiB")).toBeNull();
+});
+
 test("interpolation requires names and escapes dotted workload names only in regexes", () => {
   expect(
     interpolate('pod=~"$deployment-.*",deployment="$deployment"', {

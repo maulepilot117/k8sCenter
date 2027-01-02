@@ -198,9 +198,10 @@ function Detail({ dashboard, kind }: { dashboard: Dashboard; kind: string }) {
       </div>
       {kind === "pvc" && (
         <p className="mb-3 text-xs text-text-secondary">
-          Kubelet reports filesystem capacity and usage. On shared storage such
-          as NFS, these can describe the entire share. Inode usage requires a
-          nonzero inode limit.
+          Capacity comes from the bound volume and may not be an enforced quota.
+          Usage counts allocated blocks in this claim. The read-only collector
+          scans every five minutes. Claims without a recent scan show “Not
+          measured”.
         </p>
       )}
       {selected && names.includes(selected) ? (

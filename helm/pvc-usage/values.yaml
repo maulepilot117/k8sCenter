@@ -1,0 +1,10 @@
+# Install a separate release in the claim's namespace. No cluster-wide discovery.
+claimName: ""
+volumeName: ""
+# Use the workload's non-root UID and GID. Never change the volume's ownership.
+uid: null
+gid: null
+node: ""
+prometheusNamespace: monitoring
+podMonitorLabels: {}
+image: docker.io/library/python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e

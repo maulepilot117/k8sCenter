@@ -14,6 +14,7 @@ import {
   tooltipTimeFormatter,
   type ValueUnit,
   valueDomain,
+  valueTickFormatter,
 } from "./chart-theme.ts";
 
 interface TimeXAxisProps {
@@ -54,7 +55,7 @@ export function ValueYAxis({ unit, values }: ValueYAxisProps) {
   return (
     <YAxis
       domain={valueDomain(values)}
-      tickFormatter={(v: number) => formatValue(v, unit)}
+      tickFormatter={valueTickFormatter(unit, values)}
       tick={AXIS_TICK_STYLE}
       tickLine={false}
       axisLine={false}

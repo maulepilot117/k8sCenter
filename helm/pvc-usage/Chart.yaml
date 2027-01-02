@@ -1,0 +1,6 @@
+apiVersion: v2
+name: pvc-usage
+description: Read-only allocated block accounting for one explicitly selected PVC
+type: application
+version: 0.1.0
+kubeVersion: ">=1.33.0-0"
