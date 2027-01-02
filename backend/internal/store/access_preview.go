@@ -42,7 +42,7 @@ func (s *AccessStore) PreviewShadow(ctx context.Context, actor string, c access.
 		if err != nil {
 			return err
 		}
-		if err := validateSuspensions(ctx, tx, snap, c.Suspend); err != nil {
+		if err := validateSuspensions(ctx, tx, snap, c); err != nil {
 			return err
 		}
 		digest, err := shadowDigest(snap)
@@ -69,25 +69,38 @@ func (s *AccessStore) PreviewShadow(ctx context.Context, actor string, c access.
 	return out, nil
 }
 
-func validateSuspensions(ctx context.Context, tx pgx.Tx, snap access.Snapshot, edits []access.Suspension) error {
-	if len(edits) == 0 {
+func validateSuspensions(ctx context.Context, tx pgx.Tx, snap access.Snapshot, change access.Change) error {
+	if len(change.Suspend) == 0 && len(change.Administrators) == 0 {
 		return nil
 	}
-	var suspended []string
+	if !snap.Managed && len(change.Administrators) > 0 {
+		return access.ErrInvalidChange
+	}
+	excluded, promoted := []string{}, []string{}
 	for _, p := range snap.Principals {
 		if p.Provider != "local" {
 			continue
 		}
-		for _, edit := range edits {
+		for _, edit := range change.Suspend {
 			if edit.PrincipalID == p.ID {
 				p.Suspended = edit.Suspend
 			}
 		}
 		if p.Suspended {
-			suspended = append(suspended, p.Subject)
+			excluded = append(excluded, p.Subject)
+		}
+		for _, edit := range change.Administrators {
+			if edit.PrincipalID != p.ID {
+				continue
+			}
+			if edit.Action == "promote" {
+				promoted = append(promoted, p.Subject)
+			} else {
+				excluded = append(excluded, p.Subject)
+			}
 		}
 	}
-	return checkShadowAdminSuspensions(ctx, tx, suspended)
+	return checkShadowAdminSuspensions(ctx, tx, excluded, promoted, snap.Managed)
 }
 
 // CommitShadow accepts only the persisted actor-bound preview. A retry uses
@@ -145,7 +158,7 @@ func (s *AccessStore) CommitShadow(ctx context.Context, actor, previewID, reques
 		if digest != saved.Snapshot {
 			return ErrAccessStale
 		}
-		if err := validateSuspensions(ctx, tx, snap, saved.Review.Change.Suspend); err != nil {
+		if err := validateSuspensions(ctx, tx, snap, saved.Review.Change); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
@@ -154,7 +167,7 @@ func (s *AccessStore) CommitShadow(ctx context.Context, actor, previewID, reques
 		if !now.Before(saved.Review.ExpiresAt) {
 			return ErrAccessStale
 		}
-		if err := applyShadowChange(ctx, tx, saved.Review, now); err != nil {
+		if err := applyShadowChange(ctx, tx, saved.Review, now, snap); err != nil {
 			return err
 		}
 		// Re-read what PostgreSQL actually stored under the revision fence.
@@ -186,7 +199,7 @@ func (s *AccessStore) CommitShadow(ctx context.Context, actor, previewID, reques
 	return result, nil
 }
 
-func applyShadowChange(ctx context.Context, tx pgx.Tx, r access.Review, now time.Time) error {
+func applyShadowChange(ctx context.Context, tx pgx.Tx, r access.Review, now time.Time, snap access.Snapshot) error {
 	c := r.Change
 	b := &pgx.Batch{}
 	for _, g := range c.CreateGroups {
@@ -201,6 +214,40 @@ func applyShadowChange(ctx context.Context, tx pgx.Tx, r access.Review, now time
 	}
 	for _, e := range c.Suspend {
 		b.Queue("UPDATE access_principals SET suspended=$2 WHERE id=$1", e.PrincipalID, e.Suspend)
+	}
+	// End local step-up grants and fence sign-ins in progress. Revocation
+	// of existing families also happens in this transaction (the suspension
+	// trigger below, or the administrator edit itself).
+	if snap.Managed && len(c.Suspend)+len(c.Administrators) > 0 {
+		ids := map[string]bool{}
+		for _, e := range c.Suspend {
+			ids[e.PrincipalID] = true
+		}
+		for _, e := range c.Administrators {
+			ids[e.PrincipalID] = true
+		}
+		for _, p := range snap.Principals {
+			if p.Provider == "local" && ids[p.ID] {
+				if _, err := bumpSessionEpochTx(ctx, tx, p.Subject, ""); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, edit := range c.Administrators {
+		if !snap.Managed || (edit.Action != "promote" && edit.Action != "demote") {
+			return access.ErrInvalidChange
+		}
+		// Preserve unrelated product roles. The principal UUID, account
+		// and expected previous role must still match the reviewed edit.
+		b.Queue(`WITH ended AS (
+			UPDATE access_sessions SET revoked_at=clock_timestamp() WHERE principal_id=$1 AND revoked_at IS NULL
+		)
+		UPDATE local_users u SET roles=CASE WHEN $2 THEN array_append(u.roles,'admin')
+			ELSE array_remove(u.roles,'admin') END
+		FROM access_principals p WHERE p.id=$1 AND p.provider='local' AND p.subject=u.id
+			AND ('admin'=ANY(u.roles))<>$2 AND (NOT $2 OR NOT p.suspended)`,
+			edit.PrincipalID, edit.Action == "promote")
 	}
 	for _, id := range c.Revoke {
 		b.Queue("UPDATE access_grants SET revoked_at=$2,version=$3 WHERE id=$1 AND revoked_at IS NULL", id, now, r.Revision+1)

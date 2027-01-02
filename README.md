@@ -52,7 +52,15 @@ A web-based Kubernetes management platform that delivers vCenter-level functiona
 - Cilium Network Policy editor with rule table, YAML preview, and dangerous policy warnings
 - Hubble network flow visibility with real-time gRPC-to-WebSocket streaming
 
+## Central user and group access
+
+The opt-in managed hub lets members sign in to k8sCenter once and use assigned namespaces on enrolled clusters without personal kubeconfig files. Local administrators review direct and group grants in **Managed access** at `/settings/access`. The web UI supports reads and selected scale operations. Mobile access is read-only. Administrators need a separate assignment to work with workloads.
+
+Start with the [rollout and recovery guide](docs/central-access-rollout.md) and [target bootstrap](docs/target-bootstrap.md). Use a dedicated pilot installation. Activation changes the available routes for the entire hub and blocks a return to legacy startup. The pilot excludes cluster-wide workload grants, general resource editing, exec, streams, proxies and background integrations.
+
 ## Remote cluster support
+
+This section describes standard mode. See the [managed catalog](docs/target-bootstrap.md#decide-what-to-enroll) for managed mode.
 
 What works against a registered remote cluster, operation by operation. The table mirrors `capabilityOperations` in `backend/internal/server/handle_capabilities.go`, the source the capabilities endpoint and the YAML page read. Each "No" names the guard that refuses the operation, so a reader can check the claim against the code.
 

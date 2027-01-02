@@ -515,6 +515,26 @@ test("registering the required passkey continues to the dashboard on the new ses
   expect(callsTo("GET", "/api/v1/auth/me/passkeys")).toHaveLength(1);
 });
 
+test("required enrollment checks the replacement session before opening managed access", async () => {
+  installWebAuthn();
+  history.pushState({}, "", "/passkey-required");
+  stubServer({
+    list: () => [],
+    routes: {
+      "GET /api/v1/auth/me": () =>
+        data({
+          user: { id: "member", roles: [] },
+          managedAccess: true,
+          rbac: null,
+        }),
+    },
+  });
+  await showRequired();
+  await click("Add passkey");
+  await click("Continue");
+  expect(location.pathname).toBe("/settings/access");
+});
+
 test("a dismissed prompt on the required page stays there", async () => {
   installWebAuthn({
     create: () => Promise.reject(new DOMException("no", "NotAllowedError")),

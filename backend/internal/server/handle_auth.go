@@ -31,7 +31,12 @@ func (s *Server) accountThrottle(w http.ResponseWriter, r *http.Request, purpose
 		return false
 	}
 	key := purpose + ":" + strings.ToLower(username)
-	allowed, retry := s.RateLimiter.CheckKey(key)
+	allowed, retry, err := s.RateLimiter.CheckKeyContext(r.Context(), key)
+	if err != nil {
+		w.Header().Set("Retry-After", "1")
+		clusterRequestError(w, http.StatusServiceUnavailable, "rate check unavailable, retry later")
+		return true
+	}
 	if allowed {
 		return false
 	}
@@ -468,7 +473,12 @@ func (s *Server) revalidateLDAPSession(w http.ResponseWriter, r *http.Request, s
 
 func (s *Server) finishLDAPRefresh(w http.ResponseWriter, r *http.Request, session *auth.RefreshSession, username, providerID string, user *auth.User, err error) (*auth.User, time.Time, string, error) {
 	if s.Pilot != nil && err == nil {
-		identity, ok := user.ShadowIdentity(time.Now())
+		observed, clockErr := s.Pilot.Policy.DirectoryTime(r.Context(), time.Now())
+		if clockErr != nil {
+			clusterRequestError(w, 503, "could not verify directory identity")
+			return nil, time.Time{}, "", clockErr
+		}
+		identity, ok := user.ShadowIdentity(observed)
 		switch {
 		case user != nil && user.ID != session.UserID:
 			err = auth.ErrInvalidCredentials

@@ -286,6 +286,8 @@ export interface RequestTargeting {
    * handler 409s.
    */
   clusterId?: string;
+  /** Apply managed session pinning on shared account routes such as /users. */
+  managedAccess?: boolean;
   /**
    * Set on a request that ends the session's tokens and answers with new
    * ones (`data.accessToken`), such as adding a first passkey. The new token
@@ -371,10 +373,12 @@ async function send(
   path: string,
   options: RequestInit & RequestTargeting,
 ): Promise<Response> {
-  const { clusterId, replacesSession, ...init } = options;
+  const { clusterId, managedAccess, replacesSession, ...init } = options;
   const targetCluster = clusterId ?? selectedCluster.value;
   const managed =
-    path.startsWith("/v1/access/") || path.startsWith("/v1/admin/access/");
+    managedAccess ||
+    path.startsWith("/v1/access/") ||
+    path.startsWith("/v1/admin/access/");
   const managedWrite = managed && !!init.method && init.method !== "GET";
   const originalToken = accessToken;
   // Pin the account before awaiting even an in-flight refresh. Another tab

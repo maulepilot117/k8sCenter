@@ -241,6 +241,23 @@ test("with passkeys, the first admin registers one instead of a password and is 
   body().getByText("Setup complete");
 });
 
+test("managed first sign-in continues to access after setup", async () => {
+  installWebAuthn();
+  setupServer(true);
+  await openAdminStep();
+  type(inputFor("Username"), "root");
+  type(inputFor("Setup token"), "tok-1");
+  await settleClick(passkeyButton() as HTMLElement);
+  globalThis.fetch = (async () =>
+    json({
+      user: { id: "root", roles: ["admin"] },
+      managedAccess: true,
+      rbac: null,
+    })) as unknown as typeof globalThis.fetch;
+  await settleClick(body().getByRole("button", { name: "Go to dashboard" }));
+  expect(location.pathname).toBe("/settings/access");
+});
+
 test("a refused passkey setup shows the server's message and stays on the step", async () => {
   installWebAuthn();
   setupServer(

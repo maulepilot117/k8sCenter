@@ -191,7 +191,15 @@ shape, origin on the RP ID). */}}
 
 {{- $ai := .Values.ai | default dict -}}
 {{- $pilot := (.Values.access | default dict).pilot | default dict -}}
+{{- if eq (int $pilot.backendReplicas) 2 -}}
+{{- if not (and $pilot.enabled $pilot.sharedStateVerified .Values.auth.existingSecret (trim .Values.externalDatabase.host) (not .Values.postgresql.enabled)) -}}
+{{- fail "Two managed backends require an active pilot, sharedStateVerified=true, auth.existingSecret and external PostgreSQL." -}}
+{{- end -}}
+{{- end -}}
 {{- if $pilot.enabled -}}
+{{- if or .Values.backend.config.dev .Values.rbac.impersonationEnabled .Values.rbac.secretsReaderNamespaces -}}
+{{- fail "Managed access pilot requires production mode without legacy impersonation or Secret reader grants." -}}
+{{- end -}}
 {{- if or $ai.enabled .Values.alerting.enabled .Values.ciliumAgent.execEnabled .Values.rubrik.writesEnabled -}}
 {{- fail "Managed access pilot requires AI, alerting, Cilium exec and Rubrik writes disabled." -}}
 {{- end -}}

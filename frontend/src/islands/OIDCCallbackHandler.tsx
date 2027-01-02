@@ -7,7 +7,7 @@ import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 /**
  * Handles the post-OIDC-callback token exchange.
  * Reads the access token from the httpOnly cookie via a BFF endpoint,
- * stores it in memory, and redirects to the dashboard.
+ * stores it in memory, and redirects to the session's landing page.
  */
 export default function OIDCCallbackHandler() {
   const [error, setError] = useState("");
@@ -15,9 +15,9 @@ export default function OIDCCallbackHandler() {
   useEffect(() => {
     if (!IS_BROWSER) return;
 
-    handleOIDCCallback().then((success) => {
-      if (success) {
-        globalThis.location.href = "/";
+    handleOIDCCallback().then((destination) => {
+      if (destination) {
+        globalThis.location.href = destination;
       } else {
         setError("Authentication failed. Please try again.");
       }

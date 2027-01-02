@@ -107,6 +107,77 @@ test("pending targets reappear with their generation and can be cancelled", asyn
   );
 });
 
+test("administrator changes are local-only and require an explicit review", async () => {
+  const people = [
+    { ID: "member", Provider: "local", DisplayName: "Member" },
+    { ID: "directory", Provider: "oidc", DisplayName: "Directory member" },
+    {
+      ID: "admin",
+      Provider: "local",
+      DisplayName: "Admin",
+      PlatformAdmin: true,
+    },
+    {
+      ID: "suspended",
+      Provider: "local",
+      DisplayName: "Paused",
+      Suspended: true,
+    },
+    {
+      ID: "deleted",
+      Provider: "local",
+      DisplayName: "Gone",
+      Suspended: true,
+      Deleted: true,
+    },
+  ];
+  const writes: unknown[] = [];
+  mount((path, opts) => {
+    if (path === "access/targets") return data([]);
+    if (opts.method === "POST") {
+      const change = JSON.parse(String(opts.body));
+      writes.push(change);
+      return path === "admin/access/preview"
+        ? data({
+            ID: "review",
+            Revision: 3,
+            ExpiresAt: new Date(Date.now() + 60000).toISOString(),
+            Change: change,
+          })
+        : data({ revision: 4 });
+    }
+    const items = path === "admin/access/principals" ? people : [];
+    return data({
+      items,
+      total: items.length,
+      installationId: "test",
+      revision: 3,
+    });
+  }, true);
+  await settle();
+  fireEvent.click(body().getByText("Directory"));
+  await settle();
+  expect(body().getByText("Reactivate")).toBeTruthy();
+  expect(body().getByText("Remove administrator access")).toBeTruthy();
+  fireEvent.click(body().getByText("Make administrator"));
+  fireEvent.input(body().getByLabelText("Reason"), {
+    target: { value: "Coverage" },
+  });
+  fireEvent.click(body().getByText("Preview impact"));
+  await settle();
+  expect(writes).toEqual([
+    {
+      Administrators: [{ PrincipalID: "member", Action: "promote" }],
+      Reason: "Coverage",
+    },
+  ]);
+  expect(body().getByText("Member → Platform administrator")).toBeTruthy();
+  expect(body().getByText(/ends the user's sessions/)).toBeTruthy();
+  fireEvent.click(body().getByText("Confirm change"));
+  await settle();
+  expect(writes[1]).toEqual({ previewId: "review" });
+});
+
 test("API origin must include a port and no trailing slash", async () => {
   const writes: string[] = [];
   mount((path, opts) => {
@@ -213,6 +284,7 @@ test("administrator previews a local group and commits the reviewed ID with a re
       if (path.endsWith("preview"))
         return data({
           ID: "pv",
+          Change: JSON.parse(String(opts.body)),
           Revision: 5,
           ExpiresAt: new Date(Date.now() + 60000).toISOString(),
         });

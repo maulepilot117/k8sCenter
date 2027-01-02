@@ -36,6 +36,14 @@ func scanEnrollmentLink(row pgx.Row) (auth.EnrollmentLink, error) {
 // stores the new one. The owner row is locked first (KTD20), so concurrent
 // issues for one account serialize and leave exactly one active link.
 func (s *PasskeyStore) IssueEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) (auth.EnrollmentLink, error) {
+	return s.issueLink(ctx, userID, tokenHash, purpose, issuedBy, false)
+}
+
+func (s *PasskeyStore) IssuePendingEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, issuedBy string) (auth.EnrollmentLink, error) {
+	return s.issueLink(ctx, userID, tokenHash, auth.LinkPurposeEnroll, issuedBy, true)
+}
+
+func (s *PasskeyStore) issueLink(ctx context.Context, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string, pendingOnly bool) (auth.EnrollmentLink, error) {
 	if err := validateEnrollmentLinkRequest(tokenHash, purpose, issuedBy); err != nil {
 		return auth.EnrollmentLink{}, err
 	}
@@ -46,13 +54,24 @@ func (s *PasskeyStore) IssueEnrollmentLink(ctx context.Context, userID string, t
 	}
 	defer tx.Rollback(ctx)
 
-	var locked string
-	err = tx.QueryRow(ctx, `SELECT id FROM local_users WHERE id = $1 FOR UPDATE`, userID).Scan(&locked)
+	var hasPassword bool
+	err = tx.QueryRow(ctx, `SELECT password_phc IS NOT NULL FROM local_users WHERE id = $1 FOR UPDATE`, userID).Scan(&hasPassword)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.EnrollmentLink{}, auth.ErrUserNotFound
 	}
 	if err != nil {
 		return auth.EnrollmentLink{}, fmt.Errorf("locking user: %w", err)
+	}
+	if pendingOnly {
+		// A redemption may have committed while we waited for the user lock.
+		// Read credentials in a new statement so its snapshot sees that commit.
+		var hasPasskey bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM webauthn_credentials WHERE user_id=$1)`, userID).Scan(&hasPasskey); err != nil {
+			return auth.EnrollmentLink{}, fmt.Errorf("checking pending enrollment: %w", err)
+		}
+		if hasPassword || hasPasskey {
+			return auth.EnrollmentLink{}, auth.ErrEnrollmentComplete
+		}
 	}
 	link, err := insertEnrollmentLinkTx(ctx, tx, userID, tokenHash, purpose, issuedBy)
 	if err != nil {

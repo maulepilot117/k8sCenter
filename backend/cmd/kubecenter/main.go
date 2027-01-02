@@ -153,15 +153,51 @@ func main() {
 		"go", v.GoVersion,
 	)
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	dir, configured := os.LookupEnv("KUBECENTER_ACCESS_PILOT_DIR")
+	if configured && strings.TrimSpace(dir) == "" {
+		logger.Error("managed access directory is empty")
+		os.Exit(1)
+	}
+	if err := runBackend(ctx, cfg, dir, logger); err != nil {
+		logger.Error("backend stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func runBackend(ctx context.Context, cfg *config.Config, dir string, logger *slog.Logger) error {
+	if cfg.Database.URL == "" {
+		return errors.New("database is required for local user accounts")
+	}
+	ordinaryMax, aiMax := aiPoolSizes(cfg)
+	db, err := appstore.New(ctx, cfg.Database.URL, ordinaryMax, int32(cfg.Database.MinConns), logger)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if dir != "" {
+		return runPilot(ctx, cfg, db, dir, logger)
+	}
+	// Refuse rollback before touching Kubernetes, launching workers or
+	// dispatching a single legacy request. PostgreSQL failure is fatal.
+	if err := appstore.NewAccessStore(db.Pool).ConfigurePilot(ctx, false); err != nil {
+		return err
+	}
+	runLegacy(ctx, cfg, db, aiMax, logger)
+	return nil
+}
+
+func runLegacy(parent context.Context, cfg *config.Config, db *appstore.DB, aiMax int32, logger *slog.Logger) {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+
 	// Initialize Kubernetes client
 	k8sClient, err := k8s.NewClientFactory(cfg.ClusterID, cfg.Dev, logger)
 	if err != nil {
 		logger.Error("failed to initialize kubernetes client", "error", err)
 		os.Exit(1)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
 
 	// Start cache sweeper for impersonating clients
 	k8sClient.StartCacheSweeper(ctx)
@@ -227,129 +263,114 @@ func main() {
 	var aiPool *pgxpool.Pool
 	var clusterMetricsStore *appstore.ClusterMetricsStore
 	var clusterLogsStore *appstore.ClusterLogsStore
-	if cfg.Database.URL != "" {
-		ordinaryMax, aiMax := aiPoolSizes(cfg)
-		db, err := appstore.New(ctx, cfg.Database.URL, ordinaryMax, int32(cfg.Database.MinConns), logger)
-		if err != nil {
-			logger.Error("failed to connect to database, falling back to slog audit", "error", err)
-			auditLogger = audit.NewSlogLogger(logger)
-		} else {
-			auditStore := audit.NewPostgresStore(db.Pool)
-			pgLogger := audit.NewPostgresLogger(auditStore, logger)
-			auditLogger = pgLogger
-			logger.Info("audit logging to PostgreSQL", "retentionDays", cfg.Audit.RetentionDays)
+	{
+		auditStore := audit.NewPostgresStore(db.Pool)
+		pgLogger := audit.NewPostgresLogger(auditStore, logger)
+		auditLogger = pgLogger
+		logger.Info("audit logging to PostgreSQL", "retentionDays", cfg.Audit.RetentionDays)
 
-			// Initialize settings, user, and cluster stores
-			dbPing = db.Ping
-			dbPool = db.Pool
-			aiStore, aiPool = openAIStore(ctx, db, cfg, aiMax)
-			if aiPool != nil {
-				defer aiPool.Close()
-			}
-			rotateAI := aiStore != nil && cfg.AI.KeyFile != ""
-			if aiStore != nil {
-				if router := initAIRouter(aiStore, cfg.AI, k8sClient.BaseConfig().Host); router != nil {
-					aiService = &ai.Service{Store: aiStore, Audit: aiStore, Usage: aiStore, Router: router}
-					aiService.Agents = &ai.Registry{Store: aiStore, Tools: ai.NativeTools(), Validate: aiService.ValidateAgentPublication}
-				}
-			} else {
-				// Expiry is independent of provider access and key availability.
-				// This keyless store is never exposed to the HTTP service.
-				aiStore = appstore.NewAIStore(db, cfg.ClusterID, "")
-			}
-			userStore = appstore.NewUserStore(db.Pool)
-			encKey := cfg.DataEncryptionKey()
-			settingsService = appstore.NewSettingsService(db.Pool, encKey)
-			clusterStore = appstore.NewClusterStore(db.Pool, encKey)
-			if aiService != nil {
-				aiService.Router.Destinations.ControlPlanes = aiControlPlanes(clusterStore)
-			}
-			// Metrics binding tokens use the same master secret as cluster
-			// credentials.
-			clusterMetricsStore = appstore.NewClusterMetricsStore(db.Pool, encKey)
-			clusterLogsStore = appstore.NewClusterLogsStore(db.Pool, encKey)
-			complianceStore = appstore.NewComplianceStore(db.Pool)
-			complianceIdentityStore = appstore.NewComplianceIdentityStore(db.Pool)
-
-			// Register local cluster
-			apiServerHost := "in-cluster"
-			if cfg.Dev {
-				apiServerHost = "kubeconfig"
-			}
-			if err := clusterStore.EnsureLocal(ctx, cfg.ClusterID, apiServerHost); err != nil {
-				logger.Error("failed to register local cluster", "error", err)
-			}
-
-			// Audit retention: one sweep at start, then daily. Pods restart on
-			// every deploy, so a sweep that only ran 24h after start never ran.
-			go recoverutil.Safe(logger, "audit retention", func() {
-				sweep := func(ctx context.Context) {
-					deleted, err := pgLogger.Cleanup(ctx, cfg.Audit.RetentionDays)
-					if err != nil {
-						logger.Error("audit cleanup failed", "error", err)
-					} else if deleted > 0 {
-						logger.Info("audit cleanup completed", "deleted", deleted)
-					}
-				}
-				recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
-				ticker := time.NewTicker(24 * time.Hour)
-				defer ticker.Stop()
-				aiTimer := time.NewTimer(0)
-				defer aiTimer.Stop()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case <-aiTimer.C:
-						next := time.Minute
-						recoverutil.Tick(ctx, logger, "AI record maintenance", func(ctx context.Context) {
-							behind := maintainAI(ctx, logger, aiStore, rotateAI)
-							if err := aiStore.PurgeThreads(ctx); err != nil {
-								logger.Warn("AI history purge failed")
-							}
-							if err := aiStore.PurgeKnowledge(ctx); err != nil {
-								logger.Warn("AI knowledge purge failed")
-							}
-							if err := aiStore.PurgeWorkflows(ctx); err != nil {
-								logger.Warn("AI workflow cleanup failed")
-							}
-							if err := aiStore.PurgePlans(ctx); err != nil {
-								logger.Warn("AI preview purge failed")
-							}
-							if err := aiStore.PurgeJobContent(ctx); err != nil {
-								logger.Warn("AI job content purge failed")
-							}
-							if err := aiStore.PurgeMonitors(ctx); err != nil {
-								logger.Warn("AI monitor purge failed")
-							}
-							moreTrials, err := aiStore.PurgeSimulations(ctx)
-							if err != nil {
-								logger.Warn("AI simulation cleanup failed")
-							}
-							if !cfg.AI.Enabled && !behind && !moreTrials && err == nil {
-								next = time.Hour
-							}
-						})
-						aiTimer.Reset(next)
-					case <-ticker.C:
-						recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
-					}
-				}
-			})
-
-			// Close database on shutdown
-			defer db.Close()
+		// Initialize settings, user, and cluster stores
+		dbPing = db.Ping
+		dbPool = db.Pool
+		aiStore, aiPool = openAIStore(ctx, db, cfg, aiMax)
+		if aiPool != nil {
+			defer aiPool.Close()
 		}
-	} else {
-		auditLogger = audit.NewSlogLogger(logger)
+		rotateAI := aiStore != nil && cfg.AI.KeyFile != ""
+		if aiStore != nil {
+			if router := initAIRouter(aiStore, cfg.AI, k8sClient.BaseConfig().Host); router != nil {
+				aiService = &ai.Service{Store: aiStore, Audit: aiStore, Usage: aiStore, Router: router}
+				aiService.Agents = &ai.Registry{Store: aiStore, Tools: ai.NativeTools(), Validate: aiService.ValidateAgentPublication}
+			}
+		} else {
+			// Expiry is independent of provider access and key availability.
+			// This keyless store is never exposed to the HTTP service.
+			aiStore = appstore.NewAIStore(db, cfg.ClusterID, "")
+		}
+		userStore = appstore.NewUserStore(db.Pool)
+		encKey := cfg.DataEncryptionKey()
+		settingsService = appstore.NewSettingsService(db.Pool, encKey)
+		clusterStore = appstore.NewClusterStore(db.Pool, encKey)
+		if aiService != nil {
+			aiService.Router.Destinations.ControlPlanes = aiControlPlanes(clusterStore)
+		}
+		// Metrics binding tokens use the same master secret as cluster
+		// credentials.
+		clusterMetricsStore = appstore.NewClusterMetricsStore(db.Pool, encKey)
+		clusterLogsStore = appstore.NewClusterLogsStore(db.Pool, encKey)
+		complianceStore = appstore.NewComplianceStore(db.Pool)
+		complianceIdentityStore = appstore.NewComplianceIdentityStore(db.Pool)
+
+		// Register local cluster
+		apiServerHost := "in-cluster"
+		if cfg.Dev {
+			apiServerHost = "kubeconfig"
+		}
+		if err := clusterStore.EnsureLocal(ctx, cfg.ClusterID, apiServerHost); err != nil {
+			logger.Error("failed to register local cluster", "error", err)
+		}
+
+		// Audit retention: one sweep at start, then daily. Pods restart on
+		// every deploy, so a sweep that only ran 24h after start never ran.
+		go recoverutil.Safe(logger, "audit retention", func() {
+			sweep := func(ctx context.Context) {
+				deleted, err := pgLogger.Cleanup(ctx, cfg.Audit.RetentionDays)
+				if err != nil {
+					logger.Error("audit cleanup failed", "error", err)
+				} else if deleted > 0 {
+					logger.Info("audit cleanup completed", "deleted", deleted)
+				}
+			}
+			recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
+			ticker := time.NewTicker(24 * time.Hour)
+			defer ticker.Stop()
+			aiTimer := time.NewTimer(0)
+			defer aiTimer.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-aiTimer.C:
+					next := time.Minute
+					recoverutil.Tick(ctx, logger, "AI record maintenance", func(ctx context.Context) {
+						behind := maintainAI(ctx, logger, aiStore, rotateAI)
+						if err := aiStore.PurgeThreads(ctx); err != nil {
+							logger.Warn("AI history purge failed")
+						}
+						if err := aiStore.PurgeKnowledge(ctx); err != nil {
+							logger.Warn("AI knowledge purge failed")
+						}
+						if err := aiStore.PurgeWorkflows(ctx); err != nil {
+							logger.Warn("AI workflow cleanup failed")
+						}
+						if err := aiStore.PurgePlans(ctx); err != nil {
+							logger.Warn("AI preview purge failed")
+						}
+						if err := aiStore.PurgeJobContent(ctx); err != nil {
+							logger.Warn("AI job content purge failed")
+						}
+						if err := aiStore.PurgeMonitors(ctx); err != nil {
+							logger.Warn("AI monitor purge failed")
+						}
+						moreTrials, err := aiStore.PurgeSimulations(ctx)
+						if err != nil {
+							logger.Warn("AI simulation cleanup failed")
+						}
+						if !cfg.AI.Enabled && !behind && !moreTrials && err == nil {
+							next = time.Hour
+						}
+					})
+					aiTimer.Reset(next)
+				case <-ticker.C:
+					recoverutil.Tick(ctx, logger, "audit retention sweep", sweep)
+				}
+			}
+		})
+
 	}
 
 	// Initialize auth components (after DB so userStore is available)
 	tokenManager := auth.NewTokenManager(jwtSecret)
-	if userStore == nil {
-		logger.Error("database is required for local user accounts — cannot start without PostgreSQL")
-		os.Exit(1)
-	}
 	localAuth := auth.NewLocalProvider(userStore, logger)
 	var shadowInventory server.ShadowInventory
 	if cfg.Auth.ShadowInventoryEnabled {
@@ -426,31 +447,12 @@ func main() {
 	}
 	rbacChecker := auth.NewRBACChecker(k8sClient, logger)
 	oidcStateStore := auth.NewOIDCStateStore()
-	if os.Getenv("KUBECENTER_ACCESS_PILOT_DIR") != "" {
-		oidcStateStore = appstore.NewAccessOIDCStateStore(dbPool, cfg.DataEncryptionKey())
-	}
 	oidcStateStore.StartCleanup(ctx, time.Minute)
 
-	// Create auth provider registry
-	authRegistry := auth.NewProviderRegistry()
-	authRegistry.RegisterCredential("local", "Local Accounts", localAuth)
-
-	// Register configured OIDC providers
-	for _, oidcCfg := range cfg.Auth.OIDC {
-		oidcProvider, err := auth.NewOIDCProvider(ctx, oidcCfg, oidcStateStore, logger)
-		if err != nil {
-			logger.Error("failed to initialize OIDC provider", "id", oidcCfg.ID, "error", err)
-			continue
-		}
-		authRegistry.RegisterOIDC(oidcCfg.ID, oidcProvider)
-		logger.Info("registered OIDC provider", "id", oidcCfg.ID, "issuer", oidcCfg.IssuerURL)
-	}
-
-	// Register configured LDAP providers
-	for _, ldapCfg := range cfg.Auth.LDAP {
-		ldapProvider := auth.NewLDAPProvider(ldapCfg, logger)
-		authRegistry.RegisterCredential(ldapCfg.ID, ldapCfg.DisplayName, ldapProvider)
-		logger.Info("registered LDAP provider", "id", ldapCfg.ID, "url", ldapCfg.URL)
+	authRegistry, err := buildAuthRegistry(ctx, cfg.Auth, localAuth, oidcStateStore, logger, false)
+	if err != nil {
+		logger.Error("failed to initialize authentication", "error", err)
+		os.Exit(1)
 	}
 
 	var rateLimiter *middleware.RateLimiter
@@ -534,11 +536,6 @@ func main() {
 	}
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
 	clusterRouter.SetPrivateEndpoints(privateEndpoints)
-	pilot, err := preparePilot(os.Getenv("KUBECENTER_ACCESS_PILOT_DIR"), appstore.NewAccessStore(dbPool), clusterStore, clusterRouter, k8sClient.BaseConfig(), cfg.AI.Enabled)
-	if err != nil {
-		logger.Error("invalid managed access configuration", "error", err)
-		os.Exit(1)
-	}
 	if aiService != nil {
 		aiService.Clients = clusterRouter
 		aiService.Session = server.NewAISessionResolver(sessions, authRegistry, userStore, passkeyService, settingsService, logger)
@@ -738,9 +735,7 @@ func main() {
 
 	// Cluster health probing — background goroutine
 	var clusterProber *k8s.ClusterProber
-	// Pilot readiness is based solely on current agent observations,
-	// including for targets migrated from legacy token registrations.
-	if clusterStore != nil && pilot.access == nil {
+	if clusterStore != nil {
 		clusterProber = k8s.NewClusterProber(clusterStore, dbEncKey, nil, logger)
 		clusterProber.SetPrivateEndpoints(privateEndpoints)
 		// Background status probe of the local record; not a user request, so
@@ -1435,7 +1430,6 @@ func main() {
 
 	// Create HTTP server
 	srv := server.New(server.Deps{
-		Pilot:                  pilot.access,
 		AI:                     aiService,
 		Monitors:               monitors,
 		Config:                 cfg,
@@ -1521,10 +1515,6 @@ func main() {
 	// Start HTTP server — use errCh instead of os.Exit in goroutine
 	// to avoid bypassing defers
 	errCh := make(chan error, 2)
-	if err := pilot.start(ctx, errCh); err != nil {
-		logger.Error("cannot activate access policy", "error", err)
-		os.Exit(1)
-	}
 	go func() {
 		logger.Info("http server listening", "port", cfg.Server.Port)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1546,11 +1536,6 @@ func main() {
 	// Graceful shutdown
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 	defer cancel()
-	if pilot.listener != nil {
-		if err := pilot.listener.Shutdown(shutdownCtx); err != nil {
-			logger.Error("managed sync shutdown", "error", err)
-		}
-	}
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown error", "error", err)

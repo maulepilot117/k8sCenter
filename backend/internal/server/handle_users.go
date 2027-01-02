@@ -130,6 +130,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, role := range roles {
+		if s.Pilot != nil && role == "admin" {
+			clusterRequestError(w, http.StatusBadRequest, "create a member first, then review administrator access in Directory")
+			return
+		}
 		if !validRoles[role] {
 			writeJSON(w, http.StatusBadRequest, api.Response{
 				Error: &api.APIError{Code: 400, Message: "invalid role: " + role + " (allowed: admin, viewer)"},
@@ -181,7 +185,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		"roles":       user.Roles,
 	}
 	if passkeysOn {
-		link, err := s.issueEnrollmentLink(r, caller, user.ID)
+		link, err := s.issueEnrollmentLink(r, caller, user.ID, true)
 		if err != nil {
 			// The account exists; an admin issues its link from the user list.
 			s.Logger.Error("issuing a new user's enrollment link", "error", err)
@@ -235,6 +239,25 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		listed[i].SignInMethod = auth.DeriveSignInMethod(u.PasswordPHC != nil, pk.Count)
 		listed[i].PasskeyCount = &pk.Count
 		listed[i].PasskeyLastUsedAt = pk.LastUsedAt
+	}
+	if s.Pilot != nil {
+		// The public provider list deliberately falls back to password sign-in
+		// on a settings outage. Account creation needs an authoritative answer.
+		available, err := s.passkeysOn(r.Context())
+		if err != nil {
+			s.writePasskeysUnreadable(w, err)
+			return
+		}
+		if available && usage == nil {
+			clusterRequestError(w, http.StatusServiceUnavailable, "could not check pending enrollments")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, struct {
+			Data     []listedUser          `json:"data"`
+			Metadata authProvidersMetadata `json:"metadata"`
+		}{listed, authProvidersMetadata{Total: len(listed), PasskeysAvailable: available}})
+		return
 	}
 	writeJSON(w, http.StatusOK, api.Response{
 		Data:     listed,

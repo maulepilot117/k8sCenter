@@ -128,7 +128,15 @@ export default function EnrollPasskey() {
       if (superseded()) return;
       setAccessToken(tokens.accessToken);
       await syncAcceptedPasskeys();
-      globalThis.location.href = "/";
+      if (superseded()) return;
+      // The one-time link has been consumed. If the session module cannot
+      // load, offer sign-in with the new passkey instead of retrying the link.
+      const session = await import("@/lib/auth.ts").catch(() => null);
+      if (superseded()) return;
+      const destination = session
+        ? await session.signInDestination()
+        : "/login";
+      if (!superseded()) globalThis.location.href = destination;
       return;
     } catch (err) {
       if (superseded()) return;

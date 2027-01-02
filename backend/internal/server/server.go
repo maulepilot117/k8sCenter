@@ -252,6 +252,8 @@ func (s *Server) alertSecurity(ctx context.Context, userID string, event notific
 type Deps struct {
 	Pilot           *ManagedAccess
 	ShadowInventory ShadowInventory
+	// Managed hubs watch only frontend EndpointSlices for client IP trust.
+	FrontendPeers func(net.IP) bool
 	// ComplianceIdentityStore and RemoteComplianceRecorder are nil without a
 	// database; New wires them into the server seams only when non-nil.
 	ComplianceIdentityStore  *store.ComplianceIdentityStore
@@ -669,7 +671,7 @@ func New(deps Deps) *Server {
 	// The frontend BFF's own pods are trusted too, by their live IPs: the
 	// BFF relays the browser's address in X-Real-IP, so without this every
 	// browser shared the BFF pod's rate-limit bucket.
-	var frontendPeers func(net.IP) bool
+	frontendPeers := deps.FrontendPeers
 	if ns, name, ok := strings.Cut(deps.Config.Server.FrontendService, "/"); ok && deps.Informers != nil {
 		frontendPeers = middleware.ServicePeers(deps.Informers.EndpointSlices().EndpointSlices(ns), name)
 	}

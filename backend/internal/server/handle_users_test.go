@@ -734,6 +734,37 @@ func listUsers(t *testing.T, srv *Server, token string) (map[string]listedUserFi
 	return rows, w.Body.String()
 }
 
+func TestManagedListUsersEnrollmentSettings(t *testing.T) {
+	srv := testServer(t)
+	srv.Pilot = &ManagedAccess{}
+	srv.PasskeyAccounts = &fakePasskeyAccounts{}
+	check := func(status int, available string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.handleListUsers(w, httptest.NewRequest(http.MethodGet, "/api/v1/users", nil))
+		var result struct {
+			Metadata map[string]json.RawMessage `json:"metadata"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != status || string(result.Metadata["passkeysAvailable"]) != available {
+			t.Fatalf("unexpected user listing %d %s", w.Code, w.Body.String())
+		}
+	}
+	srv.Passkeys = passkeysBoundTo("", nil, emptyStore())
+	check(http.StatusOK, "false")
+	srv.Passkeys = passkeysBoundTo("example.com", []string{"https://example.com"}, emptyStore())
+	check(http.StatusOK, "true")
+	srv.PasskeyAccounts = &fakePasskeyAccounts{usageErr: errors.New("unavailable")}
+	check(http.StatusServiceUnavailable, "")
+	srv.PasskeyAccounts = &fakePasskeyAccounts{}
+	srv.Passkeys = passkeysUnreadable(emptyStore())
+	check(http.StatusServiceUnavailable, "")
+	srv.Pilot = nil
+	check(http.StatusOK, "")
+}
+
 // Covers U16's user list: each account's sign-in method is derived (KTD4:
 // any passkey wins, no password and no passkey is awaiting enrollment),
 // with its passkey count and latest use.

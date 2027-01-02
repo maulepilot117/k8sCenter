@@ -52,11 +52,26 @@ func HashEnrollmentToken(token string) ([]byte, error) {
 // earlier one, and returns its token. The token is shown once and never
 // stored or logged.
 func (s *Service) IssueEnrollmentLink(ctx context.Context, userID string, purpose auth.EnrollmentLinkPurpose, issuedBy string) (string, auth.EnrollmentLink, error) {
+	return s.issueLink(ctx, userID, purpose, issuedBy, false)
+}
+
+// IssuePendingEnrollmentLink replaces a first-sign-in link only while the
+// account is still waiting for its first credential.
+func (s *Service) IssuePendingEnrollmentLink(ctx context.Context, userID, issuedBy string) (string, auth.EnrollmentLink, error) {
+	return s.issueLink(ctx, userID, auth.LinkPurposeEnroll, issuedBy, true)
+}
+
+func (s *Service) issueLink(ctx context.Context, userID string, purpose auth.EnrollmentLinkPurpose, issuedBy string, pendingOnly bool) (string, auth.EnrollmentLink, error) {
 	token, hash, err := NewEnrollmentToken()
 	if err != nil {
 		return "", auth.EnrollmentLink{}, err
 	}
-	link, err := s.store.IssueEnrollmentLink(ctx, userID, hash, purpose, issuedBy)
+	var link auth.EnrollmentLink
+	if pendingOnly {
+		link, err = s.store.IssuePendingEnrollmentLink(ctx, userID, hash, issuedBy)
+	} else {
+		link, err = s.store.IssueEnrollmentLink(ctx, userID, hash, purpose, issuedBy)
+	}
 	if err != nil {
 		return "", auth.EnrollmentLink{}, err
 	}

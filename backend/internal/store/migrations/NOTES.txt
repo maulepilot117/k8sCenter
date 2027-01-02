@@ -1798,3 +1798,19 @@ KUBECENTER_ROLLBACK_DATABASE_URL as for 000045 before running from backend/
 
 Unset the variable and verify one clean version 67 row. Rollback refuses
 to remove the binding while any session-bound approval exists.
+
+000069 through 000075  Central access
+
+69 adds shadow principals, groups, memberships, catalog, policy changes and
+desired work. 70 adds pending registrations and credential pins. 71 adds
+the one-way pilot latch, request credentials and reconciliation leases.
+72 and 73 persist managed refresh families and OIDC callback state. 74 adds
+shared login limits. 75 pins the cluster identity and shared configuration
+at managed startup. Run migrations on the primary before admitting users.
+
+Back up the database and keep keys separately before upgrading. Drain every
+old process before activation. The first managed login requires fresh
+authentication. After activation keep the schema and latch. Downgrade only
+to a managed build that enforces the same pins and authorization rules.
+Never force down migrations or reuse an old session database. Follow
+docs/central-access-rollout.md for offline repinning and quarantine.

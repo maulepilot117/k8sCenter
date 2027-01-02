@@ -18,8 +18,15 @@ metadata:
     {{- include "kubecenter.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
-  replicas: {{ .Values.replicaCount }}
-  {{- if or $ai.enabled $pilot.enabled }}
+  replicas: {{ if $pilot.enabled }}{{ $pilot.backendReplicas | default 1 }}{{ else }}{{ .Values.replicaCount }}{{ end }}
+  {{- if and $pilot.enabled (eq (int $pilot.backendReplicas) 2) }}
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- else if or $ai.enabled $pilot.enabled }}
   {{- /* Avoid overlapping in-memory worker state or managed request credentials. */}}
   strategy:
     type: Recreate

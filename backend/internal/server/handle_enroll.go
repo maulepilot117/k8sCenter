@@ -76,12 +76,18 @@ func (s *Server) enrollOrigin(ctx context.Context) (string, error) {
 // behalf, superseding the account's earlier one, and audits the issue
 // (never the token). The caller sets Cache-Control: no-store on the
 // response that carries the link.
-func (s *Server) issueEnrollmentLink(r *http.Request, caller *auth.User, id string) (enrollmentLinkIssued, error) {
+func (s *Server) issueEnrollmentLink(r *http.Request, caller *auth.User, id string, pendingOnly bool) (enrollmentLinkIssued, error) {
 	origin, err := s.enrollOrigin(r.Context())
 	if err != nil {
 		return enrollmentLinkIssued{}, err
 	}
-	token, link, err := s.Passkeys.IssueEnrollmentLink(r.Context(), id, auth.LinkPurposeEnroll, caller.Username)
+	var token string
+	var link auth.EnrollmentLink
+	if pendingOnly {
+		token, link, err = s.Passkeys.IssuePendingEnrollmentLink(r.Context(), id, caller.Username)
+	} else {
+		token, link, err = s.Passkeys.IssueEnrollmentLink(r.Context(), id, auth.LinkPurposeEnroll, caller.Username)
+	}
 	if err != nil {
 		return enrollmentLinkIssued{}, err
 	}
@@ -113,8 +119,17 @@ func (s *Server) handleIssueEnrollmentLink(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	issued, err := s.issueEnrollmentLink(r, caller, chi.URLParam(r, "id"))
+	// Existing recovery clients send no query. An invalid precondition must
+	// never fall through to unrestricted recovery.
+	if r.URL.RawQuery != "" && r.URL.RawQuery != "pendingOnly=1" {
+		clusterRequestError(w, http.StatusBadRequest, "invalid enrollment request")
+		return
+	}
+	issued, err := s.issueEnrollmentLink(r, caller, chi.URLParam(r, "id"), r.URL.RawQuery == "pendingOnly=1")
 	switch {
+	case errors.Is(err, auth.ErrEnrollmentComplete):
+		clusterRequestError(w, http.StatusConflict, "This account is no longer awaiting enrollment. Reopen pending enrollments.")
+		return
 	case errors.Is(err, errNoEnrollOrigin):
 		writePasskeysNotConfigured(w, err.Error())
 		return

@@ -51,6 +51,7 @@ type Principal struct {
 	ID, Provider, Instance, Subject, DisplayName string
 	KubernetesUsername                           string
 	Suspended                                    bool
+	PlatformAdmin, Deleted                       bool
 	ObservedAt                                   time.Time
 	ExpiresAt                                    *time.Time
 }
@@ -80,6 +81,7 @@ type Grant struct {
 type Snapshot struct {
 	InstallationID string
 	Revision       int64
+	Managed        bool
 	Principals     []Principal
 	Groups         []Group
 	Memberships    []Membership

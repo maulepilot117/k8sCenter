@@ -1,15 +1,23 @@
 {{- include "kubecenter.validatePlaceholders" . }}
+{{- $pilot := (.Values.access | default dict).pilot | default dict }}
+{{- if or (not $pilot.enabled) .Values.frontend.enabled }}
+{{- $name := include "kubecenter.fullname" . }}
+{{- if $pilot.enabled }}{{ $name = printf "%s-peers" $name }}{{ end }}
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: {{ if $pilot.enabled }}RoleBinding{{ else }}ClusterRoleBinding{{ end }}
 metadata:
-  name: {{ include "kubecenter.fullname" . }}
+  name: {{ $name }}
+  {{- if $pilot.enabled }}
+  namespace: {{ .Release.Namespace }}
+  {{- end }}
   labels:
     {{- include "kubecenter.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ include "kubecenter.fullname" . }}
+  kind: {{ if $pilot.enabled }}Role{{ else }}ClusterRole{{ end }}
+  name: {{ $name }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "kubecenter.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- end }}

@@ -40,7 +40,15 @@ func (s *Server) startObservedSession(w http.ResponseWriter, user *auth.User, co
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), sessionScopeTimeout)
 		defer cancel()
-		identity, ok := user.ShadowIdentity(at)
+		observed := at
+		if user.Provider != "local" {
+			var err error
+			observed, err = s.Pilot.Policy.DirectoryTime(ctx, at)
+			if err != nil {
+				return "", "", err
+			}
+		}
+		identity, ok := user.ShadowIdentity(observed)
 		if !ok {
 			return "", "", access.ErrUnready
 		}

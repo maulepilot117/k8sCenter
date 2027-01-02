@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import StepRail from "@/components/wizard/StepRail.tsx";
@@ -21,6 +21,25 @@ const STEPS = [
   { label: "Admin account" },
   { label: "Review" },
 ];
+
+function SetupField({
+  label,
+  children,
+  ...input
+}: ComponentProps<"input"> & { id: string; label: ReactNode }) {
+  return (
+    <div>
+      <label
+        htmlFor={input.id}
+        className="mb-1 block text-sm font-medium text-text-secondary"
+      >
+        {label}
+      </label>
+      <input {...input} className={FORM_CONTROL_CLASS} />
+      {children}
+    </div>
+  );
+}
 
 export default function SetupWizard() {
   const isClient = useIsClient();
@@ -197,95 +216,60 @@ export default function SetupWizard() {
           <h2 className="text-lg font-medium text-text-primary">
             Create admin account
           </h2>
-          <div>
-            <label
-              htmlFor="setup-username"
-              className="mb-1 block text-sm font-medium text-text-secondary"
-            >
-              Username
-            </label>
-            <input
-              type="text"
-              id="setup-username"
-              value={username}
-              onChange={(e) => setUsername(e.currentTarget.value)}
-              className={FORM_CONTROL_CLASS}
-            />
-          </div>
+          <SetupField
+            label="Username"
+            type="text"
+            id="setup-username"
+            value={username}
+            onChange={(e) => setUsername(e.currentTarget.value)}
+          />
           {passkeyPath ? (
-            <div>
-              <label
-                htmlFor="setup-passkey-name"
-                className="mb-1 block text-sm font-medium text-text-secondary"
-              >
-                Passkey name
-              </label>
-              <input
-                type="text"
-                id="setup-passkey-name"
-                value={passkeyName}
-                maxLength={64}
-                onChange={(e) => setPasskeyName(e.currentTarget.value)}
-                className={FORM_CONTROL_CLASS}
-              />
+            <SetupField
+              label="Passkey name"
+              type="text"
+              id="setup-passkey-name"
+              value={passkeyName}
+              maxLength={64}
+              onChange={(e) => setPasskeyName(e.currentTarget.value)}
+            >
               <p className="mt-1 text-xs text-text-muted">
                 You will sign in with this passkey instead of a password. The
                 k8sCenter mobile app cannot sign in with a passkey yet.
               </p>
-            </div>
+            </SetupField>
           ) : (
             <>
-              <div>
-                <label
-                  htmlFor="setup-password"
-                  className="mb-1 block text-sm font-medium text-text-secondary"
-                >
-                  Password
-                </label>
-                <input
-                  type="password"
-                  id="setup-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.currentTarget.value)}
-                  className={FORM_CONTROL_CLASS}
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="setup-confirm-password"
-                  className="mb-1 block text-sm font-medium text-text-secondary"
-                >
-                  Confirm password
-                </label>
-                <input
-                  type="password"
-                  id="setup-confirm-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.currentTarget.value)}
-                  className={FORM_CONTROL_CLASS}
-                />
-              </div>
+              <SetupField
+                label="Password"
+                type="password"
+                id="setup-password"
+                value={password}
+                onChange={(e) => setPassword(e.currentTarget.value)}
+              />
+              <SetupField
+                label="Confirm password"
+                type="password"
+                id="setup-confirm-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.currentTarget.value)}
+              />
             </>
           )}
-          <div>
-            <label
-              htmlFor="setup-token"
-              className="mb-1 block text-sm font-medium text-text-secondary"
-            >
-              Setup token
-              <span className="ml-1 text-xs text-text-muted">
-                (if configured)
-              </span>
-            </label>
-            <input
-              type="password"
-              id="setup-token"
-              value={setupToken}
-              onChange={(e) => setSetupToken(e.currentTarget.value)}
-              placeholder="Leave empty if not required"
-              className={FORM_CONTROL_CLASS}
-            />
-          </div>
+          <SetupField
+            label={
+              <>
+                Setup token
+                <span className="ml-1 text-xs text-text-muted">
+                  (if configured)
+                </span>
+              </>
+            }
+            type="password"
+            id="setup-token"
+            value={setupToken}
+            onChange={(e) => setSetupToken(e.currentTarget.value)}
+            placeholder="Leave empty if not required"
+          />
           <div className="flex justify-end pt-2">
             {passkeyPath ? (
               <Button
@@ -353,8 +337,14 @@ export default function SetupWizard() {
           <div className="flex justify-end pt-2">
             <Button
               variant="primary"
-              onClick={() => {
-                globalThis.location.href = "/";
+              onClick={async () => {
+                // Only the completed wizard needs the session and cluster state.
+                try {
+                  const { signInDestination } = await import("@/lib/auth.ts");
+                  globalThis.location.href = await signInDestination();
+                } catch {
+                  globalThis.location.href = "/login";
+                }
               }}
             >
               Go to dashboard
