@@ -9,17 +9,16 @@
   kubecenter-impersonator
   -----------------------
   Grants impersonate verbs on users/groups/serviceaccounts, scoped via
-  resourceNames to operator-supplied allowlists.  Without this grant the backend
-  cannot forward k8s impersonation headers — all per-user RBAC checks then fall
-  through to the SA's own (narrower) permissions rather than the requesting
-  user's real permissions.
+  resourceNames to operator-supplied allowlists. Kubernetes checks the username
+  and every forwarded group before evaluating the requested workload action.
+  It rejects requests missing any required impersonation permission.
 
   Enable with:
     rbac.impersonationEnabled: true
     rbac.allowedImpersonateUsers:
       - alice@example.com
     rbac.allowedImpersonateGroups:
-      - cluster-admins
+      - k8scenter:users
     rbac.allowedImpersonateServiceAccounts:
       - default/my-sa
 
@@ -41,11 +40,9 @@
   F#2 — Empty-allowlists fail-guard.
 
   If impersonationEnabled is true but every allowlist is empty, the rendered
-  ClusterRole has zero rules and is silently useless. Worse, the ClusterRole
-  binding still attaches, leaving operators believing impersonation works
-  when in fact every per-user RBAC check falls through to the SA. Fail at
-  render time so the misconfiguration surfaces during helm install/upgrade,
-  not at first user login.
+  ClusterRole has zero rules. Surface this during helm install/upgrade.
+  Existing partial lists are allowed for installations with additional
+  external grants. NOTES calls out any missing user or group grant.
 */}}
 {{- if and (eq (len .Values.rbac.allowedImpersonateUsers) 0)
            (eq (len .Values.rbac.allowedImpersonateGroups) 0)
@@ -75,7 +72,7 @@
 {{- end }}
 {{- range .Values.rbac.allowedImpersonateGroups }}
 {{- if hasPrefix "system:" (trim (lower .)) }}
-{{- fail (printf "rbac.allowedImpersonateGroups entry %q is forbidden: impersonating system:* groups would grant cluster-admin-equivalent access" .) }}
+{{- fail (printf "rbac.allowedImpersonateGroups entry %q is forbidden: system:* groups are reserved" .) }}
 {{- end }}
 {{- end }}
 {{- range .Values.rbac.allowedImpersonateServiceAccounts }}

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
-	authzv1 "k8s.io/api/authorization/v1"
+	authnv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -19,38 +19,18 @@ import (
 	"github.com/kubecenter/kubecenter/internal/store"
 )
 
-// ProbeImpersonateRights runs a SelfSubjectAccessReview against the
-// impersonate verb on users. Used by ProbeOne and by the cluster-registration
-// handler to fail-fast when the stored bearer cannot impersonate — every
-// KubeCenter request impersonates a username, so a missing grant turns into
-// a runtime 403 on every feature.
-//
-// F#22 — surface the gap at probe time, not at first user-facing request.
-func ProbeImpersonateRights(ctx context.Context, client kubernetes.Interface) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	sar := &authzv1.SelfSubjectAccessReview{
-		Spec: authzv1.SelfSubjectAccessReviewSpec{
-			ResourceAttributes: &authzv1.ResourceAttributes{
-				Verb:     "impersonate",
-				Resource: "users",
-				Group:    "",
-			},
-		},
-	}
-	resp, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, sar, metav1.CreateOptions{})
+// RequestIdentity checks authenticated connectivity. A version endpoint may
+// be public. Impersonation is checked separately for a particular principal.
+func RequestIdentity(ctx context.Context, client kubernetes.Interface) (authnv1.UserInfo, error) {
+	review, err := client.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authnv1.SelfSubjectReview{}, metav1.CreateOptions{})
 	if err != nil {
-		return fmt.Errorf("SelfSubjectAccessReview failed: %w", err)
+		return authnv1.UserInfo{}, err
 	}
-	if !resp.Status.Allowed {
-		reason := resp.Status.Reason
-		if reason == "" {
-			reason = "API server denied impersonate on users"
-		}
-		return fmt.Errorf("%s", reason)
+	info := review.Status.UserInfo
+	if info.Username == "" || info.Username == "system:anonymous" {
+		return authnv1.UserInfo{}, fmt.Errorf("authenticated request identity required")
 	}
-	return nil
+	return info, nil
 }
 
 // ClusterStatus is the health-status vocabulary for a registered cluster, as
@@ -94,14 +74,15 @@ type ClusterStatusStore interface {
 // ClusterProber periodically checks the health of registered remote clusters.
 // It also exposes ProbeOne for on-demand testing from the API.
 type ClusterProber struct {
-	mu             sync.Mutex
-	active         map[string]chan struct{}
-	nextProbe      int
-	clusterStore   ClusterStatusStore
-	localClient    kubernetes.Interface
-	encKey         string
-	onStatusChange StatusChangeFunc
-	logger         *slog.Logger
+	privateEndpoints *PrivateEndpoints
+	mu               sync.Mutex
+	active           map[string]chan struct{}
+	nextProbe        int
+	clusterStore     ClusterStatusStore
+	localClient      kubernetes.Interface
+	encKey           string
+	onStatusChange   StatusChangeFunc
+	logger           *slog.Logger
 }
 
 // SetStatusChangeFunc sets the callback for cluster status transitions.
@@ -259,12 +240,6 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 		return p.probeLocal(ctx, cluster)
 	}
 
-	// SSRF check — re-resolve DNS at probe time (DNS rebinding defense)
-	if err := ValidateRemoteURL(cluster.APIServerURL); err != nil {
-		_ = p.recordProbe(ctx, cluster, StatusBlocked, "URL resolves to private address", "", 0)
-		return nil, fmt.Errorf("SSRF blocked: %w", err)
-	}
-
 	// Decrypt credentials
 	token, err := store.Decrypt(cluster.AuthData, p.encKey)
 	if err != nil {
@@ -289,10 +264,13 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 	// TLS verification on every CA-less remote — even those the router would
 	// refuse to build a client for at request time — and reported them as
 	// "connected", masking the misconfiguration. F#5 audit 2026-05-22.
-	// NewRemoteRESTConfig attaches the strict dialer, so the probe re-checks
-	// the resolved address on every dial instead of trusting the
-	// ValidateRemoteURL result above (R-4).
-	cfg := NewRemoteRESTConfig(cluster.APIServerURL, string(token), caData)
+	// Recheck all candidate addresses on every dial, including approved
+	// private destinations.
+	cfg, err := p.privateEndpoints.remoteConfig(ctx, cluster.APIServerURL, string(token), caData, cluster.AllowInsecureTLS)
+	if err != nil {
+		_ = p.recordProbe(ctx, cluster, StatusBlocked, "endpoint policy rejected cluster", "", 0)
+		return nil, fmt.Errorf("endpoint policy: %w", err)
+	}
 	cfg.Timeout = probeTimeout
 	cfg.QPS = 10
 	cfg.Burst = 20
@@ -313,13 +291,17 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 		return nil, err
 	}
 
-	// F#22 — Verify the stored bearer can still impersonate users. If the
-	// remote RBAC was tightened post-registration (token rotated, role
-	// trimmed), surface the gap as a "disconnected" probe rather than letting
-	// the cluster stay "connected" while every actual request 403s.
-	if err := ProbeImpersonateRights(ctx, cs); err != nil {
-		_ = p.recordProbe(ctx, cluster, StatusDisconnected, "credentials cannot impersonate users", "", 0)
-		return nil, fmt.Errorf("impersonate probe failed: %w", err)
+	// A named-only impersonator may not impersonate arbitrary users.
+	// Probe credential authentication separately from per-principal readiness.
+	if cluster.CredentialPin != (store.CredentialPin{}) {
+		pin, err := credentialPin(ctx, cs)
+		if err != nil || pin != cluster.CredentialPin {
+			_ = p.recordProbe(ctx, cluster, StatusBlocked, "request identity or target marker changed", "", 0)
+			return nil, fmt.Errorf("request identity or target marker unavailable")
+		}
+	} else if _, err := RequestIdentity(ctx, cs); err != nil {
+		_ = p.recordProbe(ctx, cluster, StatusDisconnected, "request identity unavailable", "", 0)
+		return nil, fmt.Errorf("request identity unavailable: %w", err)
 	}
 
 	// Node count (limit=500 — sufficient for any real cluster)

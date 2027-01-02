@@ -120,7 +120,7 @@ Remote pages get no live updates: the WebSocket feed carries the local cluster's
 
 **Prerequisites**
 
-1. Two Kubernetes clusters reachable from the k8sCenter backend. The remote cluster's API server must resolve to a **public** address: registration and every dial refuse loopback, RFC1918, link-local, CGNAT and unspecified addresses (`ValidateRemoteURLContext` / `StrictDialContext`). A laptop kind cluster on 127.0.0.1 or a homelab address on 10.x is refused. That is correct behaviour, not something to work around.
+1. Two Kubernetes clusters reachable from the k8sCenter backend. The remote API server must resolve to a public address by default. For an approved private endpoint, follow the [access rollout guide](docs/central-access-rollout.md) to pin the exact authority, CA and private network. Loopback, link-local, CGNAT and unspecified addresses remain unavailable.
 2. The remote cluster's real CA bundle. Do not set `allowInsecureTLS`; the point is to exercise the production TLS path.
 3. `kubectl`, `curl` and `jq`, plus `kind` if the script creates the remote cluster.
 4. An admin k8sCenter account. Non-local clusters are admin-only.
@@ -140,7 +140,7 @@ export KUBECENTER_REMOTE_API_HOST=<public-name-of-kind-host>
 # export KUBECENTER_REMOTE_CONTEXT=<context>
 ```
 
-1. Build and register the fixture with `sh scripts/test-remote-capabilities.sh`. It prints `K8SCENTER_REMOTE_CLUSTER_ID=<id>`. It refuses to run, and changes nothing, if the remote already has an object with one of the fixture's names that does not carry the fixture label, or if a kind cluster named `k8scenter-remote` exists that the script did not create. The fixture's probe token can impersonate any user but only the admin's own Kubernetes groups plus `system:authenticated`, never `system:masters`.
+1. Build and register the fixture with `sh scripts/test-remote-capabilities.sh`. It prints `K8SCENTER_REMOTE_CLUSTER_ID=<id>`. It refuses to run, and changes nothing, if the remote already has an object with one of the fixture's names that does not carry the fixture label, or if a kind cluster named `k8scenter-remote` exists that the script did not create. The fixture grants impersonation of the named admin and that admin's Kubernetes groups plus `system:authenticated`. It rejects `system:masters`.
 2. Export that id and the spec's own variables, then run the suite:
    ```sh
    export K8SCENTER_REMOTE_CLUSTER_ID=<id>

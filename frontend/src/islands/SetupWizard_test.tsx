@@ -94,6 +94,9 @@ test("creating the account goes straight to the review and writes no settings", 
 
   body().getByText("Setup complete");
   body().getByText("Created (root-admin)");
+  body().getByText("k8scenter:users");
+  body().getByText(/allow impersonation/);
+  body().getByText(/RoleBinding for the user in one namespace/);
   expect(
     body()
       .getByRole("link", { name: "Alerting settings" })

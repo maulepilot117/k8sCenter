@@ -68,6 +68,9 @@ beforeEach(() => {
           data: {
             id: "u9",
             username: "jane.doe",
+            k8sGroups: posted?.password
+              ? ["system:authenticated"]
+              : ["k8scenter:users"],
             ...(posted?.password
               ? {}
               : { enrollmentLink: { url: LINK, expiresAt: EXPIRES } }),
@@ -108,12 +111,21 @@ test("with passkeys available the form asks for no password and shows the enroll
   type(body().getByPlaceholderText("e.g. john.doe"), "jane.doe");
   await next();
   await waitFor(() => body().getByText("Summary"));
+  body().getByText(/Server default/);
   await next(/^Create user/);
 
   await waitFor(() => body().getByText("User created"));
   expect(posted).not.toBeNull();
   expect(posted && "password" in posted).toBe(false);
   expect(posted?.username).toBe("jane.doe");
+  expect(posted && "k8sGroups" in posted).toBe(false);
+  body().getByText("k8scenter:users");
+  expect(
+    body()
+      .getByRole("link", { name: "Create namespace RoleBinding" })
+      .getAttribute("href"),
+  ).toBe("/rbac/rolebindings/new");
+  expect(document.body.textContent).not.toContain("ClusterRoleBinding");
   const shown = body().getByLabelText(
     "Enrollment link for jane.doe",
   ) as HTMLInputElement;
@@ -152,6 +164,7 @@ for (const state of ["unavailable", "failing"] as const) {
     await next(/^Create user/);
     await waitFor(() => body().getByText("User created"));
     expect(posted?.password).toBe("Sup3r-secret");
+    body().getByText(/Helm chart blocks impersonation/);
     expect(body().queryByLabelText("Enrollment link for jane.doe")).toBeNull();
   });
 }

@@ -71,9 +71,9 @@ var execSpecs = map[ExecCommand]execSpec{
 // else would skip StrictDialContext and reopen the DNS-rebinding window
 // P2-6 closed. The impersonated config never leaves this type.
 type StreamTransport struct {
-	cfg *rest.Config
-	// dial is the upgrade connection's dialer. Production always uses
-	// StrictDialContext; tests in this package override it to reach an
+	lifetime context.Context
+	cfg      *rest.Config
+	// dial is the same endpoint-specific dialer used by REST. Tests override it to reach an
 	// httptest server, which the strict dialer refuses as loopback.
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// logger records panics recovered in the port-forward goroutines.
@@ -90,11 +90,16 @@ func (cr *ClusterRouter) StreamTransportFor(ctx context.Context, clusterID, user
 	if err := cr.requireClusterStore(clusterID); err != nil {
 		return nil, err
 	}
+	revision := cr.remoteRevision(clusterID)
 	cfg, err := cr.remoteConfig(ctx, clusterID, username, groups)
 	if err != nil {
 		return nil, err
 	}
-	return &StreamTransport{cfg: cfg, dial: StrictDialContext, logger: cr.logger}, nil
+	lifetime, err := cr.credentialContext(clusterID, revision)
+	if err != nil {
+		return nil, err
+	}
+	return &StreamTransport{cfg: cfg, dial: cfg.Dial, logger: cr.logger, lifetime: lifetime}, nil
 }
 
 // roundTripper builds the strict SPDY round tripper and its upgrader.
@@ -111,7 +116,7 @@ func (t *StreamTransport) roundTripper() (http.RoundTripper, spdy.Upgrader, erro
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 	upgrade := &http.Transport{
-		DialContext:     t.dial,
+		DialContext:     t.dialStream,
 		TLSClientConfig: tlsConfig,
 		// Never proxy: the strict dialer must see the API server's own
 		// address (see NewRemoteRESTConfig).

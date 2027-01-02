@@ -430,6 +430,56 @@ func TestHandleCreateUser(t *testing.T) {
 	}
 }
 
+func TestHandleCreateUser_GroupReview(t *testing.T) {
+	srv := testServer(t)
+	token, _ := loginAdmin(t, srv)
+	grantStepUp(t, srv, token)
+
+	first, err := testServer(t).LocalAuth.CreateFirstUser(t.Context(), "first", "password1234", []string{"admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.KubernetesGroups) != 1 || first.KubernetesGroups[0] != "k8scenter:users" {
+		t.Fatalf("first admin groups = %v", first.KubernetesGroups)
+	}
+	create := func(name, override string) {
+		t.Helper()
+		body := `{"username":"` + name + `","password":"password1234"` + override + `}`
+		w := httptest.NewRecorder()
+		srv.Router.ServeHTTP(w, authedRequest(http.MethodPost, "/api/v1/users", token, body))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("create %q returned %d: %s", name, w.Code, w.Body.String())
+		}
+	}
+	create("legacy", "")
+	srv.Config.Auth.LocalUserGroupReviewed = true
+	create("reviewed", "")
+	create("custom", `,"k8sGroups":["team-a"]`)
+	create("explicit", `,"k8sGroups":["system:authenticated"]`)
+	for name, want := range map[string]string{
+		"legacy": "system:authenticated", "reviewed": first.KubernetesGroups[0],
+		"custom": "team-a", "explicit": "system:authenticated",
+	} {
+		got, err := srv.LocalAuth.Store().GetByUsername(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.K8sGroups) != 1 || got.K8sGroups[0] != want {
+			t.Errorf("%s groups = %v, want [%s]", name, got.K8sGroups, want)
+		}
+	}
+
+	// No Kubernetes clients or workload bindings exist on this server.
+	w := httptest.NewRecorder()
+	req := authedRequest(http.MethodPost, "/api/v1/auth/login", "",
+		`{"username":"reviewed","password":"password1234"}`)
+	req.RemoteAddr = "192.0.2.42:12345" // distinct from the provisioning admin's IP rate limit
+	srv.Router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("account-only login returned %d", w.Code)
+	}
+}
+
 func TestHandleCreateUser_WithK8sIdentity(t *testing.T) {
 	srv := testServer(t)
 	token, _ := loginAdmin(t, srv)

@@ -132,7 +132,7 @@ func TestAIMCPRegistry(t *testing.T) {
 	if err != nil || len(history) != 2 || history[0].State != "quarantined" || history[0].ChangedBy != "one" || history[0].ChangedAt == nil || history[1].State != "disabled" || history[1].ChangedBy != "admin" || history[1].ServerReview != "server approved" {
 		t.Fatal("history", err)
 	}
-	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	url := scaleRollbackFixture(t, s)
 	if err := RollbackAIScaleApprovalMigration(ctx, url); err != nil {
 		t.Fatal(err)
 	}

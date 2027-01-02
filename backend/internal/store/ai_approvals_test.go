@@ -114,6 +114,23 @@ func TestAIApprovalRace(t *testing.T) {
 	}
 }
 
+// The guarded rollback starts at exactly v68. Only use on the isolated
+// scratch databases created by aiQueueFixture, after testing current schema.
+func scaleRollbackFixture(t *testing.T, s *AIStore) string {
+	t.Helper()
+	latest, err := latestEmbeddedMigrationVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest > 68 {
+		m := olderBinaryMigrator(t, s.db.Pool, uint64(latest))
+		if err := m.Migrate(68); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+}
+
 func TestAIApprovalValidation(t *testing.T) {
 	ctx := t.Context()
 	s, p := approvalFixture(t, time.Minute)
@@ -201,7 +218,7 @@ func TestAIApprovalValidation(t *testing.T) {
 		if _, err := s.ApprovalPlan(ctx, "owner", "local", p.ID, ""); !errors.Is(err, contract.ErrConflict) {
 			t.Fatalf("old reconciliation data after re-registration: %v", err)
 		}
-		url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+		url := scaleRollbackFixture(t, s)
 		if err := RollbackAIScaleApprovalMigration(ctx, url); err != nil {
 			t.Fatal(err)
 		}
@@ -274,6 +291,10 @@ func TestAIApprovalValidation(t *testing.T) {
 func TestAIApprovalMigration(t *testing.T) {
 	m, pool := migrationScratchDB(t)
 	ctx := t.Context()
+	latest, err := latestEmbeddedMigrationVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
 	url := withDatabase(t, migrationTestBaseURL(t), pool.Config().ConnConfig.Database)
 	if err := m.Migrate(55); err != nil {
 		t.Fatal(err)
@@ -293,8 +314,15 @@ func TestAIApprovalMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 		db.Close()
-		if v, dirty, err := m.Version(); err != nil || dirty || v != 68 {
+		if v, dirty, err := m.Version(); err != nil || dirty || v != latest {
 			t.Fatalf("startup left version %d dirty=%v: %v", v, dirty, err)
+		}
+	}
+	// Startup applies every migration. Return this empty scratch database
+	// to the exact version the scale approval rollback accepts.
+	if latest > 68 {
+		if err := m.Migrate(68); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if err := RollbackAIScaleApprovalMigration(ctx, url); err != nil {

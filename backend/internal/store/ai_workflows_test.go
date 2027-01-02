@@ -165,7 +165,7 @@ func TestAIWorkflowRegistry(t *testing.T) {
 	if err != nil || len(older) != 1 || older[0].Version != 1 || older[0].NextVersion != 3 {
 		t.Fatal("reuse version must include earlier pages", older, err)
 	}
-	url := withDatabase(t, migrationTestBaseURL(t), s.db.Pool.Config().ConnConfig.Database)
+	url := scaleRollbackFixture(t, s)
 	if err := RollbackAIScaleApprovalMigration(ctx, url); err != nil {
 		t.Fatal(err)
 	}

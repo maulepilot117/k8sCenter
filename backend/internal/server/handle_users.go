@@ -90,7 +90,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 
 	// Validate k8sGroups: reject system: prefix (except system:authenticated), enforce bounds
 	k8sGroups := req.K8sGroups
-	if len(k8sGroups) == 0 {
+	// Until the operator reviews existing grants, preserve the historical
+	// default. Once reviewed, leave empty groups to the local provider so
+	// password and passkey accounts inherit the first account's mapping.
+	if len(k8sGroups) == 0 && (s.Config == nil || !s.Config.Auth.LocalUserGroupReviewed) {
 		k8sGroups = []string{"system:authenticated"}
 	}
 	if len(k8sGroups) > 20 {

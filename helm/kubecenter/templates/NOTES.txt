@@ -48,6 +48,27 @@ Migrate to the split-token form:
 ──────────────────────────────────────────────────────────────────────
 {{- end }}
 
-{{- if and .Values.rbac.impersonationEnabled (or (eq (len .Values.rbac.allowedImpersonateUsers) 0) (eq (len .Values.rbac.allowedImpersonateGroups) 0) (eq (len .Values.rbac.allowedImpersonateServiceAccounts) 0)) }}
-{{- /* Render-time guard for impersonationEnabled is in clusterrole-opt-in.yaml; this is the friendly NOTES echo */ -}}
+Kubernetes access
+  Signing in creates an application session. Kubernetes evaluates workload
+  requests as the mapped identity. Start with a RoleBinding in one namespace.
+{{- if not .Values.rbac.impersonationEnabled }}
+  This chart grants no impersonation. Kubernetes rejects impersonated requests
+  unless an operator has configured the required permissions separately.
+{{- else }}
+{{- if not .Values.rbac.allowedImpersonateUsers }}
+  WARNING: rbac.allowedImpersonateUsers is empty. No user impersonation grant.
+{{- end }}
+{{- if not .Values.rbac.allowedImpersonateGroups }}
+  WARNING: rbac.allowedImpersonateGroups is empty. No group impersonation grant.
+{{- else if not (has "k8scenter:users" .Values.rbac.allowedImpersonateGroups) }}
+  WARNING: The first admin group k8scenter:users is absent from the allowlist.
+{{- end }}
+  Check that the named lists include each mapped username and every group sent.
+{{- end }}
+{{- if .Values.rbac.localUserGroupReviewed }}
+  New local accounts without explicit groups inherit k8scenter:users.
+{{- else }}
+  New local accounts keep the legacy group system:authenticated by default.
+  The chart cannot impersonate reserved groups. Review existing grants before
+  setting rbac.localUserGroupReviewed=true. See docs/central-access-rollout.md.
 {{- end }}

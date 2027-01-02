@@ -217,7 +217,7 @@ test("User: a reserved k8s group blocks Continue", async () => {
   fillUser();
   click(body().getByRole("button", { name: /Advanced: Kubernetes identity/ }));
   type(
-    body().getByPlaceholderText("system:authenticated"),
+    body().getByPlaceholderText("e.g. team-a, operators"),
     "dev,system:masters",
   );
   await next();
@@ -247,7 +247,7 @@ test("User: a blocking error in a closed Advanced section opens it", async () =>
       body().getByRole("button", { name: /Advanced: Kubernetes identity/ }),
     );
   advanced();
-  type(body().getByPlaceholderText("system:authenticated"), "system:masters");
+  type(body().getByPlaceholderText("e.g. team-a, operators"), "system:masters");
   advanced();
   await next();
   body().getByText("Cannot include 'system:masters' (bypasses all RBAC)");
@@ -266,7 +266,7 @@ test("User: Create User posts the typed username, roles and k8s identity, and th
   click(body().getByLabelText("Admin role"));
   click(body().getByRole("button", { name: /Advanced: Kubernetes identity/ }));
   type(body().getByPlaceholderText("jane.doe"), "jane-k8s");
-  type(body().getByPlaceholderText("system:authenticated"), "dev, ops");
+  type(body().getByPlaceholderText("e.g. team-a, operators"), "dev, ops");
   await next();
   await waitFor(() => body().getByText("Summary"));
   expect(document.body.textContent).not.toContain(PASSWORD);

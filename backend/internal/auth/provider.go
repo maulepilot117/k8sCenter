@@ -11,6 +11,9 @@ import (
 
 // User represents an authenticated user with Kubernetes identity mappings.
 type User struct {
+	// Verified provider identity is internal to a fresh sign-in. Never
+	// recover these values from display aliases or a refreshed JWT.
+	shadow             *providerIdentity
 	ID                 string   `json:"id"`
 	Username           string   `json:"username"`
 	Provider           string   `json:"provider"` // "local", "oidc", "ldap"

@@ -12,18 +12,20 @@ import (
 
 // ClusterRecord represents a registered cluster in the database.
 type ClusterRecord struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	DisplayName   string `json:"displayName,omitempty"`
-	APIServerURL  string `json:"apiServerUrl"`
-	CAData        []byte `json:"-"`
-	AuthType      string `json:"authType"` // "token", "certificate"
-	AuthData      []byte `json:"-"`        // encrypted credentials
-	Status        string `json:"status"`
-	StatusMessage string `json:"statusMessage,omitempty"`
-	K8sVersion    string `json:"k8sVersion,omitempty"`
-	NodeCount     int    `json:"nodeCount"`
-	IsLocal       bool   `json:"isLocal"`
+	CredentialRevision int64         `json:"credentialRevision"`
+	CredentialPin      CredentialPin `json:"-"`
+	ID                 string        `json:"id"`
+	Name               string        `json:"name"`
+	DisplayName        string        `json:"displayName,omitempty"`
+	APIServerURL       string        `json:"apiServerUrl"`
+	CAData             []byte        `json:"-"`
+	AuthType           string        `json:"authType"` // "token", "certificate"
+	AuthData           []byte        `json:"-"`        // encrypted credentials
+	Status             string        `json:"status"`
+	StatusMessage      string        `json:"statusMessage,omitempty"`
+	K8sVersion         string        `json:"k8sVersion,omitempty"`
+	NodeCount          int           `json:"nodeCount"`
+	IsLocal            bool          `json:"isLocal"`
 	// AllowInsecureTLS opts a cluster into the legacy "no CA data → skip TLS
 	// verification" behavior. Defaults to false; cluster_router refuses to
 	// build a remote rest.Config when CAData is empty and this is false.
@@ -53,7 +55,7 @@ func (s *ClusterStore) List(ctx context.Context) ([]ClusterRecord, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, COALESCE(display_name, ''), api_server_url, auth_type, status,
 		       COALESCE(status_message, ''), COALESCE(k8s_version, ''), node_count, is_local,
-		       allow_insecure_tls,
+		       allow_insecure_tls, credential_revision,
 		       created_at, updated_at, last_probed_at
 		FROM clusters ORDER BY is_local DESC, name ASC`)
 	if err != nil {
@@ -66,7 +68,7 @@ func (s *ClusterStore) List(ctx context.Context) ([]ClusterRecord, error) {
 		var c ClusterRecord
 		if err := rows.Scan(&c.ID, &c.Name, &c.DisplayName, &c.APIServerURL, &c.AuthType,
 			&c.Status, &c.StatusMessage, &c.K8sVersion, &c.NodeCount, &c.IsLocal,
-			&c.AllowInsecureTLS,
+			&c.AllowInsecureTLS, &c.CredentialRevision,
 			&c.CreatedAt, &c.UpdatedAt, &c.LastProbedAt); err != nil {
 			return nil, fmt.Errorf("scanning cluster: %w", err)
 		}
@@ -81,12 +83,12 @@ func (s *ClusterStore) Get(ctx context.Context, id string) (*ClusterRecord, erro
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, name, COALESCE(display_name, ''), api_server_url, ca_data, auth_type, auth_data,
 		       status, COALESCE(status_message, ''), COALESCE(k8s_version, ''), node_count, is_local,
-		       allow_insecure_tls,
+		       allow_insecure_tls, credential_revision, credential_marker, request_username, request_uid,
 		       created_at, updated_at, last_probed_at
 		FROM clusters WHERE id = $1`, id).Scan(
 		&c.ID, &c.Name, &c.DisplayName, &c.APIServerURL, &c.CAData, &c.AuthType, &c.AuthData,
 		&c.Status, &c.StatusMessage, &c.K8sVersion, &c.NodeCount, &c.IsLocal,
-		&c.AllowInsecureTLS,
+		&c.AllowInsecureTLS, &c.CredentialRevision, &c.CredentialPin.Marker, &c.CredentialPin.Username, &c.CredentialPin.UID,
 		&c.CreatedAt, &c.UpdatedAt, &c.LastProbedAt)
 	if err != nil {
 		return nil, fmt.Errorf("getting cluster %s: %w", id, err)
@@ -115,10 +117,27 @@ func (s *ClusterStore) Create(ctx context.Context, c ClusterRecord) error {
 		}
 	}
 
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO clusters (id, name, display_name, api_server_url, ca_data, auth_type, auth_data, is_local, allow_insecure_tls)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		c.ID, c.Name, c.DisplayName, c.APIServerURL, encCAData, c.AuthType, encAuthData, c.IsLocal, c.AllowInsecureTLS)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("opening cluster registration: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err = lockClusterName(ctx, tx, c.Name); err != nil {
+		return fmt.Errorf("locking cluster name: %w", err)
+	}
+	var reserved bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pending_cluster_targets WHERE name=$1 AND status='pending' AND expires_at>clock_timestamp())`, c.Name).Scan(&reserved); err != nil {
+		return fmt.Errorf("checking reserved cluster name: %w", err)
+	}
+	if reserved {
+		return ErrClusterNameTaken
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO clusters (id, name, display_name, api_server_url, ca_data, auth_type, auth_data, is_local, allow_insecure_tls,
+		                      credential_marker, request_username, request_uid)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		c.ID, c.Name, c.DisplayName, c.APIServerURL, encCAData, c.AuthType, encAuthData, c.IsLocal, c.AllowInsecureTLS,
+		c.CredentialPin.Marker, c.CredentialPin.Username, c.CredentialPin.UID)
 	if err != nil {
 		// The id is a fresh random value, so name is the unique key a clash hits.
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == pgUniqueViolation {
@@ -126,7 +145,7 @@ func (s *ClusterStore) Create(ctx context.Context, c ClusterRecord) error {
 		}
 		return fmt.Errorf("creating cluster: %w", err)
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // UpdateProbeStatus fences a probe against the precise revision it read.
@@ -136,7 +155,7 @@ func (s *ClusterStore) UpdateProbeStatus(ctx context.Context, cluster *ClusterRe
 	result, err := s.pool.Exec(ctx, `
  UPDATE clusters SET status=$2,status_message=$3,k8s_version=$4,node_count=$5,
  last_probed_at=NOW(),updated_at=NOW()
- WHERE id=$1 AND updated_at=$6 AND created_at=$7`, cluster.ID, status, message, k8sVersion, nodeCount, cluster.UpdatedAt, cluster.CreatedAt)
+ WHERE id=$1 AND updated_at=$6 AND created_at=$7 AND credential_revision=$8`, cluster.ID, status, message, k8sVersion, nodeCount, cluster.UpdatedAt, cluster.CreatedAt, cluster.CredentialRevision)
 	if err != nil {
 		return fmt.Errorf("updating probe status: %w", err)
 	}

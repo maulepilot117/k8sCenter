@@ -9,10 +9,8 @@
 #   - a remote-only CRD, widgets.k8scenter.test, that the local cluster does
 #     NOT have (the object AE2 previews and applies);
 #   - namespace k8scenter-remote-fixture;
-#   - ServiceAccount k8scenter-remote-probe with `impersonate` on users and on
-#     a NAMED set of groups. k8sCenter's connection test
-#     (ProbeImpersonateRights) asks about users with no resourceName, so users
-#     stay unrestricted. Groups are limited to exactly the ones k8sCenter sends
+#   - ServiceAccount k8scenter-remote-probe with `impersonate` on the named
+#     fixture user. Groups are limited to exactly the ones k8sCenter sends
 #     for the admin (kubernetesGroups from /auth/me) plus system:authenticated,
 #     so the 24h token cannot impersonate system:masters;
 #   - a deliberately NARROWER role for the impersonated k8sCenter identity:
@@ -24,13 +22,8 @@
 # CA bundle — allowInsecureTLS stays false, so the production TLS path is the
 # one exercised — and prints K8SCENTER_REMOTE_CLUSTER_ID=<id>.
 #
-# THE REMOTE API SERVER MUST BE REACHABLE AT A PUBLIC ADDRESS.
-# k8sCenter's SSRF guard refuses loopback, RFC1918, link-local, CGNAT and
-# unspecified addresses at registration and on every dial. A kind cluster on a
-# laptop (127.0.0.1) or a homelab (10.x, 192.168.x) is refused, and that is
-# correct behaviour, not something this script works around. Run it where the
-# remote cluster has a public name: a cloud VM running kind, or an existing
-# public cluster via KUBECENTER_REMOTE_CONTEXT.
+# Use a public address or a separately approved private endpoint as documented
+# in docs/central-access-rollout.md. Loopback is never supported.
 #
 # Usage:
 #   sh scripts/test-remote-capabilities.sh              # create + register
@@ -43,7 +36,7 @@
 #   KUBECENTER_ADMIN_PASSWORD    non-local clusters are admin-only)
 #   KUBECENTER_REMOTE_CONTEXT    use this existing kube context as the remote
 #                                instead of creating a kind cluster
-#   KUBECENTER_REMOTE_API_HOST   public DNS name or IP of the kind host
+#   KUBECENTER_REMOTE_API_HOST   public or approved private kind host
 #                                (required when creating the kind cluster)
 #   KUBECENTER_REMOTE_API_URL    API server URL to register (default: from
 #                                the kube context; https://HOST:16443 for kind)
@@ -248,7 +241,7 @@ api() {
 create_kind_cluster() {
   need kind
   [ -n "${KUBECENTER_REMOTE_API_HOST:-}" ] ||
-    die "KUBECENTER_REMOTE_API_HOST (the kind host's public name or IP) is required to create the kind cluster"
+    die "KUBECENTER_REMOTE_API_HOST (public or approved private kind host) is required to create the kind cluster"
   if kind get clusters 2>/dev/null | grep -qx "$KIND_NAME"; then
     owns_kind_cluster ||
       die "a kind cluster named ${KIND_NAME} already exists without this script's ownership marker (kube-system/${OWNER_MARKER}); refusing to adopt a cluster it did not create, because teardown would then delete it. Remove or rename that cluster, or point KUBECENTER_REMOTE_CONTEXT at it explicitly."
@@ -311,6 +304,7 @@ EOF
 
 apply_fixture_objects() {
   user="$1"
+  user_json="$(jq -cn --arg user "$user" '$user')"
   groups_json="$2"
   preflight_fixture_names
   log "applying fixture objects to ${CONTEXT} for impersonated user '${user}', groups ${groups_json}"
@@ -367,15 +361,20 @@ metadata:
   labels:
     ${FIXTURE_LABEL_KEY}: ${FIXTURE_LABEL_VALUE}
 rules:
-  # Unrestricted: ProbeImpersonateRights asks about users with no resourceName.
   - apiGroups: [""]
     resources: ["users"]
     verbs: ["impersonate"]
+    resourceNames: [${user_json}]
   # Only the groups k8sCenter sends for the admin, plus system:authenticated.
   - apiGroups: [""]
     resources: ["groups"]
     verbs: ["impersonate"]
     resourceNames: ${groups_json}
+  # Pin the target generation for future credential rotations.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
   # The connection test counts nodes with the ServiceAccount's own identity.
   - apiGroups: [""]
     resources: ["nodes"]
@@ -420,7 +419,7 @@ roleRef:
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: User
-    name: ${user}
+    name: ${user_json}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -448,23 +447,20 @@ roleRef:
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: User
-    name: ${user}
+    name: ${user_json}
 EOF
   rk wait --for=condition=Established crd/widgets.k8scenter.test --timeout=60s
 }
 
-# Refuses early, with the reason, what k8sCenter's SSRF guard would refuse
-# late with a generic error. A mirror of the backend check, not a replacement:
-# the backend re-resolves on every dial regardless.
+# Fail early on always-blocked literals. Only the backend can verify the
+# exact authority, trust anchor and approved CIDRs on every dial.
 check_public_host() {
   host="$1"
   case "$host" in
-    localhost | 127.* | 10.* | 192.168.* | 169.254.* | 0.* | "[::1]" | ::1)
-      die "API server host '${host}' is loopback/private; k8sCenter will refuse it (SSRF guard). Use a public address." ;;
-    172.1[6-9].* | 172.2[0-9].* | 172.3[01].*)
-      die "API server host '${host}' is RFC1918; k8sCenter will refuse it (SSRF guard). Use a public address." ;;
+    localhost | 127.* | 169.254.* | 0.* | "[::1]" | ::1 | "[::]" | ::)
+      die "API server host '${host}' is loopback, link-local or unspecified. Use a public or approved private address." ;;
     100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*)
-      die "API server host '${host}' is CGNAT space; k8sCenter will refuse it (SSRF guard). Use a public address." ;;
+      die "API server host '${host}' is CGNAT space. Use a public or approved private address." ;;
   esac
 }
 
