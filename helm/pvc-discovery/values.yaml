@@ -1,0 +1,9 @@
+# Install guardrails first. Enable writes only after checking admission and Cilium.
+enabled: false
+drain: false
+prometheusNamespace: monitoring
+podMonitorLabels: {}
+# Supply via --set-file scanner=helm/pvc-usage/collector.py.
+scanner: ""
+# Optional manual releases to retain even during restarts, by immutable PVC UID.
+manualUIDs: []
