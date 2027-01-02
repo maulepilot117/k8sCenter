@@ -5,7 +5,10 @@ cd "$(dirname "$0")/.."
 unset PYTHONOPTIMIZE
 "${PYTHON:-python3}" - <<'PY'
 import json
+from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import yaml
 
 chart = "helm/kubecenter"
@@ -26,10 +29,22 @@ def render(values, *, error=None, upgrade=False):
 
 
 def notes(rbac):
-    result = subprocess.run(["helm", "install", "demo", chart, "--dry-run=client", "-f", "-"],
-                            input=json.dumps({"rbac": rbac}), encoding="utf-8", capture_output=True)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.split("NOTES:", 1)[1]
+    # Helm 3.16 can still contact discovery during an install dry run. Render
+    # the actual NOTES via a temporary chart and the offline template command.
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "kubecenter"
+        shutil.copytree(chart, copy)
+        templates = copy / "templates"
+        source = (templates / "NOTES.txt").read_text(encoding="utf-8")
+        (templates / "test-notes.yaml").write_text(
+            '{{ define "test.notes" }}' + source + '{{ end }}\n'
+            'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: test-notes\n'
+            'data:\n  notes: {{ include "test.notes" . | quote }}\n', encoding="utf-8")
+        result = subprocess.run(["helm", "template", "demo", str(copy), "-f", "-",
+                                 "--show-only", "templates/test-notes.yaml"],
+                                input=json.dumps({"rbac": rbac}), encoding="utf-8", capture_output=True)
+        assert result.returncode == 0, result.stderr
+        return yaml.safe_load(result.stdout)["data"]["notes"]
 
 
 def environment(docs):
@@ -47,8 +62,42 @@ for upgrade in (False, True):
     assert env["KUBECENTER_AUTH_LOCALUSERGROUPREVIEWED"] == "false"
     assert env["KUBECENTER_AUTH_SHADOWINVENTORYENABLED"] == "false"
     assert env["KUBECENTER_PRIVATEENDPOINTS"] == "[]"
+    assert "KUBECENTER_ACCESS_PILOT_DIR" not in env
+    assert ("Service", name + "-access") not in default
 assert "grants no impersonation" in notes({})
 assert "legacy group system:authenticated" in notes({})
+
+db = {"externalDatabase": {"host":"db.example"}, "auth": {"existingSecret":"app-secret"}}
+pilot = {"enabled":True, "existingSecret":"hub-secret", "ingressCIDRs":["10.4.5.6/32"]}
+values = {**db, "access":{"pilot":pilot}}
+managed = render(values, upgrade=True)
+directory = "/etc/kubecenter/access"
+assert environment(managed)["KUBECENTER_ACCESS_PILOT_DIR"] == directory
+spec = managed["Deployment", name + "-backend"]["spec"]
+assert spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate"
+pod = spec["template"]["spec"]
+secret = pod["volumes"][0]["secret"]
+assert secret["secretName"]=="hub-secret" and secret["defaultMode"]==0o440 and not secret.get("optional")
+assert {x["key"]:x["path"] for x in secret["items"]} == {x:x for x in ("pins.json","ca.crt","tls.crt","tls.key")}
+assert pod["containers"][0]["volumeMounts"] == [{"name":"access","mountPath":directory,"readOnly":True}]
+service = managed["Service", name + "-access"]["spec"]
+assert service["type"]=="ClusterIP" and service["selector"]==spec["selector"]["matchLabels"]
+assert service["ports"]==[{"name":"access-mtls","port":9444,"targetPort":"access-mtls","protocol":"TCP"}]
+assert all(p.get("targetPort") not in (9444,"access-mtls") for (kind,n), d in managed.items()
+           if kind=="Service" and n!=name+"-access" for p in d["spec"]["ports"])
+ingress = managed["NetworkPolicy", name + "-backend"]["spec"]["ingress"]
+assert [i["from"] for i in ingress if i["ports"]==[{"port":9444,"protocol":"TCP"}]] == [[
+    {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kc-access"}},
+     "podSelector":{"matchLabels":{"app.kubernetes.io/name":"kc-access-agent"}}},
+    {"ipBlock":{"cidr":"10.4.5.6/32"}}]]
+for bad in ("","app-secret",name):
+    render({**db,"access":{"pilot":{"enabled":True,"existingSecret":bad}}}, error="access.pilot.existingSecret")
+render({"access":{"pilot":pilot}},error="requires PostgreSQL")
+render({**values,"replicaCount":2},error="replicaCount must be 1")
+render({**values,"networkPolicy":{"enabled":False}},error="requires networkPolicy")
+render({**values,"backend":{"port":9444}},error="backend.port 9444")
+for section,key in (("ai","enabled"),("alerting","enabled"),("rubrik","writesEnabled"),("ciliumAgent","execEnabled")):
+    render({**values,section:{key:True}},error="requires AI, alerting")
 
 enabled = {"impersonationEnabled": True}
 users = {"allowedImpersonateUsers": ["alice", "bob"]}

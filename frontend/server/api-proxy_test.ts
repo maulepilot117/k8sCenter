@@ -125,6 +125,65 @@ function rawRequest(
 
 // --- forward-header allowlist ---
 
+test("native credential delivery requires login without a browser origin or cookies", async () => {
+  const seen: unknown[] = [];
+  const backend = await startStubBackend((req, res) => {
+    seen.push(req.headers["x-k8scenter-client"]);
+    res.end("ok");
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+  for (const [path, extra] of [
+    ["login", {}],
+    ["login", { Origin: "https://app.example" }],
+    ["login", { Cookie: "name=value" }],
+    ["refresh", {}],
+  ] as const) {
+    const res = await fetch(`${proxy.url}/api/v1/auth/${path}`, {
+      method: "POST",
+      headers: { "X-K8sCenter-Client": "mobile", ...extra },
+    });
+    expect(await res.text()).toBe("ok");
+  }
+  expect(seen).toEqual(["mobile", undefined, undefined, undefined]);
+});
+
+test("managed generation and retry headers reach only their intended routes", async () => {
+  const seen: unknown[] = [];
+  const backend = await startStubBackend((req, res) => {
+    seen.push([
+      req.headers["x-cluster-generation"],
+      req.headers["idempotency-key"],
+    ]);
+    res.end("ok");
+  });
+  cleanups.push(backend.close);
+  const proxy = await startProxyServer({ backendUrl: backend.url });
+  cleanups.push(proxy.close);
+  const key = crypto.randomUUID();
+  for (const path of [
+    "access/targets/remote/permissions",
+    "admin/access/commit",
+    "admin/access/targets",
+    "admin/access/preview",
+    "pods",
+  ]) {
+    const res = await fetch(`${proxy.url}/api/v1/${path}`, {
+      method: path.startsWith("admin") ? "POST" : "GET",
+      headers: { "Idempotency-Key": key, "X-Cluster-Generation": "g" },
+    });
+    expect(await res.text()).toBe("ok");
+  }
+  expect(seen).toEqual([
+    ["g", undefined],
+    [undefined, key],
+    [undefined, key],
+    [undefined, undefined],
+    [undefined, undefined],
+  ]);
+});
+
 test("AI retry keys reach only memory and share creates", async () => {
   const seen: unknown[] = [];
   const backend = await startStubBackend((req, res) => {

@@ -18,13 +18,19 @@ import 'user.dart';
 
 /// Identifies a credential provider for the login form's dropdown.
 class AuthProvider {
-  const AuthProvider({required this.id, required this.name, required this.kind});
+  const AuthProvider({
+    required this.id,
+    required this.name,
+    required this.kind,
+  });
 
   factory AuthProvider.fromJson(Map<String, dynamic> json) {
     return AuthProvider(
       id: json['id'] as String? ?? 'local',
-      name: json['name'] as String? ?? 'Local',
-      kind: json['kind'] as String? ?? 'credential',
+      name:
+          (json['displayName'] ?? json['name'] ?? json['id'] ?? 'Local')
+              as String,
+      kind: (json['type'] ?? json['kind']) == 'oidc' ? 'oidc' : 'credential',
     );
   }
 
@@ -103,6 +109,7 @@ class AuthRepository extends Notifier<AuthState> {
     try {
       final res = await dio.post<Map<String, dynamic>>(
         '/api/v1/auth/login',
+        options: Options(headers: {'X-K8sCenter-Client': 'mobile'}),
         data: {
           'username': username,
           'password': password,
@@ -121,7 +128,9 @@ class AuthRepository extends Notifier<AuthState> {
 
       ref.read(authTokenHolderProvider).set(accessToken);
       if (refreshToken != null) {
-        await ref.read(secureTokenStoreProvider).writeRefreshToken(refreshToken);
+        await ref
+            .read(secureTokenStoreProvider)
+            .writeRefreshToken(refreshToken);
       }
       await _hydrateUser();
       // Rollback on hydration failure — mirrors [applyAuthTokens]. Without
@@ -254,9 +263,7 @@ class AuthRepository extends Notifier<AuthState> {
   /// [backendUrlProvider] throws a [StateError] in release builds.
   /// (Finding P1-4)
   void failBootstrap(String message) {
-    state = AuthUnauthenticated(
-      errorMessage: 'Configuration error: $message',
-    );
+    state = AuthUnauthenticated(errorMessage: 'Configuration error: $message');
   }
 
   /// Ends a signed-in session the server refused to refresh mid-use. The
@@ -296,6 +303,7 @@ class AuthRepository extends Notifier<AuthState> {
       state = AuthAuthenticated(
         user: UserInfo.fromJson(userJson),
         rbac: RBACSummary.fromJson(rbacJson),
+        managedAccess: data?['managedAccess'] == true,
       );
     } on DioException catch (e) {
       final apiError = ApiError.fromDio(e);

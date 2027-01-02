@@ -1,0 +1,6 @@
+apiVersion: v2
+name: kubecenter-access
+description: Operator-managed RBAC and agent for a single k8sCenter target
+version: 0.1.0
+type: application
+kubeVersion: ">=1.30.0-0"

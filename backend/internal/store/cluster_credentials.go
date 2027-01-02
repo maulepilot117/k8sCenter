@@ -76,6 +76,8 @@ func (s *ClusterStore) ReserveTarget(ctx context.Context, t PendingTarget, actor
 		return PendingTarget{}, ErrClusterConflict
 	}
 	t.CAData = nil
+	t.Generation = t.Generation.UTC()
+	t.ExpiresAt = t.ExpiresAt.UTC()
 	return t, tx.Commit(ctx)
 }
 

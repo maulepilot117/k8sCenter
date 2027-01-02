@@ -136,7 +136,9 @@ export async function handleApiProxy(
     /^v1\/ai\/investigations\/[^/]+\/events$/.test(backendPath);
   const aiSettings = method === "GET" && backendPath === "v1/ai/me/settings";
   // Cover proxy-generated errors as well as private backend responses.
-  if (aiEvents || aiSettings)
+  const memberAccess = backendPath.startsWith("v1/access/");
+  const adminAccess = backendPath.startsWith("v1/admin/access/");
+  if (aiEvents || aiSettings || memberAccess || adminAccess)
     res.setHeader("Cache-Control", "private, no-store");
 
   // Validate path to prevent SSRF -- only allow v1/ prefixed paths, no traversal.
@@ -172,11 +174,27 @@ export async function handleApiProxy(
     }
   }
   const retryKey = req.headers["idempotency-key"];
+  if (
+    backendPath === "v1/auth/login" &&
+    method === "POST" &&
+    req.headers.origin === undefined &&
+    req.headers.cookie === undefined &&
+    req.headers["x-k8scenter-client"] === "mobile"
+  ) {
+    headers.set("x-k8scenter-client", "mobile");
+  }
+  const generation = req.headers["x-cluster-generation"];
+  if (memberAccess && typeof generation === "string")
+    headers.set("x-cluster-generation", generation);
+  const managedCreate =
+    method === "POST" &&
+    (backendPath === "v1/admin/access/commit" ||
+      backendPath === "v1/admin/access/targets");
   const knowledgeCreate =
     method === "POST" &&
     (backendPath === "v1/ai/memory" ||
       /^v1\/ai\/investigations\/[^/]+\/shares$/.test(backendPath));
-  if (knowledgeCreate && typeof retryKey === "string")
+  if ((knowledgeCreate || managedCreate) && typeof retryKey === "string")
     headers.set("idempotency-key", retryKey);
   const ip = clientIp(req);
   if (ip) headers.set("x-real-ip", ip);

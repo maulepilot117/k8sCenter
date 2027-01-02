@@ -528,6 +528,14 @@ access:
   # - url: "https://api.example:6443"
   #   caSHA256: "<sha256-of-exact-ca-pem>"
   #   cidrs: ["10.0.1.0/24"]
+  # -- Experimental managed access. Complete docs/target-bootstrap.md first.
+  pilot:
+    enabled: false
+    # Precreated, dedicated Secret with pins.json, ca.crt, tls.crt and tls.key.
+    existingSecret: ""
+    # Optional routed target agent source ranges reaching the private ClusterIP.
+    # The in-cluster agent in kc-access is allowed without an IP range.
+    ingressCIDRs: []
 
 # -- RBAC opt-ins. Default chart has NO impersonation grant and NO
 # cluster-wide secret read — finding P1-2 of the 2026-05-22 security audit.

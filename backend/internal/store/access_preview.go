@@ -34,7 +34,11 @@ func (s *AccessStore) PreviewShadow(ctx context.Context, actor string, c access.
 		if err != nil {
 			return err
 		}
-		out, err = access.PreviewShadow(snap, actor, c, now)
+		managed, err := managedCapacityTargets(ctx, tx)
+		if err != nil {
+			return err
+		}
+		out, err = access.PreviewShadow(snap, actor, c, now, managed...)
 		if err != nil {
 			return err
 		}
@@ -152,6 +156,21 @@ func (s *AccessStore) CommitShadow(ctx context.Context, actor, previewID, reques
 		}
 		if err := applyShadowChange(ctx, tx, saved.Review, now); err != nil {
 			return err
+		}
+		// Re-read what PostgreSQL actually stored under the revision fence.
+		// This also protects commits of previews made before pilot enrollment.
+		managed, err := managedCapacityTargets(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if len(managed) > 0 {
+			applied, err := ReadShadowSnapshot(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err := access.CheckManagedCapacity(applied, managed, now); err != nil {
+				return err
+			}
 		}
 		result = rev + 1
 		_, err = tx.Exec(ctx, `INSERT INTO access_changes(actor,request_id,preview_id,revision,committed_at,review)

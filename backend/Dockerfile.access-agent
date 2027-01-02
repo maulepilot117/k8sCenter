@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
+WORKDIR /build
+COPY go.mod go.sum ./
+COPY cmd/access-agent/ ./cmd/access-agent/
+COPY internal/accessagent/ ./internal/accessagent/
+COPY internal/accesswire/ ./internal/accesswire/
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /access-agent ./cmd/access-agent
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /access-agent /access-agent
+USER 65534:65534
+ENTRYPOINT ["/access-agent"]

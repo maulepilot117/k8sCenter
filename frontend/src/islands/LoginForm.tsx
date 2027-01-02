@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/Input.tsx";
 import { ApiError, PASSKEY_REQUIRED_PATH } from "@/lib/api.ts";
 import { sessionIsEnrollOnly, useAuth } from "@/lib/auth.ts";
 import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
+import type { ProviderInfo } from "@/lib/k8s-types.ts";
 import {
   abortConditional,
   conditionalAvailable,
@@ -13,6 +14,7 @@ import {
 import {
   MAX_PASSWORD_LENGTH,
   MAX_USERNAME_LENGTH,
+  WIZARD_INPUT_CLASS,
 } from "@/lib/wizard-constants.ts";
 import { IS_BROWSER } from "@/src/lib/is-browser.ts";
 
@@ -28,7 +30,15 @@ function passkeyError(err: unknown): string {
   return "Passkey sign-in failed";
 }
 
-export default function LoginForm() {
+export default function LoginForm({
+  providers = [],
+}: {
+  providers?: ProviderInfo[];
+}) {
+  const directories = providers.filter(
+    (p) => p.type === "ldap" && p.id && p.id !== "local",
+  );
+  const [provider, setProvider] = useState("local");
   const { login, loginWithPasskey, loginWithPasskeyAutofill } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -39,7 +49,8 @@ export default function LoginForm() {
   // browser can use them here (a secure context with WebAuthn). Both are
   // known only in the browser, so the first render never offers them.
   const offerPasskeys =
-    usePasskeysAvailable({ inThisBrowser: true }).available === true;
+    usePasskeysAvailable({ inThisBrowser: true }).available === true &&
+    provider === "local";
   // Starts the autofill request again once something ended it (a button
   // ceremony aborts it; a picked passkey uses it up). Set while mounted on a
   // browser with passkey autofill, null otherwise.
@@ -92,7 +103,7 @@ export default function LoginForm() {
     setLoading(true);
 
     try {
-      await login(username, password);
+      await login(username, password, provider);
       // Under the require-passkeys policy a password sign-in may only
       // register a passkey (KTD14).
       globalThis.location.href = sessionIsEnrollOnly()
@@ -135,6 +146,31 @@ export default function LoginForm() {
     <form onSubmit={handleSubmit} className="space-y-5">
       {error && <Alert variant="error">{error}</Alert>}
 
+      {directories.length > 0 && (
+        <label className="block text-sm text-text-secondary">
+          Sign-in provider
+          <select
+            className={WIZARD_INPUT_CLASS}
+            value={provider}
+            disabled={loading || passkeyLoading}
+            onChange={(e) => {
+              setProvider(e.target.value);
+              setPassword("");
+              setError("");
+            }}
+          >
+            <option value="local">
+              {providers.find((p) => p.type === "local")?.displayName ||
+                "Local accounts"}
+            </option>
+            {directories.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.displayName || p.id}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <Input
         label="Username"
         type="text"

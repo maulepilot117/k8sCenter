@@ -1,0 +1,94 @@
+{{- if not .Values.bootstrapOnly }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kc-access-guard
+  {{- include "kc.metadata" . | nindent 2 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterroles", "clusterrolebindings", "rolebindings"]
+  matchConditions:
+    - name: protected-slots
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:kc-access:kc-access-agent' ||
+        (request.resource.resource == 'clusterroles' && object.metadata.name in ['kc-reader','kc-editor','kc-impersonator']) ||
+        (request.resource.resource == 'clusterrolebindings' && object.metadata.name == 'kc-impersonator') ||
+        (request.resource.resource == 'rolebindings' && request.namespace in {{ .Values.namespaces | toJson }} && object.metadata.name in ['kc-reader','kc-editor'])
+  variables:
+    # One guard covers both roles and bindings. Only read kind-specific
+    # fields on the matching resource branch.
+    - name: item
+      expression: "dyn(object)"
+    - name: agent
+      expression: "request.userInfo.username == 'system:serviceaccount:kc-access:kc-access-agent'"
+    - name: impersonator
+      expression: "request.resource.resource == 'clusterroles' && object.metadata.name == 'kc-impersonator'"
+    - name: slot
+      expression: >-
+        object.metadata.name in ['kc-reader','kc-editor'] &&
+        request.resource.resource == 'rolebindings' && request.namespace in {{ .Values.namespaces | toJson }}
+  validations:
+    - message: "kc-access-guard: installation, target and generation must match"
+      expression: >-
+        has(object.metadata.labels) &&
+        object.metadata.labels['access.k8scenter.io/installation'] == {{ .Values.installationID | toJson }} &&
+        object.metadata.labels['access.k8scenter.io/target'] == {{ .Values.targetID | toJson }} &&
+        has(object.metadata.annotations) &&
+        object.metadata.annotations['access.k8scenter.io/generation'] == {{ .Values.generation | toJson }}
+    - message: "kc-access-guard: only agent updates to existing dynamic objects are permitted"
+      expression: >-
+        variables.agent == (request.operation == 'UPDATE' && (variables.impersonator || variables.slot))
+    - message: "kc-access-guard: ownership and metadata cannot change"
+      expression: >-
+        !variables.agent || (
+        object.metadata.labels == oldObject.metadata.labels &&
+        object.metadata.annotations == oldObject.metadata.annotations &&
+        !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
+    - message: "kc-access-guard: binding must use the matching catalog role and synthetic groups only"
+      expression: >-
+        !variables.slot || (
+        variables.item.roleRef.apiGroup == 'rbac.authorization.k8s.io' &&
+        variables.item.roleRef.kind == 'ClusterRole' && variables.item.roleRef.name == object.metadata.name &&
+        (!has(variables.item.subjects) || variables.item.subjects == null || size(variables.item.subjects) == 0 ||
+          (variables.agent && size(variables.item.subjects) <= 256 &&
+          variables.item.subjects.all(s, s.kind == 'Group' && s.apiGroup == 'rbac.authorization.k8s.io' &&
+            (!has(s.namespace) || s.namespace == '') && s.name.matches('^k8sc:g:[0-9a-f]{64}$')))))
+    - message: "kc-access-guard: only named synthetic impersonation rules are permitted"
+      expression: >-
+        !variables.impersonator || (
+        !has(variables.item.aggregationRule) &&
+        (!has(variables.item.rules) || variables.item.rules == null || size(variables.item.rules) == 0 ||
+          (variables.agent && size(variables.item.rules) <= 2 &&
+          variables.item.rules.all(r, r.apiGroups == [''] && r.verbs == ['impersonate'] &&
+            !has(r.nonResourceURLs) &&
+            has(r.resourceNames) && size(r.resourceNames) > 0 && size(r.resourceNames) <= 256 &&
+            ((r.resources == ['users'] && r.resourceNames.all(n, n.matches('^k8sc:u:[0-9a-f]{64}$'))) ||
+             (r.resources == ['groups'] && r.resourceNames.all(n, n.matches('^k8sc:g:[0-9a-f]{64}$'))))) &&
+          (size(variables.item.rules) < 2 || variables.item.rules[0].resources != variables.item.rules[1].resources))))
+    - message: "kc-access-guard: the request account binding is fixed"
+      expression: >-
+        request.resource.resource != 'clusterrolebindings' || object.metadata.name != 'kc-impersonator' ||
+        (variables.item.roleRef.apiGroup == 'rbac.authorization.k8s.io' && variables.item.roleRef.kind == 'ClusterRole' &&
+         variables.item.roleRef.name == 'kc-impersonator' && size(variables.item.subjects) == 1 &&
+         variables.item.subjects[0].kind == 'ServiceAccount' && variables.item.subjects[0].namespace == 'kc-access' &&
+         variables.item.subjects[0].name == 'kc-request')
+    - message: "kc-access-guard: the installed catalog is immutable until operator review"
+      expression: >-
+        request.resource.resource != 'clusterroles' || variables.impersonator ||
+        (!has(variables.item.aggregationRule) && (request.operation == 'CREATE' || variables.item.rules == dyn(oldObject).rules))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kc-access-guard
+  {{- include "kc.metadata" . | nindent 2 }}
+spec:
+  policyName: kc-access-guard
+  validationActions: ["Deny"]
+{{- end }}

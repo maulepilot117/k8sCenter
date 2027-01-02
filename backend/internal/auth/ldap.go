@@ -540,6 +540,9 @@ func (p *LDAPProvider) lookupUser(search func(*ldap.SearchRequest) (*ldap.Search
 	if strict && entry.DN != userDN {
 		return nil, ErrInvalidCredentials
 	}
+	if !strict && p.config.ImmutableIDAttr != "" {
+		return p.mapLoginUser(search, entry, len(result.Referrals) == 0), nil
+	}
 	groups, err := p.checkedGroups(search, entry, userDN, strict)
 	if err != nil {
 		return nil, err

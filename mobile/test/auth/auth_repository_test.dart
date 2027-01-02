@@ -88,6 +88,7 @@ void main() {
         .read(secureTokenStoreProvider)
         .readRefreshToken();
     expect(stored, 'refresh-1');
+    expect(mock.requests.first.headers['X-K8sCenter-Client'], 'mobile');
   });
 
   test('login: invalid credentials stays Unauthenticated with error message',

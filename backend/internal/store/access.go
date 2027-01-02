@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 	"errors"
-	"slices"
+	"maps"
 	"time"
 
 	"github.com/google/uuid"
@@ -151,8 +151,10 @@ func (s *AccessStore) ObserveIdentity(ctx context.Context, i access.Identity) (a
 		return access.Principal{}, access.ErrInvalidChange
 	}
 	var p access.Principal
+	var rejected bool
 	err := s.writeShadow(ctx, "", func(tx pgx.Tx, rev int64, now time.Time) error {
 		var expiry *time.Time
+		var before access.Snapshot
 		observed := i.ObservedAt.UTC().Truncate(time.Microsecond)
 		if i.Provider == "local" {
 			var present bool
@@ -171,6 +173,13 @@ func (s *AccessStore) ObserveIdentity(ctx context.Context, i access.Identity) (a
 				return ErrAccessStale
 			}
 			expiry = &t
+			// Capture the old expiry before replacing the observation. A
+			// re-login after expiry can restore even an unchanged group set.
+			prior, err := ReadShadowSnapshot(ctx, tx)
+			if err != nil {
+				return err
+			}
+			before = prior
 		}
 		if observed.After(now) {
 			return ErrAccessStale
@@ -190,48 +199,62 @@ func (s *AccessStore) ObserveIdentity(ctx context.Context, i access.Identity) (a
 		if err != nil {
 			return err
 		}
-		// Account for lost memberships as well as new ones.
-		targets, err := identityShadowTargets(ctx, tx, p.ID)
+		// Local observations cannot change grants or membership. A new
+		// principal cannot have any existing grants referencing its UUID.
+		if i.Provider == "local" {
+			return advanceShadow(ctx, tx, nil)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM access_memberships m USING access_groups g
+                WHERE m.principal_id=$1 AND m.group_id=g.id AND g.provider<>'local'`, p.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO access_groups(provider,instance,name)
+                SELECT $1,$2,unnest($3::text[]) ON CONFLICT(provider,instance,name) DO NOTHING`, i.Provider, i.Instance, i.Groups); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO access_memberships(principal_id,group_id)
+                SELECT $1,id FROM access_groups WHERE provider=$2 AND instance=$3 AND name=ANY($4::text[])`,
+			p.ID, i.Provider, i.Instance, i.Groups); err != nil {
+			return err
+		}
+		after, err := ReadShadowSnapshot(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if i.Provider != "local" {
-			if _, err := tx.Exec(ctx, `DELETE FROM access_memberships m USING access_groups g
-                WHERE m.principal_id=$1 AND m.group_id=g.id AND g.provider<>'local'`, p.ID); err != nil {
+		managed, err := managedCapacityTargets(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := access.CheckManagedCapacity(after, managed, now); err != nil {
+			if !errors.Is(err, access.ErrCapacity) {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO access_groups(provider,instance,name)
-                SELECT $1,$2,unnest($3::text[]) ON CONFLICT(provider,instance,name) DO NOTHING`, i.Provider, i.Instance, i.Groups); err != nil {
+			// Rolling back would restore directory evidence already known to
+			// be false. Commit removals but no new activation or extension.
+			if err := rejectDirectoryActivation(ctx, tx, before, p, now); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO access_memberships(principal_id,group_id)
-                SELECT $1,id FROM access_groups WHERE provider=$2 AND instance=$3 AND name=ANY($4::text[])`,
-				p.ID, i.Provider, i.Instance, i.Groups); err != nil {
-				return err
-			}
-			fresh, err := identityShadowTargets(ctx, tx, p.ID)
+			after, err = ReadShadowSnapshot(ctx, tx)
 			if err != nil {
 				return err
 			}
-			for _, t := range fresh {
-				if !slices.Contains(targets, t) {
-					targets = append(targets, t)
-				}
-			}
+			rejected = true
 		}
-		return advanceShadow(ctx, tx, targets)
+		return advanceShadow(ctx, tx, identityShadowTargets(before, after, now))
 	})
 	if err != nil {
 		return access.Principal{}, err
 	}
+	if rejected {
+		return access.Principal{}, access.ErrCapacity
+	}
 	return p, nil
 }
 
-func identityShadowTargets(ctx context.Context, tx pgx.Tx, id string) ([]access.Target, error) {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT c.target_id,c.generation
-        FROM access_grants a JOIN access_catalog c ON c.id=a.entry_id
-        WHERE a.revoked_at IS NULL AND (a.principal_id=$1 OR a.group_id IN
-            (SELECT group_id FROM access_memberships WHERE principal_id=$1))`, id)
+// Mode exists even on the shadow-only schema. That schema cannot contain a
+// managed target, so no pilot limit is applied to offline inventory.
+func managedCapacityTargets(ctx context.Context, tx pgx.Tx) ([]access.Target, error) {
+	rows, err := tx.Query(ctx, "SELECT target_id,generation FROM access_targets WHERE mode='managed'")
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +263,65 @@ func identityShadowTargets(ctx context.Context, tx pgx.Tx, id string) ([]access.
 		err := r.Scan(&t.ID, &t.Generation)
 		return t, err
 	})
+}
+
+// Only the set of impersonable users and grant groups affects the target
+// objects. A group already in use need not be rebound for another member.
+func identityShadowTargets(before, after access.Snapshot, now time.Time) []access.Target {
+	type key struct{ target, generation string }
+	type name struct{ principal, grant string }
+	names := func(s access.Snapshot) map[key]map[name]bool {
+		out := map[key]map[name]bool{}
+		for id, sources := range access.ResolveAllShadow(s, now) {
+			for _, src := range sources {
+				k := key{src.TargetID, src.Generation}
+				if out[k] == nil {
+					out[k] = map[name]bool{}
+				}
+				out[k][name{principal: id}] = true
+				out[k][name{grant: src.GrantID}] = true
+			}
+		}
+		return out
+	}
+	old, current := names(before), names(after)
+	var targets []access.Target
+	for _, t := range after.Targets {
+		k := key{t.ID, t.Generation}
+		if t.Current && !maps.Equal(old[k], current[k]) {
+			targets = append(targets, t)
+		}
+	}
+	return targets
+}
+
+func rejectDirectoryActivation(ctx context.Context, tx pgx.Tx, before access.Snapshot, p access.Principal, now time.Time) error {
+	// Preserve the new observation timestamp as a high-water mark against
+	// late provider replies. An expired identity stays expired, including
+	// its direct grants and memberships in operator-maintained local groups.
+	var allowed []string
+	expiry := p.ObservedAt.Add(time.Microsecond)
+	for _, old := range before.Principals {
+		if old.ID == p.ID && old.ExpiresAt != nil && old.ExpiresAt.After(now) {
+			expiry = *old.ExpiresAt
+			if p.ExpiresAt.Before(expiry) {
+				expiry = *p.ExpiresAt
+			}
+			for _, m := range before.Memberships {
+				if m.PrincipalID == p.ID {
+					allowed = append(allowed, m.GroupID)
+				}
+			}
+			break
+		}
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM access_memberships m USING access_groups g
+		WHERE m.principal_id=$1 AND m.group_id=g.id AND g.provider<>'local'
+		AND NOT (g.id::text=ANY(COALESCE($2::text[],'{}')))`, p.ID, allowed); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE access_principals SET expires_at=$2 WHERE id=$1`, p.ID, expiry)
+	return err
 }
 
 // StageShadowCatalog adds pinned operator inventory only. Entries are

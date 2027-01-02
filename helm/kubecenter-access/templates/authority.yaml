@@ -1,0 +1,93 @@
+{{- if not (or .Values.bootstrapOnly .Values.guardOnly) }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kc-request-token
+  namespace: kc-access
+  {{- include "kc.metadata" . | nindent 2 }}
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["kc-request"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kc-request-token
+  namespace: kc-access
+  {{- include "kc.metadata" . | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kc-request-token
+{{ include "kc.agentSubject" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kc-access-agent
+  {{- include "kc.metadata" . | nindent 2 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: {{ prepend .Values.namespaces "kube-system" | toJson }}
+    verbs: ["get"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    resourceNames: ["kc-access-guard"]
+    verbs: ["get"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["kc-reader", "kc-editor"]
+    verbs: ["get"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["kc-impersonator"]
+    verbs: ["get", "update", "escalate"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    resourceNames: ["kc-impersonator"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kc-access-agent
+  {{- include "kc.metadata" . | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kc-access-agent
+{{ include "kc.agentSubject" . }}
+{{- range $namespace := .Values.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kc-access-agent
+  namespace: {{ $namespace }}
+  {{- include "kc.metadata" $ | nindent 2 }}
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    resourceNames: ["kc-reader", "kc-editor"]
+    verbs: ["get", "update"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["kc-reader", "kc-editor"]
+    verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kc-access-agent
+  namespace: {{ $namespace }}
+  {{- include "kc.metadata" $ | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kc-access-agent
+{{ include "kc.agentSubject" $ }}
+{{- end }}
+{{- end }}

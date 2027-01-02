@@ -180,7 +180,9 @@ func (p *OIDCProvider) newFlow(fill func(*OIDCFlowState), opts ...oauth2.AuthCod
 	if fill != nil {
 		fill(&flow)
 	}
-	p.stateStore.Store(flow)
+	if err := p.stateStore.Store(flow); err != nil {
+		return "", err
+	}
 
 	opts = append([]oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), oidc.Nonce(nonce)}, opts...)
 	return p.oauth2Config.AuthCodeURL(state, opts...), nil

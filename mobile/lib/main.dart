@@ -62,7 +62,9 @@ Future<void> main() async {
   // Conditional Firebase init means this is a no-op when the operator
   // hasn't dropped in google-services.json / GoogleService-Info.plist.
   container.listen<AuthState>(authRepositoryProvider, (prev, next) {
-    if (next is AuthAuthenticated && prev is! AuthAuthenticated) {
+    if (next is AuthAuthenticated &&
+        !next.managedAccess &&
+        prev is! AuthAuthenticated) {
       unawaited(container.read(fcmRegistrationProvider).ensureRegistered());
     }
   }, fireImmediately: true);

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kubecenter/kubecenter/internal/accesswire"
 )
 
 var ErrInvalidChange = errors.New("invalid shadow access change")
@@ -48,7 +49,7 @@ type Review struct {
 
 // PreviewShadow validates an atomic batch and computes the proposed diff on
 // copies. No caller-supplied IDs can revive a previously retired grant.
-func PreviewShadow(s Snapshot, actor string, change Change, at time.Time) (Review, error) {
+func PreviewShadow(s Snapshot, actor string, change Change, at time.Time, managed ...Target) (Review, error) {
 	c := change
 	n := len(c.CreateGroups) + len(c.Members) + len(c.Suspend) + len(c.Revoke) + len(c.Add)
 	if n == 0 || n > 100 || actor == "" || !validName(c.Reason) || at.IsZero() {
@@ -173,6 +174,9 @@ func PreviewShadow(s Snapshot, actor string, change Change, at time.Time) (Revie
 		next.Grants = append(next.Grants, g)
 		changed[g.EntryID] = true
 	}
+	if err := CheckManagedCapacity(next, managed, at); err != nil {
+		return Review{}, err
+	}
 	review := Review{ID: uuid.NewString(), Actor: actor, Revision: s.Revision, ExpiresAt: expires, Change: c}
 	baseline, proposed := ResolveAllShadow(s, at), ResolveAllShadow(next, at)
 	for _, p := range s.Principals {
@@ -184,8 +188,13 @@ func PreviewShadow(s Snapshot, actor string, change Change, at time.Time) (Revie
 			return Review{}, ErrInvalidChange
 		}
 		review.Effects = append(review.Effects, Impact{p.ID, before, after})
-		for _, side := range [][]Source{before, after} {
-			for _, src := range side {
+		for _, src := range before {
+			if !slices.Contains(after, src) {
+				changed[src.EntryID] = true
+			}
+		}
+		for _, src := range after {
+			if !slices.Contains(before, src) {
 				changed[src.EntryID] = true
 			}
 		}
@@ -199,4 +208,56 @@ func PreviewShadow(s Snapshot, actor string, change Change, at time.Time) (Revie
 		}
 	}
 	return review, nil
+}
+
+// CheckManagedCapacity counts the same synthetic users and per-grant groups
+// as Desired. A grant starting later can also exhaust the installation, even
+// when the proposed change is effective immediately. Expirations alone only
+// remove sources, so there is no need to evaluate points between starts.
+func CheckManagedCapacity(s Snapshot, managed []Target, at time.Time) error {
+	if len(managed) == 0 {
+		return nil
+	}
+	type key struct{ id, generation string }
+	targets := make(map[key]bool, len(managed))
+	for _, t := range managed {
+		targets[key{t.ID, t.Generation}] = true
+	}
+	entries := make(map[string]bool)
+	for _, e := range s.Catalog {
+		if targets[key{e.TargetID, e.Generation}] {
+			entries[e.ID] = true
+		}
+	}
+	starts := map[time.Time]bool{at: true}
+	for _, g := range s.Grants {
+		if g.RevokedAt == nil && entries[g.EntryID] && g.StartsAt.After(at) {
+			starts[g.StartsAt] = true
+		}
+	}
+	for when := range starts {
+		users := map[key]int{}
+		groups := map[key]map[string]bool{}
+		for _, sources := range ResolveAllShadow(s, when) {
+			counts := map[key]int{}
+			for _, src := range sources {
+				k := key{src.TargetID, src.Generation}
+				if !targets[k] {
+					continue
+				}
+				if counts[k] == 0 {
+					users[k]++
+				}
+				counts[k]++
+				if groups[k] == nil {
+					groups[k] = map[string]bool{}
+				}
+				groups[k][src.GrantID] = true
+				if counts[k] > 64 || users[k] > accesswire.MaxNames || len(groups[k]) > accesswire.MaxNames {
+					return ErrCapacity
+				}
+			}
+		}
+	}
+	return nil
 }

@@ -167,9 +167,22 @@ test.describe("API route contract @smoke", () => {
   // routes.go mounts AI as one group. Probe a known endpoint once per worker
   // because a reused local server can have different flags from Playwright.
   let aiMounted: boolean | undefined;
+  // The standard E2E server must never mount the dedicated managed API.
+  // Keep this list exact so a new or misspelled path still fails this guard.
+  // Positive coverage runs in TestManagedAccessRoutes on the managed router.
+  const managedOnly = new Set([
+    "/v1/access/",
+    "/v1/access/targets",
+    "/v1/access/targets/",
+    "/v1/admin/access/",
+    "/v1/admin/access/commit",
+    "/v1/admin/access/preview",
+  ]);
   for (const p of paths) {
     const ai = p.startsWith("/v1/ai/");
-    const outcome = ai ? "matches AI availability" : "is mounted (not 404)";
+    const outcome = managedOnly.has(p)
+      ? "is absent outside managed mode"
+      : ai ? "matches AI availability" : "is mounted (not 404)";
     test(`GET /api${p} ${outcome}`, async ({ page }) => {
       const headers: Record<string, string> = {
         "X-Requested-With": "XMLHttpRequest",
@@ -191,6 +204,10 @@ test.describe("API route contract @smoke", () => {
         failOnStatusCode: false,
       });
 
+      if (managedOnly.has(p)) {
+        expect(res.status(), `managed route ${p} exposed in standard mode`).toBe(404);
+        return;
+      }
       if (ai && !aiMounted) {
         expect(res.status(), `AI disabled but ${p} was reachable`).toBe(404);
         return;

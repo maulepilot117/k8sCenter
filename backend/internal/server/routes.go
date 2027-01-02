@@ -28,6 +28,9 @@ func (s *Server) registerRoutes() {
 	// fix — they always saw "local" and silently routed remote-targeted WS
 	// requests to the local cluster.
 	s.Router.Group(func(r chi.Router) {
+		if s.Pilot != nil {
+			return
+		}
 		r.Use(middleware.WSClusterContext)
 
 		if s.Hub != nil {
@@ -52,7 +55,7 @@ func (s *Server) registerRoutes() {
 	})
 
 	// Pod exec WebSocket — no timeout. Auth is in-band (wsExecHandler).
-	if s.ResourceHandler != nil {
+	if s.Pilot == nil && s.ResourceHandler != nil {
 		s.Router.Get("/api/v1/ws/exec/{namespace}/{name}/{container}", s.wsExecHandler().ServeHTTP)
 	}
 
@@ -114,6 +117,13 @@ func (s *Server) registerRoutes() {
 		// Setup — rate limited, no auth
 		r.With(middleware.RateLimit(s.RateLimiter)).Post("/setup/init", s.handleSetupInit)
 		r.Get("/setup/status", s.handleSetupStatus)
+
+		// Managed installations expose only explicitly classified routes.
+		// Never register a second path through legacy clients or informers.
+		if s.Pilot != nil {
+			s.registerManagedRoutes(r)
+			return
+		}
 
 		// Alertmanager webhook — bearer token auth (not JWT), dedicated rate limiter
 		if s.AlertingHandler != nil {

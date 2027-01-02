@@ -426,6 +426,9 @@ func main() {
 	}
 	rbacChecker := auth.NewRBACChecker(k8sClient, logger)
 	oidcStateStore := auth.NewOIDCStateStore()
+	if os.Getenv("KUBECENTER_ACCESS_PILOT_DIR") != "" {
+		oidcStateStore = appstore.NewAccessOIDCStateStore(dbPool, cfg.DataEncryptionKey())
+	}
 	oidcStateStore.StartCleanup(ctx, time.Minute)
 
 	// Create auth provider registry
@@ -531,6 +534,11 @@ func main() {
 	}
 	clusterRouter := k8s.NewClusterRouter(k8sClient, clusterStore, dbEncKey, logger)
 	clusterRouter.SetPrivateEndpoints(privateEndpoints)
+	pilot, err := preparePilot(os.Getenv("KUBECENTER_ACCESS_PILOT_DIR"), appstore.NewAccessStore(dbPool), clusterStore, clusterRouter, k8sClient.BaseConfig(), cfg.AI.Enabled)
+	if err != nil {
+		logger.Error("invalid managed access configuration", "error", err)
+		os.Exit(1)
+	}
 	if aiService != nil {
 		aiService.Clients = clusterRouter
 		aiService.Session = server.NewAISessionResolver(sessions, authRegistry, userStore, passkeyService, settingsService, logger)
@@ -730,7 +738,9 @@ func main() {
 
 	// Cluster health probing — background goroutine
 	var clusterProber *k8s.ClusterProber
-	if clusterStore != nil {
+	// Pilot readiness is based solely on current agent observations,
+	// including for targets migrated from legacy token registrations.
+	if clusterStore != nil && pilot.access == nil {
 		clusterProber = k8s.NewClusterProber(clusterStore, dbEncKey, nil, logger)
 		clusterProber.SetPrivateEndpoints(privateEndpoints)
 		// Background status probe of the local record; not a user request, so
@@ -1425,6 +1435,7 @@ func main() {
 
 	// Create HTTP server
 	srv := server.New(server.Deps{
+		Pilot:                  pilot.access,
 		AI:                     aiService,
 		Monitors:               monitors,
 		Config:                 cfg,
@@ -1509,7 +1520,11 @@ func main() {
 
 	// Start HTTP server — use errCh instead of os.Exit in goroutine
 	// to avoid bypassing defers
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	if err := pilot.start(ctx, errCh); err != nil {
+		logger.Error("cannot activate access policy", "error", err)
+		os.Exit(1)
+	}
 	go func() {
 		logger.Info("http server listening", "port", cfg.Server.Port)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1531,6 +1546,11 @@ func main() {
 	// Graceful shutdown
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 	defer cancel()
+	if pilot.listener != nil {
+		if err := pilot.listener.Shutdown(shutdownCtx); err != nil {
+			logger.Error("managed sync shutdown", "error", err)
+		}
+	}
 
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("http server shutdown error", "error", err)

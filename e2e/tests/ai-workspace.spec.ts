@@ -207,7 +207,8 @@ test("AI Workspace keeps one approved thread and detaches on cluster and account
   await expect(page.getByText("late-log-canary")).toHaveCount(0);
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login\/?$/);
-  await expect(page.locator('astro-island[component-url*="LoginForm"]:not([ssr])')).toHaveCount(1);
+  // The provider selector now hydrates the credential form inside its island.
+  await expect(page.locator('astro-island[component-url*="AuthProviderButtons"]:not([ssr])').getByLabel("Username")).toBeEditable();
   await page.getByLabel("Username").fill("bob");
   await page.getByLabel("Password", { exact: true }).fill("test-only");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();

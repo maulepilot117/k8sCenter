@@ -1,0 +1,57 @@
+{{- if not (or .Values.bootstrapOnly .Values.guardOnly) }}
+{{- range $sa := list "kc-access-agent" "kc-request" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: kc-access
+  {{- include "kc.metadata" $ | nindent 2 }}
+automountServiceAccountToken: false
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kc-impersonator
+  {{- include "kc.metadata" . | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kc-impersonator
+subjects:
+  - kind: ServiceAccount
+    name: kc-request
+    namespace: kc-access
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kc-request-checks
+  {{- include "kc.metadata" . | nindent 2 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["selfsubjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["selfsubjectreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kc-request-checks
+  {{- include "kc.metadata" . | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kc-request-checks
+subjects:
+  - kind: ServiceAccount
+    name: kc-request
+    namespace: kc-access
+{{- end }}

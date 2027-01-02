@@ -1,0 +1,16 @@
+# Install once per cluster in kc-access. See docs/target-bootstrap.md.
+installationID: ""
+targetID: ""
+generation: "" # local or the exact remote generation issued by the hub
+marker: "" # kube-system namespace UID
+namespaces: [] # existing workload namespaces, both catalog roles in each
+clusterScope: false # the pilot accepts namespace grants only
+guardOnly: true # first install only admission enforcement and the static catalog
+# Template-only output for kubectl create. Never persist this in release values.
+bootstrapOnly: false
+agent:
+  enabled: false
+  image: "" # immutable image reference
+  hubURL: ""
+  origin: ""
+  tlsSecret: "" # tls.crt, tls.key and ca.crt

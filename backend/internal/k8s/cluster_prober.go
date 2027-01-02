@@ -234,6 +234,11 @@ func (p *ClusterProber) ProbeOne(ctx context.Context, clusterID string) (*store.
 		return nil, fmt.Errorf("cluster %s not found: %w", clusterID, err)
 	}
 
+	// Managed credentials live only in access_enrollments. The agent's
+	// observation and request check are their sole readiness source.
+	if cluster.AuthType == "managed" {
+		return cluster, nil
+	}
 	// The local record carries placeholder credentials ("in-cluster", "{}"),
 	// so it can never go through the remote path below.
 	if cluster.IsLocal {

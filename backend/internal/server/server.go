@@ -52,6 +52,7 @@ import (
 
 // Server holds all dependencies needed by HTTP handlers.
 type Server struct {
+	Pilot           *ManagedAccess
 	ShadowInventory ShadowInventory
 	Router          *chi.Mux
 	Config          *config.Config
@@ -249,6 +250,7 @@ func (s *Server) alertSecurity(ctx context.Context, userID string, event notific
 
 // Deps holds all dependencies needed to create a Server.
 type Deps struct {
+	Pilot           *ManagedAccess
 	ShadowInventory ShadowInventory
 	// ComplianceIdentityStore and RemoteComplianceRecorder are nil without a
 	// database; New wires them into the server seams only when non-nil.
@@ -362,6 +364,7 @@ func New(deps Deps) *Server {
 		TokenValidator:       deps.TokenValidator,
 		LocalAuth:            deps.LocalAuth,
 		AuthRegistry:         deps.AuthRegistry,
+		Pilot:                deps.Pilot,
 		ShadowInventory:      deps.ShadowInventory,
 		OIDCStateStore:       deps.OIDCStateStore,
 		Sessions:             deps.Sessions,
