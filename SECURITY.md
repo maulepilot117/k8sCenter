@@ -35,6 +35,12 @@ Access tokens (JWT, 15-minute lifetime) are stored in memory only. Refresh token
 
 ### Authorization
 
+The [managed pilot](docs/central-access-rollout.md) separates platform administration from namespace permissions. Only its explicit API routes are available. The hub checks current PostgreSQL sessions and assignments and uses the enrolled request identity with named impersonation. Each target agent has a separate identity and reconciles a fixed catalog. Verify target admission, reserved identities, inherited native permissions and recovery access before activation. Direct credentials issued outside k8sCenter remain independently authorized.
+
+Browser sessions use refresh cookies. Native clients can receive refresh tokens in the response body. In managed mode the database holds refresh digests and encrypted OIDC callback state. Protect the database, signing and encryption keys, target pins and synchronization certificates. Treat a restored database as stale until [offline quarantine](docs/central-access-rollout.md#restore-a-database-copy) and review are complete.
+
+#### Standard mode
+
 All user-initiated Kubernetes API calls go through **user impersonation**. KubeCenter never uses its own service account permissions for user actions. This means Kubernetes RBAC is enforced server-side — users can only see and modify resources they have permission for in the cluster.
 
 The KubeCenter service account requires:

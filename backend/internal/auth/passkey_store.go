@@ -214,6 +214,9 @@ func (p EnrollmentLinkPurpose) TTL() time.Duration {
 // (KTD11), so the reason is never told apart.
 var ErrEnrollmentLinkInvalid = errors.New("enrollment link is invalid or expired")
 
+// ErrEnrollmentComplete is a failed pending-only issuance, never a public redemption error.
+var ErrEnrollmentComplete = errors.New("account is no longer awaiting enrollment")
+
 // EnrollmentLink is one issued link. Only the SHA-256 of its token is kept.
 type EnrollmentLink struct {
 	TokenHash []byte
@@ -230,6 +233,9 @@ type EnrollmentLinkStore interface {
 	// superseding any unused link the account has (expired ones included).
 	// Issuing a link does not revoke existing passkeys.
 	IssueEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, purpose EnrollmentLinkPurpose, issuedBy string) (EnrollmentLink, error)
+	// IssuePendingEnrollmentLink checks for neither password nor passkey
+	// under the same account lock as redemption before replacing a link.
+	IssuePendingEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, issuedBy string) (EnrollmentLink, error)
 	// ActiveEnrollmentLink returns the link when it is unused, unsuperseded
 	// and unexpired, without consuming it (registration begin).
 	ActiveEnrollmentLink(ctx context.Context, tokenHash []byte) (EnrollmentLink, error)

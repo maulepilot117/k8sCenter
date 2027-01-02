@@ -21,15 +21,23 @@ type Suspension struct {
 	Suspend     bool
 }
 
+// AdministratorEdit affects only the platform role on a local account.
+// Explicit actions distinguish a demotion from an omitted field.
+type AdministratorEdit struct {
+	PrincipalID string
+	Action      string
+}
+
 // Change is the complete operator intent. Group and grant IDs are allocated
 // during preview. A role replacement revokes the old grant and adds a new one.
 type Change struct {
-	Reason       string
-	CreateGroups []Group
-	Members      []MemberEdit
-	Suspend      []Suspension
-	Revoke       []string
-	Add          []Grant
+	Reason         string
+	CreateGroups   []Group
+	Members        []MemberEdit
+	Suspend        []Suspension
+	Administrators []AdministratorEdit
+	Revoke         []string
+	Add            []Grant
 }
 
 type Impact struct {
@@ -51,7 +59,7 @@ type Review struct {
 // copies. No caller-supplied IDs can revive a previously retired grant.
 func PreviewShadow(s Snapshot, actor string, change Change, at time.Time, managed ...Target) (Review, error) {
 	c := change
-	n := len(c.CreateGroups) + len(c.Members) + len(c.Suspend) + len(c.Revoke) + len(c.Add)
+	n := len(c.CreateGroups) + len(c.Members) + len(c.Suspend) + len(c.Revoke) + len(c.Add) + len(c.Administrators)
 	if n == 0 || n > 100 || actor == "" || !validName(c.Reason) || at.IsZero() {
 		return Review{}, ErrInvalidChange
 	}
@@ -109,7 +117,7 @@ func PreviewShadow(s Snapshot, actor string, change Change, at time.Time, manage
 	seenSubjects := map[string]bool{}
 	for _, edit := range c.Suspend {
 		idx := slices.IndexFunc(next.Principals, func(p Principal) bool { return p.ID == edit.PrincipalID })
-		if idx < 0 || seenSubjects[edit.PrincipalID] || next.Principals[idx].Suspended == edit.Suspend {
+		if idx < 0 || seenSubjects[edit.PrincipalID] || next.Principals[idx].Deleted || next.Principals[idx].Suspended == edit.Suspend {
 			return Review{}, ErrInvalidChange
 		}
 		// A stale directory snapshot would show no rights on reactivation
@@ -121,6 +129,15 @@ func PreviewShadow(s Snapshot, actor string, change Change, at time.Time, manage
 		}
 		seenSubjects[edit.PrincipalID] = true
 		next.Principals[idx].Suspended = edit.Suspend
+	}
+	for _, edit := range c.Administrators {
+		p, ok := findPrincipal(s, edit.PrincipalID)
+		if !s.Managed || !ok || p.Deleted || p.Provider != "local" || seenSubjects[p.ID] ||
+			(edit.Action != "promote" && edit.Action != "demote") ||
+			p.PlatformAdmin == (edit.Action == "promote") || p.Suspended && edit.Action == "promote" {
+			return Review{}, ErrInvalidChange
+		}
+		seenSubjects[p.ID] = true
 	}
 	changed := map[string]bool{}
 	for _, id := range c.Revoke {

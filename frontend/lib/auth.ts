@@ -10,6 +10,7 @@ import {
   goToPasskeyEnrollment,
   onAIRequest,
   onForbidden,
+  PASSKEY_REQUIRED_PATH,
   setAccessToken,
 } from "@/lib/api.ts";
 import {
@@ -49,6 +50,7 @@ const rbacSignal = signal<RBACSummary | null>(null);
  */
 const scopeSignal = signal<string | null>(null);
 const ENROLL_SCOPE = "enroll";
+const MANAGED_ACCESS_PATH = "/settings/access";
 
 /** Whether the user is authenticated. */
 const isAuthenticated = computed(() => userSignal.value !== null);
@@ -91,14 +93,14 @@ onForbidden(() => {
 
 /**
  * Log in with username and password.
- * Stores the access token in memory and fetches user info.
+ * Stores the access token in memory and returns the session's landing page.
  * @param provider — optional provider ID (default: "local"). Use LDAP provider ID for LDAP login.
  */
 export async function login(
   username: string,
   password: string,
   provider?: string,
-): Promise<void> {
+): Promise<string> {
   const body: Record<string, string> = { username, password };
   if (provider && provider !== "local") {
     body.provider = provider;
@@ -113,22 +115,23 @@ export async function login(
   );
   setAccessToken(res.data.accessToken);
   // Backend login returns only the token — fetch user info separately
-  await fetchCurrentUser();
+  return signInDestination();
 }
 
 /**
  * Starts the session a passkey sign-in returned, as login() does, then tells
  * the password manager which passkeys the server still accepts (R9).
  */
-async function startPasskeySession(tokens: SessionTokens): Promise<void> {
+async function startPasskeySession(tokens: SessionTokens): Promise<string> {
   setAccessToken(tokens.accessToken);
-  await fetchCurrentUser();
+  const destination = await signInDestination();
   await syncAcceptedPasskeys();
+  return destination;
 }
 
 /** Signs in with a passkey the user picks from the browser's prompt. */
-export async function loginWithPasskey(): Promise<void> {
-  await startPasskeySession(await signInWithPasskey());
+export async function loginWithPasskey(): Promise<string> {
+  return startPasskeySession(await signInWithPasskey());
 }
 
 /**
@@ -136,18 +139,17 @@ export async function loginWithPasskey(): Promise<void> {
  * the user picks. Resolves false when the request was aborted (the user
  * pressed the passkey button instead, or left the page).
  */
-export async function loginWithPasskeyAutofill(): Promise<boolean> {
+export async function loginWithPasskeyAutofill(): Promise<string | false> {
   const tokens = await signInWithAutofill();
   if (!tokens) return false;
-  await startPasskeySession(tokens);
-  return true;
+  return startPasskeySession(tokens);
 }
 
 /**
  * Handle the OIDC callback by exchanging the httpOnly cookie for an access token.
  * Called from the /auth/callback page after an OIDC redirect.
  */
-export async function handleOIDCCallback(): Promise<boolean> {
+export async function handleOIDCCallback(): Promise<string | false> {
   try {
     const res = await api<{ accessToken: string }>(
       "/auth/oidc-token-exchange",
@@ -157,8 +159,7 @@ export async function handleOIDCCallback(): Promise<boolean> {
     );
     if (res.data.accessToken) {
       setAccessToken(res.data.accessToken);
-      await fetchCurrentUser();
-      return true;
+      return signInDestination();
     }
     return false;
   } catch {
@@ -222,6 +223,34 @@ export async function logout(): Promise<void> {
 export async function fetchCurrentUser(
   namespace?: string,
 ): Promise<UserInfo | null> {
+  return (await loadSession(namespace, false))?.user ?? null;
+}
+
+type SessionInfo = {
+  user: UserInfo;
+  rbac: RBACSummary | null;
+  scope?: string;
+  managedAccess?: boolean;
+};
+
+// The sign-in page owns navigation. Resolve its destination from this
+// session's response, before a legacy dashboard or its requests can start.
+export async function signInDestination(): Promise<string> {
+  const session = await loadSession(undefined, true);
+  if (!session) return "/login";
+  // An expired session can leave another operator's remote target behind.
+  // Keep the selection only for an administrator allowed to use it.
+  if (!session.user?.roles?.includes("admin")) {
+    switchCluster(LOCAL_CLUSTER_ID, LOCAL_GENERATION);
+  }
+  if (session.scope === ENROLL_SCOPE) return PASSKEY_REQUIRED_PATH;
+  return session.managedAccess ? MANAGED_ACCESS_PATH : "/";
+}
+
+async function loadSession(
+  namespace: string | undefined,
+  signingIn: boolean,
+): Promise<SessionInfo | null> {
   // Don't bail on missing token — api() will attempt a refresh via
   // the httpOnly cookie on 401, then retry the request.
   try {
@@ -230,22 +259,22 @@ export async function fetchCurrentUser(
     const params = namespace
       ? `?namespace=${encodeURIComponent(namespace)}`
       : "";
-    const res = await api<{
-      user: UserInfo;
-      rbac: RBACSummary;
-      scope?: string;
-      managedAccess?: boolean;
-    }>(`/v1/auth/me${params}`, { method: "GET" });
+    const res = await api<SessionInfo>(`/v1/auth/me${params}`, {
+      method: "GET",
+      // Discover this account before trusting a previous session's target.
+      clusterId: signingIn ? LOCAL_CLUSTER_ID : undefined,
+    });
     // The pilot has an independent shell. Do not expose a null RBAC summary
     // to legacy controls that interpret it as an optimistic loading state.
     if (
+      !signingIn &&
       res.data.managedAccess &&
       res.data.scope !== ENROLL_SCOPE &&
-      !["/login", "/settings/access", "/settings/access/"].includes(
+      !["/login", MANAGED_ACCESS_PATH, `${MANAGED_ACCESS_PATH}/`].includes(
         globalThis.location.pathname,
       )
     ) {
-      globalThis.location.replace("/settings/access");
+      globalThis.location.replace(MANAGED_ACCESS_PATH);
       return null;
     }
     userSignal.value = res.data.user;
@@ -253,8 +282,8 @@ export async function fetchCurrentUser(
     scopeSignal.value = res.data.scope ?? null;
     // Every page loads the user, so this is the guard that keeps an
     // enroll-only session on the enrollment page.
-    if (res.data.scope === ENROLL_SCOPE) goToPasskeyEnrollment();
-    return res.data.user;
+    if (!signingIn && res.data.scope === ENROLL_SCOPE) goToPasskeyEnrollment();
+    return res.data;
   } catch (e) {
     console.info("fetchCurrentUser failed:", e);
     userSignal.value = null;

@@ -43,7 +43,10 @@ func (s *UserStore) Create(ctx context.Context, u auth.UserRecord) error {
 // both succeeding (INSERT ... WHERE NOT EXISTS is not atomic under READ COMMITTED).
 // Returns true if the user was created, false if users already exist.
 func (s *UserStore) CreateFirstUser(ctx context.Context, u auth.UserRecord) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	// The first SELECT may wait for another replica's setup transaction.
+	// Give the count after that wait a new snapshot even if the connection
+	// defaults to repeatable read.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("beginning transaction: %w", err)
 	}

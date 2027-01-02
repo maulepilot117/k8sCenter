@@ -65,6 +65,7 @@ for upgrade in (False, True):
     assert "KUBECENTER_ACCESS_PILOT_DIR" not in env
     assert ("Service", name + "-access") not in default
 assert "grants no impersonation" in notes({})
+assert "KUBECENTER_ACCESS_PILOT_DIR" not in environment(render({"access":{"pilot":None}}, upgrade=True))
 assert "legacy group system:authenticated" in notes({})
 
 db = {"externalDatabase": {"host":"db.example"}, "auth": {"existingSecret":"app-secret"}}
@@ -75,6 +76,30 @@ directory = "/etc/kubecenter/access"
 assert environment(managed)["KUBECENTER_ACCESS_PILOT_DIR"] == directory
 spec = managed["Deployment", name + "-backend"]["spec"]
 assert spec["replicas"] == 1 and spec["strategy"]["type"] == "Recreate"
+assert not any(kind in ("ClusterRole","ClusterRoleBinding") for kind, _ in managed)
+peers = name + "-peers"
+assert managed["Role", peers]["rules"] == [
+    {"apiGroups":["discovery.k8s.io"],"resources":["endpointslices"],"verbs":["list"]}]
+binding = managed["RoleBinding", peers]
+assert binding["metadata"]["namespace"] == managed["Role", peers]["metadata"]["namespace"] == "ops"
+assert binding["roleRef"] == {"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":peers}
+assert binding["subjects"] == [{"kind":"ServiceAccount","name":name,"namespace":"ops"}]
+headless = render({**values,"frontend":{"enabled":False}})
+assert ("Role",peers) not in headless and ("RoleBinding",peers) not in headless
+ha = {**pilot,"backendReplicas":2,"sharedStateVerified":True}
+ha_values = {**db,"access":{"pilot":ha}}
+for upgrade in (False, True):
+    dual = render(ha_values,upgrade=upgrade)
+    server = dual["Deployment", name + "-backend"]["spec"]
+    assert server["replicas"] == 2 and server["minReadySeconds"] == 10
+    assert server["strategy"] == {"type":"RollingUpdate","rollingUpdate":{"maxSurge":0,"maxUnavailable":1}}
+    assert dual["Deployment", name + "-frontend"]["spec"]["replicas"] == 1
+for key in ("enabled","sharedStateVerified"):
+    render({**db,"access":{"pilot":{**ha,key:False}}},error="Two managed backends")
+render({**ha_values,"auth":{"existingSecret":""}},error="Two managed backends")
+render({**ha_values,"externalDatabase":{"host":""}},error="Two managed backends")
+for opt in ({"impersonationEnabled":True},{"secretsReaderNamespaces":["ops"]}):
+    render({**values,"rbac":opt},error="without legacy impersonation")
 pod = spec["template"]["spec"]
 secret = pod["volumes"][0]["secret"]
 assert secret["secretName"]=="hub-secret" and secret["defaultMode"]==0o440 and not secret.get("optional")

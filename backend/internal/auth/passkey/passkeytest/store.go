@@ -325,6 +325,14 @@ func (m *Store) RevokePasskeys(ctx context.Context, rev auth.PasskeyRevocation) 
 }
 
 func (m *Store) IssueEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string) (auth.EnrollmentLink, error) {
+	return m.issueLink(ctx, userID, tokenHash, purpose, issuedBy, false)
+}
+
+func (m *Store) IssuePendingEnrollmentLink(ctx context.Context, userID string, tokenHash []byte, issuedBy string) (auth.EnrollmentLink, error) {
+	return m.issueLink(ctx, userID, tokenHash, auth.LinkPurposeEnroll, issuedBy, true)
+}
+
+func (m *Store) issueLink(ctx context.Context, userID string, tokenHash []byte, purpose auth.EnrollmentLinkPurpose, issuedBy string, pendingOnly bool) (auth.EnrollmentLink, error) {
 	if err := auth.ValidateEnrollmentLinkHash(tokenHash); err != nil {
 		return auth.EnrollmentLink{}, err
 	}
@@ -334,13 +342,20 @@ func (m *Store) IssueEnrollmentLink(ctx context.Context, userID string, tokenHas
 	if issuedBy == "" {
 		return auth.EnrollmentLink{}, errors.New("enrollment link has no issuer")
 	}
-	if m.users != nil {
-		if _, err := m.users.GetByID(ctx, userID); err != nil {
-			return auth.EnrollmentLink{}, auth.ErrUserNotFound
-		}
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.users != nil {
+		user, err := m.users.GetByID(ctx, userID)
+		if err != nil {
+			return auth.EnrollmentLink{}, auth.ErrUserNotFound
+		}
+		if pendingOnly && user.PasswordPHC != nil {
+			return auth.EnrollmentLink{}, auth.ErrEnrollmentComplete
+		}
+	}
+	if pendingOnly && len(m.passkeys[userID]) != 0 {
+		return auth.EnrollmentLink{}, auth.ErrEnrollmentComplete
+	}
 	for hash, l := range m.links {
 		if l.UserID == userID {
 			delete(m.links, hash) // superseded

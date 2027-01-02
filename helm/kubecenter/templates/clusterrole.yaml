@@ -1,4 +1,20 @@
 {{- include "kubecenter.validatePlaceholders" . }}
+{{- $pilot := (.Values.access | default dict).pilot | default dict }}
+{{- if $pilot.enabled }}
+{{- if .Values.frontend.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "kubecenter.fullname" . }}-peers
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kubecenter.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
+{{- end }}
+{{- else }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -335,4 +351,5 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
+{{- end }}
 {{- end }}

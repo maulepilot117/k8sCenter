@@ -2,8 +2,8 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
-import { ApiError, PASSKEY_REQUIRED_PATH } from "@/lib/api.ts";
-import { sessionIsEnrollOnly, useAuth } from "@/lib/auth.ts";
+import { ApiError } from "@/lib/api.ts";
+import { useAuth } from "@/lib/auth.ts";
 import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import type { ProviderInfo } from "@/lib/k8s-types.ts";
 import {
@@ -62,7 +62,8 @@ export default function LoginForm({
     // Saved passkeys appear in the username field's autofill (R4).
     async function startAutofill() {
       try {
-        if (await loginWithPasskeyAutofill()) globalThis.location.href = "/";
+        const destination = await loginWithPasskeyAutofill();
+        if (destination) globalThis.location.href = destination;
       } catch (err) {
         // A passkey picked from autofill that failed is worth a message,
         // and the other saved passkeys are offered again; anything before
@@ -103,12 +104,7 @@ export default function LoginForm({
     setLoading(true);
 
     try {
-      await login(username, password, provider);
-      // Under the require-passkeys policy a password sign-in may only
-      // register a passkey (KTD14).
-      globalThis.location.href = sessionIsEnrollOnly()
-        ? PASSKEY_REQUIRED_PATH
-        : "/";
+      globalThis.location.href = await login(username, password, provider);
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 401) {
@@ -130,8 +126,7 @@ export default function LoginForm({
     setError("");
     setPasskeyLoading(true);
     try {
-      await loginWithPasskey();
-      globalThis.location.href = "/";
+      globalThis.location.href = await loginWithPasskey();
     } catch (err) {
       if (!isPasskeyCancelled(err)) setError(passkeyError(err));
       // The button's ceremony aborted the autofill request; offer saved

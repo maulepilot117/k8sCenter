@@ -101,6 +101,39 @@ func enrolledToken(t *testing.T, w *httptest.ResponseRecorder) string {
 	return resp.Data.AccessToken
 }
 
+func TestIssueEnrollmentLinkPendingOnly(t *testing.T) {
+	e, admin := newEnrollLinks(t)
+	u, err := e.srv.LocalAuth.CreateUserWithoutPassword(t.Context(), "awaiting", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(query string) *httptest.ResponseRecorder {
+		return serve(e.srv, authedRequest(http.MethodPost, "/api/v1/users/"+u.ID+"/enrollment-link?"+query, admin, ""))
+	}
+	w := post("pendingOnly=1")
+	var resp struct {
+		Data enrollmentLinkIssued `json:"data"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+		t.Fatalf("pending link: %d", w.Code)
+	}
+	_, token, _ := strings.Cut(resp.Data.URL, "#")
+	id, creation := e.enrollBegin(t, token)
+	enrolledToken(t, e.enrollFinish(t, token, id, passkeytest.NewAuthenticator(t, loginRPID, loginOrigin).Create(t, creation), "Laptop"))
+	if w := post("pendingOnly=1"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no longer awaiting") {
+		t.Fatalf("completed account: %d", w.Code)
+	}
+	if w := post("pendingOnly=1&pendingOnly=0"); w.Code != http.StatusBadRequest {
+		t.Fatalf("ambiguous condition: %d", w.Code)
+	}
+	if n := len(e.auditsOf(audit.ActionEnrollmentLinkIssue)); n != 1 {
+		t.Errorf("issued links after conflicts: %d", n)
+	}
+	if w := e.issueLink(admin, u.ID); w.Code != http.StatusCreated {
+		t.Fatalf("generic recovery: %d", w.Code)
+	}
+}
+
 // Covers R10/R12 and KTD11 for issuing: an admin with a step-up window gets
 // a link on the configured origin, valid for the enroll TTL and never
 // cached; the issue is audited without the token. Other callers are

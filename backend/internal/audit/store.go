@@ -163,8 +163,10 @@ func (s *PostgresStore) Cleanup(ctx context.Context, retentionDays int) (int64, 
 	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
+	// Concurrent replicas claim disjoint batches. Each statement releases
+	// its row locks before the pause, without a dedicated leader connection.
 	return retention.Sweep(ctx, s.pool,
 		`DELETE FROM audit_logs WHERE id IN (
-            SELECT id FROM audit_logs WHERE timestamp < $1 ORDER BY timestamp LIMIT $2)`,
+            SELECT id FROM audit_logs WHERE timestamp < $1 ORDER BY timestamp LIMIT $2 FOR UPDATE SKIP LOCKED)`,
 		cutoff, cleanupBatchSize)
 }

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import { ErrorBanner } from "@/components/ui/ErrorBanner.tsx";
 import StepRail from "@/components/wizard/StepRail.tsx";
 import { ApiError, setAccessToken } from "@/lib/api.ts";
+import { signInDestination } from "@/lib/auth.ts";
 import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
   createPasskey,
@@ -353,8 +354,8 @@ export default function SetupWizard() {
           <div className="flex justify-end pt-2">
             <Button
               variant="primary"
-              onClick={() => {
-                globalThis.location.href = "/";
+              onClick={async () => {
+                globalThis.location.href = await signInDestination();
               }}
             >
               Go to dashboard

@@ -63,6 +63,22 @@ test("shows progress while the exchange runs, then goes to the dashboard", async
   expect(location.pathname).toBe("/");
 });
 
+test("managed callback goes directly to the access page", async () => {
+  stubFetch((url) =>
+    url.endsWith("/auth/oidc-token-exchange")
+      ? data({ accessToken: "tok" })
+      : data({
+          user: { id: "member", roles: [] },
+          managedAccess: true,
+          rbac: null,
+        }),
+  );
+  render(<OIDCCallbackHandler />);
+  await settle();
+  expect(location.pathname).toBe("/settings/access");
+  expect(urls.filter((url) => url.endsWith("/auth/me"))).toHaveLength(1);
+});
+
 test("a failed exchange shows the error and a link back to the login", async () => {
   stubFetch(() => data({ accessToken: "" }));
   render(<OIDCCallbackHandler />);

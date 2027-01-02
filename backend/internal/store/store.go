@@ -86,7 +86,7 @@ func New(ctx context.Context, connString string, maxConns, minConns int32, logge
 	db := &DB{Pool: pool, logger: logger, pressure: pressure}
 
 	// Run migrations
-	if err := db.migrate(connString); err != nil {
+	if err := db.migrate(ctx, connString); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("running migrations: %w", err)
 	}

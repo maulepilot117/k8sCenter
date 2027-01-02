@@ -531,6 +531,10 @@ access:
   # -- Experimental managed access. Complete docs/target-bootstrap.md first.
   pilot:
     enabled: false
+    # Only after completing the single-replica cutover and recovery drill.
+    # Two replicas require identical, persistent settings and an external DB.
+    backendReplicas: 1
+    sharedStateVerified: false
     # Precreated, dedicated Secret with pins.json, ca.crt, tls.crt and tls.key.
     existingSecret: ""
     # Optional routed target agent source ranges reaching the private ClusterIP.

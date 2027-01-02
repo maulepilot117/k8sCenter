@@ -2,6 +2,11 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { apiGet, PASSKEY_REQUIRED_PATH, setAccessToken } from "@/lib/api.ts";
 import { fetchCurrentUser, logout, sessionIsEnrollOnly } from "@/lib/auth.ts";
 import {
+  selectedCluster,
+  selectedClusterGeneration,
+  switchCluster,
+} from "@/lib/cluster.ts";
+import {
   act,
   body,
   fireEvent,
@@ -28,6 +33,7 @@ interface Call {
   url: string;
   body: string | null;
   auth: string | null;
+  cluster: string | null;
 }
 let calls: Call[] = [];
 
@@ -44,6 +50,7 @@ function stubFetch(responder: Responder) {
       url: String(input),
       body: typeof init?.body === "string" ? init.body : null,
       auth: headers.get("Authorization"),
+      cluster: headers.get("X-Cluster-ID"),
     };
     calls.push(call);
     return responder(call);
@@ -162,6 +169,63 @@ test("a local login posts the credentials, loads the user and goes to the dashbo
   expect(calls[1].url).toContain("/auth/me");
   expect(calls[1].auth).toBe("Bearer tok");
   expect(location.pathname).toBe("/");
+});
+
+for (const admin of [false, true]) {
+  test(`sign-in checks the local account before ${admin ? "keeping" : "clearing"} a previous remote selection`, async () => {
+    switchCluster("east", "generation-1");
+    stubFetch((c) => {
+      if (c.url.endsWith("/auth/login")) return data({ accessToken: "tok" });
+      if (c.cluster !== "local" && !admin)
+        return failure(403, "admin required");
+      return data({ user: { id: "new-user", roles: admin ? ["admin"] : [] } });
+    });
+    render(<LoginForm />);
+    await signIn("new-user", "password");
+    expect(calls.find((c) => c.url.endsWith("/auth/me"))?.cluster).toBe(
+      "local",
+    );
+    expect(location.pathname).toBe("/");
+    expect(selectedCluster.peek()).toBe(admin ? "east" : "local");
+    expect(selectedClusterGeneration.peek()).toBe(
+      admin ? "generation-1" : "local",
+    );
+  });
+}
+
+for (const scope of ["", "enroll"]) {
+  test(`managed password login uses its own landing page for scope ${scope || "full"}`, async () => {
+    stubFetch((c) =>
+      c.url.endsWith("/auth/login")
+        ? data({ accessToken: "tok", expiresIn: 900 })
+        : data({
+            user: { id: "member", roles: [] },
+            managedAccess: true,
+            rbac: null,
+            scope,
+          }),
+    );
+    render(<LoginForm />);
+    await signIn("member", "password");
+    expect(location.pathname).toBe(
+      scope ? PASSKEY_REQUIRED_PATH : "/settings/access",
+    );
+    expect(calls.map((c) => c.url)).toEqual([
+      "/api/v1/auth/login",
+      "/api/v1/auth/me",
+    ]);
+  });
+}
+
+test("a failed session lookup does not open the legacy dashboard", async () => {
+  stubFetch((c) =>
+    c.url.endsWith("/auth/login")
+      ? data({ accessToken: "tok" })
+      : failure(503, "unavailable"),
+  );
+  render(<LoginForm />);
+  await signIn("member", "password");
+  expect(location.pathname).toBe("/login");
 });
 
 test("a 401 shows the invalid-credentials message and stays on the page", async () => {
@@ -380,6 +444,30 @@ test("the passkey button aborts the autofill request, signs in and syncs the pas
   ]);
   expect(location.pathname).toBe("/");
 });
+
+for (const pickFromAutofill of [true, false]) {
+  test(`managed passkey login via ${pickFromAutofill ? "autofill" : "button"} opens access directly`, async () => {
+    installWebAuthn({ pickFromAutofill });
+    const server = passkeyServer(true);
+    stubFetch((c) =>
+      c.url.endsWith("/auth/me")
+        ? data({
+            user: { id: "member", roles: [] },
+            managedAccess: true,
+            rbac: null,
+          })
+        : server(c),
+    );
+    render(<LoginForm />);
+    await settle();
+    if (!pickFromAutofill) {
+      fireEvent.click(passkeyButton() as HTMLElement);
+      await settle();
+    }
+    expect(location.pathname).toBe("/settings/access");
+    expect(calls.filter((c) => c.url.endsWith("/auth/me"))).toHaveLength(1);
+  });
+}
 
 test("a passkey picked from autofill signs in", async () => {
   installWebAuthn({ pickFromAutofill: true });

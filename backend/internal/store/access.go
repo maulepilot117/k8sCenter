@@ -52,11 +52,14 @@ func shadowRows[T any](ctx context.Context, tx pgx.Tx, query string, dst *[]T) e
 // for historical attribution but cannot contribute proposed permissions.
 func ReadShadowSnapshot(ctx context.Context, tx pgx.Tx) (access.Snapshot, error) {
 	var s access.Snapshot
-	if err := tx.QueryRow(ctx, "SELECT installation_id::text,revision FROM access_state").Scan(&s.InstallationID, &s.Revision); err != nil {
+	// Shadow-only installations predating migration 71 have no pilot flag.
+	if err := tx.QueryRow(ctx, `SELECT installation_id::text,revision,
+		COALESCE((to_jsonb(st)->>'pilot_enabled')::boolean,false) FROM access_state st`).Scan(&s.InstallationID, &s.Revision, &s.Managed); err != nil {
 		return access.Snapshot{}, err
 	}
 	if err := shadowRows(ctx, tx, `SELECT p.id::text,p.provider,p.instance,p.subject,p.display_name,p.kubernetes_username,
-        p.suspended OR (p.provider='local' AND u.id IS NULL), p.observed_at,p.expires_at
+        p.suspended OR (p.provider='local' AND u.id IS NULL), COALESCE('admin'=ANY(u.roles),false),
+        p.provider='local' AND u.id IS NULL, p.observed_at,p.expires_at
         FROM access_principals p LEFT JOIN local_users u ON u.id=p.subject AND p.provider='local'
         ORDER BY p.id`, &s.Principals); err != nil {
 		return access.Snapshot{}, err
@@ -105,7 +108,11 @@ func (s *AccessStore) writeShadow(ctx context.Context, actor string, fn func(pgx
 				return err
 			}
 			var ok bool
-			err := tx.QueryRow(ctx, `SELECT 'admin'=ANY(roles) FROM local_users WHERE id=$1 FOR SHARE`, actor).Scan(&ok)
+			err := tx.QueryRow(ctx, `SELECT 'admin'=ANY(roles) AND NOT EXISTS (
+				SELECT FROM access_principals p CROSS JOIN access_state st
+				WHERE p.provider='local' AND p.subject=$1 AND p.suspended
+				AND (to_jsonb(st)->>'pilot_enabled')::boolean)
+				FROM local_users WHERE id=$1 FOR SHARE`, actor).Scan(&ok)
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && !ok {
 				return ErrAccessActor
 			}
@@ -144,6 +151,18 @@ func advanceShadow(ctx context.Context, tx pgx.Tx, targets []access.Target) erro
 	return nil
 }
 
+// DirectoryTime timestamps a newly verified directory result on the database
+// clock before it waits for the inventory lock. Subtract the full elapsed
+// time since verification (including a connection wait) so the sample can
+// only shorten its life. Never use this to restamp existing evidence.
+func (s *AccessStore) DirectoryTime(ctx context.Context, verifiedAt time.Time) (time.Time, error) {
+	var sample time.Time
+	if err := s.pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&sample); err != nil {
+		return time.Time{}, err
+	}
+	return sample.UTC().Add(-time.Since(verifiedAt)), nil
+}
+
 // ObserveIdentity records only a fresh verified identity. Directory evidence
 // replaces the external set, never locally managed memberships or suspension.
 func (s *AccessStore) ObserveIdentity(ctx context.Context, i access.Identity) (access.Principal, error) {
@@ -155,7 +174,9 @@ func (s *AccessStore) ObserveIdentity(ctx context.Context, i access.Identity) (a
 	err := s.writeShadow(ctx, "", func(tx pgx.Tx, rev int64, now time.Time) error {
 		var expiry *time.Time
 		var before access.Snapshot
-		observed := i.ObservedAt.UTC().Truncate(time.Microsecond)
+		// Local roles and suspension are read in PostgreSQL. Local sign-ins
+		// supply no time-limited groups, so replicas' wall clocks are irrelevant.
+		observed := now
 		if i.Provider == "local" {
 			var present bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM local_users WHERE id=$1)`, i.Subject).Scan(&present); err != nil {
@@ -164,12 +185,10 @@ func (s *AccessStore) ObserveIdentity(ctx context.Context, i access.Identity) (a
 			if !present {
 				return access.ErrInvalidChange
 			}
-			if observed.IsZero() {
-				observed = now
-			}
 		} else {
+			observed = i.ObservedAt.UTC().Truncate(time.Microsecond)
 			t := i.ExpiresAt.UTC().Truncate(time.Microsecond)
-			if !t.After(now) {
+			if observed.After(now) || !t.After(now) {
 				return ErrAccessStale
 			}
 			expiry = &t
@@ -181,15 +200,12 @@ func (s *AccessStore) ObserveIdentity(ctx context.Context, i access.Identity) (a
 			}
 			before = prior
 		}
-		if observed.After(now) {
-			return ErrAccessStale
-		}
 		err := tx.QueryRow(ctx, `INSERT INTO access_principals(provider,instance,subject,display_name,kubernetes_username,observed_at,expires_at)
             VALUES ($1,$2,$3,$4,$5,$6,$7)
             ON CONFLICT(provider,instance,subject) DO UPDATE SET
             display_name=excluded.display_name,kubernetes_username=excluded.kubernetes_username,
             observed_at=excluded.observed_at,expires_at=excluded.expires_at
-            WHERE access_principals.observed_at < excluded.observed_at
+            WHERE excluded.provider='local' OR access_principals.observed_at < excluded.observed_at
             RETURNING id::text,provider,instance,subject,display_name,kubernetes_username,suspended,observed_at,expires_at`,
 			i.Provider, i.Instance, i.Subject, i.DisplayName, i.KubernetesUsername, observed, expiry).
 			Scan(&p.ID, &p.Provider, &p.Instance, &p.Subject, &p.DisplayName, &p.KubernetesUsername, &p.Suspended, &p.ObservedAt, &p.ExpiresAt)

@@ -217,3 +217,63 @@ func (s *ClusterStore) EnsureLocal(ctx context.Context, clusterID, apiServerURL 
 	}
 	return nil
 }
+
+// EnsureManagedLocal atomically activates managed routing, pins the replica
+// configuration, and establishes the local ID. Existing credentials and
+// registration timestamps are never updated, even on a conflicting ID.
+func (s *ClusterStore) EnsureManagedLocal(ctx context.Context, id string, digest [32]byte) error {
+	if id == "" || digest == ([32]byte{}) {
+		return ErrClusterConflict
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// This update also serializes first startups, even when no local row exists.
+	tag, err := tx.Exec(ctx, `UPDATE access_state
+	    SET pilot_enabled=true, pilot_config_digest=$1
+	    WHERE singleton AND (pilot_config_digest IS NULL OR pilot_config_digest=$1)`, digest[:])
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("managed configuration differs from the active installation")
+	}
+	if err := lockClusterName(ctx, tx, id); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO clusters(id,name,display_name,api_server_url,auth_type,auth_data,is_local,status)
+	    SELECT $1,$1,'Local Cluster','in-cluster','in-cluster','{}',true,'connected'
+	    WHERE NOT EXISTS(SELECT FROM clusters WHERE is_local)
+	      AND NOT EXISTS(SELECT FROM pending_cluster_targets WHERE (name=$1 OR id=$1)
+	        AND status='pending' AND expires_at>clock_timestamp())
+	    ON CONFLICT DO NOTHING`, id)
+	if err != nil {
+		return err
+	}
+	var matches bool
+	if err := tx.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(id=$1) FROM clusters WHERE is_local`, id).Scan(&matches); err != nil {
+		return err
+	}
+	if !matches {
+		return ErrClusterConflict
+	}
+	return tx.Commit(ctx)
+}
+
+// CheckManagedLocal fails closed on standby connections and restored or
+// reconfigured databases, including while an operator has cleared the pin.
+func (s *ClusterStore) CheckManagedLocal(ctx context.Context, id string, digest [32]byte) error {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'
+	   AND EXISTS(SELECT FROM access_state WHERE singleton AND pilot_enabled AND pilot_config_digest=$1)
+	   AND (SELECT count(*)=1 AND bool_and(id=$2) FROM clusters WHERE is_local)`, digest[:], id).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrClusterConflict
+	}
+	return nil
+}

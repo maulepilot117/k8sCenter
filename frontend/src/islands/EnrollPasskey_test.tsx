@@ -50,7 +50,11 @@ const LINK_INVALID =
  * overrides it; finish answers with `finish`.
  */
 function stubServer(
-  opts: { begin?: () => Response; finish?: () => Response } = {},
+  opts: {
+    begin?: () => Response;
+    finish?: () => Response;
+    managed?: boolean;
+  } = {},
 ) {
   let ceremonies = 0;
   globalThis.fetch = (async (
@@ -75,6 +79,12 @@ function stubServer(
     if (url.endsWith("/auth/me/passkeys/accepted")) {
       return data({ rpId: "localhost", userId: "dQ", credentialIds: ["aw"] });
     }
+    if (url.endsWith("/auth/me"))
+      return data({
+        user: { id: "member", roles: [] },
+        managedAccess: opts.managed,
+        rbac: null,
+      });
     throw new Error(`unexpected ${url}`);
   }) as unknown as typeof globalThis.fetch;
 }
@@ -373,6 +383,14 @@ test("creating the passkey sends it with the token and name, signs in and syncs"
     { rpId: "localhost", userId: "dQ", allAcceptedCredentialIds: ["aw"] },
   ]);
   expect(location.pathname).toBe("/");
+});
+
+test("enrollment links open the managed access page for managed sessions", async () => {
+  installWebAuthn();
+  stubServer({ managed: true });
+  await open("#tok");
+  await create();
+  expect(location.pathname).toBe("/settings/access");
 });
 
 test("a dismissed prompt shows nothing and keeps the same ceremony", async () => {

@@ -58,6 +58,8 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "backendReplicas": { "type": "integer", "enum": [1, 2] },
+            "sharedStateVerified": { "type": "boolean" },
             "enabled": { "type": "boolean" },
             "existingSecret": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" },
             "ingressCIDRs": {

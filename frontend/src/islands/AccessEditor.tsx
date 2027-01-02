@@ -8,6 +8,7 @@ import {
   type Review,
 } from "@/lib/managed-access.ts";
 import { WIZARD_INPUT_CLASS as field } from "@/lib/wizard-constants.ts";
+import ManagedLocalAccount from "./ManagedLocalAccount.tsx";
 
 const card = "space-y-3 rounded-lg border border-border-subtle bg-surface p-4";
 const date = (value?: string) =>
@@ -148,11 +149,20 @@ function Editor({
           refresh(
             "Revision " +
               data.revision +
-              " saved. Check Targets for reconciliation status.",
+              " saved." +
+              (review.item.Targets?.length
+                ? " Check Targets for reconciliation status."
+                : ""),
           );
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
+        if (e.message.includes("local administrator")) {
+          setError(
+            "Keep at least one active local administrator who can sign in.",
+          );
+          return;
+        }
         refresh(
           "Access changed. Review the current inventory before trying again.",
         );
@@ -181,8 +191,9 @@ function Editor({
         {review && (
           <>
             <p>
-              Review expires {date(review.item.ExpiresAt)}. This changes desired
-              access. Kubernetes must confirm the new state.
+              Review expires {date(review.item.ExpiresAt)}.
+              {!!review.item.Targets?.length &&
+                " Kubernetes must confirm the target changes."}
             </p>
             <Effects item={review.item} label={label} />
           </>
@@ -388,6 +399,7 @@ function Editor({
             </p>
           ))}
         <h3 className="font-semibold">Users</h3>
+        <ManagedLocalAccount />
         {!d.principals.length && <p>Users appear after their first sign-in.</p>}
         {d.principals
           .filter((p) => visible(label(p.ID)))
@@ -395,22 +407,55 @@ function Editor({
             <article key={p.ID} className={card}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <strong>
-                  {label(p.ID)} {p.Suspended && "· Suspended"}
+                  {label(p.ID)} {p.PlatformAdmin && "· Platform administrator"}{" "}
+                  {p.Deleted ? "· Deleted" : p.Suspended && "· Suspended"}
                 </strong>
-                <Button
-                  size="sm"
-                  variant={p.Suspended ? "secondary" : "danger"}
-                  onClick={() =>
-                    begin(
-                      (p.Suspended ? "Reactivate " : "Suspend ") + label(p.ID),
-                      {
-                        Suspend: [{ PrincipalID: p.ID, Suspend: !p.Suspended }],
-                      },
-                    )
-                  }
-                >
-                  {p.Suspended ? "Reactivate" : "Suspend"}
-                </Button>
+                {p.Provider === "local" &&
+                  !p.Deleted &&
+                  (!p.Suspended || p.PlatformAdmin) && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        begin(
+                          (p.PlatformAdmin
+                            ? "Remove platform administrator access from "
+                            : "Make platform administrator · ") + label(p.ID),
+                          {
+                            Administrators: [
+                              {
+                                PrincipalID: p.ID,
+                                Action: p.PlatformAdmin ? "demote" : "promote",
+                              },
+                            ],
+                          },
+                        )
+                      }
+                    >
+                      {p.PlatformAdmin
+                        ? "Remove administrator access"
+                        : "Make administrator"}
+                    </Button>
+                  )}
+                {!p.Deleted && (
+                  <Button
+                    size="sm"
+                    variant={p.Suspended ? "secondary" : "danger"}
+                    onClick={() =>
+                      begin(
+                        (p.Suspended ? "Reactivate " : "Suspend ") +
+                          label(p.ID),
+                        {
+                          Suspend: [
+                            { PrincipalID: p.ID, Suspend: !p.Suspended },
+                          ],
+                        },
+                      )
+                    }
+                  >
+                    {p.Suspended ? "Reactivate" : "Suspend"}
+                  </Button>
+                )}
               </div>
               <p>
                 {p.Provider} · Last observed {date(p.ObservedAt)}{" "}
@@ -587,7 +632,33 @@ function Effects({
         {item.Targets?.map((t) => t.ID).join(", ") ||
           "No current target changes"}
       </p>
-      {!item.Effects?.length && <p>No immediate change to effective access.</p>}
+      {item.Change.Administrators?.map((edit) => (
+        <div
+          key={edit.PrincipalID}
+          className="border-l border-border-subtle pl-3"
+        >
+          <strong>{label(edit.PrincipalID)}</strong>
+          <p>
+            {edit.Action === "promote"
+              ? "Member → Platform administrator"
+              : "Platform administrator → Member"}
+          </p>
+          <p>
+            Platform administrators can manage local users and grant access
+            across clusters. Changing this role ends the user's sessions and
+            leaves Kubernetes assignments unchanged.
+          </p>
+        </div>
+      ))}
+      {item.Change.Suspend?.map((edit) => (
+        <p key={edit.PrincipalID}>
+          {label(edit.PrincipalID)} ·{" "}
+          {edit.Suspend
+            ? "Active → Suspended. Current sessions end."
+            : "Suspended → Active. A new sign-in is required."}
+        </p>
+      ))}
+      {!item.Effects?.length && <p>No immediate change to workload access.</p>}
       {item.Effects?.map((e) => (
         <div className="border-l border-border-subtle pl-3" key={e.PrincipalID}>
           <strong>{label(e.PrincipalID)}</strong>

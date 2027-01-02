@@ -3,6 +3,7 @@ import { Alert } from "@/components/ui/Alert.tsx";
 import { Button } from "@/components/ui/Button.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { ApiError, setAccessToken } from "@/lib/api.ts";
+import { signInDestination } from "@/lib/auth.ts";
 import {
   createPasskey,
   isPasskeyCancelled,
@@ -128,7 +129,8 @@ export default function EnrollPasskey() {
       if (superseded()) return;
       setAccessToken(tokens.accessToken);
       await syncAcceptedPasskeys();
-      globalThis.location.href = "/";
+      const destination = await signInDestination();
+      if (!superseded()) globalThis.location.href = destination;
       return;
     } catch (err) {
       if (superseded()) return;

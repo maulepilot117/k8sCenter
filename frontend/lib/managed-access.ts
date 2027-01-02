@@ -144,6 +144,8 @@ export type Principal = {
   Provider: string;
   Instance: string;
   Suspended: boolean;
+  PlatformAdmin: boolean;
+  Deleted: boolean;
   ObservedAt: string;
   ExpiresAt?: string;
 };
@@ -198,7 +200,13 @@ export type Review = {
   ID: string;
   Revision: number;
   ExpiresAt: string;
-  Change: { Reason: string };
+  Change: {
+    Reason: string;
+    Administrators?:
+      | { PrincipalID: string; Action: "promote" | "demote" }[]
+      | null;
+    Suspend?: { PrincipalID: string; Suspend: boolean }[] | null;
+  };
   Effects:
     | { PrincipalID: string; Before: Source[] | null; After: Source[] | null }[]
     | null;

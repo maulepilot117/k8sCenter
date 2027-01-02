@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -23,6 +24,68 @@ func activeLinkCount(t *testing.T, pool *pgxpool.Pool, userID string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+func TestEnrollmentLinks_PendingOnlyAfterOwnerLock(t *testing.T) {
+	pool := testDB(t)
+	ctx := t.Context()
+	s := NewPasskeyStore(pool)
+	id := newPasskeyUser(t, NewUserStore(pool), s)
+	issue := func() error {
+		_, err := s.IssuePendingEnrollmentLink(ctx, id, testBytes(id, "onboarding", 32), "admin")
+		return err
+	}
+	if err := issue(); !errors.Is(err, auth.ErrEnrollmentComplete) {
+		t.Fatalf("pending issuance for password user: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE local_users SET password_phc=NULL WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IssuePendingEnrollmentLink(ctx, id, testBytes(id, "initial", 32), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the transaction registering the first passkey. The issuance
+	// statement starts before the credential exists and waits for our lock.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := lockPasskeyOwner(ctx, tx, id); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- issue() }()
+	start := time.Now()
+	for {
+		var blocked bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+			AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("issuance did not wait for the account lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, _, err := insertPasskeyTx(ctx, tx, testPasskey(id, "first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, auth.ErrEnrollmentComplete) {
+		t.Fatalf("pending issuance after enrollment: %v", err)
+	}
+	if _, err := s.ActiveEnrollmentLink(ctx, testBytes(id, "initial", 32)); err != nil {
+		t.Fatalf("rejected issue superseded the existing link: %v", err)
+	}
+	if _, err := s.IssueEnrollmentLink(ctx, id, testBytes(id, "recovery", 32), auth.LinkPurposeEnroll, "admin"); err != nil {
+		t.Fatalf("generic recovery refused: %v", err)
+	}
 }
 
 func TestEnrollmentLinks_IssueAndActive(t *testing.T) {

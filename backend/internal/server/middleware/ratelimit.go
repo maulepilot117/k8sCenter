@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/maphash"
 	"net"
@@ -43,6 +44,36 @@ type RateLimiter struct {
 	rate        int
 	window      time.Duration
 	auditLogger audit.Logger
+	sharedCheck func(context.Context, string) (bool, int, error)
+}
+
+// SharedRateStore consumes one attempt in a database-clock fixed window.
+type SharedRateStore interface {
+	ConsumeAccessRate(ctx context.Context, scope, key string, rate int, window time.Duration) (bool, int, error)
+}
+
+// NewSharedRateLimiter preserves the existing 429 and audit paths while
+// sharing the budget across all managed hub replicas. Failed checks never
+// fall back to the process-local budget.
+func NewSharedRateLimiter(scope string, rate int, window time.Duration, shared SharedRateStore) *RateLimiter {
+	return &RateLimiter{sharedCheck: func(ctx context.Context, key string) (bool, int, error) {
+		if shared == nil {
+			return false, 0, errors.New("missing shared rate store")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return shared.ConsumeAccessRate(ctx, scope, key, rate, window)
+	}}
+}
+
+// CheckKeyContext lets HTTP callers distinguish a full bucket from a
+// temporarily unavailable shared store.
+func (rl *RateLimiter) CheckKeyContext(ctx context.Context, key string) (bool, int, error) {
+	if rl.sharedCheck != nil {
+		return rl.sharedCheck(ctx, key)
+	}
+	ok, retry := rl.CheckKey(key)
+	return ok, retry, nil
 }
 
 // NewRateLimiter creates a rate limiter with default settings (5 req/min).
@@ -82,6 +113,13 @@ func (rl *RateLimiter) SetAuditLogger(logger audit.Logger) {
 // codebase is: bare IPs for IP throttles, "<purpose>:<account>" for
 // account throttles.
 func (rl *RateLimiter) CheckKey(key string) (allowed bool, retryAfterSec int) {
+	if rl.sharedCheck != nil {
+		ok, retry, err := rl.sharedCheck(context.Background(), key)
+		if err != nil {
+			return false, 1
+		}
+		return ok, retry
+	}
 	// The seeded hash selects a lock only. The full key identifies the budget.
 	shard := &rl.shards[maphash.String(rl.seed, key)%uint64(len(rl.shards))]
 	shard.mu.Lock()
@@ -203,7 +241,14 @@ func rateLimitKeyed(limiter *RateLimiter, keyFn func(*http.Request) string) func
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ip := extractIP(r)
 
-			allowed, retryAfter := limiter.CheckKey(keyFn(r))
+			allowed, retryAfter, err := limiter.CheckKeyContext(r.Context(), keyFn(r))
+			if err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(api.Response{Error: &api.APIError{Code: 503, Message: "rate check unavailable, retry later"}})
+				return
+			}
 			if !allowed {
 				w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
 				w.Header().Set("Content-Type", "application/json")

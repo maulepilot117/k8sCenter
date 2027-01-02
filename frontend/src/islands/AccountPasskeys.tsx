@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/Button.tsx";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog.tsx";
 import { Input } from "@/components/ui/Input.tsx";
 import { ApiError, api, apiPost } from "@/lib/api.ts";
-import { useAuth } from "@/lib/auth.ts";
+import { signInDestination, useAuth } from "@/lib/auth.ts";
 import { usePasskeysAvailable } from "@/lib/hooks/use-passkeys-available.ts";
 import {
   createPasskey,
@@ -126,7 +126,7 @@ export default function AccountPasskeys({
       if (required) {
         // The server re-issued a full session: enrollment is done.
         await syncAcceptedPasskeys();
-        globalThis.location.href = "/";
+        globalThis.location.href = await signInDestination();
         return;
       }
       await load();

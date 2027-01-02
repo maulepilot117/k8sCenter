@@ -3,6 +3,7 @@ KubeCenter has been installed.
   Release name: {{ .Release.Name }}
   Namespace:    {{ .Release.Namespace }}
 
+{{- if .Values.frontend.enabled }}
 To access the UI:
 
 {{- if .Values.gateway.enabled }}
@@ -19,6 +20,7 @@ To access the UI:
 {{- else }}
   kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "kubecenter.frontendFullname" . }} 8000:{{ .Values.service.frontendPort }}
   Then open http://localhost:8000
+{{- end }}
 {{- end }}
 
 {{- if .Values.monitoring.grafana.apiToken }}
@@ -49,6 +51,13 @@ Migrate to the split-token form:
 {{- end }}
 
 Kubernetes access
+{{- if ((.Values.access | default dict).pilot | default dict).enabled }}
+  Managed mode is enabled. Review grants at /settings/access in the web UI.
+  The hub uses the dedicated target agent and separate request identity.
+  Verify a fresh target sync and member access before admitting users.
+  Preserve the database and pinned configuration. Never downgrade to legacy
+  startup. Follow docs/central-access-rollout.md for rollout and recovery.
+{{- else }}
   Signing in creates an application session. Kubernetes evaluates workload
   requests as the mapped identity. Start with a RoleBinding in one namespace.
 {{- if not .Values.rbac.impersonationEnabled }}
@@ -71,4 +80,5 @@ Kubernetes access
   New local accounts keep the legacy group system:authenticated by default.
   The chart cannot impersonate reserved groups. Review existing grants before
   setting rbac.localUserGroupReviewed=true. See docs/central-access-rollout.md.
+{{- end }}
 {{- end }}
