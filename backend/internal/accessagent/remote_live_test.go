@@ -116,7 +116,8 @@ func TestTwoRemotePilot(t *testing.T) {
 	t.Log("both private API origins preflighted, pending targets created")
 	b, err = json.Marshal(generation)
 	must(err)
-	must(os.WriteFile("/exchange/reservations.json", b, 0600))
+	must(os.WriteFile("/exchange/reservations.tmp", b, 0600))
+	must(os.Rename("/exchange/reservations.tmp", "/exchange/reservations.json"))
 	for {
 		if _, e := os.Stat("/exchange/ready"); e == nil {
 			break

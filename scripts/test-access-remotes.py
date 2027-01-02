@@ -82,15 +82,16 @@ def exercise(tmp, instance, image, cleanup):
     else:
         raise RuntimeError("ephemeral PostgreSQL failed to start")
 
+    # With all capabilities dropped, a host-owned directory copied by Docker
+    # can be unwritable on Linux. Keep the rendezvous private to this runner.
     container = run("docker", "create", "--name", runner, "--network", "kind",
+                    "--tmpfs", "/exchange:rw,noexec,nosuid,nodev,mode=0700",
                     "--cap-drop=ALL", "--entrypoint", "/remote.test", "-e", "KC_INSTANCE",
                     "-e", "POSTGRES_PASSWORD", "-e", "GOMAXPROCS=2", image,
                     "-test.v", "-test.run", "^TestTwoRemotePilot$", "-test.timeout=190s",
                     env=env).stdout.strip()
     cleanup.callback(run, "docker", "rm", "-fv", container)
-    exchange = tmp / "exchange"
-    exchange.mkdir()
-    for filename in ("remote.test", "dev.internal", "prod.internal", "exchange"):
+    for filename in ("remote.test", "dev.internal", "prod.internal"):
         run("docker", "cp", tmp / filename, container + ":/" + filename)
     run("docker", "start", container)
 
